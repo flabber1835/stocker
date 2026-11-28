@@ -39,7 +39,8 @@ def advance_one(conn, *, through, observation_id, starting_cash):
             else:
                 recovered = evidence.select_recovery(conn, session=session,
                     previous_version=prior.state.data_version, cursor=checkpoint.session,
-                    prior_state_sha256=prior.state.state_hash)
+                    prior_state_sha256=prior.state.state_hash,
+                    prior_strategy=prior.state.strategy_identity)
                 if recovered is not None:
                     pub, binding = recovered
                 else:
@@ -107,13 +108,21 @@ def _prepare_missing(conn, *, context, through):
                if target_pub is not None else set())
         intent = ({'security_id': sorted(gap)[0],
                    'prior_state_sha256': prior.state.state_hash} if gap else None)
-        recovered = evidence.select_recovery(conn, session=session,
-            previous_version=prior.state.data_version, cursor=checkpoint.session,
-            prior_state_sha256=prior.state.state_hash)
+        stale_strategy_tip = False
+        try:
+            recovered = evidence.select_recovery(conn, session=session,
+                previous_version=prior.state.data_version, cursor=checkpoint.session,
+                prior_state_sha256=prior.state.state_hash,
+                prior_strategy=prior.state.strategy_identity)
+        except evidence.InputsUnavailable as exc:
+            if str(exc) != 'CURRENT_INFORMATION_RECOVERY_STALE_STRATEGY':
+                raise
+            stale_strategy_tip = True
+            recovered = None
         if recovered is not None and not gap:
             conn.rollback()
             return
-        if not gap:
+        if not gap and not stale_strategy_tip:
             try:
                 dated, _ = evidence.select(conn, session=session,
                                            previous_version=prior.state.data_version)

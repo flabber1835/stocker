@@ -53,10 +53,12 @@ def require_dated(conn, pub):
     return binding
 
 
-def require_inputs(conn, pub):
+def require_inputs(conn, pub, *, expected_strategy_sha256=None):
     """Accept explicitly marked current-information recovery or strict dated inputs."""
     marker = pub.evidence.get('operational_recovery')
     if marker is None:
+        if expected_strategy_sha256 is not None:
+            raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_BINDING_CHANGED')
         try:
             return require_dated(conn, pub)
         except InputsUnavailable as exc:
@@ -85,6 +87,8 @@ def require_inputs(conn, pub):
     request = rolling_jobs.PreparationRequest.model_validate(rolling_jobs.status(conn, binding['job_id'])['request'])
     from sentinel.feed.rolling_contract import PriceWindow, digest
     from sentinel.strategy import production_strategy
+    selected_strategy_sha256 = (digest(production_strategy()[1]) if expected_strategy_sha256 is None
+                                else expected_strategy_sha256)
     row = conn.execute('SELECT published_at FROM sentinel_corpus_publications WHERE version=%s', (pub.version,)).fetchone()
     if (row is None or marker != {
             'schema':'sentinel.current-information-recovery-inputs/1',
@@ -93,7 +97,7 @@ def require_inputs(conn, pub):
             'historical_availability_claim':False, 'broker_authority':False}
             or request.cursor is None or calendar.next_session(str(request.cursor)) != pub.window_end
             or type(request.window) is not PriceWindow
-            or request.strategy_sha256 != digest(production_strategy()[1])):
+            or request.strategy_sha256 != selected_strategy_sha256):
         raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_BINDING_CHANGED')
     witness = pub.evidence.get('selected_witness_recovery')
     intent = request.price_completion_intent
@@ -116,11 +120,13 @@ def require_inputs(conn, pub):
     return binding
 
 
-def select_recovery(conn, *, session, previous_version, cursor, prior_state_sha256):
+def select_recovery(conn, *, session, previous_version, cursor, prior_state_sha256,
+                    prior_strategy):
     """Find a marked source for an unconsumed decision after a lost reply."""
     from sentinel.feed.rolling_contract import digest
     from sentinel.feed import rolling_jobs
     from sentinel.strategy import production_strategy
+    from sentinel import economic_migration
 
     opened, _ = calendar.session_window(calendar.next_session(session))
     rows = conn.execute(
@@ -132,19 +138,40 @@ def select_recovery(conn, *, session, previous_version, cursor, prior_state_sha2
     for row in rows:
         pub = publication.Publication(int(row[0]), row[1], str(row[2]) if row[2] else None,
                                       str(row[3]), str(row[4]), row[5])
+        if conn.execute(
+                'SELECT 1 FROM sentinel_corpus_publications '
+                'WHERE window_end=%s AND version>%s LIMIT 1',
+                (session, pub.version)).fetchone() is not None:
+            raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_NEWER_TARGET_PUBLICATION:' + session)
         if row[6] < opened:
             raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_TOO_EARLY:' + session)
         if pub.evidence.get('operational_supersession') is not None:
             operational_snapshot.require_supersession(conn, pub)
-        binding = require_inputs(conn, pub)
+        selected_strategy = production_strategy()[1]
+        stale_prior_strategy = False
+        try:
+            binding = require_inputs(conn, pub)
+        except InputsUnavailable as exc:
+            if (str(exc) != 'CURRENT_INFORMATION_RECOVERY_BINDING_CHANGED'
+                    or digest(prior_strategy) == digest(selected_strategy)
+                    or not economic_migration.compatible(prior_strategy, selected_strategy)):
+                raise
+            # Recheck the entire latest marked publication under the exact
+            # retained prior strategy. Any malformed marker or source still refuses.
+            binding = require_inputs(conn, pub,
+                expected_strategy_sha256=digest(prior_strategy))
+            stale_prior_strategy = True
         request = rolling_jobs.PreparationRequest.model_validate(
             rolling_jobs.status(conn, binding['job_id'])['request'])
         if (str(request.cursor) != cursor
-                or request.strategy_sha256 != digest(production_strategy()[1])):
+                or request.strategy_sha256 != (digest(prior_strategy) if stale_prior_strategy
+                                               else digest(selected_strategy))):
             raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_CURSOR_CHANGED')
         if (request.price_completion_intent is not None
                 and request.price_completion_intent.prior_state_sha256 != prior_state_sha256):
             raise InputsUnavailable('CURRENT_INFORMATION_SELECTED_WITNESS_STATE_CHANGED')
+        if stale_prior_strategy:
+            raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_STALE_STRATEGY')
         return pub, binding
     return None
 

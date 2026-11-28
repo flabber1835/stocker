@@ -165,12 +165,28 @@ hash, signed publication receipt and input binding; it does not reinterpret an
 older dated publication as current data.
 The later sessions then advance one by one under their own reconstruction
 proofs. Neither ordering grants an expired session's execution window.
-Marked after-open recovery publications are selected by the unique newest
-version for the unconsumed target and are authenticated individually. Their
-count is not a same-session correction depth: the earlier eight-candidate
-scan did not authenticate older marked candidates before returning the newest.
-There is no count ceiling on this selection. A malformed newest candidate
-refuses; selection does not fall back to an older publication.
+Marked after-open recovery selection inspects the unique newest marked
+publication for the unconsumed target across strategies. Before using it, the
+reader refuses if any newer publication for that same target lacks the mark;
+the separately permitted later source frontier has a different target. It
+then authenticates the selected publication's signed
+receipt, any same-session correction edge, snapshot binding, exact input
+marker, cursor and prior-state binding. A malformed newest candidate refuses;
+selection does not fall back to an older publication. If the authenticated
+newest job belongs to the exact retained prior strategy, that strategy differs
+from the newly admitted strategy, and the existing economic migration rule
+proves compatibility, the old publication remains signed history but carries
+no authority for the new decision. Selection raises a distinct stale-strategy
+dependency. The acquisition step catches only that dependency and reacquires
+current information under the admitted strategy; it must not fall through to
+an older dated publication for the same target. A direct state-commit read
+still refuses until the fresh current-information publication exists. Any
+other strategy mismatch refuses.
+The default input reader still requires the selected strategy. Marked recovery
+count is not a same-session correction depth: the earlier eight-candidate scan
+did not authenticate older marked candidates before returning the newest.
+There is no count ceiling on the newest-marked selection and newer-target
+refusal.
 This recovery is bounded by stable canonical selected source identity. If the
 provider's active asset universe changes before a late t bar can be acquired,
 the present Alpaca acquisition path may no longer reconstruct the same t
