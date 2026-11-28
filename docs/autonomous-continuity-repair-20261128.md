@@ -324,3 +324,8 @@ neighbor cannot inherit a prior performance or compact-window contribution.
 The daily-session facade already contributes its actual source digest when its
 paired decoder is this successor. A decoder-only mutation changes the decoder
 and aggregate identities while the unchanged facade digest stays equal.
+The same complete daily-session mapping includes rolling-store storage: the
+successor decoder withdraws the historical paired storage contribution, so
+the current reviewed storage contribution remains distinct. Reconstructing
+the exact main compiler restores the historical paired storage contribution;
+the rolling-store source file itself does not change for this decision.

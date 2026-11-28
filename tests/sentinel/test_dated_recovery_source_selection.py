@@ -7,7 +7,7 @@ import psycopg
 from sentinel import strategy
 from sentinel.feed import operational_snapshot as op, rolling_go_inputs as inputs, rolling_jobs
 from sentinel import rolling_reconstruction_evidence as evidence
-from sentinel.feed.rolling_contract import digest, canonical_json
+from sentinel.feed.rolling_contract import FormationWindow, digest, canonical_json
 from tests.sentinel.test_rolling_recovery import (
     conn, pg, source, operational_source, issuer_source, ready, dated_source, published,
     refresh)  # noqa: F401
@@ -47,10 +47,24 @@ def publish_selected(conn, selected, label):
     return op.prepare(conn, job)
 
 
+def advance_formation_source(conn, data, monkeypatch):
+    # The shared daily refresh retains only a PriceWindow of benchmark rows.
+    # These owned-formation fixtures require the longer FormationWindow.
+    prior_sfp = deepcopy(data['SFP'])
+    session = refresh(conn, data, monkeypatch, publish=False)
+    axis = {str(day) for day in FormationWindow.through(session).sessions}
+    new_sfp = [row for row in data['SFP'] if row['date'] == session]
+    data['SFP'][:] = [row for row in prior_sfp if row['date'] in axis] + new_sfp
+    keys = [(row['date'], row['ticker']) for row in data['SFP']]
+    assert len(keys) == len(set(keys))
+    assert set(keys) == {(day, ticker) for day in axis for ticker in ('SPY', 'BIL')}
+    return session
+
+
 def test_stale_and_compatible_publications_select_only_compatible(
         conn, published, dated_source, monkeypatch):
     stale = inputs.current(conn)
-    next_session = refresh(conn, dated_source, monkeypatch, publish=False)
+    next_session = advance_formation_source(conn, dated_source, monkeypatch)
     _, _, selected = selected_upgrade(monkeypatch)
     fresh = publish_selected(conn, selected, 'new selected strategy')
     with pytest.raises(evidence.InputsUnavailable, match='MISSING_DATED_PUBLICATION:2026-09-14'):
@@ -64,7 +78,7 @@ def test_stale_and_compatible_publications_select_only_compatible(
 def test_duplicate_compatible_publication_cannot_make_dated_selection_ambiguous(
         conn, published, dated_source, monkeypatch):
     stale = inputs.current(conn)
-    next_session = refresh(conn, dated_source, monkeypatch, publish=False)
+    next_session = advance_formation_source(conn, dated_source, monkeypatch)
     _, _, selected = selected_upgrade(monkeypatch)
     fresh = publish_selected(conn, selected, 'compatible first')
     with pytest.raises(op.OperationalSnapshotRefused, match='SAME_SESSION_CORRECTION_REQUIRED'):

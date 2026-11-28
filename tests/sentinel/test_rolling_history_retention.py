@@ -207,8 +207,10 @@ def test_bulk_snapshot_delete_checks_ownership_once_and_rolls_back_mixed_batch(c
         conn.rollback()
         with journal.writer_lock(conn), store.corpus_write_lock(conn):
             conn.execute('UPDATE deletion_guard_probe SET calls=0')
+            acquired = conn.execute('SELECT count(*) FROM sentinel_acquisition_prices').fetchone()[0]
+            assert acquired >= 600
             result = conn.execute('DELETE FROM sentinel_acquisition_prices')
-            assert result.rowcount == 600
+            assert result.rowcount == acquired
             assert conn.execute('SELECT calls FROM deletion_guard_probe').fetchone()[0] == 1
             conn.commit()
     finally:

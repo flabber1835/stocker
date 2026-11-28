@@ -345,10 +345,14 @@ def test_alpaca_coverage_strategy_advances_only_reviewed_input_contributions(mon
     assert {name for name in active if active[name] != old[name]} == alpaca_coverage.CHANGED_COMPILERS
     assert predecessor['sha256'] == alpaca_coverage.BASE_DATA_SEMANTICS
     assert digest(active) == historical['sha256'] == alpaca_coverage.CURRENT_DATA_SEMANTICS
-    # The unchanged facade loses its historical paired contribution when the
-    # reviewed window decoder changes; both then report their actual bytes.
+    # The successor decoder withdraws the historical paired facade and
+    # rolling-store contributions. Their source files remain unchanged.
+    store = 'sentinel.feed.rolling_store'
+    assert active[store] == economic.CLOSE_READINESS_COMPILERS[store]
+    assert prospective_files[store] == economic.CLOSE_ANCHOR_STORAGE[store]
     assert {name for name in active if prospective_files[name] != active[name]} == (
-        alpaca_coverage.ROOT_CAUSE_CHANGED_COMPILERS | {'sentinel.core.window_features'})
+        alpaca_coverage.ROOT_CAUSE_CHANGED_COMPILERS
+        | {'sentinel.core.window_features', store})
     assert digest(prospective_files) == strategy['data_semantics_source_sha256']
     assert digest(strategy) != alpaca_coverage.CURRENT_STRATEGY
 
