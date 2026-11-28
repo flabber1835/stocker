@@ -9,11 +9,13 @@ from sentinel.execution.market_buy_policy import MarketBuyPolicy
 from sentinel.execution.numeric import decimal_text, exact_decimal
 from sentinel.execution.states import CommandState as S
 from sentinel.feed import calendar
-from sentinel.paper.market_reservations import load as load_reservation, member as reservation_member
+from sentinel.paper.market_reservations import load as load_reservation
+from sentinel.execution.market_reservation_record import member_matches, principal
 
 
 SCHEMA = "sentinel.operator-funded-dollar-hold/1"
 WORKING = {S.ACKNOWLEDGED, S.PARTIALLY_FILLED}
+TERMINAL = {S.FILLED, S.CANCELLED, S.REJECTED}
 
 
 def basket(conn, bound, plan_id=None):
@@ -38,16 +40,16 @@ def basket(conn, bound, plan_id=None):
     members = {c.client_key: c for c in journal.load_commands(conn, deployment, plan_id=plan_id,
                client_keys=tuple(basis["members"]))}
     if (members.keys() != basis["members"].keys()
-            or any(c.state not in WORKING | {S.PLANNED, S.SEND_PENDING, S.FILLED}
-                   or reservation_member(c) != basis["members"][k] for k, c in members.items())):
+            or any(c.state not in WORKING | {S.PLANNED, S.SEND_PENDING} | TERMINAL
+                   or not member_matches(c, basis["members"][k]) for k, c in members.items())):
         return None
-    return plan, protected_funding._sha(basis), members
+    return plan, protected_funding._sha(basis), members, basis["members"]
 
 
 def _matches(fact, command, *, sample):
     from sentinel.execution.account_status import _fact
     expected = _fact(command)
-    if any(fact.get(k) != expected[k] for k in ("client_key", "asset_id", "side", "quantity", "terms", "notional")):
+    if any(fact.get(k) != expected.get(k) for k in ("client_key", "asset_id", "side", "quantity", "terms", "notional")):
         return False
     if (not fact.get("broker_order_id") or fact.get("symbol") != command.instrument.symbol
             or command.state is S.PLANNED or command.broker_order_id not in (None, fact["broker_order_id"])):
@@ -58,42 +60,56 @@ def _matches(fact, command, *, sample):
     state = S(fact["state"])
     filled = Decimal(fact["filled_quantity"])
     average = Decimal(fact["filled_average_price"] or 0)
-    if state is S.ACKNOWLEDGED:
+    if state is S.ACKNOWLEDGED or state in {S.CANCELLED, S.REJECTED} and filled == 0:
         if filled != 0 or average != 0:
             return False
-    elif state not in {S.PARTIALLY_FILLED, S.FILLED} or filled <= 0 or average <= 0:
+    elif state not in {S.PARTIALLY_FILLED} | TERMINAL or filled <= 0 or average <= 0:
         return False
-    if Fraction(filled) * Fraction(average) > Fraction(command.notional) + Fraction(1, 100):
+    if (command.notional is not None and
+            Fraction(filled) * Fraction(average) > Fraction(command.notional) + Fraction(1, 100)):
         return False
-    if command.state is S.FILLED and sample and state is not S.FILLED:
+    if command.quantity is not None and filled > command.quantity:
+        return False
+    if command.state in TERMINAL and sample and state is not command.state:
         return False
     if filled == command.filled_quantity and filled and average != command.filled_average_price:
         return False
-    if state is S.FILLED and command.state is S.FILLED:
+    if state in TERMINAL and command.state in TERMINAL:
         return filled == command.filled_quantity and average == command.filled_average_price
     return not sample or filled >= command.filled_quantity
 
 
-def _hold(orders):
-    amounts = [Fraction(order["notional"]) - Fraction(order["filled_quantity"]) *
-               Fraction(order["filled_average_price"] or "0") for order in orders]
-    return sum(amounts, Fraction(0)) if amounts and min(amounts) > 0 else None
+def _hold(orders, allocations, gap):
+    """Dollar holds are exact; market share holds have a reserved cash ceiling."""
+    fixed = variable = Fraction(0)
+    for order in orders:
+        remaining = max(Fraction(0), Fraction(principal(allocations[order['client_key']]))
+            - Fraction(order['filled_quantity']) * Fraction(order['filled_average_price'] or '0'))
+        if order.get('notional') is not None:
+            if remaining <= 0:
+                return None
+            fixed += remaining
+        else:
+            variable += remaining
+    if not orders or not fixed - 1 <= gap <= fixed + variable + 1:
+        return None
+    return gap if any(order.get('notional') is None for order in orders) else fixed
 
 
 def may_be_moving(scope, snapshot, at):
     """A plausible change warrants a second read, never positive account status."""
     if not scope:
         return False
-    plan, _, members = scope
+    plan, _, members, allocations = scope
     opened, closed = calendar.session_window(plan.effective_session)
-    maximum = sum((Fraction(c.notional) for c in members.values()
+    maximum = sum((Fraction(principal(allocations[k])) for k, c in members.items()
                    if c.state in WORKING | {S.SEND_PENDING}), Fraction(0))
     return opened <= at < closed and 1 < Fraction(snapshot.cash) - Fraction(snapshot.buying_power) <= maximum + 1
 
 
 async def capture(reader, scope, snapshot):
     from sentinel.execution.account_status import _fact
-    plan, digest, members = scope
+    plan, digest, members, allocations = scope
     opened, _ = calendar.session_window(plan.effective_session)
     async def read(status, **bounds):
         rows = await reader._get("/v2/orders", {"status": status, "limit": 500, "nested": True, **bounds})
@@ -116,7 +132,7 @@ async def capture(reader, scope, snapshot):
         return None
     keys = {o.client_key for o in working}
     facts = [fact(o) for o in working]
-    hold = _hold(facts)
+    hold = _hold(facts, allocations, Fraction(snapshot.cash) - Fraction(snapshot.buying_power))
     if (len(keys) != len(working) or len({o.broker_order_id for o in working}) != len(working)
             or hold is None or abs(Fraction(snapshot.cash) - Fraction(snapshot.buying_power) - hold) > 1):
         return None
@@ -128,7 +144,7 @@ async def capture(reader, scope, snapshot):
             return None
         terminal = [o for o in closed if o.client_key in missing]
         if ({o.client_key for o in terminal} != missing or len(terminal) != len(missing)
-                or any(o.state is not S.FILLED or not admitted(o) for o in terminal)):
+                or any(o.state not in TERMINAL or not admitted(o) for o in terminal)):
             return None
     if len({o.broker_order_id for o in [*working, *terminal]}) != len(working) + len(terminal):
         return None
@@ -145,7 +161,7 @@ def verify(conn, bound, proof, cash, power, observed, now):
     scope = basket(conn, bound, proof["plan_id"])
     if scope is None:
         return None
-    plan, digest, members = scope
+    plan, digest, members, allocations = scope
     opened, closed = calendar.session_window(plan.effective_session)
     refresh_seconds = account_status.POLL_SECONDS + account_status.DEADLINE_SECONDS + account_status.PUBLICATION_SECONDS
     deadline = min(closed, observed + timedelta(seconds=refresh_seconds))
@@ -158,10 +174,10 @@ def verify(conn, bound, proof, cash, power, observed, now):
     if (len({f["client_key"] for f in facts}) != len(facts)
             or len({f["broker_order_id"] for f in facts}) != len(facts)
             or any(S(f["state"]) not in WORKING for f in working)
-            or any(S(f["state"]) is not S.FILLED for f in terminal)
+            or any(S(f["state"]) not in TERMINAL for f in terminal)
             or any(f["client_key"] not in members or not _matches(f, members[f["client_key"]], sample=False) for f in facts)):
         return None
-    hold = _hold(working)
+    hold = _hold(working, allocations, Fraction(cash) - Fraction(power))
     if hold is None or abs(Fraction(cash) - Fraction(power) - hold) > 1:
         return None
     return {"reserved_cash": decimal_text(exact_decimal(hold)), "valid_until": deadline.isoformat(), "terms": "MARKET/DAY"}

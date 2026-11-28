@@ -4,8 +4,61 @@ The account writer settles a whole group of fixed-dollar purchase reservations
 against one clean account observation before any member may reach the broker.
 Each reservation charges the exact original principal and fee allowance. Its
 stable command key remains the recovery identity for the lifetime of the order.
-Allocation follows the approved plan order. Fixed-share market buys continue
-to use fresh individual funding evidence and quotes.
+Allocation follows the approved plan order. Within the fractional PAPER policy,
+whole-share fallback purchases use that same reservation group. The separately
+selected legacy whole-share market policy retains its individual funding gate.
+
+## One reservation flow for fractional and whole-share fallback purchases
+
+Reserve the remaining dollar allocation before choosing a native denomination.
+A fractionable instrument consumes it as a fixed-dollar order; a nonfractionable
+instrument uses a fresh quote and the existing sizing buffer to choose whole
+shares within that allocation. Enroll both kinds of command together, under the
+same writer and original plan order. Persist each exact native amount and its
+cash allocation before any member can reach the broker. A whole-share quantity
+does not become a notional order, and its reserved cash is not itself an order.
+
+Keep the existing dollar-only reservation representation readable. Whole-share
+members additionally bind their fixed quantity and reserved principal. Validate
+that representation in one shared execution record, consumed by enrollment,
+restart, final funding and account-display evidence. Do not introduce another
+reservation table or another scheduler path.
+
+Restart adopts the original planned key, denomination, quantity and allocation.
+Fresh asset, quote, account, cash and authority checks still run before each
+send; a moved quote may defer that exact order rather than resize it under its
+old key. Every estimated share purchase plus fee headroom must fit its own
+allocation and current available funds. Whole-share market fills retain their
+existing documented overrun reporting; this change does not invent a price cap.
+Actual cash debits must remain positively explained by exact native fills.
+A quote that exceeds one fixed member's allocation defers only that positively
+unsent member; it does not withdraw the other members' reserved funds. Account
+or ownership contradictions still stop the group.
+
+A fixed-dollar working order has its existing exact notional hold. For a known
+whole-share working order the native hold is bounded by its remaining reserved
+allocation, rather than inferred from a fictional notional amount. Require the
+complete owned order list, exact order identities and terms, reconciled holdings,
+unchanged account activities and balances consistent with confirmed fills.
+Keep exact dollar-only checks intact. Unexplained balances, foreign or UNKNOWN
+orders, changed quantities, excessive holds and insufficient aggregate funding
+stop further purchases. The account display consumes the same amount rules,
+without gaining permission to submit orders or resolve journal commands.
+
+Partial fills, confirmed cancellations and replacements preserve the original
+share obligation and evidenced cash remainder. Never release funds merely on a
+cancellation request or negative lookup. The existing sale-funding barrier,
+single final-minute BIL opportunity, fees, cutoff, bounded parallel dispatch and
+single-use broker boundary remain unchanged. Trading and controller decisions
+are outside this change; installing or activating PAPER is a separate action.
+
+Qualification covers twenty-member all-whole and mixed baskets, concurrent
+working orders, fresh and adverse quotes, partial fills, confirmed and pending
+cancellations, rejections, worker loss before/after acceptance, exact-key restart,
+cash/identity/proof tampering, current dashboard holds and the original cutoff.
+Use the existing scheduler and private venue; fixture timings do not establish
+a real-market fill deadline. Execute falsifiers for the funding and identity
+guards.
 
 Alpaca's ordinary order list contains working orders. A reserved purchase
 can fill before the prior worker records its broker acknowledgement. If a
@@ -36,7 +89,7 @@ Independent instrument and exchange-clock reads can proceed while a sibling
 is awaiting a network response. Each order still receives its own mutation
 check and its original, single-use deadline check at the native request.
 
-For two to four reserved PAPER dollar buys, the exact asset-ID adapter may
+For two to four reserved PAPER purchases, the exact asset-ID adapter may
 read one current exchange clock and the named instruments' trading rules as
 a bounded batch. Only the named key and instrument can consume its result.
 Stale evidence returns to the individual reader. Financial observations have
@@ -53,10 +106,12 @@ retry are read again. A process restart discards every prefetched input.
 The account display explains a cash hold at the time of its sample. During a
 reserved PAPER opening basket, the native open-order list can contain one
 purchase while earlier journal acknowledgments have already filled and other
-members are still waiting to send. For fixed-dollar buys only, the collector
+members are still waiting to send. For funded purchases, the collector
 matches the complete native open list to that session's durable reservation
-and accounts for the entire difference between cash and buying power. It
-requires positive terminal broker records for acknowledged purchases missing
+and bounds the difference between cash and buying power using the shared
+allocation record (exact dollar holds, bounded whole-share holds). It
+requires positive terminal broker records, including confirmed cancellations
+and rejections, for acknowledged purchases missing
 from the open list. Native account identity and balances bracket those reads.
 The panel may show this dated evidence as purchases advance to confirmed fills
 on the same plan. Foreign or uncertain commands, changed identity, amounts or

@@ -663,37 +663,35 @@ async def _execute_session_locked(*, broker: ExecutionBroker, conn,
             residual = None
             partial_allocation = False
             reserved = reserved_by_security.get(delta.security_id)
+            reserved_principal = None
             if fractional:
                 from sentinel.execution.fractional_orders import choose
                 from sentinel.execution.guarded import OrderEvidenceNotReady
                 try:
-                    delta, residual = await choose(broker, conn=conn, deployment=deployment,
-                        projection=target_projection, delta=delta, instrument=instruments[delta.security_id])
-                    if reserved is not None:
-                        if delta.notional is None or reserved.notional > delta.notional:
-                            raise OrderEvidenceNotReady("original reservation exceeds the current eligible dollar allocation")
-                        delta = replace(delta, notional=reserved.notional)
-                    elif delta.notional is not None and posting_funds is not None:
-                        principal = fractional_progress.funded_notional(delta.notional, ceiling)
-                        if principal is None:
+                    if (reserved is None and posting_funds is not None and delta.is_increase
+                            and (delta.notional is not None or funded_group)):
+                        requested = delta.notional
+                        if requested is None and funded_group:
+                            budget = progress.budgets.get(delta.security_id)
+                            requested = fractional_progress.purchase_notional(budget) if budget is not None else None
+                        reserved_principal = (fractional_progress.funded_notional(requested, ceiling)
+                                              if requested is not None else None)
+                        if reserved_principal is None:
                             if posting_funds.credit_can_fund_order():
                                 posting_deferred.append(delta.security_id)
                                 continue
                             raise OrderEvidenceNotReady("available cash cannot cover the minimum notional and headroom")
-                        partial_allocation = principal < delta.notional
-                        delta = replace(delta, notional=principal)
+                        if delta.notional is not None:
+                            partial_allocation = reserved_principal < delta.notional
+                            delta = replace(delta, notional=reserved_principal)
+                    delta, residual = await choose(broker, conn=conn, deployment=deployment,
+                        projection=target_projection, delta=delta, instrument=instruments[delta.security_id],
+                        reserved=reserved)
                 except OrderEvidenceNotReady as exc:
                     deferred.append(delta.security_id)
                     deferral_reasons[delta.security_id] = str(exc)
                     continue
-            if funded_group and delta.notional is None:
-                # Fixed-share market buys depend on a fresh quote and individual
-                # cash check. Preserve plan order across the denomination boundary.
-                if prepared:
-                    deferred.extend(item.security_id for item in authorized_candidates[index:])
-                    break
-                funded_group = False
-            elif deployment.broker == ALPACA_LIVE_BROKER and delta.side is Side.SELL:
+            if deployment.broker == ALPACA_LIVE_BROKER and delta.side is Side.SELL:
                 from sentinel.execution.fractional_orders import choose_live_sale
                 from sentinel.execution.guarded import OrderEvidenceNotReady
                 sid = delta.security_id
@@ -752,7 +750,7 @@ async def _execute_session_locked(*, broker: ExecutionBroker, conn,
                 if funded_group and reserved is None:
                     from sentinel.execution.market_buy_policy import MARKET_BUY_HEADROOM
                     from sentinel.execution.numeric import exact_decimal
-                    ceiling = exact_decimal(Fraction(ceiling) - Fraction(command.notional) - Fraction(MARKET_BUY_HEADROOM))
+                    ceiling = exact_decimal(Fraction(ceiling) - Fraction(reserved_principal) - Fraction(MARKET_BUY_HEADROOM))
                 prepared.append((command, already_planned, residual, partial_allocation))
                 continue
             try:
@@ -1015,8 +1013,7 @@ async def _execute_session_locked(*, broker: ExecutionBroker, conn,
         if keys:
             rows = journal.load_commands(conn, deployment, plan_id=plan.plan_id, client_keys=tuple(keys))
             if ({c.client_key for c in rows} != set(keys)
-                    or any(c.state is not CommandState.PLANNED or c.side is not Side.BUY
-                           or c.notional is None for c in rows)):
+                    or any(c.state is not CommandState.PLANNED or c.side is not Side.BUY for c in rows)):
                 raise C.CommandRefused("previously reserved purchase identities changed")
             reserved_by_security = {c.security_id: c for c in rows}
             deferred.extend(d.security_id for d in increases if d.security_id not in reserved_by_security)

@@ -1,12 +1,69 @@
 """Durable execution-only evidence shared by PAPER funding and plan fulfillment."""
 from datetime import datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sentinel.execution import protected_funding
+from sentinel.execution.contract import OrderTerms, Side
 from sentinel.execution.identity import is_sentinel_key
 from sentinel.execution.numeric import decimal_text
 from sentinel.execution.target_reprojection import TargetProjectionRefused
 
 PREFIX = protected_funding.PREFIX + protected_funding.DOLLAR_RESERVATION_BRANCH + "v1:"
+
+
+class ReservedPurchase(BaseModel):
+    """One native amount and its cash allocation; old dollar records stay exact."""
+    model_config = ConfigDict(extra='forbid', frozen=True)
+    security_id: str = Field(min_length=1)
+    broker_id: str = Field(min_length=1)
+    symbol: str = Field(min_length=1)
+    notional: Decimal | None = Field(default=None, ge=1, allow_inf_nan=False)
+    quantity: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    cash_principal: Decimal | None = Field(default=None, ge=1, allow_inf_nan=False)
+
+    @model_validator(mode='after')
+    def amount(self):
+        dollar = self.notional is not None
+        if (dollar and (self.quantity is not None or self.cash_principal is not None)
+                or not dollar and (self.quantity is None or self.cash_principal is None
+                    or self.quantity != self.quantity.to_integral_value())):
+            raise ValueError('reservation requires a dollar amount or funded whole shares')
+        if (Fraction(self.principal) * 100).denominator != 1:
+            raise ValueError('reserved cash principal must be whole cents')
+        return self
+
+    @property
+    def principal(self) -> Decimal:
+        return self.notional if self.notional is not None else self.cash_principal
+
+    def to_dict(self):
+        value = dict(security_id=self.security_id, broker_id=self.broker_id, symbol=self.symbol)
+        if self.notional is not None:
+            value['notional'] = decimal_text(self.notional)
+        else:
+            value.update(quantity=decimal_text(self.quantity), cash_principal=decimal_text(self.cash_principal))
+        return value
+
+
+def member(command, *, cash_principal=None):
+    if (command.side is not Side.BUY or command.order_terms != OrderTerms()
+            or not command.instrument.broker_id):
+        raise TargetProjectionRefused('reservation requires a fixed native MARKET/DAY purchase')
+    return ReservedPurchase(security_id=command.security_id, broker_id=command.instrument.broker_id,
+        symbol=command.instrument.symbol, notional=command.notional, quantity=command.quantity,
+        cash_principal=cash_principal if command.notional is None else None).to_dict()
+
+
+def member_matches(command, facts):
+    allocation = ReservedPurchase.model_validate(facts)
+    return facts == member(command, cash_principal=allocation.principal)
+
+
+def principal(facts) -> Decimal:
+    return ReservedPurchase.model_validate(facts).principal
 
 
 def current_working_receipt(diagnostic, *, plan_id, observation_id, now):
@@ -62,8 +119,6 @@ def completed_partial_sweep(conn, *, command, projection, deployment):
             or basis["plan"] != projection.plan_fingerprint
             or basis["session"] != projection.through_session.isoformat()
             or set(basis["members"]) != {command.client_key}
-            or basis["members"][command.client_key] != {
-                "security_id": command.security_id, "symbol": command.instrument.symbol,
-                "broker_id": command.instrument.broker_id, "notional": decimal_text(command.notional)}):
+            or not member_matches(command, basis["members"][command.client_key])):
         raise TargetProjectionRefused("partial BIL fulfillment differs from its reserved order")
     return True
