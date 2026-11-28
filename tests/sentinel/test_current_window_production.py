@@ -85,10 +85,11 @@ def ready(conn, operational_source, monkeypatch, request):
     from sentinel.feed import snapshot_export
     probe_snapshot, download_snapshot = snapshot_export.probe_snapshot, snapshot_export.download_snapshot
     def probe(*args, **kwargs):
-        return replace(probe_snapshot(*args, **kwargs), snapshot=now, refreshed=now)
+        observed = op._now()
+        return replace(probe_snapshot(*args, **kwargs), snapshot=observed, refreshed=observed)
     def download(*args, **kwargs):
         rows, evidence = download_snapshot(*args, **kwargs)
-        return rows, dict(evidence, last_refreshed_time=now.isoformat())
+        return rows, dict(evidence, last_refreshed_time=op._now().isoformat())
     monkeypatch.setattr(snapshot_export, 'probe_snapshot', probe)
     monkeypatch.setattr(snapshot_export, 'download_snapshot', download)
     _, strategy = production_strategy()
@@ -339,8 +340,11 @@ def test_split_changes_shares_once_without_creating_a_stop(conn, ready, operatio
     assert not advance(conn).appended
 
 
-def test_go_admits_current_strategy_without_replacing_immutable_source_generation(conn, ready):
+def test_go_admits_current_strategy_without_replacing_immutable_source_generation(
+        conn, ready, operational_source, monkeypatch):
     from sentinel.feed import generation_admission, rolling_go_inputs, rolling_jobs
+    from tests.support.rolling_source_advance import advance_source
+    session = advance_source(operational_source, monkeypatch)
     job = op.enqueue(conn, strategy_sha256=digest('previous policy'), dependencies_sha256=digest('fixture'))
     conn.commit()
     previous = op.prepare(conn, job)
@@ -353,7 +357,7 @@ def test_go_admits_current_strategy_without_replacing_immutable_source_generatio
         publications = conn.execute('SELECT count(*) FROM sentinel_corpus_publications').fetchone()[0]
         receipts = conn.execute('SELECT count(*) FROM sentinel_generation_strategy_admissions').fetchone()[0]
     conn.rollback()
-    current = rolling_go_inputs.prepare(conn, target_session='2026-09-14')
+    current = rolling_go_inputs.prepare(conn, target_session=session)
     assert current['status'] == 'ALREADY_CURRENT'
     assert current['data_version'] == previous['data_version']
     assert current['snapshot_id'] == previous['snapshot_id']
@@ -369,7 +373,7 @@ def test_go_admits_current_strategy_without_replacing_immutable_source_generatio
         assert receipt[0]['scope'] == 'DATA_ONLY' and receipt[0]['operational_go'] is False
         assert receipt[0]['generation'] == generation.model_dump()
     conn.rollback()
-    again = rolling_go_inputs.prepare(conn, target_session='2026-09-14')
+    again = rolling_go_inputs.prepare(conn, target_session=session)
     assert again['status'] == 'ALREADY_CURRENT' and again['snapshot_id'] == current['snapshot_id']
     with rolling_go_inputs.pinned(conn) as pub:
         assert generation_admission.generation(conn, pub) == generation

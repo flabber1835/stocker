@@ -17,7 +17,8 @@ def _nodes(plan):
 def test_empty_and_benchmark_only_retirements_use_bounded_extents_and_drain(
         conn, operational_source, monkeypatch):
     monkeypatch.setattr(retention, 'maintain', lambda *_: None)
-    first, second, third, current = [publish(conn) for _ in range(4)]
+    first, second, third, current = [
+        publish(conn, operational_source, monkeypatch) for _ in range(4)]
     conn.commit()
     # A real unsealed, unowned candidate is pinned and cannot be retired.
     # Populate it through the production insert guard; no trigger is disabled.

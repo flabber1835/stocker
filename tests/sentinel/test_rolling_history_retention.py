@@ -1,6 +1,6 @@
 """Real PostgreSQL: aged evidence, controlled deletion and independent recovery."""
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -12,6 +12,7 @@ from sentinel.feed import retention, rolling_store, rolling_jobs as jobs, runtim
 from sentinel.feed.rolling_contract import PriceWindow
 from tests.sentinel.test_operational_snapshot import enqueue, operational_source  # noqa: F401
 from tests.sentinel.test_rolling_snapshot_publisher import conn, pg, source  # noqa: F401
+from tests.support.rolling_source_advance import advance_source
 
 __all__ = ['conn', 'pg', 'source', 'operational_source']
 
@@ -79,7 +80,12 @@ def test_retained_action_scan_yields_while_skipping_old_reference_rows(monkeypat
     assert len(checkpoints) == 3
 
 
-def publish(conn):
+def publish(conn, data=None, monkeypatch=None):
+    if data is not None:
+        assert monkeypatch is not None
+        current = op._current(conn)
+        if current is not None and current.window_end == op.source_final_session():
+            advance_source(data, monkeypatch)
     return op.prepare(conn, enqueue(conn))
 
 
@@ -128,11 +134,11 @@ def test_pinned_action_history_reuses_one_authenticated_window(conn, aged, monke
     assert reads == ["chain", "rows", "chain", "chain", "chain", "rows", "chain"]
 
 
-def test_old_reference_does_not_block_initial_or_repeated_publication(conn, operational_source):
+def test_old_reference_does_not_block_initial_or_repeated_publication(conn, operational_source, monkeypatch):
     operational_source['ACTIONS'].append(dict(ticker='AAA', date='1960-01-01',
         action='dividend', name='old reference', value='0.125', contraticker=None, contraname=None))
     first = publish(conn)
-    second = publish(conn)
+    second = publish(conn, operational_source, monkeypatch)
     assert second['data_version'] == first['data_version'] + 1
     assert conn.execute("SELECT count(*) FROM sentinel_action_history WHERE session<'1997-01-01'").fetchone()[0] == 0
 
@@ -176,7 +182,7 @@ def test_alpaca_action_rolloff_keeps_retained_entitlement_without_false_restrict
 def test_bulk_snapshot_delete_checks_ownership_once_and_rolls_back_mixed_batch(conn, operational_source, monkeypatch):
     from sentinel.feed.retention_schema import DDL
     monkeypatch.setattr(retention, 'maintain', lambda *_a, **_k: None)
-    first, second = publish(conn), publish(conn)
+    first, second = publish(conn), publish(conn, operational_source, monkeypatch)
     conn.commit()
     original = next(sql for sql in DDL if sql.startswith('CREATE OR REPLACE FUNCTION sentinel_retention_locks()'))
     measured = original.replace('BEGIN', 'BEGIN UPDATE deletion_guard_probe SET calls=calls+1;', 1)
@@ -218,7 +224,7 @@ def test_observed_alpaca_action_correction_survives_later_loss_of_source_coverag
     publish(conn)
     for end in ('2025-01-02', '2025-12-01', '2026-09-14'):
         aged_source(operational_source, monkeypatch, end, actions=False)
-        publish(conn)
+        publish(conn, operational_source, monkeypatch)
         lookup = action_history.lookup(conn, op._current(conn),
             start=date(2024,12,13), end=date.fromisoformat(end))
         assert any(event.ticker == 'AAA' and event.reason == 'RETAINED_ACTION_MEANING_CHANGED'
@@ -228,6 +234,8 @@ def test_observed_alpaca_action_correction_survives_later_loss_of_source_coverag
 def aged_source(data, monkeypatch, end, *, actions=True):
     window = PriceWindow.through(end)
     first, second = '2024-12-16', '2025-09-15'
+    data['refreshed'] = datetime.fromisoformat(end).replace(tzinfo=timezone.utc) + timedelta(days=1)
+    monkeypatch.setattr(op, '_now', lambda: data['refreshed'] + timedelta(hours=4))
     monkeypatch.setattr(op, 'source_final_session', lambda *_: end)
     monkeypatch.setattr(calendar, 'latest_closed_session', lambda *_: end)
     for row in data['TICKERS']:
@@ -314,20 +322,20 @@ def test_no_action_aging_needs_no_expired_prices(conn, operational_source, monke
     assert lookup.scalar_events == lookup.unresolved_events == ()
 
 
-def test_out_of_window_correction_is_scoped_and_original_evidence_immutable(conn, aged, operational_source):
+def test_out_of_window_correction_is_scoped_and_original_evidence_immutable(conn, aged, operational_source, monkeypatch):
     before = conn.execute('SELECT payload FROM sentinel_action_history ORDER BY session').fetchall()
     # Both source and current prices remain structurally valid; only an old
     # accepted action outside the price window changes its source terms.
     old = next(r for r in operational_source['ACTIONS'] if r['date'] == '2024-12-16' and r['ticker'] == 'AAA')
     old['value'] = '4'
-    publish(conn)
+    publish(conn, operational_source, monkeypatch)
     lookup = feed_actions.action_lookup(conn, start=date(2024, 12, 13), end=date(2026, 9, 14))
     assert lookup('1') == 6
     assert lookup.material_events_for(security_ids=['1'])[0].reason == 'RETAINED_ACTION_MEANING_CHANGED'
     assert lookup.material_events_for(security_ids=['2', 'SENTINEL:BIL']) == ()
     assert conn.execute('SELECT payload FROM sentinel_action_history ORDER BY session').fetchall() == before
     old['value'] = '2'
-    publish(conn)
+    publish(conn, operational_source, monkeypatch)
     assert not feed_actions.action_lookup(conn, start=date(2024, 12, 13), end=date(2026, 9, 14)).unresolved_events
 
 
@@ -377,7 +385,7 @@ def test_current_generation_cannot_be_retired_even_by_direct_sql(conn, operation
 def test_reader_pin_excludes_cleanup_and_incremental_retry_finishes(conn, operational_source, monkeypatch):
     import psycopg
     monkeypatch.setattr(retention, 'maintain', lambda *_: None)
-    first, second = publish(conn), publish(conn)
+    first, second = publish(conn), publish(conn, operational_source, monkeypatch)
     conn.commit()
     with psycopg.connect(conn.info.dsn) as reader:
         with op.pinned(reader, commit=False):
@@ -412,7 +420,7 @@ def test_cleanup_rollback_and_failure_do_not_stop_next_publication(conn, operati
         original(c, **kwargs)
         raise OSError('cleanup interrupted')
     monkeypatch.setattr(retention, '_pass', fail)
-    second = publish(conn)
+    second = publish(conn, operational_source, monkeypatch)
     assert second['data_version'] == 2
     assert retention.idle_pass(conn.info.dsn) is False
     assert len(list(rolling_store.read_bars(conn, first['candidate_id']))) == 600
@@ -428,7 +436,7 @@ def test_repeated_publications_bound_bulk_storage_and_preserve_failed_attempts(c
     monkeypatch.setattr(retention, 'opening_execution_due', lambda _: False)
     first = publish(conn)
     for _ in range(4):
-        latest = publish(conn)
+        latest = publish(conn, operational_source, monkeypatch)
     conn.commit()
     # Exercise the bounded idle passes before checking storage convergence.
     for _ in range(10):
@@ -461,7 +469,7 @@ def test_text_reference_publication_retirement_and_schema_restart(conn, operatio
     original = rolling_store.load_evidence(conn, first_ref)
     # A different admitted reference generation lets maintenance release the old one.
     operational_source['TICKERS'][0]['name'] = 'updated reference fixture'
-    second = publish(conn)
+    second = publish(conn, operational_source, monkeypatch)
     assert second['data_version'] == 2
     assert rolling_store.load_evidence(conn, first_ref) == original
     conn.commit()
@@ -520,7 +528,7 @@ def test_explicit_read_only_generation_reader_pins_until_transaction_ends(conn, 
     import psycopg
     monkeypatch.setattr(retention, 'maintain', lambda *_: None)
     first = publish(conn)
-    publish(conn)
+    publish(conn, operational_source, monkeypatch)
     conn.commit()
     with psycopg.connect(conn.info.dsn) as reader:
         reader.execute('SET TRANSACTION READ ONLY')
@@ -540,7 +548,7 @@ def test_backup_authority_refusal_retains_data_and_retries(conn, operational_sou
     from sentinel import backup_runtime_authority
     monkeypatch.setattr(retention, 'maintain', lambda *_: None)
     first = publish(conn)
-    publish(conn)
+    publish(conn, operational_source, monkeypatch)
     conn.commit()
     with monkeypatch.context() as patch:
         def refuse(*args, **kwargs):
@@ -572,7 +580,7 @@ def test_pinned_candidates_do_not_starve_retirement(conn, operational_source, mo
     import uuid
     monkeypatch.setattr(retention, 'maintain', lambda *_: None)
     first = publish(conn)
-    publish(conn)
+    publish(conn, operational_source, monkeypatch)
     template = conn.execute('SELECT window_start,window_end,session_axis,reference_sha256,source_evidence_sha256,dependencies_sha256 '
                             'FROM sentinel_price_candidates WHERE candidate_id=%s', (first['candidate_id'],)).fetchone()
     from sentinel.feed.rolling_contract import canonical_json
@@ -609,7 +617,7 @@ def test_advance_cannot_bridge_unobserved_action_interval(conn, operational_sour
 def test_retirement_requires_shared_writer_ownership(conn, operational_source, monkeypatch):
     monkeypatch.setattr(retention, 'maintain', lambda *_: None)
     first = publish(conn)
-    publish(conn)
+    publish(conn, operational_source, monkeypatch)
     conn.commit()
     with pytest.raises(Exception, match='retirement requires'):
         conn.execute('INSERT INTO sentinel_snapshot_retirements(candidate_id) VALUES(%s)', (first['candidate_id'],))
@@ -619,7 +627,7 @@ def test_retirement_requires_shared_writer_ownership(conn, operational_source, m
 def test_idle_maintenance_drains_backlog_without_another_publication(conn, operational_source, monkeypatch):
     monkeypatch.setattr(retention, 'opening_execution_due', lambda _: False)
     for _ in range(4):
-        latest = publish(conn)
+        latest = publish(conn, operational_source, monkeypatch)
     conn.commit()
     assert conn.execute('SELECT count(*) FROM sentinel_snapshot_bars').fetchone()[0] == 2400
     conn.rollback()

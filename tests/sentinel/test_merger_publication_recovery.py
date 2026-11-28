@@ -358,6 +358,8 @@ def test_publisher_refuses_unauthorized_same_session_before_receipt(monkeypatch,
     monkeypatch.setattr(snapshots.rolling_store, 'load_evidence',
                         lambda *_args: proof)
     monkeypatch.setattr(snapshots, '_current', lambda *_args: previous)
+    monkeypatch.setattr(snapshots, '_bound_and_manifest',
+                        lambda *_args: (None, manifest))
     monkeypatch.setattr(snapshots, '_alpaca_policy',
                         lambda *_args: snapshots._MERGER_ALPACA_POLICY
                         if mode == 'ninth' else None)

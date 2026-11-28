@@ -117,6 +117,14 @@ def test_extracted_definitions_match_independent_predecessor(path):
                 method = next(node for node in shape.body if getattr(node, 'name', None) == 'from_feature')
                 shape.body.remove(method)
             assert ast.dump(shapes[0], include_attributes=False) == ast.dump(shapes[1], include_attributes=False)
+        elif path == 'sentinel/core/window_features.py' and definition == 'protected':
+            # The selected identity/price split changes this function after
+            # the original extraction. Authenticate the exact old compiler.
+            old = alpaca_coverage.prior_root_cause(module_name, Path(module.__file__).read_bytes()).decode()
+            node = next(item for item in ast.parse(old).body if getattr(item, 'name', None) == definition)
+            moved_equal(record['definitions'][definition], ast.get_source_segment(old, node))
+            assert tree(current) != tree(record['definitions'][definition])
+            assert '_price_dependent_security_ids' in current
         else:
             moved_equal(record['definitions'][definition], current)
 
@@ -309,8 +317,9 @@ def test_complete_current_production_strategy_preserves_financial_settings():
     canonical = json.dumps(current, sort_keys=True, separators=(',', ':'),
                            ensure_ascii=True, allow_nan=False).encode('ascii')
     assert hashlib.sha256(canonical).hexdigest() != alpaca_coverage.CURRENT_STRATEGY
-    assert current['data_semantics_source_sha256'] == economic.identity(
-        schema='qualification-economic-boundary')['sha256']
+    semantics = economic.identity(schema='qualification-economic-boundary')
+    assert current['data_semantics_source_sha256'] == semantics['sha256'] == (
+        semantics['implementation_sha256'])
     assert current['data_semantics_source_sha256'] != PREDECESSOR_DATA_SEMANTICS_SHA256
 
 
@@ -336,8 +345,10 @@ def test_alpaca_coverage_strategy_advances_only_reviewed_input_contributions(mon
     assert {name for name in active if active[name] != old[name]} == alpaca_coverage.CHANGED_COMPILERS
     assert predecessor['sha256'] == alpaca_coverage.BASE_DATA_SEMANTICS
     assert digest(active) == historical['sha256'] == alpaca_coverage.CURRENT_DATA_SEMANTICS
+    # The unchanged facade loses its historical paired contribution when the
+    # reviewed window decoder changes; both then report their actual bytes.
     assert {name for name in active if prospective_files[name] != active[name]} == (
-        alpaca_coverage.ROOT_CAUSE_CHANGED_COMPILERS)
+        alpaca_coverage.ROOT_CAUSE_CHANGED_COMPILERS | {'sentinel.core.window_features'})
     assert digest(prospective_files) == strategy['data_semantics_source_sha256']
     assert digest(strategy) != alpaca_coverage.CURRENT_STRATEGY
 

@@ -324,7 +324,7 @@ def test_pre_upgrade_missing_reference_cannot_broaden_price_completion_edge(monk
     ('changed_reference', 'SAME_SESSION_PRICE_COMPLETION_SOURCE_CHANGED'),
     ('changed_action', 'SAME_SESSION_PRICE_COMPLETION_SOURCE_CHANGED'),
     ('wrong_admission_delta', 'SAME_SESSION_PRICE_COMPLETION_ADMISSION_CHANGED'),
-    ('same_source', 'SAME_SESSION_PRICE_COMPLETION_SOURCE_EVIDENCE_UNCHANGED'),
+    ('unchanged_sep', 'SAME_SESSION_PRICE_COMPLETION_SOURCE_EVIDENCE_UNCHANGED'),
     ('invalid_signal', 'SAME_SESSION_PRICE_COMPLETION_INVALID_PRICE'),
 ])
 def test_price_completion_refuses_changed_or_insufficient_source(
@@ -350,9 +350,9 @@ def test_price_completion_refuses_changed_or_insufficient_source(
         sources['n' * 64] = {**sources['n' * 64], 'actions_sha256': 'z' * 64}
     elif fault == 'wrong_admission_delta':
         sources['n' * 64] = {**sources['n' * 64], 'admitted_count': 24}
-    elif fault == 'same_source':
-        kwargs['new_manifest'] = SimpleNamespace(**{
-            **vars(kwargs['new_manifest']), 'source_evidence_sha256': 'o' * 64})
+    elif fault == 'unchanged_sep':
+        sources['n' * 64] = {**sources['n' * 64],
+            'components': sources['o' * 64]['components']}
     elif fault == 'invalid_signal':
         bars['new-candidate'][1] = _bar(SELECTED, signal=None)
     with pytest.raises(price_completion.PriceCompletionRefused, match=reason):
@@ -418,6 +418,7 @@ def test_shadow_record_proves_selected_only_role(monkeypatch, role, accepted):
 def test_checkpoint_proof_rejects_state_hash_mismatch_before_source_comparison(monkeypatch):
     from sentinel import rolling_checkpoint, rolling_daily_checkpoint
 
+    actual_checkpoint_proof = price_completion._checkpoint_proof
     conn, previous, request, _kwargs, _bars, _blocks, _sources = _case(monkeypatch)
     prior_day = SimpleNamespace(window_end=CURSOR,
         to_dict=lambda: {'version': 19, 'window': CURSOR})
@@ -428,4 +429,4 @@ def test_checkpoint_proof_rejects_state_hash_mismatch_before_source_comparison(m
     monkeypatch.setattr(rolling_checkpoint, 'read', lambda _conn: None)
     with pytest.raises(price_completion.PriceCompletionRefused,
                        match='PRICE_COMPLETION_CHECKPOINT_CHANGED'):
-        price_completion._checkpoint_proof(conn, previous, request)
+        actual_checkpoint_proof(conn, previous, request)

@@ -313,3 +313,14 @@ adds a declared edge to the existing economic contributor
 `sentinel.core.session` for the identity-versus-price dependency test. Admit
 that one edge only for those bytes; the successor contributes its actual digest
 and the historical dependency map stays unchanged.
+
+The source-basis qualification must distinguish the new session and compact
+window compiler bytes from their historical performance and daily-session
+witnesses. Reconstruct each historical witness by reversing only the reviewed
+changes from the independently verified main source, checking the complete
+resulting byte digest before applying the older transition. The current
+identity-versus-price compiler bytes contribute their actual digests; a changed
+neighbor cannot inherit a prior performance or compact-window contribution.
+The daily-session facade already contributes its actual source digest when its
+paired decoder is this successor. A decoder-only mutation changes the decoder
+and aggregate identities while the unchanged facade digest stays equal.

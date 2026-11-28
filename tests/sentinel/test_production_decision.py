@@ -446,12 +446,16 @@ def test_data_semantics_identity_moves_when_only_a_decoder_source_moves(
     assert before["sha256"] != after["sha256"]
     prior_files = {item['module']:item['sha256'] for item in before['files']}
     current_files = {item['module']:item['sha256'] for item in after['files']}
-    # An altered decoder withdraws the reviewed two-module mapping. The
-    # unchanged facade and edited decoder both return their actual digests.
+    # The successor decoder has already withdrawn the historical paired
+    # mapping, so the unchanged facade has its actual digest in both bundles.
     for name, path in (('window_features', facade), ('window_material', decoder)):
         module = 'sentinel.core.' + name
         assert current_files[module] == hashlib.sha256(path.read_bytes()).hexdigest()
-        assert prior_files[module] != current_files[module]
+    facade_module = 'sentinel.core.window_features'
+    decoder_module = 'sentinel.core.window_material'
+    assert prior_files[facade_module] == current_files[facade_module]
+    assert prior_files[decoder_module] == hashlib.sha256(original).hexdigest()
+    assert prior_files[decoder_module] != current_files[decoder_module]
 
 
 @pytest.mark.parametrize("module_name,old,new", [

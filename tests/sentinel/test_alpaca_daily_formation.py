@@ -49,11 +49,12 @@ class Prices:
             return
         assert endpoint == BAR_URL
         lo, hi = params['start'][:10], params['end'][:10]
-        index = {day:i for i,day in enumerate(calendar.sessions_in_range(self.origin,str(self.window.end)))}
+        axis = calendar.sessions_in_range(self.origin, str(self.window.end))
+        index = {day:i for i,day in enumerate(axis)}
         result = {}
         for symbol in params['symbols'].split(','):
             rows = []
-            for day in map(str,self.window.sessions):
+            for day in axis:
                 if not lo <= day <= hi:
                     continue
                 if (symbol, day) == self.missing:
@@ -249,14 +250,15 @@ def test_after_open_selected_witness_retries_then_recovers_without_trade(
     prices.window = PriceWindow.through(day)
     prices.missing = (ticker, day)
     if legacy_omitted_reference:
-        original = rolling_builder.admissible_history
+        from sentinel.feed import alpaca_observation
+        original = alpaca_observation.admissible_history
 
         def old_admission(rows, **kwargs):
             kwargs['continuity_only'] = None
             return original(rows, **kwargs)
 
         with monkeypatch.context() as old_source:
-            old_source.setattr(rolling_builder, 'admissible_history', old_admission)
+            old_source.setattr(alpaca_observation, 'admissible_history', old_admission)
             first = publish()
     else:
         first = publish()
@@ -267,6 +269,9 @@ def test_after_open_selected_witness_retries_then_recovers_without_trade(
     assert sid not in _bars(conn, first, day, {sid})
     # The database publication clock is genuinely after this historical open.
     monkeypatch.setattr(init, '_now', lambda _conn: datetime.now(timezone.utc))
+    # The first recovery call attests the already committed genesis session.
+    assert rolling_recovery.advance_one(conn, through=before.session,
+        observation_id=OBS, starting_cash=50_000).session == before.session
     for _ in range(2):
         with pytest.raises(InputsUnavailable, match='CURRENT_INFORMATION_SELECTED_WITNESS_PENDING'):
             rolling_recovery.advance_one(conn, through=day, observation_id=OBS,
@@ -331,6 +336,8 @@ def test_after_open_recovery_survives_lost_reply_and_later_source_frontier(
     publish()
     assert op._current(conn).window_end == latest
     monkeypatch.setattr(init, '_now', lambda _conn: datetime.now(timezone.utc))
+    assert rolling_recovery.advance_one(conn, through=before.session,
+        observation_id=OBS, starting_cash=50_000).session == before.session
     first = rolling_recovery.advance_one(conn, through=later,
         observation_id=OBS, starting_cash=50_000)
     assert first.session == target and first.state.state_hash != prior.state_hash
