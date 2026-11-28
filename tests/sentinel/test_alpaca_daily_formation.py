@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 import pytest
 
 from sentinel import rolling_daily_checkpoint, schema, shadow_runtime
@@ -171,22 +172,42 @@ def test_held_split_daily_restart_and_repeat_change_shares_once(conn,provider):
     assert not daily.advance(conn,observation_id=OBS,starting_cash=50_000).appended
 
 
-def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(conn, provider):
+def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(
+        conn, provider, request):
     from sentinel.core.session import _price_dependent_security_ids
     from sentinel.core.window_continuity import SelectedWitnessPricePending
 
     prices, publish = provider
-    # The pre-open edge has a real database-clock cutoff. Use a genuinely open
-    # publication interval rather than a fixed historical fixture date.
-    from sentinel.feed.observation_timing import latest_acquirable_session
-    real_now = datetime.now(timezone.utc)
-    target = latest_acquirable_session(real_now)
-    opened, _ = calendar.session_window(calendar.next_session(target))
-    if opened - real_now < timedelta(minutes=30):
-        pytest.skip('source correction needs a safe interval before the next open')
-    prices.window = CurrentFormationWindow.through(
-        calendar.previous_sessions(target, 2)[0])
-    prices.origin = str(prices.window.start)
+    # The provider fixture freezes source time at its historical window. Give
+    # this private database the corresponding moving clock so both receipts
+    # are after their source closes and the correction is before the next open.
+    conn.execute('CREATE SCHEMA price_completion_clock')
+    conn.execute('SET search_path TO public,price_completion_clock,pg_catalog')
+
+    def restore_clock():
+        conn.rollback()
+        conn.execute('RESET search_path')
+        conn.execute('DROP SCHEMA IF EXISTS price_completion_clock CASCADE')
+        conn.commit()
+
+    request.addfinalizer(restore_clock)
+
+    def set_database_time(at):
+        offset = at - datetime.now(timezone.utc)
+        conn.execute(sql.SQL('''CREATE OR REPLACE FUNCTION price_completion_clock.clock_timestamp()
+            RETURNS timestamptz LANGUAGE sql VOLATILE
+            RETURN pg_catalog.clock_timestamp() + {}''').format(sql.Literal(offset)))
+        observed = conn.execute('SELECT clock_timestamp()').fetchone()[0]
+        assert abs(observed - at) < timedelta(seconds=10)
+        conn.commit()
+
+    def after_close(session):
+        at = datetime.fromisoformat(session).replace(tzinfo=timezone.utc) + timedelta(days=1, hours=4)
+        assert calendar.session_window(session)[1] < at < calendar.session_window(
+            calendar.next_session(session))[0]
+        return at
+
+    set_database_time(after_close(str(prices.window.end)))
     publish()
     before = init.initialize(conn, observation_id=OBS, starting_cash=50_000)
     prior = before.state
@@ -198,6 +219,7 @@ def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(conn
     day = calendar.next_session(before.session)
     prices.window = PriceWindow.through(day)
     prices.missing = (ticker, day)
+    set_database_time(after_close(day))
     first_target = publish()
     first_manifest = rolling_store.manifest(conn, first_target['candidate_id'])
     first_reference = rolling_store.load_evidence(conn, first_manifest.reference_sha256)
