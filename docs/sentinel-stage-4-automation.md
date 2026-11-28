@@ -574,13 +574,14 @@ versioned payload, severity/type, `PENDING | DELIVERING | DELIVERED |
 DEAD_LETTER`, attempts, next attempt, delivery lease, last error, delivery
 timestamp, and separate acknowledgement fields. Attempt history is append-only.
 
-Workers claim with `FOR UPDATE SKIP LOCKED`. Expired claims are recoverable.
+The independent alert dispatcher claims with `FOR UPDATE SKIP LOCKED`.
+Expired claims are recoverable.
 Backoff is deterministic and bounded; exhaustion dead-letters. A crash after
 remote delivery but before the local commit may redeliver, so adapters receive
 the same idempotency key. Adapters come from an explicit registry, not an
-environment-provided import string. The built-in log adapter is no-network;
-the production composition accepts an already-constructed typed adapter for a
-reviewed deployment integration, and tests use an in-memory adapter.
+environment-provided import string. The built-in log adapter is no-network
+and cannot stand in for production delivery. The dispatcher requires Web Push
+or an HTTPS webhook; tests can use an in-memory adapter.
 Kill/certificate/lease/UNKNOWN/overdue failures
 enqueue alerts without broker contact. Alert delivery remains available while
 automation is killed.
@@ -588,9 +589,11 @@ automation is killed.
 The orchestration service receives an injected notifier that writes this
 outbox. It is invoked for durable blocked/retry/reconciliation outcomes and for
 an exception that prevents a tick from producing an outcome. The persistent
-loop invokes alert dispatch independently on every control/heartbeat wake, even
-when automation is disabled or killed; alert authority is deliberately not
-trading authority.
+financial loop never consumes its own outbox. The independent dispatcher
+continues claiming committed alerts when automation is disabled or killed;
+alert authority is deliberately separate from trading authority. The direct
+`ProductionAutomation.run()` API is retired, leaving the supervised worker as
+the sole financial-loop entry point.
 
 ## 7. Signed certificate trust model
 
@@ -951,8 +954,11 @@ sentinel deactivate-paper-automation --actor <name> --reason <why>
 sentinel acknowledge-paper-alert --alert-id <id> --actor <name> \
   --acknowledgement <text>
 sentinel automation-health
-sentinel automation-run
 ```
+
+The historical `sentinel automation-run` CLI route now refuses before starting
+a runtime. The unattended financial loop runs only through the supervised
+automation service; see [autonomous continuity repairs](autonomous-continuity-repair-20261128.md).
 
 Activation verifies the active signed certificate's `AUTOMATION` operation,
 unattended claim, exact binding/rollout/config, runtime identity, publication

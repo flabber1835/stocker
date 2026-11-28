@@ -1,5 +1,12 @@
 # Sentinel current operating contract
 
+[Autonomous continuity repairs](autonomous-continuity-repair-20261128.md)
+separate cooldown identity from price inputs, admit a narrowly proven late
+selected-witness bar before the original open, bound provider cooldowns, retire
+the alternate automation runner, and keep committed alerts deliverable through
+an automation-health observation failure. These decisions require qualification
+and PR delivery before changing the installed PAPER release.
+
 The opening scheduler reuses verified history only until the next due action. Its backup admission retry requires proof that transport could not have started. [Opening scheduler contract](nov27-opening-scheduler.md)
 
 [Dashboard browser recovery and marquee](dashboard-browser-recovery.md) covers

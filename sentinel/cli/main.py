@@ -444,7 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
     ack_alert.add_argument("--acknowledgement", required=True)
     sub.add_parser(
         "automation-run",
-        help="persistent Stage 4 scheduler; inert until enabled and unkilled")
+        help="retired; use the supervised automation service")
     mig = sub.add_parser("migrate-account",
                          help="ONE-TIME administrative handover: remove the "
                               "legacy book and BIND this account")

@@ -65,6 +65,10 @@ If a missing price also belongs to the controller's retained leadership basket,
 the existing unresolved-return guard refuses the entire transition, leaving the
 last committed state intact. This change does not relax that controller contract
 or guarantee uninterrupted trading through missing ownership/sensor evidence.
+The narrow pre-open source reobservation and authenticated late-bar correction
+for a retained selected witness are specified in
+[autonomous continuity repairs](autonomous-continuity-repair-20261128.md).
+An unresolved witness still refuses without a valid source price.
 
 Every current-window input is bound to the selected policy, source snapshot,
 decision session and prior state. Existing writer locks, publication pins,

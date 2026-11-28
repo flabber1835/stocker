@@ -29,6 +29,7 @@ class Prices:
         self.split = None
         self.unsupported = False
         self.admitted_subject = None
+        self.missing = None
 
     def get(self, endpoint, params):
         assert endpoint == ASSETS
@@ -54,6 +55,8 @@ class Prices:
             rows = []
             for day in map(str,self.window.sessions):
                 if not lo <= day <= hi:
+                    continue
+                if (symbol, day) == self.missing:
                     continue
                 price = 100 + index[day]*.2 + (int(symbol[1:])*.03 if symbol.startswith('T') else 0)
                 event = self.split and symbol == self.split[0] and not self.unsupported
@@ -165,6 +168,182 @@ def test_held_split_daily_restart_and_repeat_change_shares_once(conn,provider):
     conn.commit()
     assert daily.resume(conn,observation_id=OBS,starting_cash=50_000).state.state_hash == result.state.state_hash
     assert not daily.advance(conn,observation_id=OBS,starting_cash=50_000).appended
+
+
+def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(conn, provider):
+    from sentinel.core.session import _price_dependent_security_ids
+    from sentinel.core.window_continuity import SelectedWitnessPricePending
+
+    prices, publish = provider
+    # The pre-open edge has a real database-clock cutoff. Use a genuinely open
+    # publication interval rather than a fixed historical fixture date.
+    from sentinel.feed.observation_timing import latest_acquirable_session
+    real_now = datetime.now(timezone.utc)
+    target = latest_acquirable_session(real_now)
+    opened, _ = calendar.session_window(calendar.next_session(target))
+    if opened - real_now < timedelta(minutes=30):
+        pytest.skip('source correction needs a safe interval before the next open')
+    prices.window = CurrentFormationWindow.through(
+        calendar.previous_sessions(target, 2)[0])
+    prices.origin = str(prices.window.start)
+    publish()
+    before = init.initialize(conn, observation_id=OBS, starting_cash=50_000)
+    prior = before.state
+    owned = _price_dependent_security_ids(prior.wealth_core, prior.pending)
+    selected_only = set(prior.median5['selected']) - owned
+    assert selected_only
+    sid = sorted(selected_only)[0]
+    ticker = prior.feed['series'][sid]['ticker']
+    day = calendar.next_session(before.session)
+    prices.window = PriceWindow.through(day)
+    prices.missing = (ticker, day)
+    first_target = publish()
+    first_manifest = rolling_store.manifest(conn, first_target['candidate_id'])
+    first_reference = rolling_store.load_evidence(conn, first_manifest.reference_sha256)
+    first_source = rolling_store.load_evidence(conn, first_manifest.source_evidence_sha256)
+    assert first_source['admitted_count'] == 24
+    assert any(row['permaticker'] == sid for row in first_reference['tickers'])
+    assert list(rolling_store.read_bars(conn, first_target['candidate_id'],
+        start=before.session, end=before.session))
+    assert sid not in {bar.security_id for bar in rolling_store.read_bars(
+        conn, first_target['candidate_id'], start=day, end=day)}
+    with pytest.raises(SelectedWitnessPricePending, match='SELECTED_WITNESS_PRICE_PENDING'):
+        daily.advance(conn, observation_id=OBS, starting_cash=50_000)
+    assert daily.resume(conn, observation_id=OBS, starting_cash=50_000).state.state_hash == prior.state_hash
+
+    prices.missing = None
+    _, strategy = production_strategy()
+    job = op.enqueue(conn, strategy_sha256=digest(strategy),
+        dependencies_sha256=digest('selected price completion fixture'),
+        price_completion_intent={'security_id': sid,
+                                 'prior_state_sha256': prior.state_hash})
+    conn.commit()
+    corrected = op.prepare(conn, job)
+    with op.pinned(conn) as (publication, _binding):
+        assert op.require_supersession(conn, publication).version == first_target['data_version']
+        assert publication.evidence['operational_supersession']['selected_security_id'] == sid
+    advanced = daily.advance(conn, observation_id=OBS, starting_cash=50_000)
+    assert advanced.session == day
+    assert advanced.state.state_hash != prior.state_hash
+    conn.commit()
+    assert daily.resume(conn, observation_id=OBS, starting_cash=50_000).state.state_hash == advanced.state.state_hash
+    assert corrected['snapshot_id'] != first_target['snapshot_id']
+
+
+@pytest.mark.parametrize('legacy_omitted_reference', [False, True])
+def test_after_open_selected_witness_retries_then_recovers_without_trade(
+        conn, provider, monkeypatch, legacy_omitted_reference):
+    from sentinel import rolling_recovery
+    from sentinel.core.session import _price_dependent_security_ids
+    from sentinel.rolling_reconstruction_evidence import InputsUnavailable
+
+    prices, publish = provider
+    publish()
+    before = init.initialize(conn, observation_id=OBS, starting_cash=50_000)
+    prior = before.state
+    selected_only = set(prior.median5['selected']) - _price_dependent_security_ids(
+        prior.wealth_core, prior.pending)
+    sid = sorted(selected_only)[0]
+    day = calendar.next_session(before.session)
+    ticker = prior.feed['series'][sid]['ticker']
+    prices.window = PriceWindow.through(day)
+    prices.missing = (ticker, day)
+    if legacy_omitted_reference:
+        original = rolling_builder.admissible_history
+
+        def old_admission(rows, **kwargs):
+            kwargs['continuity_only'] = None
+            return original(rows, **kwargs)
+
+        with monkeypatch.context() as old_source:
+            old_source.setattr(rolling_builder, 'admissible_history', old_admission)
+            first = publish()
+    else:
+        first = publish()
+    initial_version = first['data_version']
+    manifest = rolling_store.manifest(conn, first['candidate_id'])
+    reference = rolling_store.load_evidence(conn, manifest.reference_sha256)
+    assert any(row['permaticker'] == sid for row in reference['tickers']) != legacy_omitted_reference
+    assert sid not in _bars(conn, first, day, {sid})
+    # The database publication clock is genuinely after this historical open.
+    monkeypatch.setattr(init, '_now', lambda _conn: datetime.now(timezone.utc))
+    for _ in range(2):
+        with pytest.raises(InputsUnavailable, match='CURRENT_INFORMATION_SELECTED_WITNESS_PENDING'):
+            rolling_recovery.advance_one(conn, through=day, observation_id=OBS,
+                                         starting_cash=50_000)
+        assert op._current(conn).version == initial_version
+        assert daily.resume(conn, observation_id=OBS,
+                            starting_cash=50_000).state.state_hash == prior.state_hash
+    prices.missing = None
+    result = rolling_recovery.advance_one(conn, through=day, observation_id=OBS,
+                                          starting_cash=50_000)
+    assert result.session == day and result.state.state_hash != prior.state_hash
+    recovered = op._current(conn)
+    assert recovered.evidence['operational_recovery']['broker_authority'] is False
+    assert recovered.evidence['selected_witness_recovery']['selected_security_id'] == sid
+    assert recovered.evidence['selected_witness_recovery']['source_predecessor_version'] == initial_version
+    for table in ('sentinel_execution_plans', 'sentinel_commands', 'sentinel_fills'):
+        assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 0
+    conn.commit()
+    with psycopg.connect(conn.info.dsn) as restarted:
+        restored = daily.resume(restarted, observation_id=OBS, starting_cash=50_000)
+        assert restored.state.state_hash == result.state.state_hash
+        assert not daily.advance(restarted, observation_id=OBS,
+                                 starting_cash=50_000).appended
+
+
+def test_after_open_recovery_survives_lost_reply_and_later_source_frontier(
+        conn, provider, monkeypatch):
+    from sentinel import rolling_recovery
+    from sentinel.core.session import _price_dependent_security_ids
+
+    prices, publish = provider
+    publish()
+    before = init.initialize(conn, observation_id=OBS, starting_cash=50_000)
+    prior = before.state
+    selected_only = set(prior.median5['selected']) - _price_dependent_security_ids(
+        prior.wealth_core, prior.pending)
+    sid = sorted(selected_only)[0]
+    ticker = prior.feed['series'][sid]['ticker']
+    target = calendar.next_session(before.session)
+    later = calendar.next_session(target)
+    latest = calendar.next_session(later)
+    prices.window = PriceWindow.through(target)
+    prices.missing = (ticker, target)
+    publish()
+    prices.window = PriceWindow.through(later)
+    publish()
+    prices.missing = None
+    _, strategy = production_strategy()
+    job = op.enqueue_reconstruction(conn, session=target, cursor=before.session,
+        strategy_sha256=digest(strategy),
+        dependencies_sha256=digest('selected witness late recovery'),
+        price_completion_intent={'security_id': sid,
+                                 'prior_state_sha256': prior.state_hash})
+    conn.commit()
+    op.prepare(conn, job)
+    recovery_tip = op._current(conn)
+    assert recovery_tip.window_end == target
+    assert recovery_tip.evidence['selected_witness_recovery']['selected_security_id'] == sid
+    # The publication reply is lost before the t checkpoint commits. A later
+    # normal source is free to advance its frontier independently.
+    prices.window = PriceWindow.through(latest)
+    publish()
+    assert op._current(conn).window_end == latest
+    monkeypatch.setattr(init, '_now', lambda _conn: datetime.now(timezone.utc))
+    first = rolling_recovery.advance_one(conn, through=later,
+        observation_id=OBS, starting_cash=50_000)
+    assert first.session == target and first.state.state_hash != prior.state_hash
+    second = rolling_recovery.advance_one(conn, through=later,
+        observation_id=OBS, starting_cash=50_000)
+    assert second.session == later and second.state.state_hash != first.state.state_hash
+    assert op._current(conn).evidence['operational_recovery']['broker_authority'] is False
+    for table in ('sentinel_execution_plans', 'sentinel_commands', 'sentinel_fills'):
+        assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 0
+    conn.commit()
+    with psycopg.connect(conn.info.dsn) as restarted:
+        assert daily.resume(restarted, observation_id=OBS,
+                            starting_cash=50_000).state.state_hash == second.state.state_hash
 
 
 def test_unsupported_held_event_refuses_without_mutating_book(conn,provider):

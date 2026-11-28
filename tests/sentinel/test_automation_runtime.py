@@ -24,7 +24,8 @@ import pytest
 from psycopg.pq import TransactionStatus
 
 from sentinel import (
-    authority, automation_runtime, informational_paper_mirror, paper)
+    authority, automation_recovery, automation_runtime,
+    informational_paper_mirror, paper)
 from sentinel.paper import (
     inspection as paper_inspection,
     validation as paper_validation,
@@ -34,6 +35,7 @@ from sentinel.automation import store
 from sentinel.automation.model import (
     AutomationConfig,
     AutomationControl,
+    AutomationRefused,
     ControlBinding,
     CycleContext,
     CycleRecord,
@@ -500,23 +502,48 @@ def production(cfg: AutomationConfig) -> automation_runtime.ProductionAutomation
         holder_id="worker-a")
 
 
-def test_production_composition_accepts_only_an_explicit_typed_alert_adapter():
-    cfg = config()
+def test_financial_composition_does_not_construct_alert_delivery(monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("financial composition constructed alert delivery")
 
-    class RecordingAdapter:
-        def deliver(self, alert, idempotency_key):
-            return (alert, idempotency_key)
+    monkeypatch.setattr(automation_runtime.outbox, "LogAlertAdapter", forbidden)
+    monkeypatch.setattr(
+        automation_runtime.outbox, "NotificationHistoryRepair", forbidden)
+    runtime = production(config())
 
-    adapter = RecordingAdapter()
-    sentinel_config = SentinelConfig(
-        alpaca_key="", alpaca_secret="", base_url=DEFAULT_BASE_URL,
-        state_dir=Path("."), max_cycles=1, poll_seconds=0,
-        database_url="postgresql://unused")
-    runtime = automation_runtime.ProductionAutomation(
-        sentinel_config=sentinel_config, automation_config=cfg,
-        holder_id="worker-a", alert_adapter=adapter)
+    assert not hasattr(runtime, "alert_adapter")
+    assert not hasattr(runtime, "_alert_history_repair")
 
-    assert runtime.alert_adapter is adapter
+
+@pytest.mark.parametrize("runtime_type", [
+    automation_runtime.ProductionAutomation,
+    automation_recovery.ProductionAutomation,
+])
+def test_direct_production_run_refuses_before_connection(
+        runtime_type, monkeypatch):
+    runtime = object.__new__(runtime_type)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("direct runner touched financial state")
+
+    monkeypatch.setattr(runtime, "connect", forbidden)
+    runtime.service = SimpleNamespace(run=forbidden)
+
+    with pytest.raises(AutomationRefused, match="supervised automation service"):
+        asyncio.run(runtime.run(stop=asyncio.Event()))
+
+
+@pytest.mark.parametrize("method", ["dispatch_alert", "alert_wake"])
+def test_financial_runtime_alert_hooks_refuse_before_outbox_claim(
+        method, monkeypatch):
+    runtime = production(config())
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("financial runtime claimed an outbox row")
+
+    monkeypatch.setattr(automation_runtime.outbox, "dispatch_once", forbidden)
+    with pytest.raises(AutomationRefused, match="separate alert dispatcher"):
+        asyncio.run(getattr(runtime, method)(object()))
 
 
 def test_deployed_automation_mode_enables_operational_source_guard(monkeypatch):

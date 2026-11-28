@@ -87,8 +87,10 @@ Source waits release ownership and persist a next retry; permanent validation
 failures refuse, cancellation interrupts, and neither extends the original
 deadline. Raw exception messages or authenticated source links are not persisted
 as job reasons.
-Retry-After is a lower bound on the persisted retry time; a requested delay that
-cannot fit the remaining deadline refuses. Writer contention and unavailable
+Retry-After is a lower bound on persisted retry time up to the one-hour ceiling
+selected in [autonomous continuity repairs](autonomous-continuity-repair-20261128.md).
+The effective bounded delay must fit the remaining deadline or the job refuses.
+Writer contention and unavailable
 backup media are recoverable waits, not permission to bypass either fence.
 During the atomic private build, the job row shows its last committed boundary;
 the existing feed-progress stream reports actual identity, normalization, sealing

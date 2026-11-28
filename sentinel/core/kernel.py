@@ -46,12 +46,29 @@ from sentinel.core.session import (
     _feed_from_dict,
     _feed_to_dict,
     _path_dependent_security_ids,
+    _price_dependent_security_ids,
     _period_return,
     _restore_missing_feed_anchors,
     holdings_from_shadow,
 )
 from sentinel.regime.spy import dated_spy_regime
 from sentinel.controller import median5 as median5_controller
+
+
+def _retained_state_inputs(feed, last_known, wealth_core, pending, median5_state,
+                           running_identity):
+    """Bound the new state without rewriting historical restart images."""
+    from sentinel.core import window_policy
+
+    retained = _path_dependent_security_ids(wealth_core, pending)
+    marks = retained
+    excluded = set()
+    if window_policy.enabled(running_identity):
+        marks = _price_dependent_security_ids(wealth_core, pending)
+        retained = marks | set((median5_state or {}).get('selected', ()))
+        excluded = set(wealth_core.get('security_cooldowns') or {}) - retained
+    return (_feed_to_dict(feed, retained, excluded_security_ids=excluded),
+            _bounded_last_known(last_known, marks))
 
 
 def advance_session(
@@ -392,13 +409,14 @@ def advance_session(
     }
     wealth_core = state.to_dict()
     pending_state = [item.to_dict() for item in pending]
-    protected = _path_dependent_security_ids(wealth_core, pending_state)
+    feed_image, last_known_image = _retained_state_inputs(
+        feed, last_known, wealth_core, pending_state, median5_state, running_identity)
     return SessionState(
         wealth_core=wealth_core,
         pending=pending_state,
         ledger=ledger.to_dict(),
-        last_known=_bounded_last_known(last_known, protected),
-        feed=_feed_to_dict(feed, protected),
+        last_known=last_known_image,
+        feed=feed_image,
         controller=controller_state,
         shadow_nav_history=navs,
         shadow_peak_nav=peak,

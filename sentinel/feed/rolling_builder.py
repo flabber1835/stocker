@@ -250,11 +250,13 @@ def build_alpaca(conn, lease, request, source):
                     yield row
 
         with closing(admission_rows()) as rows:
+            continuity_only = {}
             admitted, exclusions = admissible_history(
                 rows, axis=axis,
                 symbols=set(selected), action_affected=source.action_affected,
                 pair_absent=source.pair_absent, dividend_dates=dividend_dates,
-                reset_after=source.reset_after, split_terms=source.split_terms())
+                reset_after=source.reset_after, split_terms=source.split_terms(),
+                continuity_only=continuity_only)
         pulse()
     # Quarantined economic ambiguities are explicitly observed exclusions.
     # Absent or stale prices remain unexpected coverage loss and cannot dilute
@@ -264,10 +266,12 @@ def build_alpaca(conn, lease, request, source):
         'split_predecessor_missing'))
     require_alpaca_population(selected=len(selected), admitted=len(admitted),
                              deliberate_exclusions=deliberate)
+    retained = {**admitted, **continuity_only}
+    source.admitted_count = len(admitted)
     source.tickers = [reference_row(selected[symbol], first_session=first,
                                     last_session=axis[-1])
-                      for symbol, first in sorted(admitted.items())]
-    dividends = source.dividend_totals(admitted)
+                      for symbol, first in sorted(retained.items())]
+    dividends = source.dividend_totals(retained)
     splits = source.split_terms()
     reference = rolling_store.put_evidence(conn, source.reference_payload())
     source_sha = rolling_store.put_evidence(conn, source.source_payload())
@@ -286,8 +290,8 @@ def build_alpaca(conn, lease, request, source):
         canonical = (alpaca_bar(row,asset_id=selected[row["ticker"]]["asset_id"],
             split_ratio=splits.get((row['ticker'],row['date']),'1'),
             dividend_per_share=dividends.get((row['ticker'],row['date']),'0'))
-            for row in rows if row["ticker"] in admitted
-            and row["date"] >= admitted[row["ticker"]])
+            for row in rows if row["ticker"] in retained
+            and row["date"] >= retained[row["ticker"]])
         def advanced(rows):
             jobs.progress(conn, lease, rows=rows, bytes_=0)
             pulse()
@@ -295,21 +299,21 @@ def build_alpaca(conn, lease, request, source):
         count = writer.write_bars(canonical, progress=advanced)
     writer.write_benchmarks(benchmarks(request.window, source.sfp))
     jobs.advance(conn, lease, "VALIDATING")
-    # Derive expected keys from the retained provider prices and the admitted
-    # asset map, never from candidate bars. Materialize via SQL: a server-side
+    # Derive expected keys from retained provider prices and the exact reference
+    # tail map, never from candidate bars. Materialize via SQL: a server-side
     # price cursor cannot be consumed while the same connection is in COPY.
     with conn.cursor() as cur:
-        cur.execute("CREATE TEMP TABLE alpaca_admitted(ticker text PRIMARY KEY,"
+        cur.execute("CREATE TEMP TABLE alpaca_retained(ticker text PRIMARY KEY,"
                     "security_id text UNIQUE,first_session date) ON COMMIT DROP")
-        with cur.copy("COPY alpaca_admitted(ticker,security_id,first_session) FROM STDIN") as copy:
-            for symbol in sorted(admitted):
-                copy.write_row((symbol, selected[symbol]["asset_id"], admitted[symbol]))
+        with cur.copy("COPY alpaca_retained(ticker,security_id,first_session) FROM STDIN") as copy:
+            for symbol in sorted(retained):
+                copy.write_row((symbol, selected[symbol]["asset_id"], retained[symbol]))
         cur.execute(ALPACA_EXPECTED_KEYS_DDL)
         cur.execute("INSERT INTO alpaca_expected_keys "
                     "SELECT p.session,a.security_id FROM sentinel_acquisition_bindings b "
                     "LEFT JOIN sentinel_acquisition_price_links l USING(part_id) "
                     "JOIN sentinel_acquisition_prices p ON p.part_id=COALESCE(l.payload_part_id,b.part_id) "
-                    "JOIN alpaca_admitted a ON a.ticker=p.ticker "
+                    "JOIN alpaca_retained a ON a.ticker=p.ticker "
                     "WHERE b.job_id=%s AND b.component LIKE 'SEP.%%' "
                     "AND p.session>=a.first_session", (lease.job_id,))
     from sentinel.feed import store
@@ -329,7 +333,7 @@ def build_alpaca(conn, lease, request, source):
         "split_dispositions": [{"ticker":event['ticker'],"session":event['date'],
             "disposition":actions_map.SPLIT_CORROBORATED_DIRECT,
             "applied_ratio":float(event['ratio'])} for event in source.splits
-            if event['ticker'] in admitted and event['date'] >= admitted[event['ticker']]]})
+            if event['ticker'] in retained and event['date'] >= retained[event['ticker']]]})
     with conn.cursor() as cur:
         cur.execute("INSERT INTO sentinel_snapshot_validations VALUES (%s,%s)",
                     (candidate, validation))

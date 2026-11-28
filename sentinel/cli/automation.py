@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 
@@ -277,37 +276,12 @@ def _acknowledge_paper_alert(config: SentinelConfig, args) -> int:
 
 @authorized_handler("automation-run")
 async def _automation_run(config: SentinelConfig, _args=None) -> int:
-    """Run the persistent service; disabled/killed startup is broker-inert."""
+    """Retain the legacy route without starting a second financial runner."""
     refusal = require_authorized_runtime("automation-run")
     if refusal is not None:
         return refusal
-    import signal
-
-    from sentinel import schema
-    from sentinel.automation_runtime import ProductionAutomation, config_from_env
-    from sentinel.feed import store as feed_store
-
-    if not config.database_url:
-        print("REFUSED: SENTINEL_DATABASE_URL is unset", file=sys.stderr)
-        return EXIT_CONFIG
-    conn = feed_store.connect(config.database_url)
-    try:
-        schema.require_runtime_schema(conn)
-    finally:
-        conn.close()
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for signame in ("SIGINT", "SIGTERM"):
-        signum = getattr(signal, signame, None)
-        if signum is not None:
-            try:
-                loop.add_signal_handler(signum, stop.set)
-            except (NotImplementedError, RuntimeError):       # Windows/tests
-                pass
-    runtime = ProductionAutomation(
-        sentinel_config=config, automation_config=config_from_env())
-    try:
-        await runtime.run(stop=stop)
-    except _paper_refusal_types() as exc:
-        return _paper_refused(exc)
-    return EXIT_OK
+    print(
+        "REFUSED: automation-run is retired; start the supervised automation "
+        "service (python -m sentinel.automation_supervisor)",
+        file=sys.stderr)
+    return EXIT_CONFIG

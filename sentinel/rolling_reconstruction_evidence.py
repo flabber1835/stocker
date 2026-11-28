@@ -95,11 +95,60 @@ def require_inputs(conn, pub):
             or type(request.window) is not PriceWindow
             or request.strategy_sha256 != digest(production_strategy()[1])):
         raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_BINDING_CHANGED')
+    witness = pub.evidence.get('selected_witness_recovery')
+    intent = request.price_completion_intent
+    if (intent is None) != (witness is None):
+        raise InputsUnavailable('CURRENT_INFORMATION_SELECTED_WITNESS_BINDING_CHANGED')
+    if intent is not None and (not isinstance(witness, dict)
+            or set(witness) != {'selected_security_id', 'prior_state_sha256',
+                                'checkpoint_record_sha256', 'source_predecessor_version'}
+            or witness['selected_security_id'] != intent.security_id
+            or witness['prior_state_sha256'] != intent.prior_state_sha256
+            or not isinstance(witness['checkpoint_record_sha256'], str)
+            or len(witness['checkpoint_record_sha256']) != 64
+            or type(witness['source_predecessor_version']) is not int
+            or not 0 < witness['source_predecessor_version'] < pub.version):
+        raise InputsUnavailable('CURRENT_INFORMATION_SELECTED_WITNESS_BINDING_CHANGED')
     operational_snapshot.require_alpaca_openfigi(conn, pub)
     if conn.execute('SELECT 1 FROM sentinel_snapshot_retirements WHERE candidate_id=%s',
                     (binding['candidate_id'],)).fetchone():
         raise InputsUnavailable('RETIRED_PUBLICATION_REQUIRED:' + pub.window_end)
     return binding
+
+
+def select_recovery(conn, *, session, previous_version, cursor, prior_state_sha256):
+    """Find a marked source for an unconsumed decision after a lost reply."""
+    from sentinel.feed.rolling_contract import digest
+    from sentinel.feed import rolling_jobs
+    from sentinel.strategy import production_strategy
+
+    opened, _ = calendar.session_window(calendar.next_session(session))
+    rows = conn.execute(
+        "SELECT p.version,p.previous_version,p.run_id,p.window_start,p.window_end,"
+        "p.evidence,p.published_at FROM sentinel_corpus_publications p "
+        "WHERE p.window_end=%s AND p.version>%s "
+        "AND p.evidence ? 'operational_recovery' ORDER BY p.version DESC LIMIT 9",
+        (session, previous_version)).fetchall()
+    if len(rows) > 8:
+        raise InputsUnavailable('AMBIGUOUS_CURRENT_INFORMATION_RECOVERY:' + session)
+    for row in rows:
+        pub = publication.Publication(int(row[0]), row[1], str(row[2]) if row[2] else None,
+                                      str(row[3]), str(row[4]), row[5])
+        if row[6] < opened:
+            raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_TOO_EARLY:' + session)
+        if pub.evidence.get('operational_supersession') is not None:
+            operational_snapshot.require_supersession(conn, pub)
+        binding = require_inputs(conn, pub)
+        request = rolling_jobs.PreparationRequest.model_validate(
+            rolling_jobs.status(conn, binding['job_id'])['request'])
+        if (str(request.cursor) != cursor
+                or request.strategy_sha256 != digest(production_strategy()[1])):
+            raise InputsUnavailable('CURRENT_INFORMATION_RECOVERY_CURSOR_CHANGED')
+        if (request.price_completion_intent is not None
+                and request.price_completion_intent.prior_state_sha256 != prior_state_sha256):
+            raise InputsUnavailable('CURRENT_INFORMATION_SELECTED_WITNESS_STATE_CHANGED')
+        return pub, binding
+    return None
 
 
 def select(conn, *, session, previous_version):

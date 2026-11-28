@@ -175,10 +175,11 @@ def test_optional_reader_publication_uses_the_same_pin_and_default_remains_a_pai
     connection, calls = object(), []
     publication = SimpleNamespace(version=PUBLICATION, window_end=SESSION)
     snapshot = object()
-    monkeypatch.setattr(readers, 'current', lambda conn: calls.append(('current',conn)) or publication)
+    monkeypatch.setattr(readers, '_has_publication',
+        lambda conn: calls.append(('present',conn)) or True)
     @contextmanager
-    def pin(conn, *, commit):
-        calls.append(('pin',conn,commit))
+    def pin(conn, *, commit, reuse_owned=False):
+        calls.append(('pin',conn,commit,reuse_owned))
         yield publication
     monkeypatch.setattr(readers, 'pinned', pin)
     monkeypatch.setattr(readers.legacy_readiness, 'latest_snapshot',
@@ -197,11 +198,11 @@ def test_optional_reader_publication_uses_the_same_pin_and_default_remains_a_pai
     calls.clear()
     assert readers.status_snapshot(connection, include_publication=True) == (SESSION, expected, PUBLICATION)
     assert calls == first_calls and [call[0] for call in calls] == [
-        'current','pin','snapshot','frontier','binding']
+        'present','pin','snapshot','frontier','binding']
 
 
 def test_reader_without_a_publication_keeps_legacy_pair_and_has_no_claimed_version(monkeypatch):
-    monkeypatch.setattr(readers, 'current', lambda conn: None)
+    monkeypatch.setattr(readers, '_has_publication', lambda conn: False)
     monkeypatch.setattr(readers.store, 'latest_visible_session', lambda conn: SESSION)
     monkeypatch.setattr(readers.legacy_readiness, 'latest_snapshot', lambda conn: None)
     assert readers.status_snapshot(object()) == (SESSION, None)
