@@ -743,7 +743,7 @@ class GuardedExecutionBroker(ExecutionBroker):
             return
         owned = submission_group.owner(commands[0].client_key)
         if owned is None or any(submission_group.owner(c.client_key) is not owned
-                or c.side is not Side.BUY or c.notional is None for c in commands):
+                or c.side is not Side.BUY for c in commands):
             return
         async def rules_for(command):
             return await self._inner.asset_rules(instrument=command.instrument)
@@ -910,7 +910,7 @@ class GuardedExecutionBroker(ExecutionBroker):
 
         try:
             async with AsyncExitStack() as scope:
-                parallel_inputs = not self._live and notional is not None and submission_group.member(client_key)
+                parallel_inputs = not self._live and side is Side.BUY and submission_group.member(client_key)
                 if not parallel_inputs:
                     await scope.enter_async_context(self.submission_lock)
                 if submission_group.stopped(client_key):
@@ -1185,16 +1185,19 @@ class GuardedExecutionBroker(ExecutionBroker):
             from sentinel.execution import submission_group
             if submission_group.stopped(client_key):
                 raise OrderEvidenceNotReady("independent submission stopped before funding")
+        async def current_purchase_account():
+            if (funding_lock is not None and self.supports_sizing_asset_batch
+                    and submission_group.known_unsent(client_key)):
+                return await self._current_reserved_account(client_key)
+            return await self.account_snapshot()
+
         if notional is not None:
             from sentinel.execution.contract import available_purchase_cash
             from sentinel.execution.market_buy_policy import MARKET_BUY_HEADROOM
             from sentinel.execution.numeric import exact_decimal
             from fractions import Fraction
             try:
-                if funding_lock is not None and self.supports_sizing_asset_batch and submission_group.known_unsent(client_key):
-                    account = await self._current_reserved_account(client_key)
-                else:
-                    account = await self.account_snapshot()
+                account = await current_purchase_account()
                 estimate = exact_decimal(Fraction(notional) + Fraction(MARKET_BUY_HEADROOM))
                 spendable = available_purchase_cash(account)
                 if (account.status.upper() != "ACTIVE" or account.trading_blocked
@@ -1236,7 +1239,7 @@ class GuardedExecutionBroker(ExecutionBroker):
                     raise ValueError('executable quote names another instrument or evidence type')
                 if instrument.security_id not in quote.prices:
                     raise OpeningPriceNotReady('fresh executable quote is not available')
-                account = await self.account_snapshot()
+                account = await current_purchase_account()
                 # Funding does not assume a favourable fill or unsettled proceeds.
                 from sentinel.execution.contract import available_purchase_cash
                 from sentinel.execution.market_buy_policy import estimated_market_buy_cost
@@ -1268,6 +1271,8 @@ class GuardedExecutionBroker(ExecutionBroker):
             except Exception as exc:
                 raise PreTransportAuthorityRefused(
                     'increase quote or affordability unavailable before transport: ' + type(exc).__name__) from exc
+            finally:
+                self._reserved_account_book = None
         self._require_issuer_admission(client_key=client_key,
             instrument=instrument, side=side, quantity=quantity, order_terms=order_terms, notional=notional)
         if self._live:

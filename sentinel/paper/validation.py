@@ -455,8 +455,9 @@ def _market_buy_candidate_or_refuse(conn, *, plan, projection, deployment,
     if candidate is None:
         raise OrderEvidenceNotReady("market BUY lacks its exact unresolved command")
     if reservation is not None:
-        from .market_reservations import member
-        if (notional is None or reservation["members"].get(client_key) != member(candidate)
+        from sentinel.execution.market_reservation_record import member_matches, principal
+        facts = reservation['members'].get(client_key)
+        if (facts is None or not member_matches(candidate, facts)
                 or reservation["plan"] != plan.fingerprint()
                 or reservation["projection"] != projection.fingerprint()
                 or reservation["deployment"] != deployment.to_dict()):
@@ -470,6 +471,11 @@ def _market_buy_candidate_or_refuse(conn, *, plan, projection, deployment,
             or candidate.order_terms != order_terms or order_terms != OrderTerms()
             or candidate.broker_order_id is not None or candidate.filled_quantity != 0):
         raise PaperActivationRefused("pending market BUY differs from the exact durable command")
+    if reservation is not None:
+        from sentinel.execution.market_buy_policy import MARKET_BUY_HEADROOM
+        from sentinel.execution.guarded import InsufficientPurchaseCash
+        if Fraction(estimate) > Fraction(principal(facts)) + Fraction(MARKET_BUY_HEADROOM):
+            raise InsufficientPurchaseCash('current purchase estimate exceeds its reserved allocation')
     from sentinel.execution import fractional_progress
     if fractional_progress.is_fractional(projection):
         progress = fractional_progress.derive(conn, projection=projection,

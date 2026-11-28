@@ -107,14 +107,15 @@ def _commands(conn, bound, *, plan_id=None):
     if {c.side for c in commands} == {Side.BUY, Side.SELL}:
         from sentinel.core.decision import DEFENSIVE_SECURITY_ID
         from sentinel.execution import market_reservation_record
-        from sentinel.paper.market_reservations import member
+        from sentinel.execution.market_reservation_record import member_matches
         purchases = [c for c in commands if c.side is Side.BUY]
         if (len(purchases) != 1 or purchases[0].security_id != DEFENSIVE_SECURITY_ID
-                or purchases[0].notional is None or len(market_plans) != 1):
+                or len(market_plans) != 1):
             return None
         basis = market_reservation_record.read(conn, purchases[0].identity.plan_id)
         if (not basis or basis["deployment"] != purchases[0].identity.deployment.to_dict()
-                or basis["members"] != {purchases[0].client_key: member(purchases[0])}
+                or set(basis["members"]) != {purchases[0].client_key}
+                or not member_matches(purchases[0], basis["members"][purchases[0].client_key])
                 or not {c.client_key for c in commands if c.side is Side.SELL} <= set(basis["sales"])):
             return None
     return sorted(facts, key=lambda f: f["client_key"])
@@ -195,14 +196,18 @@ def recorded_market_working(conn, *, account, now, plan_id):
             or native.get("cash") != decimal_text(cash)
             or native.get("buying_power") != decimal_text(power)):
         return None
-    if cash - power > 1 and all(o["side"] == "BUY" and o.get("notional") for o in commands):
+    from sentinel.execution import market_reservation_record
+    basis = market_reservation_record.read(conn, plan_id)
+    if cash - power > 1 and all(o["side"] == "BUY" for o in commands) and (
+            all(o.get("notional") for o in commands) or basis is not None):
         # A fixed-dollar basket can be valued exactly. Only the funded-basket
         # receipt can attribute its hold; generic working orders cannot.
         return None
     if any(o["side"] == "SELL" for o in commands):
         # A sale cannot explain a buying-power hold. In a mixed sleeve sweep
         # only the BIL order's unfilled dollars can explain a discrepancy.
-        unfilled = sum((Fraction(o["notional"]) - Fraction(o["filled_quantity"])
+        unfilled = sum((Fraction(market_reservation_record.principal(basis['members'][o['client_key']]))
+                        - Fraction(o["filled_quantity"])
                         * Fraction(o["filled_average_price"] or "0")
                         for o in commands if o["side"] == "BUY"), Fraction(0))
         if Fraction(cash) - Fraction(power) > max(0, unfilled) + 1:

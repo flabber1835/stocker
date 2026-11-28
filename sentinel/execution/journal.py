@@ -536,6 +536,7 @@ def _assert_economics_unchanged(cur, command: Command) -> None:
 
 def reserve_planned_commands(conn, commands) -> None:
     """Stage original PLANNED identities in the caller's funding transaction."""
+    from sentinel.execution.contract import OrderTerms
     if not commands:
         raise ValueError("an empty order group cannot reserve cash")
     first = commands[0].identity
@@ -548,7 +549,8 @@ def reserve_planned_commands(conn, commands) -> None:
     for command in commands:
         if (command.identity.deployment != first.deployment or command.identity.plan_id != first.plan_id
                 or command.state is not CommandState.PLANNED or command.side is not Side.BUY
-                or command.notional is None):
+                or command.order_terms != OrderTerms()
+                or (command.quantity is not None and command.quantity != command.quantity.to_integral_value())):
             raise ValueError("cash reservations require original planned purchases on one account and plan")
         row = existing.get(command.client_key)
         if row is None:

@@ -22,8 +22,10 @@ from tests.sentinel.test_order_terms_schema import _compiled
 
 @pytest.mark.parametrize("fault", ["", "partial", "missing-filled", "foreign", "duplicate", "larger-gap", "partial-wrong",
                                    "unknown", "replaced", "wrong-symbol", "blocked", "moving", "damaged-journal",
-                                   "late-hold", "late-settled", "late-foreign", "late-block", "late-excess", "after-close"])
-def test_native_hold_during_funded_dispatch(database, subject, monkeypatch, fault):
+                                   "late-hold", "late-settled", "late-foreign", "late-block", "late-excess", "after-close",
+                                   "cancelled", "rejected"])
+@pytest.mark.parametrize('denomination', ['dollar', 'mixed', 'whole'])
+def test_native_hold_during_funded_dispatch(database, subject, monkeypatch, fault, denomination):
     for key, value in {**MARKET_ENV, local_paper.MODE_ENV: local_paper.MODE, local_paper.ACCOUNT_ENV: "PATEST",
                        "SENTINEL_PAPER_BUY_POLICY": FRACTIONAL_MODE, "ALPACA_BASE_URL":"https://paper-api.alpaca.markets"}.items():
         monkeypatch.setenv(key, value)
@@ -40,6 +42,13 @@ def test_native_hold_during_funded_dispatch(database, subject, monkeypatch, faul
     from tests.sentinel import test_market_reservations
     monkeypatch.setattr(test_market_reservations, "DEPLOY", deployment)
     first, working, pending = (command(plan, symbol, amount="20") for symbol in ("FIRST", "OPEN", "LATER"))
+    subject['projection'].opening_sizing['purchases'] = {
+        c.security_id: {'budget': '21'} for c in (first, working, pending)}
+    subject['projection'].target_basket = {c.security_id: D(0) for c in (first, working, pending)}
+    if denomination != 'dollar':
+        working = replace(working, notional=None, quantity=D(2))
+    if denomination == 'whole':
+        first, pending = (replace(c, notional=None, quantity=D(2)) for c in (first, pending))
     with journal.writer_lock(database, recovery_only=True):
         enroll(database, (first, working, pending), subject,
                replace(book(), account_identity=replace(book().account_identity, account_id="PATEST")))
@@ -59,11 +68,14 @@ def test_native_hold_during_funded_dispatch(database, subject, monkeypatch, faul
 
     def row(c, state, quantity, price):
         return dict(id="id-"+c.security_id, client_order_id=c.client_key, asset_id=c.instrument.broker_id,
-            symbol=c.instrument.symbol, side="buy", qty=None, notional="20", filled_qty=quantity,
+            symbol=c.instrument.symbol, side="buy", qty=str(c.quantity) if c.quantity is not None else None,
+            notional=str(c.notional) if c.notional is not None else None, filled_qty=quantity,
             filled_avg_price=price, status=state, submitted_at=now.isoformat(), type="market",
             order_class="simple", time_in_force="day", extended_hours=False)
     native_open = [row(working, "new", "0", None)]
     native_closed = [row(first, "filled", "2", "10")]
+    if fault in {'cancelled', 'rejected'}:
+        native_closed[0]['status'] = 'canceled' if fault == 'cancelled' else 'rejected'
     if fault == "missing-filled":
         native_closed.clear()
     if fault in ("foreign", "late-foreign"):
@@ -133,7 +145,7 @@ def test_native_hold_during_funded_dispatch(database, subject, monkeypatch, faul
         assert proof is None and recorded["cash"] == recorded["buying_power"] == 80
         assert model.alpaca_account_row(available=True, expected_account_id="PATEST", **recorded).status == model.OK
         return
-    if fault not in ("", "partial", "late-hold"):
+    if fault not in ("", "partial", "late-hold", 'cancelled', 'rejected'):
         assert proof is None
         assert model.alpaca_account_row(available=True,expected_account_id="PATEST",**recorded).status == model.FAIL
         return
@@ -149,6 +161,8 @@ def test_native_hold_during_funded_dispatch(database, subject, monkeypatch, faul
     account_row = next(row for row in rows if row.key=="alpaca_account")
     assert not any(e.startswith("operator account:") for e in errors), errors
     assert account_row.status == model.OK and "freshly matched native MARKET/DAY" in account_row.detail, account_row.detail
+    if fault in {'cancelled', 'rejected'}:
+        return
     with journal.writer_lock(database, recovery_only=True):
         for c in (first, working):
             transition(database, replace(c,state=S.ACKNOWLEDGED,broker_order_id="id-"+c.security_id),
@@ -164,11 +178,11 @@ def test_terminal_native_evidence_falsifier(database, subject, monkeypatch):
         'if ({o.client_key for o in terminal} != missing or len(terminal) != len(missing)',
         'if (False'))
     with pytest.raises(AssertionError):
-        test_native_hold_during_funded_dispatch(database, subject, monkeypatch, "missing-filled")
+        test_native_hold_during_funded_dispatch(database, subject, monkeypatch, "missing-filled", 'dollar')
 
 
 def test_newly_appearing_hold_falsifier(database, subject, monkeypatch):
     monkeypatch.setattr(account_status, "_observation", _compiled(account_status._observation,
         "if first_gap <= 1 or dollar_proof is not None:", "if dollar_proof is not None:"))
     with pytest.raises(AssertionError):
-        test_native_hold_during_funded_dispatch(database, subject, monkeypatch, "late-hold")
+        test_native_hold_during_funded_dispatch(database, subject, monkeypatch, "late-hold", 'dollar')

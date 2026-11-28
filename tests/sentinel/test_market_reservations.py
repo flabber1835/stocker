@@ -421,7 +421,7 @@ def test_recovery_routes_only_current_observed_work_and_original_window(database
 
 def test_native_hold_falsifier_detects_removed_attribution(database, subject, monkeypatch):
     monkeypatch.setattr(funding, "prove", _compiled(funding.prove,
-        "if abs(gap) > 1 and abs(gap - holds) > 1:", "if False:"))
+        "if abs(gap) > 1 and not holds - 1 <= gap <= holds + share_holds + 1:", "if False:"))
     with pytest.raises(pytest.fail.Exception, match="DID NOT RAISE"):
         test_reserved_restart_checks_current_native_cash_and_all_working_orders(database, subject, "partial_hold")
 

@@ -1,4 +1,4 @@
-"""Fixed-dollar PAPER purchases funded together by a single reconciled balance."""
+"""PAPER purchase amounts funded together by a single reconciled balance."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
@@ -11,6 +11,7 @@ from sentinel.execution.contract import OrderTerms, Side
 from sentinel.execution.guarded import BrokerAuthorityRefused, OrderEvidenceNotReady
 from sentinel.execution.fractional_progress import PostingFunds
 from sentinel.execution.market_buy_policy import MARKET_BUY_HEADROOM
+from sentinel.execution.market_reservation_record import member, member_matches, principal
 from sentinel.execution.numeric import decimal_text, exact_decimal
 from sentinel.execution.protected_funding import _activity_identity, _assert_available_account, _require_writer
 from sentinel.execution.states import CommandState as S, IN_FLIGHT
@@ -30,14 +31,6 @@ class VerifiedFillCash:
     cursor: str | None = None
     through: datetime | None = None
     terminal: dict = field(default_factory=dict)
-
-
-def member(command):
-    if (command.side is not Side.BUY or command.quantity is not None or command.notional is None
-            or command.order_terms != OrderTerms() or not command.instrument.broker_id):
-        raise PaperActivationRefused("dollar reservation requires a fixed native MARKET/DAY purchase")
-    return {"security_id": command.security_id, "broker_id": command.instrument.broker_id,
-            "symbol": command.instrument.symbol, "notional": decimal_text(command.notional)}
 
 
 def load(conn, plan):
@@ -96,7 +89,25 @@ def reserve(conn, commands, *, plan, projection, deployment, reconciliation, fun
             or not observation.is_complete or not deployment.matches_account(observation.account_identity)
             or not reconciliation.transport_ready or not reconciliation.observation_id):
         raise OrderEvidenceNotReady("PAPER dollar reservations require complete, current account evidence")
-    members = {c.client_key: member(c) for c in commands}
+    from sentinel.execution import fractional_progress
+    progress = (fractional_progress.derive(conn, projection=projection, deployment=deployment)
+                if any(c.notional is None for c in commands) else None)
+    remaining = Fraction(funds.cash_ceiling)
+    members, ceilings = {}, {}
+    for c in commands:
+        amount = c.notional
+        if amount is None:
+            budget = progress.budgets.get(c.security_id)
+            amount = (fractional_progress.purchase_notional(budget) if budget is not None else None)
+            amount = (fractional_progress.funded_notional(amount, exact_decimal(remaining))
+                      if amount is not None else None)
+            if amount is None:
+                raise OrderEvidenceNotReady('whole-share reservation lacks remaining funded allocation')
+        members[c.client_key] = member(c, cash_principal=amount)
+        ceilings[c.client_key] = decimal_text(exact_decimal(remaining))
+        remaining -= Fraction(amount) + Fraction(MARKET_BUY_HEADROOM)
+    if remaining < 0:
+        raise OrderEvidenceNotReady("dollar reservations plus headroom exceed proven cash")
     if (len(members) != len(commands) or len({c.security_id for c in commands}) != len(commands)
             or len({c.instrument.broker_id for c in commands}) != len(commands)
             or any(c.state is not S.PLANNED or c.identity.plan_id != plan.plan_id
@@ -105,7 +116,8 @@ def reserve(conn, commands, *, plan, projection, deployment, reconciliation, fun
         raise PaperActivationRefused("dollar reservation contains an ineligible or duplicate purchase")
     durable = {c.client_key: c for c in journal.load_commands(conn, deployment, plan_id=plan.plan_id)}
     if any(c.client_key not in durable or durable[c.client_key].state is not S.PLANNED
-           or durable[c.client_key].identity != c.identity or member(durable[c.client_key]) != member(c)
+           or durable[c.client_key].identity != c.identity
+           or not member_matches(durable[c.client_key], members[c.client_key])
            for c in commands):
         raise PaperActivationRefused("reservation does not match its durable planned commands")
     if sells:
@@ -115,13 +127,6 @@ def reserve(conn, commands, *, plan, projection, deployment, reconciliation, fun
             raise OrderEvidenceNotReady("partial BIL reservation lacks owned reduction evidence")
     elif journal.in_flight_commands(conn, deployment) or any(o.is_working for o in observation.orders):
         raise OrderEvidenceNotReady("new dollar reservations require a quiescent account")
-    remaining = Fraction(funds.cash_ceiling)
-    ceilings = {}
-    for c in commands:
-        ceilings[c.client_key] = decimal_text(exact_decimal(remaining))
-        remaining -= Fraction(c.notional) + Fraction(MARKET_BUY_HEADROOM)
-    if remaining < 0:
-        raise OrderEvidenceNotReady("dollar reservations plus headroom exceed proven cash")
     prior = load(conn, plan)
     if prior and any(k in durable and (durable[k].state in IN_FLIGHT or durable[k].state is S.PLANNED)
                      for k in prior["members"]):
@@ -146,7 +151,7 @@ def _commands(conn, *, basis, plan, projection, deployment):
         raise PaperActivationRefused("reserved purchase belongs to another account, plan or projection")
     commands = {c.client_key: c for c in journal.load_commands(conn, deployment, plan_id=plan.plan_id)}
     for key, facts in basis["members"].items():
-        if key not in commands or member(commands[key]) != facts:
+        if key not in commands or not member_matches(commands[key], facts):
             raise PaperActivationRefused("saved dollar reservation differs from its durable command")
     allowed = set(basis["members"]) | set(basis["sales"])
     for c in journal.in_flight_commands(conn, deployment):
@@ -454,14 +459,16 @@ async def prove(conn, *, basis, plan, projection, deployment, broker, account, a
         raise ReservationBookChanged("fresh cash does not match the reserved account and posted purchases")
     # The bank may already have withheld part of a known working order. Reserve every
     # unfilled dollar locally regardless; never add such holds back to buying power.
-    holds = sum((Fraction(o.notional) + debits.get(k, 0) for k, o in orders.items() if o.is_working and o.side is Side.BUY),
-                Fraction(0))
+    holds = sum((max(Fraction(0), Fraction(o.notional) + debits.get(k, 0))
+                 for k, o in orders.items() if o.is_working and o.side is Side.BUY and o.notional is not None), Fraction(0))
+    share_holds = sum((max(Fraction(0), Fraction(principal(basis['members'][k])) + debits.get(k, 0))
+                      for k, o in orders.items() if o.is_working and o.side is Side.BUY and o.notional is None), Fraction(0))
     gap = Fraction(account.cash) - Fraction(account.buying_power)
-    if abs(gap) > 1 and abs(gap - holds) > 1:
+    if abs(gap) > 1 and not holds - 1 <= gap <= holds + share_holds + 1:
         raise ReservationBookChanged("unexplained native buying-power hold on reserved account")
-    outstanding = sum((Fraction(c.notional) + Fraction(MARKET_BUY_HEADROOM) + debits.get(k, 0)
+    outstanding = sum((max(Fraction(0), Fraction(principal(basis['members'][k])) + Fraction(MARKET_BUY_HEADROOM) + debits.get(k, 0))
                        for k, c in commands.items() if k in basis["members"]), Fraction(0))
-    estimate = Fraction(candidate.notional) + Fraction(MARKET_BUY_HEADROOM)
+    estimate = Fraction(principal(basis['members'][candidate_key])) + Fraction(MARKET_BUY_HEADROOM)
     if (outstanding > Fraction(account.cash) - Fraction(funds.reserved_debit)
             or estimate > Fraction(account.buying_power)):
         raise OrderEvidenceNotReady("reserved purchases exceed current spendable cash or buying power")

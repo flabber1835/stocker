@@ -1,0 +1,21 @@
+{
+  "predecessor": "4e4c82b8caf4acb531c9c3777b1c1998201175ed",
+  "modules": {
+    "paper/validation.py": {
+      "before": "abdc32bb5a0c9817f8e70d98d61cc159364157dde91e3bead91332f07ebd488e",
+      "after": "16f154d04a750e59f0816f954140d2aadf651def44389765d2b53fe0bc31c1dd",
+      "edits": [
+        [
+          457,
+          460,
+          "        from .market_reservations import member\n        if (notional is None or reservation[\"members\"].get(client_key) != member(candidate)\n"
+        ],
+        [
+          473,
+          478,
+          ""
+        ]
+      ]
+    }
+  }
+}

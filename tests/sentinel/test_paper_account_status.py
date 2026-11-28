@@ -637,7 +637,8 @@ def test_fractional_sales_match_every_native_order_before_explaining_working_exi
 
 
 @pytest.mark.parametrize("fault", [None, "missing_basis", "wrong_bil_amount", "unrelated_sale", "excess_hold"])
-def test_staged_bil_and_working_sale_require_exact_reservation_and_buying_power(db, monkeypatch, fault):
+@pytest.mark.parametrize('whole', [False, True])
+def test_staged_bil_and_working_sale_require_exact_reservation_and_buying_power(db, monkeypatch, fault, whole):
     from sentinel.core.decision import DEFENSIVE_SECURITY_ID
     from sentinel.execution import market_buy_policy, market_reservation_record
     from sentinel.paper.market_reservations import member
@@ -649,11 +650,11 @@ def test_staged_bil_and_working_sale_require_exact_reservation_and_buying_power(
     sale = resting(db, f, order_terms=OrderTerms(), side=Side.SELL, quantity=D("3.125"), filled=D("0.5"))
     bil = resting(db, f, order_terms=OrderTerms(), security_id=DEFENSIVE_SECURITY_ID, symbol="BIL",
                   asset="44444444-4444-4444-8444-444444444444", native_id="55555555-5555-4555-8555-555555555555",
-                  quantity=None, notional=D("20"))
+                  quantity=D(1) if whole else None, notional=None if whole else D("20"))
     if fault != "missing_basis":
-        enrollment = member(bil)
+        enrollment = member(bil, cash_principal=D(20))
         if fault == "wrong_bil_amount":
-            enrollment["notional"] = "21"
+            enrollment['quantity' if whole else 'notional'] = '21'
         key = "unrelated" if fault == "unrelated_sale" else sale.client_key
         plan = SimpleNamespace(plan_id="plan", effective_session=NOW.date())
         body = {"plan_id": plan.plan_id, "session": NOW.date().isoformat(), "deployment": sale.identity.deployment.to_dict(),

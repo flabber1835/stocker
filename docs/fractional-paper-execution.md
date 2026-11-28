@@ -162,7 +162,10 @@ native buying power. Retain that account, plan and projection evidence through
 restart. Each send still requires current broker authority. Only exact owned
 siblings can explain a broker hold or cash debit. Ambiguity, an unrelated
 order, a changed account or unproved cash movement stops further sends.
-Share-denominated market purchases retain their individual settlement gate.
+Whole-share fallbacks within this fractional policy use the same funded group,
+with their exact share quantity and a separate reserved dollar allocation. The
+legacy whole-share-only market policy retains its individual settlement gate.
+See [the shared reservation contract](parallel-opening-dispatch.md#one-reservation-flow-for-fractional-and-whole-share-fallback-purchases).
 
 When a full exit has BIL as its sole purchase, wait normally for the reductions.
 During the final minute of the authorized opening window one BIL order may use
