@@ -48,7 +48,8 @@ class FractionalVenue(NativeWorkflowAlpaca):
             self.requests["GET " + path] += 1
             equity = self.cash + sum((qty * self.by_id[asset_id]["price"]
                                       for asset_id, qty in self.positions.items()), D(0))
-            reserved = sum((D(order["notional"]) for order in self.orders.values()
+            reserved = sum(((D(order['notional']) if order.get('notional') is not None else
+                             D(order['qty']) * self.by_id[order['asset_id']]['price']) for order in self.orders.values()
                             if order["status"] in {"new", "partially_filled"}), D(0))
             return Response(dict(id=self.account_uuid, account_number=self.account, currency="USD",
                 created_at="2026-02-12T00:00:00Z", cash=str(self.cash), equity=str(equity),

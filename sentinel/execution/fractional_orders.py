@@ -48,7 +48,7 @@ async def choose_live_sale(broker, *, delta, instrument):
     return _whole_sale(_attach_rules(delta, rules))
 
 
-async def choose(broker, *, conn, deployment, projection, delta, instrument):
+async def choose(broker, *, conn, deployment, projection, delta, instrument, reserved=None):
     """Return the concrete amount and any explicit unsellable share residual."""
     try:
         sizing_rules = getattr(broker, "sizing_asset_rules", None)
@@ -65,6 +65,18 @@ async def choose(broker, *, conn, deployment, projection, delta, instrument):
             if delta is None:
                 raise OrderEvidenceNotReady(residual)
         return delta, residual
+    if reserved is not None:
+        if reserved.side is not Side.BUY or reserved.instrument != instrument:
+            raise OrderEvidenceNotReady('reserved purchase changed its native instrument')
+        if reserved.notional is not None:
+            if (not rules.fractionable or delta.notional is None
+                    or reserved.notional > delta.notional):
+                raise OrderEvidenceNotReady('original reservation exceeds the current eligible dollar allocation')
+            return replace(delta, notional=reserved.notional), None
+        if delta.notional is None and delta.quantity != reserved.quantity:
+            raise OrderEvidenceNotReady('original reservation differs from the remaining share obligation')
+        return replace(delta, notional=None, remaining=reserved.quantity,
+            desired=exact_decimal(Fraction(delta.held) + Fraction(reserved.quantity))), None
     if delta.notional is None or rules.fractionable:
         return delta, None
     attempted = [c for c in journal.load_commands(conn, deployment, plan_id=projection.plan_id,

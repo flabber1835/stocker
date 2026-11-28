@@ -141,14 +141,15 @@ def plan_inputs(bound):
     return plan, projection
 
 
-async def dispatch(conn, evidence, fault, clock, monkeypatch, *, recover=False):
+async def dispatch(conn, evidence, fault, clock, monkeypatch, *, recover=False,
+                   inputs=plan_inputs, venue_type=RestingVenue):
     bound = binding.require(conn)
-    plan, projection = plan_inputs(bound)
+    plan, projection = inputs(bound)
     window = calendar.session_window(plan.effective_session)
     instruments = {sid: BrokerInstrument(sid, sid.removeprefix('SEC-'), 'asset-' + sid)
                    for sid in projection.opening_sizing['purchases']}
     assets = {i.symbol: dict(id=i.broker_id, symbol=i.symbol, price=D(100)) for i in instruments.values()}
-    venue = RestingVenue(clock=clock, evidence=evidence, fault=fault, account=bound.broker_account_id,
+    venue = venue_type(clock=clock, evidence=evidence, fault=fault, account=bound.broker_account_id,
                          cash='20000', assets=assets, window=lambda: window)
     inner = AssetIdAlpacaExecutionBroker(api_key='fixture', secret_key='fixture',
         base_url='https://paper-api.alpaca.markets', http_provider=lambda: venue,
@@ -182,6 +183,10 @@ async def dispatch(conn, evidence, fault, clock, monkeypatch, *, recover=False):
 
     async def check(*, account, **candidate):
         basis = market_reservations.load(conn, plan)
+        if basis is None:
+            validation._market_buy_candidate_or_refuse(conn, plan=plan, projection=projection,
+                deployment=bound.identity, observation=await broker.observe(), **candidate)
+            return
         key = candidate['client_key']
         observed = await market_reservations.current_book(conn, binding=bound, expected_account=bound.broker_account_id,
             clock=clock.now, account=account, broker=broker, sweep_due=lambda: False, settled_observation=settled,
@@ -195,6 +200,11 @@ async def dispatch(conn, evidence, fault, clock, monkeypatch, *, recover=False):
 
     broker = GuardedExecutionBroker(inner=inner, grant=grant, guard=ExecutionBrokerGuard(permit, permit, permit),
                                    issuer_admission_check=issuer, market_buy_funding=check)
+    def reserved_keys(rec):
+        basis = market_reservations.load(conn, plan)
+        return (market_reservations.remaining_keys(conn, basis=basis, plan=plan, projection=projection,
+            deployment=bound.identity, reconciliation=rec) if basis else ())
+
     with journal.writer_lock(conn, recovery_only=True):
         if not recover:
             initial_cash = await _broker_cash_state_or_refuse(conn, broker=broker, binding=bound, through=clock.now())
@@ -208,6 +218,7 @@ async def dispatch(conn, evidence, fault, clock, monkeypatch, *, recover=False):
             plan=plan, instruments=instruments, today=plan.effective_session, actions=None, target_projection=projection,
             min_increment=D('0.000000001'), informational_current_book=True, increase_reconciliation_authority=funds,
             buy_admission=issuer, reserve_market_buys=reserve,
+            reserved_market_buy_keys=reserved_keys,
             market_buy_window_open=lambda: clock.now() < window[0] + timedelta(minutes=10))
         return result, venue
 
