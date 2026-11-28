@@ -53,7 +53,7 @@ def _case(monkeypatch):
     new = SimpleNamespace(**{**vars(old), 'source_evidence_sha256': 'n' * 64,
                              'snapshot_id': '2' * 64})
     request = rolling_jobs.PreparationRequest(window=window,
-        expected_publication_version=20, strategy_sha256='s' * 64,
+        expected_publication_version=20, strategy_sha256=digest('selected strategy'),
         dependencies_sha256='d' * 64,
         price_completion_intent={'security_id': SELECTED,
                                  'prior_state_sha256': 'a' * 64})
@@ -97,7 +97,7 @@ def _case(monkeypatch):
                         lambda _conn, candidate, **_kwargs: iter(bars[candidate]))
     monkeypatch.setattr(rolling_jobs, 'status', lambda _conn, _job: {
         'request': rolling_jobs.PreparationRequest(window=window,
-            expected_publication_version=19, strategy_sha256='s' * 64,
+            expected_publication_version=19, strategy_sha256=digest('selected strategy'),
             dependencies_sha256='d' * 64).model_dump(mode='json')})
     monkeypatch.setattr(price_completion, '_checkpoint_proof', lambda *_args: {
         'observation_id': 'obs', 'checkpoint_session': CURSOR,
@@ -231,7 +231,7 @@ def test_after_open_recovery_accepts_only_materialized_conversion_terminal(monke
     target = SimpleNamespace(version=20)
     request = rolling_jobs.PreparationRequest(window=PriceWindow.through(SESSION),
         cursor=date.fromisoformat(CURSOR), expected_publication_version=20,
-        strategy_sha256='s' * 64, dependencies_sha256='d' * 64,
+        strategy_sha256=digest('selected strategy'), dependencies_sha256='d' * 64,
         price_completion_intent={'security_id': SELECTED,
                                  'prior_state_sha256': 'a' * 64})
     monkeypatch.setattr(rolling_daily_checkpoint, 'read', lambda _conn: checkpoint)
