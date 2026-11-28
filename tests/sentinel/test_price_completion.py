@@ -14,6 +14,28 @@ CURSOR = '2026-11-20'
 SELECTED = 'selected-id'
 
 
+def test_prior_day_walk_allows_eight_corrections_and_refuses_ninth(monkeypatch):
+    prior = SimpleNamespace(version=19, previous_version=18, window_end=CURSOR)
+    publications = {19: prior}
+    for version in range(20, 30):
+        publications[version] = SimpleNamespace(
+            version=version, previous_version=version - 1, window_end=SESSION,
+            evidence={'operational_supersession': {'schema': 'edge'}}
+            if version > 20 else {})
+    monkeypatch.setattr(price_completion, '_publication_at',
+                        lambda _conn, version: publications[version])
+
+    assert price_completion._prior_day_publication(None, publications[28], SESSION) is prior
+    with pytest.raises(price_completion.PriceCompletionRefused,
+                       match='PRICE_COMPLETION_PREDECESSOR_CHAIN_INVALID'):
+        price_completion._prior_day_publication(None, publications[29], SESSION)
+
+    publications[24].evidence = {}
+    with pytest.raises(price_completion.PriceCompletionRefused,
+                       match='PRICE_COMPLETION_PREDECESSOR_CHAIN_INVALID'):
+        price_completion._prior_day_publication(None, publications[28], SESSION)
+
+
 def _bar(sid, close=10., signal=10.):
     return CanonicalBar(security_id=sid, session=date.fromisoformat(SESSION),
         ticker=sid, close_signal=signal, close_unadjusted=close,

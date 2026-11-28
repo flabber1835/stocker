@@ -38,14 +38,24 @@ def _publication_at(conn, version):
 
 def _prior_day_publication(conn, previous, session):
     """Walk the bounded same-session correction chain to its prior-day root."""
+    from sentinel.feed import operational_snapshot
+
     cursor = previous
-    for _ in range(9):
-        if cursor.window_end != session:
-            return cursor
+    corrections = 0
+    while cursor.window_end == session:
         if cursor.previous_version is None:
-            break
-        cursor = _publication_at(conn, cursor.previous_version)
-    _refuse('PRICE_COMPLETION_PREDECESSOR_CHAIN_INVALID')
+            _refuse('PRICE_COMPLETION_PREDECESSOR_CHAIN_INVALID')
+        predecessor = _publication_at(conn, cursor.previous_version)
+        if predecessor.version >= cursor.version:
+            _refuse('PRICE_COMPLETION_PREDECESSOR_CHAIN_INVALID')
+        if predecessor.window_end == session:
+            if cursor.evidence.get('operational_supersession') is None:
+                _refuse('PRICE_COMPLETION_PREDECESSOR_CHAIN_INVALID')
+            corrections += 1
+            if corrections > operational_snapshot.MAX_SAME_SESSION_CORRECTION_EDGES:
+                _refuse('PRICE_COMPLETION_PREDECESSOR_CHAIN_INVALID')
+        cursor = predecessor
+    return cursor
 
 
 def _shadow_record(conn, *, observation_id, session, state_sha256, record_sha256,

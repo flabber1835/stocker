@@ -127,10 +127,8 @@ def select_recovery(conn, *, session, previous_version, cursor, prior_state_sha2
         "SELECT p.version,p.previous_version,p.run_id,p.window_start,p.window_end,"
         "p.evidence,p.published_at FROM sentinel_corpus_publications p "
         "WHERE p.window_end=%s AND p.version>%s "
-        "AND p.evidence ? 'operational_recovery' ORDER BY p.version DESC LIMIT 9",
+        "AND p.evidence ? 'operational_recovery' ORDER BY p.version DESC LIMIT 1",
         (session, previous_version)).fetchall()
-    if len(rows) > 8:
-        raise InputsUnavailable('AMBIGUOUS_CURRENT_INFORMATION_RECOVERY:' + session)
     for row in rows:
         pub = publication.Publication(int(row[0]), row[1], str(row[2]) if row[2] else None,
                                       str(row[3]), str(row[4]), row[5])
@@ -155,9 +153,8 @@ def select(conn, *, session, previous_version):
     from sentinel.feed.rolling_contract import digest
     from sentinel.strategy import production_strategy
     opened, _ = calendar.session_window(calendar.next_session(session))
-    # A corrected current source can itself gain later complete merger terms.
-    # Bound the audit traversal, then authenticate every edge to one unique tip.
-    max_corrections = 8
+    # Include the original publication and each permitted correction edge.
+    max_publications = operational_snapshot.MAX_SAME_SESSION_CORRECTION_EDGES + 1
     rows = conn.execute(
         "SELECT p.version,p.previous_version,p.run_id,p.window_start,p.window_end,p.evidence,p.published_at "
         "FROM sentinel_corpus_publications p "
@@ -167,8 +164,8 @@ def select(conn, *, session, previous_version):
         "AND p.published_at >= %s "
         "AND j.request->>'strategy_sha256'=%s ORDER BY p.version LIMIT %s",
         (session, previous_version, shadow_runtime.publication_not_before(session),
-         digest(production_strategy()[1]), max_corrections + 1)).fetchall()
-    if len(rows) > max_corrections:
+         digest(production_strategy()[1]), max_publications + 1)).fetchall()
+    if len(rows) > max_publications:
         raise InputsUnavailable(f'AMBIGUOUS_DATED_PUBLICATION:{session}')
     candidates = []
     for row in rows:

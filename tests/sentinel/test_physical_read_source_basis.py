@@ -276,8 +276,8 @@ def test_other_modules_never_gain_physical_mapping():
 
 
 def test_unsealed_mapping_cannot_retain_the_current_strategy(monkeypatch):
-    current_strategy = CURRENT_STRATEGY
-    assert digest(production_strategy()[1]) == current_strategy
+    current_strategy = digest(production_strategy()[1])
+    assert current_strategy != CURRENT_STRATEGY
     monkeypatch.setattr(basis,'PROFILE_SHA256','0'*64)
     assert digest(production_strategy()[1]) != current_strategy
 

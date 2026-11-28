@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from functools import lru_cache
 
 
 BASE_REVISION = '2adeda3b18e9323827e9d12e8782034c3ecc3e55'
@@ -9,6 +10,15 @@ BASE_STRATEGY = '421a1697353ced9bdb0efba82150e900265c8f1bb7e296dbb7f6423b40a6cc8
 BASE_DATA_SEMANTICS = '4e0527eb06780b744fefeadc47e2b18c2cdaacfa77ffa24946a569c5e59b0b1b'
 CURRENT_STRATEGY = 'dd92db0ef465e62b3d8e18d1b70d562a611c3c4efe67528f48a87ad143ccc13e'
 CURRENT_DATA_SEMANTICS = 'c9ea97a11425abc316466f6397fe03cdd881a2c2c979d8ba7eefeb751185bcb9'
+ROOT_CAUSE_BASE_REVISION = '1b4bcbfc7587927b7dd8a098315a65802dd7691e'
+ROOT_CAUSE_CHANGED_COMPILERS = frozenset({
+    'sentinel.core.kernel', 'sentinel.core.session',
+    'sentinel.core.window_continuity', 'sentinel.core.window_material',
+    'sentinel.feed.alpaca_observation', 'sentinel.feed.operational_snapshot',
+    'sentinel.feed.rolling_builder',
+})
+_ROOT_CAUSE_FIXTURE = Path(__file__).with_name('root-cause-1b4bcbc-economic-successor.json')
+_ROOT_CAUSE_FIXTURE_SHA = '169254eee95ed024ba70d3d6d5e5485aa1abbc20fff10dd273fb0cb5692428bb'
 CHANGED_COMPILERS = frozenset({
     'sentinel.core.window_continuity', 'sentinel.execution.reconcile',
     'sentinel.feed.operational_snapshot',
@@ -22,6 +32,37 @@ _PAPER_FIXTURE_SHA = 'c76f5cee6d30e2e37cc40159afa5c84a074aa646b363dd2fd5f4505a2d
 
 def _sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _root_cause_fixture():
+    raw = _ROOT_CAUSE_FIXTURE.read_bytes()
+    assert _sha(raw) == _ROOT_CAUSE_FIXTURE_SHA
+    value = json.loads(raw)
+    assert value['schema'] == 'sentinel.root-cause-economic-successor/1'
+    assert value['base_revision'] == ROOT_CAUSE_BASE_REVISION
+    assert set(value['files']) == ROOT_CAUSE_CHANGED_COMPILERS
+    return value['files']
+
+
+def prior_root_cause(module, raw):
+    """Select the exact pre-PR economic source without changing older fixtures."""
+    if module not in ROOT_CAUSE_CHANGED_COMPILERS:
+        return raw
+    record = _root_cause_fixture()[module]
+    if _sha(raw) == record['before_sha256']:
+        return raw
+    assert _sha(raw) == record['after_sha256'], 'unreviewed root-cause economic source'
+    for edit in reversed(record['edits']):
+        before, after = edit['before'].encode(), edit['after'].encode()
+        assert before != after and raw.count(after) == 1
+        raw = raw.replace(after, before, 1)
+    assert _sha(raw) == record['before_sha256'], 'root-cause predecessor differs'
+    return raw
+
+
+def prior_root_cause_reader(read):
+    return lambda name: prior_root_cause(name, read(name))
 
 
 def predecessor(module, raw):
@@ -75,5 +116,6 @@ def _reverse(module, raw, *, path, fixture_sha, kind, members):
 
 def predecessor_reader(read):
     """Keep historical architecture checks on their original exact compiler set."""
-    previous = {name: predecessor(name, read(name)) for name in CHANGED_COMPILERS}
-    return lambda name: previous[name] if name in previous else _before_sealed_read(name, read(name))
+    historical = prior_root_cause_reader(read)
+    previous = {name: predecessor(name, historical(name)) for name in CHANGED_COMPILERS}
+    return lambda name: previous[name] if name in previous else _before_sealed_read(name, historical(name))

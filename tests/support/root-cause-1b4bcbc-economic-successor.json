@@ -1,0 +1,192 @@
+{
+  "schema": "sentinel.root-cause-economic-successor/1",
+  "base_revision": "1b4bcbfc7587927b7dd8a098315a65802dd7691e",
+  "files": {
+    "sentinel.core.kernel": {
+      "before_sha256": "e8e88d78bc421462f2092252acdae3e28b727f59942f4ccfe33a8f3badcbd64c",
+      "after_sha256": "4cec7092586022ea4f8fd4073e381b60379738b81d62de0b36dd7f142a98c081",
+      "edits": [
+        {
+          "before": "    _path_dependent_security_ids,\n    _period_return,\n",
+          "after": "    _path_dependent_security_ids,\n    _price_dependent_security_ids,\n    _period_return,\n"
+        },
+        {
+          "before": "\ndef advance_session(\n",
+          "after": "\ndef _retained_state_inputs(feed, last_known, wealth_core, pending, median5_state,\n                           running_identity):\n    \"\"\"Bound the new state without rewriting historical restart images.\"\"\"\n    from sentinel.core import window_policy\n\n    retained = _path_dependent_security_ids(wealth_core, pending)\n    marks = retained\n    excluded = set()\n    if window_policy.enabled(running_identity):\n        marks = _price_dependent_security_ids(wealth_core, pending)\n        retained = marks | set((median5_state or {}).get('selected', ()))\n        excluded = set(wealth_core.get('security_cooldowns') or {}) - retained\n    return (_feed_to_dict(feed, retained, excluded_security_ids=excluded),\n            _bounded_last_known(last_known, marks))\n\n\ndef advance_session(\n"
+        },
+        {
+          "before": "    pending_state = [item.to_dict() for item in pending]\n    protected = _path_dependent_security_ids(wealth_core, pending_state)\n    return SessionState(\n",
+          "after": "    pending_state = [item.to_dict() for item in pending]\n    feed_image, last_known_image = _retained_state_inputs(\n        feed, last_known, wealth_core, pending_state, median5_state, running_identity)\n    return SessionState(\n"
+        },
+        {
+          "before": "        ledger=ledger.to_dict(),\n        last_known=_bounded_last_known(last_known, protected),\n        feed=_feed_to_dict(feed, protected),\n        controller=controller_state,\n",
+          "after": "        ledger=ledger.to_dict(),\n        last_known=last_known_image,\n        feed=feed_image,\n        controller=controller_state,\n"
+        }
+      ]
+    },
+    "sentinel.core.session": {
+      "before_sha256": "c853d831f23ea87deb2aaebd8b504a1b02ab5aba81d3f8d512bd0a392e8665ee",
+      "after_sha256": "00d3e7243fe09c31a2ed88ec43357518b98bd82576d247710260bb055950fa72",
+      "edits": [
+        {
+          "before": "                                 pending: Sequence[Mapping]) -> set[str]:\n    \"\"\"Security anchors/cached marks whose next transition can still matter.\"\"\"\n    protected: set[str] = set()\n",
+          "after": "                                 pending: Sequence[Mapping]) -> set[str]:\n    \"\"\"Retained identities, including cooldown-only no-reentry memory.\"\"\"\n    protected = _price_dependent_security_ids(wealth_core, pending)\n    protected.update(str(sid) for sid in (wealth_core.get(\"security_cooldowns\") or {})\n                     if str(sid))\n    return protected\n\n\ndef _price_dependent_security_ids(wealth_core: Mapping,\n                                  pending: Sequence[Mapping]) -> set[str]:\n    \"\"\"Economic state that needs a published price history and signal anchor.\"\"\"\n    protected: set[str] = set()\n"
+        },
+        {
+          "before": "    for field_name in (\n            \"security_cooldowns\", \"unresolved_terminals\",\n            \"sessions_since_valid_mark\", \"terminal_pending_sessions\",\n",
+          "after": "    for field_name in (\n            \"unresolved_terminals\",\n            \"sessions_since_valid_mark\", \"terminal_pending_sessions\",\n"
+        },
+        {
+          "before": "\ndef _feed_to_dict(feed: Feed, protected_security_ids: set[str]) -> dict:\n    return _bounded_feed_dict({\n",
+          "after": "\ndef _feed_to_dict(feed: Feed, protected_security_ids: set[str],\n                  *, excluded_security_ids: set[str] | None = None) -> dict:\n    excluded = excluded_security_ids or set()\n    return _bounded_feed_dict({\n"
+        },
+        {
+          "before": "        # copying the full cross-section a second time before that boundary.\n        \"series\": {sid: vars(s) for sid, s in sorted(feed.series.items())}},\n        protected_security_ids)\n",
+          "after": "        # copying the full cross-section a second time before that boundary.\n        \"series\": {sid: vars(s) for sid, s in sorted(feed.series.items())\n                   if sid not in excluded}},\n        protected_security_ids)\n"
+        }
+      ]
+    },
+    "sentinel.core.window_continuity": {
+      "before_sha256": "bacdcb3138389b94fc84eb853d2fe6df2fe276d29ea795d8ef848af8c2847dbd",
+      "after_sha256": "7db94da806f7c194eb9bfd46a05b6458d505f3b81f65e2868a678dba5119bbb5",
+      "edits": [
+        {
+          "before": "from sentinel.core.rolling_reader import RollingPriceReader\nfrom sentinel.feed import calendar, rolling_store\n",
+          "after": "from sentinel.core.rolling_reader import RollingPriceReader\nfrom sentinel.core.session import _price_dependent_security_ids\nfrom sentinel.feed import calendar, rolling_store\n"
+        },
+        {
+          "before": "\ndef protected_economics(conn, *, previous, current, live, start, cursor):\n",
+          "after": "\nclass SelectedWitnessPricePending(RuntimeError):\n    \"\"\"A selected-only witness awaits a same-identity published close.\"\"\"\n\n    def __init__(self, session, security_id, prior_state_sha256):\n        self.session = session\n        self.security_id = security_id\n        self.prior_state_sha256 = prior_state_sha256\n        super().__init__('SELECTED_WITNESS_PRICE_PENDING:' + session + ':' + security_id)\n\n\ndef protected_economics(conn, *, previous, current, live, start, cursor):\n"
+        },
+        {
+          "before": "        raise RollingContinuityRefused('MERGER_TERMINAL_CONFLICT')\n    material = DailyInputs(session, prices.bars, meta, sectors, prices.benchmarks,\n",
+          "after": "        raise RollingContinuityRefused('MERGER_TERMINAL_CONFLICT')\n    selected_only = (set((prior.median5 or {}).get('selected', ()))\n        - _price_dependent_security_ids(prior.wealth_core, prior.pending))\n    priced = {bar.security_id for bar in prices.bars}\n    terminated = {event.security_id for event in (*terminals.events, *merger_events)}\n    for sid in sorted(selected_only - priced - terminated):\n        ticker = refs.resolver.ticker_for_security(sid, session)\n        if ticker is not None and refs.resolver.resolve(ticker, session) == sid:\n            raise SelectedWitnessPricePending(session, sid, prior.state_hash)\n    material = DailyInputs(session, prices.bars, meta, sectors, prices.benchmarks,\n"
+        }
+      ]
+    },
+    "sentinel.core.window_material": {
+      "before_sha256": "a536881db1952fe479703bd53bbbb06ab5e0b6ff1a9275d008fccf3a28db585f",
+      "after_sha256": "e346461d6101792f1cbe474c655effd7eb413b995ebaef22f0f88e8f9bee2400",
+      "edits": [
+        {
+          "before": "from sentinel.core.input_domains import _vendor\nfrom sentinel.core.session import _path_dependent_security_ids\n\n",
+          "after": "from sentinel.core.input_domains import _vendor\nfrom sentinel.core.session import _price_dependent_security_ids\n\n"
+        },
+        {
+          "before": "def protected(prior):\n    ids = _path_dependent_security_ids(prior.wealth_core, prior.pending)\n    ids.update((prior.median5 or {}).get('selected', ()))\n",
+          "after": "def protected(prior):\n    ids = _price_dependent_security_ids(prior.wealth_core, prior.pending)\n    ids.update((prior.median5 or {}).get('selected', ()))\n"
+        }
+      ]
+    },
+    "sentinel.feed.alpaca_observation": {
+      "before_sha256": "34e15f41915a0ce703435d149e8d82cceeb610d38229c65bf9d2d5ab68850424",
+      "after_sha256": "a8d41f5f104ea864f7a090d6d9b20fb713de377e7ab9183150c70cf31e4fd978",
+      "edits": [
+        {
+          "before": "                       reset_after: dict[str, str] | None = None,\n                       split_terms: dict[tuple[str, str], str] | None = None):\n    \"\"\"Return usable contiguous tails, never inventing a missing observation.\n",
+          "after": "                       reset_after: dict[str, str] | None = None,\n                       split_terms: dict[tuple[str, str], str] | None = None,\n                       continuity_only: dict[str, str] | None = None):\n    \"\"\"Return usable contiguous tails, never inventing a missing observation.\n"
+        },
+        {
+          "before": "            first, last, count, lo, hi, _factor, rounded_lo, rounded_hi = observed\n            if last != len(axis) - 1 or count != len(axis) - first:\n                reasons[\"noncontiguous_or_stale_prices\"] += 1\n",
+          "after": "            first, last, count, lo, hi, _factor, rounded_lo, rounded_hi = observed\n            complete = last == len(axis) - 1 and count == len(axis) - first\n            prior_close_only = (continuity_only is not None\n                and last == len(axis) - 2 and count == len(axis) - 1 - first)\n            if not (complete or prior_close_only):\n                reasons[\"noncontiguous_or_stale_prices\"] += 1\n                continue\n            if prior_close_only and (symbol, axis[-1]) in (split_terms or {}):\n                reasons[\"noncontiguous_or_stale_prices\"] += 1\n"
+        },
+        {
+          "before": "                continue\n            admitted[symbol] = axis[first]\n",
+          "after": "                continue\n            if prior_close_only:\n                continuity_only[symbol] = axis[first]\n                reasons[\"noncontiguous_or_stale_prices\"] += 1\n                continue\n            admitted[symbol] = axis[first]\n"
+        }
+      ]
+    },
+    "sentinel.feed.operational_snapshot": {
+      "before_sha256": "67deeca19f7a0c1bede2698bcfc4312b26d0ce6edfa0a645f84381bdc241df2f",
+      "after_sha256": "53a5b07adf8d78976469134d5df83831661ed5d8d11fdc178a6580ab3c072c77",
+      "edits": [
+        {
+          "before": "RECOVERY_SUPERSESSION_SCHEMA = \"sentinel.current-information-recovery-supersession/1\"\n_OLD_ALPACA_POLICY = (\n",
+          "after": "RECOVERY_SUPERSESSION_SCHEMA = \"sentinel.current-information-recovery-supersession/1\"\nPRICE_COMPLETION_SCHEMA = \"sentinel.selected-witness-price-completion/1\"\nMAX_SAME_SESSION_CORRECTION_EDGES = 8\n_OLD_ALPACA_POLICY = (\n"
+        },
+        {
+          "before": "def enqueue(conn, *, strategy_sha256, dependencies_sha256, budget_seconds=3600,\n            resume_job_id=None, absolute_deadline=None):\n    \"\"\"Freeze the current source-final target and ordinary publication CAS. No commit.\"\"\"\n",
+          "after": "def enqueue(conn, *, strategy_sha256, dependencies_sha256, budget_seconds=3600,\n            resume_job_id=None, absolute_deadline=None, price_completion_intent=None):\n    \"\"\"Freeze the current source-final target and ordinary publication CAS. No commit.\"\"\"\n"
+        },
+        {
+          "before": "        strategy_sha256=strategy_sha256,\n        dependencies_sha256=digest({\"schema\": SCHEMA, \"dependencies\": dependencies_sha256}))\n    if resume_job_id is not None:\n",
+          "after": "        strategy_sha256=strategy_sha256,\n        dependencies_sha256=digest({\"schema\": SCHEMA, \"dependencies\": dependencies_sha256}),\n        price_completion_intent=price_completion_intent)\n    if resume_job_id is not None:\n"
+        },
+        {
+          "before": "def enqueue_reconstruction(conn, *, session, cursor, strategy_sha256,\n                           dependencies_sha256, budget_seconds=3600, absolute_deadline=None):\n    \"\"\"Acquire a missed bounded transition now; never backdate publication.\"\"\"\n",
+          "after": "def enqueue_reconstruction(conn, *, session, cursor, strategy_sha256,\n                           dependencies_sha256, budget_seconds=3600, absolute_deadline=None,\n                           price_completion_intent=None):\n    \"\"\"Acquire a missed bounded transition now; never backdate publication.\"\"\"\n"
+        },
+        {
+          "before": "        dependencies_sha256=digest({'schema': SCHEMA, 'scope':'CURRENT_INFORMATION_RECOVERY_V1',\n                                    'dependencies':dependencies_sha256}))\n    _require_reconstruction_request(conn, request)\n",
+          "after": "        dependencies_sha256=digest({'schema': SCHEMA, 'scope':'CURRENT_INFORMATION_RECOVERY_V1',\n                                    'dependencies':dependencies_sha256}),\n        price_completion_intent=price_completion_intent)\n    _require_reconstruction_request(conn, request)\n"
+        },
+        {
+          "before": "    if edge is None:\n        return None\n    if remaining <= 0:\n",
+          "after": "    if edge is None:\n        publication._validate_publication(conn, pub, allow_snapshot=True)\n        if pub.previous_version is not None:\n            row = conn.execute(\n                'SELECT window_end FROM sentinel_corpus_publications WHERE version=%s',\n                (pub.previous_version,)).fetchone()\n            if row is None:\n                raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_PREDECESSOR_MISSING')\n            if str(row[0]) == pub.window_end:\n                raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED')\n        return None, 0\n    if remaining <= 0:\n"
+        },
+        {
+          "before": "    common = dict(older=older, old_manifest=old_manifest, new_manifest=new_manifest)\n    expected = (_retired_edge_fields(conn, previous, binding['candidate_id'], request,\n                                     edge, old_retired=old_retired, new_retired=new_retired,\n                                     **common)\n                if old_retired or new_retired else\n                _edge_fields(conn, previous, binding['candidate_id'], request, **common))\n    if edge != expected:\n        raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED')\n    _require_supersession(conn, previous, remaining - 1)\n    return previous\n\n",
+          "after": "    common = dict(older=older, old_manifest=old_manifest, new_manifest=new_manifest)\n    if edge.get('schema') == PRICE_COMPLETION_SCHEMA:\n        from sentinel.feed import price_completion\n        try:\n            expected = (price_completion.retired_edge_fields(\n                conn, previous, binding['candidate_id'], request, edge,\n                old_retired=old_retired, new_retired=new_retired, **common)\n                if old_retired or new_retired else price_completion.edge_fields(\n                    conn, previous, binding['candidate_id'], request, edge=edge, **common))\n        except price_completion.PriceCompletionRefused as exc:\n            raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED') from exc\n    else:\n        expected = (_retired_edge_fields(conn, previous, binding['candidate_id'], request,\n                                         edge, old_retired=old_retired, new_retired=new_retired,\n                                         **common)\n                    if old_retired or new_retired else\n                    _edge_fields(conn, previous, binding['candidate_id'], request, **common))\n    if edge != expected:\n        raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED')\n    _, prior_edges = _require_supersession(conn, previous, remaining - 1)\n    return previous, prior_edges + 1\n\n"
+        },
+        {
+          "before": "    \"\"\"Authenticate the full immutable correction chain; return its predecessor.\"\"\"\n    return _require_supersession(conn, pub, 8)\n\n",
+          "after": "    \"\"\"Authenticate the full immutable correction chain; return its predecessor.\"\"\"\n    predecessor, _ = _require_supersession(\n        conn, pub, MAX_SAME_SESSION_CORRECTION_EDGES)\n    return predecessor\n\n"
+        },
+        {
+          "before": "    same_session = previous is not None and previous.window_end == str(request.window.end)\n    correction = False\n",
+          "after": "    same_session = previous is not None and previous.window_end == str(request.window.end)\n    price_completion_intent = (request.price_completion_intent is not None\n                               and request.cursor is None)\n    recovery_intent = (request.price_completion_intent is not None\n                       and request.cursor is not None)\n    if price_completion_intent and not same_session:\n        raise OperationalSnapshotRefused('PRICE_COMPLETION_PREDECESSOR_REQUIRED')\n    correction = False\n"
+        },
+        {
+          "before": "        _, old_manifest = _bound_and_manifest(conn, previous)\n        correction = (_alpaca_policy(conn, old_manifest) == _OLD_ALPACA_POLICY\n                      or _alpaca_policy(conn, manifest) == _MERGER_ALPACA_POLICY)\n    edge = None\n",
+          "after": "        _, old_manifest = _bound_and_manifest(conn, previous)\n        correction = (price_completion_intent or recovery_intent\n                      or _alpaca_policy(conn, old_manifest) == _OLD_ALPACA_POLICY\n                      or _alpaca_policy(conn, manifest) == _MERGER_ALPACA_POLICY)\n    if same_session and not correction:\n        raise OperationalSnapshotRefused('SAME_SESSION_CORRECTION_REQUIRED')\n    edge = None\n"
+        },
+        {
+          "before": "        _require_correction_strategy(conn, previous, request)\n        edge = _edge_fields(conn, previous, candidate, request)\n    version = previous.version + 1 if previous else 1\n",
+          "after": "        _require_correction_strategy(conn, previous, request)\n        _, prior_edges = _require_supersession(\n            conn, previous, MAX_SAME_SESSION_CORRECTION_EDGES)\n        if prior_edges >= MAX_SAME_SESSION_CORRECTION_EDGES:\n            raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHAIN_LIMIT')\n        if price_completion_intent:\n            from sentinel.feed import price_completion\n            older, old_manifest = _bound_and_manifest(conn, previous)\n            try:\n                edge = price_completion.edge_fields(conn, previous, candidate, request,\n                    older=older, old_manifest=old_manifest, new_manifest=manifest)\n            except price_completion.PriceCompletionRefused as exc:\n                raise OperationalSnapshotRefused(str(exc)) from exc\n        else:\n            edge = _edge_fields(conn, previous, candidate, request)\n    recovery_proof = None\n    if recovery_intent:\n        from sentinel.feed import price_completion\n        try:\n            recovery_proof = price_completion.recovery_proof(\n                conn, request, candidate, manifest)\n        except price_completion.PriceCompletionRefused as exc:\n            raise OperationalSnapshotRefused(str(exc)) from exc\n    version = previous.version + 1 if previous else 1\n"
+        },
+        {
+          "before": "    at = conn.execute('SELECT clock_timestamp()').fetchone()[0]\n    if correction:\n",
+          "after": "    at = conn.execute('SELECT clock_timestamp()').fetchone()[0]\n    if recovery_intent:\n        opened, _ = calendar.session_window(calendar.next_session(str(request.window.end)))\n        if at < opened:\n            raise OperationalSnapshotRefused('CURRENT_INFORMATION_SELECTED_WITNESS_TOO_EARLY')\n    if correction:\n"
+        },
+        {
+          "before": "            'historical_availability_claim':False, 'broker_authority':False}\n    publication._insert_receipted_publication(\n",
+          "after": "            'historical_availability_claim':False, 'broker_authority':False}\n    if recovery_proof is not None:\n        evidence['selected_witness_recovery'] = recovery_proof\n    publication._insert_receipted_publication(\n"
+        }
+      ]
+    },
+    "sentinel.feed.rolling_builder": {
+      "before_sha256": "f65ad0ebe82921cb280b446ac792bbb3079f7fa3021ce155ae365f15b2dc524d",
+      "after_sha256": "325b07f27a59946a83b53ba35eacf991945724a8e5d01fe63de5f4da3bff8d99",
+      "edits": [
+        {
+          "before": "        with closing(admission_rows()) as rows:\n            admitted, exclusions = admissible_history(\n",
+          "after": "        with closing(admission_rows()) as rows:\n            continuity_only = {}\n            admitted, exclusions = admissible_history(\n"
+        },
+        {
+          "before": "                pair_absent=source.pair_absent, dividend_dates=dividend_dates,\n                reset_after=source.reset_after, split_terms=source.split_terms())\n        pulse()\n",
+          "after": "                pair_absent=source.pair_absent, dividend_dates=dividend_dates,\n                reset_after=source.reset_after, split_terms=source.split_terms(),\n                continuity_only=continuity_only)\n        pulse()\n"
+        },
+        {
+          "before": "                             deliberate_exclusions=deliberate)\n    source.tickers = [reference_row(selected[symbol], first_session=first,\n                                    last_session=axis[-1])\n                      for symbol, first in sorted(admitted.items())]\n    dividends = source.dividend_totals(admitted)\n    splits = source.split_terms()\n",
+          "after": "                             deliberate_exclusions=deliberate)\n    retained = {**admitted, **continuity_only}\n    source.admitted_count = len(admitted)\n    source.tickers = [reference_row(selected[symbol], first_session=first,\n                                    last_session=axis[-1])\n                      for symbol, first in sorted(retained.items())]\n    dividends = source.dividend_totals(retained)\n    splits = source.split_terms()\n"
+        },
+        {
+          "before": "            dividend_per_share=dividends.get((row['ticker'],row['date']),'0'))\n            for row in rows if row[\"ticker\"] in admitted\n            and row[\"date\"] >= admitted[row[\"ticker\"]])\n        def advanced(rows):\n",
+          "after": "            dividend_per_share=dividends.get((row['ticker'],row['date']),'0'))\n            for row in rows if row[\"ticker\"] in retained\n            and row[\"date\"] >= retained[row[\"ticker\"]])\n        def advanced(rows):\n"
+        },
+        {
+          "before": "    jobs.advance(conn, lease, \"VALIDATING\")\n    # Derive expected keys from the retained provider prices and the admitted\n    # asset map, never from candidate bars. Materialize via SQL: a server-side\n    # price cursor cannot be consumed while the same connection is in COPY.\n    with conn.cursor() as cur:\n        cur.execute(\"CREATE TEMP TABLE alpaca_admitted(ticker text PRIMARY KEY,\"\n                    \"security_id text UNIQUE,first_session date) ON COMMIT DROP\")\n        with cur.copy(\"COPY alpaca_admitted(ticker,security_id,first_session) FROM STDIN\") as copy:\n            for symbol in sorted(admitted):\n                copy.write_row((symbol, selected[symbol][\"asset_id\"], admitted[symbol]))\n        cur.execute(ALPACA_EXPECTED_KEYS_DDL)\n",
+          "after": "    jobs.advance(conn, lease, \"VALIDATING\")\n    # Derive expected keys from retained provider prices and the exact reference\n    # tail map, never from candidate bars. Materialize via SQL: a server-side\n    # price cursor cannot be consumed while the same connection is in COPY.\n    with conn.cursor() as cur:\n        cur.execute(\"CREATE TEMP TABLE alpaca_retained(ticker text PRIMARY KEY,\"\n                    \"security_id text UNIQUE,first_session date) ON COMMIT DROP\")\n        with cur.copy(\"COPY alpaca_retained(ticker,security_id,first_session) FROM STDIN\") as copy:\n            for symbol in sorted(retained):\n                copy.write_row((symbol, selected[symbol][\"asset_id\"], retained[symbol]))\n        cur.execute(ALPACA_EXPECTED_KEYS_DDL)\n"
+        },
+        {
+          "before": "                    \"JOIN sentinel_acquisition_prices p ON p.part_id=COALESCE(l.payload_part_id,b.part_id) \"\n                    \"JOIN alpaca_admitted a ON a.ticker=p.ticker \"\n                    \"WHERE b.job_id=%s AND b.component LIKE 'SEP.%%' \"\n",
+          "after": "                    \"JOIN sentinel_acquisition_prices p ON p.part_id=COALESCE(l.payload_part_id,b.part_id) \"\n                    \"JOIN alpaca_retained a ON a.ticker=p.ticker \"\n                    \"WHERE b.job_id=%s AND b.component LIKE 'SEP.%%' \"\n"
+        },
+        {
+          "before": "            \"applied_ratio\":float(event['ratio'])} for event in source.splits\n            if event['ticker'] in admitted and event['date'] >= admitted[event['ticker']]]})\n    with conn.cursor() as cur:\n",
+          "after": "            \"applied_ratio\":float(event['ratio'])} for event in source.splits\n            if event['ticker'] in retained and event['date'] >= retained[event['ticker']]]})\n    with conn.cursor() as cur:\n"
+        }
+      ]
+    }
+  }
+}

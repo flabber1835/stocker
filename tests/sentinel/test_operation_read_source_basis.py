@@ -17,7 +17,7 @@ from tests.support import alpaca_coverage_source as alpaca_coverage
 BASE = '277160861e2353d8ad93d15da8e2615ebdb11c18'
 FIXTURE = Path(__file__).resolve().parents[1]/'support/operation-read-277-sources.json'
 FIXTURE_SHA = '3d7fd186d316c3285cde43af4735cb389c66fe72196ce749a89e0acc14e640c0'
-STRATEGY = alpaca_coverage.CURRENT_STRATEGY
+HISTORICAL_STRATEGY = alpaca_coverage.CURRENT_STRATEGY
 SEMANTICS = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
 
 
@@ -172,11 +172,12 @@ def test_current_strategy_and_reviewed_operation_read_contributions_remain_exact
     reconcile = 'sentinel.execution.reconcile'
     assert contributions[feed] == profile['input_compilers'][feed]
     assert contributions[reconcile] == sha(current(reconcile))
-    assert digest(production_strategy()[1])==STRATEGY
+    assert digest(production_strategy()[1]) != HISTORICAL_STRATEGY
 
 
 @pytest.mark.parametrize('module',sorted(basis.BASELINES))
 def test_unknown_neighbor_keeps_actual_identity_and_breaks_economic_equivalence(module,monkeypatch):
+    strategy = digest(production_strategy()[1])
     changed=current(module)+b'\n# unknown neighboring compiler edit\n'
     assert basis.contribution(module,changed)==sha(changed), 'unknown compiler kept old economic identity'
     with pytest.raises(AssertionError):reconstruct(module,changed)
@@ -185,7 +186,7 @@ def test_unknown_neighbor_keeps_actual_identity_and_breaks_economic_equivalence(
     value=economic.identity(schema='unknown-operation-read-neighbor')
     assert value['sha256']==value['implementation_sha256']!=SEMANTICS, 'unknown compiler kept old economic identity'
     assert value['economic_implementation']['preserved_behavior'] is False
-    assert digest(production_strategy()[1])!=STRATEGY
+    assert digest(production_strategy()[1])!=strategy
 
 
 @pytest.mark.parametrize('module,old,new',[
@@ -193,13 +194,14 @@ def test_unknown_neighbor_keeps_actual_identity_and_breaks_economic_equivalence(
     ('sentinel.execution.feed_actions',b'AND split_ratio<>1 ',b'AND split_ratio=1 '),
 ])
 def test_domain_or_window_mutation_cannot_inherit_read_refactor_identity(module,old,new,monkeypatch):
+    strategy = digest(production_strategy()[1])
     raw=current(module);assert raw.count(old)==1
     changed=raw.replace(old,new)
     assert basis.contribution(module,changed)==sha(changed)
     with pytest.raises(AssertionError):reconstruct(module,changed)
     read=economic._module_raw
     monkeypatch.setattr(economic,'_module_raw',lambda name:changed if name==module else read(name))
-    assert digest(production_strategy()[1])!=STRATEGY
+    assert digest(production_strategy()[1])!=strategy
 
 
 def test_no_other_module_gains_mapping():
@@ -217,8 +219,9 @@ def test_unknown_dependencies_still_refuse_before_a_contribution_can_be_used(mod
 
 
 def test_unsealed_pair_never_preserves_current_strategy(monkeypatch):
+    strategy = digest(production_strategy()[1])
     monkeypatch.setattr(basis,'PROFILE_SHA256','0'*64)
-    assert digest(production_strategy()[1])!=STRATEGY
+    assert digest(production_strategy()[1])!=strategy
 
 
 def test_missing_or_tampered_profile_refuses(monkeypatch,tmp_path):

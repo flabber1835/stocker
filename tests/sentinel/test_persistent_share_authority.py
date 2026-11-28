@@ -18,7 +18,7 @@ from sentinel.strategy import production_strategy
 
 _PREDECESSOR = Path(__file__).resolve().parents[1] / 'support/architecture-b2-economic-identity.json'
 _PREDECESSOR_SHA256 = '5547702880b5c41578c4fc312bebf38dab768222d3f5b8041481b324c1f15ebe'
-MERGER_STRATEGY_SHA256 = CURRENT_STRATEGY
+HISTORICAL_MERGER_STRATEGY_SHA256 = CURRENT_STRATEGY
 
 
 def _historical_persistent_share_strategy():
@@ -81,7 +81,7 @@ def test_exact_local_transition_passes_real_standing_boundary(case):
 def test_new_merger_strategy_refuses_old_signed_certificate(case):
     _certificate, kwargs = case
     current = production_strategy()[1]
-    assert authority.canonical_sha256(current) == MERGER_STRATEGY_SHA256
+    assert authority.canonical_sha256(current) != HISTORICAL_MERGER_STRATEGY_SHA256
     kwargs['strategy_identity'] = current
     with pytest.raises(authority.AuthorityRefused, match='strategy identity'):
         standing.require_standing_observation_authority(None, **kwargs)

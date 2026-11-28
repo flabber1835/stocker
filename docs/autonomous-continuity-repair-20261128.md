@@ -63,8 +63,22 @@ The source's merger-only same-session action-pending gate permits this
 request-bound price acquisition with unchanged action terms; the publisher
 still requires exact action and identity equality before admitting the bar.
 The checkpoint binds the prior-day publication. The publisher traverses the
-bounded authenticated correction chain from today's predecessor back to that
+authenticated correction chain from today's predecessor back to that
 prior-day publication; it does not equate the checkpoint with today's candidate.
+The safety budget is eight same-session correction edges after the original
+publication. The prior-day hop is separate from those eight edges. The publisher
+authenticates the existing chain and refuses a prospective ninth edge before
+inserting a receipt, so it cannot create a tip that readers must reject. The
+publisher also refuses a same-session replacement without a reviewed merger,
+selected-price or cursor-bound recovery correction path before inserting a
+receipt. Ordinary same-session verification remains read-only. Every admitted
+same-session successor therefore carries an authenticated supersession edge.
+Readers reject a no-edge publication whose predecessor has the same session,
+including any pre-fix orphan; it cannot serve as a chain root for a later
+correction.
+The dated reconstruction selector may inspect the original publication plus all
+eight corrections. An exhausted budget remains a typed pending condition and
+does not authorize an unverified replacement or an expired trade.
 The predecessor must lack that identity's current-session bar and the successor
 must add it with valid positive prices. The successor may add other
 current-session bars but cannot remove or alter any prior canonical bar, add an
@@ -151,6 +165,12 @@ hash, signed publication receipt and input binding; it does not reinterpret an
 older dated publication as current data.
 The later sessions then advance one by one under their own reconstruction
 proofs. Neither ordering grants an expired session's execution window.
+Marked after-open recovery publications are selected by the unique newest
+version for the unconsumed target and are authenticated individually. Their
+count is not a same-session correction depth: the earlier eight-candidate
+scan did not authenticate older marked candidates before returning the newest.
+There is no count ceiling on this selection. A malformed newest candidate
+refuses; selection does not fall back to an older publication.
 This recovery is bounded by stable canonical selected source identity. If the
 provider's active asset universe changes before a late t bar can be acquired,
 the present Alpaca acquisition path may no longer reconstruct the same t
@@ -251,3 +271,29 @@ financial authority, LIVE mode, account substitution or backtest rewrite.
 Unknown source bytes still refuse. The backed PAPER release must qualify this
 successor with its own runtime identity and required CI before installation;
 an old certificate or installed image is not relabelled as new evidence.
+
+The publication repair also changes the conservative economic input compiler
+`sentinel.feed.operational_snapshot`: its exact successor SHA256 is
+`53a5b07adf8d78976469134d5df83831661ed5d8d11fdc178a6580ab3c072c77`.
+The older close-lineage and sealed-read predecessor reconstructions remain
+valid only for their original exact sources. Admit this successor separately,
+with its actual compiler digest in the economic identity, rather than mapping
+it onto the earlier retired-edge contribution. Its new
+`sentinel.feed.price_completion` dependency is a source admission and recovery
+guard, not a separate book or execution authority; pin its exact SHA256
+`b5ae0d83885d6181df37bb4c70552fd2ddb4bf3484e22bfe1a722b7a8f0ff4eb`
+and classify the edge as `SOURCE_GUARD`. The URL-selected complete-source
+profile pins both files as runtime source. The economic manifest reader
+authenticates the additional edge and port before computing the new strategy
+identity. Preserve the v2 manifest's historical compiler contributions and
+predecessor source witnesses; renew only the reader self-hash and manifest
+envelope needed for the reviewed successor. A changed compiler byte, helper
+source, port byte or dependency cannot inherit the predecessor's economic
+identity. No historical PAPER certification is transferred to the successor.
+
+The exact `sentinel.core.window_continuity` successor SHA256
+`7db94da806f7c194eb9bfd46a05b6458d505f3b81f65e2868a678dba5119bbb5`
+adds a declared edge to the existing economic contributor
+`sentinel.core.session` for the identity-versus-price dependency test. Admit
+that one edge only for those bytes; the successor contributes its actual digest
+and the historical dependency map stays unchanged.

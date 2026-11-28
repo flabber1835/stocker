@@ -15,6 +15,7 @@ VALIDATION_SCHEMA = "sentinel.operational-snapshot-validation/1"
 SUPERSESSION_SCHEMA = "sentinel.operational-snapshot-supersession/1"
 RECOVERY_SUPERSESSION_SCHEMA = "sentinel.current-information-recovery-supersession/1"
 PRICE_COMPLETION_SCHEMA = "sentinel.selected-witness-price-completion/1"
+MAX_SAME_SESSION_CORRECTION_EDGES = 8
 _OLD_ALPACA_POLICY = (
     "sentinel.alpaca-openfigi-operational-source/3",
     "sentinel.rolling-alpaca-openfigi-references/3",
@@ -445,7 +446,16 @@ def _require_supersession(conn, pub, remaining):
     """Authenticate every edge behind a correction tip within a fixed bound."""
     edge = pub.evidence.get('operational_supersession')
     if edge is None:
-        return None
+        publication._validate_publication(conn, pub, allow_snapshot=True)
+        if pub.previous_version is not None:
+            row = conn.execute(
+                'SELECT window_end FROM sentinel_corpus_publications WHERE version=%s',
+                (pub.previous_version,)).fetchone()
+            if row is None:
+                raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_PREDECESSOR_MISSING')
+            if str(row[0]) == pub.window_end:
+                raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED')
+        return None, 0
     if remaining <= 0:
         raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHAIN_LIMIT')
     publication._validate_publication(conn, pub, allow_snapshot=True)
@@ -494,13 +504,15 @@ def _require_supersession(conn, pub, remaining):
                     _edge_fields(conn, previous, binding['candidate_id'], request, **common))
     if edge != expected:
         raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED')
-    _require_supersession(conn, previous, remaining - 1)
-    return previous
+    _, prior_edges = _require_supersession(conn, previous, remaining - 1)
+    return previous, prior_edges + 1
 
 
 def require_supersession(conn, pub):
     """Authenticate the full immutable correction chain; return its predecessor."""
-    return _require_supersession(conn, pub, 8)
+    predecessor, _ = _require_supersession(
+        conn, pub, MAX_SAME_SESSION_CORRECTION_EDGES)
+    return predecessor
 
 
 def require_alpaca_openfigi(conn, pub):
@@ -564,15 +576,19 @@ def publish(conn, lease, request, *, producer):
         correction = (price_completion_intent or recovery_intent
                       or _alpaca_policy(conn, old_manifest) == _OLD_ALPACA_POLICY
                       or _alpaca_policy(conn, manifest) == _MERGER_ALPACA_POLICY)
+    if same_session and not correction:
+        raise OperationalSnapshotRefused('SAME_SESSION_CORRECTION_REQUIRED')
     edge = None
     if correction:
         if _session_consumed(conn, previous.window_end):
             raise OperationalSnapshotRefused('SAME_SESSION_PUBLICATION_ALREADY_CONSUMED')
         _require_correction_strategy(conn, previous, request)
+        _, prior_edges = _require_supersession(
+            conn, previous, MAX_SAME_SESSION_CORRECTION_EDGES)
+        if prior_edges >= MAX_SAME_SESSION_CORRECTION_EDGES:
+            raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHAIN_LIMIT')
         if price_completion_intent:
             from sentinel.feed import price_completion
-            if previous.evidence.get('operational_supersession') is not None:
-                require_supersession(conn, previous)
             older, old_manifest = _bound_and_manifest(conn, previous)
             try:
                 edge = price_completion.edge_fields(conn, previous, candidate, request,

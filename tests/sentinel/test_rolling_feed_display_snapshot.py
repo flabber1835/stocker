@@ -244,6 +244,8 @@ def test_legacy_display_still_takes_original_pin(conn,monkeypatch):
     monkeypatch.setattr(display,'_current',lambda actual:pub)
     monkeypatch.setattr(readers,'current',lambda actual:pub)
     monkeypatch.setattr(readers,'is_rolling',lambda actual:False)
+    # Exercise the published legacy branch, not the no-publication fallback.
+    monkeypatch.setattr(readers,'_has_publication',lambda actual:True)
     @contextmanager
     def refused(*args,**kwargs):
         raise publication.CorpusLockUnavailable('private legacy corpus writer')

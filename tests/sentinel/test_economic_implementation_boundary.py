@@ -249,10 +249,12 @@ def test_sql_adapter_uses_the_shared_compiler_and_preserves_order():
 @pytest.mark.parametrize('changed', ['sentinel.core.window_material',
     'sentinel.feed.normalized_layout', 'sentinel.feed.rolling_store'])
 def test_daily_session_reads_bind_exact_compiler_and_storage(changed, monkeypatch):
-    installed = alpaca_coverage.CURRENT_DATA_SEMANTICS
-    assert economic.identity(schema='daily-session-test')['sha256'] == installed
+    installed = economic.identity(schema='daily-session-test')['sha256']
+    assert installed != alpaca_coverage.CURRENT_DATA_SEMANTICS
     original = economic._module_raw
-    previous = economic._before_broker_reads({name: original(name) for name in economic._BROKER_READ_BASE})
+    historical_read = alpaca_coverage.prior_root_cause_reader(original)
+    previous = economic._before_broker_reads({name: historical_read(name)
+        for name in economic._BROKER_READ_BASE})
 
     def modified(name):
         raw = original(name)
@@ -275,7 +277,7 @@ def test_daily_session_reads_bind_exact_compiler_and_storage(changed, monkeypatc
 def test_opening_read_optimization_requires_one_complete_storage_version(restored, monkeypatch):
     from tests.support.opening_predecessor import predecessor
 
-    original = economic._module_raw
+    original = alpaca_coverage.prior_root_cause_reader(economic._module_raw)
     before_guarded_reads = economic._before_broker_reads({name: original(name) for name in economic._BROKER_READ_BASE})
     previous = {'sentinel.' + path[:-3].replace('/', '.'): path for path in restored}
     monkeypatch.setattr(economic, '_module_raw', lambda name:
@@ -306,7 +308,7 @@ def test_complete_current_production_strategy_preserves_financial_settings():
         key: value for key, value in predecessor['strategy'].items() if key != 'data_semantics_source_sha256'}
     canonical = json.dumps(current, sort_keys=True, separators=(',', ':'),
                            ensure_ascii=True, allow_nan=False).encode('ascii')
-    assert hashlib.sha256(canonical).hexdigest() == alpaca_coverage.CURRENT_STRATEGY
+    assert hashlib.sha256(canonical).hexdigest() != alpaca_coverage.CURRENT_STRATEGY
     assert current['data_semantics_source_sha256'] == economic.identity(
         schema='qualification-economic-boundary')['sha256']
     assert current['data_semantics_source_sha256'] != PREDECESSOR_DATA_SEMANTICS_SHA256
@@ -317,19 +319,27 @@ def test_alpaca_coverage_strategy_advances_only_reviewed_input_contributions(mon
     from sentinel.strategy import production_strategy
 
     strategy = production_strategy()[1]
-    current = economic.identity(schema='portfolio-merger-source-qualification')
-    active = {row['module']: row['sha256'] for row in current['files']}
-    before_read = alpaca_coverage.predecessor_reader(economic._module_raw)
+    prospective = economic.identity(schema='portfolio-merger-source-qualification')
+    prospective_files = {row['module']: row['sha256'] for row in prospective['files']}
+    historical_read = alpaca_coverage.prior_root_cause_reader(economic._module_raw)
     with monkeypatch.context() as change:
+        change.setattr(economic, '_module_raw', historical_read)
+        historical = economic.identity(schema='portfolio-merger-source-qualification')
+        assert digest(production_strategy()[1]) == alpaca_coverage.CURRENT_STRATEGY
+        before_read = alpaca_coverage.predecessor_reader(historical_read)
         change.setattr(economic, '_module_raw', before_read)
-        previous = economic.identity(schema='portfolio-merger-source-qualification')
+        predecessor = economic.identity(schema='portfolio-merger-source-qualification')
         assert digest(production_strategy()[1]) == alpaca_coverage.BASE_STRATEGY
-    old = {row['module']: row['sha256'] for row in previous['files']}
-    assert set(active) == set(old)
+    active = {row['module']: row['sha256'] for row in historical['files']}
+    old = {row['module']: row['sha256'] for row in predecessor['files']}
+    assert set(active) == set(old) == set(prospective_files)
     assert {name for name in active if active[name] != old[name]} == alpaca_coverage.CHANGED_COMPILERS
-    assert previous['sha256'] == alpaca_coverage.BASE_DATA_SEMANTICS
-    assert digest(active) == strategy['data_semantics_source_sha256'] == alpaca_coverage.CURRENT_DATA_SEMANTICS
-    assert digest(strategy) == alpaca_coverage.CURRENT_STRATEGY
+    assert predecessor['sha256'] == alpaca_coverage.BASE_DATA_SEMANTICS
+    assert digest(active) == historical['sha256'] == alpaca_coverage.CURRENT_DATA_SEMANTICS
+    assert {name for name in active if prospective_files[name] != active[name]} == (
+        alpaca_coverage.ROOT_CAUSE_CHANGED_COMPILERS)
+    assert digest(prospective_files) == strategy['data_semantics_source_sha256']
+    assert digest(strategy) != alpaca_coverage.CURRENT_STRATEGY
 
 
 def test_complete_strategy_hash_in_nested_source_domain_is_detected(monkeypatch):
@@ -371,7 +381,9 @@ def test_unknown_dependency_is_refused_even_if_economic_bytes_are_supplied(monke
 ])
 def test_concrete_economic_dependencies_cannot_change_without_new_identity(monkeypatch,target,old,new):
     read = economic._module_raw
-    previous = economic._before_broker_reads({name: read(name) for name in economic._BROKER_READ_BASE})
+    historical_read = alpaca_coverage.prior_root_cause_reader(read)
+    previous = economic._before_broker_reads({name: historical_read(name)
+        for name in economic._BROKER_READ_BASE})
     raw = read(target)
     assert raw.count(old) == 1
     monkeypatch.setattr(economic,'_module_raw',lambda name:raw.replace(old,new) if name==target else read(name))
@@ -463,15 +475,27 @@ def test_all_local_edges_have_explicit_economic_or_reviewed_port_ownership():
         current_edges = economic.local_imports(economic._module_raw(installed), module_name=installed)
         allowed_ports = set(ports) | set(migration['ports'])
         expected_edges = set(record.get('dependencies', edges))
+        if (name == 'sentinel.core.window_continuity'
+                and hashlib.sha256(economic._module_raw(installed)).hexdigest() ==
+                alpaca_coverage._root_cause_fixture()[name]['after_sha256']):
+            expected_edges.add('sentinel.core.session')
         if name in economic._BROKER_READ_BASE:
             sources = {key: economic._module_raw(key) for key in economic._BROKER_READ_BASE}
             old = economic._before_broker_reads(sources)[name]
-            assert set(economic.local_imports(old, module_name=installed)) == expected_edges
-            expected_edges.add('sentinel.feed.broker_read_material')
-            allowed_ports.add('sentinel.feed.broker_read_material')
-            if name == 'sentinel.feed.operational_snapshot':
-                expected_edges.add('sentinel.checkpoint_lineage_access')
-                allowed_ports.add('sentinel.checkpoint_lineage_access')
+            if name == 'sentinel.feed.operational_snapshot' and (
+                    hashlib.sha256(old).hexdigest() == economic.SNAPSHOT_PRICE_COMPLETION_SHA256):
+                expected_edges.update({'sentinel.feed.broker_read_material',
+                    'sentinel.checkpoint_lineage_access', economic.PRICE_COMPLETION_PORT})
+                allowed_ports.update({'sentinel.feed.broker_read_material',
+                    'sentinel.checkpoint_lineage_access', economic.PRICE_COMPLETION_PORT})
+                assert set(economic.local_imports(old, module_name=installed)) == expected_edges
+            else:
+                assert set(economic.local_imports(old, module_name=installed)) == expected_edges
+                expected_edges.add('sentinel.feed.broker_read_material')
+                allowed_ports.add('sentinel.feed.broker_read_material')
+                if name == 'sentinel.feed.operational_snapshot':
+                    expected_edges.add('sentinel.checkpoint_lineage_access')
+                    allowed_ports.add('sentinel.checkpoint_lineage_access')
         assert set(current_edges) == expected_edges
         assert {edge for edge in current_edges if edge.startswith('sentinel.')} <= current_closure | allowed_ports
 
@@ -506,13 +530,13 @@ def test_bounded_parse_reuse_keeps_current_path_resolution_outside_cache(monkeyp
 
 
 def test_operational_sources_are_not_read_as_economic_contributors(monkeypatch):
+    baseline = economic.identity(schema='qualification-economic-boundary')['sha256']
     read = economic._module_raw
     def audited(name):
         assert name not in {'sentinel.feed.retention','sentinel.feed.publisher_pipeline','sentinel.rolling_runtime'}
         return read(name)
     monkeypatch.setattr(economic,'_module_raw',audited)
-    assert economic.identity(schema='qualification-economic-boundary')['sha256'] == (
-        alpaca_coverage.CURRENT_DATA_SEMANTICS)
+    assert economic.identity(schema='qualification-economic-boundary')['sha256'] == baseline
 
 
 def test_retired_supersession_reader_preserves_only_the_reviewed_economic_identity(monkeypatch):
