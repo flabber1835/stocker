@@ -616,10 +616,8 @@ async def _scheduled_rehearsal(pg, database, monkeypatch, sales, starting_exposu
     assert state.to_dict() == state_before, 'execution changed canonical strategy state'
     if increase_held is not None:
         assert len(rows) == 21+int(cancelled) and sum(c.side is Side.BUY for c in rows) == 20+int(cancelled)
-        if venue_case == 'whole':
-            assert native.peak_working_buys == 1 and native.peak == 1
-        elif venue_case != 'mixed':
-            assert native.peak_working_buys >= 2, 'dollar purchases waited for previous fills'
+        if venue_case != 'mixed':
+            assert native.peak_working_buys >= 2, 'funded purchases waited for previous fills'
             assert 2 <= native.peak <= 4
         else:
             assert 1 <= native.peak <= 4

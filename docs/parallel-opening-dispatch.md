@@ -213,11 +213,12 @@ cancel acknowledgements without confirmation, unknown submissions, rejects,
 incomplete account observations, eligibility changes and the original cutoff.
 Whole-share fallback may leave cash below the requested exposure; qualification
 must retain that residual rather than invent fractional fills or declare it spent.
-Its current funding admission requires a quiescent account and the candidate as
-the sole unresolved order. Consequently whole-share fallback purchases wait for
-earlier purchases to settle; mixed-eligibility baskets are not fully parallel.
-The simulations retain that restriction and report it as a limitation, without
-granting a dollar reservation to an uncapped whole-share market order.
+Within the selected fractional PAPER policy, whole-share fallbacks share the
+funded reservation group and may be working concurrently with other purchases.
+The simulations require bounded parallel dispatch and preserve each member's
+fixed quantity and reserved allocation. The separate legacy whole-share-only
+market policy retains its individual funding gate; neither policy treats an
+uncapped whole-share market order as a fixed-dollar native order.
 
 The dispatch and restart test uses a prepared strategy and supplies purchase
 admission. Its elapsed time measures that fixture. A full opening measurement
