@@ -117,14 +117,20 @@ def test_extracted_definitions_match_independent_predecessor(path):
                 method = next(node for node in shape.body if getattr(node, 'name', None) == 'from_feature')
                 shape.body.remove(method)
             assert ast.dump(shapes[0], include_attributes=False) == ast.dump(shapes[1], include_attributes=False)
-        elif path == 'sentinel/core/window_features.py' and definition == 'protected':
-            # The selected identity/price split changes this function after
-            # the original extraction. Authenticate the exact old compiler.
+        elif path == 'sentinel/core/window_features.py' and definition in {
+                'WindowFeatures', 'protected', 'install'}:
+            # The selected identity/price split and its versioned replay
+            # changed these definitions. Keep the archived extraction exact.
             old = alpaca_coverage.prior_root_cause(module_name, Path(module.__file__).read_bytes()).decode()
             node = next(item for item in ast.parse(old).body if getattr(item, 'name', None) == definition)
             moved_equal(record['definitions'][definition], ast.get_source_segment(old, node))
             assert tree(current) != tree(record['definitions'][definition])
-            assert '_price_dependent_security_ids' in current
+            if definition == 'WindowFeatures':
+                assert 'sentinel.current-window-features/2' in current
+            elif definition == 'protected':
+                assert '_price_dependent_security_ids' in current
+            else:
+                assert 'feature_schema=material.schema_id' in current
         else:
             moved_equal(record['definitions'][definition], current)
 
@@ -143,6 +149,16 @@ def test_extraction_witness_detects_changed_price_mapping():
     assert 'row.close_unadjusted' in old
     with pytest.raises(AssertionError):
         moved_equal(old, old.replace('row.close_unadjusted','row.close_signal'))
+
+
+def test_parity_repair_predecessor_rejects_unrelated_current_source_change():
+    from sentinel.core import window_material
+    current = Path(window_material.__file__).read_bytes()
+    assert alpaca_coverage.prior_root_cause(
+        'sentinel.core.window_material', current)
+    with pytest.raises(AssertionError, match='unreviewed activation parity successor'):
+        alpaca_coverage.prior_root_cause(
+            'sentinel.core.window_material', current + b'\n# unrelated edit\n')
 
 
 def test_provider_canonical_mappings_preserve_original_price_domains():
