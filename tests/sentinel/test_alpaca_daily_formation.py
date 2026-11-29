@@ -173,14 +173,14 @@ def test_held_split_daily_restart_and_repeat_change_shares_once(conn,provider):
 
 
 def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(
-        conn, provider, request):
+        conn, provider, monkeypatch, request):
     from sentinel.core.session import _price_dependent_security_ids
     from sentinel.core.window_continuity import SelectedWitnessPricePending
+    from sentinel import operational_catalog
 
     prices, publish = provider
-    # The provider fixture freezes source time at its historical window. Give
-    # this private database the corresponding moving clock so both receipts
-    # are after their source closes and the correction is before the next open.
+    # This source fixture is historical. Move the private database clock with
+    # its two source sessions so the real XNYS pre-open correction is testable.
     conn.execute('CREATE SCHEMA price_completion_clock')
     conn.execute('SET search_path TO public,price_completion_clock,pg_catalog')
     job_clock_columns = ('created_at', 'updated_at', 'phase_started_at', 'last_progress_at')
@@ -212,13 +212,33 @@ def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(
         return at
 
     set_database_time(after_close(str(prices.window.end)))
-    # Migration bound these column defaults to pg_catalog before this test's
-    # private clock existed. Match the INSERT defaults to its SQL deadline.
+    # Migration bound job defaults to pg_catalog before the private clock
+    # existed. Match them to the deadline clock without changing constraints.
     for column in job_clock_columns:
         conn.execute(sql.SQL('ALTER TABLE sentinel_snapshot_jobs ALTER COLUMN {} '
             'SET DEFAULT price_completion_clock.clock_timestamp()').format(sql.Identifier(column)))
     conn.commit()
-    publish()
+
+    # Exact catalog witnesses deparse pg_catalog defaults under the migration
+    # search path. The temporary shadow clock otherwise changes only their
+    # printed spelling. Run the original capture and comparison unchanged.
+    capture_extension = operational_catalog.capture_extension
+    def canonical_capture(catalog_conn, module):
+        with conn.transaction(force_rollback=True):
+            conn.execute('SET LOCAL search_path TO public, pg_temp')
+            return capture_extension(catalog_conn, module)
+    monkeypatch.setattr(operational_catalog, 'capture_extension', canonical_capture)
+
+    def assert_pre_open_receipt(binding, session):
+        row = conn.execute('SELECT published_at FROM sentinel_corpus_publications '
+            'WHERE version=%s', (binding['data_version'],)).fetchone()
+        assert row is not None
+        closed = calendar.session_window(session)[1]
+        opened = calendar.session_window(calendar.next_session(session))[0]
+        assert closed <= row[0] < opened
+
+    initial = publish()
+    assert_pre_open_receipt(initial, str(prices.window.end))
     before = init.initialize(conn, observation_id=OBS, starting_cash=50_000)
     prior = before.state
     owned = _price_dependent_security_ids(prior.wealth_core, prior.pending)
@@ -231,6 +251,7 @@ def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(
     prices.missing = (ticker, day)
     set_database_time(after_close(day))
     first_target = publish()
+    assert_pre_open_receipt(first_target, day)
     first_manifest = rolling_store.manifest(conn, first_target['candidate_id'])
     first_reference = rolling_store.load_evidence(conn, first_manifest.reference_sha256)
     first_source = rolling_store.load_evidence(conn, first_manifest.source_evidence_sha256)
@@ -252,6 +273,7 @@ def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(
                                  'prior_state_sha256': prior.state_hash})
     conn.commit()
     corrected = op.prepare(conn, job)
+    assert_pre_open_receipt(corrected, day)
     with op.pinned(conn) as (publication, _binding):
         assert op.require_supersession(conn, publication).version == first_target['data_version']
         assert publication.evidence['operational_supersession']['selected_security_id'] == sid
