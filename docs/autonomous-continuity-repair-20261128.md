@@ -24,6 +24,46 @@ restart. Their return base is `median5.selected_closes`; `last_known` remains
 an economic mark for Wealth Core roles and need not retain a selected-only ID.
 Historical state serialization and checkpoint hashes keep their prior format.
 
+### Retained checkpoint compatibility (2026-11-28 activation follow-up)
+
+The installed release remained fenced when financial GO replayed a committed
+current-window checkpoint: its signed feature input carried four cooldown-only
+history keys from the prior compiler, while the new reader expected only price
+dependencies. A read-only replay with the prior dependency rule then reached a
+second mismatch: the state serializer still required cooldown-only feed anchors
+that the new kernel deliberately omitted. No financial GO or PAPER authority is
+granted by this diagnosis.
+
+Current-window feature inputs now have two explicit wire semantics. Existing
+`sentinel.current-window-features/1` inputs retain the prior compiler's exact
+cooldown-inclusive dependency set. Newly compiled inputs use
+`sentinel.current-window-features/2` and require exactly the price-dependent
+set plus the controller's selected witnesses. The feature schema participates
+in the existing signed feature hash. A legacy input may be replayed only
+through the already authenticated historical checkpoint path; new publishers
+emit version 2. A state that has advanced under version 2 must reject a
+version 1 input.
+
+The state envelope retains its existing version and exact encoding for old
+states. An optional, fixed `feed_dependency_policy` field is absent from every
+legacy state and is present only after a version 2 current-window transition.
+When absent, feed and mark retention use the original cooldown-inclusive
+path-dependent set, preserving historical state and checkpoint hashes. When
+present, feed retention requires price-dependent identities plus selected
+witnesses; economic marks require only price-dependent identities. A
+cooldown-only identity remains in Wealth Core's canonical no-reentry memory
+without a feed price anchor. The policy field is validated on every restart and
+cannot be attached to another strategy. Neither the broker nor controller
+selects this policy.
+
+Qualification must replay a pinned predecessor-generated version 1 checkpoint
+to its exact old hash, then advance and restart a version 2 state with a
+cooldown-only identity and no price anchor. Mislabelled or incomplete feature
+dependencies, missing held or selected anchors, malformed state policy, and a
+version 2 to version 1 downgrade must refuse. The corrected release requires
+new protected CI, signed publication, and a fresh financial GO before its
+separately supervised PAPER activation; the existing refusal remains retained.
+
 Qualification must advance an exited security's cooldown after it leaves the
 active provider inventory, including a restart from committed state. Held,
 pending and selected-witness missing prices must still refuse. The cooldown
