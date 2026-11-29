@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from sentinel import economic_manifest, identity, performance_source_basis as basis
+from tests.support import alpaca_coverage_source as alpaca_coverage
 
 
 # Independently read with git show c585b7f:<path> | sha256sum before sealing.
@@ -29,6 +30,7 @@ def replace_once(raw, current, previous):
 
 def reviewed_main_source(module, raw):
     """Undo only the selected identity/price split to verified main bytes."""
+    raw = alpaca_coverage.prior_parity_repair(module, raw)
     if module == 'sentinel.core.session':
         assert sha(raw) == '00d3e7243fe09c31a2ed88ec43357518b98bd82576d247710260bb055950fa72'
         raw = replace_once(raw,
@@ -68,6 +70,14 @@ def reviewed_main_source(module, raw):
     else:
         raise AssertionError(module)
     return raw
+
+
+@pytest.mark.parametrize('module', ['sentinel.core.session', 'sentinel.core.window_material'])
+def test_reviewed_main_source_refuses_unreviewed_parity_neighbor(module):
+    current = Path(importlib.import_module(module).__file__).read_bytes()
+    reviewed_main_source(module, current)
+    with pytest.raises(AssertionError, match='unreviewed activation parity successor'):
+        reviewed_main_source(module, current + b'\n# unrelated edit\n')
 
 
 def predecessor_source(module, raw):

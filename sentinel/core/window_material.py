@@ -10,7 +10,12 @@ from stock_strategy_shared.wealth_core.window_signals import feature
 from sentinel.feed import calendar
 from sentinel.feed.rolling_contract import CanonicalBar, Contract, Digest, digest
 from sentinel.core.input_domains import _vendor
-from sentinel.core.session import _price_dependent_security_ids
+from sentinel.core.session import (
+    _path_dependent_security_ids, _price_dependent_security_ids)
+
+
+LEGACY_FEATURE_SCHEMA = 'sentinel.current-window-features/1'
+FEATURE_SCHEMA = 'sentinel.current-window-features/2'
 
 
 class Signal(Contract):
@@ -40,8 +45,9 @@ class Signal(Contract):
 
 
 class WindowFeatures(Contract):
-    schema_id: Literal['sentinel.current-window-features/1'] = Field(
-        default='sentinel.current-window-features/1', alias='schema')
+    schema_id: Literal['sentinel.current-window-features/1',
+                       'sentinel.current-window-features/2'] = Field(
+        default=FEATURE_SCHEMA, alias='schema')
     snapshot_sha256: Digest
     prior_state_sha256: Digest
     publication_version: int = Field(gt=0)
@@ -55,8 +61,13 @@ class WindowFeatures(Contract):
 
 
 
-def protected(prior):
-    ids = _price_dependent_security_ids(prior.wealth_core, prior.pending)
+def protected(prior, *, feature_schema=FEATURE_SCHEMA):
+    if feature_schema == LEGACY_FEATURE_SCHEMA:
+        ids = _path_dependent_security_ids(prior.wealth_core, prior.pending)
+    elif feature_schema == FEATURE_SCHEMA:
+        ids = _price_dependent_security_ids(prior.wealth_core, prior.pending)
+    else:
+        raise FeedError('CURRENT_WINDOW_FEATURE_SCHEMA_UNSUPPORTED')
     ids.update((prior.median5 or {}).get('selected', ()))
     return ids
 
@@ -132,7 +143,7 @@ def install(feed, *, prior, published):
         if (proof.get('features_sha256') != material.sha256
                 or proof.get('snapshot_sha256') != material.snapshot_sha256):
             raise FeedError('CURRENT_WINDOW_FEATURE_PROOF_CHANGED')
-    live = protected(prior)
+    live = protected(prior, feature_schema=material.schema_id)
     if set(material.histories) != live:
         raise FeedError('CURRENT_WINDOW_LIVE_DEPENDENCIES_CHANGED')
     index = feed._session_index + 1

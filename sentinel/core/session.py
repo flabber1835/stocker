@@ -36,6 +36,7 @@ from sentinel.controller import median5 as median5_controller
 
 ENVELOPE_VERSION = 5
 LEGACY_ENVELOPE_VERSIONS = frozenset({2, 3, 4})
+FEED_DEPENDENCY_POLICY_V2 = "CURRENT_WINDOW_PRICE_DEPENDENCIES_V2"
 FEED_RESTART_SESSIONS = REQUIRED_CLOSES
 CONCORDANCE_WITNESS_HISTORICAL = "HISTORICAL_CAUSAL_METADATA"
 CONCORDANCE_WITNESS_PROSPECTIVE = "PROSPECTIVE_PAPER_OBSERVATION"
@@ -190,6 +191,26 @@ def _price_dependent_security_ids(wealth_core: Mapping,
         for security_id in (wealth_core.get(field_name) or {}):
             add(security_id)
     return protected
+
+
+def _state_dependency_ids(wealth_core: Mapping, pending: Sequence[Mapping],
+                          median5: Mapping | None, strategy_identity: Mapping,
+                          policy: str | None) -> tuple[set[str], set[str]]:
+    """Keep old checkpoint hashes while bounding new price-only state."""
+    if policy is None:
+        legacy = _path_dependent_security_ids(wealth_core, pending)
+        return legacy, legacy
+    if (policy != FEED_DEPENDENCY_POLICY_V2
+            or strategy_identity.get("market_input_policy") != "CURRENT_WINDOW_V1"):
+        raise ValueError("invalid current-window feed dependency policy")
+    if not isinstance(median5, Mapping):
+        raise ValueError("current-window dependency policy requires controller state")
+    selected = median5.get("selected")
+    if not isinstance(selected, (list, tuple)) or any(
+            not isinstance(sid, str) or not sid for sid in selected):
+        raise ValueError("current-window selected identities are malformed")
+    marks = _price_dependent_security_ids(wealth_core, pending)
+    return marks | set(selected), marks
 
 
 def _bounded_last_known(raw: Mapping, protected_security_ids: set[str]) -> dict:
@@ -378,6 +399,7 @@ class SessionState:
     concordance_witness_origin: str | None = None
     median5: dict | None = None
     owned_impairment: dict | None = None
+    feed_dependency_policy: str | None = None
     version: int = ENVELOPE_VERSION
 
     @classmethod
@@ -479,15 +501,18 @@ class SessionState:
             raw["concordance_witness_origin"] = origin
         raw["recent_leadership"] = recent_leadership
         raw["ldrc"] = ldrc
-        protected = _path_dependent_security_ids(
-            raw["wealth_core"], raw["pending"])
+        protected, marks = _state_dependency_ids(
+            raw["wealth_core"], raw["pending"], raw.get("median5"),
+            raw["strategy_identity"], self.feed_dependency_policy)
+        if self.feed_dependency_policy is None:
+            raw.pop("feed_dependency_policy")
         # Public serialization deep-copies each bounded series below. Borrow
         # retained arrays here so the same history is not copied twice.
         raw["feed"] = _bounded_feed_dict(raw["feed"], protected, _copy_arrays=False)
         if _copy_feed:
             for security_id, series in raw["feed"]["series"].items():
                 raw["feed"]["series"][security_id] = deepcopy(series)
-        raw["last_known"] = _bounded_last_known(raw["last_known"], protected)
+        raw["last_known"] = _bounded_last_known(raw["last_known"], marks)
         raw["last_evidence"] = _bounded_evidence(raw["last_evidence"])
         raw["controller"] = validate_controller_state(raw["controller"])
         raw["version"] = ENVELOPE_VERSION
@@ -504,6 +529,10 @@ class SessionState:
         if version not in (*LEGACY_ENVELOPE_VERSIONS, ENVELOPE_VERSION):
             raise ValueError(f"unsupported production state version {raw.get('version')!r}")
         migrated = dict(raw)
+        if version in LEGACY_ENVELOPE_VERSIONS and "feed_dependency_policy" in migrated:
+            raise ValueError("legacy production state cannot carry feed dependency policy")
+        if "feed_dependency_policy" in migrated and migrated["feed_dependency_policy"] is None:
+            raise ValueError("explicit null current-window feed dependency policy")
         if "concordance_witness_origin" not in migrated:
             # Version-4 states written before prospective formation existed can
             # only have used the historical metadata path.  This is a typed
@@ -515,12 +544,14 @@ class SessionState:
         if version in LEGACY_ENVELOPE_VERSIONS:
             migrated.setdefault("recent_leadership", None)
             migrated.setdefault("ldrc", None)
-        protected = _path_dependent_security_ids(
-            migrated.get("wealth_core") or {}, migrated.get("pending") or [])
+        protected, marks = _state_dependency_ids(
+            migrated.get("wealth_core") or {}, migrated.get("pending") or [],
+            migrated.get("median5"), migrated.get("strategy_identity") or {},
+            migrated.get("feed_dependency_policy"))
         migrated["feed"] = _bounded_feed_dict(
             migrated.get("feed") or {}, protected, _copy_arrays=_copy_feed)
         migrated["last_known"] = _bounded_last_known(
-            migrated.get("last_known") or {}, protected)
+            migrated.get("last_known") or {}, marks)
         migrated["last_evidence"] = _bounded_evidence(
             migrated.get("last_evidence"))
         migrated["controller"] = validate_controller_state(

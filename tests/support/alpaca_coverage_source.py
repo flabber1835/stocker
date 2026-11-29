@@ -19,6 +19,47 @@ ROOT_CAUSE_CHANGED_COMPILERS = frozenset({
 })
 _ROOT_CAUSE_FIXTURE = Path(__file__).with_name('root-cause-1b4bcbc-economic-successor.json')
 _ROOT_CAUSE_FIXTURE_SHA = '169254eee95ed024ba70d3d6d5e5485aa1abbc20fff10dd273fb0cb5692428bb'
+
+# Exact reviewed parity-repair successor spans; archived prior hashes stay fixed.
+_PARITY_REPAIR_PREDECESSOR = 'f84353d3d8330ead7e1242dc3166749523093799'
+_PARITY_REPAIR_EDITS = {
+    'sentinel.core.kernel': (
+        '5e8473d7dd9db3ae15e98ce2b70c2aca6b8f5333c54bf1ad333d5bd82d8740b1',
+        (
+            (1786, 1817, '7a65be9ece0d59ded6ad8a5f56e8326ffeace727b15891270cd3d508d1b11d20', b''),
+            (2095, 2165, '5d268d2f843b007d5d0296ced5cae32a8f35e3ab9aad9de22277106e1651796f', b'                           running_identity):\n'),
+            (2393, 2511, '28a14341cb94c590ea6b6835c006613e4cdd34e73e2f3fa3449628cdfe3829fb', b'    if window_policy.enabled(running_identity):\n'),
+            (6310, 6490, '8301a543da94c8df5f65904d8cd68e85dfc1589406b8794ffaaa49003423312b', b''),
+            (8181, 8237, 'd721b67ec943b8c1cf375fe42d6b9238c3000b496d3cf99708200b322a7a0312', b''),
+            (8285, 8397, '4459de9212df5ecd2a314b077261302a4f37b94ce274533839039917381e3655', b'        from sentinel.core.window_material import install\n'),
+            (8508, 8996, 'fef0d4ae9fcdb5e7a10fed21f374215499086b1eaa4fe78332f682050066faf1', b''),
+            (19755, 19874, '0865822252ed2ae3e4e6c5b4a7e7f225ea6a1a61950d9e4b51c760ecf5aaf3a5', b'        feed, last_known, wealth_core, pending_state, median5_state, running_identity)\n'),
+            (20701, 20756, '057b5388c7c5bfc1fc8df4d0ac5c7e5dac0fe232799de2984604b89603154443', b''),
+        ),
+    ),
+    'sentinel.core.session': (
+        '01de123e67cbd08560e4a8151cca1f8e1db0a428c6476ee01bff3e59e89c6158',
+        (
+            (1557, 1624, '4dd2985c63b3f20cff3f7c257b373398574e27de25ed69da6a8c431f33fa2fbb', b''),
+            (7657, 8761, '1eb306acdf4e3fd3c49d6edcfb739279192c6ae049b1b0e47a5df239d331578a', b''),
+            (17850, 17896, '005b444385d774dfbbf1daac0fd4ed5cd181d67e6e32abacb385a5f212cb07e7', b''),
+            (23693, 23972, '11e46585912fe425274fcfb567f5413b2152a18766ab1fe42d4528cded8f4180', b'        protected = _path_dependent_security_ids(\n            raw["wealth_core"], raw["pending"])\n'),
+            (24369, 24443, '9f91aec323090422296a88951e1d52a150955bf0f3aad1e88f6a1421725ae406', b'        raw["last_known"] = _bounded_last_known(raw["last_known"], protected)\n'),
+            (25245, 25606, '9db80eead978c12f66720e2a9b9abacbcef3b67adbbdea22a4e5a95873e0363c', b''),
+            (26334, 26592, '0ec9b65a8d1ea3548692f33e1efab48c4cc78564dff005e97fd5a66edfacdb30', b'        protected = _path_dependent_security_ids(\n            migrated.get("wealth_core") or {}, migrated.get("pending") or [])\n'),
+            (26769, 26822, 'ab89616b0253253448dc525f6f177b6151a66a2ec4e887541edc71a27090f1fa', b'            migrated.get("last_known") or {}, protected)\n'),
+        ),
+    ),
+    'sentinel.core.window_material': (
+        '9558ee02e29c783a86b98a01be0f3bbc4562a1f2c896d7a4a0a50143c7af15ca',
+        (
+            (603, 821, 'a3c2911f1fcf66c41c1c34072ce3ec3fedccdc7665530863b8c206e67ccc33f6', b'from sentinel.core.session import _price_dependent_security_ids\n'),
+            (1849, 2028, 'a3d7c35ee3c2bee6730b0ac42a7eab936636813f492ee62d03e0439755bba457', b"    schema_id: Literal['sentinel.current-window-features/1'] = Field(\n        default='sentinel.current-window-features/1', alias='schema')\n"),
+            (2390, 2771, 'f4a9db6a235466c3012c9f87b9083f6a1c308c2b3f8b774add2c1929447b6002', b'def protected(prior):\n    ids = _price_dependent_security_ids(prior.wealth_core, prior.pending)\n'),
+            (6433, 6496, 'd0efc23ce0e10b78ba28347ec051ce5957a8be8a48ebec71e5de5aa26967cc54', b'    live = protected(prior)\n'),
+        ),
+    ),
+}
 CHANGED_COMPILERS = frozenset({
     'sentinel.core.window_continuity', 'sentinel.execution.reconcile',
     'sentinel.feed.operational_snapshot',
@@ -45,6 +86,31 @@ def _root_cause_fixture():
     return value['files']
 
 
+def _prior_parity_repair(module, raw, record):
+    """Recover the sealed pre-repair source before the older fixture reversal."""
+    if module not in _PARITY_REPAIR_EDITS or _sha(raw) == record['after_sha256']:
+        return raw
+    current_sha, edits = _PARITY_REPAIR_EDITS[module]
+    assert _sha(raw) == current_sha, 'unreviewed activation parity successor'
+    from sentinel import url_selected_source_basis as basis
+    profile = basis._profile()
+    path = module.removeprefix('sentinel.').replace('.', '/') + '.py'
+    assert profile['candidate_files'].get(path) == current_sha
+    assert (profile['retained_predecessors'][_PARITY_REPAIR_PREDECESSOR]
+            ['files'].get(path) == record['after_sha256'])
+    for start, end, successor_sha, predecessor in reversed(edits):
+        assert _sha(raw[start:end]) == successor_sha
+        raw = raw[:start] + predecessor + raw[end:]
+    assert _sha(raw) == record['after_sha256'], 'parity repair predecessor differs'
+    return raw
+
+
+def prior_parity_repair(module, raw):
+    """Recover the authenticated pre-repair source for historical witnesses."""
+    assert module in _PARITY_REPAIR_EDITS
+    return _prior_parity_repair(module, raw, _root_cause_fixture()[module])
+
+
 def prior_root_cause(module, raw):
     """Select the exact pre-PR economic source without changing older fixtures."""
     if module not in ROOT_CAUSE_CHANGED_COMPILERS:
@@ -52,6 +118,7 @@ def prior_root_cause(module, raw):
     record = _root_cause_fixture()[module]
     if _sha(raw) == record['before_sha256']:
         return raw
+    raw = _prior_parity_repair(module, raw, record)
     assert _sha(raw) == record['after_sha256'], 'unreviewed root-cause economic source'
     for edit in reversed(record['edits']):
         before, after = edit['before'].encode(), edit['after'].encode()
