@@ -68,7 +68,7 @@ MUTANTS = {
         "test_active_shared_price_part_pins_terminal_payload_owner"),
     "resume_published_shared_price_pin": ("sentinel.feed.acquisition_part_schema",
         "WHERE (b.part_id=target OR l.payload_part_id=target)", "WHERE b.part_id=target",
-        "test_fresh_equal_partitions_share_verified_payload_without_reusing_observation"),
+        "test_fresh_equal_partitions_share_verified_payload_without_reusing_observation[c-close_unadjusted]"),
     "resume_deadline": ("sentinel.feed.acquisition_parts",
         'absolute_deadline=current["deadline"]', 'absolute_deadline=None',
         "test_reference_revision_reuses_prices_and_preserves_deadline[TICKERS]"),

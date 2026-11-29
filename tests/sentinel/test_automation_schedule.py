@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
+import pytest
+
 from sentinel.automation.model import AutomationConfig
 from sentinel.automation.schedule import (
     for_clock,
@@ -40,6 +42,28 @@ def test_holiday_is_not_weekday_arithmetic() -> None:
     assert schedule.effective_session == date(2026, 9, 8)
     assert schedule.execution_open_at == datetime(
         2026, 9, 8, 13, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("instant,decision,effective", [
+    ("2026-12-06T21:00:00-05:00", date(2026, 12, 4), date(2026, 12, 7)),
+    ("2026-12-06T23:59:59-05:00", date(2026, 12, 4), date(2026, 12, 7)),
+    ("2026-12-07T00:00:00-05:00", date(2026, 12, 4), date(2026, 12, 7)),
+    ("2026-12-07T04:00:00-05:00", date(2026, 12, 4), date(2026, 12, 7)),
+    ("2026-12-07T09:29:59-05:00", date(2026, 12, 4), date(2026, 12, 7)),
+    ("2026-12-07T16:00:00-05:00", date(2026, 12, 7), date(2026, 12, 8)),
+])
+def test_night_exchange_activity_does_not_create_a_second_daily_decision(
+        instant, decision, effective) -> None:
+    from sentinel.feed.operational_snapshot import source_final_session
+
+    now = datetime.fromisoformat(instant)
+    schedule = for_clock(now, config())
+    assert source_final_session(now) == decision.isoformat()
+    assert schedule.decision_session == decision
+    assert schedule.effective_session == effective
+    assert schedule.execution_open_at == datetime.combine(
+        effective, datetime.min.time(), tzinfo=UTC).replace(
+            hour=14, minute=30)
 
 
 def test_early_close_is_the_final_execution_boundary() -> None:

@@ -254,6 +254,45 @@ def test_price_page_refuses_duplicate_and_foreign_bars():
         bar_page_rows({"B": [_bar(AXIS[0])]}, symbols={"A"}, sessions=set(AXIS))
 
 
+def test_night_session_bar_date_and_volume_are_observed_without_guessing():
+    monday = "2026-12-07"
+    friday = "2026-12-04"
+    sunday = "2026-12-06"
+    axis = {friday, monday}
+    friday_bar = {"t": "2026-12-04T05:00:00Z", "o": 100, "c": 101, "v": 1000}
+    monday_bar = {"t": "2026-12-07T05:00:00Z", "o": 102, "c": 103, "v": 1500}
+
+    rows, absent = paired_month({"A": [friday_bar, monday_bar]},
+        {"A": [friday_bar, monday_bar]}, symbols={"A"}, sessions=axis)
+    assert not absent
+    assert [(row["date"], row["closeunadj"], row["volume"]) for row in rows] == [
+        (friday, 101, 1000), (monday, 103, 1500)]
+
+    # A second observation may add extended-hours volume without changing the
+    # regular-session closing price. It is an input change, not a second session.
+    later = {**monday_bar, "v": 1700}
+    changed, absent = paired_month({"A": [friday_bar, later]},
+        {"A": [friday_bar, later]}, symbols={"A"}, sessions=axis)
+    assert not absent
+    assert changed[-1]["closeunadj"] == rows[-1]["closeunadj"]
+    assert changed[-1]["volume"] == 1700
+
+    # If the provider labels the Sunday-night print as a Sunday daily bar,
+    # publication must refuse it rather than assigning it to Friday or Monday.
+    sunday_bar = {**monday_bar, "t": sunday + "T05:00:00Z"}
+    with pytest.raises(AlpacaTransportRefused, match="outside axis"):
+        paired_month({"A": [friday_bar, sunday_bar, monday_bar]},
+            {"A": [friday_bar, sunday_bar, monday_bar]},
+            symbols={"A"}, sessions=axis)
+
+    # A provider that emits both observations under Monday's label is equally
+    # ambiguous; page ordering cannot decide which economic bar to retain.
+    with pytest.raises(AlpacaTransportRefused, match="duplicated"):
+        paired_month({"A": [friday_bar, monday_bar, later]},
+            {"A": [friday_bar, monday_bar, later]},
+            symbols={"A"}, sessions=axis)
+
+
 def test_raw_adjusted_missing_key_excludes_only_affected_symbol():
     rows, absent = paired_month({"A": [_bar(AXIS[0])], "B": [_bar(AXIS[0])]},
                                 {"A": [_bar(AXIS[0])], "B": []},
