@@ -215,7 +215,13 @@ def assert_original_serialization(state):
     namespace = dict(vars(session), asdict=asdict)
     oracle = Path(__file__).with_name('fixtures')/'session_serializer_99410e5a.txt'
     exec(compile(oracle.read_text(), str(oracle), 'exec'), namespace)
-    expected = namespace['to_dict'](state)
+    assert state.feed_dependency_policy is None
+    def legacy_serialization():
+        serialized = namespace['to_dict'](state)
+        # The archived asdict(self) also sees fields added after the snapshot.
+        assert serialized.pop('feed_dependency_policy') is None
+        return serialized
+    expected = legacy_serialization()
     actual = state.to_dict()
     assert actual == expected
     assert state.state_hash == hashlib.sha256(json.dumps(expected, sort_keys=True,
@@ -223,9 +229,9 @@ def assert_original_serialization(state):
     if actual['feed']['series']:
         sid = next(iter(actual['feed']['series']))
         actual['feed']['series'][sid]['signal_closes'][0] = -999
-        assert namespace['to_dict'](state) == expected
+        assert legacy_serialization() == expected
     actual['wealth_core']['cash'] = -999
-    assert namespace['to_dict'](state) == expected
+    assert legacy_serialization() == expected
 
 
 def test_database_genesis_comparison_checks_complete_payload_and_row_session(conn):
