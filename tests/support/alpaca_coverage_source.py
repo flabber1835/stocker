@@ -105,6 +105,12 @@ def _prior_parity_repair(module, raw, record):
     return raw
 
 
+def prior_parity_repair(module, raw):
+    """Recover the authenticated pre-repair source for historical witnesses."""
+    assert module in _PARITY_REPAIR_EDITS
+    return _prior_parity_repair(module, raw, _root_cause_fixture()[module])
+
+
 def prior_root_cause(module, raw):
     """Select the exact pre-PR economic source without changing older fixtures."""
     if module not in ROOT_CAUSE_CHANGED_COMPILERS:
