@@ -250,6 +250,7 @@
       "session-close-constraint": [
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[live_cash-early-close]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[live_cash-holiday-queue]",
+        "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[live_cash-new-night-session-queue]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[live_cash-preopen-queue]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[live_cash-saturday-queue]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[live_cash-summer]",
@@ -257,6 +258,7 @@
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[live_cash-winter]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[paper-early-close]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[paper-holiday-queue]",
+        "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[paper-new-night-session-queue]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[paper-preopen-queue]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[paper-saturday-queue]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close[paper-summer]",
@@ -269,11 +271,13 @@
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[live_cash-2026-11-02T14:29:59+00:00]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[live_cash-2026-11-26T14:00:00+00:00]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[live_cash-2026-11-27T18:00:01+00:00]",
+        "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[live_cash-2026-12-07T02:00:00+00:00]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[paper-2026-09-09T20:00:01+00:00]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[paper-2026-09-12T14:00:00+00:00]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[paper-2026-11-02T14:29:59+00:00]",
         "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[paper-2026-11-26T14:00:00+00:00]",
-        "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[paper-2026-11-27T18:00:01+00:00]"
+        "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[paper-2026-11-27T18:00:01+00:00]",
+        "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock[paper-2026-12-07T02:00:00+00:00]"
       ],
       "account-binding": [
         "tests/sentinel/test_alpaca_simulation_harness.py::test_paper_replacement_requires_new_binding"
