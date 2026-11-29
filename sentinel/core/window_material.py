@@ -10,7 +10,7 @@ from stock_strategy_shared.wealth_core.window_signals import feature
 from sentinel.feed import calendar
 from sentinel.feed.rolling_contract import CanonicalBar, Contract, Digest, digest
 from sentinel.core.input_domains import _vendor
-from sentinel.core.session import _path_dependent_security_ids
+from sentinel.core.session import _price_dependent_security_ids
 
 
 class Signal(Contract):
@@ -56,7 +56,7 @@ class WindowFeatures(Contract):
 
 
 def protected(prior):
-    ids = _path_dependent_security_ids(prior.wealth_core, prior.pending)
+    ids = _price_dependent_security_ids(prior.wealth_core, prior.pending)
     ids.update((prior.median5 or {}).get('selected', ()))
     return ids
 

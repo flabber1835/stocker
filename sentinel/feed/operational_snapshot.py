@@ -14,6 +14,8 @@ SCHEMA = "sentinel.operational-snapshot-publication/1"
 VALIDATION_SCHEMA = "sentinel.operational-snapshot-validation/1"
 SUPERSESSION_SCHEMA = "sentinel.operational-snapshot-supersession/1"
 RECOVERY_SUPERSESSION_SCHEMA = "sentinel.current-information-recovery-supersession/1"
+PRICE_COMPLETION_SCHEMA = "sentinel.selected-witness-price-completion/1"
+MAX_SAME_SESSION_CORRECTION_EDGES = 8
 _OLD_ALPACA_POLICY = (
     "sentinel.alpaca-openfigi-operational-source/3",
     "sentinel.rolling-alpaca-openfigi-references/3",
@@ -56,14 +58,15 @@ def _current(conn):
 
 
 def enqueue(conn, *, strategy_sha256, dependencies_sha256, budget_seconds=3600,
-            resume_job_id=None, absolute_deadline=None):
+            resume_job_id=None, absolute_deadline=None, price_completion_intent=None):
     """Freeze the current source-final target and ordinary publication CAS. No commit."""
     current = _current(conn)
     request = jobs.PreparationRequest(
         window=acquisition_window(conn, strategy_sha256),
         expected_publication_version=current.version if current else None,
         strategy_sha256=strategy_sha256,
-        dependencies_sha256=digest({"schema": SCHEMA, "dependencies": dependencies_sha256}))
+        dependencies_sha256=digest({"schema": SCHEMA, "dependencies": dependencies_sha256}),
+        price_completion_intent=price_completion_intent)
     if resume_job_id is not None:
         state = jobs.status(conn, resume_job_id)
         if (not registered(conn, resume_job_id)
@@ -101,14 +104,16 @@ def acquisition_window(conn, strategy_sha256):
 
 
 def enqueue_reconstruction(conn, *, session, cursor, strategy_sha256,
-                           dependencies_sha256, budget_seconds=3600, absolute_deadline=None):
+                           dependencies_sha256, budget_seconds=3600, absolute_deadline=None,
+                           price_completion_intent=None):
     """Acquire a missed bounded transition now; never backdate publication."""
     current = _current(conn)
     request = jobs.PreparationRequest(window=PriceWindow.through(session),
         cursor=cursor, expected_publication_version=current.version if current else None,
         strategy_sha256=strategy_sha256,
         dependencies_sha256=digest({'schema': SCHEMA, 'scope':'CURRENT_INFORMATION_RECOVERY_V1',
-                                    'dependencies':dependencies_sha256}))
+                                    'dependencies':dependencies_sha256}),
+        price_completion_intent=price_completion_intent)
     _require_reconstruction_request(conn, request)
     job = jobs.enqueue(conn, request, budget_seconds=budget_seconds, absolute_deadline=absolute_deadline)
     conn.execute('INSERT INTO sentinel_operational_snapshot_jobs VALUES (%s) ON CONFLICT DO NOTHING', (job,))
@@ -441,7 +446,16 @@ def _require_supersession(conn, pub, remaining):
     """Authenticate every edge behind a correction tip within a fixed bound."""
     edge = pub.evidence.get('operational_supersession')
     if edge is None:
-        return None
+        publication._validate_publication(conn, pub, allow_snapshot=True)
+        if pub.previous_version is not None:
+            row = conn.execute(
+                'SELECT window_end FROM sentinel_corpus_publications WHERE version=%s',
+                (pub.previous_version,)).fetchone()
+            if row is None:
+                raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_PREDECESSOR_MISSING')
+            if str(row[0]) == pub.window_end:
+                raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED')
+        return None, 0
     if remaining <= 0:
         raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHAIN_LIMIT')
     publication._validate_publication(conn, pub, allow_snapshot=True)
@@ -472,20 +486,33 @@ def _require_supersession(conn, pub, remaining):
     old_retired = rolling_store.retired(conn, older['candidate_id'])
     new_retired = rolling_store.retired(conn, binding['candidate_id'])
     common = dict(older=older, old_manifest=old_manifest, new_manifest=new_manifest)
-    expected = (_retired_edge_fields(conn, previous, binding['candidate_id'], request,
-                                     edge, old_retired=old_retired, new_retired=new_retired,
-                                     **common)
-                if old_retired or new_retired else
-                _edge_fields(conn, previous, binding['candidate_id'], request, **common))
+    if edge.get('schema') == PRICE_COMPLETION_SCHEMA:
+        from sentinel.feed import price_completion
+        try:
+            expected = (price_completion.retired_edge_fields(
+                conn, previous, binding['candidate_id'], request, edge,
+                old_retired=old_retired, new_retired=new_retired, **common)
+                if old_retired or new_retired else price_completion.edge_fields(
+                    conn, previous, binding['candidate_id'], request, edge=edge, **common))
+        except price_completion.PriceCompletionRefused as exc:
+            raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED') from exc
+    else:
+        expected = (_retired_edge_fields(conn, previous, binding['candidate_id'], request,
+                                         edge, old_retired=old_retired, new_retired=new_retired,
+                                         **common)
+                    if old_retired or new_retired else
+                    _edge_fields(conn, previous, binding['candidate_id'], request, **common))
     if edge != expected:
         raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHANGED')
-    _require_supersession(conn, previous, remaining - 1)
-    return previous
+    _, prior_edges = _require_supersession(conn, previous, remaining - 1)
+    return previous, prior_edges + 1
 
 
 def require_supersession(conn, pub):
     """Authenticate the full immutable correction chain; return its predecessor."""
-    return _require_supersession(conn, pub, 8)
+    predecessor, _ = _require_supersession(
+        conn, pub, MAX_SAME_SESSION_CORRECTION_EDGES)
+    return predecessor
 
 
 def require_alpaca_openfigi(conn, pub):
@@ -537,17 +564,47 @@ def publish(conn, lease, request, *, producer):
         raise OperationalSnapshotRefused("BOUND_OPERATIONAL_VALIDATION_REQUIRED")
     previous = _current(conn)
     same_session = previous is not None and previous.window_end == str(request.window.end)
+    price_completion_intent = (request.price_completion_intent is not None
+                               and request.cursor is None)
+    recovery_intent = (request.price_completion_intent is not None
+                       and request.cursor is not None)
+    if price_completion_intent and not same_session:
+        raise OperationalSnapshotRefused('PRICE_COMPLETION_PREDECESSOR_REQUIRED')
     correction = False
     if same_session:
         _, old_manifest = _bound_and_manifest(conn, previous)
-        correction = (_alpaca_policy(conn, old_manifest) == _OLD_ALPACA_POLICY
+        correction = (price_completion_intent or recovery_intent
+                      or _alpaca_policy(conn, old_manifest) == _OLD_ALPACA_POLICY
                       or _alpaca_policy(conn, manifest) == _MERGER_ALPACA_POLICY)
+    if same_session and not correction:
+        raise OperationalSnapshotRefused('SAME_SESSION_CORRECTION_REQUIRED')
     edge = None
     if correction:
         if _session_consumed(conn, previous.window_end):
             raise OperationalSnapshotRefused('SAME_SESSION_PUBLICATION_ALREADY_CONSUMED')
         _require_correction_strategy(conn, previous, request)
-        edge = _edge_fields(conn, previous, candidate, request)
+        _, prior_edges = _require_supersession(
+            conn, previous, MAX_SAME_SESSION_CORRECTION_EDGES)
+        if prior_edges >= MAX_SAME_SESSION_CORRECTION_EDGES:
+            raise OperationalSnapshotRefused('OPERATIONAL_SUPERSESSION_CHAIN_LIMIT')
+        if price_completion_intent:
+            from sentinel.feed import price_completion
+            older, old_manifest = _bound_and_manifest(conn, previous)
+            try:
+                edge = price_completion.edge_fields(conn, previous, candidate, request,
+                    older=older, old_manifest=old_manifest, new_manifest=manifest)
+            except price_completion.PriceCompletionRefused as exc:
+                raise OperationalSnapshotRefused(str(exc)) from exc
+        else:
+            edge = _edge_fields(conn, previous, candidate, request)
+    recovery_proof = None
+    if recovery_intent:
+        from sentinel.feed import price_completion
+        try:
+            recovery_proof = price_completion.recovery_proof(
+                conn, request, candidate, manifest)
+        except price_completion.PriceCompletionRefused as exc:
+            raise OperationalSnapshotRefused(str(exc)) from exc
     version = previous.version + 1 if previous else 1
     evidence = {"producer": actual_producer, "pitr": publication._publication_recovery_target(conn),
                 "rolling_snapshot": {"schema": SCHEMA, "candidate_id": candidate,
@@ -563,6 +620,10 @@ def publish(conn, lease, request, *, producer):
             conn, candidate=candidate, version=version, previous=previous)
     jobs._owned(conn, lease)
     at = conn.execute('SELECT clock_timestamp()').fetchone()[0]
+    if recovery_intent:
+        opened, _ = calendar.session_window(calendar.next_session(str(request.window.end)))
+        if at < opened:
+            raise OperationalSnapshotRefused('CURRENT_INFORMATION_SELECTED_WITNESS_TOO_EARLY')
     if correction:
         opened, _ = calendar.session_window(calendar.next_session(previous.window_end))
         if (at >= opened) != (request.cursor is not None):
@@ -573,6 +634,8 @@ def publish(conn, lease, request, *, producer):
             'policy':'CURRENT_INFORMATION_RECOVERY_V1', 'cursor':str(request.cursor),
             'session':str(request.window.end), 'observed_at':at.isoformat(),
             'historical_availability_claim':False, 'broker_authority':False}
+    if recovery_proof is not None:
+        evidence['selected_witness_recovery'] = recovery_proof
     publication._insert_receipted_publication(
         conn, previous=previous, next_version=version, run_id=None, published_at=at,
         window_start=str(request.window.start), window_end=str(request.window.end), publication_evidence=evidence)

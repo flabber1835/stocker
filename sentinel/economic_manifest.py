@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '7c755f9bf1619fcd8c0b48235d626b38ec8a0c2e7578b2965ed377393bca7d00'
+MANIFEST_SHA256 = '4be1bd81cc4694fe34534ba5b11d011e335360219ffe525a19652fe7ec2f18bf'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -26,6 +26,13 @@ SNAPSHOT_ADMISSION_SHA256 = '8b7cba0d389fa93aa597c4cf95923b359ae414c01cf91e1457c
 SNAPSHOT_RECOVERY_SHA256 = '2adb723c2dd51972540bb0f0009ff2fc8da3b6ffafc3621003d6f231ed50a4f1'
 SNAPSHOT_RETIRED_EDGE_SHA256 = '9c05134de105a65f1e68e3f2c81bff5d244e3dc2c73c39dc0c9cec1c1d6d4ff1'
 SNAPSHOT_RECOVERY_PREDECESSOR_SHA256 = '25540d4a498868db32bdb7ed5326fb0115129ead3b1bc5aebdbe4917ad4a1b32'
+SNAPSHOT_PRICE_COMPLETION_SHA256 = '53a5b07adf8d78976469134d5df83831661ed5d8d11fdc178a6580ab3c072c77'
+WINDOW_CONTINUITY_SELECTED_WITNESS_SHA256 = '7db94da806f7c194eb9bfd46a05b6458d505f3b81f65e2868a678dba5119bbb5'
+PRICE_COMPLETION_PORT = 'sentinel.feed.price_completion'
+SOURCE_SUCCESSOR_PORTS = {
+    PRICE_COMPLETION_PORT: ('SOURCE_GUARD',
+        'b5ae0d83885d6181df37bb4c70552fd2ddb4bf3484e22bfe1a722b7a8f0ff4eb'),
+}
 ALPACA_EXPECTED_KEY_LAYOUT_BEFORE_SHA256 = '783673e2d2733492c699034414295aa3e528b717eb82507ef03ef7d7fb6db0cd'
 ALPACA_EXPECTED_KEY_LAYOUT_AFTER_SHA256 = 'f65ad0ebe82921cb280b446ac792bbb3079f7fa3021ce155ae365f15b2dc524d'
 CLOSE_READINESS_COMPILERS = {
@@ -221,6 +228,10 @@ def manifest():
     if (not isinstance(ports,dict) or set(ports) != external
             or any(role not in allowed_roles for role in ports.values())):
         raise EconomicManifestRefused('ECONOMIC_DEPENDENCY_UNCLASSIFIED')
+    if (set(SOURCE_SUCCESSOR_PORTS) & (set(files) | set(ports))
+            or any(role != 'SOURCE_GUARD' or not re.fullmatch('[0-9a-f]{64}', sha)
+                   for role, sha in SOURCE_SUCCESSOR_PORTS.values())):
+        raise EconomicManifestRefused('ECONOMIC_SUCCESSOR_PORT_UNCLASSIFIED')
     if (not files or any(not re.fullmatch(r'(?:sentinel|stock_strategy_shared)(?:\.[a-zA-Z_][a-zA-Z_0-9]*)*',name)
                          or not re.fullmatch('[0-9a-f]{64}',sha) for name,sha in files.items())
             or _sha(_canonical(files)) != value['implementation_sha256']):
@@ -298,6 +309,12 @@ def page_contribution(module, raw, profile=None):
 def _before_broker_reads(compilers):
     name = 'sentinel.feed.operational_snapshot'
     source = compilers[name]
+    # The exact selected-witness successor keeps its actual compiler identity.
+    # Older snapshots still reconstruct the reviewed lineage/read predecessors.
+    price_successor = _sha(source) == SNAPSHOT_PRICE_COMPLETION_SHA256
+    if (price_successor and _sha(_module_raw(PRICE_COMPLETION_PORT)) !=
+            SOURCE_SUCCESSOR_PORTS[PRICE_COMPLETION_PORT][1]):
+        raise EconomicManifestRefused('PRICE_COMPLETION_SOURCE_CHANGED')
     new_import = b'    from sentinel import checkpoint_lineage_access, rolling_checkpoint\n'
     new_call = b'        if installed and not checkpoint_lineage_access.has_lineage(conn):\n'
     if new_import in source or new_call in source:
@@ -309,10 +326,12 @@ def _before_broker_reads(compilers):
         prior = source.replace(new_import, b'    from sentinel import rolling_checkpoint\n', 1).replace(
             new_call, b'        if installed and not rolling_checkpoint.lineage_names(conn):\n', 1)
         edges = set(local_imports(prior, module_name=name)) | {'sentinel.checkpoint_lineage_access'}
-        if (_sha(prior) != 'a2006149cd4448ce456f39e499720564e08ac2c9c6e38d783bf12f99a9d638dc'
-                or local_imports(source, module_name=name) != sorted(edges)):
+        if (not price_successor and
+                (_sha(prior) != 'a2006149cd4448ce456f39e499720564e08ac2c9c6e38d783bf12f99a9d638dc'
+                 or local_imports(source, module_name=name) != sorted(edges))):
             raise EconomicManifestRefused('CLOSE_LINEAGE_PREDECESSOR_CHANGED')
-        compilers = {**compilers, name: prior}
+        if not price_successor:
+            compilers = {**compilers, name: prior}
     marker = b'@broker_read_material.sealed\n'
     if not any(marker in compilers[name] for name in _BROKER_READ_BASE):
         return compilers
@@ -322,6 +341,9 @@ def _before_broker_reads(compilers):
     addition = b'from sentinel.feed import broker_read_material, '
     for name, (definition, sha) in _BROKER_READ_BASE.items():
         raw = compilers[name]
+        if name == 'sentinel.feed.operational_snapshot' and price_successor:
+            previous[name] = raw
+            continue
         declaration = b'def ' + definition.encode('ascii') + b'('
         if raw.count(addition) != 1 or raw.count(marker + declaration) != 1:
             raise EconomicManifestRefused('BROKER_READ_MATERIAL_CALLER_CHANGED:' + name)
@@ -359,6 +381,14 @@ def identity(*, schema):
                or _module_raw(installed))
         dependencies = local_imports(raw, module_name=installed)
         approved_edges = transition['dependencies'] if transition else value['dependencies'][name]
+        if (name == 'sentinel.feed.operational_snapshot'
+                and _sha(raw) == SNAPSHOT_PRICE_COMPLETION_SHA256):
+            approved_edges = sorted(set(approved_edges) | {
+                'sentinel.checkpoint_lineage_access', 'sentinel.feed.broker_read_material',
+                *SOURCE_SUCCESSOR_PORTS})
+        if (name == 'sentinel.core.window_continuity'
+                and _sha(raw) == WINDOW_CONTINUITY_SELECTED_WITNESS_SHA256):
+            approved_edges = sorted(set(approved_edges) | {'sentinel.core.session'})
         if dependencies != approved_edges:
             raise EconomicManifestRefused('ECONOMIC_DEPENDENCY_CHANGED:'+name)
         if transition:

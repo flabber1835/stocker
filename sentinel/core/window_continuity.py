@@ -10,6 +10,7 @@ from sentinel.core.rolling_inputs import (
     merger_provider_assets, merger_terminal_terms,
 )
 from sentinel.core.rolling_reader import RollingPriceReader
+from sentinel.core.session import _price_dependent_security_ids
 from sentinel.feed import calendar, rolling_store
 from sentinel.feed.rolling_contract import CanonicalBar, canonical_json, digest
 
@@ -21,6 +22,16 @@ class MergerActionPending(RuntimeError):
         self.session = session
         self.security_id = security_id
         super().__init__(reason + ':' + session + ':' + security_id)
+
+
+class SelectedWitnessPricePending(RuntimeError):
+    """A selected-only witness awaits a same-identity published close."""
+
+    def __init__(self, session, security_id, prior_state_sha256):
+        self.session = session
+        self.security_id = security_id
+        self.prior_state_sha256 = prior_state_sha256
+        super().__init__('SELECTED_WITNESS_PRICE_PENDING:' + session + ':' + security_id)
 
 
 def protected_economics(conn, *, previous, current, live, start, cursor):
@@ -245,6 +256,14 @@ def prepare(conn, *, prior, previous_binding, publication, binding):
         features = _merger_histories(features, bridges=bridges, held=held.keys())
     if {event.security_id for event in terminals.events} & {event.security_id for event in merger_events}:
         raise RollingContinuityRefused('MERGER_TERMINAL_CONFLICT')
+    selected_only = (set((prior.median5 or {}).get('selected', ()))
+        - _price_dependent_security_ids(prior.wealth_core, prior.pending))
+    priced = {bar.security_id for bar in prices.bars}
+    terminated = {event.security_id for event in (*terminals.events, *merger_events)}
+    for sid in sorted(selected_only - priced - terminated):
+        ticker = refs.resolver.ticker_for_security(sid, session)
+        if ticker is not None and refs.resolver.resolve(ticker, session) == sid:
+            raise SelectedWitnessPricePending(session, sid, prior.state_hash)
     material = DailyInputs(session, prices.bars, meta, sectors, prices.benchmarks,
         tuple(terminals.events) + merger_events, refs.distributions(session=session),
         window_features=features.model_dump(mode='json', by_alias=True), cash_distributions=cash)

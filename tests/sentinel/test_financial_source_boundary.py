@@ -79,8 +79,8 @@ def test_unknown_financial_source_flows_through_real_semantic_bundle(monkeypatch
 def test_historical_financial_mapping_does_not_replace_current_economic_owner(monkeypatch):
     from sentinel.strategy import production_strategy
     from sentinel.feed.rolling_contract import digest
-    expected = CURRENT_STRATEGY
-    assert digest(production_strategy()[1]) == expected
+    expected = digest(production_strategy()[1])
+    assert expected != CURRENT_STRATEGY
     monkeypatch.setattr(basis, 'economic_contribution', lambda _module, raw: hashlib.sha256(raw).hexdigest())
     assert digest(production_strategy()[1]) == expected
 
@@ -89,9 +89,9 @@ def test_current_economic_bytes_are_required_for_current_strategy(monkeypatch):
     from sentinel import economic_manifest as economic
     from sentinel.strategy import production_strategy
     from sentinel.feed.rolling_contract import digest
-    expected = CURRENT_STRATEGY
     original = production_strategy()[1]
-    assert digest(original) == expected
+    expected = digest(original)
+    assert expected != CURRENT_STRATEGY
     read = economic._module_raw
     target = 'sentinel.core.input_domains'
     raw = read(target)

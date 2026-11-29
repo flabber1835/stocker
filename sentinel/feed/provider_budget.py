@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -11,6 +12,8 @@ import time
 
 _deadline = ContextVar("source_acquisition_deadline", default=None)
 _COOLDOWNS = "provider-rate-limits.sqlite"
+MAX_PROVIDER_COOLDOWN_SECONDS = 3600
+_INVALID_HINT_COOLDOWN_SECONDS = 60
 
 
 def remaining():
@@ -43,15 +46,21 @@ def _connection():
 
 
 def defer_for(seconds, *, provider):
+    """Persist only a finite provider wait; return the effective delay."""
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or isinstance(seconds, float) and not math.isfinite(seconds)):
+        seconds = _INVALID_HINT_COOLDOWN_SECONDS
+    delay = min(MAX_PROVIDER_COOLDOWN_SECONDS, max(1, seconds))
     key = hashlib.sha256(provider.encode()).hexdigest()
     conn = _connection()
     try:
         with conn:
             conn.execute("INSERT INTO cooldown VALUES (?,?) ON CONFLICT(provider) "
                          "DO UPDATE SET until=MAX(until,excluded.until)",
-                         (key, time.time() + seconds))
+                         (key, time.time() + delay))
     finally:
         conn.close()
+    return delay
 
 
 def cooldown_remaining(provider):
@@ -61,6 +70,26 @@ def cooldown_remaining(provider):
     conn = _connection()
     try:
         row = conn.execute("SELECT until FROM cooldown WHERE provider=?", (key,)).fetchone()
+        if row is None:
+            return 0
+        now = time.time()
+        until = row[0]
+        if (not isinstance(until, (int, float))
+                or isinstance(until, float) and not math.isfinite(until)
+                or until - now > MAX_PROVIDER_COOLDOWN_SECONDS):
+            # A pre-upgrade hint or malformed cache value cannot strand every
+            # later acquisition. Narrow the expiry once, preserving provider
+            # isolation and any concurrently replaced row.
+            bounded_until = now + MAX_PROVIDER_COOLDOWN_SECONDS
+            with conn:
+                conn.execute("UPDATE cooldown SET until=? WHERE provider=? AND until IS ?",
+                             (bounded_until, key, until))
+                refreshed = conn.execute(
+                    "SELECT until FROM cooldown WHERE provider=?", (key,)).fetchone()
+            until = refreshed[0] if refreshed is not None else bounded_until
+            if (not isinstance(until, (int, float))
+                    or isinstance(until, float) and not math.isfinite(until)):
+                return MAX_PROVIDER_COOLDOWN_SECONDS
+        return min(MAX_PROVIDER_COOLDOWN_SECONDS, max(0, until - now))
     finally:
         conn.close()
-    return max(0, row[0] - time.time()) if row else 0

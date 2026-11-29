@@ -480,10 +480,10 @@ def service_advance(conn, *, through, observation_id, starting_cash, acquisition
                           type(exc).__name__, file=sys.stderr, flush=True)
         return result
 
-    from sentinel.core.window_continuity import MergerActionPending
+    from sentinel.core.window_continuity import MergerActionPending, SelectedWitnessPricePending
     try:
         return commit(prepared)
-    except MergerActionPending:
+    except (MergerActionPending, SelectedWitnessPricePending) as pending:
         conn.rollback()
         opened, _ = calendar.session_window(calendar.next_session(through))
         opened = opened.astimezone(timezone.utc)
@@ -491,6 +491,17 @@ def service_advance(conn, *, through, observation_id, starting_cash, acquisition
             raise  # A later source may recover state, never this missed open.
         deadline = min(acquisition_deadline, opened)
         shadow_budget.require_remaining(deadline)
-        refreshed = inputs._prepare(conn, target_session=through,
-            absolute_deadline=deadline, continuation=True, force_action_reobserve=True)
+        correction = ({'security_id': pending.security_id,
+                       'prior_state_sha256': pending.prior_state_sha256}
+                      if isinstance(pending, SelectedWitnessPricePending) else None)
+        try:
+            refreshed = inputs._prepare(conn, target_session=through,
+                absolute_deadline=deadline, continuation=True, force_action_reobserve=True,
+                **({'price_completion_intent': correction} if correction else {}))
+        except Exception as exc:
+            from sentinel.feed.operational_snapshot import OperationalSnapshotRefused
+            if (correction is not None and isinstance(exc, OperationalSnapshotRefused)
+                    and str(exc) == 'SAME_SESSION_PRICE_COMPLETION_REQUIRED'):
+                raise pending from exc
+            raise
         return commit(refreshed)

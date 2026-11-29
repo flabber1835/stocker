@@ -66,9 +66,12 @@ under an admitted version without inventing historical executions.
 The binding and PUBLISHED job are cross-checked on read and by deferred database
 constraints at commit. A failed worker, lost acknowledgement, or repeated call
 returns its committed receipt or the existing failure; it cannot publish a
-second version for the same job. A later explicit refresh is a new acquisition
-with the current expected version. No database reset, retention deletion,
-strategy cursor mutation, execution-plan adoption or broker access is added.
+second version for the same job. An explicit refresh for a later source-final
+session is a new acquisition with the current expected version. Reobserving an
+already published session is read-only unless a reviewed correction path adds
+an authenticated supersession edge before that session is consumed. No
+database reset, retention deletion, strategy cursor mutation, execution-plan
+adoption or broker access is added.
 
 ## Acceptance and next integration
 

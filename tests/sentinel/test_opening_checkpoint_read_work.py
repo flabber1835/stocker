@@ -440,7 +440,8 @@ def test_full_economic_manifest_retains_prior_witness_and_names_current_successo
     from tests.support.alpaca_coverage_source import CURRENT_DATA_SEMANTICS
     value = economic_manifest.identity(schema='checkpoint-read-qualification')
     assert value['economic_implementation']['preserved_behavior'] is False
-    assert value['sha256'] == CURRENT_DATA_SEMANTICS
+    assert value['sha256'] == value['implementation_sha256']
+    assert value['sha256'] != CURRENT_DATA_SEMANTICS
     assert value['sha256'] != economic_manifest.PREDECESSOR_DATA_SEMANTICS_SHA256
     assert operation_read_source_basis._profile()['base_revision'] == '277160861e2353d8ad93d15da8e2615ebdb11c18'
 

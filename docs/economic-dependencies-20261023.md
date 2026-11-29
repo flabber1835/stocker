@@ -62,3 +62,12 @@ catalog validation owns the physical adapter. Execution-only ports supply no
 realized exposure to the canonical kernel/controller. Source guards may refuse
 incomplete or unauthenticated material; they do not calculate its economic
 prices, identities, actions or features.
+
+The selected-witness continuity successor adds
+`sentinel.feed.price_completion` as an exact `SOURCE_GUARD` port of the
+`sentinel.feed.operational_snapshot` input compiler. The successor reader
+authenticates this port's complete source and the compiler's new dependency
+edge before admitting the new compiler's actual economic contribution. The
+initial v2 dependency map and historical source contributions remain intact;
+the exact successor and its new strategy identity are specified in
+[autonomous-continuity-repair-20261128.md](autonomous-continuity-repair-20261128.md).

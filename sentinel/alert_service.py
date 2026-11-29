@@ -551,6 +551,7 @@ async def run() -> int:
         progress()
         conn = None
         result = None
+        health_read_error = None
         try:
             # Database failures are isolated to database-backed operations. A
             # later webhook failure must never enter this classification path.
@@ -562,7 +563,21 @@ async def run() -> int:
             else:
                 alert_health.register(conn, dispatcher_id=dispatcher_id)
                 registered = True
-            health = read_health(conn, include_alert_counts=False)
+            try:
+                health = read_health(conn, include_alert_counts=False)
+            except Exception as exc:  # noqa: BLE001
+                # Health projection is independent of committed outbox rows.
+                # Release a failed read transaction before claiming an alert.
+                health_read_error = exc
+                health_observation_interrupted = True
+                try:
+                    conn.rollback()
+                except Exception as rollback_exc:  # noqa: BLE001
+                    raise RuntimeError(
+                        f"health read failed ({type(exc).__name__}: {exc}); "
+                        "rollback failed "
+                        f"({type(rollback_exc).__name__}: {rollback_exc})"
+                    ) from rollback_exc
         except Exception as exc:  # noqa: BLE001
             health_observation_interrupted = True
             report_database_failure(
@@ -593,13 +608,20 @@ async def run() -> int:
 
             monotonic_now = time.monotonic()
             history_repair.run_if_due(conn)
-            _observe_health(
-                conn, health=health, max_attempts=automation.alert_max_attempts,
-                maximum_observation_gap_seconds=max(10.0, 2 * poll),
-                observation_interrupted=health_observation_interrupted,
-                scheduler_diagnostics=scheduler_diagnostics)
-            health_observation_interrupted = False
-            if (webhook_adapter is not None and not web_push_configured
+            if health_read_error is None:
+                _observe_health(
+                    conn, health=health, max_attempts=automation.alert_max_attempts,
+                    maximum_observation_gap_seconds=max(10.0, 2 * poll),
+                    observation_interrupted=health_observation_interrupted,
+                    scheduler_diagnostics=scheduler_diagnostics)
+                health_observation_interrupted = False
+            else:
+                # Report after the outbox attempt so this independent webhook
+                # diagnostic cannot postpone a previously committed alert.
+                report_database_failure(detail=(
+                    f"{type(health_read_error).__name__}: {health_read_error}"))
+            if (health_read_error is None
+                    and webhook_adapter is not None and not web_push_configured
                     and (last_probe_at is None
                          or monotonic_now - last_probe_at >= probe_seconds)):
                 probe_bucket = int(time.time() // probe_seconds)
@@ -615,9 +637,10 @@ async def run() -> int:
                         maximum_failures=maximum_failures)
                     _report_transport_failure(exc)
                 last_probe_at = monotonic_now
-            database_incident_bucket = None
-            database_incident_detail = None
-            database_incident_reported = False
+            if health_read_error is None:
+                database_incident_bucket = None
+                database_incident_detail = None
+                database_incident_reported = False
         except AlertTransportFailure as exc:
             if conn is not None:
                 try:

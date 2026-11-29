@@ -7,8 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 from sentinel.cli import feed as feed_cli
+from sentinel.cli import automation as automation_cli
+from sentinel.cli import _shared as cli_shared
 from sentinel.cli import main as cli_main
 from sentinel.cli.authorized_routes import ROUTES as AUTHORIZED_ROUTES
+from sentinel import automation_runtime
+from sentinel.automation import outbox
 from sentinel.feed import store as feed_store
 
 
@@ -95,6 +99,29 @@ def test_every_command_has_one_static_direct_owner():
     assert not (set(cli_main.ROUTES) & set(AUTHORIZED_ROUTES))
     for command, owner in EXPECTED_OWNERS.items():
         assert combined[command].__module__ == owner, command
+
+
+@pytest.mark.asyncio
+async def test_authorized_legacy_automation_run_refuses_before_state_or_alert_access(
+        monkeypatch, capsys):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("retired CLI touched a financial or alert dependency")
+
+    def authorized(command):
+        assert command == "automation-run"
+        return None
+
+    monkeypatch.setattr(cli_shared, "require_authorized_runtime", authorized)
+    monkeypatch.setattr(automation_cli, "require_authorized_runtime", authorized)
+    monkeypatch.setattr(feed_store, "connect", forbidden)
+    monkeypatch.setattr(automation_runtime, "ProductionAutomation", forbidden)
+    monkeypatch.setattr(outbox, "LogAlertAdapter", forbidden)
+
+    result = await automation_cli._automation_run(
+        SimpleNamespace(database_url="postgresql://unused"))
+
+    assert result == cli_shared.EXIT_CONFIG
+    assert "supervised automation service" in capsys.readouterr().err
 
 
 def test_parser_and_router_have_exactly_the_same_commands():

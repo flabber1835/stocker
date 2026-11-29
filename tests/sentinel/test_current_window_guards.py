@@ -7,8 +7,9 @@ import sys
 import pytest
 
 from sentinel.core.history import CurrentWindowProof, require_history_compatible
-from sentinel.core.window_features import Signal, WindowFeatures, install
+from sentinel.core.window_features import Signal, WindowFeatures, install, protected
 from sentinel.core.window_material import compile_rows
+from sentinel.core.session import _path_dependent_security_ids
 from sentinel.feed import calendar, source_authority
 from sentinel.feed.rolling_contract import CanonicalBar
 from sentinel.feed.source_wait import SourceCoveragePending
@@ -121,6 +122,93 @@ def input_pair():
     published = SimpleNamespace(window_features=material.model_dump(mode='json', by_alias=True),
         data_version=2, session=DAY, history_proof=proof, bars=(row,), signal_basis_anchors={})
     return prior, published
+
+
+def test_cooldown_only_identity_ages_without_a_new_price_or_anchor():
+    from stock_strategy_shared.wealth_core.state import PortfolioState
+    from sentinel.core.kernel import _retained_state_inputs
+
+    prior, published = input_pair()
+    prior.wealth_core = {'security_cooldowns': {'EXITED': 3}}
+    assert _path_dependent_security_ids(prior.wealth_core, prior.pending) == {'EXITED'}
+    assert protected(prior) == set()
+
+    # The published current session has no EXITED bar or price history. The
+    # identity remains in canonical state, while current-window installation
+    # need not reconcile a price basis for a security with no economic role.
+    feed = Feed({})
+    feed._session_index = 298
+    install(feed, prior=prior, published=published)
+    assert 'EXITED' not in feed.series
+
+    # A newly committed current-window state discards the exited security's
+    # cached price and mark even when the just-finished session still held it.
+    exited = SecuritySeries('EXITED', 'OLD', 'SID:EXITED',
+        sessions=[DAY], session_indices=[298], signal_closes=[10.],
+        raw_closes=[10.], volumes=[1_000_000.])
+    feed.series['EXITED'] = exited
+    image, marks = _retained_state_inputs(feed, {'EXITED': 10.},
+        prior.wealth_core, [], None, {'market_input_policy': 'CURRENT_WINDOW_V1'})
+    assert 'EXITED' not in image['series']
+    assert 'EXITED' not in marks
+    selected_image, _ = _retained_state_inputs(feed, {'EXITED': 10.},
+        prior.wealth_core, [], {'selected': ['EXITED']},
+        {'market_input_policy': 'CURRENT_WINDOW_V1'})
+    assert 'EXITED' in selected_image['series']
+
+    book = PortfolioState.fresh(1_000)
+    book.security_cooldowns['EXITED'] = prior.wealth_core['security_cooldowns']['EXITED']
+    book = PortfolioState.from_dict(book.to_dict())
+    book.age_one_session({})
+    assert book.security_cooldowns == {'EXITED': 4}
+
+
+def test_selected_only_anchor_survives_two_current_window_state_images():
+    from sentinel.core.kernel import _retained_state_inputs
+    from sentinel.core.session import _feed_from_dict
+    from stock_strategy_shared.wealth_core.eligibility import EligibilityConfig
+
+    yesterday = calendar.previous_sessions(DAY, 2)[0]
+    meta = SecurityMeta('WITNESS', 'WIT', 'Domestic Common Stock',
+                        'WITNESS', first_session=yesterday)
+    feed = Feed({'WITNESS': meta})
+    feed._session_index = 298
+    feed.series['WITNESS'] = SecuritySeries('WITNESS', 'WIT', 'SID:WITNESS',
+        sessions=[yesterday], session_indices=[298], signal_closes=[10.],
+        raw_closes=[10.], volumes=[1_000_000.],
+        signal_basis_anchor=[yesterday, 10., 10.])
+    identity = {'market_input_policy': 'CURRENT_WINDOW_V1'}
+    first, marks = _retained_state_inputs(feed, {'WITNESS': 10.}, {}, [],
+        {'selected': ['WITNESS']}, identity)
+    assert first['series']['WITNESS']['signal_basis_anchor'] == [yesterday, 10., 10.]
+    assert marks == {}
+    restored = _feed_from_dict(first, {'WITNESS': meta}, EligibilityConfig())
+    second, second_marks = _retained_state_inputs(restored, marks, {}, [],
+        {'selected': ['WITNESS']}, identity)
+    assert second['series']['WITNESS'] == first['series']['WITNESS']
+    assert second_marks == {}
+
+
+@pytest.mark.parametrize('role', ['held', 'reserved', 'pending', 'terminal', 'selected'])
+def test_cooldown_identity_with_a_price_dependent_role_still_requires_history(role):
+    prior, published = input_pair()
+    prior.wealth_core = {'security_cooldowns': {'EXITED': 3}}
+    if role == 'held':
+        prior.wealth_core['episodes'] = {'0': {'security_id': 'EXITED'}}
+    elif role == 'reserved':
+        prior.wealth_core['slots'] = {'0': {'reserved_for': 'EXITED'}}
+    elif role == 'pending':
+        prior.pending = [{'security_id': 'EXITED'}]
+    elif role == 'terminal':
+        prior.wealth_core['sessions_since_valid_mark'] = {'EXITED': 1}
+    else:
+        prior.median5 = {'selected': ['EXITED']}
+    assert protected(prior) == {'EXITED'}
+
+    feed = Feed({})
+    feed._session_index = 298
+    with pytest.raises(ValueError, match='CURRENT_WINDOW_LIVE_DEPENDENCIES_CHANGED'):
+        install(feed, prior=prior, published=published)
 
 
 @pytest.mark.parametrize('fault', ['state', 'features', 'snapshot', 'keys', 'price'])

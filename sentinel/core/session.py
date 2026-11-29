@@ -159,7 +159,16 @@ def _validate_json(value) -> None:
 
 def _path_dependent_security_ids(wealth_core: Mapping,
                                  pending: Sequence[Mapping]) -> set[str]:
-    """Security anchors/cached marks whose next transition can still matter."""
+    """Retained identities, including cooldown-only no-reentry memory."""
+    protected = _price_dependent_security_ids(wealth_core, pending)
+    protected.update(str(sid) for sid in (wealth_core.get("security_cooldowns") or {})
+                     if str(sid))
+    return protected
+
+
+def _price_dependent_security_ids(wealth_core: Mapping,
+                                  pending: Sequence[Mapping]) -> set[str]:
+    """Economic state that needs a published price history and signal anchor."""
     protected: set[str] = set()
 
     def add(value) -> None:
@@ -174,7 +183,7 @@ def _path_dependent_security_ids(wealth_core: Mapping,
     for order in pending:
         add(order.get("security_id"))
     for field_name in (
-            "security_cooldowns", "unresolved_terminals",
+            "unresolved_terminals",
             "sessions_since_valid_mark", "terminal_pending_sessions",
             "terminal_pending_terms", "terminal_carry_audit",
             "last_valid_mark_session"):
@@ -684,7 +693,9 @@ def _feed_from_dict(raw: Mapping, meta, elig) -> Feed:
     return feed
 
 
-def _feed_to_dict(feed: Feed, protected_security_ids: set[str]) -> dict:
+def _feed_to_dict(feed: Feed, protected_security_ids: set[str],
+                  *, excluded_security_ids: set[str] | None = None) -> dict:
+    excluded = excluded_security_ids or set()
     return _bounded_feed_dict({
         **({"history_sessions": feed.restart_sessions}
            if getattr(feed, "restart_sessions", FEED_RESTART_SESSIONS) != FEED_RESTART_SESSIONS else {}),
@@ -692,7 +703,8 @@ def _feed_to_dict(feed: Feed, protected_security_ids: set[str]) -> dict:
         "seen_sessions": dict(feed._seen_sessions),
         # The bounding function copies every retained column. Avoid recursively
         # copying the full cross-section a second time before that boundary.
-        "series": {sid: vars(s) for sid, s in sorted(feed.series.items())}},
+        "series": {sid: vars(s) for sid, s in sorted(feed.series.items())
+                   if sid not in excluded}},
         protected_security_ids)
 
 

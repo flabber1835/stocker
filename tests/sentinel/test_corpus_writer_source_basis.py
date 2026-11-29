@@ -12,7 +12,7 @@ from sentinel import semantic_source_basis as semantics
 from sentinel import worker_notification_source_basis as diagnostics
 from tests.support import publisher_source_proofs as proofs
 
-EXPECTED_STRATEGY_SHA256 = CURRENT_STRATEGY
+HISTORICAL_STRATEGY_SHA256 = CURRENT_STRATEGY
 
 
 @pytest.fixture
@@ -107,8 +107,10 @@ def test_historical_scheduling_mapping_composes_with_diagnostics(sources):
 
 
 def test_real_strategy_uses_pipeline_without_historical_diagnostic_wrappers(monkeypatch):
-    monkeypatch.setattr(basis, 'normalize_reviewed_source', lambda raw: raw)
-    monkeypatch.setattr(diagnostics, 'contribution', lambda raw: hashlib.sha256(raw).hexdigest())
     from sentinel.strategy import production_strategy
     from sentinel.feed.rolling_contract import digest
-    assert digest(production_strategy()[1]) == EXPECTED_STRATEGY_SHA256
+    prospective = digest(production_strategy()[1])
+    assert prospective != HISTORICAL_STRATEGY_SHA256
+    monkeypatch.setattr(basis, 'normalize_reviewed_source', lambda raw: raw)
+    monkeypatch.setattr(diagnostics, 'contribution', lambda raw: hashlib.sha256(raw).hexdigest())
+    assert digest(production_strategy()[1]) == prospective

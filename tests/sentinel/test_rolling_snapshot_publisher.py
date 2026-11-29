@@ -78,12 +78,12 @@ def source(monkeypatch):
                             "value": record["stale_source_amount"], "contraticker": None,
                             "contraname": None} for record in CASH_ADJUDICATION_AUTHORITIES)
     data["calls"] = []
-    refreshed = datetime(2026, 9, 15, tzinfo=timezone.utc)
+    data["refreshed"] = datetime(2026, 9, 15, tzinfo=timezone.utc)
 
     def probe(table, *, params=None, **kwargs):
         data["calls"].append(("probe", table, params))
         return snapshot_export.ExportSnapshot(table, dict(params or {}), "redacted-test-url",
-                                               refreshed, refreshed)
+                                               data["refreshed"], data["refreshed"])
 
     def fetch(table, params=None, **kwargs):
         data["calls"].append(("fetch", table, params))
@@ -95,7 +95,7 @@ def source(monkeypatch):
         if snapshot.table == "SEP":
             rows = [r for r in rows if snapshot.params["date.gte"] <= r["date"]
                     <= snapshot.params["date.lte"]]
-        return rows, {"last_refreshed_time": refreshed.isoformat(),
+        return rows, {"last_refreshed_time": data["refreshed"].isoformat(),
                       "window": dict(snapshot.params), "file_sha256": digest(rows)}
 
     monkeypatch.setattr(snapshot_export, "probe_snapshot", probe)

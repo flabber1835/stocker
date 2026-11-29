@@ -142,17 +142,23 @@ def test_cannot_supply_snapshot_marker_to_legacy_publisher(conn):
     assert count(conn, "sentinel_corpus_publications") == 0
 
 
-def test_explicit_refresh_advances_data_not_strategy_history_authority(conn, operational_source):
+def test_explicit_refresh_advances_data_not_strategy_history_authority(conn, operational_source, monkeypatch):
     from sentinel.core.history import require_history_compatible, HistoryReconstructionRequired
+    from tests.support.rolling_source_advance import advance_source
     first_job = enqueue(conn)
     first = op.prepare(conn, first_job)
     second_job = enqueue(conn)
     assert second_job != first_job
-    # A changed, independently validated vendor input is a distinct generation.
+    # An arbitrary same-session replacement cannot create an unsigned chain root.
     for row in operational_source["SEP"]:
         if row["ticker"] == "AAA":
             row["open"] = "50"
-    second = op.prepare(conn, second_job)
+    with pytest.raises(op.OperationalSnapshotRefused, match='SAME_SESSION_CORRECTION_REQUIRED'):
+        op.prepare(conn, second_job)
+    conn.rollback()
+    advance_source(operational_source, monkeypatch)
+    third_job = enqueue(conn)
+    second = op.prepare(conn, third_job)
     assert second["data_version"] > first["data_version"]
     assert op.published(conn, first_job) == first
     with op.pinned(conn) as (pub, _):
