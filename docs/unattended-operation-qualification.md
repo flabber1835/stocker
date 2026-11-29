@@ -336,3 +336,19 @@ retained locally; this tooling check does not certify or deploy a release.
 ```sh
 docker build --progress plain -f Dockerfile.sentinel-test --build-arg SENTINEL_IMAGE=sentinel-go-local:3ed428e8 --build-arg SOURCE_GIT_SHA=9b1bda06723b0bcf53e81840eab73ada1ea03f45 -t sentinel-ci-lens-local:pr480-node .
 ```
+# Dynamic recovery qualification extension (2026-11-29)
+
+The internal-state campaign shall include a named PAPER trace that begins with
+broker-held Core shares, applies a stop-sized market move during ten missed
+sessions, kills the catch-up worker after its first committed transition, and
+resumes from that commitment. The trace must establish that the current plan
+targets the exited shares at zero and that current-session execution sells the
+still-held broker shares exactly once. Historical sessions may not submit
+broker orders. The test uses the existing synthetic market and Alpaca simulator;
+it does not claim native broker certification.
+
+Generated internal-state traces shall also vary the missed-session count,
+market-shock magnitude and order of recovery faults using reproducible seeds.
+The PR campaign keeps a bounded fixed seed set and publishes replay inputs;
+manual campaigns may expand it. A named trace supplies the critical exit/sale
+case so random selection is not the only coverage for that obligation.
