@@ -8,7 +8,7 @@ import pytest
 from sentinel import alert_service
 from sentinel.automation import outbox
 from sentinel.automation.health import AutomationHealth
-from sentinel.automation.model import AckState, AutomationRefused, DispatchResult
+from sentinel.automation.model import AckState, AlertState, AutomationRefused, DispatchResult
 from sentinel.feed import store
 from tests.sentinel.test_automation_outbox import conn, pg
 
@@ -243,6 +243,97 @@ async def test_dispatcher_start_preserves_episode_but_resets_recovery(
     assert episode is not None and episode["recovery"] is None
     assert occurrence == 1
     assert outbox.load_alert(conn, first.alert_id).ack_state is AckState.UNACKNOWLEDGED
+
+
+@pytest.mark.parametrize("web_push", [False, True])
+@pytest.mark.asyncio
+async def test_committed_alert_delivers_after_aborted_health_read_then_health_recovers(
+        conn, pg, monkeypatch, web_push):
+    alert = outbox.enqueue(
+        conn, idempotency_key="health-read-isolated", event_type="CERT_EXPIRED",
+        severity="CRITICAL", payload={"certificate": "x"})
+    delivered = []
+    diagnostics = []
+    observed = []
+    health_reads = 0
+    healthy = _green()
+
+    class Adapter:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def deliver(self, record, idempotency_key):
+            delivered.append((type(self).__name__, record.alert_id, idempotency_key))
+
+        def deliver_database_failure(self, detail, _bucket):
+            diagnostics.append(detail)
+
+        def deliver_dispatcher_probe(self, *_args):
+            pass
+
+    class WebPushAdapter(Adapter):
+        pass
+
+    def fail_then_recover(connection, **kwargs):
+        nonlocal health_reads
+        assert kwargs == {"include_alert_counts": False}
+        health_reads += 1
+        if health_reads == 1:
+            try:
+                connection.execute("SELECT 1 / 0")
+            except Exception as exc:
+                raise AutomationRefused("malformed control history") from exc
+            raise AssertionError("expected PostgreSQL to abort the read transaction")
+        return healthy
+
+    def observe(_connection, **kwargs):
+        observed.append(kwargs)
+
+    async def finish(stop, _seconds):
+        stop.set()
+
+    connect = store.connect
+    for name in (
+            "ALPACA_API_KEY", "ALPACA_SECRET_KEY",
+            "SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY",
+            "SENTINEL_WEB_PUSH_VAPID_PUBLIC_KEY",
+            "SENTINEL_WEB_PUSH_VAPID_SUBJECT", "SENTINEL_ALERT_PROGRESS_FD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SENTINEL_AUTOMATION_ALERT_WEBHOOK_URL",
+                       "https://alerts.example.test/isolated")
+    if web_push:
+        for name in (
+                "SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY",
+                "SENTINEL_WEB_PUSH_VAPID_PUBLIC_KEY",
+                "SENTINEL_WEB_PUSH_VAPID_SUBJECT"):
+            monkeypatch.setenv(name, "configured-for-adapter-routing-test")
+        monkeypatch.setattr(alert_service, "VapidCredentials",
+                            SimpleNamespace(from_base64url=lambda **_: object()))
+        monkeypatch.setattr(alert_service, "WebPushAlertAdapter", WebPushAdapter)
+    monkeypatch.setattr(alert_service.SentinelConfig, "from_env",
+                        lambda: SimpleNamespace(database_url=pg.sync_dsn))
+    monkeypatch.setattr(alert_service, "config_from_env", lambda: SimpleNamespace(
+        alert_max_attempts=8, alert_claim_seconds=30,
+        retry_base_seconds=1, retry_max_seconds=60))
+    monkeypatch.setattr(alert_service.feed_store, "connect",
+                        lambda *_args, **_kwargs: connect(pg.sync_dsn))
+    monkeypatch.setattr(alert_service, "read_health", fail_then_recover)
+    monkeypatch.setattr(alert_service, "WebhookAlertAdapter", Adapter)
+    monkeypatch.setattr(alert_service, "_observe_health", observe)
+    monkeypatch.setattr(outbox.NotificationHistoryRepair, "run_if_due",
+                        lambda self, _connection: None)
+    monkeypatch.setattr(alert_service, "_sleep_or_stop", finish)
+
+    assert await alert_service.run() == 0
+    assert health_reads == 2
+    assert delivered == [(
+        "WebPushAdapter" if web_push else "Adapter",
+        alert.alert_id, alert.idempotency_key)]
+    assert outbox.load_alert(conn, alert.alert_id).state is AlertState.DELIVERED
+    assert diagnostics == ["AutomationRefused: malformed control history"]
+    assert len(observed) == 1
+    assert observed[0]["health"] is healthy
+    assert observed[0]["observation_interrupted"] is True
 
 
 @pytest.mark.parametrize("changed", [

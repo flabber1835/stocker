@@ -1,5 +1,8 @@
 import io
 import json
+import sqlite3
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -12,6 +15,80 @@ from sentinel.feed import alpaca_transport as alpaca, openfigi, provider_budget
 
 class Reply(io.BytesIO):
     status = 200
+
+
+@pytest.mark.parametrize("provider", [alpaca.DATA, openfigi.ENDPOINT])
+@pytest.mark.parametrize("hint", ["315360000", "9" * 300, "future-date"])
+def test_oversized_provider_retry_after_recovers_without_cache_repair(
+        provider, hint, tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTINEL_STATE_DIR", str(tmp_path))
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(provider_budget.time, "time", lambda: now[0])
+    if hint == "future-date":
+        hint = format_datetime(
+            datetime.fromtimestamp(now[0] + 315_360_000, timezone.utc),
+            usegmt=True)
+    other = openfigi.ENDPOINT if provider == alpaca.DATA else alpaca.DATA
+
+    delay = alpaca.rate_limit(provider, {"Retry-After": hint}, default=60)
+    assert delay == provider_budget.MAX_PROVIDER_COOLDOWN_SECONDS
+    assert provider_budget.cooldown_remaining(provider) == delay
+    with pytest.raises(alpaca.AlpacaTransportUnavailable, match="rate limit"):
+        alpaca.check_provider(provider)
+    alpaca.check_provider(other)
+
+    # A later acquisition reads the same durable cache after the finite bound.
+    now[0] += delay + 1
+    alpaca.check_provider(provider)
+    renewed = alpaca.rate_limit(provider, {"Retry-After": "315360000"}, default=60)
+    assert renewed == delay
+    with pytest.raises(alpaca.AlpacaTransportUnavailable, match="rate limit"):
+        alpaca.check_provider(provider)
+
+
+@pytest.mark.parametrize("legacy_expiry", [315_360_000, float("inf"), "invalid", None])
+def test_preupgrade_oversized_cooldown_is_repaired_once(
+        legacy_expiry, tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTINEL_STATE_DIR", str(tmp_path))
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(provider_budget.time, "time", lambda: now[0])
+    provider_budget.defer_for(1, provider=alpaca.DATA)
+    path = provider_budget.cache_root() / "provider-rate-limits.sqlite"
+    legacy_until = now[0] + legacy_expiry if legacy_expiry == 315_360_000 else legacy_expiry
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE cooldown SET until=?", (legacy_until,))
+
+    assert provider_budget.cooldown_remaining(alpaca.DATA) == \
+        provider_budget.MAX_PROVIDER_COOLDOWN_SECONDS
+    with sqlite3.connect(path) as conn:
+        expiry = conn.execute("SELECT until FROM cooldown").fetchone()[0]
+    assert expiry == now[0] + provider_budget.MAX_PROVIDER_COOLDOWN_SECONDS
+    now[0] += 30
+    assert provider_budget.cooldown_remaining(alpaca.DATA) == \
+        provider_budget.MAX_PROVIDER_COOLDOWN_SECONDS - 30
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT until FROM cooldown").fetchone()[0] == expiry
+    now[0] = expiry + 1
+    assert provider_budget.cooldown_remaining(alpaca.DATA) == 0
+
+
+@pytest.mark.parametrize("hint,expected", [
+    (-10, 1), (float("nan"), 60), (float("inf"), 60), ("invalid", 60),
+])
+def test_invalid_provider_cooldown_cannot_persist_an_unbounded_wait(
+        hint, expected, tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTINEL_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(provider_budget.time, "time", lambda: 1_800_000_000.0)
+    assert provider_budget.defer_for(hint, provider=alpaca.DATA) == expected
+    assert provider_budget.cooldown_remaining(alpaca.DATA) == expected
+
+
+def test_overflowing_retry_after_text_still_sets_a_finite_cooldown(tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTINEL_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(provider_budget.time, "time", lambda: 1_800_000_000.0)
+    delay = alpaca.rate_limit(alpaca.DATA, {"Retry-After": "9" * 5000}, default=60)
+    assert 1 <= delay <= provider_budget.MAX_PROVIDER_COOLDOWN_SECONDS
+    assert provider_budget.cooldown_remaining(alpaca.DATA) == delay
 
 
 @pytest.mark.parametrize("provider", ["alpaca", "openfigi"])

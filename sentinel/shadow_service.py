@@ -246,7 +246,7 @@ def _advance_rolling(config, *, target, acquisition_deadline, now=None):
         if isinstance(exc, (ShadowServiceRefused, ShadowServiceWaiting)):
             raise
         from sentinel.rolling_reconstruction_evidence import InputsUnavailable
-        from sentinel.core.window_continuity import MergerActionPending
+        from sentinel.core.window_continuity import MergerActionPending, SelectedWitnessPricePending
         from sentinel.feed.alpaca_pending import AlpacaSourcePending
         from sentinel.feed.rolling_jobs import JobDeadlineExceeded
         from sentinel.feed.source_wait import SourceCoveragePending
@@ -257,7 +257,7 @@ def _advance_rolling(config, *, target, acquisition_deadline, now=None):
             raise ShadowServiceWaiting(str(exc)) from exc
         if isinstance(exc, InputsUnavailable):
             raise ShadowServiceWaiting(str(exc)) from exc
-        if isinstance(exc, MergerActionPending):
+        if isinstance(exc, (MergerActionPending, SelectedWitnessPricePending)):
             raise ShadowServiceWaiting(str(exc)) from exc
         if isinstance(exc, AlpacaSourcePending):
             raise ShadowServiceWaiting(str(exc)) from exc

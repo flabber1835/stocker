@@ -158,6 +158,33 @@ def test_old_gap_retains_only_clean_tail_and_never_fills_missing_prices():
     assert len([row for row in rows if row['date'] >= admitted['A']]) == 199
 
 
+def test_active_prior_close_tail_is_identity_continuity_only_until_bar_arrives():
+    rows = [_row('A', day) for day in AXIS[:-1]]
+    retained = {}
+    admitted, reasons = admissible_history(rows, axis=AXIS, symbols={'A'},
+        action_affected=frozenset(), pair_absent=set(), continuity_only=retained)
+    assert admitted == {}
+    assert retained == {'A': AXIS[0]}
+    assert reasons == {'noncontiguous_or_stale_prices': 1}
+    for fault in ({'action_affected': frozenset({'A'})},
+                  {'pair_absent': {('A', AXIS[1])}},
+                  {'dividend_dates': {'A': {AXIS[-1]}}},
+                  {'split_terms': {('A', AXIS[-1]): '2'}}):
+        retained = {}
+        admitted, _ = admissible_history(rows, axis=AXIS, symbols={'A'},
+            action_affected=fault.get('action_affected', frozenset()),
+            pair_absent=fault.get('pair_absent', set()),
+            dividend_dates=fault.get('dividend_dates'),
+            split_terms=fault.get('split_terms'), continuity_only=retained)
+        assert admitted == retained == {}
+    retained = {}
+    admitted, reasons = admissible_history([*rows, _row('A', AXIS[-1])],
+        axis=AXIS, symbols={'A'}, action_affected=frozenset(),
+        pair_absent=set(), continuity_only=retained)
+    assert admitted == {'A': AXIS[0]}
+    assert retained == reasons == {}
+
+
 def test_old_basis_break_retains_clean_candidate_tail():
     from sentinel.feed import calendar
     axis = calendar.previous_sessions('2026-09-30', 300)

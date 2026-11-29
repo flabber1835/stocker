@@ -203,16 +203,23 @@ def test_late_publication_cannot_be_backdated(conn, published, dated_source, mon
     assert checkpoints.read(conn) is None
 
 
-@pytest.mark.parametrize('defect', ['ambiguous', 'retired'])
-def test_ambiguous_or_retired_history_is_not_guessed(conn, published, dated_source, monkeypatch, defect):
+@pytest.mark.parametrize('defect', ['unreviewed_same_session', 'retired'])
+def test_unreviewed_same_session_or_retired_history_is_not_guessed(conn, published, dated_source, monkeypatch, defect):
     from sentinel.feed.rolling_contract import digest
     advance(conn)
     binding = refresh(conn, dated_source, monkeypatch)
-    if defect == 'ambiguous':
+    if defect == 'unreviewed_same_session':
         job = op.enqueue(conn, strategy_sha256=digest(initial._context(OBS, 100_000)['strategy']),
                          dependencies_sha256=digest('independent second publication'))
         conn.commit()
-        op.prepare(conn, job)
+        # A second dated publication for this session needs a reviewed
+        # supersession edge. The publisher must refuse before a reader could
+        # face two unauthenticated candidates for the same decision.
+        with pytest.raises(op.OperationalSnapshotRefused, match='SAME_SESSION_CORRECTION_REQUIRED'):
+            op.prepare(conn, job)
+        assert conn.execute('SELECT count(*) FROM sentinel_corpus_publications').fetchone()[0] == 2
+        assert checkpoints.read(conn) is None
+        return
     else:
         conn.execute('SET LOCAL session_replication_role=replica')
         conn.execute('INSERT INTO sentinel_snapshot_retirements(candidate_id) VALUES(%s)', (binding['candidate_id'],))

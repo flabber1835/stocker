@@ -31,9 +31,19 @@ def request(target=TARGET, **changes):
     return PreparationRequest(**values).model_dump(mode='json')
 
 
+def request_sha256(raw):
+    # The durable request identity omits an absent price-completion intent.
+    # Keep malformed request fixtures hashable so each validation guard is
+    # exercised independently of the digest check.
+    value = deepcopy(raw)
+    if value.get('price_completion_intent') is None:
+        value.pop('price_completion_intent', None)
+    return digest(value)
+
+
 def record(**changes):
     raw = request()
-    job = dict(job_id=str(uuid.uuid4()), request=raw, request_sha256=digest(raw),
+    job = dict(job_id=str(uuid.uuid4()), request=raw, request_sha256=request_sha256(raw),
         state='ACQUIRING', rows_done=1720712, created_at=NOW-timedelta(minutes=20),
         updated_at=NOW, last_progress_at=NOW-timedelta(minutes=2),
         deadline=NOW+timedelta(hours=1), lease_until=NOW+timedelta(minutes=5),
@@ -113,7 +123,7 @@ def test_invalid_optional_progress_preserves_the_original_run(fault):
     elif fault == 'future_progress': job['last_progress_at'] = NOW+timedelta(seconds=1)
     elif fault == 'bool_count': job['rows_done'] = True
     elif fault == 'unknown_field': job['request']['unreviewed'] = True
-    if fault not in {'hash'}: job['request_sha256'] = digest(job['request'])
+    if fault not in {'hash'}: job['request_sha256'] = request_sha256(job['request'])
     result = sources._operational_acquisition(Connection([value]), now=NOW)[0]
     assert 'preparation' not in result, 'invalid request earned current producer progress'
     assert result['status'] == 'running' and result['rows_written'] == 1720712
@@ -317,7 +327,7 @@ def metadata_database(private_pg, *, registered=True, cursor=None, cas=7,
     conn.execute('INSERT INTO sentinel_snapshot_jobs(job_id,request,request_sha256,state,created_at,'
         'updated_at,last_progress_at,deadline,lease_until,owner,fence,next_retry,rows_done,'
         'publication_version,candidate_id) VALUES(%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,4,NULL,123,%s,%s)',
-        (job,json.dumps(raw),digest(raw),'PUBLISHED' if published else 'ACQUIRING',
+        (job,json.dumps(raw),request_sha256(raw),'PUBLISHED' if published else 'ACQUIRING',
          created,observed,observed,observed+timedelta(hours=1),observed+timedelta(minutes=5),
          owner,8 if published else None,candidate))
     if registered:
@@ -447,7 +457,7 @@ def test_real_reader_never_attaches_one_jobs_current_progress_to_a_newer_foreign
         conn.execute('INSERT INTO sentinel_snapshot_jobs '
             'SELECT %s,%s::jsonb,%s,state,clock_timestamp(),updated_at,last_progress_at,'
             'deadline,lease_until,owner,fence,next_retry,777,publication_version,candidate_id,reason '
-            'FROM sentinel_snapshot_jobs LIMIT 1', (newer_job,json.dumps(foreign),digest(foreign)))
+            'FROM sentinel_snapshot_jobs LIMIT 1', (newer_job,json.dumps(foreign),request_sha256(foreign)))
         conn.execute('INSERT INTO sentinel_operational_snapshot_jobs VALUES(%s)', (newer_job,))
         candidates = conn.execute(sources._PREPARATION_SQL, (target,)).fetchall()
         assert len(candidates) == 1 and str(candidates[0][0]['job_id']) != newer_job

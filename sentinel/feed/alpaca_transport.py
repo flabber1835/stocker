@@ -117,8 +117,7 @@ def rate_limit(provider, headers, *, default):
             delay = max(1, parsedate_to_datetime(text).timestamp() - time.time())
         except (AttributeError, TypeError, ValueError, OverflowError):
             delay = default
-    provider_budget.defer_for(delay, provider=provider)
-    return delay
+    return provider_budget.defer_for(delay, provider=provider)
 
 
 def read_bounded(response, limit):

@@ -19,7 +19,7 @@ def _closed_preview_frontier(conn, *, now_et=None):
 
     observation_time = (now_et if now_et is not None else
                         datetime.now(ZoneInfo(calendar.EXCHANGE_TZ)))
-    with readers.pinned(conn, commit=False) as pub:
+    with readers.pinned(conn, commit=False, reuse_owned=True) as pub:
         result = readers.readiness(conn, today=observation_time.isoformat())
         if not result.ready:
             return result, None

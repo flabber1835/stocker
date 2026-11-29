@@ -10,6 +10,7 @@ from sentinel.panel import feed_display as display
 from tests.sentinel.test_operational_snapshot import (  # noqa: F401
     conn,pg,source,operational_source,enqueue,
 )
+from tests.support.rolling_source_advance import advance_source
 
 @pytest.fixture(scope='module',autouse=True)
 def actual_private_wal_archiving(pg):
@@ -200,6 +201,7 @@ def assert_one_frame_across_peer_publication(conn,published,operational_source,m
     def advance(actual):
         if actual is conn and not committed:
             committed.append(True)
+            advance_source(operational_source, monkeypatch)
             for row in operational_source['SEP']:
                 if row['ticker']=='AAA':row['open']='50'
             op.prepare(peer,enqueue(peer,dependencies='next-display-generation'))
@@ -244,6 +246,8 @@ def test_legacy_display_still_takes_original_pin(conn,monkeypatch):
     monkeypatch.setattr(display,'_current',lambda actual:pub)
     monkeypatch.setattr(readers,'current',lambda actual:pub)
     monkeypatch.setattr(readers,'is_rolling',lambda actual:False)
+    # Exercise the published legacy branch, not the no-publication fallback.
+    monkeypatch.setattr(readers,'_has_publication',lambda actual:True)
     @contextmanager
     def refused(*args,**kwargs):
         raise publication.CorpusLockUnavailable('private legacy corpus writer')

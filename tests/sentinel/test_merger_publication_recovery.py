@@ -183,6 +183,26 @@ def test_dated_selection_refuses_changed_predecessor_or_unbounded_chain(monkeypa
         dated.select(_Connection(rows), session=SESSION, previous_version=26)
 
 
+def test_dated_selection_counts_base_plus_eight_corrections(monkeypatch):
+    from sentinel.feed import publication
+
+    rows = [_row(version, BEFORE_OPEN, edge=version > 27)
+            for version in range(27, 36)]
+    publications = {row[0]: publication.Publication(*row[:6]) for row in rows}
+    monkeypatch.setattr(snapshots, 'require_supersession',
+                        lambda _conn, pub: publications.get(pub.version - 1)
+                        if pub.evidence.get('operational_supersession') else None)
+    monkeypatch.setattr(dated, 'require_dated',
+                        lambda _conn, pub: {'version': pub.version})
+
+    pub, binding = dated.select(_Connection(rows), session=SESSION, previous_version=26)
+    assert pub.version == 35 and binding == {'version': 35}
+
+    rows.append(_row(36, BEFORE_OPEN, edge=True))
+    with pytest.raises(dated.InputsUnavailable, match='AMBIGUOUS_DATED_PUBLICATION'):
+        dated.select(_Connection(rows), session=SESSION, previous_version=26)
+
+
 @pytest.mark.parametrize('old_strategy_filtered', [False, True])
 def test_late_correction_never_backdates_dated_recovery(monkeypatch, old_strategy_filtered):
     from sentinel.feed import publication
@@ -227,6 +247,7 @@ def test_current_tip_rechecks_every_prior_correction_edge(monkeypatch):
 
     rows = {version: _row(version, BEFORE_OPEN, edge=version > 27)
             for version in range(27, 30)}
+    rows[26] = (26, 25, None, '2025-09-11', '2026-11-20', {}, BEFORE_OPEN)
     for version in (28, 29):
         rows[version][5]['operational_supersession'].update(
             **{'from': version - 1, 'superseded_version': version - 1})
@@ -235,6 +256,8 @@ def test_current_tip_rechecks_every_prior_correction_edge(monkeypatch):
         def execute(self, sql, params):
             if 'SELECT published_at' in sql:
                 return _Rows([(rows[params[0]][6],)])
+            if 'SELECT window_end' in sql:
+                return _Rows([(rows[params[0]][4],)])
             return _Rows([rows[params[0]][:6]])
 
     request = rolling_jobs.PreparationRequest(window=PriceWindow.through(SESSION),
@@ -258,6 +281,14 @@ def test_current_tip_rechecks_every_prior_correction_edge(monkeypatch):
     tip = publication.Publication(*rows[29][:6])
     assert snapshots.require_supersession(Database(), tip).version == 28
 
+    # A pre-fix no-edge same-day publication cannot become a chain root.
+    saved = rows[28][5]['operational_supersession']
+    rows[28][5].pop('operational_supersession')
+    with pytest.raises(snapshots.OperationalSnapshotRefused,
+                       match='OPERATIONAL_SUPERSESSION_CHANGED'):
+        snapshots.require_supersession(Database(), tip)
+    rows[28][5]['operational_supersession'] = saved
+
     # The tip's own edge stays valid; a changed ancestor must still refuse.
     rows[28][5]['operational_supersession']['from'] = 26
     with pytest.raises(snapshots.OperationalSnapshotRefused, match='OPERATIONAL_SUPERSESSION_CHANGED'):
@@ -268,9 +299,84 @@ def test_current_tip_rechecks_every_prior_correction_edge(monkeypatch):
         rows[version] = _row(version, BEFORE_OPEN, edge=True)
         rows[version][5]['operational_supersession'].update(
             **{'from': version - 1, 'superseded_version': version - 1})
+    tip = publication.Publication(*rows[35][:6])
+    assert snapshots.require_supersession(Database(), tip).version == 34
+    tip = publication.Publication(*rows[36][:6])
+    with pytest.raises(snapshots.OperationalSnapshotRefused, match='OPERATIONAL_SUPERSESSION_CHAIN_LIMIT'):
+        snapshots.require_supersession(Database(), tip)
     tip = publication.Publication(*rows[37][:6])
     with pytest.raises(snapshots.OperationalSnapshotRefused, match='OPERATIONAL_SUPERSESSION_CHAIN_LIMIT'):
         snapshots.require_supersession(Database(), tip)
+
+
+@pytest.mark.parametrize('mode,reason', [
+    ('ninth', 'OPERATIONAL_SUPERSESSION_CHAIN_LIMIT'),
+    ('unreviewed', 'SAME_SESSION_CORRECTION_REQUIRED'),
+])
+def test_publisher_refuses_unauthorized_same_session_before_receipt(monkeypatch, mode, reason):
+    request = rolling_jobs.PreparationRequest(window=PriceWindow.through(SESSION),
+        expected_publication_version=35, strategy_sha256=digest('selected'),
+        dependencies_sha256=digest('dependencies'))
+    manifest = SimpleNamespace(snapshot_id='snapshot', reference_sha256='reference',
+                               source_evidence_sha256='source')
+    proof = {'schema': snapshots.VALIDATION_SCHEMA, 'scope': 'DATA_ONLY',
+             'snapshot_id': manifest.snapshot_id,
+             'reference_sha256': manifest.reference_sha256,
+             'source_evidence_sha256': manifest.source_evidence_sha256,
+             'request_sha256': request.request_sha256}
+    previous = SimpleNamespace(version=35, window_end=SESSION,
+        evidence={'operational_supersession': {'schema': 'edge'}}
+        if mode == 'ninth' else {})
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, _sql, _params):
+            pass
+
+        def fetchone(self):
+            return ('validation',)
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    monkeypatch.setattr(snapshots, 'freeze', lambda *_args: None)
+    monkeypatch.setattr(snapshots.jobs, '_owned', lambda *_args: (
+        'READY', None, None, None, None, None, 'candidate',
+        request.model_dump(mode='json')))
+    monkeypatch.setattr(snapshots.identity, 'require_feed_producer_identity',
+                        lambda: 'producer')
+    monkeypatch.setattr(snapshots.backup_runtime_authority, 'require',
+                        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(snapshots.rolling_store, 'manifest',
+                        lambda *_args: manifest)
+    monkeypatch.setattr(snapshots.rolling_store, 'load_evidence',
+                        lambda *_args: proof)
+    monkeypatch.setattr(snapshots, '_current', lambda *_args: previous)
+    monkeypatch.setattr(snapshots, '_bound_and_manifest',
+                        lambda *_args: (None, manifest))
+    monkeypatch.setattr(snapshots, '_alpaca_policy',
+                        lambda *_args: snapshots._MERGER_ALPACA_POLICY
+                        if mode == 'ninth' else None)
+    monkeypatch.setattr(snapshots, '_session_consumed', lambda *_args: False)
+    monkeypatch.setattr(snapshots, '_require_correction_strategy', lambda *_args: None)
+    monkeypatch.setattr(snapshots, '_require_supersession',
+                        lambda *_args: (previous, snapshots.MAX_SAME_SESSION_CORRECTION_EDGES)
+                        if mode == 'ninth' else pytest.fail('unreviewed publication reached chain'))
+    monkeypatch.setattr(snapshots, '_edge_fields',
+                        lambda *_args: pytest.fail('unauthorized correction reached edge construction'))
+    monkeypatch.setattr(snapshots.publication, '_insert_receipted_publication',
+                        lambda *_args, **_kwargs: pytest.fail('unauthorized receipt was inserted'))
+
+    with pytest.raises(snapshots.OperationalSnapshotRefused,
+                       match=reason):
+        snapshots.publish(Connection(), SimpleNamespace(job_id='job'), request,
+                          producer='producer')
 
 
 def test_retired_merger_chain_keeps_current_tip_and_signed_edges(monkeypatch):
@@ -334,7 +440,9 @@ def test_retired_merger_chain_keeps_current_tip_and_signed_edges(monkeypatch):
     edge28 = snapshots._edge_fields(None, second, 'candidate-28', requests[28])
     tip = publication.Publication(28, 27, None, '2025-09-16', SESSION,
                                   {'operational_supersession': edge28})
-    publications = {26: first, 27: second, 28: tip}
+    prior_day = publication.Publication(25, 24, None, '2025-09-16',
+                                        '2026-11-20', {})
+    publications = {25: prior_day, 26: first, 27: second, 28: tip}
     times = {26: BEFORE_OPEN, 27: BEFORE_OPEN,
              28: datetime(2026, 11, 24, 11, 52, tzinfo=timezone.utc)}
 
@@ -343,6 +451,8 @@ def test_retired_merger_chain_keeps_current_tip_and_signed_edges(monkeypatch):
             version = int(params[0])
             if 'SELECT published_at' in sql:
                 return _Rows([(times[version],)])
+            if 'SELECT window_end' in sql:
+                return _Rows([(publications[version].window_end,)])
             pub = publications[version]
             return _Rows([(pub.version, pub.previous_version, pub.run_id,
                            pub.window_start, pub.window_end, pub.evidence)])

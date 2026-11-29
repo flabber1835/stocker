@@ -244,6 +244,84 @@ def test_readiness_cache_is_bound_to_authenticated_publication(conn, published):
     assert readers.status_snapshot(conn) == ("2026-09-14", None)
 
 
+def test_readiness_and_status_authenticate_once_before_material_work(
+        conn, published, monkeypatch):
+    verify = publication._verify_receipt_chain
+    calls = []
+
+    def counted(actual, *, through_version):
+        calls.append(through_version)
+        return verify(actual, through_version=through_version)
+
+    def assessed(_conn, pub, *, now):
+        assert calls == [pub.version]
+        report = readiness.Readiness()
+        report.add("rolling source-final frontier", readiness.PASS, "current")
+        return report
+
+    monkeypatch.setattr(publication, "_verify_receipt_chain", counted)
+    monkeypatch.setattr(rolling_go_inputs, "assessment", assessed)
+    assert readers.readiness(conn).ready
+    assert calls == [published["data_version"]]
+    calls.clear()
+    assert readers.status_snapshot(conn)[0] == "2026-09-14"
+    assert calls == [published["data_version"]]
+
+
+def test_preview_reuses_its_authenticated_rolling_pin(conn, published, monkeypatch):
+    from sentinel.cli import feed
+    verify = publication._verify_receipt_chain
+    calls = []
+
+    def counted(actual, *, through_version):
+        calls.append(through_version)
+        return verify(actual, through_version=through_version)
+
+    def assessed(_conn, pub, *, now):
+        assert calls == [pub.version]
+        report = readiness.Readiness()
+        report.add("rolling source-final frontier", readiness.PASS, "current")
+        return report
+
+    monkeypatch.setattr(publication, "_verify_receipt_chain", counted)
+    monkeypatch.setattr(rolling_go_inputs, "assessment", assessed)
+    with readers.pinned(conn, commit=False):
+        report, frontier = feed._closed_preview_frontier(conn, now_et=NOW)
+    assert report.ready and frontier == "2026-09-14"
+    assert calls == [published["data_version"]]
+
+
+def test_readiness_and_status_refuse_damaged_receipt_under_pin(conn, published):
+    conn.execute("SET LOCAL session_replication_role=replica")
+    conn.execute(
+        "UPDATE sentinel_publication_validation_receipts "
+        "SET receipt_hmac_sha256=%s WHERE publication_version=%s",
+        ("0" * 64, published["data_version"]))
+    conn.commit()
+    for read in (readers.readiness, readers.status_snapshot):
+        with pytest.raises(publication.CorpusIncoherent,
+                           match="validation receipt changed"):
+            read(conn)
+        conn.rollback()
+
+
+def test_no_publication_keeps_legacy_readiness_and_status(conn, monkeypatch):
+    report = readiness.Readiness()
+    report.add("legacy", readiness.PASS, "available")
+    snapshot = object()
+    monkeypatch.setattr(readers.legacy_readiness, "check_readiness",
+                        lambda _conn, *, today: report)
+    monkeypatch.setattr(readers.legacy_readiness, "latest_snapshot",
+                        lambda _conn: snapshot)
+    monkeypatch.setattr(readers.store, "latest_visible_session",
+                        lambda _conn: "2026-09-14")
+    monkeypatch.setattr(readers, "pinned",
+                        lambda *_args, **_kwargs: pytest.fail("missing publication pinned"))
+    assert readers.readiness(conn) is report
+    assert readers.status_snapshot(conn, include_publication=True) == (
+        "2026-09-14", snapshot, None)
+
+
 def test_binding_a_measured_report_cannot_promote_failure_or_modify_measurement():
     from types import SimpleNamespace
     pub = SimpleNamespace(evidence={'rolling_snapshot': {}}, to_dict=lambda: {'version': 7})

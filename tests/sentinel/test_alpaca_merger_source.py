@@ -181,6 +181,44 @@ def test_same_session_action_reobservation_waits_for_new_conversion():
     assert len(payload['merger_conversions']) == 1
 
 
+def test_same_session_selected_price_intent_reaches_fresh_price_acquisition(monkeypatch):
+    from sentinel.feed import rolling_jobs
+    from sentinel.feed.alpaca_source import AlpacaSource
+    from sentinel.feed.alpaca_transport import ACTION_URL
+    from sentinel.feed.rolling_contract import PriceWindow
+    from types import SimpleNamespace
+
+    record = merger('AAA', id='same-symbol')
+
+    class Pages:
+        def pages(self, endpoint, params, *, key):
+            assert endpoint == ACTION_URL
+            yield {'stock_mergers': [record]}, {'observed_at': DAY + 'T23:00:00+00:00'}
+
+    source = object.__new__(AlpacaSource)
+    source.window = PriceWindow.through(DAY)
+    source.selected = [dict(ticker='AAA', asset_id='new-aaa')]
+    source.client = Pages()
+    source._previous_identity = lambda: inputs([])['previous_identity']
+    source.same_session_conversions = identity.merger_conversions(**inputs([record]))
+    source.same_session_publication_version = 27
+    source.lease = SimpleNamespace(job_id='price-job')
+    source.conn = object()
+    request = {'cursor': None, 'expected_publication_version': 27,
+               'price_completion_intent': {'security_id': 'selected-id',
+                                           'prior_state_sha256': 'a' * 64}}
+    monkeypatch.setattr(rolling_jobs, 'status', lambda *_args: {'request': request})
+    payload, *_ = source._action_rows()
+    assert payload['merger_conversions'] == source.same_session_conversions
+    request['expected_publication_version'] = 26
+    with pytest.raises(AlpacaSourcePending, match='ALPACA_ACTION_REOBSERVATION_PENDING'):
+        source._action_rows()
+    request['expected_publication_version'] = 27
+    request['price_completion_intent'] = None
+    with pytest.raises(AlpacaSourcePending, match='ALPACA_ACTION_REOBSERVATION_PENDING'):
+        source._action_rows()
+
+
 @pytest.mark.parametrize('before', ['published terms', 'quarantine', 'different origin'])
 def test_reobservation_includes_next_process_date_and_revised_terms(monkeypatch, before):
     import sentinel.feed.alpaca_source as source_module

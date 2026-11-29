@@ -90,9 +90,11 @@ shadow worker's two-hour ceiling), not the five-minute process-health budget.
 Waiting still requires the exact verified decision session and never grants
 execution authority. Process health checks retain their short deadlines.
 
-Provider Retry-After is a lower bound, including across process restarts. Retain
-the provider cooldown in the same durable cache and preserve it in automation's
-scheduled retry. Pending exports and exhausted transient download attempts are
+Provider Retry-After is a lower bound up to the finite one-hour ceiling selected
+in [autonomous continuity repairs](autonomous-continuity-repair-20261128.md),
+including across process restarts. Larger hints are bounded before they enter
+the durable provider cache or automation's scheduled retry. Pending exports and
+exhausted transient download attempts are
 availability failures; malformed exports, authentication errors and mismatched
 generations keep their distinct failure contracts.
 The reviewed child-process error envelope carries the numeric retry delay as

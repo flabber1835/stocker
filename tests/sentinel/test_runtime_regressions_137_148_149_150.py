@@ -262,7 +262,8 @@ def test_150_automation_composition_uses_read_only_runtime_schema_gate():
         callback = getattr(automation_runtime.ProductionAutomation, name)
         assert "require_execution_schemas(conn)" in inspect.getsource(callback)
     cli_source = inspect.getsource(automation_cli._automation_run)
-    assert "schema.require_runtime_schema(conn)" in cli_source
+    assert 'require_authorized_runtime("automation-run")' in cli_source
+    assert "schema.require_runtime_schema(conn)" not in cli_source
     assert "schema.ensure_schema(conn)" not in cli_source
 
 

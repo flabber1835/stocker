@@ -15,7 +15,7 @@ from sentinel.feed import operational_snapshot as snapshot
 from sentinel.feed import publisher_pipeline as pipeline, rolling_publisher as lifecycle
 from tests.support.publisher_source_proofs import publisher_baseline
 
-EXPECTED_STRATEGY = alpaca_coverage.CURRENT_STRATEGY
+HISTORICAL_STRATEGY = alpaca_coverage.CURRENT_STRATEGY
 HELPERS = ('ComparisonRefused', '_operational_source', '_latest', '_legacy_version',
            'published', 'freeze', 'publish', '_checkpoint')
 
@@ -225,7 +225,8 @@ def test_snapshot_identity_changes_only_for_its_exact_prepublication_guard(monke
     current = path.read_bytes()
     # Reconstruct the independently pinned pre-merger compiler. The new
     # supersession functions and publication edge have a distinct current hash.
-    historical = alpaca_coverage.predecessor(name, current)
+    historical = alpaca_coverage.predecessor(name,
+        alpaca_coverage.prior_root_cause(name, current))
     start = historical.index(b'SUPERSESSION_SCHEMA = ')
     stop = historical.index(b'\nclass OperationalSnapshotRefused', start)
     historical = historical[:start] + b'\n' + historical[stop:]
@@ -315,7 +316,9 @@ def test_snapshot_identity_changes_only_for_its_exact_prepublication_guard(monke
         economic_manifest.identity(schema='snapshot-proof')
     monkeypatch.setattr(Path, 'read_bytes', read)
     raw_module = economic_manifest._module_raw
-    previous = economic_manifest._before_broker_reads({key: raw_module(key) for key in economic_manifest._BROKER_READ_BASE})
+    historical_read = alpaca_coverage.prior_root_cause_reader(raw_module)
+    previous = economic_manifest._before_broker_reads({key: historical_read(key)
+        for key in economic_manifest._BROKER_READ_BASE})
     changed = previous[name].replace(checked, b'    pass\n')
     assert changed != previous[name]
     monkeypatch.setattr(economic_manifest, '_module_raw', lambda member: changed if member == name
@@ -331,7 +334,9 @@ def test_close_readiness_identity_requires_all_reviewed_compiler_bytes(monkeypat
     assert before['sha256'] == before['implementation_sha256']
     assert before['economic_implementation']['preserved_behavior'] is False
     read = economic_manifest._module_raw
-    previous = economic_manifest._before_broker_reads({key: read(key) for key in economic_manifest._BROKER_READ_BASE})
+    historical_read = alpaca_coverage.prior_root_cause_reader(read)
+    previous = economic_manifest._before_broker_reads({key: historical_read(key)
+        for key in economic_manifest._BROKER_READ_BASE})
     changed = read(name) + b'\n# unreviewed compiler bytes\n'
     monkeypatch.setattr(economic_manifest, '_module_raw', lambda module: changed if module == name else read(module))
     if name in economic_manifest._BROKER_READ_BASE:
@@ -348,7 +353,8 @@ def test_close_readiness_identity_requires_all_reviewed_compiler_bytes(monkeypat
 def test_state_only_recovery_snapshot_identity_has_exact_predecessor(monkeypatch):
     name = 'sentinel.feed.operational_snapshot'
     path = Path(snapshot.__file__).resolve()
-    current = alpaca_coverage.predecessor(name, path.read_bytes())
+    current = alpaca_coverage.predecessor(name,
+        alpaca_coverage.prior_root_cause(name, path.read_bytes()))
     current_sha = hashlib.sha256(current).hexdigest()
     assert current_sha == economic_manifest.SNAPSHOT_RETIRED_EDGE_SHA256
     assert (economic_manifest.SNAPSHOT_RECOVERY_PREDECESSOR_SHA256
@@ -520,7 +526,10 @@ def test_unknown_pipeline_bytes_reach_real_economic_bundle(monkeypatch):
 def test_economic_identity_matches_current_strategy():
     from sentinel.strategy import production_strategy
     from sentinel.feed.rolling_contract import digest
-    assert digest(production_strategy()[1]) == EXPECTED_STRATEGY
+    strategy = production_strategy()[1]
+    assert strategy['data_semantics_source_sha256'] == economic_manifest.identity(
+        schema='sentinel-sharadar-book-semantics/v1')['sha256']
+    assert digest(strategy) != HISTORICAL_STRATEGY
 
 
 def test_closed_pipeline_mapping_has_behavioral_falsifier(monkeypatch):

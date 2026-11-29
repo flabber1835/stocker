@@ -224,7 +224,8 @@ def admissible_history(rows, *, axis: list[str], symbols: set[str],
                        action_affected: frozenset[str], pair_absent: set[tuple[str, str]],
                        dividend_dates: dict[str, set[str]] | None = None,
                        reset_after: dict[str, str] | None = None,
-                       split_terms: dict[tuple[str, str], str] | None = None):
+                       split_terms: dict[tuple[str, str], str] | None = None,
+                       continuity_only: dict[str, str] | None = None):
     """Return usable contiguous tails, never inventing a missing observation.
 
     The published candidate history starts after its last gap. Protected book
@@ -282,7 +283,13 @@ def admissible_history(rows, *, axis: list[str], symbols: set[str],
             reasons["no_prices"] += 1
         else:
             first, last, count, lo, hi, _factor, rounded_lo, rounded_hi = observed
-            if last != len(axis) - 1 or count != len(axis) - first:
+            complete = last == len(axis) - 1 and count == len(axis) - first
+            prior_close_only = (continuity_only is not None
+                and last == len(axis) - 2 and count == len(axis) - 1 - first)
+            if not (complete or prior_close_only):
+                reasons["noncontiguous_or_stale_prices"] += 1
+                continue
+            if prior_close_only and (symbol, axis[-1]) in (split_terms or {}):
                 reasons["noncontiguous_or_stale_prices"] += 1
                 continue
             if hi / lo - 1 > 0.0005 and (symbol not in split_symbols
@@ -295,6 +302,10 @@ def admissible_history(rows, *, axis: list[str], symbols: set[str],
             if any(day > axis[last]
                    for day in (dividend_dates or {}).get(symbol, ())):
                 reasons["cash_dividend_outside_price_history"] += 1
+                continue
+            if prior_close_only:
+                continuity_only[symbol] = axis[first]
+                reasons["noncontiguous_or_stale_prices"] += 1
                 continue
             admitted[symbol] = axis[first]
     return admitted, dict(sorted(reasons.items()))

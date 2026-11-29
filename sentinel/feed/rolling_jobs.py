@@ -39,16 +39,25 @@ class JobLeaseExpired(JobWaiting):
     """Same owner/fence lost its lease; roll back before a fresh fenced claim."""
 
 
+class PriceCompletionIntent(Contract):
+    security_id: str = Field(min_length=1, max_length=128)
+    prior_state_sha256: Digest
+
+
 class PreparationRequest(Contract):
     window: CurrentFormationWindow | FormationWindow | PriceWindow
     expected_publication_version: int | None = Field(default=None, ge=1, strict=True)
     cursor: date | None = None
     strategy_sha256: Digest
     dependencies_sha256: Digest
+    price_completion_intent: PriceCompletionIntent | None = None
 
     @property
     def request_sha256(self):
-        return digest(self.model_dump(mode="json"))
+        value = self.model_dump(mode="json")
+        if self.price_completion_intent is None:
+            value.pop('price_completion_intent')
+        return digest(value)
 
 
 @dataclass(frozen=True)
@@ -103,7 +112,9 @@ def enqueue(conn, request: PreparationRequest, *, budget_seconds: int, absolute_
             "(job_id,request_sha256,request,deadline,state,resume_state,reason) "
             "VALUES (%s,%s,%s::jsonb,COALESCE(%s::timestamptz,clock_timestamp()+%s*interval '1 second'),"
             "'ACQUIRING','ACQUIRING','QUEUED')",
-            (job_id, identity, canonical_json(request.model_dump(mode="json")), absolute_deadline, budget))
+            (job_id, identity, canonical_json(request.model_dump(mode="json",
+                exclude={'price_completion_intent'} if request.price_completion_intent is None else None)),
+             absolute_deadline, budget))
     return job_id
 
 

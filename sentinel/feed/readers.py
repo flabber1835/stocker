@@ -55,10 +55,19 @@ def frontier(conn, pub=None):
     return pub.window_end if is_rolling(pub) else store.latest_visible_session(conn)
 
 
+def _has_publication(conn):
+    """Choose only the no-publication legacy fallback; authenticate under the pin."""
+    from sentinel.feed import readiness_scope
+    readiness_scope.require(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM sentinel_corpus_publications)")
+        return bool(cur.fetchone()[0])
+
+
 def readiness(conn, *, today=None):
-    if current(conn) is None:
+    if not _has_publication(conn):
         return legacy_readiness.check_readiness(conn, today=today)
-    with pinned(conn, commit=False) as pub:
+    with pinned(conn, commit=False, reuse_owned=True) as pub:
         if is_rolling(pub):
             now = None if today is None else datetime.fromisoformat(today)
             report = rolling_go_inputs.assessment(conn, pub, now=now)
@@ -78,10 +87,10 @@ def bound_readiness(pub, report):
 
 def status_snapshot(conn, *, include_publication=False):
     """Cheap publication-bound status; never rescan the window in a page load."""
-    if current(conn) is None:
+    if not _has_publication(conn):
         result = store.latest_visible_session(conn), legacy_readiness.latest_snapshot(conn)
         return (*result, None) if include_publication else result
-    with pinned(conn, commit=False) as pub:
+    with pinned(conn, commit=False, reuse_owned=True) as pub:
         snapshot = legacy_readiness.latest_snapshot(conn)
         result = frontier(conn, pub), snapshot if snapshot_matches(pub, snapshot) else None
         return (*result, pub.version) if include_publication else result

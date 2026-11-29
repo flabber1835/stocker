@@ -7,8 +7,10 @@ import sys
 import pytest
 
 from sentinel.core.history import CurrentWindowProof, require_history_compatible
-from sentinel.core.window_features import Signal, WindowFeatures, install
-from sentinel.core.window_material import compile_rows
+from sentinel.core.window_features import Signal, WindowFeatures, install, protected
+from sentinel.core.window_material import (
+    FEATURE_SCHEMA, LEGACY_FEATURE_SCHEMA, compile_rows)
+from sentinel.core.session import FEED_DEPENDENCY_POLICY_V2, _path_dependent_security_ids
 from sentinel.feed import calendar, source_authority
 from sentinel.feed.rolling_contract import CanonicalBar
 from sentinel.feed.source_wait import SourceCoveragePending
@@ -92,8 +94,12 @@ def test_compact_window_matches_full_series_and_keeps_exact_owned_history(monkey
     expected = reference.compile_rows(**inputs, rows=rows + extra)
     by_session = sorted(rows + extra, key=lambda row: (row.session, row.security_id))
     actual = compile_rows(**inputs, rows=by_session)
-    assert actual.model_dump(mode='json', by_alias=True) == expected.model_dump(mode='json', by_alias=True)
-    assert actual.sha256 == expected.sha256
+    new_wire = actual.model_dump(mode='json', by_alias=True)
+    old_wire = expected.model_dump(mode='json', by_alias=True)
+    assert new_wire.pop('schema') == FEATURE_SCHEMA
+    assert old_wire.pop('schema') == LEGACY_FEATURE_SCHEMA
+    assert new_wire == old_wire
+    assert actual.sha256 != expected.sha256
     assert actual.histories['1'] == tuple(row for row in rows if days[39] <= str(row.session) < days[-1])
     assert actual.signals[0].eligible == (missing != 180)
     assert [signal.security_id for signal in actual.signals] == ['1', '2']
@@ -106,14 +112,14 @@ def test_compact_window_matches_full_series_and_keeps_exact_owned_history(monkey
             compiler(**inputs, rows=rows + extra)
 
 
-def input_pair():
+def input_pair(*, schema=FEATURE_SCHEMA):
     axis = calendar.previous_sessions(DAY, 300)
     prior = SimpleNamespace(state_hash='a'*64, last_processed_session=axis[-2],
         wealth_core={}, pending=[], median5={})
     row = VendorBar(DAY, '1', 'ABC', 100., 100., 1e6, signal_close=50.)
     signal = Signal(security_id='1', ticker='ABC', issuer_id='SID:1', closes=(50.,), raw_close=100.,
         eligible=False, eligibility_reason='SNAPSHOT_INPUT_UNAVAILABLE', certified_signals=None)
-    material = WindowFeatures(snapshot_sha256='b'*64, prior_state_sha256=prior.state_hash,
+    material = WindowFeatures(schema=schema, snapshot_sha256='b'*64, prior_state_sha256=prior.state_hash,
         publication_version=2, sessions=tuple(axis), signals=(signal,), histories={})
     proof = CurrentWindowProof(prior_version=1, publication_version=2, prior_session=axis[-2],
         session=DAY, prior_state_sha256=prior.state_hash, snapshot_sha256='b'*64,
@@ -121,6 +127,136 @@ def input_pair():
     published = SimpleNamespace(window_features=material.model_dump(mode='json', by_alias=True),
         data_version=2, session=DAY, history_proof=proof, bars=(row,), signal_basis_anchors={})
     return prior, published
+
+
+def _bind_feature_hash(published):
+    material = WindowFeatures.model_validate(published.window_features)
+    published.history_proof['features_sha256'] = material.sha256
+
+
+def test_legacy_feature_input_keeps_its_exact_cooldown_dependency_set():
+    prior, published = input_pair(schema=LEGACY_FEATURE_SCHEMA)
+    prior.wealth_core = {'security_cooldowns': {'EXITED': 3}}
+    assert protected(prior, feature_schema=LEGACY_FEATURE_SCHEMA) == {'EXITED'}
+    assert protected(prior) == set()
+
+    feed = Feed({})
+    feed._session_index = 298
+    feed.series['EXITED'] = SecuritySeries('EXITED', 'OLD', 'SID:EXITED')
+    published.window_features['histories'] = {'EXITED': []}
+    _bind_feature_hash(published)
+    install(feed, prior=prior, published=published)
+    assert 'EXITED' in feed.series
+
+    del published.window_features['histories']['EXITED']
+    _bind_feature_hash(published)
+    with pytest.raises(ValueError, match='CURRENT_WINDOW_LIVE_DEPENDENCIES_CHANGED'):
+        install(feed, prior=prior, published=published)
+
+
+def test_new_feature_input_rejects_cooldown_history_and_schema_swap():
+    prior, published = input_pair()
+    prior.wealth_core = {'security_cooldowns': {'EXITED': 3}}
+    feed = Feed({})
+    feed._session_index = 298
+    published.window_features['histories'] = {'EXITED': []}
+    _bind_feature_hash(published)
+    with pytest.raises(ValueError, match='CURRENT_WINDOW_LIVE_DEPENDENCIES_CHANGED'):
+        install(feed, prior=prior, published=published)
+
+    published.window_features['histories'] = {}
+    _bind_feature_hash(published)
+    published.window_features['schema'] = LEGACY_FEATURE_SCHEMA
+    with pytest.raises(ValueError, match='CURRENT_WINDOW_FEATURE_PROOF_CHANGED'):
+        install(feed, prior=prior, published=published)
+
+
+def test_cooldown_only_identity_ages_without_a_new_price_or_anchor():
+    from stock_strategy_shared.wealth_core.state import PortfolioState
+    from sentinel.core.kernel import _retained_state_inputs
+
+    prior, published = input_pair()
+    prior.wealth_core = {'security_cooldowns': {'EXITED': 3}}
+    assert _path_dependent_security_ids(prior.wealth_core, prior.pending) == {'EXITED'}
+    assert protected(prior) == set()
+
+    # The published current session has no EXITED bar or price history. The
+    # identity remains in canonical state, while current-window installation
+    # need not reconcile a price basis for a security with no economic role.
+    feed = Feed({})
+    feed._session_index = 298
+    install(feed, prior=prior, published=published)
+    assert 'EXITED' not in feed.series
+
+    # A newly committed current-window state discards the exited security's
+    # cached price and mark even when the just-finished session still held it.
+    exited = SecuritySeries('EXITED', 'OLD', 'SID:EXITED',
+        sessions=[DAY], session_indices=[298], signal_closes=[10.],
+        raw_closes=[10.], volumes=[1_000_000.])
+    feed.series['EXITED'] = exited
+    image, marks = _retained_state_inputs(feed, {'EXITED': 10.},
+        prior.wealth_core, [], None, {'market_input_policy': 'CURRENT_WINDOW_V1'},
+        FEED_DEPENDENCY_POLICY_V2)
+    assert 'EXITED' not in image['series']
+    assert 'EXITED' not in marks
+    selected_image, _ = _retained_state_inputs(feed, {'EXITED': 10.},
+        prior.wealth_core, [], {'selected': ['EXITED']},
+        {'market_input_policy': 'CURRENT_WINDOW_V1'}, FEED_DEPENDENCY_POLICY_V2)
+    assert 'EXITED' in selected_image['series']
+
+    book = PortfolioState.fresh(1_000)
+    book.security_cooldowns['EXITED'] = prior.wealth_core['security_cooldowns']['EXITED']
+    book = PortfolioState.from_dict(book.to_dict())
+    book.age_one_session({})
+    assert book.security_cooldowns == {'EXITED': 4}
+
+
+def test_selected_only_anchor_survives_two_current_window_state_images():
+    from sentinel.core.kernel import _retained_state_inputs
+    from sentinel.core.session import _feed_from_dict
+    from stock_strategy_shared.wealth_core.eligibility import EligibilityConfig
+
+    yesterday = calendar.previous_sessions(DAY, 2)[0]
+    meta = SecurityMeta('WITNESS', 'WIT', 'Domestic Common Stock',
+                        'WITNESS', first_session=yesterday)
+    feed = Feed({'WITNESS': meta})
+    feed._session_index = 298
+    feed.series['WITNESS'] = SecuritySeries('WITNESS', 'WIT', 'SID:WITNESS',
+        sessions=[yesterday], session_indices=[298], signal_closes=[10.],
+        raw_closes=[10.], volumes=[1_000_000.],
+        signal_basis_anchor=[yesterday, 10., 10.])
+    identity = {'market_input_policy': 'CURRENT_WINDOW_V1'}
+    first, marks = _retained_state_inputs(feed, {'WITNESS': 10.}, {}, [],
+        {'selected': ['WITNESS']}, identity, FEED_DEPENDENCY_POLICY_V2)
+    assert first['series']['WITNESS']['signal_basis_anchor'] == [yesterday, 10., 10.]
+    assert marks == {}
+    restored = _feed_from_dict(first, {'WITNESS': meta}, EligibilityConfig())
+    second, second_marks = _retained_state_inputs(restored, marks, {}, [],
+        {'selected': ['WITNESS']}, identity, FEED_DEPENDENCY_POLICY_V2)
+    assert second['series']['WITNESS'] == first['series']['WITNESS']
+    assert second_marks == {}
+
+
+@pytest.mark.parametrize('role', ['held', 'reserved', 'pending', 'terminal', 'selected'])
+def test_cooldown_identity_with_a_price_dependent_role_still_requires_history(role):
+    prior, published = input_pair()
+    prior.wealth_core = {'security_cooldowns': {'EXITED': 3}}
+    if role == 'held':
+        prior.wealth_core['episodes'] = {'0': {'security_id': 'EXITED'}}
+    elif role == 'reserved':
+        prior.wealth_core['slots'] = {'0': {'reserved_for': 'EXITED'}}
+    elif role == 'pending':
+        prior.pending = [{'security_id': 'EXITED'}]
+    elif role == 'terminal':
+        prior.wealth_core['sessions_since_valid_mark'] = {'EXITED': 1}
+    else:
+        prior.median5 = {'selected': ['EXITED']}
+    assert protected(prior) == {'EXITED'}
+
+    feed = Feed({})
+    feed._session_index = 298
+    with pytest.raises(ValueError, match='CURRENT_WINDOW_LIVE_DEPENDENCIES_CHANGED'):
+        install(feed, prior=prior, published=published)
 
 
 @pytest.mark.parametrize('fault', ['state', 'features', 'snapshot', 'keys', 'price'])

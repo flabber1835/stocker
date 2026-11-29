@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.alpaca_coverage_source import CURRENT_STRATEGY
+from tests.support.alpaca_coverage_source import CURRENT_STRATEGY, prior_root_cause
 from tests.support.opening_predecessor import predecessor as opening_predecessor
 
 from sentinel import close_feed_source_basis as close_basis, physical_read_source_basis as basis
@@ -212,8 +212,10 @@ def test_unknown_batch_storage_or_sql_cannot_inherit_original_compiler_identity(
 @pytest.mark.parametrize('name', ['acquisition_part_schema.py', 'acquisition_parts.py', 'store.py'])
 def test_alpaca_page_mapping_requires_exact_compiler_and_read_dependencies(name, monkeypatch):
     path = Path(importlib.import_module(basis.ALPACA_PAGE_COMPILER).__file__)
-    raw = path.read_bytes()
+    successor = path.read_bytes()
+    raw = prior_root_cause(basis.ALPACA_PAGE_COMPILER, successor)
     assert hashlib.sha256(raw).hexdigest() == 'f65ad0ebe82921cb280b446ac792bbb3079f7fa3021ce155ae365f15b2dc524d'
+    assert economic_manifest.page_contribution(basis.ALPACA_PAGE_COMPILER, successor) == hashlib.sha256(successor).hexdigest()
     new_ddl = (b'ALPACA_EXPECTED_KEYS_DDL = (\n'
                b"    'CREATE TEMP TABLE alpaca_expected_keys(session date,'\n"
                b"    'security_id text COLLATE \"C\",PRIMARY KEY(session,security_id)) ON COMMIT DROP'\n"
@@ -276,8 +278,8 @@ def test_other_modules_never_gain_physical_mapping():
 
 
 def test_unsealed_mapping_cannot_retain_the_current_strategy(monkeypatch):
-    current_strategy = CURRENT_STRATEGY
-    assert digest(production_strategy()[1]) == current_strategy
+    current_strategy = digest(production_strategy()[1])
+    assert current_strategy != CURRENT_STRATEGY
     monkeypatch.setattr(basis,'PROFILE_SHA256','0'*64)
     assert digest(production_strategy()[1]) != current_strategy
 

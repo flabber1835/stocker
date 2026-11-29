@@ -208,7 +208,8 @@ def prepare(conn, *, target_session, budget_seconds=3600, resume_job_id=None,
 
 
 def _prepare(conn, *, target_session, budget_seconds=3600, wait=False, resume_job_id=None,
-             absolute_deadline=None, continuation=False, force_action_reobserve=False):
+             absolute_deadline=None, continuation=False, force_action_reobserve=False,
+             price_completion_intent=None):
     """Shared acquisition; callers first prove fresh or attested runtime state."""
     try:
         if target_session != snapshots.source_final_session():
@@ -237,7 +238,7 @@ def _prepare(conn, *, target_session, budget_seconds=3600, wait=False, resume_jo
                     or (actual != expected and (window_policy.enabled(strategy)
                                                 or isinstance(expected, FormationWindow)))):
                 pub = None
-        if (not force_action_reobserve and is_rolling(pub)
+        if (not force_action_reobserve and price_completion_intent is None and is_rolling(pub)
                 and pub.window_end == target_session):
             with pinned(conn) as held:
                 binding = snapshots._bound(conn,held)
@@ -254,7 +255,8 @@ def _prepare(conn, *, target_session, budget_seconds=3600, wait=False, resume_jo
         job = snapshots.enqueue(conn, strategy_sha256=digest(strategy),
                                 dependencies_sha256=digest({"scope": SCHEMA}),
                                 budget_seconds=budget_seconds, resume_job_id=resume_job_id,
-                                absolute_deadline=absolute_deadline)
+                                absolute_deadline=absolute_deadline,
+                                price_completion_intent=price_completion_intent)
         conn.commit()
         def check_target():
             if target_session != snapshots.source_final_session():

@@ -157,18 +157,18 @@ def test_historical_economic_changes_refuse_without_advancing(conn, first, opera
 
 
 def test_uniform_rebase_is_accepted(conn, rebase_first, operational_source, monkeypatch):
-    first = rebase_first
     refresh(conn, operational_source, monkeypatch)
+    first = advance(conn)
+    refresh(conn, operational_source, monkeypatch, rebase=True)
     with op.pinned(conn) as (pub, binding):
         material, anchors, proof = continuity.prepare(conn, prior=first.state,
-            previous_binding=origin.read(conn).snapshot, publication=pub, binding=binding)
+            previous_binding=cp.read(conn).snapshot, publication=pub, binding=binding)
         baseline = replace(init._published(material, pub), signal_basis_anchors=anchors, history_proof=proof)
         expected = shadow.advance_state(shadow.SessionState.from_dict(first.state.to_dict()), baseline,
             controller_config=init._context(OBS, 100_000)["controller"], strategy_identity=first.state.strategy_identity)
-    refresh(conn, operational_source, monkeypatch, days=0, rebase=True)
     with op.pinned(conn) as (_, binding):
         from sentinel.core.rolling_reader import RollingPriceReader
-        before = origin.read(conn).snapshot
+        before = cp.read(conn).snapshot
         old = RollingPriceReader(conn, candidate_id=before["candidate_id"], snapshot_id=before["snapshot_id"])
         new = RollingPriceReader(conn, candidate_id=binding["candidate_id"], snapshot_id=binding["snapshot_id"])
         lo = max(str(old.manifest.window.start), str(new.manifest.window.start))

@@ -779,8 +779,7 @@ class ProductionAutomation:
 
     def __init__(self, *, sentinel_config: SentinelConfig,
                  automation_config: AutomationConfig,
-                 holder_id: str | None = None,
-                 alert_adapter: outbox.AlertAdapter | None = None) -> None:
+                  holder_id: str | None = None) -> None:
         if not sentinel_config.database_url:
             raise ValueError("SENTINEL_DATABASE_URL is required")
         from sentinel.trading_environment import TradingEnvironment
@@ -788,11 +787,7 @@ class ProductionAutomation:
         self.sentinel_config = sentinel_config
         self.automation_config = automation_config
         self.holder_id = holder_id or f"sentinel-{uuid.uuid4()}"
-        # Production defaults to a no-network log adapter. Integrators may
-        # inject only an already-constructed typed adapter; there is no
-        # environment import-string loader that can execute arbitrary code.
-        self.alert_adapter = alert_adapter or outbox.LogAlertAdapter()
-        self._alert_history_repair = outbox.NotificationHistoryRepair()
+        # A separate broker-free dispatcher owns committed outbox delivery.
         (self._shadow_observation_enabled,
          self._shadow_observation_id,
          self._shadow_starting_cash) = shadow_config_from_env()
@@ -2629,22 +2624,16 @@ class ProductionAutomation:
             max_attempts=self.automation_config.alert_max_attempts)
 
     async def dispatch_alert(self, conn):
-        return await outbox.dispatch_once(
-            conn, adapter=self.alert_adapter,
-            holder_id=f"{self.holder_id}:alerts",
-            claim_seconds=self.automation_config.alert_claim_seconds,
-            retry_base_seconds=self.automation_config.retry_base_seconds,
-            retry_max_seconds=self.automation_config.retry_max_seconds)
+        """Retired: financial workers may enqueue but never deliver alerts."""
+        raise AutomationRefused(
+            "financial automation cannot dispatch alerts; use the separate "
+            "alert dispatcher")
 
     async def alert_wake(self, conn):
-        await self.dispatch_alert(conn)
-        self._alert_history_repair.run_if_due(conn)
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT MIN(next_attempt_at) FROM sentinel_alert_outbox"
-                " WHERE state='PENDING'")
-            row = cur.fetchone()
-        return row[0] if row and row[0] is not None else None
+        """Retired: no alert hook may be attached to the financial loop."""
+        raise AutomationRefused(
+            "financial automation cannot wake alert delivery; use the separate "
+            "alert dispatcher")
 
     async def _fenced_data_wake(self, conn):
         """Check current publication readiness while broker mutation is fenced.
@@ -3035,36 +3024,11 @@ class ProductionAutomation:
         return None
 
     async def run(self, *, stop, clock=None, sleep=asyncio.sleep,
-                  max_ticks: int | None = None) -> int:
-        clock = clock or (lambda: datetime.now(ZoneInfo("UTC")))
-        startup_conn = self.connect()
-        try:
-            feed_store.require_feed_schema(startup_conn)
-            schema.require_runtime_schema(startup_conn)
-            try:
-                require_observation_integrity(startup_conn)
-            except DataIntegrityFailure as exc:
-                control = store.load_control(startup_conn)
-                if not control.kill_switch_engaged:
-                    store.engage_kill(
-                        startup_conn, actor="observation-integrity-supervisor",
-                        reason=str(exc))
-                raise
-        finally:
-            startup_conn.close()
-        try:
-            return await self.service.run(
-                self.connect, stop=stop, clock=clock, sleep=sleep,
-                alert_wake=self.alert_wake,
-                control_wake=self.bounded_control_wake,
-                max_ticks=max_ticks)
-        finally:
-            try:
-                self._stop_idle_authority_observer()
-            except TransientInfrastructureFailure:
-                # The observer has a parent-death kill boundary; worker exit
-                # remains the stronger final handover fence.
-                pass
+                  max_ticks: int | None = None) -> NoReturn:
+        """Refuse the obsolete direct loop; only the supervised worker runs."""
+        raise AutomationRefused(
+            "direct ProductionAutomation.run is retired; start the supervised "
+            "automation service (python -m sentinel.automation_supervisor)")
 
 
 __all__ = [

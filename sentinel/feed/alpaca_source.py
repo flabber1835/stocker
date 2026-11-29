@@ -264,6 +264,7 @@ class AlpacaSource:
         self.previous_identity = None
         self.same_session_conversions = None
         self.same_session_breaks = None
+        self.same_session_publication_version = None
 
     def preflight(self):
         if str(self.window.end) > calendar.latest_closed_session():
@@ -627,11 +628,18 @@ class AlpacaSource:
             if not changed:
                 from sentinel.feed import rolling_jobs
                 # Only a retained-book reconstruction may republish identical
-                # source facts as after-open, state-only current information.
+                # action facts after open. A checkpoint-bound selected-witness
+                # price completion instead proceeds to fresh SEP acquisition;
+                # publication admission verifies exact action equivalence.
                 lease = getattr(self, 'lease', None)
-                reconstruction = (lease is not None and
-                    rolling_jobs.status(self.conn, lease.job_id)['request']['cursor'] is not None)
-                if not reconstruction:
+                request = (rolling_jobs.status(self.conn, lease.job_id)['request']
+                           if lease is not None else {})
+                reconstruction = request.get('cursor') is not None
+                price_completion = (request.get('price_completion_intent') is not None
+                    and getattr(self, 'same_session_publication_version', None) is not None
+                    and request.get('expected_publication_version') ==
+                        getattr(self, 'same_session_publication_version', None))
+                if not (reconstruction or price_completion):
                     raise AlpacaSourcePending('ALPACA_ACTION_REOBSERVATION_PENDING')
         exemptions = {item['event']['id'] for item in identity_bindings}
         current_mergers = {item['record_id']: item for item in merger_conversions}
@@ -694,6 +702,7 @@ class AlpacaSource:
             current_manifest = rolling_store.manifest(self.conn, row[5]['rolling_snapshot']['candidate_id'])
             current_reference = rolling_store.load_evidence(self.conn, current_manifest.reference_sha256)
             same_session_publication = True
+            self.same_session_publication_version = int(row[0])
             if current_reference.get('schema') == REFERENCE:
                 from sentinel.feed import alpaca_identity
                 current_source = rolling_store.load_evidence(
@@ -1021,7 +1030,7 @@ class AlpacaSource:
     def source_payload(self):
         payload = {"schema": SOURCE, "provider": self.provider,
                 "selected_count": len(self.selected),
-                "admitted_count": len(self.tickers),
+                "admitted_count": getattr(self, 'admitted_count', len(self.tickers)),
                 "components": self.evidence, "sfp_sha256": digest(self.sfp),
                 "selection_sha256": digest(self.selected),
                 "action_quarantine": self.action_evidence,

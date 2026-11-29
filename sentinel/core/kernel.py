@@ -46,12 +46,31 @@ from sentinel.core.session import (
     _feed_from_dict,
     _feed_to_dict,
     _path_dependent_security_ids,
+    _price_dependent_security_ids,
+    FEED_DEPENDENCY_POLICY_V2,
     _period_return,
     _restore_missing_feed_anchors,
     holdings_from_shadow,
 )
 from sentinel.regime.spy import dated_spy_regime
 from sentinel.controller import median5 as median5_controller
+
+
+def _retained_state_inputs(feed, last_known, wealth_core, pending, median5_state,
+                           running_identity, feed_dependency_policy):
+    """Bound the new state without rewriting historical restart images."""
+    from sentinel.core import window_policy
+
+    retained = _path_dependent_security_ids(wealth_core, pending)
+    marks = retained
+    excluded = set()
+    if (window_policy.enabled(running_identity)
+            and feed_dependency_policy == FEED_DEPENDENCY_POLICY_V2):
+        marks = _price_dependent_security_ids(wealth_core, pending)
+        retained = marks | set((median5_state or {}).get('selected', ()))
+        excluded = set(wealth_core.get('security_cooldowns') or {}) - retained
+    return (_feed_to_dict(feed, retained, excluded_security_ids=excluded),
+            _bounded_last_known(last_known, marks))
 
 
 def advance_session(
@@ -132,6 +151,8 @@ def advance_session(
 
     from sentinel.core.history import require_history_compatible, FORMATION_SCHEMA
     from sentinel.core import window_policy
+    if env.feed_dependency_policy is not None and not window_policy.enabled(running_identity):
+        raise ValueError('CURRENT_WINDOW_DEPENDENCY_POLICY_REQUIRES_CURRENT_WINDOW')
     if ((published.history_proof or {}).get('schema') == FORMATION_SCHEMA
             and not window_policy.formed(running_identity)):
         raise ValueError('CURRENT_WINDOW_FORMATION_POLICY_REQUIRED')
@@ -159,10 +180,21 @@ def advance_session(
         ledger=ledger, config=wealth)
     last_known = dict(env.last_known)
     feed = _feed_from_dict(env.feed, published.meta, elig)
+    feed_dependency_policy = env.feed_dependency_policy
     if window_policy.enabled(running_identity):
-        from sentinel.core.window_material import install
+        from sentinel.core.window_material import (
+            FEATURE_SCHEMA, LEGACY_FEATURE_SCHEMA, install)
         if published.window_features is None:
             raise ValueError('CURRENT_WINDOW_FEATURES_REQUIRED')
+        feature_schema = published.window_features.get('schema')
+        if feature_schema == FEATURE_SCHEMA:
+            feed_dependency_policy = FEED_DEPENDENCY_POLICY_V2
+        elif feature_schema == LEGACY_FEATURE_SCHEMA:
+            if env.feed_dependency_policy is not None:
+                raise ValueError('CURRENT_WINDOW_DEPENDENCY_POLICY_DOWNGRADE')
+            feed_dependency_policy = None
+        else:
+            raise ValueError('CURRENT_WINDOW_FEATURE_SCHEMA_REQUIRED')
         feed = install(feed, prior=env, published=published)
     elif published.window_features is not None:
         raise ValueError('CURRENT_WINDOW_POLICY_REQUIRED')
@@ -392,13 +424,15 @@ def advance_session(
     }
     wealth_core = state.to_dict()
     pending_state = [item.to_dict() for item in pending]
-    protected = _path_dependent_security_ids(wealth_core, pending_state)
+    feed_image, last_known_image = _retained_state_inputs(
+        feed, last_known, wealth_core, pending_state, median5_state, running_identity,
+        feed_dependency_policy)
     return SessionState(
         wealth_core=wealth_core,
         pending=pending_state,
         ledger=ledger.to_dict(),
-        last_known=_bounded_last_known(last_known, protected),
-        feed=_feed_to_dict(feed, protected),
+        last_known=last_known_image,
+        feed=feed_image,
         controller=controller_state,
         shadow_nav_history=navs,
         shadow_peak_nav=peak,
@@ -415,6 +449,7 @@ def advance_session(
         concordance_witness_origin=env.concordance_witness_origin,
         median5=median5_state,
         owned_impairment=owned_state,
+        feed_dependency_policy=feed_dependency_policy,
     )
 
 

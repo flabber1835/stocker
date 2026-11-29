@@ -15,7 +15,11 @@ def test_exact_read_source_transition_rejects_substitutions(monkeypatch):
     from sentinel import economic_manifest as economic
     originals = {module: economic._module_raw(module) for module in economic._BROKER_READ_BASE}
     prior = economic._before_broker_reads(originals)
-    assert all(economic._sha(prior[name]) == expected for name, (_, expected) in economic._BROKER_READ_BASE.items())
+    snapshot = 'sentinel.feed.operational_snapshot'
+    assert prior[snapshot] == originals[snapshot]
+    assert economic._sha(prior[snapshot]) == economic.SNAPSHOT_PRICE_COMPLETION_SHA256
+    assert economic._sha(prior['sentinel.feed.rolling_store']) == (
+        economic._BROKER_READ_BASE['sentinel.feed.rolling_store'][1])
     for name in originals:
         with pytest.raises(economic.EconomicManifestRefused, match='PREDECESSOR_CHANGED'):
             economic._before_broker_reads({**originals, name: originals[name] + b'\n# substituted\n'})

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from sentinel import economic_manifest, identity, performance_source_basis as basis
+from tests.support import alpaca_coverage_source as alpaca_coverage
 
 
 # Independently read with git show c585b7f:<path> | sha256sum before sealing.
@@ -25,6 +26,58 @@ def sha(raw):
 def replace_once(raw, current, previous):
     assert raw.count(current) == 1
     return raw.replace(current, previous, 1)
+
+
+def reviewed_main_source(module, raw):
+    """Undo only the selected identity/price split to verified main bytes."""
+    raw = alpaca_coverage.prior_parity_repair(module, raw)
+    if module == 'sentinel.core.session':
+        assert sha(raw) == '00d3e7243fe09c31a2ed88ec43357518b98bd82576d247710260bb055950fa72'
+        raw = replace_once(raw,
+            b'    """Retained identities, including cooldown-only no-reentry memory."""\n'
+            b'    protected = _price_dependent_security_ids(wealth_core, pending)\n'
+            b'    protected.update(str(sid) for sid in (wealth_core.get("security_cooldowns") or {})\n'
+            b'                     if str(sid))\n'
+            b'    return protected\n\n\n'
+            b'def _price_dependent_security_ids(wealth_core: Mapping,\n'
+            b'                                  pending: Sequence[Mapping]) -> set[str]:\n'
+            b'    """Economic state that needs a published price history and signal anchor."""\n'
+            b'    protected: set[str] = set()\n',
+            b'    """Security anchors/cached marks whose next transition can still matter."""\n'
+            b'    protected: set[str] = set()\n')
+        raw = replace_once(raw,
+            b'    for field_name in (\n            "unresolved_terminals",\n',
+            b'    for field_name in (\n            "security_cooldowns", "unresolved_terminals",\n')
+        raw = replace_once(raw,
+            b'def _feed_to_dict(feed: Feed, protected_security_ids: set[str],\n'
+            b'                  *, excluded_security_ids: set[str] | None = None) -> dict:\n'
+            b'    excluded = excluded_security_ids or set()\n',
+            b'def _feed_to_dict(feed: Feed, protected_security_ids: set[str]) -> dict:\n')
+        raw = replace_once(raw,
+            b'        "series": {sid: vars(s) for sid, s in sorted(feed.series.items())\n'
+            b'                   if sid not in excluded}},\n',
+            b'        "series": {sid: vars(s) for sid, s in sorted(feed.series.items())}},\n')
+        assert sha(raw) == 'c853d831f23ea87deb2aaebd8b504a1b02ab5aba81d3f8d512bd0a392e8665ee'
+    elif module == 'sentinel.core.window_material':
+        assert sha(raw) == 'e346461d6101792f1cbe474c655effd7eb413b995ebaef22f0f88e8f9bee2400'
+        raw = replace_once(raw,
+            b'from sentinel.core.session import _price_dependent_security_ids\n',
+            b'from sentinel.core.session import _path_dependent_security_ids\n')
+        raw = replace_once(raw,
+            b'    ids = _price_dependent_security_ids(prior.wealth_core, prior.pending)\n',
+            b'    ids = _path_dependent_security_ids(prior.wealth_core, prior.pending)\n')
+        assert sha(raw) == 'a536881db1952fe479703bd53bbbb06ab5e0b6ff1a9275d008fccf3a28db585f'
+    else:
+        raise AssertionError(module)
+    return raw
+
+
+@pytest.mark.parametrize('module', ['sentinel.core.session', 'sentinel.core.window_material'])
+def test_reviewed_main_source_refuses_unreviewed_parity_neighbor(module):
+    current = Path(importlib.import_module(module).__file__).read_bytes()
+    reviewed_main_source(module, current)
+    with pytest.raises(AssertionError, match='unreviewed activation parity successor'):
+        reviewed_main_source(module, current + b'\n# unrelated edit\n')
 
 
 def predecessor_source(module, raw):
@@ -84,7 +137,10 @@ def predecessor_source(module, raw):
 
 @pytest.mark.parametrize('module', sorted(BASELINES))
 def test_complete_predecessor_module_reconstructs_independently_verified_bytes(module):
-    raw = economic_manifest.previous_source(module, Path(importlib.import_module(module).__file__).read_bytes())
+    raw = Path(importlib.import_module(module).__file__).read_bytes()
+    if module == 'sentinel.core.session':
+        raw = reviewed_main_source(module, raw)
+    raw = economic_manifest.previous_source(module, raw)
     predecessor_source(module, raw)
     with pytest.raises(AssertionError):
         predecessor_source(module, raw + b'\n# neighboring economic edit\n')
@@ -92,8 +148,12 @@ def test_complete_predecessor_module_reconstructs_independently_verified_bytes(m
 
 @pytest.mark.parametrize('module', sorted(BASELINES))
 def test_only_complete_recognized_candidate_bytes_preserve_contribution(module):
-    raw = economic_manifest.previous_source(module, Path(importlib.import_module(module).__file__).read_bytes())
+    current = Path(importlib.import_module(module).__file__).read_bytes()
+    raw = reviewed_main_source(module, current) if module == 'sentinel.core.session' else current
+    raw = economic_manifest.previous_source(module, raw)
     assert basis.contribution(module, raw) == BASELINES[module]
+    if module == 'sentinel.core.session':
+        assert basis.contribution(module, current) == sha(current) != BASELINES[module]
     changed = raw + b'\n# unreviewed neighboring edit\n'
     assert basis.contribution(module, changed) == sha(changed)
 
@@ -103,9 +163,10 @@ def test_unrecognized_module_never_inherits_known_candidate_contribution():
     assert basis.contribution('sentinel.core.unreviewed', raw) == sha(raw)
 
 
-def test_compact_window_compiler_keeps_only_its_exact_reviewed_semantic_identity(monkeypatch):
+def test_compact_window_successor_keeps_distinct_identity_and_historical_contract(monkeypatch):
     module = 'sentinel.core.window_material'
-    raw = economic_manifest.previous_source(module, Path(importlib.import_module(module).__file__).read_bytes())
+    current = Path(importlib.import_module(module).__file__).read_bytes()
+    raw = reviewed_main_source(module, current)
     historical = '3bd34707705bc97bd815d5da82d59ef2bcbd32e36a7e203851d7f5fff3361d76'
     assert economic_manifest.manifest()['pure_contracts'][module] == historical
 
@@ -113,8 +174,8 @@ def test_compact_window_compiler_keeps_only_its_exact_reviewed_semantic_identity
         identity = economic_manifest.identity(schema='compact-window-qualification')
         return next(item['sha256'] for item in identity['files'] if item['module'] == module)
 
-    assert contribution() == historical
-    edited = raw + b'\n# neighboring source change\n'
+    assert contribution() == sha(current) != historical
+    edited = current + b'\n# neighboring source change\n'
     read = economic_manifest._module_raw
     monkeypatch.setattr(economic_manifest, '_module_raw', lambda name: edited if name == module else read(name))
     assert contribution() == sha(edited)
