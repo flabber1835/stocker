@@ -91,8 +91,10 @@ async def execute(dsn, service, *, kill=False):
         if plan is None:
             raise InvalidTrace("execution requires a current plan")
         reverse = {sid: symbol for symbol, sid in market.SECURITIES.items()}
+        held = {market.SECURITIES[symbol] for symbol, quantity in service.snapshot()["positions"].items()
+                if symbol in market.SECURITIES and Decimal(quantity) > 0}
         instruments = {sid: await adapter.resolve_instrument(security_id=sid, symbol=reverse[sid])
-                       for sid in plan.target_basket}
+                       for sid in set(plan.target_basket) | held}
         return await executor.execute_session(broker=adapter, conn=conn,
             deployment=bound.identity, plan=plan, instruments=instruments,
             today=datetime.fromisoformat(service.now()).date(), settle_cycles=0)
