@@ -183,10 +183,14 @@ def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(
     # are after their source closes and the correction is before the next open.
     conn.execute('CREATE SCHEMA price_completion_clock')
     conn.execute('SET search_path TO public,price_completion_clock,pg_catalog')
+    job_clock_columns = ('created_at', 'updated_at', 'phase_started_at', 'last_progress_at')
 
     def restore_clock():
         conn.rollback()
         conn.execute('RESET search_path')
+        for column in job_clock_columns:
+            conn.execute(sql.SQL('ALTER TABLE sentinel_snapshot_jobs ALTER COLUMN {} '
+                'SET DEFAULT pg_catalog.clock_timestamp()').format(sql.Identifier(column)))
         conn.execute('DROP SCHEMA IF EXISTS price_completion_clock CASCADE')
         conn.commit()
 
@@ -208,6 +212,12 @@ def test_selected_only_late_bar_uses_signed_price_completion_and_keeps_book(
         return at
 
     set_database_time(after_close(str(prices.window.end)))
+    # Migration bound these column defaults to pg_catalog before this test's
+    # private clock existed. Match the INSERT defaults to its SQL deadline.
+    for column in job_clock_columns:
+        conn.execute(sql.SQL('ALTER TABLE sentinel_snapshot_jobs ALTER COLUMN {} '
+            'SET DEFAULT price_completion_clock.clock_timestamp()').format(sql.Identifier(column)))
+    conn.commit()
     publish()
     before = init.initialize(conn, observation_id=OBS, starting_cash=50_000)
     prior = before.state
