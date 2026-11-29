@@ -35,7 +35,8 @@ class Action(BaseModel):
                   "checkpoint", "restore", "media_loss", "media_repair",
                   "wal_corrupt", "wal_repair", "env_bad", "env_repair",
                   "data_bad", "data_repair", "kill_submit", "timeout_submit", "cancel_race",
-                  "corrupt_state", "compete", "kill_catchup", "market_shock"]
+                  "corrupt_state", "compete", "kill_catchup", "market_shock",
+                  "exit_sale"]
     value: int = Field(default=0, ge=-10000, le=10000, strict=True)
 
     @model_validator(mode="after")
@@ -46,7 +47,9 @@ class Action(BaseModel):
             raise ValueError("cash event must be nonzero")
         if self.kind == "market_shock" and (self.value == 0 or self.value < -9000):
             raise ValueError("shock must be a nonzero return of at least -9000 basis points")
-        if self.kind not in {"fill", "cash", "market_shock"} and self.value != 0:
+        if self.kind == "kill_catchup" and self.value not in {0, *range(2, 11)}:
+            raise ValueError("catch-up length must be 2..10 sessions")
+        if self.kind not in {"fill", "cash", "market_shock", "kill_catchup"} and self.value != 0:
             raise ValueError("this action has no numeric parameter")
         return self
 

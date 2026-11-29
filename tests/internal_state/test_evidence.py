@@ -137,7 +137,7 @@ def test_archived_verifier_runs_the_complete_gate_without_git(ci_source, evidenc
     assert verdict["verdict"] == "PASS"
     assert verdict["commit"] == handoff.outputs["commit"]
     assert verdict["tree"] == handoff.outputs["tree"]
-    assert verdict["campaign_cases"] == 44
+    assert verdict["campaign_cases"] == 45
     assert (handoff.root / "step-summary.txt").read_text().strip() == json.dumps(verdict, sort_keys=True)
 
 

@@ -44,12 +44,17 @@ def catalogue():
             ("competing_writer", "broker_fills")),
         "interrupted_multi_session_catchup": ((*BASE, "kill_catchup", "restart", "execute", "fill", "reconcile"),
             ("sigkill_between_catchup_sessions", "broker_fills")),
+        "ten_session_exit_sells_current_broker_holding": ((*BASE, "execute", "fill", "reconcile",
+            ("market_shock", -9000), ("kill_catchup", 10), "restart", "exit_sale"),
+            ("sigkill_between_catchup_sessions", "recovered_exit_sale", "broker_fills")),
         "stress_and_recovery": ((*BASE, ("market_shock", -2200), *("daily",) * 3,
             "restart", ("market_shock", 3000), *("daily",) * 8, "execute", "fill", "reconcile"),
             ("market_regime_change", "controller_reduced_exposure", "broker_fills")),
     }
     return tuple(Trace(name=name, profile=profile, actions=actions(*steps), required=COMMON + coverage)
-                 for name, (steps, coverage) in definitions.items() for profile in ("paper", "live_cash"))
+                 for name, (steps, coverage) in definitions.items()
+                 for profile in (("paper",) if name == "ten_session_exit_sells_current_broker_holding"
+                                 else ("paper", "live_cash")))
 
 
 def generated(seed, *, blocks=6):
@@ -63,9 +68,19 @@ def generated(seed, *, blocks=6):
         ("wal_corrupt", "wal_repair", "restart"),
         ("corrupt_state", "restart"),
         ("compete", "restart"),
-        (("market_shock", -1500), "daily", ("market_shock", 2000), "daily"),
+        "market_sequence",
+        "catchup_sequence",
     )
     for _ in range(blocks):
-        steps.extend(rng.choice(choices))
+        choice = rng.choice(choices)
+        if choice == "market_sequence":
+            steps.extend((("market_shock", rng.randrange(-9000, -999)),
+                          *("daily",) * rng.randrange(1, 5), "restart",
+                          ("market_shock", rng.randrange(1000, 7001)), "daily"))
+        elif choice == "catchup_sequence":
+            steps.extend((("kill_catchup", rng.randrange(2, 6)), "restart",
+                          "execute", ("fill", -1), "reconcile"))
+        else:
+            steps.extend(choice)
     return Trace(name=f"generated_{seed:08d}", seed=seed,
         profile="paper" if seed % 2 == 0 else "live_cash", actions=actions(*steps), required=COMMON)

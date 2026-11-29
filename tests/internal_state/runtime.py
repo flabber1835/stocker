@@ -91,8 +91,10 @@ async def execute(dsn, service, *, kill=False):
         if plan is None:
             raise InvalidTrace("execution requires a current plan")
         reverse = {sid: symbol for symbol, sid in market.SECURITIES.items()}
+        held = {market.SECURITIES[symbol] for symbol, quantity in service.snapshot()["positions"].items()
+                if symbol in market.SECURITIES and Decimal(quantity) > 0}
         instruments = {sid: await adapter.resolve_instrument(security_id=sid, symbol=reverse[sid])
-                       for sid in plan.target_basket}
+                       for sid in set(plan.target_basket) | held}
         return await executor.execute_session(broker=adapter, conn=conn,
             deployment=bound.identity, plan=plan, instruments=instruments,
             today=datetime.fromisoformat(service.now()).date(), settle_cycles=0)
@@ -383,11 +385,12 @@ class Lifecycle:
             check("worker_exit", 0, process.exitcode)
         result.close()
 
-    def interrupted_catchup(self):
+    def interrupted_catchup(self, count=3):
         if self.snapshot()["state"] is None:
             raise InvalidTrace("catch-up crash requires a committed production state")
+        orders_before = sorted(self.service.snapshot()["orders"])
         missed = []
-        for _ in range(3):
+        for _ in range(count):
             self.day = calendar.next_session(self.day)
             missed.append(self.day)
             self.provider.advance(market.step(self.day, self.trace.seed, shocks=self.shocks))
@@ -409,7 +412,7 @@ class Lifecycle:
             args=(self.cluster.dsn, self.service, str(self.cluster.base_root),
                   str(self.cluster.wal_root), missed, result))
         process.start()
-        process.join(45)
+        process.join(max(45, count * 15))
         if process.is_alive():
             process.kill()
             process.join(5)
@@ -432,7 +435,42 @@ class Lifecycle:
                 state=resumed, advance_state=self.advance,
                 decide=lambda d, s: self.decide(conn, d, s))
         oracles.unchanged("catchup_restart_equivalence", expected, recovered.state)
+        oracles.unchanged("historical_catchup_never_submits_orders",
+                          orders_before, sorted(self.service.snapshot()["orders"]))
         self.coverage.add("sigkill_between_catchup_sessions")
+
+    def recovered_exit_sale(self):
+        before = self.snapshot()
+        held = {symbol: Decimal(quantity)
+                for symbol, quantity in before["broker"]["positions"].items()
+                if symbol in market.SYMBOLS and Decimal(quantity) > 0}
+        check("recovery_case_begins_with_broker_held_core", True, bool(held))
+        check("recovered_exit_has_current_plan", True, before["plan"] is not None)
+        target = before["plan"]["target_basket"]
+        check("recovered_core_exit_targets_every_old_holding_at_zero", {},
+              {symbol: target.get(market.SECURITIES[symbol])
+               for symbol in held if Decimal(target.get(market.SECURITIES[symbol], "0")) != 0})
+        prior_orders = set(before["broker"]["orders"])
+        self.execute()
+        submitted = self.service.snapshot()["orders"]
+        new_orders = [order for key, order in submitted.items() if key not in prior_orders]
+        for symbol, quantity in held.items():
+            check("current_plan_sells_recovered_exit_" + symbol, [quantity],
+                  [Decimal(order["qty"]) for order in new_orders
+                   if order["symbol"] == symbol and order["side"] == "sell"])
+        self.service.fill()
+        self.reconcile()
+        after = self.snapshot()
+        check("broker_positions_converge_after_recovered_exit", {},
+              {symbol: quantity for symbol, quantity in after["broker"]["positions"].items()
+               if symbol in held and Decimal(quantity) != 0})
+        sold = {key for key, order in after["broker"]["orders"].items()
+                if order["side"] == "sell" and order["symbol"] in held}
+        self.execute()
+        check("recovered_exit_never_resubmits", sold,
+              {key for key, order in self.service.snapshot()["orders"].items()
+               if order["side"] == "sell" and order["symbol"] in held})
+        self.coverage.add("recovered_exit_sale")
 
     def action(self, action):
         kind = action.kind
@@ -609,7 +647,9 @@ class Lifecycle:
             self.reconcile()
             self.coverage.add("partial_fill_cancel_race")
         elif kind == "kill_catchup":
-            self.interrupted_catchup()
+            self.interrupted_catchup(action.value or 3)
+        elif kind == "exit_sale":
+            self.recovered_exit_sale()
         else:
             raise InvalidTrace(f"unimplemented action: {kind}")
         after = self.snapshot()

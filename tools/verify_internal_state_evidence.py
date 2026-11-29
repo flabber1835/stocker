@@ -25,8 +25,10 @@ CATALOGUE_SCENARIOS = (
     "valid_json_state_corruption",
     "competing_execution_workers",
     "interrupted_multi_session_catchup",
+    "ten_session_exit_sells_current_broker_holding",
     "stress_and_recovery",
 )
+PAPER_ONLY_SCENARIOS = frozenset({"ten_session_exit_sells_current_broker_holding"})
 
 
 def require(condition: bool, message: str) -> None:
@@ -50,7 +52,8 @@ def expected_campaign_plan(seeds: int, seed_start: int = 0) -> list[str]:
     plan = [
         f"{scenario}-{profile}"
         for scenario in CATALOGUE_SCENARIOS
-        for profile in ("paper", "live_cash")
+        for profile in (("paper",) if scenario in PAPER_ONLY_SCENARIOS
+                        else ("paper", "live_cash"))
     ]
     plan.extend(
         f"generated_{seed:08d}-{'paper' if seed % 2 == 0 else 'live_cash'}"
