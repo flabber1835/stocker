@@ -386,7 +386,7 @@ class Lifecycle:
     def interrupted_catchup(self, count=3):
         if self.snapshot()["state"] is None:
             raise InvalidTrace("catch-up crash requires a committed production state")
-        orders_before = set(self.service.snapshot()["orders"])
+        orders_before = sorted(self.service.snapshot()["orders"])
         missed = []
         for _ in range(count):
             self.day = calendar.next_session(self.day)
@@ -434,7 +434,7 @@ class Lifecycle:
                 decide=lambda d, s: self.decide(conn, d, s))
         oracles.unchanged("catchup_restart_equivalence", expected, recovered.state)
         oracles.unchanged("historical_catchup_never_submits_orders",
-                          orders_before, set(self.service.snapshot()["orders"]))
+                          orders_before, sorted(self.service.snapshot()["orders"]))
         self.coverage.add("sigkill_between_catchup_sessions")
 
     def recovered_exit_sale(self):
