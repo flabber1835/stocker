@@ -46,7 +46,12 @@ def test_foreground_transient_alpaca_failure_retries_original_job(conn, alpaca_p
     assert len(attempts) >= 2
 
 
-def test_fresh_equal_partitions_share_verified_payload_without_reusing_observation(conn, alpaca_path, monkeypatch, record_property):
+@pytest.mark.parametrize("changed_field,canonical_field", [
+    ("c", "close_unadjusted"),
+    ("v", "volume"),
+])
+def test_fresh_equal_partitions_share_verified_payload_without_reusing_observation(
+        conn, alpaca_path, monkeypatch, record_property, changed_field, canonical_field):
     from sentinel.feed import retention
     monkeypatch.setattr(retention, 'maintain', lambda *_a, **_k: None)
     original = alpaca_path.pages
@@ -64,7 +69,7 @@ def test_fresh_equal_partitions_share_verified_payload_without_reusing_observati
                 values = deepcopy(values)
                 for row in values.get('AAA', []):
                     if row['t'][:10] == '2026-09-15':
-                        row['c'] += 1
+                        row[changed_field] += 1
             yield values, {**proof, 'observed_at':f'2026-09-15T00:00:0{revision[0]}+00:00'}
     monkeypatch.setattr(alpaca_path, 'pages', pages)
     first = op.prepare(conn, enqueue(conn))
@@ -90,11 +95,11 @@ def test_fresh_equal_partitions_share_verified_payload_without_reusing_observati
     next_close('2026-09-16')
     third = op.prepare(conn, enqueue(conn))
     assert third['snapshot_id'] != second['snapshot_id']
-    def prior_close(candidate):
-        return next(row.close_unadjusted for row in rolling_store.read_bars(
+    def prior_value(candidate):
+        return next(getattr(row, canonical_field) for row in rolling_store.read_bars(
             conn, candidate, start='2026-09-15', end='2026-09-15')
             if row.ticker == 'AAA')
-    assert prior_close(third['candidate_id']) == prior_close(second['candidate_id']) + 1
+    assert prior_value(third['candidate_id']) == prior_value(second['candidate_id']) + 1
     added = conn.execute('SELECT count(*) FROM sentinel_acquisition_prices').fetchone()[0] - second_rows
     assert 0 < added < rows
     record_property('fresh_baseline_rows', rows)

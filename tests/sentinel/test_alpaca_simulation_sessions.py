@@ -37,8 +37,9 @@ def at(world, stamp):
     ("2026-11-25T21:00:00+00:00", "2026-11-27T14:30:00+00:00", "2026-11-27T18:00:00+00:00"),
     ("2026-09-12T14:00:00+00:00", "2026-09-14T13:30:00+00:00", "2026-09-14T20:00:00+00:00"),
     ("2026-09-14T12:00:00+00:00", "2026-09-14T13:30:00+00:00", "2026-09-14T20:00:00+00:00"),
+    ("2026-12-07T02:00:00+00:00", "2026-12-07T14:30:00+00:00", "2026-12-07T21:00:00+00:00"),
 ], ids=["summer", "winter", "early-close", "weekend-queue", "holiday-queue",
-        "saturday-queue", "preopen-queue"])
+        "saturday-queue", "preopen-queue", "new-night-session-queue"])
 def test_day_order_preserves_partial_fill_until_eligible_session_close(
         world, placed, opens, closes):
     at(world, placed)
@@ -106,6 +107,7 @@ CLOSED_TIMES = [
     "2026-11-26T14:00:00+00:00",  # Thanksgiving
     "2026-11-27T18:00:01+00:00",  # early close
     "2026-11-02T14:29:59+00:00",  # winter pre-open
+    "2026-12-07T02:00:00+00:00",  # Sunday 21:00 ET: Nasdaq night session
 ]
 
 
