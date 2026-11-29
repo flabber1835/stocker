@@ -11,9 +11,11 @@ from tests.support import alpaca_coverage_source as historical
 
 SNAPSHOT = 'sentinel.feed.operational_snapshot'
 PROSPECTIVE_DATA_SEMANTICS = '45f931d2392b85f6f12b192684612d458bf5ab6c3a82bfdb2cc2def585581330'
+PARITY_REPAIR_MODULES = frozenset({
+    'sentinel.core.kernel', 'sentinel.core.session', 'sentinel.core.window_material'})
 
 
-def test_exact_successor_contributes_actual_snapshot_bytes():
+def test_exact_successor_contributes_actual_snapshot_bytes(monkeypatch):
     raw = economic._module_raw(SNAPSHOT)
     assert hashlib.sha256(raw).hexdigest() == economic.SNAPSHOT_PRICE_COMPLETION_SHA256
     assert hashlib.sha256(economic._module_raw(economic.PRICE_COMPLETION_PORT)).hexdigest() == (
@@ -26,9 +28,30 @@ def test_exact_successor_contributes_actual_snapshot_bytes():
     identity = economic.identity(schema='price-completion-economic-successor')
     files = {row['module']: row['sha256'] for row in identity['files']}
     assert files[SNAPSHOT] == economic.SNAPSHOT_PRICE_COMPLETION_SHA256
-    assert identity['sha256'] == identity['implementation_sha256'] == PROSPECTIVE_DATA_SEMANTICS
+    assert identity['sha256'] == identity['implementation_sha256'] == (
+        hashlib.sha256(economic._canonical(files)).hexdigest())
+    original = economic._module_raw
+    with monkeypatch.context() as change:
+        change.setattr(economic, '_module_raw', lambda name:
+                       historical.prior_parity_repair(name, original(name))
+                       if name in PARITY_REPAIR_MODULES else original(name))
+        predecessor = economic.identity(schema='price-completion-economic-successor')
+    predecessor_files = {row['module']: row['sha256'] for row in predecessor['files']}
+    assert predecessor['sha256'] == predecessor['implementation_sha256'] == PROSPECTIVE_DATA_SEMANTICS
+    assert {name for name in files if files[name] != predecessor_files[name]} == PARITY_REPAIR_MODULES
     assert identity['sha256'] != historical.CURRENT_DATA_SEMANTICS
     assert identity['economic_implementation']['preserved_behavior'] is False
+
+
+def test_unreviewed_parity_repair_source_changes_economic_identity(monkeypatch):
+    original = economic._module_raw
+    baseline = economic.identity(schema='price-completion-economic-successor')['sha256']
+    target = 'sentinel.core.kernel'
+    monkeypatch.setattr(economic, '_module_raw', lambda name:
+                        original(name) + b'\n# unreviewed parity repair change\n'
+                        if name == target else original(name))
+    changed = economic.identity(schema='price-completion-economic-successor')
+    assert changed['sha256'] == changed['implementation_sha256'] != baseline
 
 
 def test_unreviewed_snapshot_cannot_inherit_exact_successor(monkeypatch):
