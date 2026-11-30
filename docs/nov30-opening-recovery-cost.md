@@ -29,6 +29,14 @@ coverage payloads at 151,998,196 bytes of JSON text. An action-coverage
 query joining those tables can account for a large transfer even though the
 publication documents themselves are small.
 
+For a concrete replay window of November 20 (exclusive) to November 27
+(inclusive), the old combined lookup selected all parent coverage documents
+twice, the current parent again (8,685,452 bytes), and two dated parent copies
+(17,217,211 bytes). The new lookup selects each parent once. The measured
+parent JSON text totals for that window are 329,899,055 and 151,998,196
+bytes, a 53.9% reduction. This comparison excludes leaf records, protocol
+overhead, and the other operations in a recovery callback.
+
 Shadow separately checked the same November 27 record six times at its
 ten-minute unchanged-proof interval, with zero lag and no new shadow entries.
 It received approximately 1.5 GB. The verifier received approximately 4 GB
