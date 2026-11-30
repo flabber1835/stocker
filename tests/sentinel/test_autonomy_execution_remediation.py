@@ -108,11 +108,17 @@ def test_integer_average_does_not_infer_unspecified_fractional_precision(average
     ('alpaca-live', '47.960539', '47.9605397', False),
     (None, '47.960539', '47.9605397', False),
 ])
-def test_only_paper_six_place_order_average_accepts_truncation(broker, average, mean, accepted):
+@pytest.mark.parametrize('quantity', ['3', '27.751147267'])
+@pytest.mark.parametrize('precision', [6, 28])
+def test_only_paper_six_place_order_average_accepts_truncation(
+        broker, average, mean, accepted, quantity, precision):
+    from decimal import localcontext
     from fractions import Fraction
-    qty = D('27.751147267')
+    qty = D(quantity)
     principal = Fraction(qty) * Fraction(mean)
-    assert fill_integrity.gross_matches_serialized_average(qty, principal, D(average), broker) is accepted
+    with localcontext() as context:
+        context.prec = precision
+        assert fill_integrity.gross_matches_serialized_average(qty, principal, D(average), broker) is accepted
 
 
 @pytest.mark.parametrize('quantity,filled,gross,average,valid,complete', [

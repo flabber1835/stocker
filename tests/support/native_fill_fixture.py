@@ -28,12 +28,13 @@ SUBMIT=datetime(2026,8,19,17,tzinfo=UTC)
 FILL=datetime(2026,8,19,17,1,tzinfo=UTC)
 
 
-def fixture(conn, *, native_quantities, fill_time=FILL, order_notional=None):
+def fixture(conn, *, native_quantities, fill_time=FILL, order_notional=None,
+            order_quantity=Decimal(10)):
     schema.ensure_schema(conn)
     owner=binding.bind(conn,deployment_id='audit399-fill-order-coherence',
                        broker='alpaca',broker_account_id=ACCOUNT_NUMBER)
     conn.execute('UPDATE sentinel_account_binding SET established_at=%s WHERE id=1',(START,))
-    quantity = Decimal(10) if order_notional is None else None
+    quantity = order_quantity if order_notional is None else None
     plan_id = 'audited-ten-share-plan' if order_notional is None else 'native-notional-plan'
     command=Command(identity=CommandIdentity(owner.identity,plan_id,INSTRUMENT.security_id),
                     instrument=INSTRUMENT, side=Side.BUY, quantity=quantity, notional=order_notional)
@@ -44,8 +45,8 @@ def fixture(conn, *, native_quantities, fill_time=FILL, order_notional=None):
     journal.save_command(conn,ack,previous=S.SEND_PENDING)
     conn.execute('UPDATE sentinel_commands SET created_at=%s WHERE client_key=%s',(SUBMIT,command.client_key))
     conn.commit()
-    order=full_order(client_order_id=command.client_key,status='filled',qty='10' if quantity is not None else None,
-                     filled_qty='10',filled_avg_price='100',submitted_at=SUBMIT.isoformat())
+    order=full_order(client_order_id=command.client_key,status='filled',qty=str(quantity) if quantity is not None else None,
+                     filled_qty=str(order_quantity),filled_avg_price='100',submitted_at=SUBMIT.isoformat())
     if order_notional is not None:
         order['notional'] = str(order_notional)
     events=[activity_event(event_id=f'01J5R0000000000000000{i:06d}',
@@ -57,7 +58,7 @@ def fixture(conn, *, native_quantities, fill_time=FILL, order_notional=None):
     http=Httpx(routes={
         '/v2/account':account_payload(),
         '/v2/orders':lambda p:[order] if p.get('status')=='closed' else [],
-        '/v2/positions':[{'symbol':'AAPL','asset_id':'asset-aapl','qty':'10'}],
+        '/v2/positions':[{'symbol':'AAPL','asset_id':'asset-aapl','qty':str(order_quantity)}],
         '/v2/orders/order-1':order,
         '/v2beta1/events/activities':Response(text=sse(*events)),
     })

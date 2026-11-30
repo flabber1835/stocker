@@ -128,6 +128,37 @@ async def test_exact_order_is_cached_and_native_partial_fills_agree_with_order()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('side,unit', [('buy', '1'), ('sell', '1'), ('sell', '1.2')])
+@pytest.mark.parametrize('environment,average,ready', [
+    (TradingEnvironment.PAPER, '10.016666', True),
+    (TradingEnvironment.PAPER, '10.016667', True),
+    (TradingEnvironment.PAPER, '10.016665', False),
+    (TradingEnvironment.LIVE, '10.016666', False),
+])
+async def test_quantity_order_history_checks_exact_multi_price_average(side, unit, environment, average, ready):
+    from fractions import Fraction
+
+    unit = Decimal(unit)
+    exact = order(side=side, qty=str(3 * unit), filled_qty=str(3 * unit),
+                  filled_avg_price=average, type='market', time_in_force='day', status='filled')
+    client = Client([[fill(qty=str(unit), price='10.01'),
+                      fill('fill-2', qty=str(2 * unit), price='10.02',
+                           transaction_time='2026-10-15T13:30:02Z')]], exact_order=exact)
+    client.subject = subject(environment)
+    batch = await read(client)
+    assert batch.projection_ready is ready
+    if ready:
+        assert len(batch.fills) == 2
+        assert sum(Fraction(f.quantity) for f in batch.fills) == Fraction(3 * unit)
+        assert sum(Fraction(f.quantity) * Fraction(f.price) for f in batch.fills) == Fraction(unit) * Fraction('30.05')
+        assert all(f.side.value.lower() == side for f in batch.fills)
+        assert [path for path, _ in client.calls].count('/v2/orders/' + ORDER_ID) == 1
+    else:
+        assert not batch.fills and not batch.cash_activities
+        assert {row.reason_code for row in batch.quarantines} == {'FILL_ORDER_GROSS_MISMATCH'}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mutated", [order(filled_qty="1"), order(filled_avg_price="9"),
     order(asset_id="bad"), order(account_id="other")])
 async def test_exact_order_identity_and_aggregate_gross_falsifiers(mutated):

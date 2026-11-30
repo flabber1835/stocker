@@ -8,6 +8,20 @@ The negative control changes only the reported average to 47.960538. The first c
 
 The 55%-to-zero full opening rehearsal also passes a multi-price execution through the production scheduler, worker replacement, recovery callback and settlement. The simulator reports the order average to six decimal places and retains exact activity prices independently. Select a fractional-size holding for which the broker's truncation differs from rounding. Require the original basket to finish before its cutoff with one order per intended trade, and reconcile the two execution prices against the terminal order in PostgreSQL.
 
+The quantity-order regression matrix in `test_market_fill_rounding.py` covers
+whole-share market buys and sells and fractional sales. Each starts with a
+partial fill, then observes either a full fill or cancellation with a partially
+filled remainder. The two prices produce a six-place truncated average that
+nearest rounding would reject. Repeated recovery on new PostgreSQL connections
+must preserve exact shares, execution principal, signed posted cash, terminal
+state and one notification per execution. Sales begin with independently
+reconciled purchase inventory. Changing the reported average beyond its valid
+precision must preserve the previously verified partial command and fill rows.
+The account-history reader has separate buy/sell checks for both truncation and
+nearest rounding, contradictory averages and unchanged LIVE refusal. Scalar
+boundary checks cover whole and fractional quantities at low and ordinary
+Decimal precision. These are local provider fixtures, not native LIVE qualification.
+
 The fifteenth required Alpaca contract covers the coherent and contradictory seven-execution replays. The complete Sentinel job executes both cases once. The Alpaca contract inventory and its protected merge verifier require both results in the collected suite and its execution evidence. The rolling shard retains the scheduler rehearsal in the same combined Sentinel test report.
 
 The installation recovery rehearsal starts with the original fenced PAPER
