@@ -17,6 +17,7 @@ from sentinel.feed.rolling_contract import canonical_json, digest
 
 _active = ContextVar('prepared_opening_material', default=None)
 _LIMIT = 16 * 1024 * 1024
+_MIN_ACTION_PREDECESSOR_BYTES = 1024 * 1024
 _PURPOSE = 'sentinel.prepared-opening-material/1'
 _SCOPE_FIELDS = ('cycle_id', 'decision_session', 'effective_session', 'deployment_id', 'broker',
                  'broker_account_id', 'takeover_epoch', 'control_generation', 'certificate_sha256',
@@ -292,6 +293,16 @@ def action_window(conn, pub, *, start, end):
 
     def load():
         return action_history.coverage_and_records(conn, pub, start=start, end=end)
+
+    if not active():
+        return load()
+    # Only predecessor coverage disappears from the signed copy. PostgreSQL
+    # obtains a toasted field's physical size without fetching its contents.
+    if pub.version == 1 or not conn.execute(
+            'SELECT COALESCE(sum(pg_column_size(payload)),0) >= %s FROM sentinel_action_coverage '
+            'WHERE publication_version < %s', (_MIN_ACTION_PREDECESSOR_BYTES, pub.version)).fetchone()[0]:
+        readiness_scope.require_owned_publication(conn, pub)
+        return load()
 
     def witness():
         readiness_scope.require_owned_publication(conn, pub)

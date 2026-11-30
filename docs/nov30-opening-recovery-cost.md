@@ -96,6 +96,33 @@ checks still run on each interpretation. For the installed November 30
 interval the current coverage was 8,685,452 JSON text bytes and its 24 dated
 history records totaled 146,807, within the existing 16 MiB signed file cap.
 
+For small histories the single authenticated SQL read is cheaper than proving
+the signed handoff. Use that direct reader when preceding coverage parents
+occupy less than 1 MiB. PostgreSQL can report a toasted JSONB field's stored
+size without loading its contents. Exclude the current parent from this
+estimate because the signed file also contains it. The estimate only selects
+the reading method. Both paths still validate the source, and eligible
+handoffs still recheck their complete physical witness before and after
+reading the signed material. A PAPER callback can use a read-committed
+transaction, perform writes or commit while retaining its session-level pin.
+
+In the existing isolated three-publication split fixture, the complete
+historical action reader returned identical outputs. Its four SQL statements
+became one, and libpq result fields fell from 22,054 to 7,666 bytes. Median
+warm elapsed time over 22 read-only transactions per revision fell from
+1.905 to 0.865 ms and client CPU from 1.155 to 0.378 ms. The first calls in
+fresh Python processes took 865 and 863 ms, including initialization. These
+measurements exclude broker operations and operating-system cold-cache tests.
+
+The one-publication Alpaca fixture measured the opposite trade-off. Paying
+for the signed witness took 39.2 ms on a repeat call, compared with 4.1 ms on
+the installed reader. A private size calibration varied historical correction
+source records while preserving the same verified current result. Median
+direct-read time was 27.0 ms at 432,978 stored bytes and 69.4 ms at
+1,081,836 bytes. The installed 31 coverage parents occupy 57,864,485 stored
+bytes, of which at least 54,558,882 belong to predecessors. Transfer, CPU and
+wall time for a complete production recovery callback remain unmeasured.
+
 Preparation and execution already share signed structural work for the same
 opening cycle. Recovery also rederives the shadow and sizing on each attempt.
 After the callback validates cycle authority and pins the operational
