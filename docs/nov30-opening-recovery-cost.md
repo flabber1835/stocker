@@ -128,9 +128,26 @@ for the repeat. Both took six queries and returned 1,708 bytes of result
 fields. The unconditional signed path previously took 41.8 and 39.2 ms and
 returned 156,741 and 155,038 bytes respectively. No signed artifact was
 created for the small input and all three readers returned the same events.
-The installed 31 coverage parents occupy 57,864,485 stored
-bytes, of which at least 54,558,882 belong to predecessors. Transfer, CPU and
-wall time for a complete production recovery callback remain unmeasured.
+
+The larger private fixture used two signed operational publications and a
+4,896,356-byte stored predecessor. Its historical split produced the same
+output digest on every path. Each sample opened a new read-only connection,
+pinned the current publication, then timed the scoped action lookup.
+
+| Reader | First lookup, ms | Repeat lookup, ms | Repeat client CPU, ms | Repeat SQL statements | Repeat result bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Installed | 179.1 | 183.6 | 100.1 | 8 | 14,698,280 |
+| Candidate direct | 76.7 | 77.4 | 46.8 | 5 | 4,897,355 |
+| Candidate signed recovery | 122.0 | 50.1 | 19.2 | 67 | 156,249 |
+
+Times are medians of seven first/repeat pairs with warmed database buffers.
+The signed first read creates the artifact. The repeat rechecks its signature
+and independent database witnesses. Result-field bytes were measured separately
+from timing and exclude protocol framing. The installed 31 coverage parents
+occupy 57,864,485 stored bytes, of which at least 54,558,882 belong to
+predecessors. The size threshold estimates work and its benefit depends on
+the records and hardware. Transfer, CPU and wall time for a complete production
+recovery callback remain unmeasured.
 
 Preparation and execution already share signed structural work for the same
 opening cycle. Recovery also rederives the shadow and sizing on each attempt.
