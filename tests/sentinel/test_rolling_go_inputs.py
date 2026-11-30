@@ -144,7 +144,7 @@ def test_readiness_reads_snapshot_without_legacy_tables(conn, published, monkeyp
 
 def test_readiness_authenticates_one_binding_per_owned_readonly_snapshot(conn, published, monkeypatch):
     from collections import Counter
-    from sentinel.feed import rolling_store
+    from sentinel.feed import rolling_store, store
 
     calls = Counter()
     def counted(module, name):
@@ -174,9 +174,24 @@ def test_readiness_authenticates_one_binding_per_owned_readonly_snapshot(conn, p
     assert single_proof == {'_bound_and_manifest': 1, 'manifest': 1}
 
     with inputs.pinned(conn) as pub:
+        inputs.validate_status(conn, pub)
+        with store.connect(conn.info.dsn) as borrowed:
+            borrowed.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            calls.clear()
+            assert inputs.validate_status(borrowed, pub)[1].checks == readonly
+            assert dict(calls) == repeated_reads
         foreign = replace(pub, window_start='2000-01-01')
         with pytest.raises(publication.CorpusIncoherent, match='OWNED_PUBLICATION_PIN_REQUIRED'):
             inputs.validate_status(conn, foreign)
+        with monkeypatch.context() as interrupted:
+            measure_report = inputs._material_report
+            def end_transaction(*args, **kwargs):
+                result = measure_report(*args, **kwargs)
+                conn.rollback()  # The session-level advisory publication lock survives.
+                return result
+            interrupted.setattr(inputs, '_material_report', end_transaction)
+            with pytest.raises(publication.CorpusIncoherent, match='ASSESSMENT_SNAPSHOT_CHANGED'):
+                inputs.validate_status(conn, pub)
     conn.rollback()
     conn.execute('SET LOCAL session_replication_role=replica')
     conn.execute('UPDATE sentinel_operational_snapshots SET validation_sha256=%s '
