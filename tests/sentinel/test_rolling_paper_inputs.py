@@ -1296,6 +1296,20 @@ def test_automation_refresh_consumes_current_shadow_without_acquisition(conn, pu
     assert asyncio.run(runtime._fenced_data_wake(conn)) is not None
 
 
+def test_coherence_authenticates_current_snapshot_once_and_still_detects_gaps(monkeypatch):
+    pub = SimpleNamespace(evidence={"rolling_snapshot": {}}, version=1)
+    calls = []
+    monkeypatch.setattr(snapshots, "_current", lambda conn: pub)
+    monkeypatch.setattr(snapshots, "_bound", lambda conn, current: calls.append(current))
+    monkeypatch.setattr(feed_inputs.publication, "chain_gaps", lambda conn: [])
+    feed_inputs.coherent(object())
+    assert calls == [pub]
+    monkeypatch.setattr(feed_inputs.publication, "chain_gaps", lambda conn: [1])
+    with pytest.raises(feed_inputs.ExecutionInputsRefused, match="CHAIN_GAP"):
+        feed_inputs.coherent(object())
+    assert calls == [pub, pub]
+
+
 def test_fresh_broker_guard_rechecks_snapshot_receipt_after_read(conn, gateway):
     import psycopg
     from sentinel.execution.authority_gate import build_fresh_execution_guard

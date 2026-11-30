@@ -1239,7 +1239,7 @@
     "stock_strategy_shared.wealth_core": "fd8bed82bbb9d18481f7422216933a6b5a85066688c770ebad7dbfe1a6abe2fa",
     "stock_strategy_shared.wealth_core.sharadar_domains": "4bebd224c7597913280dc731fcd04db10102f6b85250e8d74003754b53b550ba"
   },
-  "module_sha256":"ffaf6a2cc4d8fe5ce5320eec328a3b3454fcee8891eb8a222e828c24dc3f676f",
+  "module_sha256":"1b94971350c36e24466c8527d23245a056d8d32aa4519036cc436e61ead697ba",
   "operational_ports": {
     "sentinel.backup_runtime_authority": "RECOVERY",
     "sentinel.binding": "EXECUTION_ONLY",

@@ -271,6 +271,49 @@ def shadow(conn, context, load):
         validate_hit=lambda value: runtime_admission.require_retained_process(conn, value[0].runtime_identity, key))
 
 
+def _action_row_versions(conn, version):
+    publications = conn.execute(
+        'SELECT version,tableoid,xmin::text,ctid::text FROM sentinel_corpus_publications '
+        'WHERE version<=%s ORDER BY version LIMIT 10001', (version,)).fetchall()
+    actions = conn.execute(
+        'SELECT publication_version,tableoid,xmin::text,ctid::text FROM sentinel_action_coverage '
+        'ORDER BY publication_version LIMIT 10001').fetchall()
+    events = conn.execute(
+        'SELECT publication_version,session::text,tableoid,xmin::text,ctid::text FROM sentinel_action_history '
+        'ORDER BY publication_version,session LIMIT 10001').fetchall()
+    if any(len(rows) > 10000 for rows in (publications, actions, events)):
+        return None
+    return publications, actions, events
+
+
+def action_window(conn, pub, *, start, end):
+    """Only the verified retained reader may populate a recovery window."""
+    from sentinel.feed import action_history, readiness_scope
+
+    def load():
+        return action_history.coverage_and_records(conn, pub, start=start, end=end)
+
+    def witness():
+        readiness_scope.require_owned_publication(conn, pub)
+        publication = _feed_witness(conn, pub)
+        if publication is None:
+            return None
+        relation = _relations(conn, ['sentinel_corpus_publications', 'sentinel_action_coverage',
+                                     'sentinel_action_history'])
+        if relation is None:
+            return None
+        versions = _action_row_versions(conn, pub.version)
+        if versions is None:
+            return None
+        epoch = version_epoch(conn, versions)
+        if epoch is None:
+            return None
+        return [str(start), str(end), publication, relation, versions, epoch]
+
+    return _measure('recovery-action-window', witness, load,
+        lambda pair: pair if pair[0] is not None else None, tuple)
+
+
 def sizing(conn, key, load):
     from sentinel import structural_verification
     from sentinel.feed import readiness_scope
@@ -286,17 +329,10 @@ def sizing(conn, key, load):
         relation = _relations(conn, tables)
         if relation is None:
             return None
-        publications = conn.execute(
-            'SELECT version,tableoid,xmin::text,ctid::text FROM sentinel_corpus_publications '
-            'WHERE version<=%s ORDER BY version LIMIT 10001', (pin.publication_object.version,)).fetchall()
-        actions = conn.execute(
-            'SELECT publication_version,tableoid,xmin::text,ctid::text FROM sentinel_action_coverage '
-            'ORDER BY publication_version LIMIT 10001').fetchall()
-        events = conn.execute(
-            'SELECT publication_version,session::text,tableoid,xmin::text,ctid::text FROM sentinel_action_history '
-            'ORDER BY publication_version,session LIMIT 10001').fetchall()
-        if any(len(rows) > 10000 for rows in (publications, actions, events)):
+        versions = _action_row_versions(conn, pin.publication_object.version)
+        if versions is None:
             return None
+        publications, actions, events = versions
         inventory = structural_verification._inventory(conn, 'dual-sizing', key)
         # PostgreSQL date labels in the structural inventory need a stable JSON representation.
         epoch = version_epoch(conn, (publications, actions, events, inventory, key[-1]))

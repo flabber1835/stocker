@@ -2257,7 +2257,7 @@ def test_old_generation_grant_is_read_only_recovery_only(
         assert not store.cycle_transport_capable(old_cycle)
     conn = FakeConnection()
     monkeypatch.setattr(store, "load_control", lambda _conn: current_control)
-    monkeypatch.setattr(store, "require_leader", lambda _conn, permit: permit)
+    monkeypatch.setattr(store, "require_leader_with_control", _checked_grant_leader)
     monkeypatch.setattr(store, "load_cycle", lambda _conn, _cycle_id: old_cycle)
     grant_values = dict(
         cycle_id=old_cycle.cycle_id, control_generation=3,
@@ -3774,12 +3774,18 @@ async def test_reconciled_native_cash_supersedes_stale_plan_without_transport(mo
     assert not any(call.startswith(('submit:', 'cancel:')) for call in broker.calls)
 
 
+def _checked_grant_leader(conn, permit, *, validate_control):
+    current = store.load_control(conn)
+    validate_control(current)
+    return permit, current
+
+
 @pytest.mark.parametrize("carried", [None, "current", "foreign"])
 def test_automation_grant_config_sha_matches_durable_control(monkeypatch, carried):
     cfg, conn = config(), FakeConnection()
     current, ctx = control(cfg), context(cfg)
     monkeypatch.setattr(store, "load_control", lambda _conn: current)
-    monkeypatch.setattr(store, "require_leader", lambda _conn, permit: permit)
+    monkeypatch.setattr(store, "require_leader_with_control", _checked_grant_leader)
     monkeypatch.setattr(store, "load_cycle", lambda _conn, _cycle_id: ctx.cycle)
     grant = replace(automation_runtime._grant(ctx, "EXECUTE", binding=current.binding),
         config_sha256=(None if carried is None else cfg.fingerprint if carried == "current" else "f"*64))

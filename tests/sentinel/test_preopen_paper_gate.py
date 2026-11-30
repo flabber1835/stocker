@@ -332,6 +332,11 @@ def test_recovery_overlays_open_split_before_book_classification_and_evidence(
     grant, broker, recorded = _install_recovery_harness(
         monkeypatch, plan=plan, authority=authority, commands=commands,
         reconcile=reconcile_with_supplied_actions)
+    permissions = []
+    def authorize(_conn, *, required_operation, **_kwargs):
+        permissions.append(required_operation)
+        return SimpleNamespace(certificate_sha256=grant.certificate_sha256)
+    monkeypatch.setattr(paper_recovery, "require_current_authority", authorize)
     projection_calls = []
 
     def require_authority_projection(_conn, **kwargs):
@@ -350,6 +355,7 @@ def test_recovery_overlays_open_split_before_book_classification_and_evidence(
     assert isinstance(
         seen[0], preopen_authority.AuthorityActionOverlay)
     assert result.clean
+    assert permissions == [("AUTOMATION", "EXECUTE_READ")]
     assert result.foreign_positions == ()
     assert result.expected == {"SEC-A": Decimal(20)}
     assert recorded[0]["target_projection"].target_basket == {

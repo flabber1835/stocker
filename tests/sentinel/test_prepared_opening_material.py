@@ -56,6 +56,64 @@ def test_first_callback_reuses_preparation_full_scan_and_rejects_changed_block(
         assert proof.read_bytes() == previous
 
 
+def test_recovery_action_window_reuses_only_current_complete_pinned_rows(
+        conn, alpaca_path, request, cycle, tmp_path, monkeypatch):
+    from sentinel.execution import action_reads
+    from sentinel.feed import action_history, publication
+    from sentinel.feed.rolling_contract import canonical_json
+
+    alpaca_path.action = 'valid'
+    request.getfixturevalue('published')
+    monkeypatch.setenv('SENTINEL_PUBLICATION_RECEIPT_KEY', 'private-read-cost-test-key-' * 2)
+    day, version, child_sha, child = conn.execute(
+        'SELECT session,publication_version,payload_sha256,payload FROM sentinel_action_history LIMIT 1').fetchone()
+    basis, through, parent_sha, parent = conn.execute(
+        'SELECT basis,through,payload_sha256,payload FROM sentinel_action_coverage WHERE publication_version=%s',
+        (version,)).fetchone()
+    conn.commit()
+    calls = []
+    full = action_history.coverage_and_records
+    def count(*args, **kwargs):
+        calls.append(True)
+        return full(*args, **kwargs)
+    monkeypatch.setattr(action_history, 'coverage_and_records', count)
+    def read():
+        with material.cycle(cycle, directory=tmp_path), store.connect(conn.info.dsn) as reader:
+            with feed_inputs.pinned(reader, commit=False) as pub, action_reads.read_scope(reader, pub, recovery=True) as history:
+                return action_reads.lookup(reader, history=history, start=day-timedelta(days=1), end=day)
+    expected = read()
+    assert read() == expected and len(calls) == 1
+    artifact = tmp_path / 'prepared-opening-recovery-action-window.json'
+    artifact.write_bytes(b'corrupt')
+    assert read() == expected and len(calls) == 2
+    with material.cycle(cycle, directory=tmp_path):
+        with pytest.raises(publication.CorpusIncoherent, match='OWNED_PUBLICATION_PIN_REQUIRED'):
+            material.action_window(conn, feed_inputs.current(conn), start=day-timedelta(days=1), end=day)
+    conn.rollback()
+    def change(statement, params):
+        conn.execute('SET LOCAL session_replication_role=replica')
+        conn.execute(statement, params)
+        conn.commit()
+    cases = (
+        ('sentinel_action_history', 'session', day, 'EVIDENCE_CORRUPT',
+         'INSERT INTO sentinel_action_history VALUES (%s,%s,%s,%s)', (day,version,child_sha,canonical_json(child))),
+        ('sentinel_action_coverage', 'publication_version', version, 'COVERAGE_',
+         'INSERT INTO sentinel_action_coverage VALUES (%s,%s,%s,%s,%s)', (version,basis,through,parent_sha,canonical_json(parent))))
+    for table, column, key, error, restore, args in cases:
+        change(f'UPDATE {table} SET payload=payload WHERE {column}=%s', (key,))
+        cold = len(calls)
+        assert read() == expected and len(calls) == cold + 1
+        assert read() == expected and len(calls) == cold + 1
+        change(f'UPDATE {table} SET payload=payload || %s::jsonb WHERE {column}=%s', ('{"unexpected":true}',key))
+        with pytest.raises(ValueError, match=error):
+            read()
+        change(f'DELETE FROM {table} WHERE {column}=%s', (key,))
+        with pytest.raises(ValueError, match=error):
+            read()
+        change(restore, args)
+        assert read() == expected
+
+
 def test_committed_strategy_input_change_and_foreign_broker_lineage(conn, published, cycle, tmp_path, monkeypatch):
     monkeypatch.setenv('SENTINEL_PUBLICATION_RECEIPT_KEY', 'private-read-cost-test-key-' * 2)
     install_financial_tables(conn)

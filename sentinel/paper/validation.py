@@ -177,33 +177,29 @@ def _validate_automation_grant(conn, grant: AutomationExecutionGrant):
     from sentinel.automation.model import CycleState, LeaderPermit, reduction_continuation_observation
 
     grant.require_active()
-    control = automation_store.load_control(conn)
-    if not control.enabled or control.kill_switch_engaged:
-        raise PaperActivationRefused(
-            "automation is disabled or its kill switch is engaged")
-    bound = control.binding
-    if bound is None:
-        raise PaperActivationRefused("automation control has no durable binding")
-    expected = (
-        grant.broker_account_id, grant.takeover_epoch,
-        grant.rollout_mode, grant.rollout_version,
-        grant.certificate_sha256, grant.control_generation,
-    )
-    actual = (
-        bound.broker_account_id, bound.takeover_epoch,
-        bound.rollout_mode, bound.rollout_version,
-        bound.certificate_sha256, control.generation,
-    )
-    if (actual != expected
-            or grant.config_sha256 is not None and grant.config_sha256 != bound.config_sha256):
-        raise PaperActivationRefused(
-            "automation grant does not match durable control authority")
+
+    def validate_binding(control):
+        if not control.enabled or control.kill_switch_engaged:
+            raise PaperActivationRefused(
+                "automation is disabled or its kill switch is engaged")
+        bound = control.binding
+        if bound is None:
+            raise PaperActivationRefused("automation control has no durable binding")
+        expected = (grant.broker_account_id, grant.takeover_epoch, grant.rollout_mode,
+                    grant.rollout_version, grant.certificate_sha256, grant.control_generation)
+        actual = (bound.broker_account_id, bound.takeover_epoch, bound.rollout_mode,
+                  bound.rollout_version, bound.certificate_sha256, control.generation)
+        if (actual != expected
+                or grant.config_sha256 is not None and grant.config_sha256 != bound.config_sha256):
+            raise PaperActivationRefused(
+                "automation grant does not match durable control authority")
+
     placeholder = datetime.now(ZoneInfo("UTC"))
     permit = LeaderPermit(
         holder_id=grant.holder_id, fence_token=grant.fence_token,
         control_generation=grant.control_generation,
         acquired_at=placeholder, expires_at=placeholder)
-    automation_store.require_leader(conn, permit)
+    _, control = automation_store.require_leader_with_control(conn, permit, validate_control=validate_binding)
     cycle = automation_store.load_cycle(conn, grant.cycle_id)
     current_generation = cycle.control_generation == grant.control_generation
     if current_generation:

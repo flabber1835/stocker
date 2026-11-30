@@ -8,10 +8,11 @@ from sentinel.feed.rolling_contract import digest
 
 
 class _PinnedActions:
-    def __init__(self, conn, pub, pin):
+    def __init__(self, conn, pub, pin, *, recovery):
         self._conn, self._pub, self._pin = conn, pub, pin
         self._identity = digest(pub.to_dict())
         self._window = None
+        self._recovery = recovery
 
     def _require(self):
         if self._pin is None:
@@ -27,7 +28,10 @@ class _PinnedActions:
     def lookup(self, *, start, end):
         self._require()
         if self._window is None or not self._window[0] <= start <= end <= self._window[1]:
-            covered, records = action_history.coverage_and_records(self._conn, self._pub, start=start, end=end)
+            from sentinel import prepared_opening_material
+            reader = (prepared_opening_material.action_window if self._recovery
+                      else action_history.coverage_and_records)
+            covered, records = reader(self._conn, self._pub, start=start, end=end)
             actions = action_history._lookup_from_window(covered, records, start=start, end=end)
             if actions is None:
                 raise publication.CorpusIncoherent("RETAINED_ACTION_READ_COVERAGE_MISSING")
@@ -50,7 +54,7 @@ class _PinnedActions:
 
 
 @contextmanager
-def read_scope(conn, pub):
+def read_scope(conn, pub, *, recovery=False):
     """Reuse a covered retained interval, with no scope for legacy/fallback readers."""
     if pub is None or "action_history" not in getattr(pub, "evidence", {}):
         yield None
@@ -60,7 +64,7 @@ def read_scope(conn, pub):
         yield None
         return
     readiness_scope.require_owned_publication(conn, pub)
-    read = _PinnedActions(conn, pub, pin)
+    read = _PinnedActions(conn, pub, pin, recovery=recovery)
     try:
         yield read
     finally:

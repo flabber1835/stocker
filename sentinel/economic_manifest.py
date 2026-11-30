@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '12bbf11ed21182bb5fda53f181188b17633ccae2cd4530360ec6a664c954b115'
+MANIFEST_SHA256 = '52f93840920822ee70287651439f92996e8b33e44c76f42c62a40ff5a59c80e5'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -78,7 +78,7 @@ _BROKER_READ_SOURCES = {
     'sentinel.feed.shadow_readiness_memo': 'd72c1bd4dbc273ffc3f059459b241692d1f5d40e47f9a50f600cad3455eae003',
     'sentinel.feed.readiness_scope': '5cc8b9d3e399c85b4fcbced003b6b413694ae56cd036ec0ee5051da49850ee1c',
     'sentinel.feed.rolling_contract': 'afd3e3ead4b35d4d5ccb21857bb2e02cbec235a081978c0e627b6c9a398293a8',
-    'sentinel.prepared_opening_material': '60fb299baa0135d58882e98d1ab5d0df6dd8f7e610e434f1376b1e37e9bd2a75',
+    'sentinel.prepared_opening_material': '555718f77c4b25823545a97c048ad8b3129f9f4f7f7093096a73fba6bb016014',
     'sentinel.operational_ddl_epoch': 'cdf5e06bd5b98e651c72b64601db31d5ca05736cc74d17efd3dfe7781dab204a',
     'sentinel.feed.normalized_layout': CLOSE_ANCHOR_STORAGE['sentinel.feed.normalized_layout'],
     'sentinel.feed.read_contract': CLOSE_ANCHOR_STORAGE['sentinel.feed.read_contract'],

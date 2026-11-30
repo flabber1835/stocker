@@ -669,8 +669,8 @@ def test_recovery_observation_witness_refuses_cash_ingestion_before_shadow_proof
 @pytest.mark.parametrize('before,after', [
     ('dual_mode and feed_inputs.is_rolling(current)', 'dual_mode'),
     ('structural_verification.callback(conn)', 'structural_verification.callback(other)'),
-    ('recovery_pin = proof_scope.enter_context(feed_inputs.pinned(conn, commit=False))',
-     'recovery_pin = proof_scope.enter_context(feed_inputs.pinned(conn, commit=True))'),
+    ('recovery_pin = proof_scope.enter_context(feed_inputs.pinned(conn, commit=False, reuse_owned=True))',
+     'recovery_pin = proof_scope.enter_context(feed_inputs.pinned(conn, commit=True, reuse_owned=True))'),
     ('nullcontext(recovery_pin)', 'nullcontext(current)'),
 ])
 def test_recovery_scope_witness_refuses_other_wrapper_changes(before, after):

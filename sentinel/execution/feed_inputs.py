@@ -48,7 +48,6 @@ class BrokerSecurityResolver:
 def coherent(conn):
     pub = require_current(conn)
     if is_rolling(pub):
-        snapshots._bound(conn, pub)
         if publication.chain_gaps(conn):
             raise ExecutionInputsRefused("ROLLING_PUBLICATION_CHAIN_GAP")
         return

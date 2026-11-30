@@ -8,6 +8,17 @@ working or disputed. CPU and memory rose during callbacks and fell between
 them. The service containers remained healthy. These data establish repeated
 work but do not assign all traffic or CPU to any individual query.
 
+| Pacific monitor interval | Automation RX | Verifier RX | Shadow RX | Panel RX | PostgreSQL TX |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 05:44:33–06:20:33 | 0.6 GB | 2 GB | 1 GB | 21 MB | 3 GB |
+| 06:20:33–06:30:03 | 0.1 GB | 0 GB displayed | 0.2 GB | 46 MB | 2 GB |
+| 06:30:03–06:39:03 | 6.5 GB | 1 GB | 0 GB displayed | 51 MB | 7 GB |
+| 06:39:03–06:49:03 | 7 GB | 1 GB | 0.3 GB | 43 MB | 8 GB |
+
+These are differences between rounded Docker counters. A displayed difference
+of zero can include traffic within the rounding interval. Automation received
+roughly 13.5 GB after the bell. The panel's own CPU stayed below 5%.
+
 The shadow service received approximately 1.5 GB and reached one CPU core.
 Its six completed checks verified the same November 27 checkpoint, with zero
 session lag and zero appended records. They followed the ten-minute deadline
@@ -81,6 +92,19 @@ enumeration includes its first ex-date while validating coverage from that
 date. A single-day cache miss checks the requested boundary only if it finds
 a dated record, preserving the existing snapshot fallback.
 
+Successive recovery callbacks run in different worker processes. Only a
+current-generation, plan-bound dual PAPER recovery may reuse its signed
+prepared-material file for the exact action interval. On a cold read, the
+canonical reader verifies every full parent and requested child. On a later
+hit, the reader proves its owned publication pin and the same bounded inventory
+of publication, coverage and history row versions, database identity, role,
+DDL/physical relations, and transaction-ID epoch before and after reading the
+signed bytes. A changed or absent witness, oversized material or invalid
+signature takes the cold path. The live publication and correction-origin
+checks still run on each interpretation. For the installed November 30
+interval the current coverage was 8,685,452 JSON text bytes and its 24 dated
+history records totaled 146,807, within the existing 16 MiB signed file cap.
+
 Preparation and execution already share signed structural work for the same
 opening cycle. Recovery also rederives the shadow and sizing on each attempt.
 After the callback validates cycle authority and pins the operational
@@ -90,3 +114,27 @@ adopted obligation, preflight without a plan, or a newer publication takes
 the ordinary recovery path. Every cache read still checks its live database
 witness and signature. New command, fill and cash evidence still comes from
 the normal recovery checks.
+
+At entry to PAPER preparation, execution, and recovery, an automated caller
+needs two permissions on the same signed certificate. Use the existing
+combined-operation verifier once per entry so the publication chain, receipt
+chain and policy source files are read once. Both permissions and the grant's
+certificate identity are still checked. Manual requests keep the single read
+permission. Recovery retains its separately signed safety-read fallback, and
+the broker guard still verifies authority independently before and after each
+transport operation.
+
+The PAPER grant check also used to load the control row once for the grant
+binding and once inside leader verification. The leader verifier now passes
+its freshly loaded control to the binding validator before checking the lease
+against database time. A disabled switch, changed account or certificate, and
+a stale fencing token retain their respective refusal paths.
+
+The execution coherence check first obtains the canonical current publication.
+That reader already verifies the rolling snapshot binding and manifest. Check
+the publication chain for gaps after that verified read. Reloading the same
+binding immediately within the same call added a second manifest read.
+Recovery also borrows the outer automation callback's publication pin when
+the same connection still owns it. Direct recovery and foreign connections
+take their own pin. The pin's existing lock and publication identity checks
+still run before borrowing.
