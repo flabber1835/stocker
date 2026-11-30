@@ -142,6 +142,51 @@ def test_readiness_reads_snapshot_without_legacy_tables(conn, published, monkeyp
     assert all(check.status == "PASS" for check in report.checks)
 
 
+def test_readiness_authenticates_one_binding_per_owned_readonly_snapshot(conn, published, monkeypatch):
+    from collections import Counter
+    from sentinel.feed import rolling_store
+
+    calls = Counter()
+    def counted(module, name):
+        original = getattr(module, name)
+        def read(*args, **kwargs):
+            calls[name] += 1
+            return original(*args, **kwargs)
+        monkeypatch.setattr(module, name, read)
+    counted(snapshots, '_bound_and_manifest')
+    counted(rolling_store, 'manifest')
+
+    def measure():
+        with inputs.pinned(conn) as pub:
+            first = inputs.validate_status(conn, pub)
+            calls.clear()  # The raw readiness counts are now warm under this pin.
+            repeated = inputs.validate_status(conn, pub)
+            assert first[0] == repeated[0] and first[1].checks == repeated[1].checks
+            return repeated[1].checks, dict(calls)
+
+    inputs.require_schemas(conn)
+    mutable, repeated_reads = measure()
+    assert repeated_reads == {'_bound_and_manifest': 2, 'manifest': 3}
+    conn.rollback()
+    _read_only(conn)
+    readonly, single_proof = measure()
+    assert readonly == mutable
+    assert single_proof == {'_bound_and_manifest': 1, 'manifest': 1}
+
+    with inputs.pinned(conn) as pub:
+        foreign = replace(pub, window_start='2000-01-01')
+        with pytest.raises(publication.CorpusIncoherent, match='OWNED_PUBLICATION_PIN_REQUIRED'):
+            inputs.validate_status(conn, foreign)
+    conn.rollback()
+    conn.execute('SET LOCAL session_replication_role=replica')
+    conn.execute('UPDATE sentinel_operational_snapshots SET validation_sha256=%s '
+                 'WHERE publication_version=%s', ('0'*64, pub.version))
+    conn.commit()
+    _read_only(conn)
+    with pytest.raises(snapshots.OperationalSnapshotRefused, match='BINDING_MISMATCH'):
+        inputs.readiness(conn)
+
+
 def test_readiness_refuses_stale_frontier(conn, published, monkeypatch):
     monkeypatch.setattr(inputs.calendar, "latest_closed_session", lambda now=None: "2026-09-15")
     _read_only(conn)

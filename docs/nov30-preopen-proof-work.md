@@ -1,0 +1,7 @@
+# Pre-open readiness verification
+
+On November 30 the shadow supervisor completed four successful independent verifications at roughly ten-minute intervals before the open. A readiness assessment authenticated its operational binding twice. Each binding authenticated the candidate manifest, and the assessment read that manifest a third time to select the issuer-reference check. A manifest check verifies the layout and hashes the source and reference evidence in PostgreSQL. The recorded container byte counters cover other work as well.
+
+A single assessment may use the binding and provider returned by its first complete operational proof when it owns the exact publication pin in a read-only, repeatable PostgreSQL snapshot. Recheck that transaction and publication before returning the report. Each assessment starts with a fresh operational proof. A mutable transaction, a borrowed publication pin, or an absent pin uses independent reads. The data-only admission path continues to obtain its own evidence. Every readiness clause, supersession proof, strategy admission, and scheduled independent verification retains its existing owner and cadence.
+
+Qualification counts binding and manifest reads against a real publication. It compares the complete reports from stable and mutable transactions, attempts to use a different publication under the pin, and changes durable evidence between transactions to show that a subsequent proof refuses it.

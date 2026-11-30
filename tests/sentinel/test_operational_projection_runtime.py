@@ -139,6 +139,60 @@ def test_removed_commit_wake_is_detected(monkeypatch, tmp_path):
         test_commit_wake_during_publication_runs_one_immediate_follow_up(monkeypatch, tmp_path)
 
 
+def test_requested_full_composition_wakes_fast_publication_once(monkeypatch, tmp_path):
+    from threading import Event, Thread
+
+    monkeypatch.setattr(producer, 'SUPERSEDED_RETRY_SECONDS', 30)
+    monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'handoff-heartbeat')
+    fast_waiting, fast_finished, ordinary_composition = Event(), Event(), Event()
+    full_calls, fast_calls, wakes = [], [], []
+
+    class FastWake(Event):
+        def wait(self, timeout):
+            fast_waiting.set()
+            return super().wait(timeout)
+
+    def fast(*_args, **_kwargs):
+        fast_calls.append(True)
+        if len(fast_calls) == 1:
+            return {'outcome': 'SUPERSEDED'}
+        fast_finished.set()
+        return {'outcome': 'PUBLISHED', 'valid_until':
+                (datetime.now(timezone.utc)+timedelta(seconds=45)).isoformat()}
+
+    def full(*_args, **_kwargs):
+        full_calls.append(True)
+        if len(full_calls) == 2:
+            ordinary_composition.set()
+        return {'outcome': 'PUBLISHED', 'valid_until':
+                (datetime.now(timezone.utc)+timedelta(seconds=45)).isoformat()}
+
+    worker = producer.Publisher('private', 'owner', runner=fast, wake_on_publication=True)
+    worker.publication_wake = FastWake()
+    worker.composition_worker = SimpleNamespace(start=lambda **_: None, call=full)
+    def record_wake():
+        wakes.append(True)
+        worker.publication_wake.set()
+    monkeypatch.setattr(worker, 'request_refresh', record_wake)
+    fast_thread, full_thread = Thread(target=worker.run), Thread(target=worker.run_composition)
+    fast_thread.start()
+    try:
+        assert fast_waiting.wait(3) and worker.awaiting_composition.is_set()
+        full_thread.start()
+        assert fast_finished.wait(3), 'fresh composition waited for the old 30-second retry'
+        worker.composition_wake.set()
+        assert ordinary_composition.wait(3)
+    finally:
+        worker.stopped.set()
+        worker.publication_wake.set()
+        worker.composition_wake.set()
+        fast_thread.join(3)
+        if full_thread.ident is not None:
+            full_thread.join(3)
+    assert not fast_thread.is_alive() and not full_thread.is_alive()
+    assert len(wakes) == 1 and len(fast_calls) == 2
+
+
 @pytest.mark.parametrize('alive', [False, True])
 def test_shutdown_retains_existing_bounded_join(monkeypatch, tmp_path, alive):
     heartbeat = tmp_path/'heartbeat'

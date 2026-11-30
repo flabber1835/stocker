@@ -464,6 +464,7 @@ class Publisher:
             self.state_dir,self.instance) if runner is None else None
         self.composition_wake=Event()
         self.composition_busy=Event()
+        self.awaiting_composition=Event()
         self.composition_thread=Thread(target=self.run_composition,name='sentinel-full-composition',daemon=True)
         self.composition_started=False
         self.component_attempted=Event()
@@ -524,10 +525,12 @@ class Publisher:
                             deadline.reap_outcome = 'WORKER_RETAINED'
                         raise deadline from error
                     published_expiry = result_expiry
+                    self.awaiting_composition.clear()
                     failed = False
                     HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(), encoding='ascii')
                 elif result.get('outcome') == 'SUPERSEDED':
                     delay = SUPERSEDED_RETRY_SECONDS
+                    self.awaiting_composition.set()
                     if not self.composition_busy.is_set():
                         self.composition_wake.set()
                 else:
@@ -559,6 +562,9 @@ class Publisher:
                     published_expiry = datetime.fromisoformat(result['valid_until'])
                     remaining=(published_expiry-datetime.now(timezone.utc)).total_seconds()
                     delay=max(1,min(MAX_REFRESH_SECONDS,remaining-DEADLINE_SECONDS-REFRESH_MARGIN_SECONDS))
+                    if self.awaiting_composition.is_set():
+                        self.awaiting_composition.clear()
+                        self.request_refresh()
                 elif result.get('outcome')=='SUPERSEDED':
                     delay=1
                 if result.get('outcome') in {'PUBLISHED','FAILED'}:
@@ -672,6 +678,7 @@ def read(database_url, *, display=False):
         owner_expiry = None
         reusable = False
         cycle_advance = False
+        opening = None
         if display and changed and value.panel.display_basis and not head_changed:
             owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
             owner_expiry = owner[0] if owner is not None else None
@@ -681,6 +688,13 @@ def read(database_url, *, display=False):
                 if not reusable and changed == ('PAPER',) and panel.local_paper_mode:
                     reusable = display_dependencies.clean_observation_advance(
                         conn, database_url, before, current_basis, facts=facts, now=now)
+                    if not reusable and not retained:
+                        opening = display_dependencies.preopen_observation_deadline(
+                            conn, database_url, before, current_basis, panel, facts=facts, now=now)
+                        if opening is not None:
+                            opening = min(owner_expiry, opening)
+                            owner_expiry = opening
+                            reusable = True
             if reusable:
                 panel = replace(panel, observation_display_keys=delivery.display_keys(panel))
             elif (not retained and changed == ('PAPER',) and owner_expiry is not None
@@ -743,6 +757,8 @@ def read(database_url, *, display=False):
                             observation_valid_until=min(display_until, owner[0]))
             if lease_expiry is not None and finished < lease_expiry:
                 panel = replace(panel, observation_valid_until=min(panel.observation_valid_until, lease_expiry))
+            if opening is not None:
+                panel = replace(panel, observation_valid_until=min(panel.observation_valid_until, opening))
         elif finished >= value.valid_until:
             raise snapshots.SnapshotUnavailable('operational snapshot expired during read')
         panel = replace(panel, now=finished)
