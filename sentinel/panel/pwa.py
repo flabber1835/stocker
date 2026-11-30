@@ -123,6 +123,9 @@ function currentDocument(html, status, response, started) {
     throw new Error("Dashboard response is incomplete");
   }
   if (nextAge >= nextBudget) {
+    if (serverTime - generation >= nextBudget) {
+      throw new Error("Dashboard evidence was already stale at the server");
+    }
     throw new ExpiredDashboardDocument("Dashboard evidence expired during delivery");
   }
   next.sentinelClock = {generation:generation, budget:nextBudget, age:nextAge, tick:tick};

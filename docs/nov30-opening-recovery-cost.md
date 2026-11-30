@@ -48,15 +48,6 @@ parent JSON text totals for that window are 329,899,055 and 151,998,196
 bytes, a 53.9% reduction. This comparison excludes leaf records, protocol
 overhead, and the other operations in a recovery callback.
 
-Shadow separately checked the same November 27 record six times at its
-ten-minute unchanged-proof interval, with zero lag and no new shadow entries.
-It received approximately 1.5 GB. The verifier received approximately 4 GB
-and peaked at 81% of its 1 GiB memory limit. Both services had zero
-restarts, memory-limit hits and OOM kills. Two verifier queue outcomes and
-their dashboard effects are described in the opening status analysis.
-The backup ledger recorded runtime chain checks during this window. The
-day's base backup finished at 09:08 UTC, before the opening monitor started.
-
 For ordinary automated PAPER recovery reads, use the existing per-grant
 sealed publication material scope already used by opening reads. A fresh
 read-only connection checks its database snapshot or the pinned source
