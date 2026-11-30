@@ -24,6 +24,12 @@ class NativeFillIdentityRefused(ValueError):
     """A decoded native execution contradicts immutable owned-order identity."""
 
 
+class FillAverageMismatch(ValueError):
+    def __init__(self, order_id):
+        super().__init__('native fill gross notional contradicts cumulative order')
+        self.order_id = order_id
+
+
 _CENT = Fraction("0.01")
 _SHARE_INCREMENT = Fraction("0.000000001")
 NOTIONAL_POSITION_LEAD_PREFIX = "broker-cash-activity:v1:notional-position-lead:v1:"
@@ -116,7 +122,7 @@ def owned_fill_coverage(conn, commands):
             for key, command in owned.items()}
 
 
-def _serialized_average_gross_interval(quantity, average):
+def _serialized_average_gross_interval(quantity, average, broker):
     quantity = Fraction(quantity)
     average = Decimal(average)
     if not average.is_finite() or average <= 0 or quantity < 0:
@@ -125,12 +131,19 @@ def _serialized_average_gross_interval(quantity, average):
     exponent = average.as_tuple().exponent
     tolerance = (quantity * Fraction(10) ** exponent / 2
                  if exponent < 0 else Fraction(0))
-    return expected - tolerance, expected + tolerance
+    if broker == ALPACA_PAPER_BROKER and exponent == -6 and quantity > 0:
+        # Alpaca PAPER also truncates weighted averages to six decimal places.
+        return expected - tolerance, expected + quantity / 1_000_000, False
+    return expected - tolerance, expected + tolerance, True
 
 
-def gross_matches_serialized_average(quantity, gross, average):
-    interval = _serialized_average_gross_interval(quantity, average)
-    return interval is not None and interval[0] <= Fraction(gross) <= interval[1]
+def gross_matches_serialized_average(quantity, gross, average, broker=None):
+    interval = _serialized_average_gross_interval(quantity, average, broker)
+    if interval is None:
+        return False
+    low, high, inclusive = interval
+    principal = Fraction(gross)
+    return low <= principal and (principal < high or inclusive and principal == high)
 
 
 def _posted_cash(state, *, order_id, client_key, side, qty, price):
@@ -232,10 +245,10 @@ def fill_economics(command, by_order, *, verify_notional=True, require_cash=True
         _validate_notional(command.notional, gross=gross, prices=prices,
                            complete=complete and command.state is CommandState.FILLED)
     if not complete:
-        if not partial_gross_leaves_positive_notional(expected, gross, average):
+        if not partial_gross_leaves_positive_notional(expected, gross, average, command.identity.deployment.broker):
             raise ValueError("native fills leave no positive principal for missing shares")
         raise FillHistoryIncomplete("exact native fill coverage is required")
-    if not gross_matches_serialized_average(expected, gross, average):
+    if not gross_matches_serialized_average(expected, gross, average, command.identity.deployment.broker):
         raise ValueError("native fill principal contradicts the durable order average")
     if any(value % _CENT for value in missing):
         cash = _native_cash_with_omissions(command, gross=gross, known=cash, missing=missing)
@@ -246,18 +259,19 @@ def fill_economics(command, by_order, *, verify_notional=True, require_cash=True
     return FillEconomics(gross, cash)
 
 
-def partial_gross_leaves_positive_notional(quantity, gross, average):
-    interval = _serialized_average_gross_interval(quantity, average)
+def partial_gross_leaves_positive_notional(quantity, gross, average, broker=None):
+    interval = _serialized_average_gross_interval(quantity, average, broker)
     return interval is not None and Fraction(gross) < interval[1]
 
 
 def validate(observation, orders, *, position_leading_order_ids=()):
     return _validate_fill_set(observation.fills, orders, observed_at=observation.observed_at,
         history_complete=observation.fill_history_complete,
+        broker=observation.account_identity.broker if observation.account_identity else None,
         position_leading_order_ids=position_leading_order_ids)
 
 
-def _validate_fill_set(fills, orders, *, observed_at, history_complete, position_leading_order_ids):
+def _validate_fill_set(fills, orders, *, observed_at, history_complete, position_leading_order_ids, broker):
     totals, gross, prices, posted_debits, seen = {}, {}, {}, {}, set()
     for fill in fills:
         order = orders.get(fill.broker_order_id)
@@ -312,12 +326,12 @@ def _validate_fill_set(fills, orders, *, observed_at, history_complete, position
             ahead.add(key)
         if (quantity < expected
                 and not partial_gross_leaves_positive_notional(
-                    expected, gross[key], order.filled_average_price)):
+                    expected, gross[key], order.filled_average_price, broker)):
             raise ValueError('native partial fill gross leaves no positive notional for missing fills')
         if quantity == expected:
             if not gross_matches_serialized_average(
-                    quantity, gross[key], order.filled_average_price):
-                raise ValueError('native fill gross notional contradicts cumulative order')
+                    quantity, gross[key], order.filled_average_price, broker):
+                raise FillAverageMismatch(key)
     if history_complete:
         for key, order in orders.items():
             if is_sentinel_key(order.client_key) and totals.get(key, 0) != Fraction(order.filled_quantity):
@@ -328,7 +342,17 @@ def _validate_fill_set(fills, orders, *, observed_at, history_complete, position
 def retain_refusal(conn, observation, reason):
     payload = {'schema': 'sentinel.native-fill-refusal/1', 'reason': str(reason),
                'observation': asdict(observation)}
-    _retain(conn, payload, observation.observed_at.date())
+    return _retain(conn, payload, observation.observed_at.date())
+
+
+def retain_reconciliation_refusal(conn, observation, reason, exact_evidence, fill_orders):
+    """Preserve the actual order lookup and recognize repeated terminal contradictions."""
+    refused = replace(observation, exact_order_evidence=tuple(exact_evidence))
+    key = retain_refusal(conn, refused, reason)
+    if isinstance(reason, FillAverageMismatch) and any(o.broker_order_id == reason.order_id for o in fill_orders):
+        from sentinel.execution.terminal_fill_disagreement import confirmed
+        return confirmed(conn, key, reason.order_id)
+    return False
 
 
 @dataclass(frozen=True)
@@ -378,6 +402,7 @@ def validate_durable(conn, observation, orders, *, position_leading_order_ids=()
     # clock alone, discarding the distinction between separate native fills.
     return _validate_fill_set(merged.values(), orders, observed_at=observation.observed_at,
         history_complete=observation.fill_history_complete,
+        broker=observation.account_identity.broker if observation.account_identity else None,
         position_leading_order_ids=position_leading_order_ids)
 
 
@@ -396,6 +421,7 @@ def _retain(conn, payload, session):
         conn.execute('INSERT INTO sentinel_processed_sessions (cursor_name,session,state) '
                      'VALUES (%s,%s,%s::jsonb) ON CONFLICT (cursor_name) DO NOTHING',
                      (key, session, encoded))
+    return key
 
 
 def require_durable_coverage(conn, binding, *, allow_incomplete=False):
@@ -424,12 +450,12 @@ def require_durable_coverage(conn, binding, *, allow_incomplete=False):
                         or (filled == 0 and gross != 0)
                         or (filled > 0 and gross <= 0)
                         or not partial_gross_leaves_positive_notional(
-                            quantity, gross, average)):
+                            quantity, gross, average, binding['broker'])):
                     raise TrialEvidenceRefused('paper dividend ownership has contradictory native fills: ' + key)
                 complete = False
                 continue
             if (quantity != filled or (quantity and
                     (average is None or not gross_matches_serialized_average(
-                        quantity, gross, average)))):
+                        quantity, gross, average, binding['broker'])))):
                 raise TrialEvidenceRefused('paper dividend ownership lacks complete native fills: ' + key)
     return complete

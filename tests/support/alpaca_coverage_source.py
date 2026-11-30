@@ -134,9 +134,23 @@ def prior_root_cause_reader(read):
 
 def predecessor(module, raw):
     """Undo only the exact successor to recover independently pinned Git bytes."""
+    if module == 'sentinel.execution.reconcile':
+        raw = before_opening_refusal(raw)
     raw = _before_sealed_read(module, raw)
     return _reverse(module, raw, path=_FIXTURE, fixture_sha=_FIXTURE_SHA,
                     kind='compiler', members=CHANGED_COMPILERS)
+
+
+def before_opening_refusal(raw):
+    if _sha(raw) != '8359fdcd6195eb59b5bf57c9ce44f6a76522b9c69383b9a38dab64fcbd8783b2':
+        return raw
+    changed = (b'            confirmed = fill_integrity.retain_reconciliation_refusal('
+               b'conn, observation, exc, exact_evidence, fill_orders)\n'
+               b'            native_fill_integrity_refused = native_fill_integrity_refused or confirmed\n')
+    assert raw.count(changed) == 1
+    previous = raw.replace(changed, b'            fill_integrity.retain_refusal(conn, observation, exc)\n')
+    assert _sha(previous) == '7fbb5db6585ec8a1e9c8690d7472188d1578fbc39b4d477b8f7394e0a7ce2de5'
+    return previous
 
 
 def _before_sealed_read(module, raw):

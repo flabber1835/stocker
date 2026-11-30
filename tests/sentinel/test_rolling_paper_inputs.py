@@ -519,7 +519,14 @@ def test_full_exit_recovers_the_eleventh_order_before_buy_cutoff(
             self.now = now
             for order_id, order in self.orders.items():
                 if order['status'] == 'new':
+                    if (starting_exposure == '0.55' and order['side'] == 'sell'
+                            and not getattr(self, 'split_sale', None)):
+                        self.split_sale = order_id
+                        self.fill(order_id, quantity='2', price=str(self.prices[order['symbol']] + Decimal('.01')))
                     self.fill(order_id)
+                    if order_id == getattr(self, 'split_sale', None):
+                        average = Decimal(order['filled_avg_price'])
+                        order['filled_avg_price'] = str(average.quantize(Decimal('.000001'), rounding=ROUND_DOWN))
 
         def evidence(self):
             return self.requests, self.positions
@@ -722,6 +729,14 @@ def test_full_exit_recovers_the_eleventh_order_before_buy_cutoff(
     assert [request['body']['side'] for request in accepted] == ['sell'] * 20 + ['buy']
     assert len({request['body']['client_order_id'] for request in accepted}) == 21
     assert positions['BIL'] > starting_bil and all(not positions[ticker] for ticker in held.values())
+    if starting_exposure == '0.55':
+        split, = conn.execute(
+            "SELECT c.filled_average_price, sum(f.quantity * f.price), sum(f.quantity) "
+            "FROM sentinel_commands c JOIN sentinel_fills f ON f.client_key=c.client_key "
+            "WHERE c.plan_id=%s AND c.side='SELL' GROUP BY c.client_key "
+            "HAVING count(DISTINCT f.price)=2", (plan.plan_id,)).fetchall()
+        reported, gross, quantity = map(Fraction, split)
+        assert Fraction(5, 10_000_000) < gross/quantity - reported < Fraction(1, 1_000_000)
     assert any(request['path'].endswith(':by_client_order_id')
                and request['params'].get('client_order_id') == uncertain.client_key
                for request in requests)

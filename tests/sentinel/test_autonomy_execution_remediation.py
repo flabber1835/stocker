@@ -99,6 +99,22 @@ def test_integer_average_does_not_infer_unspecified_fractional_precision(average
     assert fill_integrity.gross_matches_serialized_average(D(10), D(1000), D(average))
 
 
+@pytest.mark.parametrize('broker,average,mean,accepted', [
+    ('alpaca', '47.960539', '47.960539999999', True),
+    ('alpaca', '47.960539', '47.960540', False),
+    ('alpaca', '47.960539', '47.9605385', True),
+    ('alpaca', '47.960539', '47.960538499999', False),
+    ('alpaca', '47.9605390', '47.96053909', False),
+    ('alpaca-live', '47.960539', '47.9605397', False),
+    (None, '47.960539', '47.9605397', False),
+])
+def test_only_paper_six_place_order_average_accepts_truncation(broker, average, mean, accepted):
+    from fractions import Fraction
+    qty = D('27.751147267')
+    principal = Fraction(qty) * Fraction(mean)
+    assert fill_integrity.gross_matches_serialized_average(qty, principal, D(average), broker) is accepted
+
+
 @pytest.mark.parametrize('quantity,filled,gross,average,valid,complete', [
     ('3', '3', '30.05', '10.016666667', True, True),
     ('3', '3', '30.05', '10.016666670', False, True),

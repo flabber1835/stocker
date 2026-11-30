@@ -711,6 +711,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   var hardFailure = false;
   var ordinaryStarted = null;
   var ordinaryEligible = false;
+  var retriedExpiredDocument = false;
   var ordinaryTimer = null;
   var ordinaryDue = nextRefreshDue();
   var resumeStarted = null;
@@ -821,6 +822,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
         return;
       }}
       reconcileDocument(next);
+      retriedExpiredDocument = false;
       readFailure = null;
       delete document.body.dataset.link;
       badge = document.getElementById('operational-state');
@@ -847,7 +849,8 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
       if (document.visibilityState !== "visible" || pageAway){{ refreshDeferred = true; return; }}
       readFailure = dashboardReadFailure(response, receivingBody);
       document.body.dataset.link = readFailure.kind;
-      var transportDelay = readFailure.retryable;
+      var expired = _error instanceof ExpiredDashboardDocument;
+      var transportDelay = readFailure.retryable || expired;
       setDeploymentProgress(readFailure.progress || "");
       if (transportDelay && !invalidated && continuityCurrent()){{
         showResume();
@@ -857,7 +860,8 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
         invalidate(false, !transportDelay);
         heartbeat.textContent = readFailure.label + " · showing last known values";
       }}
-      requests.retryAfter(refreshDocument, 5000);
+      requests.retryAfter(refreshDocument, expired && !retriedExpiredDocument ? 250 : 5000);
+      retriedExpiredDocument = retriedExpiredDocument || expired;
     }} finally {{
       requests.finish(active);
     }}

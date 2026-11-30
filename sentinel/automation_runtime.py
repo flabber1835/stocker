@@ -1887,7 +1887,11 @@ class ProductionAutomation:
                 cycle, control = self._assert_cycle_authority(conn, context, operation_scope='RECOVER')
             with opening_stage_log.preflight('recovery_publication_pin'):
                 if getattr(self, '_operational_source_only', False):
-                    input_scope.enter_context(feed_inputs.pinned(conn, commit=False))
+                    pinned = input_scope.enter_context(feed_inputs.pinned(conn, commit=False))
+                    if (self._dual_run_enabled and not getattr(self, '_live_run_enabled', False)
+                            and cycle.plan_id and cycle.control_generation == control.generation
+                            and str(cycle.decision_session) == pinned.window_end):
+                        self._prepared_opening_material(input_scope, cycle)
             identity_session, preflight = self._recovery_identity_session(cycle)
             try:
                 with opening_stage_log.preflight('recovery_broker_identity'):

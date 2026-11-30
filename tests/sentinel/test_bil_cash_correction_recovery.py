@@ -104,8 +104,7 @@ def test_cash_view_uses_dated_defensive_ownership_without_crediting_account(monk
     source.conn = None
     source.pub = SimpleNamespace(version=15, window_end='2026-11-05')
     source._retained_cache = {}
-    monkeypatch.setattr(action_history, 'coverage', lambda *args, **kwargs: {})
-    monkeypatch.setattr(action_history, 'records', lambda *args, **kwargs: {DAY: witness['old_day']})
+    monkeypatch.setattr(action_history, 'coverage_and_records', lambda *args, **kwargs: ({}, {DAY: witness['old_day']}))
     monkeypatch.setattr(cc, 'load', lambda *args, **kwargs: view)
     assert DAY in source.days(date(2026, 10, 30), date(2026, 11, 5))
     result = _expected_defensive_dividends(None, date.fromisoformat(DAY), {SID: Decimal(shares)}, [], source=source)

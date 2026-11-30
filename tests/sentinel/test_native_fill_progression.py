@@ -68,6 +68,116 @@ def test_positive_fill_recovery_cannot_claim_complete_cash_history(conn, created
 __all__ = ['conn', 'pg']
 
 
+@pytest.mark.parametrize("reported_average,coherent", [
+    pytest.param("47.960539", True, id="coherent-truncation"),
+    pytest.param("47.960538", False, id="contradictory-average"),
+])
+def test_nov30_notional_buy_recovers_seven_native_fills(conn, monkeypatch, reported_average, coherent):
+    """Replay the independent order summary and activities through the PAPER gate."""
+    from datetime import timedelta
+    from dataclasses import replace
+    from sentinel.execution import alpaca, target_reprojection
+    from sentinel.execution.fill_integrity import exact_fill_economics
+    from sentinel.execution.market_buy_policy import FRACTIONAL_MODE
+    from sentinel.execution.plan import ExecutionPlan
+    from sentinel.paper.reconciliation_evidence import _dual_mutation_observation_or_refuse
+    from sentinel.paper.cash import _cash_authority_or_refuse
+    from sentinel.paper.model import PaperDataIntegrityRefused, PaperRetryableRefused
+    from tests.support.current_workflow_clock import BusinessClock
+
+    clock = BusinessClock(original.FILL + timedelta(minutes=1))
+    monkeypatch.setattr(alpaca, "datetime", clock.datetime)
+
+    # Anonymized order. Gross principal and broker-posted cents are distinct.
+    tape = [
+        ("5", "47.99", "-239.95"), ("4", "47.99", "-191.96"),
+        ("8", "47.95", "-383.60"), ("6", "47.95", "-287.70"),
+        ("2", "47.93", "-95.86"), ("1", "47.94", "-47.94"),
+        ("1.751147267", "47.94", "-83.95"),
+    ]
+    owner, command, broker, http, events = original.fixture(
+        conn, native_quantities=[qty for qty, _, _ in tape], order_notional=Decimal("1330.97"))
+    broker.capabilities = replace(broker.capabilities, recent_fill_history=False)
+    plan = ExecutionPlan(command.identity.plan_id, (original.SUBMIT-timedelta(days=1)).date(),
+        original.SUBMIT.date(), Decimal(1), {command.security_id: Decimal(0)}, **owner.identity.to_dict(),
+        account_nav=Decimal("20000"), account_cash=Decimal("20000"))
+    journal.save_plan(conn, plan)
+    target_reprojection.record_projection(conn, target_reprojection.TargetProjection(
+        plan.plan_id, plan.fingerprint(), plan.effective_session, {}, (), {}, plan.target_basket,
+        opening_sizing={"mode": FRACTIONAL_MODE}))
+    conn.execute("UPDATE sentinel_notification_policy SET web_push_activated_at=%s WHERE id=1", (original.START,))
+    conn.commit()
+    for index, (event, (_, price, debit)) in enumerate(zip(events, tape, strict=True)):
+        stamp = (original.FILL + timedelta(seconds=index)).isoformat()
+        event.update(price=price, net_amount=debit, at=stamp, executed_at=stamp)
+        event["details"]["execution_type"] = "fill" if index == len(tape) - 1 else "partial_fill"
+
+    order = http.routes["/v2/orders/order-1"]
+    position = http.routes["/v2/positions"][0]
+
+    def publish(status, quantity, average, visible_events):
+        page = "closed" if status == "filled" else "open"
+        http.routes["/v2/orders"] = lambda params: [order] if params.get("status") == page else []
+        order.update(status=status, filled_qty=quantity, filled_avg_price=average)
+        position["qty"] = quantity
+        http.routes["/v2beta1/events/activities"] = original.Response(text=original.sse(*visible_events))
+
+    def recover(connection):
+        return asyncio.run(R.reconcile(
+            broker=broker, conn=connection, binding=None, deployment=owner.identity, informational_current_book=True))
+
+    publish("partially_filled", "9", "47.99", events[:2])
+    _dual_mutation_observation_or_refuse(recover(conn))
+    partial, = journal.load_commands(conn, owner.identity)
+    assert (partial.state, partial.filled_quantity) == (S.PARTIALLY_FILLED, Decimal(9))
+
+    publish("filled", "27.751147267", reported_average, events)
+    http.routes["/v2/orders:by_client_order_id"] = order
+    http.routes["/v2/account"].update(cash="18669.04", equity="20000", buying_power="18669.04",
+        multiplier="1", status="ACTIVE", currency="USD", trading_blocked=False, account_blocked=False,
+        trade_suspended_by_user=False)
+    for attempt in range(2 if coherent else 3):
+        if attempt == 2:
+            clock.instant += timedelta(seconds=1)
+        # The in-flight command's terminal order can arrive by exact lookup
+        # before the closed-order page catches up after a process restart.
+        http.routes["/v2/orders"] = lambda params: (
+            [order] if attempt and coherent and params.get("status") == "closed" else [])
+        with psycopg.connect(conn.info.dsn) as restarted:
+            result = recover(restarted)
+            saved, = journal.load_commands(restarted, owner.identity)
+            assert saved.client_key == command.client_key and saved.broker_order_id == "order-1"
+            count = restarted.execute(
+                "SELECT count(*) FROM sentinel_fills WHERE client_key=%s", (saved.client_key,)).fetchone()[0]
+            if coherent:
+                observation = _dual_mutation_observation_or_refuse(result)
+                assert observation.positions[0].quantity == saved.filled_quantity == Decimal("27.751147267")
+                assert saved.state is S.FILLED and count == 7
+                economics = exact_fill_economics(restarted, saved)
+                assert economics.gross == Decimal("1330.95999997998")
+                assert economics.cash == Decimal("-1330.96")
+                assert _cash_authority_or_refuse(restarted, plan=plan, deployment=owner.identity,
+                    account=asyncio.run(broker.account_snapshot()), observation=observation) is False
+            else:
+                assert not result.clean and "gross notional" in result.detail
+                assert saved.state is S.PARTIALLY_FILLED and saved.filled_quantity == 9 and count == 2
+                assert result.native_fill_integrity_refused is (attempt == 2)
+                with pytest.raises(PaperDataIntegrityRefused if attempt == 2 else PaperRetryableRefused):
+                    _dual_mutation_observation_or_refuse(result)
+                refusal = restarted.execute(
+                    "SELECT state->'observation' FROM sentinel_processed_sessions "
+                    "WHERE cursor_name LIKE 'native-fill-refusal:%' LIMIT 1").fetchone()[0]
+                exact, = refusal["exact_order_evidence"]
+                assert exact["order"]["filled_average_price"] == reported_average
+                assert exact["order"]["filled_quantity"] == "27.751147267"
+                assert exact["order"]["notional"] == "1330.97" and len(refusal["fills"]) == 7
+            outbox._reconstruct_missing_transition_alerts(restarted)
+            emitted = restarted.execute(
+                "SELECT count(*) FROM sentinel_alert_outbox WHERE event_type='BROKER_FILL'").fetchone()[0]
+            assert emitted == (7 if coherent else 2)
+    assert all(method == "GET" for method, *_ in http.calls)
+
+
 @pytest.mark.parametrize('bad_price', ['200', '300'])
 def test_partial_native_union_refuses_impossible_notional_and_recovers_after_restart(conn, monkeypatch, bad_price):
     from dataclasses import replace

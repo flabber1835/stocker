@@ -409,10 +409,10 @@ def build_fresh_execution_check(
             assert_paper_url(paper_base_url)
         with guard_phase("connection_setup"):
             connection = connection_factory()
-        opening_read = (isinstance(grant, AutomationExecutionGrant) and grant.operation_scope == 'EXECUTE'
-                        and operation in _READ_OPERATIONS)
-        live_read = live and opening_read
-        paper_read = not publish_operational_evidence and bind_strategy_to_grant and opening_read
+        automated_read = isinstance(grant, AutomationExecutionGrant) and operation in _READ_OPERATIONS
+        live_read = live and automated_read and grant.operation_scope == 'EXECUTE'
+        paper_read = (automated_read and not publish_operational_evidence and bind_strategy_to_grant
+                      and grant.operation_scope in {'EXECUTE', 'RECOVER'})
         with closing(connection) as conn, ExitStack() as proof:
             if live_read or not publish_operational_evidence:
                 proof.enter_context(_read_only_proof(conn, resume_evidence=live_read))

@@ -362,6 +362,37 @@ class CycleRecovery:
     clean_execution_wait: bool = False
 
 
+def _working_order_recovery(cycle, diagnostic):
+    """Bound the cycle's own clean working-order observation and its next action."""
+    from sentinel.execution.market_reservation_record import current_working_receipt
+
+    updated = cycle.get('updated_at')
+    wake = cycle.get('next_wake_at')
+    opened, closed = cycle.get('execute_at'), cycle.get('execution_close_at')
+    if (not all(_aware(stamp) for stamp in (opened, updated, wake, closed))
+            or not opened <= updated <= wake <= closed
+            or not cycle.get('plan_id')
+            or cycle.get('retry_phase') != 'RECOVER' or diagnostic.get('retry_phase') != 'RECOVER'
+            or any(cycle.get(key) for key in ('failure_code', 'failure_detail', 'terminal_reason',
+                                              'exception_type', 'callback_failure'))
+            or diagnostic.get('runtime_state') != 'RUNNING'
+            or any(diagnostic.get(k) != [] for k in ('unresolved', 'foreign_orders', 'foreign_positions'))
+            or not current_working_receipt(diagnostic, plan_id=cycle.get('plan_id'),
+                observation_id=cycle.get('clean_reconciliation_id'), now=updated)):
+        return None
+    end = wake
+    callback = cycle.get('observation_callback')
+    if callback is not None:
+        if not isinstance(callback, Mapping):
+            return None
+        start, end = callback.get('started_at'), callback.get('deadline')
+        if not (_aware(start) and _aware(end) and wake <= start < end):
+            return None
+    observed = datetime.fromisoformat(diagnostic['observed_at'])
+    return RecoveryEvidence(phase='WORKING_ORDER_RECONCILIATION', automatic=True,
+        deadline=min(end, closed, observed + timedelta(seconds=60)))
+
+
 def project_cycle_recovery(
         cycle: Mapping | None, *, phases: tuple[str, ...] | None = None,
         failure_domains: tuple[str, ...] | None = None,
@@ -411,6 +442,9 @@ def project_cycle_recovery(
     if wait is not None:
         return CycleRecovery(evidence=wait_recovery, protected_wait=wait,
                              protected_recovery=wait_recovery)
+    working = _working_order_recovery(cycle, diagnostic) if phases is None and failure_domains is None else None
+    if working is not None:
+        return CycleRecovery(evidence=working)
     clean = (failure_domains is None and phase == 'EXECUTE' and not failed
              and cycle.get('phase_max_attempts') is None)
     if clean:

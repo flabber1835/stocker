@@ -660,6 +660,28 @@ async def test_changed_runtime_config_durably_kills_and_cannot_silently_resume(
     assert "kill" in still_killed.reason
 
 
+def test_dashboard_history_reads_only_details_needed_by_the_steps(pg):
+    from psycopg.types.json import Jsonb
+    from sentinel.panel import sources
+
+    schedule = {"opening_cutoffs": {"buys": "example"}, "next_wake_at": "example"}
+    interruption = {"failure_code": "INTERRUPTED", "diagnostic": {"submitted": 1}}
+    evidence = {"diagnostic": {"cash_correction_classifications": ["x" * 10000]}}
+    edges = [("PLAN_READY", "WAITING_OPEN", schedule),
+             ("EXECUTING", "RECONCILING", interruption),
+             ("RECONCILING", "RETRY_WAIT", evidence)]
+    with feed_store.connect(pg.sync_dsn) as reader:
+        reader.execute("CREATE TEMP TABLE sentinel_automation_cycle_events "
+                       "(seq serial, cycle_id text, from_state text, to_state text, detail jsonb, at timestamptz)")
+        for source, target, detail in edges:
+            reader.execute("INSERT INTO sentinel_automation_cycle_events "
+                           "(cycle_id,from_state,to_state,detail,at) VALUES ('one',%s,%s,%s,now())",
+                           (source, target, Jsonb(detail)))
+        events = sources._automation_cycle_events(reader, "one")
+        assert [(e["from_state"], e["to_state"]) for e in events] == [(s, t) for s, t, _ in edges]
+        assert [e["detail"] for e in events] == [schedule, interruption, {}]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prepare_evidence", [{}, {"clean_observation_id": 587}])
 async def test_prepare_restart_and_execution_use_durable_boundaries(conn, caplog, prepare_evidence) -> None:

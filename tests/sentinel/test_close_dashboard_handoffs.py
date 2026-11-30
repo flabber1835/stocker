@@ -24,7 +24,8 @@ def test_live_preflight_callback_is_bound_to_the_planless_current_fence(conn, mo
     conn.execute("CREATE TEMP TABLE sentinel_automation_cycles (cycle_id text, state text, control_generation int,"
                  " last_fence_token int, certificate_sha256 text, config_sha256 text, updated_at timestamptz,"
                  " plan_id text, failure_code text, failure_detail text, prepare_at timestamptz,"
-                 " execution_open_at timestamptz, diagnostic jsonb, next_wake_at timestamptz)")
+                 " execution_open_at timestamptz, diagnostic jsonb, next_wake_at timestamptz,"
+                 " execute_at timestamptz, execution_close_at timestamptz)")
     now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
     due, started = now-timedelta(seconds=10), now-timedelta(seconds=8)
     deadline, opened = now+timedelta(minutes=1), now+timedelta(hours=8)
@@ -54,6 +55,18 @@ def test_live_preflight_callback_is_bound_to_the_planless_current_fence(conn, mo
     unsafe = model.broker_row(available=True, positions=12, uncertain_commands=1, completeness='COMPLETE',
         runtime_state='RUNNING', as_of=due, valid_until=due, recovery=broker_wait)
     assert unsafe.effective_status(now) == model.FAIL
+
+    # A post-open clean retry holds its durable RETRY_WAIT state while the
+    # broker read is running. Its old three-second wake no longer proves progress.
+    with conn.transaction(force_rollback=True):
+        conn.execute("""UPDATE sentinel_automation_cycles SET state='RETRY_WAIT',plan_id='plan',
+            diagnostic='{"retry_phase":"RECOVER"}',execute_at=%s,execution_close_at=%s,next_wake_at=%s""",
+            (due, deadline, started))
+        assert sources._broker_callback(conn, 'cycle', 'RETRY_WAIT') is None
+        conn.execute("UPDATE sentinel_automation_service_instances SET state='RECOVER_CALLBACK'")
+        assert sources._broker_callback(conn, 'cycle', 'RETRY_WAIT') == callback
+        conn.execute("UPDATE sentinel_automation_cycles SET failure_detail='fill contradiction'")
+        assert sources._broker_callback(conn, 'cycle', 'RETRY_WAIT') is None
 
     def rejects_foreign_fence():
         assert sources._broker_callback(conn, 'cycle', 'DISCOVERED') is None

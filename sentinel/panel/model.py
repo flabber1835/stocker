@@ -1925,7 +1925,7 @@ def automation_cycle_row(*, installed: Optional[bool],
         original_execution_deadline_at=original_execution_deadline_at,
         execute_at=execute_at, execution_close_at=execution_close_at,
         prepare_at=prepare_at, updated_at=updated_at, diagnostic=diagnostic,
-        observation_callback=observation_callback)
+        observation_callback=observation_callback, clean_reconciliation_id=clean_reconciliation_id)
     if availability_retry_clocks_aware is not None:
         availability_cycle['availability_retry_clocks_aware'] = availability_retry_clocks_aware
     projection = project_cycle_recovery(availability_cycle, allow_legacy_attempt=True)
@@ -2242,6 +2242,9 @@ def automation_step_rows(
                     f"{retry_phase or 'UNKNOWN'} · next "
                     f"{cycle.get('next_wake_at') or 'unknown'}")
                 recovery = retry
+                if retry.phase == 'WORKING_ORDER_RECONCILIATION':
+                    value = 'CHECKING WORKING ORDERS'
+                    detail = 'The last clean reconciliation found working orders for this plan.'
                 if availability is not None:
                     value = availability_label(cycle, availability)
                     detail += (f" · state {state} · {cycle.get('callback_failure')}"

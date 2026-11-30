@@ -745,7 +745,8 @@ async def reconcile(*, broker: ExecutionBroker, conn, binding,
         if raw_native_refusal:
             fill_integrity.retain_native_refusal(conn, identity, exc)
         elif isinstance(exc, ValueError):
-            fill_integrity.retain_refusal(conn, observation, exc)
+            confirmed = fill_integrity.retain_reconciliation_refusal(conn, observation, exc, exact_evidence, fill_orders)
+            native_fill_integrity_refused = native_fill_integrity_refused or confirmed
         return ReconciliationResult(
             runtime_state=RuntimeState.RECONCILING,
             observation=replace(observation, completeness=Completeness.INCONSISTENT,

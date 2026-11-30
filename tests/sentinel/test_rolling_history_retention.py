@@ -96,26 +96,19 @@ def test_pinned_action_history_reuses_one_authenticated_window(conn, aged, monke
 
     begin, later, end = date(2024, 12, 13), date(2024, 12, 16), date(2026, 9, 14)
     reads = []
-    verify = action_history.verify_coverage_chain
-    records = action_history.records
+    read_window = action_history._read_window
 
-    def counted_verify(*args, **kwargs):
-        reads.append("chain")
-        return verify(*args, **kwargs)
+    def counted_read(*args, **kwargs):
+        reads.append(kwargs['with_records'])
+        return read_window(*args, **kwargs)
 
-    def counted_records(*args, **kwargs):
-        reads.append("rows")
-        return records(*args, **kwargs)
-
-    monkeypatch.setattr(action_history, "verify_coverage_chain", counted_verify)
-    monkeypatch.setattr(action_history, "records", counted_records)
+    monkeypatch.setattr(action_history, "_read_window", counted_read)
     with feed_inputs.pinned(conn, commit=False) as pub, action_reads.read_scope(conn, pub) as history:
         whole = action_reads.lookup(conn, history=history, start=begin, end=end)
         narrow = action_reads.lookup(conn, history=history, start=later, end=end)
         assert whole('1') == Decimal(6) and narrow('1') == Decimal(3)
         assert all(event.session > later for event in narrow.scalar_events)
-        # The frozen retained reader owns two checks for its first lookup.
-        assert reads == ["chain", "rows", "chain"]
+        assert reads == [True]
         with pytest.raises(feed_inputs.ExecutionInputsRefused, match="HISTORY_UNAVAILABLE"):
             action_reads.lookup(conn, history=history, start=end, end=begin)
         assert conn.execute("SELECT pg_advisory_unlock_shared(%s)",
@@ -131,7 +124,7 @@ def test_pinned_action_history_reuses_one_authenticated_window(conn, aged, monke
     with pytest.raises(publication.CorpusIncoherent, match="SCOPE_EXPIRED"):
         action_reads.lookup(conn, history=history, start=begin, end=end)
     assert action_history.lookup(conn, pub, start=begin, end=end) == whole
-    assert reads == ["chain", "rows", "chain", "chain", "chain", "rows", "chain"]
+    assert reads == [True, True, True]
 
 
 def test_old_reference_does_not_block_initial_or_repeated_publication(conn, operational_source, monkeypatch):
@@ -460,6 +453,56 @@ def test_missing_retained_event_cannot_become_no_action(conn, aged):
     conn.commit()
     with pytest.raises(ValueError, match='EVIDENCE_CORRUPT'):
         feed_actions.action_lookup(conn, start=date(2024, 12, 13), end=date(2026, 9, 14))
+
+
+def test_multi_day_action_window_reads_each_full_parent_and_leaf_once(conn, monkeypatch):
+    from types import SimpleNamespace
+    from sentinel.feed.rolling_contract import canonical_json, digest
+
+    conn.execute("CREATE TEMP TABLE sentinel_corpus_publications(version bigint, evidence jsonb)")
+    conn.execute("CREATE TEMP TABLE sentinel_action_coverage(publication_version bigint, basis date,"
+                 "through date, payload_sha256 text, payload jsonb)")
+    conn.execute("CREATE TEMP TABLE sentinel_action_history(session date, publication_version bigint,"
+                 "payload_sha256 text, payload jsonb)")
+    expected = {}
+    for version, days in ((1, ('2026-11-24', '2026-11-23')), (2, ('2026-11-25',))):
+        added = {}
+        for day in days:
+            record = {'session': day, 'publication_version': version}
+            expected[day] = record
+            added[day] = digest(record)
+            conn.execute("INSERT INTO sentinel_action_history VALUES (%s,%s,%s,%s)",
+                         (day, version, added[day], canonical_json(record)))
+        cover = dict(basis='2026-11-20', through='2026-11-27', added=added, candidate=version)
+        evidence = {'action_history': digest(cover)}
+        conn.execute("INSERT INTO sentinel_action_coverage VALUES (%s,%s,%s,%s,%s)",
+                     (version, cover['basis'], cover['through'], digest(cover), canonical_json(cover)))
+        conn.execute("INSERT INTO sentinel_corpus_publications VALUES (%s,%s)", (version, canonical_json(evidence)))
+    pub = SimpleNamespace(version=2, evidence=evidence)
+    calls = []
+    def counted(payload):
+        calls.append(payload.get('candidate') or payload['session'])
+        return digest(payload)
+    monkeypatch.setattr(action_history, 'digest', counted)
+    def read():
+        return action_history.coverage_and_records(conn, pub, start=date(2026,11,20), end=date(2026,11,27))
+    actual_cover, records = read()
+    assert actual_cover == cover and records == expected and list(records) == sorted(expected)
+    assert sorted(calls, key=str) == sorted([1, 2, *expected], key=str)
+    # Cash's first ex-date is inclusive, and an empty one-day probe outside
+    # the covered interval does not require coverage until it finds a record.
+    _, inclusive = action_history.coverage_and_records(conn, pub, start=date(2026,11,23),
+        end=date(2026,11,24), record_start=date(2026,11,22))
+    assert list(inclusive) == ['2026-11-23', '2026-11-24']
+    assert action_history.coverage_and_records(conn, pub, start=date(2025,1,1),
+        end=date(2025,1,2), coverage_only_if_records=True) == (None, {})
+    with pytest.raises(feed_inputs.ExecutionInputsRefused):
+        action_history.coverage_and_records(conn, pub, start=date(2025,1,1), end=date(2025,1,2))
+    # Mutate a parent that is not the requested publication: a dated leaf match
+    # cannot substitute for verifying the full historical coverage.
+    conn.execute("UPDATE sentinel_action_coverage SET payload=payload || '{\"alien\":true}' WHERE publication_version=1")
+    with pytest.raises(ValueError, match='COVERAGE_CORRUPT'):
+        read()
 
 
 def test_text_reference_publication_retirement_and_schema_restart(conn, operational_source, monkeypatch):

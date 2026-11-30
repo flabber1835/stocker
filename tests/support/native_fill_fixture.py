@@ -28,13 +28,15 @@ SUBMIT=datetime(2026,8,19,17,tzinfo=UTC)
 FILL=datetime(2026,8,19,17,1,tzinfo=UTC)
 
 
-def fixture(conn, *, native_quantities, fill_time=FILL):
+def fixture(conn, *, native_quantities, fill_time=FILL, order_notional=None):
     schema.ensure_schema(conn)
     owner=binding.bind(conn,deployment_id='audit399-fill-order-coherence',
                        broker='alpaca',broker_account_id=ACCOUNT_NUMBER)
     conn.execute('UPDATE sentinel_account_binding SET established_at=%s WHERE id=1',(START,))
-    command=Command(identity=CommandIdentity(owner.identity,'audited-ten-share-plan',INSTRUMENT.security_id),
-                    instrument=INSTRUMENT, side=Side.BUY, quantity=Decimal(10))
+    quantity = Decimal(10) if order_notional is None else None
+    plan_id = 'audited-ten-share-plan' if order_notional is None else 'native-notional-plan'
+    command=Command(identity=CommandIdentity(owner.identity,plan_id,INSTRUMENT.security_id),
+                    instrument=INSTRUMENT, side=Side.BUY, quantity=quantity, notional=order_notional)
     journal.save_command(conn,command)
     pending=command.transition(S.SEND_PENDING)
     journal.save_command(conn,pending,previous=S.PLANNED)
@@ -42,8 +44,10 @@ def fixture(conn, *, native_quantities, fill_time=FILL):
     journal.save_command(conn,ack,previous=S.SEND_PENDING)
     conn.execute('UPDATE sentinel_commands SET created_at=%s WHERE client_key=%s',(SUBMIT,command.client_key))
     conn.commit()
-    order=full_order(client_order_id=command.client_key,status='filled',qty='10',
+    order=full_order(client_order_id=command.client_key,status='filled',qty='10' if quantity is not None else None,
                      filled_qty='10',filled_avg_price='100',submitted_at=SUBMIT.isoformat())
+    if order_notional is not None:
+        order['notional'] = str(order_notional)
     events=[activity_event(event_id=f'01J5R0000000000000000{i:06d}',
                   ref_id=f'22222222-2222-2222-2222-{i:012d}',
                   at=fill_time.isoformat(),executed_at=fill_time.isoformat(),

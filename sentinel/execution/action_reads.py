@@ -27,21 +27,26 @@ class _PinnedActions:
     def lookup(self, *, start, end):
         self._require()
         if self._window is None or not self._window[0] <= start <= end <= self._window[1]:
-            actions = action_history.lookup(self._conn, self._pub, start=start, end=end)
+            covered, records = action_history.coverage_and_records(self._conn, self._pub, start=start, end=end)
+            actions = action_history._lookup_from_window(covered, records, start=start, end=end)
             if actions is None:
                 raise publication.CorpusIncoherent("RETAINED_ACTION_READ_COVERAGE_MISSING")
             self._require()
-            self._window = start, end, actions
+            # Correction classification needs only days named by the coverage.
+            marker_days = {item['session'] for item in covered.get('corrections', ())}
+            self._window = start, end, actions, covered, {day: records[day] for day in marker_days if day in records}
         actions = self._window[2]
         events = {}
         for sid, pairs in actions.events.items():
             selected = tuple((day, ratio) for day, ratio in pairs if start < day <= end)
             if selected:
                 events[sid] = selected
-        return CorpusActionLookup(start=start, events=events,
+        narrowed = CorpusActionLookup(start=start, events=events,
             scalar_events=tuple(event for event in actions.scalar_events if start < event.session <= end),
             unsupported_events=tuple(event for event in actions.unsupported_events if start < event.session <= end),
             unresolved_events=tuple(event for event in actions.unresolved_events if start < event.session <= end))
+        return cash_corrections.action_view(self._conn, narrowed, start=start, end=end,
+            covered=self._window[3], records=self._window[4])
 
 
 @contextmanager
@@ -66,6 +71,7 @@ def lookup(conn, *, start, end, history=None):
     """Keep cash correction classification bound to the requested interval."""
     if history is not None and conn is not history._conn:
         raise publication.CorpusIncoherent("RETAINED_ACTION_READ_OWNER_CHANGED")
-    actions = (history.lookup(start=start, end=end) if history is not None
-               else feed_actions.action_lookup(conn, start=start, end=end))
+    if history is not None:
+        return history.lookup(start=start, end=end)
+    actions = feed_actions.action_lookup(conn, start=start, end=end)
     return cash_corrections.action_view(conn, actions, start=start, end=end)

@@ -20,6 +20,8 @@ on:
       - 'tests/sentinel/conftest.py'
       - 'tests/support/alpaca_simulator.py'
       - 'tests/support/native_activity_recording.py'
+      - 'tests/support/native_fill_fixture.py'
+      - 'tests/support/current_workflow_clock.py'
       - 'tests/sentinel/test_native*'
       - 'tests/sentinel/test_live_funding.py'
       - 'tests/sentinel/test_alpaca*'
