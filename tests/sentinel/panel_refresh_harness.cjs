@@ -55,7 +55,8 @@ class Parser {
     return { fixtureValue:html, currentRegions: ['partial','partial-same','partial-new'].includes(html),
       getElementById: () => html === 'incomplete' ? null : {},
       body: { dataset: { health:html.startsWith('partial')?'blue':'green', controllerVersion:input.script.match(/sentinelDashboardControllerVersion = "([^"]+)"/)[1], generatedAt: html === 'invalid-date' ? 'invalid' :
-        new Date(html === 'stale' ? now - 120000 : html === 'future' ? now + 10000 :
+        new Date(html === 'stale' ? now - 120000 :
+          html === 'in-transit' ? now - Number(input.budget)*1000 + 1 : html === 'future' ? now + 10000 :
           html === 'partial-same' ? stamp : now).toISOString(),
         maxAgeSeconds: ({'invalid-budget': 'invalid', 'zero-budget': '0',
           'infinite-budget': 'Infinity', 'oversized-budget': '99999'})[html] ?? input.budget,
@@ -119,6 +120,24 @@ function failRead(read) {
   vm.runInNewContext(input.script, context, {
     filename: 'sentinel-panel-refresh://' + sourceHash
   });
+  if (input.wake === 'in-transit-expiry') {
+    const original = document.body.dataset.generatedAt;
+    now += 30000; fireDelay(30000);
+    for (const delay of [250,5000]) {
+      now += 10;
+      reads.at(-1).resolve({ok:true, headers:{get:()=> 'CURRENT'}, text:async()=> 'in-transit'});
+      await settled();
+      assertFreshness('refreshing', 'the prior current proof survives a response that expires en route');
+      assert.equal(document.body.dataset.generatedAt,original);
+      assert.deepEqual(writes,[]);
+      now += delay; fireDelay(delay);
+    }
+    assert.equal(reads.length,3,'only the first in-transit expiry earns a prompt retry');
+    reads[2].resolve({ok:true,headers:{get:()=> 'CURRENT'},text:async()=> 'fresh'});
+    await settled();
+    assert.deepEqual(writes,['fresh']);
+    process.stdout.write('PASS\n'); return;
+  }
   if (input.wake === 'retain-warning') {
     now += 30000; fireDelay(30000);
     reads[0].resolve({ok:true,headers:{get:()=> 'PARTIAL'},text:async()=> 'partial'});
