@@ -139,38 +139,38 @@ def test_paper_revision_transition_revalidates_only_exposure_at_original_boundar
 
 
 def test_real_preparation_witness_requires_current_planless_fence_and_negative_absence(conn):
-    from datetime import datetime, timezone
+    from sentinel import schema
+    from sentinel.automation import store
     from sentinel.automation.callback_observation import planless_prepare_boundary
-    now = datetime.now(timezone.utc)
+    from sentinel.automation.model import AutomationConfig, CycleState
+    from tests.sentinel.test_automation_store import cycle_spec, enable
+
+    schema.ensure_schema(conn)
+    config = AutomationConfig()
+    control = enable(conn, config)
+    permit = store.acquire_lease(conn, holder_id='owner', lease_seconds=300, instance_state='REFRESHED')
+    store.record_authority_verdict(conn, verdict='PASS', detail='test authority', holder_id=permit.holder_id,
+                                   fence_token=permit.fence_token, control_generation=control.generation)
+    now = conn.execute('SELECT clock_timestamp()').fetchone()[0]
     decision = '2026-10-22'
-    wake, deadline, opened = (now+timedelta(minutes=n) for n in (1, 2, 3))
-    ddl = (
-        'CREATE TEMP TABLE sentinel_automation_control(id int,generation int,certificate_sha256 text,'
-        'config_sha256 text,enabled bool,kill_switch_engaged bool,authority_verdict text)',
-        'CREATE TEMP TABLE sentinel_automation_lease(id int,control_generation int,holder_id text,fence_token int,expires_at timestamptz)',
-        'CREATE TEMP TABLE sentinel_automation_service_instances(instance_id text,state text,'
-        'heartbeat_at timestamptz,callback_started_at timestamptz,callback_deadline_at timestamptz,last_error text)',
-        'CREATE TEMP TABLE sentinel_automation_cycles(cycle_id text,control_generation int,certificate_sha256 text,'
-        'config_sha256 text,last_fence_token int,decision_session date,state text,plan_id text,failure_code text,'
-        'failure_detail text,prepare_at timestamptz,updated_at timestamptz,execution_open_at timestamptz,'
-        'next_wake_at timestamptz,created_at timestamptz)',
-    )
-    for query in ddl:
-        conn.execute(query)
-    conn.execute("INSERT INTO sentinel_automation_control VALUES(1,9,'cert','config',true,false,'PASS')")
-    conn.execute("INSERT INTO sentinel_automation_lease VALUES(1,9,'owner',7,%s)", (opened,))
-    conn.execute("INSERT INTO sentinel_automation_service_instances VALUES('owner','REFRESHED',%s,NULL,NULL,NULL)", (now,))
-    conn.execute("INSERT INTO sentinel_automation_cycles VALUES('cycle',9,'cert','config',7,%s,'PREPARING',"
-                 "NULL,NULL,NULL,%s,%s,%s,%s,%s)", (decision,now,now,opened,wake,now))
-    assert planless_prepare_boundary(conn, decision) == (now, opened, wake)
-    conn.execute("UPDATE sentinel_automation_service_instances SET state='PREPARE_CALLBACK',"
-                 "callback_started_at=%s,callback_deadline_at=%s", (now,deadline))
-    assert planless_prepare_boundary(conn, decision) == (now, opened, deadline)
+    wake = now + timedelta(minutes=1)
+    opened = now + timedelta(minutes=3)
+    spec = cycle_spec(control, config, decision).model_copy(update={
+        'decision_close_at': now - timedelta(minutes=1), 'prepare_at': now, 'execution_open_at': opened,
+        'execute_at': opened + timedelta(minutes=1), 'execution_close_at': opened + timedelta(hours=6)})
+    cycle = store.create_cycle(conn, permit=permit, spec=spec)
+    preparing = store.transition_cycle(conn, permit=permit, cycle_id=cycle.cycle_id,
+        to_state=CycleState.PREPARING, next_wake_at=wake)
+    assert planless_prepare_boundary(conn, decision) == (preparing.updated_at, opened, wake)
+    store.register_instance(conn, instance_id=permit.holder_id, state='PREPARE_CALLBACK', callback_deadline_seconds=120)
+    deadline = conn.execute('SELECT callback_deadline_at FROM sentinel_automation_service_instances '
+                            'WHERE instance_id=%s', (permit.holder_id,)).fetchone()[0]
+    assert planless_prepare_boundary(conn, decision) == (preparing.updated_at, opened, deadline)
     conn.execute("UPDATE sentinel_automation_cycles SET plan_id='saved-plan'")
     assert planless_prepare_boundary(conn, decision) is None
     conn.execute("UPDATE sentinel_automation_cycles SET plan_id=NULL,failure_code='SOFTWARE_DEFECT'")
     assert planless_prepare_boundary(conn, decision) is None
-    conn.execute("UPDATE sentinel_automation_cycles SET failure_code=NULL,last_fence_token=6")
+    conn.execute("UPDATE sentinel_automation_cycles SET failure_code=NULL,last_fence_token=last_fence_token+1")
     assert planless_prepare_boundary(conn, decision) is None
 
 
