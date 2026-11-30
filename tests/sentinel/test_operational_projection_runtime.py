@@ -139,12 +139,13 @@ def test_removed_commit_wake_is_detected(monkeypatch, tmp_path):
         test_commit_wake_during_publication_runs_one_immediate_follow_up(monkeypatch, tmp_path)
 
 
-def test_requested_full_composition_wakes_fast_publication_once(monkeypatch, tmp_path):
+@pytest.mark.parametrize('first_outcome', ['SUPERSEDED', 'PUBLISHED'])
+def test_full_composition_wakes_fast_publication_even_before_a_miss(monkeypatch, tmp_path, first_outcome):
     from threading import Event, Thread
 
     monkeypatch.setattr(producer, 'SUPERSEDED_RETRY_SECONDS', 30)
     monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'handoff-heartbeat')
-    fast_waiting, fast_finished, ordinary_composition = Event(), Event(), Event()
+    fast_waiting, fast_finished, ordinary_composition, ordinary_published = Event(), Event(), Event(), Event()
     full_calls, fast_calls, wakes = [], [], []
 
     class FastWake(Event):
@@ -154,9 +155,12 @@ def test_requested_full_composition_wakes_fast_publication_once(monkeypatch, tmp
 
     def fast(*_args, **_kwargs):
         fast_calls.append(True)
-        if len(fast_calls) == 1:
+        if len(fast_calls) == 1 and first_outcome == 'SUPERSEDED':
             return {'outcome': 'SUPERSEDED'}
-        fast_finished.set()
+        if len(fast_calls) >= 2:
+            fast_finished.set()
+        if len(fast_calls) >= 3:
+            ordinary_published.set()
         return {'outcome': 'PUBLISHED', 'valid_until':
                 (datetime.now(timezone.utc)+timedelta(seconds=45)).isoformat()}
 
@@ -177,11 +181,13 @@ def test_requested_full_composition_wakes_fast_publication_once(monkeypatch, tmp
     fast_thread, full_thread = Thread(target=worker.run), Thread(target=worker.run_composition)
     fast_thread.start()
     try:
-        assert fast_waiting.wait(3) and worker.awaiting_composition.is_set()
+        assert fast_waiting.wait(3)
+        assert worker.awaiting_composition.is_set() == (first_outcome == 'SUPERSEDED')
         full_thread.start()
         assert fast_finished.wait(3), 'fresh composition waited for the old 30-second retry'
         worker.composition_wake.set()
         assert ordinary_composition.wait(3)
+        assert ordinary_published.wait(3), 'completed replacement was not delivered promptly'
     finally:
         worker.stopped.set()
         worker.publication_wake.set()
@@ -190,7 +196,22 @@ def test_requested_full_composition_wakes_fast_publication_once(monkeypatch, tmp
         if full_thread.ident is not None:
             full_thread.join(3)
     assert not fast_thread.is_alive() and not full_thread.is_alive()
-    assert len(wakes) == 1 and len(fast_calls) == 2
+    assert len(wakes) == 2 and len(fast_calls) == 3
+
+
+def test_waiting_for_a_prior_miss_loses_the_replacement_wake(monkeypatch, tmp_path):
+    import textwrap
+    source = textwrap.dedent(inspect.getsource(producer.Publisher.run_composition))
+    before = '                self.awaiting_composition.clear()\n                self.request_refresh()'
+    after = ('                if self.awaiting_composition.is_set():\n'
+             '                    self.awaiting_composition.clear()\n'
+             '                    self.request_refresh()')
+    assert source.count(before) == 1
+    changed = {}
+    exec(source.replace(before, after), producer.__dict__, changed)
+    monkeypatch.setattr(producer.Publisher, 'run_composition', changed['run_composition'])
+    with pytest.raises(AssertionError, match='fresh composition waited'):
+        test_full_composition_wakes_fast_publication_even_before_a_miss(monkeypatch, tmp_path, 'PUBLISHED')
 
 
 @pytest.mark.parametrize('alive', [False, True])

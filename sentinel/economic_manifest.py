@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '5b4d03c6cd42b3ab0fb63f16e9651ac8da5d1b8f6cf3ef602c99461acded2ad3'
+MANIFEST_SHA256 = 'b780be6857db27aa331c647223fd965fd46c8574d5b50f2d358e1a487a8b590b'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -383,6 +383,8 @@ def identity(*, schema):
                or _module_raw(installed))
         dependencies = local_imports(raw, module_name=installed)
         approved_edges = transition['dependencies'] if transition else value['dependencies'][name]
+        if name == close_feed_source_basis.MODULE and _sha(raw) == close_feed_source_basis.CONTENT_PROOF_COMPILER_SHA256:
+            approved_edges = sorted(set(approved_edges) | {'sentinel.feed.action_coverage_material'})
         if (name == 'sentinel.feed.operational_snapshot'
                 and _sha(raw) == SNAPSHOT_PRICE_COMPLETION_SHA256):
             approved_edges = sorted(set(approved_edges) | {

@@ -562,9 +562,11 @@ class Publisher:
                     published_expiry = datetime.fromisoformat(result['valid_until'])
                     remaining=(published_expiry-datetime.now(timezone.utc)).total_seconds()
                     delay=max(1,min(MAX_REFRESH_SECONDS,remaining-DEADLINE_SECONDS-REFRESH_MARGIN_SECONDS))
-                    if self.awaiting_composition.is_set():
-                        self.awaiting_composition.clear()
-                        self.request_refresh()
+                    # A fresh composition can replace an invalidated view
+                    # before the fast publisher has noticed that invalidation.
+                    # Wake on the committed replacement, not on a prior miss.
+                    self.awaiting_composition.clear()
+                    self.request_refresh()
                 elif result.get('outcome')=='SUPERSEDED':
                     delay=1
                 if result.get('outcome') in {'PUBLISHED','FAILED'}:
@@ -762,6 +764,10 @@ def read(database_url, *, display=False):
         elif finished >= value.valid_until:
             raise snapshots.SnapshotUnavailable('operational snapshot expired during read')
         panel = replace(panel, now=finished)
+        if display:
+            from sentinel.panel import freshness_diagnostics
+            freshness_diagnostics.report(panel, generated_at=value.generated_at,
+                valid_until=value.valid_until, head_changed=head_changed)
         return _with_activation_fee_wait(conn, panel, now=finished) if display else panel
     finally:
         conn.rollback()

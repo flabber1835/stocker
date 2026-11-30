@@ -506,6 +506,13 @@ def test_all_local_edges_have_explicit_economic_or_reviewed_port_ownership():
         current_edges = economic.local_imports(economic._module_raw(installed), module_name=installed)
         allowed_ports = set(ports) | set(migration['ports'])
         expected_edges = set(record.get('dependencies', edges))
+        if name == 'sentinel.feed.action_history':
+            from sentinel import close_feed_source_basis as read_basis
+            if hashlib.sha256(economic._module_raw(installed)).hexdigest() == read_basis.CONTENT_PROOF_COMPILER_SHA256:
+                helper = 'sentinel.feed.action_coverage_material'
+                assert hashlib.sha256(economic._module_raw(helper)).hexdigest() == read_basis.CONTENT_PROOF_HELPER_SHA256
+                expected_edges.add(helper)
+                allowed_ports.add(helper)
         if (name == 'sentinel.core.window_continuity'
                 and hashlib.sha256(economic._module_raw(installed)).hexdigest() ==
                 alpaca_coverage._root_cause_fixture()[name]['after_sha256']):
