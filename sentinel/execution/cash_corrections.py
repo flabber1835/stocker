@@ -252,7 +252,9 @@ def load(conn, pub, *, start, end, covered=None, records=None, selected_markers=
 
     if not feed_inputs.is_rolling(pub):
         return CashCorrectionView()
-    if covered is None:
+    if covered is None and records is None:
+        covered, records = action_history.coverage_and_records(conn, pub, start=start, end=end)
+    elif covered is None:
         covered = action_history.coverage(conn, pub, start=start, end=end)
     if covered is None:
         return CashCorrectionView()
@@ -274,13 +276,13 @@ def load(conn, pub, *, start, end, covered=None, records=None, selected_markers=
 
     def parent(version):
         if version not in cache:
-            row = conn.execute('SELECT c.payload,c.payload_sha256,p.evidence,r.receipt_sha256 '
+            row = conn.execute("SELECT c.payload,c.payload_sha256,p.evidence->'action_history',r.receipt_sha256,"
+                "p.evidence->'publication_validation'->'receipt_sha256' "
                 'FROM sentinel_action_coverage c JOIN sentinel_corpus_publications p ON p.version=c.publication_version '
                 'LEFT JOIN sentinel_publication_validation_receipts r ON r.publication_version=p.version '
                 'WHERE c.publication_version=%s', (version,)).fetchone()
             if (row is None or version <= boundary or digest(row[0]) != row[1]
-                    or row[2].get('action_history') != row[1] or not row[3]
-                    or row[2].get('publication_validation', {}).get('receipt_sha256') != row[3]):
+                    or row[2] != row[1] or not row[3] or row[4] != row[3]):
                 raise ValueError('CASH_CORRECTION_PARENT_AUTHORITY_UNAVAILABLE')
             cache[version] = row
         return cache[version]
@@ -318,12 +320,12 @@ def load(conn, pub, *, start, end, covered=None, records=None, selected_markers=
     return CashCorrectionView(tuple(additions))
 
 
-def action_view(conn, actions, *, start, end):
+def action_view(conn, actions, *, start, end, covered=None, records=None):
     """Wrap only an affected lookup; ordinary scalar and unsupported paths are unchanged."""
     if not any(getattr(item, 'action', None) == 'historycorrection'
                for item in getattr(actions, 'unresolved_events', ())):
         return actions
     from sentinel.execution import feed_inputs
     pub = feed_inputs.require_current(conn)
-    view = load(conn, pub, start=start, end=end)
+    view = load(conn, pub, start=start, end=end, covered=covered, records=records)
     return ClassifiedActions(actions, view) if view.additions else actions

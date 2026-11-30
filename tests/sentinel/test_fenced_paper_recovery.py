@@ -268,17 +268,29 @@ def test_receipt_requires_exact_installed_image_and_fenced_state(tmp_path, monke
         fenced.installation_receipt(**{**kwargs, "sha256": "0" * 64})
 
 
-def test_fenced_route_settles_ack_zero_three_native_fills_then_go_admits(
-        database, pg, fractional_recovery_case, monkeypatch):
-    """The retained CRL failure is recoverable without a second order POST."""
+@pytest.mark.parametrize("notional,average,prior_count,executions", [
+    pytest.param("1337.66", "335.82", 0, (
+        ("1", "335.82", "-335.82", 0),
+        ("1.983235066", "335.82", "-666.01", 3_003_000),
+        ("1", "335.82", "-335.82", 3_002_000),
+    ), id="crl-acknowledged"),
+    pytest.param("1330.97", "47.960539", 2, (
+        ("5", "47.99", "-239.95", 0), ("4", "47.99", "-191.96", 10_000),
+        ("8", "47.95", "-383.60", 1_000_000), ("6", "47.95", "-287.70", 1_500_000),
+        ("2", "47.93", "-95.86", 2_000_000),
+        ("1.751147267", "47.94", "-83.95", 3_104_769),
+        ("1", "47.94", "-47.94", 3_103_495),
+    ), id="via-durable-nine-shares"),
+])
+def test_fenced_route_settles_owned_native_fills_then_go_admits(
+        database, pg, fractional_recovery_case, monkeypatch, notional, average, prior_count, executions):
+    """Recover the retained PAPER order with one POST total while the kill switch is engaged."""
     f = fractional_recovery_case
-    command = replace(f.command, notional=Decimal("1337.66"))
+    command = replace(f.command, notional=Decimal(notional))
     asset_id = command.instrument.broker_id
-    f.venue.by_id[asset_id]["price"] = Decimal("335.82")
-    quantities = ("1", "1.983235066", "1")
-    posted_cash = ("-335.82", "-666.01", "-335.82")
-    cumulative = ("1", "2.983235066", "3.983235066")
-    remaining = ("2.983235066", "1", "0")
+    f.venue.by_id[asset_id]["price"] = Decimal(executions[0][1])
+    total = sum(Decimal(qty) for qty, *_ in executions)
+    debit = sum(Decimal(cash) for _, _, cash, _ in executions)
     with journal.writer_lock(database, recovery_only=True):
         broker_cash.record_plan_baseline(database,
             plan_id=f.plan.plan_id, decision_session=f.plan.decision_session,
@@ -286,31 +298,48 @@ def test_fenced_route_settles_ack_zero_three_native_fills_then_go_admits(
         journal.save_command(database, command)
         order = f.venue.post("https://paper-api.alpaca.markets/v2/orders", dict(
             type="market", time_in_force="day", side="buy", symbol=asset_id,
-            notional="1337.66", client_order_id=command.client_key,
+            notional=notional, client_order_id=command.client_key,
             order_class="simple", extended_hours=False)).payload
         prototype = f.venue.unpublished.pop()
-        order["filled_qty"] = "3.983235066"
-        order["filled_avg_price"] = "335.82"
-        f.venue.positions[asset_id] = Decimal("3.983235066")
-        f.venue.cash = Decimal("20000") - Decimal("1337.65")
         observed_at = f.clock.now()
-        times = (observed_at, observed_at + timedelta(seconds=3, milliseconds=3),
-                 observed_at + timedelta(seconds=3, milliseconds=2))
-        order["filled_at"] = times[-1].isoformat()
-        order["updated_at"] = order["filled_at"]
-        for index, (qty, cash, cum, leaves) in enumerate(
-                zip(quantities, posted_cash, cumulative, remaining, strict=True), 1):
+        terminal_at = (observed_at + timedelta(microseconds=executions[-1][3])).isoformat()
+        updated_at = terminal_at
+        if prior_count:
+            # The retail wire rounds the terminal fill up to a microsecond.
+            # The preceding economic partial arrives in the same update batch.
+            prefix = (observed_at + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%S")
+            terminal_at, updated_at = prefix + ".10349477Z", prefix + ".10487856Z"
+        cumulative = Decimal(0)
+        for index, (qty, price, cash, microseconds) in enumerate(executions, 1):
+            stamp = (observed_at + timedelta(microseconds=microseconds)).isoformat()
+            cumulative += Decimal(qty)
+            terminal = index == len(executions)
             f.venue.events.append(dict(prototype,
                 event_id=f"01J5R00000000000000000{index:03d}",
-                ref_id=str(UUID(int=100 + index)), qty=qty, net_amount=cash,
-                at=times[index - 1].isoformat(),
-                executed_at=times[index - 1].isoformat(),
+                ref_id=str(UUID(int=100 + index)), qty=qty, price=price, net_amount=cash,
+                at=stamp, executed_at=stamp,
                 details=dict(prototype["details"],
-                    execution_type="fill" if index == 3 else "partial_fill",
-                    order_status="filled" if index == 3 else "partially_filled",
-                    cum_qty=cum, leaves_qty=leaves)))
-    f.clock.instant += timedelta(seconds=4)
-    assert journal.load_commands(database, f.bound.identity)[0].filled_quantity == 0
+                    execution_type="fill" if terminal else "partial_fill",
+                    order_status="filled" if terminal else "partially_filled",
+                    cum_qty=str(cumulative), leaves_qty=str(total - cumulative))))
+            if index == prior_count:
+                order.update(status="partially_filled", filled_qty=str(cumulative),
+                             filled_at=None, filled_avg_price=price, updated_at=stamp)
+                f.clock.instant = observed_at + timedelta(milliseconds=50)
+                f.venue.positions[asset_id] = cumulative
+                f.venue.cash = Decimal("20000") - cumulative * Decimal(price)
+                assert asyncio.run(f.poll()).clean
+        order.update(status="filled", filled_qty=str(total), filled_avg_price=average,
+                     filled_at=terminal_at, updated_at=updated_at)
+        f.venue.positions[asset_id] = total
+        f.venue.cash = Decimal("20000") + debit
+    f.clock.instant = observed_at + timedelta(seconds=4)
+    previous, = journal.load_commands(database, f.bound.identity)
+    assert previous.filled_quantity == (Decimal(9) if prior_count else Decimal(0))
+    assert previous.state is (CommandState.PARTIALLY_FILLED if prior_count else CommandState.ACKNOWLEDGED)
+    fill_rows_sql = "SELECT fill_key,quantity,price,filled_at FROM sentinel_fills ORDER BY fill_key"
+    partial_fills = database.execute(fill_rows_sql).fetchall()
+    assert len(partial_fills) == prior_count
     with pytest.raises(runtime_admission.Refused,
                        match="RETAINED_ADMISSION_REQUIRES_COMMAND_RECONCILIATION"):
         runtime_admission._fence(database)
@@ -343,6 +372,10 @@ def test_fenced_route_settles_ack_zero_three_native_fills_then_go_admits(
 
     def guard(**_kwargs):
         async def check(grant, operation, result=None):
+            assert type(grant) is FencedPaperRecoveryGrant
+            assert grant.command_keys == (command.client_key,)
+            assert grant.command_order_ids == ((command.client_key, command.broker_order_id),)
+            assert authority_gate._authority_operation(grant, operation) == "SAFETY_READ"
             with psycopg.connect(pg.sync_dsn) as fresh:
                 fenced._validate_read(
                     fresh, grant, operation, result,
@@ -403,6 +436,18 @@ def test_fenced_route_settles_ack_zero_three_native_fills_then_go_admits(
                         lambda conn, *, operation, allow_continuity: check_backup(
                             conn, operation=operation, allow_continuity=allow_continuity,
                             calls=calls))
+    if prior_count:
+        # Restore the previous nearest-only rule against the identical wire data.
+        compare = fenced.fill_integrity.gross_matches_serialized_average
+        with monkeypatch.context() as previous_runtime:
+            previous_runtime.setattr(fenced.fill_integrity, "gross_matches_serialized_average",
+                lambda quantity, gross, price, broker=None: compare(quantity, gross, price))
+            with pytest.raises(fenced.FencedPaperRecoveryRefused, match="gross notional"):
+                asyncio.run(fenced.recover(**kwargs))
+        assert journal.load_commands(database, f.bound.identity) == (before_command,)
+        assert database.execute("SELECT COUNT(*) FROM sentinel_fills").fetchone()[0] == prior_count
+        assert f.venue.requests["POST /v2/orders"] == 1
+        calls.clear()
     result = asyncio.run(fenced.recover(**kwargs))
     assert calls == [False, True]
     assert result["status"] == "RECONCILED"
@@ -411,21 +456,26 @@ def test_fenced_route_settles_ack_zero_three_native_fills_then_go_admits(
     assert result["observation_id"] > 0
     settled, = journal.load_commands(database, f.bound.identity)
     assert settled.state is CommandState.FILLED
-    assert settled.filled_quantity == Decimal("3.983235066")
-    rows = database.execute(
-        "SELECT fill_key,quantity,price FROM sentinel_fills ORDER BY fill_key").fetchall()
-    assert len(rows) == 3 and all(len(row[0]) == 64 for row in rows)
-    assert sorted((qty, price) for _, qty, price in rows) == sorted(
-        (Decimal(qty), Decimal("335.82")) for qty in quantities)
+    assert settled.filled_quantity == total and settled.broker_order_id == command.broker_order_id
+    economics = fenced.fill_integrity.exact_fill_economics(database, settled)
+    assert economics.gross == sum(Decimal(qty) * Decimal(price) for qty, price, *_ in executions)
+    assert economics.cash == debit
+    rows = database.execute(fill_rows_sql).fetchall()
+    assert len(rows) == len(executions) and all(len(row[0]) == 64 for row in rows)
+    assert set(partial_fills) <= set(rows)
+    assert sorted(row[1:] for row in rows) == sorted(
+        (Decimal(qty), Decimal(price), observed_at + timedelta(microseconds=microseconds))
+        for qty, price, _, microseconds in executions)
     assert f.venue.requests["POST /v2/orders"] == 1
     runtime_admission._fence(database)
     calls.clear()
+    settled_requests = dict(f.venue.requests)
     replay = asyncio.run(fenced.recover(**kwargs))
     assert calls == [False, True]
     assert replay["status"] == "SKIPPED_CLEAN"
     assert replay["observation_id"] is None
-    assert database.execute("SELECT COUNT(*) FROM sentinel_fills").fetchone()[0] == 3
-    assert f.venue.requests["POST /v2/orders"] == 1
+    assert database.execute("SELECT COUNT(*) FROM sentinel_fills").fetchone()[0] == len(executions)
+    assert dict(f.venue.requests) == settled_requests
     # Legacy synthetic fingerprints can match cumulative economics yet must
     # never stand in for this current-plan native execution history.
     monkeypatch.setattr(fenced.fill_integrity, "exact_fill_economics",

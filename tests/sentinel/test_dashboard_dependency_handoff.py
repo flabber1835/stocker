@@ -105,7 +105,7 @@ def test_numeric_account_queries_never_plan_text_sequence_sort(operational):
     account(c)
     # Explain the actual runtime SQL constants, including the bounded append
     # query. Small private tables may legitimately choose a numeric Sort.
-    queries=[query for function in (deps.capture,deps.valuation_only_advance)
+    queries=[query for function in (deps.capture,deps._account_advance)
         for query in function.__code__.co_consts if isinstance(query,str)
         and 'FROM sentinel_broker_account_evidence' in query and 'ORDER BY' in query]
     assert len(queries)==3
@@ -494,9 +494,9 @@ def test_serialization_conflict_is_superseded_without_recording_failure(monkeypa
 @pytest.mark.parametrize('guard,change',[('counter','current[1] != prior[1] + 1'),
     ('cause','and proof[4:7] == (True, True, True)')])
 def test_executed_counter_and_cause_omission_falsifiers(operational,monkeypatch,guard,change):
-    source=textwrap.dedent(inspect.getsource(deps.valuation_only_advance));assert change in source
+    source=textwrap.dedent(inspect.getsource(deps._account_advance));assert change in source
     scope=dict(vars(deps));exec(source.replace(change,'False' if guard=='counter' else ''),scope)
-    monkeypatch.setattr(deps,'valuation_only_advance',scope['valuation_only_advance'])
+    monkeypatch.setattr(deps,'_account_advance',scope['_account_advance'])
     with pytest.raises(AssertionError):
         test_counterproof_refuses_every_unproved_native_change(operational,monkeypatch,
             'mixed' if guard=='counter' else 'identical_mixed')
@@ -629,11 +629,11 @@ def test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operati
 
 
 def test_removing_positive_equity_check_reuses_negative_valuation(operational, monkeypatch):
-    code = textwrap.dedent(inspect.getsource(deps.valuation_only_advance))
+    code = textwrap.dedent(inspect.getsource(deps._account_advance))
     check = 'proof[8:] != (True, True)'
     assert code.count(check) == 1
     scope = dict(vars(deps))
     exec(code.replace(check, 'proof[8] is not True'), scope)
-    monkeypatch.setattr(deps, 'valuation_only_advance', scope['valuation_only_advance'])
+    monkeypatch.setattr(deps, '_account_advance', scope['_account_advance'])
     with pytest.raises(AssertionError):
         test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operational, 'nonpositive')

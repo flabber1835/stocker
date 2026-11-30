@@ -153,7 +153,7 @@ async def recover_automated_paper_cycle(
         recovery_pin = None
         if dual_mode and feed_inputs.is_rolling(current):
             from sentinel import structural_verification
-            recovery_pin = proof_scope.enter_context(feed_inputs.pinned(conn, commit=False))
+            recovery_pin = proof_scope.enter_context(feed_inputs.pinned(conn, commit=False, reuse_owned=True))
             proof_scope.enter_context(structural_verification.callback(conn))
         # Recovery reads the command/expected book and corporate-action units.
         # Historical-only price evidence may be routed around, but an
@@ -166,13 +166,8 @@ async def recover_automated_paper_cycle(
             current_publication_version=current.version,
             automation_config_sha256=automation_config_sha256)
         try:
-            automated = require_current_authority(
-                conn, required_operation="AUTOMATION", **authority_kwargs)
             readable = require_current_authority(
-                conn, required_operation="EXECUTE_READ", **authority_kwargs)
-            if automated.certificate_sha256 != readable.certificate_sha256:
-                raise AuthorityRefused(
-                    "automation and recovery authority differ")
+                conn, required_operation=("AUTOMATION", "EXECUTE_READ"), **authority_kwargs)
         except AuthorityRefused:
             readable = require_observation_safety_authority(
                 conn, required_operation="SAFETY_READ",
@@ -282,7 +277,7 @@ async def recover_automated_paper_cycle(
                     f"informational PAPER recovery is blocked: {exc}") from exc
 
         from sentinel.execution import action_reads
-        with action_reads.read_scope(conn, recovery_pin) as history:
+        with action_reads.read_scope(conn, recovery_pin, recovery=True) as history:
             actions = _action_lookup(conn, state, clock().date(), history)
             target_actions = None
             observation_target_actions = None

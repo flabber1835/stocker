@@ -171,7 +171,9 @@ def test_current_strategy_and_reviewed_operation_read_contributions_remain_exact
     feed = 'sentinel.execution.feed_actions'
     reconcile = 'sentinel.execution.reconcile'
     assert contributions[feed] == profile['input_compilers'][feed]
-    assert contributions[reconcile] == sha(current(reconcile))
+    previous = alpaca_coverage.before_opening_refusal(current(reconcile))
+    assert current(reconcile) != previous
+    assert contributions[reconcile] == sha(previous)
     assert digest(production_strategy()[1]) != HISTORICAL_STRATEGY
 
 

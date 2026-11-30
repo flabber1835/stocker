@@ -476,14 +476,9 @@ async def prepare_paper_plan(*, conn, broker: ExecutionBroker, base_url: str,
                 current_publication_version=pinned.version,
                 automation_config_sha256=automation_config_sha256)
             if automation_grant is not None:
-                automation_certificate = require_current_authority(
-                    conn, required_operation="AUTOMATION", **authority_kwargs)
                 certificate = require_current_authority(
-                    conn, required_operation="PREPARE_READ", **authority_kwargs)
-                if (automation_certificate.certificate_sha256
-                        != certificate.certificate_sha256
-                        or automation_grant.certificate_sha256
-                        != certificate.certificate_sha256):
+                    conn, required_operation=("AUTOMATION", "PREPARE_READ"), **authority_kwargs)
+                if automation_grant.certificate_sha256 != certificate.certificate_sha256:
                     raise PaperActivationRefused(
                         "automation preparation grant and signed authority "
                         "do not match")

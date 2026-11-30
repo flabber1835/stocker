@@ -1451,7 +1451,9 @@ def _latest_automation_cycle(conn, *, generation: int | None = None) -> dict | N
         "completed_at": _utc(completed_at),
     }
     if (str(state) in {"DISCOVERED", "EXECUTING", "RECONCILING"}
-            or (str(state) == "RETRY_WAIT" and failure_code == "PreflightPublicationPinUnavailable")):
+            or (str(state) == "RETRY_WAIT" and (
+                failure_code == "PreflightPublicationPinUnavailable"
+                or plan_id and not failure_code and not failure_detail and value["retry_phase"] == "RECOVER"))):
         value["observation_callback"] = _broker_callback(conn, str(cycle_id), str(state))
     if str(state) == "DISCOVERED":
         callback = _observation_recovery(value)
@@ -1470,7 +1472,10 @@ def _broker_callback(conn, cycle_id: str, state: str) -> dict | None:
 def _automation_cycle_events(conn, cycle_id: str) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT from_state,to_state,detail,at"
+            "SELECT from_state,to_state,"
+            " CASE WHEN (from_state,to_state) IN "
+            " (('PLAN_READY','WAITING_OPEN'),('EXECUTING','RECONCILING'))"
+            " THEN detail ELSE '{}'::jsonb END,at"
             " FROM sentinel_automation_cycle_events"
             " WHERE cycle_id=%s ORDER BY seq", (cycle_id,))
         rows = cur.fetchall()
@@ -1989,8 +1994,21 @@ def _matched_market_order_wait(conn, *, account, cycle, now, trading_row=None, p
                 or any(diagnostic.get(field) != [] for field in (
                     "unresolved", "foreign_orders", "foreign_positions"))):
             return None
-    proof = account_status.recorded_market_working(
-        conn, account=account, now=now, plan_id=cycle.get("plan_id"))
+    from sentinel.execution import observed_dollar_hold
+    receipt = (account.get("flags") or {}).get(account_status.RESERVATION_FLAG)
+    if isinstance(receipt, dict) and receipt.get("schema") == observed_dollar_hold.SCHEMA:
+        binding = account_status._bound(conn)
+        if (not binding or binding[2] != account.get("account_id")
+                or receipt.get("plan_id") != cycle.get("plan_id")):
+            return None
+        hold = observed_dollar_hold.verify(conn, binding, receipt, account["cash"],
+            account["buying_power"], account["observed_at"], now)
+        if hold is None:
+            return None
+        proof = {"orders": receipt["working"], "valid_until": datetime.fromisoformat(hold["valid_until"])}
+    else:
+        proof = account_status.recorded_market_working(
+            conn, account=account, now=now, plan_id=cycle.get("plan_id"))
     if proof is None:
         return None
     orders = proof["orders"]
@@ -2049,7 +2067,7 @@ def _matched_market_order_wait(conn, *, account, cycle, now, trading_row=None, p
         return None
     boundary = min(deadline, closed, proof["valid_until"], _account_valid_until(observed),
                    current.valid_until)
-    if has_sales:
+    if state == "RETRY_WAIT" and failure is None:
         boundary = min(boundary, datetime.fromisoformat(diagnostic["observed_at"]) + timedelta(seconds=60))
     if now >= boundary:
         return None

@@ -3,14 +3,19 @@ from tools.sentinel_rolling_storage_falsifiers import main
 
 MUTANTS = {
     "read_only_snapshot": (
-        "sentinel.feed.rolling_go_inputs", '    binding = snapshots._bound(conn, pub)',
-        '    require_schemas(conn)\n    binding = snapshots._bound(conn, pub)',
+        "sentinel.feed.rolling_go_inputs", '    snapshot = _assessment_snapshot(conn, pub)',
+        '    conn.commit()\n    snapshot = _assessment_snapshot(conn, pub)',
         "test_readiness_reads_snapshot_without_legacy_tables"),
+    "lost_assessment_snapshot": (
+        "sentinel.feed.rolling_go_inputs", "if _assessment_snapshot(conn, pub) != snapshot:", "if False:",
+        "test_readiness_authenticates_one_binding_per_owned_readonly_snapshot"),
     "existing_book": (
         "sentinel.feed.rolling_go_inputs", "        require_first_deployment(conn)", "        pass",
         "test_failed_attempt_book_is_preserved_and_not_adopted"),
     "caller_target": (
-        "sentinel.feed.rolling_go_inputs", "if target_session != snapshots.source_final_session():", "if False:",
+        "sentinel.feed.rolling_go_inputs",
+        'if target_session != snapshots.source_final_session():\n            raise RollingGoRefused("ROLLING_SOURCE_FINAL_TARGET_CHANGED")',
+        'pass',
         "test_source_final_target_cannot_be_selected_by_caller"),
     "strategy_request": (
         "sentinel.feed.rolling_go_inputs", 'if request["strategy_sha256"] != digest(strategy):', 'if False:',

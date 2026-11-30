@@ -97,6 +97,8 @@ function dashboardRequests() {
   };
 }
 
+class ExpiredDashboardDocument extends Error {}
+
 function currentDocument(html, status, response, started) {
   if (typeof html !== "string" || html.length > 2097152) {
     throw new Error("Dashboard response exceeds its document bound");
@@ -117,8 +119,14 @@ function currentDocument(html, status, response, started) {
       !Number.isFinite(nextAge) || !Number.isFinite(nextBudget) ||
       !Number.isFinite(roundTrip) || roundTrip < 0 ||
       nextBudget <= 0 || nextBudget > __MAX_AGE_MS__ ||
-      serverTime < generation || nextAge < 0 || nextAge >= nextBudget) {
-    throw new Error("Dashboard response is incomplete or expired");
+      serverTime < generation || nextAge < 0) {
+    throw new Error("Dashboard response is incomplete");
+  }
+  if (nextAge >= nextBudget) {
+    if (serverTime - generation >= nextBudget) {
+      throw new Error("Dashboard evidence was already stale at the server");
+    }
+    throw new ExpiredDashboardDocument("Dashboard evidence expired during delivery");
   }
   next.sentinelClock = {generation:generation, budget:nextBudget, age:nextAge, tick:tick};
   return next;

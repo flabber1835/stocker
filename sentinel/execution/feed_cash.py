@@ -17,12 +17,11 @@ class SnapshotCashInputs:
         if str(through) > self.pub.window_end:
             raise feed_inputs.ExecutionInputsRefused("ROLLING_DIVIDEND_HISTORY_UNAVAILABLE")
         try:
-            covered = action_history.coverage(self.conn, self.pub, start=first, end=through)
+            covered, self.retained = action_history.coverage_and_records(self.conn, self.pub,
+                start=first, end=through, record_start=first - timedelta(days=1))
         except feed_inputs.ExecutionInputsRefused as exc:
             raise feed_inputs.ExecutionInputsRefused("ROLLING_DIVIDEND_HISTORY_UNAVAILABLE") from exc
         if covered is not None:
-            self.retained = action_history.records(self.conn, version=self.pub.version,
-                start=first - timedelta(days=1), end=through)
             from sentinel.execution.cash_corrections import load
             corrections = load(self.conn, self.pub,
                 start=first - timedelta(days=1), end=through,
@@ -112,13 +111,13 @@ class SnapshotCashInputs:
         day = date.fromisoformat(str(wanted))
         key = day.isoformat()
         if key not in self._retained_cache:
-            records = action_history.records(self.conn, version=self.pub.version,
-                start=day - timedelta(days=1), end=day)
+            covered, records = action_history.coverage_and_records(self.conn, self.pub,
+                start=day - timedelta(days=1), end=day, coverage_only_if_records=True)
             original = records.get(key)
             if original is not None:
                 from sentinel.execution.cash_corrections import load
                 corrections = load(self.conn, self.pub,
-                    start=day - timedelta(days=1), end=day, records=records)
+                    start=day - timedelta(days=1), end=day, covered=covered, records=records)
                 original = corrections.material(day, original)
             self._retained_cache[key] = original
         return self._retained_cache[key]

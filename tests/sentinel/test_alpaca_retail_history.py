@@ -68,6 +68,36 @@ async def read(client, **kwargs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('environment,changes,ready', [
+    (TradingEnvironment.PAPER, {}, True),
+    (TradingEnvironment.PAPER, {'leaves_qty': '0.9'}, False),
+    (TradingEnvironment.PAPER, {'cum_qty': '27.751147267'}, False),
+    (TradingEnvironment.PAPER, {'type': 'fill'}, False),
+    (TradingEnvironment.PAPER, {'transaction_time': '2026-10-15T13:30:22.104879Z'}, False),
+    (TradingEnvironment.LIVE, {}, False),
+])
+async def test_partial_activity_timestamp_after_terminal_execution_requires_sequence_proof(
+        environment, changes, ready):
+    exact = order(filled_qty='27.751147267', filled_avg_price='47.960539',
+                  side='buy', type='market', time_in_force='day', notional='1330.97', status='filled',
+                  filled_at='2026-10-15T13:30:22.10349477Z', updated_at='2026-10-15T13:30:22.10487856Z')
+    prior = fill('partial', qty='1.751147267', price='47.94', cum_qty='26.751147267',
+                 leaves_qty='1', order_status='partially_filled', type='partial_fill',
+                 transaction_time='2026-10-15T13:30:22.104769Z')
+    last = fill('terminal', qty='1', price='47.94', type='fill',
+                transaction_time='2026-10-15T13:30:22.103495Z')
+    client = Client([[last, {**prior, **changes}]], exact_order=exact)
+    client.subject = subject(environment)
+    batch = await read(client)
+    assert batch.projection_ready is ready
+    if ready:
+        assert len(batch.fills) == 2
+        assert batch.fills[1].executed_at.microsecond == 104769
+    else:
+        assert 'FILL_FOLLOWS_ORDER_FILL' in {row.reason_code for row in batch.quarantines}
+
+
+@pytest.mark.asyncio
 async def test_tied_times_full_page_and_empty_terminal_page_are_bounded():
     client = Client([[cash("one"), cash("two")], []])
     batch = await read(client, limits=HistoryLimits(page_size=2))

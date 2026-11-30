@@ -264,7 +264,7 @@ def _backfill_predecessors(*, active, order, command, event, trade_history, obse
             gross += Fraction(added.quantity) * Fraction(added.price)
         if (quantity != Fraction(command.filled_quantity)
                 or quantity and not fill_integrity.gross_matches_serialized_average(
-                    quantity, gross, command.filled_average_price)):
+                    quantity, gross, command.filled_average_price, command.identity.deployment.broker)):
             continue
         candidate = {journal.fill_fingerprint(fill): fill for fill in current.values()}
         if not active.keys() <= candidate.keys():
@@ -275,7 +275,8 @@ def _backfill_predecessors(*, active, order, command, event, trade_history, obse
     if described is None:
         raise TradeAmendmentRefused("predecessor replay omitted the last proved owned fill state")
     fill_integrity._validate_fill_set(described.values(), {order.broker_order_id: before},
-        observed_at=observed_at, history_complete=True, position_leading_order_ids=())
+        observed_at=observed_at, history_complete=True, position_leading_order_ids=(),
+        broker=command.identity.deployment.broker)
     found = []
     for key, fill in described.items():
         old = active.get(key)
@@ -465,7 +466,7 @@ async def apply(conn, *, broker_adapter, broker, account_id, amendments, trade_h
                          filled_average_price=command.filled_average_price)
         fill_integrity._validate_fill_set(
             active.values(), {order_id: before}, observed_at=lookup.request_completed_at,
-            history_complete=True, position_leading_order_ids=())
+            history_complete=True, position_leading_order_ids=(), broker=broker)
         publications = _order_publications(conn, active=active, order=order, group=group,
             trade_history=trade_history, trade_publications=trade_publications,
             prior_event_id=prior_event_id, observed_at=lookup.request_completed_at)
@@ -491,7 +492,7 @@ async def apply(conn, *, broker_adapter, broker, account_id, amendments, trade_h
             fill_integrity._validate_fill_set(
                 active.values(), {order_id: order},
                 observed_at=lookup.request_completed_at, history_complete=True,
-                position_leading_order_ids=())
+                position_leading_order_ids=(), broker=broker)
         except ValueError as exc:
             raise TradeAmendmentPending(f"amended executions await concordant exact order: {exc}") from exc
         writes.append((command, projected, group, replacements))

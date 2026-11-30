@@ -140,8 +140,7 @@ def bound_reader(monkeypatch, w, change=None):
                 return Rows([(0,)])
             assert 'WHERE c.publication_version=%s' in query
             value = self.parents[args[0]]
-            return Rows([(value, digest(value), {'action_history': digest(value),
-                'publication_validation': {'receipt_sha256': 'a' * 64}}, 'a' * 64)])
+            return Rows([(value, digest(value), digest(value), 'a' * 64, 'a' * 64)])
     monkeypatch.setattr(feed_inputs, 'is_rolling', lambda value: True)
     monkeypatch.setattr(feed_inputs, 'require_current', lambda conn: pub)
     monkeypatch.setattr(publication, '_verify_receipt_chain',
@@ -284,8 +283,7 @@ def cash_source(monkeypatch, witness):
     refs = SimpleNamespace(tickers=identities, projection=SimpleNamespace(alias_rows=[]),
         resolver=IdentityResolver(listings_from_rows(identities)))
     monkeypatch.setattr(feed_inputs, 'references', lambda conn, pub: refs)
-    monkeypatch.setattr(action_history, 'coverage', lambda *args, **kwargs: {'test': True})
-    monkeypatch.setattr(action_history, 'records', lambda *args, **kwargs: {DAY: witness['old_day']})
+    monkeypatch.setattr(action_history, 'coverage_and_records', lambda *args, **kwargs: ({'test': True}, {DAY: witness['old_day']}))
     monkeypatch.setattr(cc, 'load', lambda *args, **kwargs: cc.CashCorrectionView((addition,)))
     pub = SimpleNamespace(window_end='2026-10-30', version=11,
                           to_dict=lambda: {'version': 11})

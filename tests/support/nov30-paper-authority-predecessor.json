@@ -1,0 +1,84 @@
+{
+  "predecessor": "491a885af0042609c04504727f37ec35be1c2a19",
+  "modules": {
+    "paper/execution.py": {
+      "before": "cf81eded47bc7190e3ae3b3d2fd876005209a76cdfb79deba8ab494cfee57540",
+      "after": "fcf719aab714c96686e98d59600ce4908613fcbe72530b69550986fc49a67b9c",
+      "edits": [
+        [
+          364,
+          366,
+          "            if isinstance(grant, AutomationExecutionGrant):\n                automation_certificate = require_current_authority(\n                    conn, required_operation=\"AUTOMATION\", **authority_kwargs)\n"
+        ],
+        [
+          367,
+          368,
+          "                conn, required_operation=\"EXECUTE_READ\", **authority_kwargs)\n"
+        ],
+        [
+          369,
+          370,
+          "                    and (automation_certificate.certificate_sha256\n                         != certificate.certificate_sha256\n                         or grant.certificate_sha256\n                         != certificate.certificate_sha256)):\n"
+        ]
+      ]
+    },
+    "paper/preparation.py": {
+      "before": "f2b46b1670fcd15f7cbfa10f4fe41f6b4b47313c3106d607e32c1ecf74178fe7",
+      "after": "20263e5ea3c97b304f70ddc5ced1034adfcd9a73a7d686ae4a9513320f6c866b",
+      "edits": [
+        [
+          478,
+          478,
+          "                automation_certificate = require_current_authority(\n                    conn, required_operation=\"AUTOMATION\", **authority_kwargs)\n"
+        ],
+        [
+          479,
+          481,
+          "                    conn, required_operation=\"PREPARE_READ\", **authority_kwargs)\n                if (automation_certificate.certificate_sha256\n                        != certificate.certificate_sha256\n                        or automation_grant.certificate_sha256\n                        != certificate.certificate_sha256):\n"
+        ]
+      ]
+    },
+    "paper/recovery.py": {
+      "before": "8d17c79e50c11eb90697bdc10798234e56f10b10b3ddcdcecb2170b26056071c",
+      "after": "16354cda3317ea9b36fcb677dde031c1788bfe980bd71f3dd643bfb09277ecd1",
+      "edits": [
+        [
+          155,
+          156,
+          "            recovery_pin = proof_scope.enter_context(feed_inputs.pinned(conn, commit=False))\n"
+        ],
+        [
+          168,
+          168,
+          "            automated = require_current_authority(\n                conn, required_operation=\"AUTOMATION\", **authority_kwargs)\n"
+        ],
+        [
+          169,
+          170,
+          "                conn, required_operation=\"EXECUTE_READ\", **authority_kwargs)\n            if automated.certificate_sha256 != readable.certificate_sha256:\n                raise AuthorityRefused(\n                    \"automation and recovery authority differ\")\n"
+        ],
+        [
+          279,
+          280,
+          "        with action_reads.read_scope(conn, recovery_pin) as history:\n"
+        ]
+      ]
+    },
+    "paper/validation.py": {
+      "before": "16f154d04a750e59f0816f954140d2aadf651def44389765d2b53fe0bc31c1dd",
+      "after": "6e9a7e8121021606f29db83df3e3cfdca645a1a737a589fc3465164e95fab356",
+      "edits": [
+        [
+          179,
+          196,
+          "    control = automation_store.load_control(conn)\n    if not control.enabled or control.kill_switch_engaged:\n        raise PaperActivationRefused(\n            \"automation is disabled or its kill switch is engaged\")\n    bound = control.binding\n    if bound is None:\n        raise PaperActivationRefused(\"automation control has no durable binding\")\n    expected = (\n        grant.broker_account_id, grant.takeover_epoch,\n        grant.rollout_mode, grant.rollout_version,\n        grant.certificate_sha256, grant.control_generation,\n    )\n    actual = (\n        bound.broker_account_id, bound.takeover_epoch,\n        bound.rollout_mode, bound.rollout_version,\n        bound.certificate_sha256, control.generation,\n    )\n    if (actual != expected\n            or grant.config_sha256 is not None and grant.config_sha256 != bound.config_sha256):\n        raise PaperActivationRefused(\n            \"automation grant does not match durable control authority\")\n"
+        ],
+        [
+          201,
+          202,
+          "    automation_store.require_leader(conn, permit)\n"
+        ]
+      ]
+    }
+  }
+}

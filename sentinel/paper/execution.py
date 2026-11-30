@@ -362,16 +362,12 @@ async def _execute_current_paper_plan(
                 paper_base_url=base_url,
                 current_publication_version=pinned.version,
                 automation_config_sha256=automation_config_sha256)
-            if isinstance(grant, AutomationExecutionGrant):
-                automation_certificate = require_current_authority(
-                    conn, required_operation="AUTOMATION", **authority_kwargs)
+            required_operation = (("AUTOMATION", "EXECUTE_READ")
+                                  if isinstance(grant, AutomationExecutionGrant) else "EXECUTE_READ")
             certificate = require_current_authority(
-                conn, required_operation="EXECUTE_READ", **authority_kwargs)
+                conn, required_operation=required_operation, **authority_kwargs)
             if (isinstance(grant, AutomationExecutionGrant)
-                    and (automation_certificate.certificate_sha256
-                         != certificate.certificate_sha256
-                         or grant.certificate_sha256
-                         != certificate.certificate_sha256)):
+                    and grant.certificate_sha256 != certificate.certificate_sha256):
                 raise PaperActivationRefused(
                     "automation grant and signed execution authority differ")
             if (rollout.mode is RolloutMode.CONTROLLER

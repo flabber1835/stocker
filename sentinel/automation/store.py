@@ -524,7 +524,10 @@ def require_leader(conn, permit: LeaderPermit) -> LeaderPermit:
     return require_leader_with_control(conn, permit)[0]
 
 
-def require_leader_with_control(conn, permit: LeaderPermit) -> tuple[LeaderPermit, AutomationControl]:
+def require_leader_with_control(
+        conn, permit: LeaderPermit, *,
+        validate_control: Callable[[AutomationControl], None] | None = None
+        ) -> tuple[LeaderPermit, AutomationControl]:
     """Fresh database-time fence and validated control with no surviving read transaction.
 
     Callers use the returned permit only as a proof. Mutating store operations
@@ -534,6 +537,8 @@ def require_leader_with_control(conn, permit: LeaderPermit) -> tuple[LeaderPermi
     """
     try:
         control = load_control(conn)
+        if validate_control is not None:
+            validate_control(control)
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT l.acquired_at,l.expires_at"

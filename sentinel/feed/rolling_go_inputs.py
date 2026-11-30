@@ -106,10 +106,33 @@ def assessment(conn, pub, *, now=None):
     return _assess(conn, pub, target=snapshots.source_final_session(instant), summary_only=True)[2]
 
 
+def _assessment_snapshot(conn, pub):
+    """Recognize only the owning reader's exact stable PostgreSQL transaction."""
+    from sentinel.feed import readiness_scope
+    pin = readiness_scope.capture(conn)
+    if pin is None or pin.owner is not conn or pin.publication_object.version != pub.version:
+        return None
+    snapshot = conn.execute(
+        "SELECT transaction_timestamp(),pg_current_snapshot()::text,current_user "
+        "WHERE current_setting('transaction_read_only')='on' "
+        "AND current_setting('transaction_isolation') IN ('repeatable read','serializable') "
+        "AND current_setting('session_replication_role')='origin' "
+        "AND pg_current_xact_id_if_assigned() IS NULL AND pg_my_temp_schema()=0 "
+        "AND current_schemas(true)=ARRAY['pg_catalog','public']::name[]").fetchone()
+    if snapshot is None:
+        return None
+    readiness_scope.require_owned_publication(conn, pub)
+    return id(pin), snapshot
+
+
 def _assess(conn, pub, *, target, summary_only=False):
     from sentinel.feed import readiness_scope
     readiness_scope.require(conn)
-    binding = snapshots._bound(conn, pub)
+    snapshot = _assessment_snapshot(conn, pub)
+    if snapshot is None:
+        binding = snapshots._bound(conn, pub)
+    else:
+        binding, manifest = snapshots._bound_and_manifest(conn, pub)
     snapshots.require_supersession(conn, pub)
     _, strategy = production_strategy()
     request = rolling_jobs.status(conn, binding["job_id"])["request"]
@@ -120,14 +143,25 @@ def _assess(conn, pub, *, target, summary_only=False):
             retained_strategy = retained_publication_strategy(conn, pub)
             if retained_strategy is None or request["strategy_sha256"] != digest(retained_strategy):
                 raise RollingGoRefused("ROLLING_DATA_GENERATION_STRATEGY_ADMISSION_REQUIRED")
-    return _assess_material(conn,pub,target=target,summary_only=summary_only)
+    if snapshot is None:
+        return _assess_material(conn, pub, target=target, summary_only=summary_only)
+    result = _material_report(conn, pub, binding, target=target, summary_only=summary_only,
+                              provider=manifest.provider)
+    if _assessment_snapshot(conn, pub) != snapshot:
+        raise publication.CorpusIncoherent('READINESS_ASSESSMENT_SNAPSHOT_CHANGED')
+    return result
 
 
 def _assess_material(conn, pub, *, target, summary_only=False):
     """Data-only evidence; acquisition strategy does not define source facts."""
     from sentinel.feed import readiness_scope
     readiness_scope.require(conn)
-    binding = snapshots._bound(conn,pub)
+    binding = snapshots._bound(conn, pub)
+    return _material_report(conn, pub, binding, target=target, summary_only=summary_only)
+
+
+def _material_report(conn, pub, binding, *, target, summary_only, provider=None):
+    from sentinel.feed import readiness_scope
     if publication.chain_gaps(conn):
         raise RollingGoRefused("ROLLING_PUBLICATION_CHAIN_GAP")
     reader = readiness_inputs if summary_only else cold_start_inputs
@@ -163,9 +197,10 @@ def _assess_material(conn, pub, *, target, summary_only=False):
         share = summary.warmup_positive[name] / total if total else 0
         report.add("rolling warmup " + name, PASS if share >= .9 else FAIL,
                    "positive canonical domain coverage over the complete warmup", share)
-    from sentinel.feed import rolling_store
-    manifest = rolling_store.manifest(conn, binding["candidate_id"])
-    if manifest.provider == "ALPACA_OPENFIGI":
+    if provider is None:
+        from sentinel.feed import rolling_store
+        provider = rolling_store.manifest(conn, binding["candidate_id"]).provider
+    if provider == "ALPACA_OPENFIGI":
         report.add("rolling issuer references", PASS,
                    "Alpaca asset IDs and OpenFIGI ordinary-equity admission; no issuer-family claim")
     else:

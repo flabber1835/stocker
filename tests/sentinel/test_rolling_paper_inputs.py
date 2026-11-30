@@ -519,7 +519,14 @@ def test_full_exit_recovers_the_eleventh_order_before_buy_cutoff(
             self.now = now
             for order_id, order in self.orders.items():
                 if order['status'] == 'new':
+                    if (starting_exposure == '0.55' and order['side'] == 'sell'
+                            and not getattr(self, 'split_sale', None)):
+                        self.split_sale = order_id
+                        self.fill(order_id, quantity='2', price=str(self.prices[order['symbol']] + Decimal('.01')))
                     self.fill(order_id)
+                    if order_id == getattr(self, 'split_sale', None):
+                        average = Decimal(order['filled_avg_price'])
+                        order['filled_avg_price'] = str(average.quantize(Decimal('.000001'), rounding=ROUND_DOWN))
 
         def evidence(self):
             return self.requests, self.positions
@@ -722,6 +729,14 @@ def test_full_exit_recovers_the_eleventh_order_before_buy_cutoff(
     assert [request['body']['side'] for request in accepted] == ['sell'] * 20 + ['buy']
     assert len({request['body']['client_order_id'] for request in accepted}) == 21
     assert positions['BIL'] > starting_bil and all(not positions[ticker] for ticker in held.values())
+    if starting_exposure == '0.55':
+        split, = conn.execute(
+            "SELECT c.filled_average_price, sum(f.quantity * f.price), sum(f.quantity) "
+            "FROM sentinel_commands c JOIN sentinel_fills f ON f.client_key=c.client_key "
+            "WHERE c.plan_id=%s AND c.side='SELL' GROUP BY c.client_key "
+            "HAVING count(DISTINCT f.price)=2", (plan.plan_id,)).fetchall()
+        reported, gross, quantity = map(Fraction, split)
+        assert Fraction(5, 10_000_000) < gross/quantity - reported < Fraction(1, 1_000_000)
     assert any(request['path'].endswith(':by_client_order_id')
                and request['params'].get('client_order_id') == uncertain.client_key
                for request in requests)
@@ -1279,6 +1294,20 @@ def test_automation_refresh_consumes_current_shadow_without_acquisition(conn, pu
     monkeypatch.setattr(automation_runtime.schedule, "for_clock",
         lambda *_: SimpleNamespace(decision_session=date.fromisoformat(DAY)))
     assert asyncio.run(runtime._fenced_data_wake(conn)) is not None
+
+
+def test_coherence_authenticates_current_snapshot_once_and_still_detects_gaps(monkeypatch):
+    pub = SimpleNamespace(evidence={"rolling_snapshot": {}}, version=1)
+    calls = []
+    monkeypatch.setattr(snapshots, "_current", lambda conn: pub)
+    monkeypatch.setattr(snapshots, "_bound", lambda conn, current: calls.append(current))
+    monkeypatch.setattr(feed_inputs.publication, "chain_gaps", lambda conn: [])
+    feed_inputs.coherent(object())
+    assert calls == [pub]
+    monkeypatch.setattr(feed_inputs.publication, "chain_gaps", lambda conn: [1])
+    with pytest.raises(feed_inputs.ExecutionInputsRefused, match="CHAIN_GAP"):
+        feed_inputs.coherent(object())
+    assert calls == [pub, pub]
 
 
 def test_fresh_broker_guard_rechecks_snapshot_receipt_after_read(conn, gateway):

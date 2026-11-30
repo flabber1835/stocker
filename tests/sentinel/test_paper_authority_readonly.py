@@ -154,14 +154,15 @@ def test_readonly_check_still_refuses_a_fresh_kill(guarded_writer):
         check(grant, BrokerOperation.IDENTIFY_ACCOUNT, None)
 
 
-def test_scoped_execute_reads_keep_fresh_kill_account_and_mutation_checks(guarded_writer, monkeypatch):
+@pytest.mark.parametrize('scope', ['EXECUTE', 'RECOVER'])
+def test_scoped_reads_keep_fresh_kill_account_and_mutation_checks(guarded_writer, monkeypatch, scope):
     from dataclasses import replace
     from sentinel.feed import broker_read_material
 
     conn, service_grant, arguments, _ = guarded_writer
     conn.rollback()
     permit = store.acquire_lease(conn, holder_id=service_grant.holder_id, lease_seconds=120)
-    grant = replace(service_grant, operation_scope='EXECUTE')
+    grant = replace(service_grant, operation_scope=scope)
     seen = []
 
     def validate(fresh, current, operation, result, strategy):
@@ -175,12 +176,13 @@ def test_scoped_execute_reads_keep_fresh_kill_account_and_mutation_checks(guarde
     check(grant, BrokerOperation.IDENTIFY_ACCOUNT, None)
     with pytest.raises(AuthorityRefused, match='account does not match'):
         check(grant, BrokerOperation.IDENTIFY_ACCOUNT, BrokerAccountIdentity('alpaca', 'OTHER'))
-    check(grant, BrokerOperation.SUBMIT, None)
+    mutation = BrokerOperation.SUBMIT if scope == 'EXECUTE' else BrokerOperation.CANCEL
+    check(grant, mutation, None)
     store.engage_kill(conn, actor='fixture', reason='revoke scoped reads')
     with pytest.raises(StaleLeaderRefused):
         check(grant, BrokerOperation.IDENTIFY_ACCOUNT, None)
     assert seen == [(BrokerOperation.IDENTIFY_ACCOUNT, True)] * 2 + [
-        (BrokerOperation.SUBMIT, False), (BrokerOperation.IDENTIFY_ACCOUNT, True)]
+        (mutation, False), (BrokerOperation.IDENTIFY_ACCOUNT, True)]
 
 
 def test_authority_connection_is_really_readonly_and_errors_are_not_permission(guarded_writer):

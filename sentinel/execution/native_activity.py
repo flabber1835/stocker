@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any, Literal, Mapping
@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from sentinel.execution.broker_cash import BrokerCashActivity
 from sentinel.execution.contract import Side
+from sentinel.execution.identity import ALPACA_PAPER_BROKER
 
 
 class NativeActivityRefused(ValueError):
@@ -215,7 +216,35 @@ def _account(payload: Mapping, account_id: str) -> None:
         raise NativeActivityRefused("CROSS_ACCOUNT_NATIVE_EVIDENCE")
 
 
-def _fill(payload: dict, order: Mapping | None, account_id: str) -> NativeFill:
+def activity_clock_ceiling(raw):
+    """Compare nanosecond order times against microsecond activity timestamps."""
+    stamp = aware_time(raw)
+    fraction = re.search(r"\.(\d+)(?:Z|[+-]\d\d:\d\d)$", raw) if isinstance(raw, str) else None
+    if fraction and any(c != "0" for c in fraction[1][6:]):
+        return stamp + timedelta(microseconds=1)
+    return stamp
+
+
+def _earlier_paper_partial(payload, order, *, quantity, filled, executed):
+    """The cumulative sequence can precede the terminal fill within its update."""
+    if (order.get("status") != "filled" or order.get("side") != "buy"
+            or order.get("notional") is None or order.get("qty") is not None
+            or order.get("type") != "market" or order.get("time_in_force") != "day"
+            or payload.get("type") != "partial_fill" or payload.get("order_status") != "partially_filled"
+            or not order.get("updated_at")):
+        return False
+    filled_at = aware_time(order["filled_at"])
+    updated_at = aware_time(order["updated_at"])
+    if (filled_at.replace(microsecond=0) != updated_at.replace(microsecond=0)
+            or not filled_at < executed <= updated_at):
+        return False
+    _decimal(order["notional"], positive=True)
+    cumulative = _decimal(payload.get("cum_qty"), positive=True)
+    remaining = _decimal(payload.get("leaves_qty"), positive=True)
+    return quantity <= cumulative and Fraction(cumulative) + Fraction(remaining) == Fraction(filled)
+
+
+def _fill(payload: dict, order: Mapping | None, account_id: str, broker) -> NativeFill:
     order_id = _uuid(payload.get("order_id"), "INVALID_NATIVE_ORDER_ID")
     if not isinstance(order, Mapping) or _uuid(order.get("id"), "INVALID_EXACT_ORDER") != order_id:
         raise NativeActivityRefused("EXACT_ORDER_REQUIRED")
@@ -236,8 +265,12 @@ def _fill(payload: dict, order: Mapping | None, account_id: str) -> NativeFill:
     executed = aware_time(payload.get("transaction_time"))
     if executed < aware_time(order.get("submitted_at")):
         raise NativeActivityRefused("FILL_PRECEDES_ORDER")
-    if order.get("filled_at") is not None and executed > aware_time(order["filled_at"]):
-        raise NativeActivityRefused("FILL_FOLLOWS_ORDER_FILL")
+    if order.get("filled_at") is not None:
+        paper = broker == ALPACA_PAPER_BROKER
+        upper = activity_clock_ceiling(order["filled_at"]) if paper else aware_time(order["filled_at"])
+        if executed > upper and not (paper and _earlier_paper_partial(
+                payload, order, quantity=quantity, filled=filled, executed=executed)):
+            raise NativeActivityRefused("FILL_FOLLOWS_ORDER_FILL")
     key = order.get("client_order_id")
     if key is not None:
         key = _text(key, "INVALID_CLIENT_ORDER_ID")
@@ -249,7 +282,7 @@ def _fill(payload: dict, order: Mapping | None, account_id: str) -> NativeFill:
 
 
 def normalize_activity(payload: Any, *, subject_sha256: str, account_id: str,
-                       order: Mapping | None = None,
+                       order: Mapping | None = None, broker: str | None = None,
                        prior_evidence: tuple[NativeActivityEvidence, ...] = ()) -> NativeActivityResult:
     evidence = activity_evidence(payload, subject_sha256=subject_sha256)
     try:
@@ -272,7 +305,7 @@ def normalize_activity(payload: Any, *, subject_sha256: str, account_id: str,
         if kind == "FILL":
             if any(value not in {"fill", "partial_fill"} for value in executions) or len(set(executions)) > 1:
                 raise NativeActivityRefused("UNSUPPORTED_FILL_EXECUTION_TYPE")
-            fill, cash = _fill(payload, order, account_id), None
+            fill, cash = _fill(payload, order, account_id, broker), None
             order_identity = _sha(canonical_json({"order_id": fill.broker_order_id,
                 "asset_id": fill.asset_id, "side": fill.side.value,
                 "client_key": fill.client_key,

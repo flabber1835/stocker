@@ -127,6 +127,41 @@ def test_due_recovery_wake_uses_actual_fenced_callback_deadline(ongoing):
         assert observe(ongoing) is None
 
 
+def test_working_recovery_rows_follow_the_same_fenced_callback_and_withdraw_on_contradiction():
+    observed = NOW - timedelta(seconds=4)
+    wake = NOW - timedelta(seconds=1)
+    cycle = dict(cycle_id="today", state="RETRY_WAIT", retry_phase="RECOVER",
+        plan_id="funded", execute_at=NOW-timedelta(minutes=4),
+        execution_close_at=NOW+timedelta(hours=4), updated_at=observed, next_wake_at=wake,
+        clean_reconciliation_id="693", diagnostic=dict(plan_id="funded", retry_phase="RECOVER",
+        clean=True, runtime_state="RUNNING", observed_at=observed.isoformat(), observation_id=693,
+        working_order_keys=["sntl-via"], unresolved=[], foreign_positions=[], foreign_orders=[]))
+
+    def statuses(at):
+        row = model.automation_cycle_row(installed=True, enabled=True, **cycle)
+        steps = model.automation_step_rows(installed=True, enabled=True, cycle=cycle)
+        step = next(r for r in steps if r.key == "automation_step_reconcile")
+        return (row.effective_status(at), step.effective_status(at))
+
+    assert statuses(NOW) == (model.FAIL, model.FAIL)
+    cycle["observation_callback"] = dict(started_at=wake, deadline=NOW+timedelta(minutes=2))
+    assert statuses(NOW) == (model.WARN, model.WARN)
+    assert statuses(observed+timedelta(seconds=61)) == (model.FAIL, model.FAIL)
+    cycle["failure_detail"] = "native fill gross notional contradicts cumulative order"
+    assert statuses(NOW) == (model.FAIL, model.FAIL)
+
+
+def test_working_receipt_expiry_falsifier(monkeypatch):
+    from sentinel.panel import retry_status
+    from tests.sentinel.test_order_terms_schema import _compiled
+
+    mutant = _compiled(retry_status._working_order_recovery,
+        'min(end, closed, observed + timedelta(seconds=60))', 'min(end, closed)')
+    monkeypatch.setattr(retry_status, '_working_order_recovery', mutant)
+    with pytest.raises(AssertionError):
+        test_working_recovery_rows_follow_the_same_fenced_callback_and_withdraw_on_contradiction()
+
+
 @pytest.mark.parametrize('fault',['unknown','rejected','missing_order','foreign_order','uncovered',
  'no_local','disabled','authority','unhealthy','foreign_cycle','failed_cycle','different_run',
  'different_plan','publication','frontier','no_plan','stale_run','expired_wake','naive_clock',
@@ -299,7 +334,8 @@ def test_missing_protected_proof_guard_falsifier(ongoing, monkeypatch):
 
 @pytest.mark.parametrize("fault", [None, "reserved_group", "stale_reserved_group", "expired_wake",
                                     "sale_group", "sale_cash_gap", "sale_identity", "sale_stale", "sale_unknown",
-                                    "missing_proof", "different_key", "different_fill",
+                                    "funded", "funded_wrong_account", "funded_foreign_plan", "funded_changed_fill",
+                                    "funded_unverified", "missing_proof", "different_key", "different_fill",
                                     "unknown_outcome", "negative_cash", "old_policy"])
 def test_market_buy_retry_stays_pending_only_with_exact_current_native_evidence(ongoing, monkeypatch, fault):
     v = ongoing
@@ -375,12 +411,25 @@ def test_market_buy_retry_stays_pending_only_with_exact_current_native_evidence(
     authority = {"plan_fingerprint": v["plan"].fingerprint(), "opening_retry": False,
         "market_buy_policy_sha256": None if fault == "old_policy" else MarketBuyPolicy().fingerprint()}
     monkeypatch.setattr(intent_memo, "read", lambda *args, **kw: authority)
-    monkeypatch.setattr(account_status, "recorded_market_working", lambda *args, **kw: proof)
+    funded = fault and fault.startswith("funded")
+    if funded:
+        from sentinel.execution import observed_dollar_hold
+        receipt = dict(schema=observed_dollar_hold.SCHEMA, plan_id=c["plan_id"], working=proof["orders"])
+        account["flags"][account_status.RESERVATION_FLAG] = receipt
+        if fault == "funded_foreign_plan":
+            receipt["plan_id"] = "other"
+        if fault == "funded_changed_fill":
+            receipt["working"][0]["filled_quantity"] = "2"
+        owner = "other" if fault == "funded_wrong_account" else account["account_id"]
+        monkeypatch.setattr(account_status, "_bound", lambda _: ("d", "alpaca", owner, 1))
+        monkeypatch.setattr(observed_dollar_hold, "verify", lambda *_:
+            None if fault == "funded_unverified" else {"valid_until": c["execution_close_at"].isoformat()})
+    monkeypatch.setattr(account_status, "recorded_market_working", lambda *args, **kw: None if funded else proof)
     monkeypatch.setattr(sources, "_latest_account_evidence", lambda _: account)
     monkeypatch.setattr(model, "alpaca_account_row", _ALPACA_ACCOUNT_ROW)
 
     row = observe(v)
-    if fault in {None, "reserved_group", "sale_group"}:
+    if fault in {None, "reserved_group", "sale_group", "funded"}:
         assert row.status == model.WARN
         assert row.value == "PAPER NOT VERIFIED · PENDING"
         assert row.valid_until == c["next_wake_at"]

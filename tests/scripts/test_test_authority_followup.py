@@ -25,11 +25,12 @@ def test_protected_owner_cannot_move_to_an_advisory_job():
         owner_gate._require_global_authority(authority)
 
 
-def test_settled_alpaca_contract_inventory_cannot_shrink_silently():
+@pytest.mark.parametrize("contract", ["cash-ledger-durability", "multi-price-notional-recovery"])
+def test_settled_alpaca_contract_inventory_cannot_shrink_silently(contract):
     authority = deepcopy(load_authority())
-    authority["alpaca"]["required_contracts"].pop("cash-ledger-durability")
-    authority["alpaca"]["required_contract_instances"].pop("cash-ledger-durability")
-    with pytest.raises(AssertionError, match="fourteen-contract"):
+    authority["alpaca"]["required_contracts"].pop(contract)
+    authority["alpaca"]["required_contract_instances"].pop(contract)
+    with pytest.raises(AssertionError, match="fifteen-contract"):
         owner_gate._require_global_authority(authority)
 
 

@@ -10,10 +10,10 @@ import os
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
-import re
 
 from sentinel.automation import outbox
 from sentinel.execution import fill_integrity, journal, native_activity
+from sentinel.execution.identity import ALPACA_PAPER_BROKER
 
 
 SINCE_ENV = "SENTINEL_FILL_NOTIFICATIONS_SINCE"
@@ -109,11 +109,7 @@ def _check_order(command, order):
 def _notification_order(order):
     """Bound nanosecond order time at the activity wire's microsecond precision."""
     raw = order.get("filled_at")
-    fraction = re.search(r"\.(\d+)(?:Z|[+-]\d\d:\d\d)$", raw) if isinstance(raw, str) else None
-    if fraction and len(fraction[1]) > 6 and any(c != "0" for c in fraction[1][6:]):
-        upper = native_activity.aware_time(raw) + timedelta(microseconds=1)
-        return dict(order, filled_at=upper.isoformat())
-    return order
+    return dict(order, filled_at=native_activity.activity_clock_ceiling(raw).isoformat()) if raw else order
 
 
 async def _activities(reader, order_id, *, completed_at):
@@ -169,7 +165,8 @@ async def _collect(conn, *, reader, since, now, config=None, rotation=0, respons
         fills = []
         for raw, page_at in activities:
             result = native_activity.normalize_activity(
-                raw, subject_sha256=subject, account_id=native, order=_notification_order(order))
+                raw, subject_sha256=subject, account_id=native, broker=bound[1],
+                order=order if bound[1] == ALPACA_PAPER_BROKER else _notification_order(order))
             if result.disposition == "QUARANTINED" or result.fill is None:
                 raise FillNotificationRefused(result.reason_code or "NATIVE_FILL_REQUIRED")
             fill = result.fill
@@ -200,7 +197,7 @@ async def _collect(conn, *, reader, since, now, config=None, rotation=0, respons
         # checks, without claiming that account-wide history is complete.
         broker_order = reader._to_order(order)
         from sentinel.execution.contract import BrokerObservation
-        fill_integrity.validate(BrokerObservation(observed_at, orders=(broker_order,),
+        fill_integrity.validate(BrokerObservation(observed_at, account_identity=first, orders=(broker_order,),
             fills=tuple(fills)), {broker_order.broker_order_id: broker_order})
     last = await reader.identify_account()
     if (last.account_id, last.broker, last.raw.get("id")) != (first.account_id, first.broker, native):

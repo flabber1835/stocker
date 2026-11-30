@@ -369,8 +369,13 @@ class Reader:
             try:
                 self._wait_for_scan(answer[2])
             except Exception as exc:
-                diagnostic = (observer_failure.failure('FOREGROUND_WAIT_EXHAUSTED', 'QUEUE', error=exc)
-                    if isinstance(exc, TimeoutError) else observer_failure.classify(exc, transport=True, phase='QUEUE'))
+                with self.lock:
+                    if self.supersession_failed and not self._repairing_supersession:
+                        diagnostic = self.failure_diagnostic
+                    elif isinstance(exc, TimeoutError):
+                        diagnostic = observer_failure.failure('FOREGROUND_WAIT_EXHAUSTED', 'QUEUE', error=exc)
+                    else:
+                        diagnostic = observer_failure.classify(exc, transport=True, phase='QUEUE')
                 answer = (key, None, diagnostic, self.wall_clock())
                 break
         with self.lock:

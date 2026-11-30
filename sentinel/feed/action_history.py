@@ -48,55 +48,76 @@ def _source_covered(refs, symbol, day):
     return any(first <= day <= last for first, last in bounds.get(symbol, ()))
 
 
-def verify_coverage_chain(conn, *, version):
-    """Enumerate required history from publications, never from surviving rows."""
+def _read_window(conn, *, version, start=None, end=None, with_records=False):
+    """One statement snapshot, with each complete parent and requested child returned once."""
+    # The dated catalog comes from authenticated coverage, so missing child
+    # rows remain visible. Never infer the expected days from surviving history.
+    children = """
+        (SELECT jsonb_agg(jsonb_build_array(d.key,h.payload,h.payload_sha256,d.value))
+           FROM jsonb_each_text(c.payload->'added') d
+           LEFT JOIN sentinel_action_history h ON h.session=d.key::date
+                AND h.publication_version=c.publication_version
+          WHERE d.key::date>%s AND d.key::date<=%s)
+    """ if with_records else "NULL"
+    params = (start, end, version) if with_records else (version,)
     rows = conn.execute(
-        "SELECT p.version,p.evidence,c.payload,c.payload_sha256,c.basis,c.through "
-        "FROM sentinel_corpus_publications p LEFT JOIN sentinel_action_coverage c "
+        "SELECT p.version,p.evidence ? 'action_history',p.evidence->'action_history',"
+        "c.payload,c.payload_sha256,c.basis,c.through," + children +
+        " FROM sentinel_corpus_publications p LEFT JOIN sentinel_action_coverage c "
         "ON c.publication_version=p.version WHERE p.version<=%s "
-        "AND p.evidence ? 'action_history' ORDER BY p.version", (version,)).fetchall()
-    for number, evidence, payload, sha, basis, through in rows:
-        if payload is None:
-            raise ValueError("RETAINED_ACTION_COVERAGE_MISSING: " + str(number))
-        if (digest(payload) != sha or evidence['action_history'] != sha
-                or payload['basis'] != str(basis) or payload['through'] != str(through)):
-            raise ValueError("RETAINED_ACTION_COVERAGE_CORRUPT: " + str(number))
-
-
-def records(conn, *, version, start, end):
-    verify_coverage_chain(conn, version=version)
-    rows = conn.execute(
-        "SELECT e.key,h.payload,h.payload_sha256,e.value,c.payload,c.payload_sha256,p.evidence "
-        "FROM sentinel_action_coverage c JOIN sentinel_corpus_publications p ON p.version=c.publication_version "
-        "CROSS JOIN LATERAL jsonb_each_text(c.payload->'added') e "
-        "LEFT JOIN sentinel_action_history h ON h.session=e.key::date AND h.publication_version=c.publication_version "
-        "WHERE c.publication_version<=%s AND e.key::date>%s AND e.key::date<=%s ORDER BY e.key,c.publication_version",
-        (version, start, end)).fetchall()
+        "AND (p.evidence ? 'action_history' OR c.publication_version IS NOT NULL) ORDER BY p.version", params)
+    current = None
     result = {}
-    for day, payload, sha, expected, cover, cover_sha, publication in rows:
-        if (payload is None or digest(payload) != sha or sha != expected
-                or digest(cover) != cover_sha or publication.get('action_history') != cover_sha):
-            raise ValueError("RETAINED_ACTION_EVIDENCE_CORRUPT")
-        result[str(day)] = payload
-    return result
+    for number, declared, commitment, payload, sha, basis, through, days in rows:
+        if declared:
+            if payload is None:
+                raise ValueError("RETAINED_ACTION_COVERAGE_MISSING: " + str(number))
+            if (digest(payload) != sha or commitment != sha
+                    or payload['basis'] != str(basis) or payload['through'] != str(through)):
+                raise ValueError("RETAINED_ACTION_COVERAGE_CORRUPT: " + str(number))
+        if number == version:
+            current = (declared, payload, sha, basis, through)
+        for day, record, record_sha, expected in days or ():
+            if not declared or record is None or digest(record) != record_sha or record_sha != expected:
+                raise ValueError("RETAINED_ACTION_EVIDENCE_CORRUPT")
+            result[day] = record
+    return current, dict(sorted(result.items()))
 
 
-def coverage(conn, pub, *, start, end):
-    verify_coverage_chain(conn, version=pub.version)
-    row = conn.execute("SELECT basis,through,payload,payload_sha256 FROM sentinel_action_coverage "
-                       "WHERE publication_version=%s", (pub.version,)).fetchone()
-    if row is None:
+def _checked_coverage(current, pub, start, end):
+    if current is None:
         if pub.evidence.get('action_history'):
             raise ValueError("RETAINED_ACTION_COVERAGE_MISSING")
         return None
-    if (digest(row[2]) != row[3] or pub.evidence.get("action_history") != row[3]
-            or str(row[0]) != row[2]["basis"] or str(row[1]) != row[2]["through"]):
+    declared, payload, sha, basis, through = current
+    if (pub.evidence.get('action_history') != sha or (not declared and
+            (digest(payload) != sha or payload['basis'] != str(basis) or payload['through'] != str(through)))):
         raise ValueError("RETAINED_ACTION_COVERAGE_CORRUPT")
-    if (start < row[0] or end < start
-            or str(end) > calendar.next_session(str(row[1]))):
+    if start < basis or end < start or str(end) > calendar.next_session(str(through)):
         from sentinel.execution.feed_inputs import ExecutionInputsRefused
         raise ExecutionInputsRefused("ROLLING_ACTION_HISTORY_UNAVAILABLE")
-    return row[2]
+    return payload
+
+
+def verify_coverage_chain(conn, *, version):
+    _read_window(conn, version=version)
+
+
+def records(conn, *, version, start, end):
+    return _read_window(conn, version=version, start=start, end=end, with_records=True)[1]
+
+
+def coverage(conn, pub, *, start, end):
+    current, _ = _read_window(conn, version=pub.version)
+    return _checked_coverage(current, pub, start, end)
+
+
+def coverage_and_records(conn, pub, *, start, end, record_start=None, coverage_only_if_records=False):
+    current, values = _read_window(conn, version=pub.version,
+        start=start if record_start is None else record_start, end=end, with_records=True)
+    if coverage_only_if_records and not values:
+        return None, values
+    return _checked_coverage(current, pub, start, end), values
 
 
 def _dated_sources(refs, *, start, end):
@@ -237,11 +258,14 @@ def append(conn, *, candidate, version, previous):
 
 
 def lookup(conn, pub, *, start, end):
+    covered, values = coverage_and_records(conn, pub, start=start, end=end)
+    return _lookup_from_window(covered, values, start=start, end=end)
+
+
+def _lookup_from_window(covered, values, *, start, end):
     from sentinel.execution.reconcile import CorpusActionLookup
-    covered = coverage(conn, pub, start=start, end=end)
     if covered is None:
         return None
-    values = records(conn, version=pub.version, start=start, end=end)
     buckets = {k: tuple(_event(e) for p in values.values() for e in p[k])
                for k in ("scalar", "unsupported", "unresolved")}
     corrections = tuple(_event(e) for e in covered["corrections"] if str(start) < e["session"] <= str(end))

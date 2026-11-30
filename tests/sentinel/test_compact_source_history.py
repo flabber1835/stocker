@@ -201,6 +201,8 @@ def test_fixed_anchor_guard_has_an_executed_falsifier(tmp_path, monkeypatch):
         test_repinning_profile_cannot_change_the_fixed_anchor(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize(('revision', 'count', 'digest'), [
+    ('ba017fc71bcf2e7da48a46790d30579a84cb0f1c', 537,
+     '3f0c03c819637bd171d1693f01a1fd5cad9b27257dd9b2e250ec981ccad4e64f'),
     ('1b4bcbfc7587927b7dd8a098315a65802dd7691e', 536,
      '75cf6c9ee8cdc7d42f6d3e5f22fb0f39de8ffb5e9c2494ed63d79e3fdec0c427'),
     ('4e4c82b8caf4acb531c9c3777b1c1998201175ed', 536,
@@ -221,7 +223,7 @@ def test_fixed_anchor_guard_has_an_executed_falsifier(tmp_path, monkeypatch):
      '522fc3adfb1889179c7ffa6a0341a909ec3adb34a6d898a6264e743b797ce7a4'),
     ('5a5331d435705f23d2b6d6228a6ec8fda8c94979', 500,
      '1d0a33e3a6b3d31b754f5f72a12657cca7f04a84ed1bad4131dda1326001fa06'),
-], ids=['installed-main-20261128', 'installed-pr650', 'installed-pr605',
+], ids=['installed-pr653', 'installed-main-20261128', 'installed-pr650', 'installed-pr605',
         'installed-pr606', 'installed-nov18-posttrade', 'installed-pr607',
         'installed-pr608', 'installed-pr610', 'installed-pr611',
         'installed-pr612'])

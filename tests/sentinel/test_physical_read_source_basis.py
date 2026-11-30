@@ -79,6 +79,21 @@ def physical_predecessor(module, raw):
 def unchanged_compiler_body(module, raw):
     raw = physical_predecessor(module, raw)
     if module == close_basis.MODULE:
+        if hashlib.sha256(raw).hexdigest() == close_basis.ACTION_WINDOW_COMPILER_SHA256:
+            original = predecessor_sources()[module].encode()
+            # Restore just the qualified retained reader, then apply the
+            # independent full-source comparison to every other expression.
+            start = raw.index(b'def _read_window')
+            stop = raw.index(b'def _dated_sources')
+            prior = original[original.index(b'def verify_coverage_chain'):original.index(b'def _dated_sources')]
+            raw = raw[:start] + prior + raw[stop:]
+            start = raw.index(b'def lookup(conn, pub')
+            stop = raw.index(b'    if covered is None:', start)
+            prior = original[original.index(b'def lookup(conn, pub'):original.index(b'    if covered is None:', original.index(b'def lookup(conn, pub'))]
+            raw = raw[:start] + prior + raw[stop:]
+            marker = b'    buckets = {k: tuple(_event(e)'
+            raw = raw.replace(marker, b'    values = records(conn, version=pub.version, start=start, end=end)\n' + marker, 1)
+            assert hashlib.sha256(raw).hexdigest() == close_basis.COMPILER_SHA256
         replacements = (
             (b'import predecessor_prices, query_router', b'import query_router'),
             (b'    coordinates = {}\n', b''),

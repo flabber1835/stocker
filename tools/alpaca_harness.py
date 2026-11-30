@@ -109,6 +109,8 @@ def main() -> int:
 
     files = [
         ROOT / "tests/support/alpaca_simulator.py",
+        ROOT / "tests/support/native_fill_fixture.py",
+        ROOT / "tests/support/current_workflow_clock.py",
         ROOT / "sentinel/execution/alpaca.py",
         ROOT / "sentinel/execution/broker_cash.py",
         MANIFEST,

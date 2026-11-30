@@ -36,7 +36,7 @@ ADVISORY_OWNERS = {
     "alpaca.mutations",
     "alpaca.native-read-acceptance",
 }
-ALPACA_CONTRACT_EPOCH = "stocker.alpaca-contracts/1"
+ALPACA_CONTRACT_EPOCH = "stocker.alpaca-contracts/2"
 SETTLED_ALPACA_CONTRACTS = {
     "unknown-submit-recovery": "tests/sentinel/test_alpaca_simulation_harness.py::test_lost_post_is_unknown_and_same_key_retry_never_duplicates",
     "pending-cancel-recovery": "tests/sentinel/test_execution_state_machine_model.py::test_command_transition_guard_matches_every_independent_model_edge",
@@ -44,6 +44,7 @@ SETTLED_ALPACA_CONTRACTS = {
     "symbol-rename-handling": "tests/sentinel/test_issue_209_alpaca_asset_id.py::test_submit_addresses_the_durable_asset_id_not_the_ticker",
     "exact-client-key-corruption": "tests/sentinel/test_alpaca_simulation_harness.py::test_empty_successful_exact_lookup_is_corruption_not_absence",
     "partial-full-fill-accounting": "tests/sentinel/test_alpaca_simulation_harness.py::test_happy_buy_partial_fill_sell_and_adapter_restart",
+    "multi-price-notional-recovery": "tests/sentinel/test_native_fill_progression.py::test_nov30_notional_buy_recovers_seven_native_fills",
     "cash-attribution": "tests/sentinel/test_alpaca_simulation_cash.py::test_deposit_withdrawal_fees_and_dividends_have_distinct_attribution",
     "session-close-constraint": "tests/sentinel/test_alpaca_simulation_sessions.py::test_day_order_preserves_partial_fill_until_eligible_session_close",
     "restart-day-fence": "tests/sentinel/test_alpaca_simulation_sessions.py::test_production_guard_refuses_closed_simulated_clock",
@@ -273,8 +274,8 @@ def _require_global_authority(authority: dict) -> dict:
     actual_contracts = validate_contract_selectors(
         authority.get("alpaca", {}).get("required_contracts"))
     require(actual_contracts == SETTLED_ALPACA_CONTRACTS,
-            "settled fourteen-contract Alpaca authority changed without a new authority epoch")
-    require(len(actual_contracts) == 14, "Alpaca contract authority must contain exactly fourteen contracts")
+            "settled fifteen-contract Alpaca authority changed without a new authority epoch")
+    require(len(actual_contracts) == 15, "Alpaca contract authority must contain exactly fifteen contracts")
 
     checked_workflows = {}
     for owner_name, owner in owners.items():

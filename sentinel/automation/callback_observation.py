@@ -17,7 +17,9 @@ def active_instance(clock):
         c.last_fence_token=l.fence_token
         AND s.state=CASE c.state
             WHEN 'DISCOVERED' THEN 'PREFLIGHT_RECOVER_CALLBACK'
-            WHEN 'RETRY_WAIT' THEN 'PREFLIGHT_RECOVER_CALLBACK'
+            WHEN 'RETRY_WAIT' THEN CASE WHEN c.plan_id IS NOT NULL
+                AND c.diagnostic->>'retry_phase'='RECOVER' THEN 'RECOVER_CALLBACK'
+                ELSE 'PREFLIGHT_RECOVER_CALLBACK' END
             WHEN 'REFRESHING_DATA' THEN 'REFRESH_CALLBACK'
             WHEN 'PREPARING' THEN 'PREPARE_CALLBACK'
             WHEN 'EXECUTING' THEN 'EXECUTE_CALLBACK'
@@ -50,7 +52,11 @@ def broker_refresh(conn, cycle_id, state):
               AND (c.state<>'RETRY_WAIT' OR (c.plan_id IS NULL
                 AND c.failure_code='PreflightPublicationPinUnavailable'
                 AND c.diagnostic->>'retry_phase'='PREFLIGHT_RECOVER'
-                AND c.next_wake_at<=s.callback_started_at AND sampled.at<c.execution_open_at))
+                AND c.next_wake_at<=s.callback_started_at AND sampled.at<c.execution_open_at)
+                OR (c.plan_id IS NOT NULL AND c.failure_code IS NULL AND c.failure_detail IS NULL
+                  AND c.diagnostic->>'retry_phase'='RECOVER'
+                  AND c.state='RETRY_WAIT' AND c.next_wake_at<=s.callback_started_at
+                  AND c.execute_at<=s.callback_started_at AND sampled.at<c.execution_close_at))
             """, (cycle_id, state))
         return cur.fetchone()
 

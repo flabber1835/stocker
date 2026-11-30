@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '4be1bd81cc4694fe34534ba5b11d011e335360219ffe525a19652fe7ec2f18bf'
+MANIFEST_SHA256 = '5b4d03c6cd42b3ab0fb63f16e9651ac8da5d1b8f6cf3ef602c99461acded2ad3'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -29,6 +29,8 @@ SNAPSHOT_RECOVERY_PREDECESSOR_SHA256 = '25540d4a498868db32bdb7ed5326fb0115129ead
 SNAPSHOT_PRICE_COMPLETION_SHA256 = '53a5b07adf8d78976469134d5df83831661ed5d8d11fdc178a6580ab3c072c77'
 WINDOW_CONTINUITY_SELECTED_WITNESS_SHA256 = '7db94da806f7c194eb9bfd46a05b6458d505f3b81f65e2868a678dba5119bbb5'
 PRICE_COMPLETION_PORT = 'sentinel.feed.price_completion'
+OPENING_REFUSAL_RECONCILER_SHA256 = '8359fdcd6195eb59b5bf57c9ce44f6a76522b9c69383b9a38dab64fcbd8783b2'
+PREVIOUS_RECONCILER_SHA256 = '7fbb5db6585ec8a1e9c8690d7472188d1578fbc39b4d477b8f7394e0a7ce2de5'
 SOURCE_SUCCESSOR_PORTS = {
     PRICE_COMPLETION_PORT: ('SOURCE_GUARD',
         'b5ae0d83885d6181df37bb4c70552fd2ddb4bf3484e22bfe1a722b7a8f0ff4eb'),
@@ -76,7 +78,7 @@ _BROKER_READ_SOURCES = {
     'sentinel.feed.shadow_readiness_memo': 'd72c1bd4dbc273ffc3f059459b241692d1f5d40e47f9a50f600cad3455eae003',
     'sentinel.feed.readiness_scope': '5cc8b9d3e399c85b4fcbced003b6b413694ae56cd036ec0ee5051da49850ee1c',
     'sentinel.feed.rolling_contract': 'afd3e3ead4b35d4d5ccb21857bb2e02cbec235a081978c0e627b6c9a398293a8',
-    'sentinel.prepared_opening_material': '60fb299baa0135d58882e98d1ab5d0df6dd8f7e610e434f1376b1e37e9bd2a75',
+    'sentinel.prepared_opening_material': '6c7b520a71dd1609ee608660173ab39e2e605ce725545c46fa3e53c00372a8a3',
     'sentinel.operational_ddl_epoch': 'cdf5e06bd5b98e651c72b64601db31d5ca05736cc74d17efd3dfe7781dab204a',
     'sentinel.feed.normalized_layout': CLOSE_ANCHOR_STORAGE['sentinel.feed.normalized_layout'],
     'sentinel.feed.read_contract': CLOSE_ANCHOR_STORAGE['sentinel.feed.read_contract'],
@@ -414,7 +416,9 @@ def identity(*, schema):
             elif _sha(raw) == transition['after']:
                 actual[name] = expected[name]
                 continue
-        if name in performance_source_basis.BASELINES:
+        if name == 'sentinel.execution.reconcile' and _sha(raw) == OPENING_REFUSAL_RECONCILER_SHA256:
+            actual[name] = PREVIOUS_RECONCILER_SHA256
+        elif name in performance_source_basis.BASELINES:
             actual[name] = performance_source_basis.contribution(name,raw)
         elif name in operation_read_source_basis.BASELINES:
             actual[name] = operation_read_source_basis.contribution(name,raw)

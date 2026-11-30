@@ -129,6 +129,11 @@ def valuation_basis(basis):
 def valuation_only_advance(conn, database_url, before, after, *, facts=None,
                            completed_now=None):
     """Prove one necessarily-bumping valuation append exhausts the guarded +1."""
+    return _account_advance(conn, database_url, before, after, facts=facts,
+                            completed_now=completed_now, added_opening=False)
+
+
+def _account_advance(conn, database_url, before, after, *, facts, completed_now, added_opening):
     validate_basis(before); validate_basis(after)
     if not before or not after:
         return False
@@ -155,7 +160,9 @@ def valuation_only_advance(conn, database_url, before, after, *, facts=None,
         "(old.observed_at AT TIME ZONE 'America/New_York')::date "
         "AND (to_jsonb(new)-'seq'-'observed_at') IS NOT DISTINCT FROM "
         "(to_jsonb(old)-'seq'-'observed_at')),"
-        "(to_jsonb(new)-'seq'-'observed_at'-'equity') IS NOT DISTINCT FROM "
+        "(CASE WHEN %s THEN (to_jsonb(new)-'seq'-'observed_at'-'equity') "
+        "#- '{flags,operator_opening_observation}' ELSE to_jsonb(new)-'seq'-'observed_at'-'equity' END) "
+        "IS NOT DISTINCT FROM "
         "(to_jsonb(old)-'seq'-'observed_at'-'equity'),"
         "new.observed_at>=old.observed_at,new.observed_at,"
         "new.observed_at-old.observed_at<=interval '10 minutes' "
@@ -165,7 +172,7 @@ def valuation_only_advance(conn, database_url, before, after, *, facts=None,
         "AND new.equity NOT IN ('NaN'::numeric,'Infinity'::numeric) "
         "THEN old.equity>0 AND new.equity>0 ELSE false END "
         "FROM sentinel_broker_account_evidence old,sentinel_broker_account_evidence new "
-        "WHERE old.seq=%s AND new.seq=%s", (int(anchor[0]), int(latest[0]))).fetchone()
+        "WHERE old.seq=%s AND new.seq=%s", (added_opening, int(anchor[0]), int(latest[0]))).fetchone()
     if completed_now is not None and (proof is None or proof[8:] != (True, True)
                                       or proof[7] > completed_now):
         return False
@@ -215,6 +222,63 @@ def native_reuse(conn, database_url, before, after, *, facts=None):
 def same_automation_term(before, after):
     return ('automation_lease' in before and 'automation_lease' in after and
             (before['automation_lease'] or [])[:3] == (after['automation_lease'] or [])[:3])
+
+
+def preopen_observation_deadline(conn, database_url, before, after, panel, *, facts, now):
+    """Prove one added, independently verified opening receipt for dated UI facts."""
+    from sentinel import local_paper
+    from sentinel.execution import opening_display
+
+    saved, cycle, broker = (panel.row(key) for key in ('paper_plan', 'automation_cycle', 'broker'))
+    plan = saved.paper_plan if saved is not None else None
+    stage = cycle.operational_fact if cycle is not None else None
+    anchor = before.get('observation_anchor')
+    if (not panel.local_paper_mode or panel.source_errors or panel.observation_retained
+            or saved is None or saved.status != model.OK or plan is None
+            or stage is None or (stage.kind, stage.state) != ('AUTOMATION_CYCLE', 'WAITING_OPEN')
+            or plan.execution_open_at is None
+            or not plan.execute_at-opening_display.START_LEAD <= now < plan.execution_open_at
+            or broker is None or broker.effective_status(now) != model.OK or broker.is_future(now)
+            or broker.is_stale(now) or panel.observation_valid_until is None
+            or not after.get('automation_lease') or not same_automation_term(before, after)
+            or before['native']['SHADOW'] != after['native']['SHADOW']
+            or before['receipts'] != after['receipts'] or not all(after['receipts'].values())
+            or anchor is None or anchor != after.get('observation_anchor') or after['account_anchor'] is None):
+        return None
+    row = conn.execute('SELECT broker,broker_account_id,flags->%s FROM sentinel_broker_account_evidence '
+                       'WHERE seq=%s', (opening_display.FLAG, int(after['account_anchor'][0]))).fetchone()
+    if row is None or row[2] is None:
+        return None
+    try:
+        receipt = opening_display.Receipt.model_validate(row[2])
+        owner = local_paper.bound_account(conn)
+    except (ValueError, RuntimeError):
+        return None
+    scope = receipt.scope
+    if (owner is None or not owner.is_owned or (owner.broker,owner.broker_account_id) != row[:2]
+            or (scope.cycle_id, scope.plan_id, scope.execute_at, str(scope.reconciliation))
+                != (plan.cycle_id, plan.plan_id, plan.execute_at, anchor[0])
+            or not receipt.current_at(now)):
+        return None
+    bound = (owner.deployment_id, owner.broker, owner.broker_account_id, owner.takeover_epoch)
+    if opening_display.confirm(conn, bound, receipt) != row[2]:
+        return None
+    if not _account_advance(conn, database_url, before, after, facts=facts, completed_now=now,
+                            added_opening=True):
+        return None
+    count, financial_expiry = conn.execute(
+        "SELECT count(*),min(valid_until) FROM sentinel_operational_verification_receipts "
+        "WHERE scope IN ('PAPER','SHADOW') AND observed_at<=%s AND valid_until>%s", (now, now)).fetchone()
+    if count != 2:
+        return None
+    deadlines = [plan.execution_open_at, receipt.observed_at+opening_display.FRESHNESS, financial_expiry,
+                 panel.observation_valid_until, datetime.fromisoformat(after['automation_lease'][3])]
+    if broker.valid_until is not None:
+        deadlines.append(broker.valid_until)
+    if broker.freshness is not None and broker.as_of is not None:
+        deadlines.append(broker.as_of+broker.freshness)
+    deadline = min(deadlines)
+    return deadline if now < deadline else None
 
 
 def close_cycle_advance(conn, database_url, before, after, panel, *, facts, now):

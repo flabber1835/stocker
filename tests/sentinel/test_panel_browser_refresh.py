@@ -157,9 +157,13 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         assert script.count(guard) == 1
         script = script.replace(guard, 'cancel() {')
     elif mutation == 'new-backoff':
-        guard = 'requests.retryAfter(refreshDocument, 5000);'
+        guard = 'expired && !retriedExpiredDocument ? 250 : 5000'
         assert script.count(guard) == 1
-        script = script.replace(guard, 'requests.retryAfter(refreshDocument, 0);')
+        script = script.replace(guard, 'expired && !retriedExpiredDocument ? 250 : 0')
+    elif mutation == 'server-age':
+        guard = 'serverTime - generation >= nextBudget'
+        assert script.count(guard) == 1
+        script = script.replace(guard, 'false')
     elif mutation == 'focus':
         guard = 'window.addEventListener("focus", function(){'
         assert script.count(guard) == 1
@@ -222,6 +226,16 @@ def test_ordinary_refresh_distinguishes_transport_delay_from_invalid_evidence(fa
     result = run_refresh(failure, wake='ordinary-failure')
     assert result.returncode == 0, result.stderr
     assert result.stdout == 'PASS\n'
+
+
+def test_expiry_during_transit_preserves_only_the_original_proof():
+    result = run_refresh('fresh', wake='in-transit-expiry')
+    assert result.returncode == 0, result.stderr
+
+
+def test_stale_server_document_cannot_be_reclassified_as_a_transport_delay():
+    result = run_refresh('stale', wake='ordinary-failure', mutation='server-age')
+    assert result.returncode != 0 and 'refresh preserves only bounded transport delays' in result.stderr
 
 
 @pytest.mark.parametrize('mutation,wake,expected', [

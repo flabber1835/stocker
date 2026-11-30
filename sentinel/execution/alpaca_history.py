@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from sentinel.execution.broker_cash import BrokerCashActivity
 from sentinel.execution.contract import BrokerAccountIdentity
+from sentinel.trading_environment import TradingEndpoint
 from sentinel.execution.fill_integrity import (
     gross_matches_serialized_average, partial_gross_leaves_positive_notional,
 )
@@ -78,6 +79,7 @@ async def read_account_history(client, *, after: datetime, through: datetime,
     if lower > upper:
         raise NativeActivityRefused("INVALID_HISTORY_BOUNDS")
     subject = client.subject
+    broker = TradingEndpoint.parse(subject.base_url).broker_namespace
     subject_hash = subject.sha256
     if not isinstance(prior_evidence, tuple) or len(prior_evidence) > limits.max_rows:
         raise NativeActivityRefused("INVALID_PRIOR_EVIDENCE_BOUND")
@@ -177,7 +179,7 @@ async def read_account_history(client, *, after: datetime, through: datetime,
                 orders[order_id] = order
             order = orders[order_id]
         result = normalize_activity(payload, subject_sha256=subject_hash,
-            account_id=native_account, order=order, prior_evidence=previous)
+            account_id=native_account, order=order, broker=broker, prior_evidence=previous)
         if replaying and result.disposition == "ACCEPTED":
             result = result.model_copy(update={"disposition": "REPLAY"})
         results.append(result)
@@ -267,8 +269,8 @@ async def read_account_history(client, *, after: datetime, through: datetime,
             filled = Fraction(native_decimal(order["filled_qty"], positive=True))
             average = native_decimal(order["filled_avg_price"], positive=True)
             valid = (quantity <= filled and (
-                gross_matches_serialized_average(filled, gross, average) if quantity == filled
-                else partial_gross_leaves_positive_notional(filled, gross, average)))
+                gross_matches_serialized_average(filled, gross, average, broker) if quantity == filled
+                else partial_gross_leaves_positive_notional(filled, gross, average, broker)))
         except (KeyError, TypeError, ValueError, ArithmeticError):
             valid = False
         if not valid:

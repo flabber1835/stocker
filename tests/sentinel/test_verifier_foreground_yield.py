@@ -124,6 +124,36 @@ def test_resumed_worker_gets_only_remaining_work_and_keeps_its_original_admissio
     assert reader.failure_diagnostic.code == 'FOREGROUND_WAIT_EXHAUSTED'
 
 
+def test_supersession_deadline_during_foreground_wait_preserves_its_specific_failure():
+    tick = [0]
+    key = ['a'*64]
+    response = [observer_failure.classify(observer_failure.ObservationSuperseded(
+        'AFTER_OBSERVATION', 'new financial subject'))]
+    reader = authority_reader.Reader(clock=lambda: tick[0], wall_clock=lambda: NOW+timedelta(seconds=tick[0]),
+        execution_slot=verifier._ObserverSlot(), evidence_reader=lambda *_: key[0],
+        runner=lambda *_args, **_kwargs: response[0].model_dump(mode='json', by_alias=True))
+    reader.read('private', include_paper=False)
+    wait_until(lambda: reader.pending is None)
+    reader.read('private', include_paper=False, allow_start=False)
+    assert reader.attempt_state()['outcome'] == 'SUPERSEDED'
+
+    tick[0] = 580
+    key[0] = 'b'*64
+    response[0] = observer_failure.classify(gate.DiscretionaryScanDeferred('foreground writer'))
+    reader.read('private', include_paper=False)
+    wait_until(lambda: reader.attempt_state()['outcome'] == 'DEFERRED')
+    assert not reader.execution_slot.busy()
+    tick[0] = 601
+    wait_until(lambda: reader.pending is None)
+    rows = reader.read('private', include_paper=False, scan_occupied=True, allow_start=False)[0]
+    state = reader.attempt_state()
+    assert state['outcome'] == 'FAILED'
+    assert state['diagnostic']['code'] == 'SUPERSESSION_EXHAUSTED'
+    assert state['diagnostic']['phase'] == 'SUPERSESSION' and state['diagnostic'] == state['latched_failure']
+    assert state['supersession_deadline'] == (NOW + timedelta(seconds=600)).isoformat().replace('+00:00', 'Z')
+    assert rows[0].status == model.UNKNOWN
+
+
 def test_only_exact_native_yield_can_request_parent_scheduling():
     def assert_yield():
         diagnostic = observer_failure.classify(gate.DiscretionaryScanDeferred('native writer'))

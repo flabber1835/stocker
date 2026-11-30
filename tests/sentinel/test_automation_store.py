@@ -244,6 +244,32 @@ def test_disabled_and_killed_states_refuse_leadership(conn) -> None:
         store.acquire_lease(conn, holder_id="worker-a", lease_seconds=30)
 
 
+def test_each_paper_grant_check_reads_control_once_and_observes_revocation(conn, monkeypatch):
+    from sentinel.execution.guarded import AutomationExecutionGrant
+    from sentinel.paper.validation import _validate_automation_grant, PaperActivationRefused
+    cfg = AutomationConfig()
+    control = enable(conn, cfg)
+    permit = store.acquire_lease(conn, holder_id="owned-worker", lease_seconds=30)
+    cycle = store.create_cycle(conn, permit=permit, spec=cycle_spec(control, cfg))
+    grant = AutomationExecutionGrant("RECOVER", cycle.cycle_id, control.generation,
+        permit.holder_id, permit.fence_token, cycle.broker_account_id, cycle.takeover_epoch,
+        cycle.rollout_mode, cycle.rollout_version, cycle.certificate_sha256)
+    reads = []
+    load = store.load_control
+    def counted(connection, **kwargs):
+        current = load(connection, **kwargs)
+        reads.append(current)
+        return current
+    monkeypatch.setattr(store, "load_control", counted)
+    assert _validate_automation_grant(conn, grant) == (control, cycle)
+    assert reads == [control]
+    store.deactivate(conn, actor="operator", reason="stop during broker read")
+    reads.clear()
+    with pytest.raises(PaperActivationRefused, match="disabled or its kill switch"):
+        _validate_automation_grant(conn, grant)
+    assert len(reads) == 1 and not reads[0].enabled
+
+
 def test_kill_release_is_one_exact_identity_confirmed_boundary(conn) -> None:
     expected = identity()
     store.activate(

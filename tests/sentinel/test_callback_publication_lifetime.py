@@ -99,3 +99,33 @@ def test_callback_scope_falsifier_detects_removed_pin(monkeypatch,operation):
     monkeypatch.setattr(module.ProductionAutomation,operation,namespace[operation])
     with pytest.raises(AssertionError,match='production factory escaped'):
         test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch,operation,False)
+
+
+@pytest.mark.parametrize('plan,generation,frontier,expected', [
+    ('plan', 3, '2026-11-27', True),
+    (None, 3, '2026-11-27', False),
+    ('plan', 2, '2026-11-27', False),
+    ('plan', 3, '2026-11-30', False),
+])
+def test_paper_recovery_reopens_material_only_for_the_current_cycle(
+        monkeypatch, plan, generation, frontier, expected):
+    from contextlib import nullcontext
+    cycle = SimpleNamespace(plan_id=plan, state=CycleState.DISCOVERED, control_generation=generation,
+                            decision_session=date(2026, 11, 27))
+    owner = object.__new__(module.ProductionAutomation)
+    owner._operational_source_only = owner._dual_run_enabled = True
+    owner.connect = lambda: SimpleNamespace(close=lambda: None)
+    owner._assert_cycle_authority = lambda *a, **kw: (cycle, SimpleNamespace(generation=3))
+    monkeypatch.setattr(module, 'require_execution_schemas', lambda conn: None)
+    monkeypatch.setattr(module, 'require_observation_integrity', lambda conn: None)
+    monkeypatch.setattr(module.feed_inputs, 'pinned',
+                        lambda *a, **kw: nullcontext(SimpleNamespace(window_end=frontier)))
+    entries = []
+    owner._prepared_opening_material = lambda stack, record: entries.append(record)
+    def reached_broker_identity(record):
+        assert record is cycle
+        assert entries == ([cycle] if expected else [])
+        raise RuntimeError('reached broker identity')
+    owner._recovery_identity_session = reached_broker_identity
+    with pytest.raises(RuntimeError, match='reached broker identity'):
+        asyncio.run(owner.recover(SimpleNamespace(cycle=cycle)))

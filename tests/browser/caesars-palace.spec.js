@@ -322,7 +322,8 @@ test.describe('App resume presentation', () => {
           await route.fulfill({status:200, headers:{'Content-Type':'text/html',
             'Cache-Control':'no-store', 'X-Sentinel-Panel-Status':'CURRENT',
             'X-Sentinel-Server-Time':String(now)},
-            body:documentAt(now, kind !== 'negative')});
+            body:documentAt(kind === 'expired' ? now - 8999 : kind === 'stale' ? now - 9000 : now,
+              kind !== 'negative')});
         }
       } catch (error) {
         if (!request.allowAbort) throw error;
@@ -346,6 +347,52 @@ test.describe('App resume presentation', () => {
       }
     };
   }
+
+  test('an opening response that expires during delivery gets one prompt reread', async ({page}) => {
+    // The broker-free fixture exercises a connected response expiring in transit.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'onLine', {get: () => true}));
+    const fixture = await shortProofDisplay(page);
+    try {
+      const stamp = await page.locator('body').getAttribute('data-generated-at');
+      await page.clock.runFor(5000);
+      await expect.poll(() => fixture.requests.length).toBe(1);
+      await page.clock.runFor(10);
+      await fixture.release(0, 'expired');
+      await expect(page.locator('body')).toHaveAttribute('data-link', 'connected');
+      await expect(page.locator('#operational-state')).not.toContainText('TRADING STATUS UNKNOWN');
+      await page.clock.runFor(300);
+      await expect.poll(() => fixture.requests.length).toBe(2);
+      await page.clock.runFor(10);
+      await fixture.release(1, 'expired');
+      await expect(page.locator('body')).toHaveAttribute('data-generated-at', stamp);
+      await page.clock.runFor(4900);
+      expect(fixture.requests).toHaveLength(2);
+      await page.clock.runFor(100);
+      await expect.poll(() => fixture.requests.length).toBe(3);
+      await fixture.release(2);
+      await expect(page.locator('#operational-state')).toHaveText('CLIENT PRESENTATION FIXTURE');
+      await expect(page.locator('body')).not.toHaveAttribute('data-generated-at', stamp);
+    } finally { await fixture.close(); }
+  });
+
+  test('a document already expired at the server withdraws current status', async ({page}) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'onLine', {get: () => true}));
+    const fixture = await shortProofDisplay(page);
+    try {
+      const original = await page.locator('body').getAttribute('data-generated-at');
+      await page.clock.runFor(5000);
+      await expect.poll(() => fixture.requests.length).toBe(1);
+      await fixture.release(0, 'stale');
+      await expect(page.locator('#operational-state')).toContainText('TRADING STATUS UNKNOWN');
+      await expect(page.locator('body')).toHaveAttribute('data-generated-at', original);
+      await page.clock.runFor(4999);
+      expect(fixture.requests).toHaveLength(1);
+      await page.clock.runFor(1);
+      await expect.poll(() => fixture.requests.length).toBe(2);
+      await fixture.release(1);
+      await expect(page.locator('#operational-state')).toHaveText('CLIENT PRESENTATION FIXTURE');
+    } finally { await fixture.close(); }
+  });
 
   for(const warning of ['amber','red']) {
     test(`connected status delay preserves dated ${warning} on the loaded dashboard`,async({page})=>{
