@@ -17,7 +17,7 @@ from sentinel.feed.rolling_contract import canonical_json, digest
 
 _active = ContextVar('prepared_opening_material', default=None)
 _LIMIT = 16 * 1024 * 1024
-_MIN_ACTION_PREDECESSOR_BYTES = 1024 * 1024
+_MIN_ACTION_PREDECESSOR_BYTES = 4 * 1024 * 1024
 _PURPOSE = 'sentinel.prepared-opening-material/1'
 _SCOPE_FIELDS = ('cycle_id', 'decision_session', 'effective_session', 'deployment_id', 'broker',
                  'broker_account_id', 'takeover_epoch', 'control_generation', 'certificate_sha256',

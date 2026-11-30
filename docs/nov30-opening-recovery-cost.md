@@ -98,7 +98,7 @@ history records totaled 146,807, within the existing 16 MiB signed file cap.
 
 For small histories the single authenticated SQL read is cheaper than proving
 the signed handoff. Use that direct reader when preceding coverage parents
-occupy less than 1 MiB. PostgreSQL can report a toasted JSONB field's stored
+occupy less than 4 MiB. PostgreSQL can report a toasted JSONB field's stored
 size without loading its contents. Exclude the current parent from this
 estimate because the signed file also contains it. The estimate only selects
 the reading method. Both paths still validate the source, and eligible
@@ -119,7 +119,16 @@ for the signed witness took 39.2 ms on a repeat call, compared with 4.1 ms on
 the installed reader. A private size calibration varied historical correction
 source records while preserving the same verified current result. Median
 direct-read time was 27.0 ms at 432,978 stored bytes and 69.4 ms at
-1,081,836 bytes. The installed 31 coverage parents occupy 57,864,485 stored
+1,081,836 bytes. A simpler fixture with 2,448,356 stored bytes of source-row
+digests still favored the direct reader at 37.1 ms, versus 45.7 ms for a
+signed hit. The 4 MiB threshold allows for that difference in payload shape.
+In seven paired reads of the original tiny Alpaca fixture, the resulting
+direct path took 4.14 ms on the first read and 3.92 ms on a fresh connection
+for the repeat. Both took six queries and returned 1,708 bytes of result
+fields. The unconditional signed path previously took 41.8 and 39.2 ms and
+returned 156,741 and 155,038 bytes respectively. No signed artifact was
+created for the small input and all three readers returned the same events.
+The installed 31 coverage parents occupy 57,864,485 stored
 bytes, of which at least 54,558,882 belong to predecessors. Transfer, CPU and
 wall time for a complete production recovery callback remain unmeasured.
 
