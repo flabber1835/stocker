@@ -250,6 +250,13 @@ jobs:
             /work/tests/scripts \
             /work/tools /work/repo/scripts
 
+      - name: Verify complete release source seal before parallel qualification
+        if: ${{ needs.qualification-source.outputs.mode == 'full' }}
+        run: |
+          docker run --rm --network none sentinel-test:ci \
+            tests/sentinel/test_transition_registry.py::test_current_full_refactor_seal_preserves_exact_baseline_and_refuses_unknown_bytes \
+            -q --tb=short
+
       - name: Export checksummed exact runtime and test-lens bundle
         if: ${{ needs.qualification-source.outputs.mode == 'full' }}
         run: |

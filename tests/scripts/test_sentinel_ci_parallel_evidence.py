@@ -158,6 +158,49 @@ def test_workflow_declares_every_reviewed_worker_once():
     assert set(shards.CURRENT_LANES).issubset(lanes)
 
 
+def _assert_release_seal_precedes_bundle(steps):
+    gate = next(i for i, step in enumerate(steps)
+                if step.get('name') == 'Verify complete release source seal before parallel qualification')
+    export = next(i for i, step in enumerate(steps)
+                  if step.get('name') == 'Export checksummed exact runtime and test-lens bundle')
+    assert gate < export
+    step = steps[gate]
+    assert step['if'] == steps[export]['if'] == "${{ needs.qualification-source.outputs.mode == 'full' }}"
+    assert not step.get('continue-on-error', False)
+    assert step['run'].strip() == (
+        'docker run --rm --network none sentinel-test:ci \\\n'
+        '  tests/sentinel/test_transition_registry.py::test_current_full_refactor_seal_preserves_exact_baseline_and_refuses_unknown_bytes \\\n'
+        '  -q --tb=short')
+
+
+def _release_steps():
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[2] /
+                              '.github/workflows/sentinel-safety.yml').read_text(encoding='utf-8'))
+    return workflow['jobs']['runtime-build']['steps']
+
+
+def test_unsealed_release_is_checked_before_exporting_to_parallel_workers():
+    _assert_release_seal_precedes_bundle(_release_steps())
+
+
+@pytest.mark.parametrize('defect', ['missing', 'after-export', 'ignored-failure', 'masked-exit'])
+def test_bypassing_early_complete_source_gate_is_detected(defect):
+    steps = _release_steps()
+    gate = next(step for step in steps
+                if step.get('name') == 'Verify complete release source seal before parallel qualification')
+    if defect == 'missing':
+        steps.remove(gate)
+    elif defect == 'after-export':
+        steps.remove(gate)
+        steps.append(gate)
+    elif defect == 'ignored-failure':
+        gate['continue-on-error'] = True
+    else:
+        gate['run'] += ' || true'
+    with pytest.raises((AssertionError, StopIteration)):
+        _assert_release_seal_precedes_bundle(steps)
+
+
 CERTIFIED_IMAGE_JOBS = (
     ("sentinel-safety.yml", "qualification-source"),
     ("sentinel-safety.yml", "host-python-38-compatibility"),

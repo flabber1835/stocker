@@ -70,6 +70,19 @@ compiler and helper bytes. Existing historical source fixtures are not re-pinned
 
 ## Local qualification
 
+CI follow-up: the initial patch updated economic source identity but omitted
+the separate complete-release source seal. Historical transition and retained
+activation checks correctly refused the resulting unsealed package. Restore
+the existing contract through the canonical `sentinel_source_history.py seal`
+serializer: preserve the independently verified installed `bd25f16d` inventory
+and every earlier inventory, and admit only the exact complete candidate.
+This grants no financial authority. Missing, extra or changed neighboring
+source must still refuse. Qualification must include this complete-package
+seal and retained-source transitions, as well as the economic identity tests.
+Run the existing complete-package release gate immediately after the CI image
+build and before exporting the bundle to parallel workers. An unsealed image
+must fail there instead of consuming all eight general lanes before refusal.
+
 In the existing `sentinel-test:ci` image, with network disabled, at most two
 CPUs and 2 GiB per test container, the final focused command passed 79 tests:
 
