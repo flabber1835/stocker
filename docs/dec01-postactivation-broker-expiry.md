@@ -38,3 +38,25 @@ One existing Starlette/httpx deprecation warning remained. A proposed session
 falsifier was already blocked by the independent retirement lineage guard; the
 executed replacement removes the current-generation upper bound and proves
 that the future-generation negative oracle detects the broken guard.
+
+The final sealed cohort passed 419 tests in 134.31 seconds, with the same
+existing deprecation warning. It includes strict opening collection, exact
+same-generation certificate/configuration negatives and the retained source
+boundaries. The installed inventory has 540 modules and closure
+`f80efe02712ac1561219a04799eb0db4aeeb7d9668b8af961c3d4fc2e0df4762`.
+Only `execution/retired_unsent.py` and the source checker differ among Python
+modules. Syntax parsing and `git diff --check` pass.
+
+```text
+python -B -m pytest -q -p no:cacheprovider --tb=short -x
+tests/sentinel/test_panel_opening_cutoff.py
+tests/sentinel/test_close_dashboard_handoffs.py
+tests/sentinel/test_panel_closing_preparation_health.py
+tests/sentinel/test_opening_display_observation.py
+tests/sentinel/test_postactivation_broker_source_handover.py
+tests/sentinel/test_dec01_opening_source_handover.py
+tests/sentinel/test_transition_registry.py::test_current_full_refactor_seal_preserves_exact_baseline_and_refuses_unknown_bytes
+tests/sentinel/test_economic_implementation_boundary.py::test_operational_sources_are_not_read_as_economic_contributors
+tests/sentinel/test_economic_implementation_boundary.py::test_retired_supersession_reader_preserves_only_the_reviewed_economic_identity
+tests/sentinel/test_economic_implementation_boundary.py::test_pure_economic_contracts_cannot_import_operational_owners
+```
