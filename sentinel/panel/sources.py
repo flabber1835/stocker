@@ -28,7 +28,7 @@ from typing import Optional
 from psycopg.errors import LockNotAvailable, QueryCanceled
 
 from sentinel.execution.retired_unsent import (
-    no_planned_buy_native_match, only_retired_unsent_buys as _only_retired_unsent_buys,
+    no_planned_buy_native_match, only_retired_for_display as _only_retired_unsent_buys,
 )
 from sentinel.feed import publication_progress
 from sentinel.panel import model

@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[December 1 opening corrections](dec01-opening-root-causes.md) documents the
+completed-cycle retired-command display proof, bounded child acknowledgement
+handoff, and measured opening work attribution.
+
 [Autonomous continuity repairs](autonomous-continuity-repair-20261128.md)
 separate cooldown identity from price inputs, admit a narrowly proven late
 selected-witness bar before the original open, bound provider cooldowns, retire

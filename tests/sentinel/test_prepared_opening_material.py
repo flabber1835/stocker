@@ -247,7 +247,8 @@ def test_handoff_binds_signature_cycle_configuration_and_runtime(cycle, tmp_path
 def test_startup_only_warms_a_waiting_plan_away_from_open_and_reaps_it(monkeypatch):
     now = datetime.now(timezone.utc)
     cycle = SimpleNamespace(state=SimpleNamespace(value='WAITING_OPEN'), historical_state_only=False,
-        plan_id='plan', cycle_id='cycle', execute_at=now+timedelta(seconds=60))
+        plan_id='plan', cycle_id='cycle', control_generation=1, plan_fingerprint='fingerprint',
+        execute_at=now+timedelta(seconds=60))
     runtime = SimpleNamespace(_operational_source_only=True, _dual_run_enabled=True,
                               service=SimpleNamespace(_idle_cycle_proof=('owned', cycle)))
     events = []
@@ -267,6 +268,70 @@ def test_startup_only_warms_a_waiting_plan_away_from_open_and_reaps_it(monkeypat
     exit_status[0] = -9
     opening_prewarm.stop(runtime)
     assert runtime._opening_warm_process is None
+
+
+def test_deferred_prewarm_retries_after_cooldown_without_overlapping_or_repeating_success(monkeypatch):
+    now = datetime.now(timezone.utc)
+    cycle = SimpleNamespace(state=SimpleNamespace(value='WAITING_OPEN'), historical_state_only=False,
+        plan_id='plan', cycle_id='cycle', control_generation=1, plan_fingerprint='fingerprint',
+        execute_at=now+timedelta(hours=1))
+    runtime = SimpleNamespace(_operational_source_only=True, _dual_run_enabled=True,
+                              service=SimpleNamespace(_idle_cycle_proof=('owned', cycle)))
+    calls, status = [], [None]
+    process = SimpleNamespace(poll=lambda: status[0])
+    monkeypatch.setattr(opening_prewarm.subprocess, 'Popen', lambda *a, **k: calls.append(a) or process)
+    opening_prewarm.start(runtime, now)
+    opening_prewarm.start(runtime, now+timedelta(seconds=5))
+    assert len(calls) == 1
+    status[0] = opening_prewarm.RESOURCE_DEFERRED
+    opening_prewarm.start(runtime, now+timedelta(seconds=10))
+    opening_prewarm.start(runtime, now+timedelta(seconds=69))
+    assert len(calls) == 1
+    status[0] = None
+    opening_prewarm.start(runtime, now+timedelta(seconds=70))
+    assert len(calls) == 2
+    status[0] = 0
+    opening_prewarm.start(runtime, now+timedelta(minutes=5))
+    assert len(calls) == 2
+    cycle.cycle_id = 'next-day'
+    opening_prewarm.start(runtime, now+timedelta(minutes=6))
+    assert len(calls) == 3
+    opening_prewarm.start(runtime, now+timedelta(minutes=7))
+    assert len(calls) == 3
+    cycle.control_generation += 1
+    opening_prewarm.start(runtime, now+timedelta(minutes=8))
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize('code', [opening_prewarm.RESOURCE_DEFERRED, 1, 0])
+def test_prewarm_child_distinguishes_resource_deferral_from_substantive_failure(monkeypatch, code):
+    from contextlib import nullcontext
+    from sentinel import supervisor_io, snapshot_scan_admission
+    from sentinel.config import SentinelConfig
+    monkeypatch.setattr(opening_prewarm.sys, 'argv', ['prewarm', '123', 'cycle'])
+    monkeypatch.setattr(supervisor_io, '_parent_death', lambda *_: None)
+    monkeypatch.setattr(opening_prewarm.signal, 'alarm', lambda *_: None)
+    monkeypatch.setattr(SentinelConfig, 'from_env', lambda: SimpleNamespace(database_url='private'))
+    monkeypatch.setattr(store, 'connect', lambda *a, **k: nullcontext(SimpleNamespace()))
+    def verify(*a, **k):
+        if code == opening_prewarm.RESOURCE_DEFERRED:
+            raise snapshot_scan_admission.DiscretionaryScanDeferred('occupied')
+        if code == 1:
+            raise ValueError('bad retained proof')
+    monkeypatch.setattr(opening_prewarm, 'verify_waiting', verify)
+    assert opening_prewarm.main() == code
+
+
+def test_lost_resource_retry_is_detected(monkeypatch):
+    import inspect
+    source = inspect.getsource(opening_prewarm.start)
+    broken = source.replace('if code == RESOURCE_DEFERRED:', 'if False:')
+    assert broken != source
+    scope = dict(opening_prewarm.__dict__)
+    exec(broken, scope)
+    monkeypatch.setattr(opening_prewarm, 'start', scope['start'])
+    with pytest.raises(AssertionError):
+        test_deferred_prewarm_retries_after_cooldown_without_overlapping_or_repeating_success(monkeypatch)
 
 
 def test_ordinary_first_rederivation_and_mutated_account_sizing(conn, published, cycle, tmp_path, monkeypatch):

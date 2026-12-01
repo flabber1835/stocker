@@ -53,11 +53,58 @@ def retired_at_cutoff(conn, cycle, *, current_keys, retired_keys, deadline):
                              current_keys=current_keys, required_keys=retired_keys, deadline=deadline)
 
 
+def only_retired_for_display(conn, cycle, observation, counts, *, now):
+    """Retain the existing idle lifetime after a proved successful opening.
+
+    This is a panel-only proof. Collection and execution keep their narrower
+    phase contracts, and neither observation clocks nor deadlines are renewed.
+    """
+    if only_retired_unsent_buys(conn, cycle, observation, counts, now=now):
+        return True
+    planned = counts.get('PLANNED', 0)
+    if (not cycle or cycle.get('state') != 'SUCCEEDED'
+            or not 0 < planned <= 100 or counts != {'PLANNED': planned}
+            or observation['completeness'] != 'COMPLETE'
+            or observation['runtime_state'] != 'RUNNING'):
+        return False
+    row = conn.execute("""
+        SELECT clean.seq FROM sentinel_automation_cycles c
+        JOIN sentinel_observations clean ON clean.seq::text=c.last_clean_reconciliation_id
+        JOIN sentinel_observations latest ON latest.seq=(SELECT max(seq) FROM sentinel_observations)
+        WHERE c.cycle_id=%s AND c.plan_id=%s AND c.state='SUCCEEDED'
+          AND c.failure_code IS NULL AND c.failure_detail IS NULL
+          AND c.execute_at<=clean.observed_at AND clean.observed_at<=c.completed_at
+          AND c.completed_at<=%s AND latest.observed_at<=%s
+          AND latest.seq=%s AND latest.observed_at=%s
+          AND clean.seq<=latest.seq AND clean.observed_at<=latest.observed_at
+          AND clean.completeness='COMPLETE' AND clean.runtime_state='RUNNING'
+    """, (cycle['cycle_id'], cycle.get('plan_id'), now, now,
+          observation['sequence'], observation['observed_at'])).fetchone()
+    if row is None or conn.execute("""SELECT 1 FROM sentinel_fills f
+        JOIN sentinel_commands c USING(client_key) WHERE c.state='PLANNED' LIMIT 1""").fetchone():
+        return False
+    if not _retired_evidence(conn, cycle['cycle_id'], cycle.get('plan_id'), planned,
+            current_keys=(), required_keys=None, completed=True):
+        return False
+    clean = journal.load_observation_payload(conn, row[0])
+    latest = journal.load_observation_payload(conn, observation['sequence'])
+    return (clean.get('positions') is not None and clean['positions'] == latest.get('positions')
+            and clean.get('completeness') == 'COMPLETE'
+            and (clean.get('broker'), clean.get('account_id'))
+                == (latest.get('broker'), latest.get('account_id'))
+            and no_planned_buy_native_match(clean, {
+                key for key, in conn.execute("SELECT client_key FROM sentinel_commands WHERE state='PLANNED'")})
+            and all(order.get('state') in {s.value for s in TERMINAL} for order in clean['orders']))
+
+
 def _retired_evidence(conn, cycle_id, plan_id, retired_count, *, current_keys,
-                      required_keys, waiting=None, deadline=None):
+                      required_keys, waiting=None, deadline=None, completed=False):
     # A pre-open display must still be anchored to the exact scheduled wake.
     # At cutoff the caller separately verifies both its saved and latest observations.
-    if waiting is None:
+    if completed:
+        phase = "waiting.state='SUCCEEDED'"
+        phase_args = ()
+    elif waiting is None:
         phase = "waiting.state IN ('EXECUTING','RECONCILING','RETRY_WAIT','SUPERSEDED')"
         phase_args = ()
     else:

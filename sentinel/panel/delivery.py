@@ -137,7 +137,8 @@ def bell_handoff(conn, panel, *, expired_at, now):
         return None
     observed = opening_display.observed_at(
         conn, cycle_id=plan.cycle_id, plan_id=plan.plan_id, waiting=True)
-    return display_keys(panel) if observed is not None and observed == broker.as_of else None
+    return display_keys(panel) if (observed is not None and broker.as_of is not None
+                                   and broker.as_of <= observed <= now) else None
 
 
 def closing_refresh_deadline(panel):
