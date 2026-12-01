@@ -1,5 +1,8 @@
 # Sentinel current operating contract
 
+[December 1 activation broker expiry](dec01-postactivation-broker-expiry.md)
+covers display retirement through a same-session activation successor.
+
 [December 1 close risk audit](dec01-close-risk-audit.md) covers negative
 checkpoint read costs and retired-command/observation lifetime at the close.
 

@@ -136,8 +136,8 @@ def replace_waiting_plan_on_activation(conn):
     """)
 
 
-@pytest.fixture
-def completed_retired_buy(retired_buy):
+@pytest.fixture(params=[False, True], ids=['same-control', 'reactivated-successor'])
+def completed_retired_buy(retired_buy, request):
     conn, cycle, observation, accounts, opened = retired_buy
     execute = opened+timedelta(minutes=1)
     observed = execute+timedelta(seconds=95)
@@ -154,6 +154,13 @@ def completed_retired_buy(retired_buy):
         value['positions'] = [dict(broker_id='held', quantity='1')]
     cycle.update(state='SUCCEEDED', decision_session='2026-11-25', next_wake_at=None)
     observation.update(sequence=645, observed_at=observed)
+    if request.param:
+        conn.execute("""INSERT INTO sentinel_execution_plans VALUES (
+            'activation-plan',%s,'2026-11-25','2026-11-27','{}','alpaca','paper','deployment',1,NULL)""", (observed,))
+        conn.execute("""
+            UPDATE sentinel_execution_plans SET superseded_by='activation-plan' WHERE plan_id='new-plan';
+            UPDATE sentinel_automation_control SET generation=90,certificate_sha256='activation-cert',
+                config_sha256='activation-config'""")
     return conn, cycle, observation, accounts, completed+timedelta(minutes=11)
 
 
@@ -214,6 +221,57 @@ def test_completed_guard_omission_falsifier(completed_retired_buy, monkeypatch):
         test_completed_retirement_keeps_each_native_and_lifecycle_guard(completed_retired_buy, 'failure')
 
 
+@pytest.mark.parametrize('fault', [None, 'decision', 'effective', 'account', 'deployment',
+    'broker', 'takeover', 'missing', 'loop', 'future-generation', 'disabled', 'authority'])
+def test_activation_successor_chain_is_same_session_and_owner(completed_retired_buy, fault):
+    conn, cycle, observation, _, now = completed_retired_buy
+    final = conn.execute("SELECT plan_id FROM sentinel_execution_plans WHERE superseded_by IS NULL").fetchone()[0]
+    conn.execute("UPDATE sentinel_execution_plans SET superseded_by='middle-plan' WHERE plan_id=%s", (final,))
+    conn.execute("""INSERT INTO sentinel_execution_plans VALUES
+        ('middle-plan','2026-11-27T15:00Z','2026-11-25','2026-11-27','{}','alpaca','paper','deployment',1,'final-plan'),
+        ('final-plan','2026-11-27T15:00Z','2026-11-25','2026-11-27','{}','alpaca','paper','deployment',1,NULL)""")
+    changes = {
+        'decision': "UPDATE sentinel_execution_plans SET decision_session='2026-11-24' WHERE plan_id='middle-plan'",
+        'effective': "UPDATE sentinel_execution_plans SET effective_session='2026-11-30' WHERE plan_id='middle-plan'",
+        'account': "UPDATE sentinel_execution_plans SET broker_account_id='other' WHERE plan_id='middle-plan'",
+        'deployment': "UPDATE sentinel_execution_plans SET deployment_id='other' WHERE plan_id='middle-plan'",
+        'broker': "UPDATE sentinel_execution_plans SET broker='other' WHERE plan_id='middle-plan'",
+        'takeover': "UPDATE sentinel_execution_plans SET takeover_epoch=2 WHERE plan_id='middle-plan'",
+        'missing': "DELETE FROM sentinel_execution_plans WHERE plan_id='middle-plan'",
+        'loop': "UPDATE sentinel_execution_plans SET superseded_by='middle-plan' WHERE plan_id='middle-plan'",
+        'future-generation': """UPDATE sentinel_automation_cycles SET control_generation=91 WHERE cycle_id='new-cycle';
+            UPDATE sentinel_automation_control SET certificate_sha256='new-cert',config_sha256='new-config'""",
+        'disabled': "UPDATE sentinel_automation_control SET enabled=false",
+        'authority': "UPDATE sentinel_automation_control SET authority_verdict='FAIL'",
+    }
+    if fault is not None:
+        conn.execute(changes[fault])
+    assert sources._only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now) == (fault is None)
+
+
+def test_activation_completed_generation_guard_omission_is_detected(completed_retired_buy, monkeypatch):
+    import inspect
+    from sentinel.execution import retired_unsent
+    original = inspect.getsource(retired_unsent._retired_evidence)
+    guard = 'waiting.control_generation BETWEEN 1 AND control.generation'
+    assert original.count(guard) == 1
+    scope = dict(retired_unsent.__dict__)
+    exec(original.replace(guard, 'waiting.control_generation>=1'), scope)
+    monkeypatch.setattr(retired_unsent, '_retired_evidence', scope['_retired_evidence'])
+    with pytest.raises(AssertionError):
+        test_activation_successor_chain_is_same_session_and_owner(completed_retired_buy, 'future-generation')
+
+
+@pytest.mark.parametrize('field', ['certificate_sha256', 'config_sha256'])
+def test_same_generation_completion_still_requires_exact_authority(completed_retired_buy, field):
+    conn, cycle, observation, _, now = completed_retired_buy
+    conn.execute("""UPDATE sentinel_automation_control SET generation=86,
+        certificate_sha256='new-cert',config_sha256='new-config'""")
+    assert sources._only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now)
+    conn.execute(f"UPDATE sentinel_automation_control SET {field}='different'")
+    assert not sources._only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now)
+
+
 @pytest.fixture
 def closing_retired_buy(completed_retired_buy):
     from copy import deepcopy
@@ -228,6 +286,9 @@ def closing_retired_buy(completed_retired_buy):
         certificate_sha256,config_sha256,historical_state_only,last_clean_reconciliation_id)
         VALUES ('closing','REFRESHING_DATA',%s,%s,NULL,'2026-11-27','2026-11-30',86,
         'deployment','alpaca','paper',1,'new-cert','new-config',false,'646')""", (closed, opened))
+    conn.execute("""UPDATE sentinel_automation_cycles c SET control_generation=a.generation,
+        certificate_sha256=a.certificate_sha256,config_sha256=a.config_sha256
+        FROM sentinel_automation_control a WHERE c.cycle_id='closing' AND a.id=1""")
     fresh = closed+timedelta(seconds=2)
     conn.execute("INSERT INTO sentinel_observations VALUES (646,%s,'RUNNING','COMPLETE')", (fresh,))
     accounts[646] = deepcopy(accounts[645])
