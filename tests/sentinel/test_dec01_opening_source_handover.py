@@ -9,6 +9,7 @@ REVISION = '8c99a398c611d55bf61f79b1454ea7aeb2f8ed3a'
 CLOSURE = '09ed636ab71dd74d1f1af459df15d6119b3138749f480e6a768f6a6998d67bc5'
 CHANGED = {'execution/retired_unsent.py', 'opening_prewarm.py', 'shadow_supervisor.py',
            'panel/delivery.py', 'panel/presentation.py', 'panel/sources.py',
+           'panel/readiness_handoff.py',
            'url_selected_source_basis.py'}
 
 

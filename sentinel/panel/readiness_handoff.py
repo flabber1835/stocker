@@ -149,6 +149,10 @@ def _checkpoint_bound(conn, *, pub, binding, closed, now):
     observation = os.environ.get('SENTINEL_SHADOW_OBSERVATION_ID', 'primary').strip()
     try:
         with conn.transaction():
+            session = conn.execute('SELECT session FROM sentinel_processed_sessions WHERE cursor_name=%s',
+                                   (rolling_daily_checkpoint.CURSOR,)).fetchone()
+            if session is None or str(session[0]) != pub.window_end:
+                return None  # A negative header cannot supply a progress witness.
             checkpoint = rolling_daily_checkpoint.read(conn)
             if (type(checkpoint) is not rolling_daily_checkpoint.Checkpoint
                     or checkpoint.observation_id != observation

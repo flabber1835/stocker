@@ -1601,6 +1601,12 @@ def _runtime_valid_until(
     known_idle = (state in {'DISCOVERED', 'REFRESHING_DATA', 'PREPARING',
                            'PLAN_READY', 'WAITING_OPEN', 'SUCCEEDED'}
         or state == 'RETRY_WAIT' and phase in {'REFRESH', 'PREPARE'})
+    due = (cycle or {}).get('prepare_at')
+    if (broker_fact and not (cycle or {}).get('plan_id')
+            and (state in {'DISCOVERED', 'REFRESHING_DATA', 'PREPARING', 'PLAN_READY'}
+                 or state == 'RETRY_WAIT' and phase in {'PREFLIGHT_RECOVER', 'REFRESH', 'PREPARE'})
+            and isinstance(due, datetime) and due.utcoffset() is not None and fact_at < due):
+        return due  # A new cycle cannot renew an observation predating its preflight.
     if broker_fact and (active or not known_idle):
         return fact_at + timedelta(minutes=10)
     wake = (cycle or {}).get("next_wake_at")

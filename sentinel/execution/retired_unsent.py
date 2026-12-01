@@ -61,6 +61,8 @@ def only_retired_for_display(conn, cycle, observation, counts, *, now):
     """
     if only_retired_unsent_buys(conn, cycle, observation, counts, now=now):
         return True
+    if cycle and not cycle.get('plan_id'):
+        cycle = _completed_close_anchor(conn, cycle, now=now)
     planned = counts.get('PLANNED', 0)
     if (not cycle or cycle.get('state') != 'SUCCEEDED'
             or not 0 < planned <= 100 or counts != {'PLANNED': planned}
@@ -95,6 +97,42 @@ def only_retired_for_display(conn, cycle, observation, counts, *, now):
             and no_planned_buy_native_match(clean, {
                 key for key, in conn.execute("SELECT client_key FROM sentinel_commands WHERE state='PLANNED'")})
             and all(order.get('state') in {s.value for s in TERMINAL} for order in clean['orders']))
+
+
+def _completed_close_anchor(conn, cycle, *, now):
+    """The current plan's successful opening still proves old stub retirement."""
+    from sentinel.feed import calendar
+    session = calendar.latest_closed_session(now)
+    following = calendar.next_session(session)
+    opened = calendar.session_window(following)[0]
+    rows = conn.execute("""
+        SELECT prior.cycle_id,prior.plan_id,prior.state
+        FROM sentinel_automation_cycles closing
+        JOIN sentinel_automation_control control ON control.id=1
+          AND closing.control_generation=control.generation
+          AND closing.certificate_sha256=control.certificate_sha256
+          AND closing.config_sha256=control.config_sha256
+          AND (closing.deployment_id,closing.broker,closing.broker_account_id,closing.takeover_epoch)
+              =(control.deployment_id,control.broker,control.broker_account_id,control.takeover_epoch)
+        JOIN sentinel_execution_plans plan ON plan.superseded_by IS NULL
+          AND (plan.deployment_id,plan.broker,plan.broker_account_id,plan.takeover_epoch)
+              =(closing.deployment_id,closing.broker,closing.broker_account_id,closing.takeover_epoch)
+        JOIN sentinel_automation_cycles prior ON prior.plan_id=plan.plan_id
+          AND prior.state='SUCCEEDED' AND prior.completed_at<=closing.prepare_at
+          AND prior.effective_session=closing.decision_session
+          AND prior.decision_session<closing.decision_session
+        WHERE closing.cycle_id=%s AND closing.plan_id IS NULL AND NOT closing.historical_state_only
+          AND closing.decision_session=%s AND closing.effective_session=%s AND closing.execution_open_at=%s
+          AND closing.prepare_at<=%s AND %s<closing.execution_open_at
+          AND ((closing.state IN ('DISCOVERED','REFRESHING_DATA','PREPARING','PLAN_READY')
+                AND closing.failure_code IS NULL AND closing.failure_detail IS NULL)
+            OR (closing.state='RETRY_WAIT'
+                AND closing.diagnostic->>'retry_phase' IN ('PREFLIGHT_RECOVER','REFRESH','PREPARE')
+                AND closing.failure_code IN ('ClosingDataPending','SourceDataPending',
+                    'PreflightPublicationPinUnavailable','RefreshPublicationPinUnavailable')))
+        LIMIT 2
+    """, (cycle['cycle_id'], session, following, opened, now, now)).fetchall()
+    return dict(zip(('cycle_id', 'plan_id', 'state'), rows[0])) if len(rows) == 1 else None
 
 
 def _retired_evidence(conn, cycle_id, plan_id, retired_count, *, current_keys,

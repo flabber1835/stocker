@@ -1,5 +1,8 @@
 # Sentinel current operating contract
 
+[December 1 close risk audit](dec01-close-risk-audit.md) covers negative
+checkpoint read costs and retired-command/observation lifetime at the close.
+
 [December 1 opening corrections](dec01-opening-root-causes.md) documents the
 completed-cycle retired-command display proof, bounded child acknowledgement
 handoff, and measured opening work attribution.
