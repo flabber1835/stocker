@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[December 1 deferred observer handoff](dec01-deferred-subject-handoff.md)
+preserves a yielded check's original total deadline and remaining work across
+a changed-subject retry.
+
 [December 1 close classification transport](dec01-close-openfigi-response.md)
 records bounded OpenFIGI response retries and complete per-part diagnostics.
 

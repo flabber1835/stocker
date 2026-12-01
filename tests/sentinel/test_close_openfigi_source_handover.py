@@ -68,7 +68,10 @@ def test_complete_repair_retains_installed_and_all_prior_release_inventories():
     assert basis.RETAINED_PREDECESSORS[REVISION] == (540, CLOSURE)
     assert profile['authority_effect'] == 'NONE'
     assert basis.predecessor_view(actual, previous=before) == before
-    assert {name for name in actual if actual[name] != before[name]} == {
+    delivered = profile['retained_predecessors'][
+        'e6a0cfb423c1e1e60afe194d3865c40df98450bc']['files']
+    assert admission.source_closure(delivered) == '725e93217854edf9c9a9ffc80da345369305771ccf8993173401fc6dc73d0484'
+    assert {name for name in delivered if delivered[name] != before[name]} == {
         'feed/openfigi.py', 'economic_manifest.py', 'url_selected_source_basis.py'}
     for revision, record in profile['retained_predecessors'].items():
         assert (len(record['files']), admission.source_closure(record['files'])) == basis.RETAINED_PREDECESSORS[revision]
