@@ -1,5 +1,8 @@
 # Sentinel current operating contract
 
+[December 1 close classification transport](dec01-close-openfigi-response.md)
+records bounded OpenFIGI response retries and complete per-part diagnostics.
+
 [December 1 activation broker expiry](dec01-postactivation-broker-expiry.md)
 covers display retirement through a same-session activation successor.
 

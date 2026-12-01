@@ -249,6 +249,60 @@ def test_alpaca_transport_exhaustion_keeps_daily_job_retryable(
     assert state["reason"] == "SOURCE_RETRY"
 
 
+@pytest.mark.parametrize('exhausted', [False, True])
+def test_real_figi_count_retry_keeps_one_job_and_never_commits_partial_classifications(
+        conn, alpaca_path, monkeypatch, exhausted):
+    import io
+    from sentinel.feed import rolling_jobs as jobs
+    from sentinel.feed.alpaca_transport import AlpacaTransportUnavailable
+
+    monkeypatch.setenv('OPENFIGI_API_KEY', 'synthetic-test-key')
+    monkeypatch.setattr(openfigi, 'datetime', SimpleNamespace(
+        now=lambda tz: datetime(2026, 9, 15, 4, tzinfo=tz)))
+    requests = []
+    invalid_count = 4 if exhausted else 1
+
+    class Reply(io.BytesIO):
+        status = 200
+
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(request.data)
+            values = []
+            if len(requests) > invalid_count:
+                for job in json.loads(request.data):
+                    values.append({'data': [{'ticker': job['idValue'], 'exchCode': 'US',
+                        'marketSector': 'Equity', 'securityType': 'Common Stock',
+                        'securityType2': 'Common Stock', 'compositeFIGI': 'composite-'+job['idValue'],
+                        'shareClassFIGI': 'share-'+job['idValue']}]})
+            return Reply(json.dumps(values).encode())
+
+    alpaca_path.classifier = openfigi.Client(opener=Opener(), sleeper=lambda _: None,
+                                           monotonic=lambda: 0)
+    job = op.enqueue(conn, strategy_sha256=digest('test-strategy'),
+                     dependencies_sha256=digest('figi count qualification'), budget_seconds=240)
+    conn.commit()
+    deadline = jobs.status(conn, job)['deadline']
+    if exhausted:
+        with pytest.raises(AlpacaTransportUnavailable, match='count'):
+            op.prepare(conn, job)
+        state = jobs.status(conn, job)
+        assert state['state'] == 'RETRY_WAIT' and state['owner'] is None
+        assert state['reason'] == 'SOURCE_RETRY' and state['deadline'] == deadline
+        assert not conn.execute('SELECT 1 FROM sentinel_corpus_publications').fetchall()
+        assert not conn.execute("SELECT 1 FROM sentinel_acquisition_bindings WHERE job_id=%s "
+                                "AND component LIKE 'TICKERS.FIGI.%%'", (job,)).fetchall()
+        conn.execute('UPDATE sentinel_snapshot_jobs SET next_retry=clock_timestamp() WHERE job_id=%s', (job,))
+        conn.commit()
+    result = op.prepare(conn, job)
+    assert jobs.status(conn, job)['deadline'] == deadline
+    assert rolling_store.manifest(conn, result['candidate_id']).bar_count == 600
+    assert len(requests) == invalid_count + 1 and len(set(requests)) == 1
+    assert conn.execute('SELECT count(*) FROM sentinel_operational_snapshot_jobs').fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM sentinel_acquisition_bindings WHERE job_id=%s "
+                        "AND component LIKE 'TICKERS.FIGI.%%'", (job,)).fetchone()[0] == 1
+
+
 def test_publication_backup_horizon_precedes_provider_recheck(
         conn, alpaca_path, monkeypatch):
     from sentinel import backup_runtime_authority as backup

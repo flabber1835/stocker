@@ -15,11 +15,12 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = 'b780be6857db27aa331c647223fd965fd46c8574d5b50f2d358e1a487a8b590b'
+MANIFEST_SHA256 = '09b6054ba3c1283f5230b964c746697b88b96c650e19528671ff936b2bef5b2e'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
 RETIREMENT_SHA256 = '4e495da1525425620a8bcafbf20d69a8f4074b305123e80579d7de195b3a70a3'
+OPENFIGI_TRANSPORT_SUCCESSOR_SHA256 = '5700b89e4d83d3d16bd31ff060f7ad5df360a301e49f4cbd0b3812142ce97c79'
 COMPACT_WINDOW_MODULE = 'sentinel.core.window_material'
 COMPACT_WINDOW_SHA256 = 'ce7ef77041f9b4fd5f8517254a6e39053a202ef34740535e4570fddd65e57435'
 SNAPSHOT_ADMISSION_SHA256 = '8b7cba0d389fa93aa597c4cf95923b359ae414c01cf91e1457cd656e6329bc2a'
@@ -415,7 +416,9 @@ def identity(*, schema):
         if transition:
             if name in profile['reverse']:
                 raw = previous_source(name, raw, profile)
-            elif _sha(raw) == transition['after']:
+            elif (_sha(raw) == transition['after']
+                    or (name == 'sentinel.feed.openfigi'
+                        and _sha(raw) == OPENFIGI_TRANSPORT_SUCCESSOR_SHA256)):
                 actual[name] = expected[name]
                 continue
         if name == 'sentinel.execution.reconcile' and _sha(raw) == OPENING_REFUSAL_RECONCILER_SHA256:

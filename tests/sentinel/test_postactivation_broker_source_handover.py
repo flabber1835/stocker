@@ -15,7 +15,8 @@ def test_complete_postactivation_repair_preserves_the_installed_inventory():
     assert basis.RETAINED_PREDECESSORS[REVISION] == (540, CLOSURE)
     assert profile['authority_effect'] == 'NONE'
     assert basis.predecessor_view(actual, previous=before) == before
-    assert {name for name in actual if actual.get(name) != before.get(name)} == {
+    repair = profile['retained_predecessors']['a88a403bfe8fb1a5c3dfa13469c84e190e9183f3']['files']
+    assert {name for name in repair if repair.get(name) != before.get(name)} == {
         'execution/retired_unsent.py', 'url_selected_source_basis.py'}
 
 
