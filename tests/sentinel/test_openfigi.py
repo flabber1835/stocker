@@ -114,4 +114,4 @@ def test_response_width_cannot_drop_an_asset_silently():
     class Opener:
         def open(self, request, timeout): return Reply(b'[]')
     with pytest.raises(AlpacaTransportRefused,match='count'):
-        openfigi.Client(opener=Opener()).mapping([asset()])
+        openfigi.Client(opener=Opener(), sleeper=lambda _: None, monotonic=lambda: 0).mapping([asset()])

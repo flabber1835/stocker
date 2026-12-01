@@ -12,6 +12,7 @@ from sentinel.feed import rolling_work
 from sentinel.feed.alpaca_transport import (
     AlpacaTransportRefused, AlpacaTransportUnavailable, check_provider,
     NETWORK_FAILURES, provider_pause, rate_limit, request_bytes, request_timeout,
+    _measure, _request_metrics,
 )
 from sentinel.feed.rolling_contract import digest
 
@@ -124,41 +125,56 @@ class Client:
         headers = {'Content-Type': 'application/json'}
         if self.api_key:
             headers['X-OPENFIGI-APIKEY'] = self.api_key
+        metrics = _request_metrics.get()
         for attempt in range(4):
             rolling_work.checkpoint()
             interval = 0.3 if self.api_key else 2.5
-            if self.last is not None:
-                provider_pause(max(0, interval - (self.monotonic() - self.last)), self.sleep)
-            self.last = self.monotonic()
+            with _measure(metrics, 'pacing'):
+                if self.last is not None:
+                    provider_pause(max(0, interval - (self.monotonic() - self.last)), self.sleep)
+                self.last = self.monotonic()
             check_provider(ENDPOINT)
+            if metrics is not None:
+                metrics.requests += 1
+                metrics.retries += int(attempt > 0)
             try:
                 request = Request(ENDPOINT, data=body, headers=headers, method='POST')
                 limit = 2 * 1024 * 1024
-                raw = request_bytes(request, limit, opener=self.opener)
-                if len(raw) > limit:
-                    raise AlpacaTransportRefused('OpenFIGI mapping response exceeds size bound')
-                try:
-                    values = json.loads(raw)
-                except (ValueError, UnicodeError):
-                    raise AlpacaTransportRefused('OpenFIGI response is invalid JSON') from None
+                with _measure(metrics, 'http'):
+                    raw = request_bytes(request, limit, opener=self.opener)
+                    if metrics is not None:
+                        metrics.response_bytes += len(raw)
+                    if len(raw) > limit:
+                        raise AlpacaTransportRefused('OpenFIGI mapping response exceeds size bound')
+                with _measure(metrics, 'decode'):
+                    try:
+                        values = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        raise AlpacaTransportRefused('OpenFIGI response is invalid JSON') from None
                 if not isinstance(values, list) or len(values) != len(assets):
-                    raise AlpacaTransportRefused('OpenFIGI mapping response count changed')
-                request_timeout()
-                return values, {'endpoint': ENDPOINT, 'request_sha256': hashlib.sha256(body).hexdigest(),
-                    'sha256': hashlib.sha256(raw).hexdigest(), 'bytes': len(raw),
-                    'observed_at': datetime.now(timezone.utc).isoformat()}
+                    if attempt == 3:
+                        raise AlpacaTransportUnavailable('OpenFIGI mapping response count changed after bounded retries')
+                    delay = min(2 ** attempt, 8)
+                else:
+                    request_timeout()
+                    return values, {'endpoint': ENDPOINT, 'request_sha256': hashlib.sha256(body).hexdigest(),
+                        'sha256': hashlib.sha256(raw).hexdigest(), 'bytes': len(raw),
+                        'observed_at': datetime.now(timezone.utc).isoformat()}
             except HTTPError as exc:
                 if exc.code not in (429, 500, 502, 503, 504):
                     raise AlpacaTransportRefused('OpenFIGI refused HTTP '+str(exc.code)) from None
                 delay = 60 if exc.code == 429 else min(2 ** attempt, 8)
                 if exc.code == 429:
+                    if metrics is not None:
+                        metrics.rate_limits += 1
                     delay = rate_limit(ENDPOINT, exc.headers, default=60)
                     if delay > 60 or attempt == 3:
                         raise AlpacaTransportUnavailable("provider rate limit exceeds retry window", delay=delay)
             except NETWORK_FAILURES:
                 delay = min(2 ** attempt, 8)
             if attempt < 3:
-                provider_pause(delay, self.sleep)
+                with _measure(metrics, 'retry_backoff'):
+                    provider_pause(delay, self.sleep)
         raise AlpacaTransportUnavailable('OpenFIGI exhausted bounded retries')
 
 
