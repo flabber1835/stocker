@@ -225,6 +225,8 @@ def test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_
         rows=[row for row in page.rows if row.key not in {'paper_plan','automation_cycle'}] + [plan_row, cycle])
     health = dashboard_health(page)
     assert health['color'] == 'blue' and health['opening_refresh'] is True
+    assert health['label'].startswith('Market open · confirming execution schedule' if cutoff == 'market'
+                                      else 'Scheduled execution due · checking recorded status')
     assert health['plan_readiness'] == 'unavailable'
     html = render(page)
     assert 'id="operational-state" class="state checking"' in html

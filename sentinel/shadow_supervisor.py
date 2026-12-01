@@ -600,14 +600,23 @@ def _health(max_age_seconds: float, *, config=None) -> int:
 
 
 def _health_snapshot(max_age_seconds, config, *, financial=True):
+    # Child exit precedes the supervisor's durable acknowledgement. Resolve
+    # that handoff inside the existing helper budget; never call it healthy
+    # merely because its parent is alive or a previous positive is retained.
+    acknowledgement_until = time.monotonic() + 1.25
+    while True:
+        pending = _pending_file().exists()
+        active = pending and shadow_worker_liveness.matches(_pending_file())
+        if (not pending or active or LATCH_FILE.exists()
+                or time.monotonic() >= acknowledgement_until):
+            break
+        time.sleep(min(.05, max(0, acknowledgement_until-time.monotonic())))
     try:
         age = time.time() - HEARTBEAT_FILE.stat().st_mtime
     except OSError as exc:
         return _health_failure('HEARTBEAT_ABSENT', f"REFUSED: shadow supervisor heartbeat absent: {exc}", exc)
     if age < 0 or age > max_age_seconds:
         return _health_failure('HEARTBEAT_STALE', f"REFUSED: shadow supervisor heartbeat stale ({age:.3f}s)")
-    pending = _pending_file().exists()
-    active = pending and shadow_worker_liveness.matches(_pending_file())
     if pending and not active and not LATCH_FILE.exists():
         return _health_failure('UNACKNOWLEDGED_WORKER', 'REFUSED: shadow supervisor has an unacknowledged worker outcome; '
                                'retained-state verification and operator recovery are required')

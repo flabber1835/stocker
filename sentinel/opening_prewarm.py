@@ -7,31 +7,42 @@ import signal
 import subprocess
 import sys
 
+RESOURCE_DEFERRED = 75
+RETRY_DELAY = timedelta(minutes=1)
+
 
 def start(runtime, now):
     """Called only by the leader after the scheduler proved an idle cycle."""
     child = getattr(runtime, '_opening_warm_process', None)
     if child is not None:
-        if child.poll() is None:
+        code = child.poll()
+        if code is None:
             return
         runtime._opening_warm_process = None
-    if (getattr(runtime, '_opening_warm_attempted', False)
-            or not getattr(runtime, '_operational_source_only', False)
+        if code == RESOURCE_DEFERRED:
+            runtime._opening_warm_attempted = None
+            runtime._opening_warm_retry_at = now + RETRY_DELAY
+    if (not getattr(runtime, '_operational_source_only', False)
             or not (runtime._dual_run_enabled or getattr(runtime, '_live_run_enabled', False))):
         return
     parked = getattr(getattr(runtime, 'service', None), '_idle_cycle_proof', None)
     if not parked:
         return
     cycle = parked[1]
+    identity = (cycle.cycle_id, cycle.plan_id, cycle.control_generation, cycle.plan_fingerprint)
     if (cycle.state.value != 'WAITING_OPEN' or cycle.historical_state_only or not cycle.plan_id
-            or cycle.execute_at - now <= timedelta(minutes=3)):
+            or cycle.execute_at - now <= timedelta(minutes=3)
+            or getattr(runtime, '_opening_warm_attempted', None) == identity
+            or now < getattr(runtime, '_opening_warm_retry_at', now)):
         return
-    runtime._opening_warm_attempted = True
+    runtime._opening_warm_attempted = identity
     try:
         runtime._opening_warm_process = subprocess.Popen(
             [sys.executable, '-m', __name__, str(os.getpid()), cycle.cycle_id],
             stdin=subprocess.DEVNULL, close_fds=True)
     except OSError as exc:
+        runtime._opening_warm_attempted = None
+        runtime._opening_warm_retry_at = now + RETRY_DELAY
         print(f'opening prewarm unavailable: {type(exc).__name__}', file=sys.stderr, flush=True)
 
 
@@ -68,6 +79,7 @@ def main():
     from sentinel import supervisor_io
     from sentinel.config import SentinelConfig
     from sentinel.feed import store
+    from sentinel.snapshot_scan_admission import DiscretionaryScanDeferred
     supervisor_io._parent_death(int(sys.argv[1]))
     signal.alarm(240)
     config = SentinelConfig.from_env()
@@ -77,6 +89,9 @@ def main():
             verify_waiting(conn, cycle_id=sys.argv[2],
                 observation_id=os.environ.get('SENTINEL_SHADOW_OBSERVATION_ID', 'primary'),
                 starting_cash=os.environ.get('SENTINEL_SHADOW_STARTING_CASH', '50000'))
+    except DiscretionaryScanDeferred:
+        print('opening prewarm deferred: scan resource is occupied', file=sys.stderr, flush=True)
+        return RESOURCE_DEFERRED
     except Exception as exc:
         # The foreground retains the canonical proof path. Log no account data.
         print(f'opening prewarm incomplete: {type(exc).__name__}', file=sys.stderr, flush=True)

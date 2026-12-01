@@ -1716,7 +1716,16 @@ def dashboard_health(panel) -> dict:
         opening = opening_refresh_deadline(panel)
         if opening is not None:
             opening = min(opening, boundary) if boundary is not None else opening
-            return _with_trading_continuity(panel, dict(status='pending', color='blue', label='Checking opening status · last verified values dated',
+            saved = panel.row('paper_plan')
+            intent = saved.paper_plan if saved is not None else None
+            stage = panel.row('automation_cycle')
+            waiting = (stage is not None and stage.operational_fact is not None
+                       and stage.operational_fact.state == 'WAITING_OPEN')
+            progress = ('Scheduled execution due · checking recorded status' if waiting and intent is not None
+                        and panel.now >= intent.execute_at else
+                        'Market open · confirming execution schedule' if waiting else
+                        'Refreshing opening evidence')
+            return _with_trading_continuity(panel, dict(status='pending', color='blue', label=progress+' · last verified values dated',
                         valid_until=opening.isoformat(), plan_readiness='unavailable',
                         active_conditions=facts['active'], review_conditions=facts['warnings'],
                         opening_refresh=True))

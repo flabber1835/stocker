@@ -53,11 +53,96 @@ def retired_at_cutoff(conn, cycle, *, current_keys, retired_keys, deadline):
                              current_keys=current_keys, required_keys=retired_keys, deadline=deadline)
 
 
+def only_retired_for_display(conn, cycle, observation, counts, *, now):
+    """Retain the existing idle lifetime after a proved successful opening.
+
+    This is a panel-only proof. Collection and execution keep their narrower
+    phase contracts, and neither observation clocks nor deadlines are renewed.
+    """
+    if only_retired_unsent_buys(conn, cycle, observation, counts, now=now):
+        return True
+    if cycle and not cycle.get('plan_id'):
+        cycle = _completed_close_anchor(conn, cycle, now=now)
+    planned = counts.get('PLANNED', 0)
+    if (not cycle or cycle.get('state') != 'SUCCEEDED'
+            or not 0 < planned <= 100 or counts != {'PLANNED': planned}
+            or observation['completeness'] != 'COMPLETE'
+            or observation['runtime_state'] != 'RUNNING'):
+        return False
+    row = conn.execute("""
+        SELECT clean.seq FROM sentinel_automation_cycles c
+        JOIN sentinel_observations clean ON clean.seq::text=c.last_clean_reconciliation_id
+        JOIN sentinel_observations latest ON latest.seq=(SELECT max(seq) FROM sentinel_observations)
+        WHERE c.cycle_id=%s AND c.plan_id=%s AND c.state='SUCCEEDED'
+          AND c.failure_code IS NULL AND c.failure_detail IS NULL
+          AND c.execute_at<=clean.observed_at AND clean.observed_at<=c.completed_at
+          AND c.completed_at<=%s AND latest.observed_at<=%s
+          AND latest.seq=%s AND latest.observed_at=%s
+          AND clean.seq<=latest.seq AND clean.observed_at<=latest.observed_at
+          AND clean.completeness='COMPLETE' AND clean.runtime_state='RUNNING'
+    """, (cycle['cycle_id'], cycle.get('plan_id'), now, now,
+          observation['sequence'], observation['observed_at'])).fetchone()
+    if row is None or conn.execute("""SELECT 1 FROM sentinel_fills f
+        JOIN sentinel_commands c USING(client_key) WHERE c.state='PLANNED' LIMIT 1""").fetchone():
+        return False
+    if not _retired_evidence(conn, cycle['cycle_id'], cycle.get('plan_id'), planned,
+            current_keys=(), required_keys=None, completed=True):
+        return False
+    clean = journal.load_observation_payload(conn, row[0])
+    latest = journal.load_observation_payload(conn, observation['sequence'])
+    return (clean.get('positions') is not None and clean['positions'] == latest.get('positions')
+            and clean.get('completeness') == 'COMPLETE'
+            and (clean.get('broker'), clean.get('account_id'))
+                == (latest.get('broker'), latest.get('account_id'))
+            and no_planned_buy_native_match(clean, {
+                key for key, in conn.execute("SELECT client_key FROM sentinel_commands WHERE state='PLANNED'")})
+            and all(order.get('state') in {s.value for s in TERMINAL} for order in clean['orders']))
+
+
+def _completed_close_anchor(conn, cycle, *, now):
+    """The current plan's successful opening still proves old stub retirement."""
+    from sentinel.feed import calendar
+    session = calendar.latest_closed_session(now)
+    following = calendar.next_session(session)
+    opened = calendar.session_window(following)[0]
+    rows = conn.execute("""
+        SELECT prior.cycle_id,prior.plan_id,prior.state
+        FROM sentinel_automation_cycles closing
+        JOIN sentinel_automation_control control ON control.id=1
+          AND closing.control_generation=control.generation
+          AND closing.certificate_sha256=control.certificate_sha256
+          AND closing.config_sha256=control.config_sha256
+          AND (closing.deployment_id,closing.broker,closing.broker_account_id,closing.takeover_epoch)
+              =(control.deployment_id,control.broker,control.broker_account_id,control.takeover_epoch)
+        JOIN sentinel_execution_plans plan ON plan.superseded_by IS NULL
+          AND (plan.deployment_id,plan.broker,plan.broker_account_id,plan.takeover_epoch)
+              =(closing.deployment_id,closing.broker,closing.broker_account_id,closing.takeover_epoch)
+        JOIN sentinel_automation_cycles prior ON prior.plan_id=plan.plan_id
+          AND prior.state='SUCCEEDED' AND prior.completed_at<=closing.prepare_at
+          AND prior.effective_session=closing.decision_session
+          AND prior.decision_session<closing.decision_session
+        WHERE closing.cycle_id=%s AND closing.plan_id IS NULL AND NOT closing.historical_state_only
+          AND closing.decision_session=%s AND closing.effective_session=%s AND closing.execution_open_at=%s
+          AND closing.prepare_at<=%s AND %s<closing.execution_open_at
+          AND ((closing.state IN ('DISCOVERED','REFRESHING_DATA','PREPARING','PLAN_READY')
+                AND closing.failure_code IS NULL AND closing.failure_detail IS NULL)
+            OR (closing.state='RETRY_WAIT'
+                AND closing.diagnostic->>'retry_phase' IN ('PREFLIGHT_RECOVER','REFRESH','PREPARE')
+                AND closing.failure_code IN ('ClosingDataPending','SourceDataPending',
+                    'PreflightPublicationPinUnavailable','RefreshPublicationPinUnavailable')))
+        LIMIT 2
+    """, (cycle['cycle_id'], session, following, opened, now, now)).fetchall()
+    return dict(zip(('cycle_id', 'plan_id', 'state'), rows[0])) if len(rows) == 1 else None
+
+
 def _retired_evidence(conn, cycle_id, plan_id, retired_count, *, current_keys,
-                      required_keys, waiting=None, deadline=None):
+                      required_keys, waiting=None, deadline=None, completed=False):
     # A pre-open display must still be anchored to the exact scheduled wake.
     # At cutoff the caller separately verifies both its saved and latest observations.
-    if waiting is None:
+    if completed:
+        phase = "waiting.state='SUCCEEDED'"
+        phase_args = ()
+    elif waiting is None:
         phase = "waiting.state IN ('EXECUTING','RECONCILING','RETRY_WAIT','SUPERSEDED')"
         phase_args = ()
     else:

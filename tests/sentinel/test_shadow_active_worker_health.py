@@ -71,6 +71,52 @@ def test_dead_or_zombie_child_is_not_healthy(worker):
     assert shadow._health(30, config=object()) == 1
 
 
+def test_natural_exit_waits_for_acknowledgement_before_checking_financial_health(worker, monkeypatch):
+    worker.terminate()
+    worker.wait(timeout=3)
+    monkeypatch.setattr(shadow, 'service_health', lambda _: {'service_health': 'VERIFIED'})
+    acknowledge = subprocess.Popen([sys.executable, '-c',
+        'import sys,time; from pathlib import Path; time.sleep(.2); '
+        'Path(sys.argv[1]).unlink(); Path(sys.argv[2]).unlink()',
+        str(shadow._pending_file()), str(live.ACTIVE_FILE)])
+    try:
+        assert shadow._health(30, config=object()) == 0
+        assert not shadow._pending_file().exists()
+    finally:
+        assert acknowledge.wait(timeout=3) == 0
+
+
+@pytest.mark.parametrize('outcome', ['retained', 'critical', 'financial', 'stale'])
+def test_exit_wait_cannot_hide_unacknowledged_or_negative_outcome(worker, monkeypatch, outcome):
+    worker.terminate()
+    worker.wait(timeout=3)
+    monkeypatch.setattr(shadow, 'service_health', lambda _: {'service_health': 'RECONSTRUCTION_PENDING'})
+    action = ('Path(sys.argv[1]).unlink()' if outcome in {'financial', 'stale'} else
+              'Path(sys.argv[2]).write_text("critical")' if outcome == 'critical' else 'pass')
+    if outcome == 'stale':
+        action += '; import os; os.utime(sys.argv[3],(0,0))'
+    change = subprocess.Popen([sys.executable, '-c',
+        'import sys,time; from pathlib import Path; time.sleep(.1); '+action,
+        str(shadow._pending_file()), str(shadow.LATCH_FILE), str(shadow.HEARTBEAT_FILE)])
+    try:
+        assert shadow._health(30, config=object()) == 1
+    finally:
+        assert change.wait(timeout=3) == 0
+
+
+def test_acknowledgement_wait_omission_is_detected(worker, monkeypatch):
+    import inspect
+    source = inspect.getsource(shadow._health_snapshot)
+    broken = source.replace('acknowledgement_until = time.monotonic() + 1.25',
+                            'acknowledgement_until = time.monotonic()')
+    assert source != broken
+    scope = dict(shadow.__dict__)
+    exec(broken, scope)
+    monkeypatch.setattr(shadow, '_health_snapshot', scope['_health_snapshot'])
+    with pytest.raises(AssertionError):
+        test_natural_exit_waits_for_acknowledgement_before_checking_financial_health(worker, monkeypatch)
+
+
 def test_active_worker_cannot_hide_structural_corruption(worker, monkeypatch):
     def corrupt(_): raise ValueError('corrupt lineage')
     monkeypatch.setattr(shadow, 'service_health', corrupt)

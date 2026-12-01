@@ -136,6 +136,199 @@ def replace_waiting_plan_on_activation(conn):
     """)
 
 
+@pytest.fixture
+def completed_retired_buy(retired_buy):
+    conn, cycle, observation, accounts, opened = retired_buy
+    execute = opened+timedelta(minutes=1)
+    observed = execute+timedelta(seconds=95)
+    completed = execute+timedelta(seconds=104)
+    conn.execute('CREATE TEMP TABLE sentinel_fills(client_key text)')
+    conn.execute('ALTER TABLE sentinel_automation_cycles ADD COLUMN failure_detail text')
+    conn.execute("UPDATE sentinel_automation_cycles SET state='SUCCEEDED',completed_at=%s,"
+                 "last_clean_reconciliation_id='644' WHERE cycle_id='new-cycle'", (completed,))
+    conn.execute('UPDATE sentinel_observations SET observed_at=%s WHERE seq=644',
+                 (observed-timedelta(seconds=5),))
+    conn.execute("INSERT INTO sentinel_observations VALUES (645,%s,'RUNNING','COMPLETE')", (observed,))
+    accounts[645] = dict(accounts[644])
+    for value in accounts.values():
+        value['positions'] = [dict(broker_id='held', quantity='1')]
+    cycle.update(state='SUCCEEDED', decision_session='2026-11-25', next_wake_at=None)
+    observation.update(sequence=645, observed_at=observed)
+    return conn, cycle, observation, accounts, completed+timedelta(minutes=11)
+
+
+def test_completed_cycle_retains_original_idle_deadline_with_retired_stub(completed_retired_buy):
+    from sentinel.execution import retired_unsent
+    conn, cycle, observation, _, now = completed_retired_buy
+    assert sources._only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now)
+    assert not retired_unsent.only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now)
+    boundary = sources._runtime_valid_until(cycle, observation['observed_at'], broker_fact=True)
+    row = model.broker_row(available=True, positions=1, completeness='COMPLETE', runtime_state='RUNNING',
+        working_orders=0, active_commands=0, uncertain_commands=0, command_counts={'PLANNED':1},
+        as_of=observation['observed_at'], valid_until=boundary)
+    assert boundary > now and row.effective_status(now) == model.OK
+    assert row.as_of == observation['observed_at'] and row.is_stale(boundary+timedelta(microseconds=1))
+
+
+@pytest.mark.parametrize('fault', ['failed','failure','future','clean-missing','clean-incomplete',
+    'clean-before-open','clean-after-completion','latest-incomplete','newer','positions','native-clean',
+    'native-latest','fill','unknown','current','transport','binding','lineage','control'])
+def test_completed_retirement_keeps_each_native_and_lifecycle_guard(completed_retired_buy, fault):
+    conn, cycle, observation, accounts, now = completed_retired_buy
+    changes = {
+        'failed': "UPDATE sentinel_automation_cycles SET state='FAILED' WHERE cycle_id='new-cycle'",
+        'failure': "UPDATE sentinel_automation_cycles SET failure_code='FAILED' WHERE cycle_id='new-cycle'",
+        'future': "UPDATE sentinel_automation_cycles SET completed_at=completed_at+interval '1 day' WHERE cycle_id='new-cycle'",
+        'clean-missing': "UPDATE sentinel_automation_cycles SET last_clean_reconciliation_id=NULL WHERE cycle_id='new-cycle'",
+        'clean-incomplete': "UPDATE sentinel_observations SET completeness='INCONSISTENT' WHERE seq=644",
+        'clean-before-open': "UPDATE sentinel_observations SET observed_at='2026-11-27T14:30Z' WHERE seq=644",
+        'clean-after-completion': "UPDATE sentinel_observations SET observed_at=observed_at+interval '1 day' WHERE seq=644",
+        'latest-incomplete': "UPDATE sentinel_observations SET runtime_state='RECONCILING' WHERE seq=645",
+        'newer': "INSERT INTO sentinel_observations VALUES (646,'2026-11-27T14:35Z','RUNNING','COMPLETE')",
+        'fill': "INSERT INTO sentinel_fills VALUES ('buy')",
+        'unknown': "INSERT INTO sentinel_commands(client_key,state) VALUES ('other','UNKNOWN')",
+        'current': "UPDATE sentinel_commands SET plan_id='new-plan'",
+        'transport': 'DELETE FROM sentinel_command_events WHERE seq=3',
+        'binding': 'UPDATE sentinel_account_binding SET takeover_epoch=2',
+        'lineage': "UPDATE sentinel_execution_plans SET superseded_by=NULL WHERE plan_id='old-plan'",
+        'control': 'UPDATE sentinel_automation_control SET kill_switch_engaged=true',
+    }
+    if fault in changes:
+        conn.execute(changes[fault])
+    elif fault == 'positions':
+        accounts[645]['positions'] = []
+    else:
+        accounts[644 if fault == 'native-clean' else 645]['orders'] = [dict(client_key='buy',state='FILLED')]
+    assert not sources._only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now)
+
+
+def test_completed_guard_omission_falsifier(completed_retired_buy, monkeypatch):
+    import inspect
+    from sentinel.execution import retired_unsent
+    source = inspect.getsource(retired_unsent.only_retired_for_display)
+    assert "AND c.failure_code IS NULL AND c.failure_detail IS NULL" in source
+    scope = dict(retired_unsent.__dict__)
+    exec(source.replace("AND c.failure_code IS NULL AND c.failure_detail IS NULL", ''), scope)
+    monkeypatch.setattr(sources, '_only_retired_unsent_buys', scope['only_retired_for_display'])
+    with pytest.raises(AssertionError):
+        test_completed_retirement_keeps_each_native_and_lifecycle_guard(completed_retired_buy, 'failure')
+
+
+@pytest.fixture
+def closing_retired_buy(completed_retired_buy):
+    from copy import deepcopy
+    from sentinel.feed import calendar
+    conn, _, observation, accounts, _ = completed_retired_buy
+    closed = calendar.session_window('2026-11-27')[1]
+    opened = calendar.session_window('2026-11-30')[0]
+    conn.execute('ALTER TABLE sentinel_automation_cycles ADD COLUMN prepare_at timestamptz')
+    conn.execute("""INSERT INTO sentinel_automation_cycles (
+        cycle_id,state,prepare_at,execution_open_at,plan_id,decision_session,effective_session,
+        control_generation,deployment_id,broker,broker_account_id,takeover_epoch,
+        certificate_sha256,config_sha256,historical_state_only,last_clean_reconciliation_id)
+        VALUES ('closing','REFRESHING_DATA',%s,%s,NULL,'2026-11-27','2026-11-30',86,
+        'deployment','alpaca','paper',1,'new-cert','new-config',false,'646')""", (closed, opened))
+    fresh = closed+timedelta(seconds=2)
+    conn.execute("INSERT INTO sentinel_observations VALUES (646,%s,'RUNNING','COMPLETE')", (fresh,))
+    accounts[646] = deepcopy(accounts[645])
+    observation.update(sequence=646, observed_at=fresh)
+    cycle = dict(cycle_id='closing', state='REFRESHING_DATA', plan_id=None,
+                 prepare_at=closed, execution_open_at=opened, decision_session='2026-11-27')
+    return conn, cycle, observation, accounts, closed+timedelta(minutes=12)
+
+
+@pytest.mark.parametrize('state', ['DISCOVERED','REFRESHING_DATA','PREPARING','PLAN_READY','RETRY_WAIT'])
+def test_close_keeps_proved_retirement_and_original_observation_boundary(closing_retired_buy, state):
+    conn, cycle, observation, _, now = closing_retired_buy
+    cycle['state'] = state
+    conn.execute("UPDATE sentinel_automation_cycles SET state=%s WHERE cycle_id='closing'", (state,))
+    if state == 'RETRY_WAIT':
+        cycle['retry_phase'] = 'REFRESH'
+        conn.execute("UPDATE sentinel_automation_cycles SET failure_code='ClosingDataPending',"
+                     "diagnostic=%s WHERE cycle_id='closing'", (Jsonb({'retry_phase':'REFRESH'}),))
+    assert sources._only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now)
+    boundary = sources._runtime_valid_until(cycle, observation['observed_at'], broker_fact=True)
+    if state in {'REFRESHING_DATA','RETRY_WAIT'}:
+        assert boundary == cycle['execution_open_at']
+        assert boundary > observation['observed_at']+timedelta(minutes=10)
+    old = cycle['prepare_at']-timedelta(hours=4)
+    assert sources._runtime_valid_until(cycle, old, broker_fact=True) == cycle['prepare_at']
+    recovery = model.RecoveryEvidence(phase='BROKER_PREFLIGHT_REFRESH', automatic=True,
+                                     deadline=now+timedelta(seconds=20))
+    row = model.broker_row(available=True, positions=1, completeness='COMPLETE', runtime_state='RUNNING',
+        working_orders=0, active_commands=0, uncertain_commands=0, command_counts={'PLANNED':1},
+        as_of=old, valid_until=cycle['prepare_at'], recovery=recovery)
+    assert row.effective_status(now) == model.WARN
+    assert replace(row, recovery=None).effective_status(now) == model.FAIL
+    assert row.effective_status(recovery.deadline+timedelta(microseconds=1)) == model.FAIL
+
+
+@pytest.mark.parametrize('fault', ['current-plan','killed','generation','binding','failure','historical',
+    'before-close','following-open','wrong-session','wrong-effective','wrong-open','wrong-prior','ambiguous','unknown','current-command',
+    'positions','transport','fill','retry-phase'])
+def test_planless_close_retirement_refuses_changed_or_unproved_scope(closing_retired_buy, fault):
+    conn, cycle, observation, accounts, now = closing_retired_buy
+    changes = {
+        'current-plan': "UPDATE sentinel_automation_cycles SET plan_id='new-plan' WHERE cycle_id='closing'",
+        'killed': 'UPDATE sentinel_automation_control SET kill_switch_engaged=true',
+        'generation': 'UPDATE sentinel_automation_control SET generation=87',
+        'binding': "UPDATE sentinel_automation_cycles SET takeover_epoch=2 WHERE cycle_id='closing'",
+        'failure': "UPDATE sentinel_automation_cycles SET failure_code='DATA_INTEGRITY' WHERE cycle_id='closing'",
+        'historical': "UPDATE sentinel_automation_cycles SET historical_state_only=true WHERE cycle_id='closing'",
+        'wrong-session': "UPDATE sentinel_automation_cycles SET decision_session='2026-11-30' WHERE cycle_id='closing'",
+        'wrong-effective': "UPDATE sentinel_automation_cycles SET effective_session='2026-12-01' WHERE cycle_id='closing'",
+        'wrong-open': "UPDATE sentinel_automation_cycles SET execution_open_at=execution_open_at+interval '1 day' WHERE cycle_id='closing'",
+        'wrong-prior': "UPDATE sentinel_automation_cycles SET effective_session='2026-11-25' WHERE cycle_id='new-cycle'",
+        'unknown': "INSERT INTO sentinel_commands(client_key,state) VALUES ('other','UNKNOWN')",
+        'current-command': "INSERT INTO sentinel_commands(client_key,state) VALUES ('other','PLANNED')",
+        'transport': 'DELETE FROM sentinel_command_events WHERE seq=3',
+        'fill': "INSERT INTO sentinel_fills VALUES ('buy')",
+        'retry-phase': """UPDATE sentinel_automation_cycles SET state='RETRY_WAIT',failure_code='ClosingDataPending',
+                       diagnostic='{"retry_phase":"EXECUTE"}' WHERE cycle_id='closing'""",
+    }
+    if fault in changes:
+        conn.execute(changes[fault])
+    elif fault == 'positions':
+        accounts[646]['positions'] = []
+    elif fault == 'before-close':
+        now = cycle['prepare_at']-timedelta(microseconds=1)
+    elif fault == 'following-open':
+        now = cycle['execution_open_at']
+    else:
+        conn.execute("CREATE TEMP TABLE duplicate AS SELECT * FROM sentinel_automation_cycles WHERE cycle_id='new-cycle'")
+        conn.execute("UPDATE duplicate SET cycle_id='duplicate'; INSERT INTO sentinel_automation_cycles SELECT * FROM duplicate")
+    assert not sources._only_retired_unsent_buys(conn, cycle, observation, {'PLANNED':1}, now=now)
+
+
+def test_close_clock_and_retirement_scope_omission_falsifiers(closing_retired_buy, monkeypatch):
+    import inspect
+    from sentinel.execution import retired_unsent
+    source = inspect.getsource(retired_unsent._completed_close_anchor)
+    scope = dict(retired_unsent.__dict__)
+    guard = 'AND closing.prepare_at<=%s AND %s<closing.execution_open_at'
+    assert guard in source
+    exec(source.replace(guard, 'AND %s IS NOT NULL AND %s IS NOT NULL'), scope)
+    monkeypatch.setattr(retired_unsent, '_completed_close_anchor', scope['_completed_close_anchor'])
+    with pytest.raises(AssertionError):
+        test_planless_close_retirement_refuses_changed_or_unproved_scope(closing_retired_buy, 'following-open')
+
+
+def test_old_broker_observation_cannot_inherit_new_cycle_wake(monkeypatch):
+    import inspect
+    due = datetime(2026, 12, 1, 21, tzinfo=timezone.utc)
+    cycle = dict(state='DISCOVERED', plan_id=None, prepare_at=due,
+                 next_wake_at=due+timedelta(minutes=1), decision_session='2026-12-01')
+    def oracle():
+        assert sources._runtime_valid_until(cycle, due-timedelta(hours=4), broker_fact=True) == due
+    oracle()
+    source = inspect.getsource(sources._runtime_valid_until)
+    scope = dict(sources.__dict__)
+    exec(source.replace('and fact_at < due):', 'and False):'), scope)
+    monkeypatch.setattr(sources, '_runtime_valid_until', scope['_runtime_valid_until'])
+    with pytest.raises(AssertionError):
+        oracle()
+
+
 def advance_waiting_plan_across_sessions(retired_buy, revisions):
     conn, cycle, observation, accounts, _ = retired_buy
     observed = datetime(2026, 11, 28, 1, 35, tzinfo=timezone.utc)

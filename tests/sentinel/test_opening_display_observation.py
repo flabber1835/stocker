@@ -100,7 +100,7 @@ def test_account_only_poll_outside_preopen_window_never_mints_visibility(db, mon
     assert opening_display.observed_at(db, cycle_id=CYCLE, plan_id=PLAN, reconciliation=seq) is None
 
 
-@pytest.mark.parametrize('fault', [None, 'missing', 'stale', 'at_execution', 'negative'])
+@pytest.mark.parametrize('fault', [None, 'renewed', 'earlier', 'future', 'missing', 'stale', 'at_execution', 'negative'])
 def test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeypatch, fault):
     bell = datetime(2026, 11, 2, 14, 30, tzinfo=timezone.utc)
     generated = bell - timedelta(seconds=1)
@@ -117,12 +117,27 @@ def test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeyp
     saved = replace(saved, paper_plan=saved.paper_plan.model_copy(update={'execution_open_at':bell}))
     replacements = {'broker':broker, 'paper_plan':saved}
     page = replace(page, rows=[replacements.get(row.key,row) for row in page.rows])
-    monkeypatch.setattr(opening_display, 'observed_at', lambda *_, **__: None if fault == 'missing' else broker_at)
+    stamp = (None if fault == 'missing' else bell if fault == 'renewed' else
+             broker_at-timedelta(seconds=1) if fault == 'earlier' else
+             bell+timedelta(seconds=1) if fault == 'future' else broker_at)
+    monkeypatch.setattr(opening_display, 'observed_at', lambda *_, **__: stamp)
     now = execute if fault == 'at_execution' else bell
     keys = delivery.bell_handoff(object(), page, expired_at=bell, now=now)
-    assert (keys is not None) is (fault is None)
+    assert (keys is not None) is (fault in {None, 'renewed'})
     if keys is not None:
         view = replace(page, now=now, observation_current=False, observation_retained=True,
                        observation_display_current=True, observation_display_keys=keys)
         assert presentation.dashboard_health(view)['color'] == 'green'
         assert not view.observation_current
+        assert view.row('broker').as_of == broker_at
+        assert view.row('broker').valid_until == broker.valid_until
+
+
+def test_bell_timestamp_guard_omission_is_detected(monkeypatch):
+    import inspect
+    source = inspect.getsource(delivery.bell_handoff)
+    scope = dict(delivery.__dict__)
+    exec(source.replace('broker.as_of <= observed <= now', 'True'), scope)
+    monkeypatch.setattr(delivery, 'bell_handoff', scope['bell_handoff'])
+    with pytest.raises(AssertionError):
+        test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeypatch, 'earlier')
