@@ -114,3 +114,33 @@ authority, wrong publication and invalid timing. Independent transactions
 observed a newly committed checkpoint; an existing repeatable-read miss did
 not cross that commit. Executed omission falsifiers detected the missing
 session probe, close-interval check and original-observation deadline cap.
+
+After adding the explicit next-session/calendar-open guards and regenerating
+the combined source seal, the final close cohort passed 441 cases in 56.34 s
+(one existing Starlette/httpx warning):
+
+```text
+python -B -m pytest -q -p no:cacheprovider --tb=short -x
+tests/sentinel/test_panel_opening_cutoff.py
+tests/sentinel/test_close_dashboard_handoffs.py
+tests/sentinel/test_panel_closing_preparation_health.py
+tests/sentinel/test_closing_data_notifications.py
+tests/sentinel/test_prepare_shadow_wait.py
+```
+
+All seven Python files changed in this close audit parse under Python 3.12,
+and `git diff --check` passes. No production broker observations, orders,
+journal/control/review mutations, merge or installation were performed.
+
+The final full-package seal, December 1 and prior-release source falsifiers,
+and three economic-boundary cases passed 44 tests in 76.53 s:
+
+```text
+python -B -m pytest -q -p no:cacheprovider --tb=short -x
+tests/sentinel/test_transition_registry.py::test_current_full_refactor_seal_preserves_exact_baseline_and_refuses_unknown_bytes
+tests/sentinel/test_dec01_opening_source_handover.py
+tests/sentinel/test_install_resource_source_handover.py
+tests/sentinel/test_economic_implementation_boundary.py::test_operational_sources_are_not_read_as_economic_contributors
+tests/sentinel/test_economic_implementation_boundary.py::test_retired_supersession_reader_preserves_only_the_reviewed_economic_identity
+tests/sentinel/test_economic_implementation_boundary.py::test_pure_economic_contracts_cannot_import_operational_owners
+```
