@@ -101,3 +101,52 @@ exact predecessor and qualify the complete candidate. Preserve every earlier
 inventory and all economic implementation bytes and witnesses. The source
 handover grants no financial authority. Missing, extra, substituted or partial
 candidate source must still refuse, including changes to each repaired module.
+
+## Local evidence
+
+The isolated Python 3.12/PostgreSQL 16 run of
+`python -B -m pytest -q -p no:cacheprovider --tb=short -x
+tests/sentinel/test_panel_opening_cutoff.py
+tests/sentinel/test_prepared_opening_material.py` passed 108 cases in 182.72 s.
+The initial lifecycle run exposed a missing `failure_detail` column in its
+private simplified fixture; adding the real contract's column fixed the
+fixture, without weakening the production proof.
+
+The corresponding display run of `test_opening_display_observation.py`,
+`test_dashboard_display_dimensions.py`, `test_opening_report_bell.py` and
+`test_dashboard_boundary_delivery.py` passed 77 cases in 70.12 s, with one
+existing Starlette/httpx deprecation warning. The final phase-label assertions
+and exact-source gates are checked separately after source sealing.
+
+A disposable container using the installed exact image and read-only,
+repeatable-read production journal reproduced the old retirement result
+`false` and the candidate result `true` for the successful cycle and one old
+PLANNED command. The original observation remained
+`2026-12-01T14:32:35.209229Z`; its existing idle boundary remained 21:00 UTC.
+No journal, control, account or review record was changed.
+
+The broker-free cProfile comparison used the exact installed source and
+retained inputs, 0.5 CPU, 1400 MiB and read-only database transactions. The
+cold proof took 114.518 s, received 251,136,512 bytes and peaked at 475,084 KiB
+RSS. A private, authenticated copy of the existing prepared material reduced
+this to 18.191 s, 1,675,892 bytes and 247,944 KiB. The warm run included 10.183 s
+at scan admission. Canonical content scanning was absent from its profile;
+fresh current readiness, source, account and ownership checks remained.
+The copied cache must retain its original private UID/mode; an initial
+ownership mismatch correctly fell back to the full scan. Temporary copies
+were removed. These measurements demonstrate the existing handoff's value;
+they neither establish a full candidate gateway SLA nor change the installed
+release. The scheduler regression proves deferred work can reach that path.
+
+The final complete-package source gate, December 1 handover falsifiers,
+existing installation/retirement predecessor tests and phase-label cases passed
+48 tests in 68.09 s. The command was:
+
+```text
+python -B -m pytest -q -p no:cacheprovider --tb=short -x
+tests/sentinel/test_transition_registry.py::test_current_full_refactor_seal_preserves_exact_baseline_and_refuses_unknown_bytes
+tests/sentinel/test_dec01_opening_source_handover.py
+tests/sentinel/test_install_resource_source_handover.py
+tests/sentinel/test_retirement_renewal_source_handover.py
+tests/sentinel/test_dashboard_display_dimensions.py::test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_readiness
+```
