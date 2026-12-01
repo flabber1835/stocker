@@ -1,5 +1,5 @@
 """One finite read-only financial observation; retained values are presentation."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -23,6 +23,17 @@ CORPUS_LOCK_RETRY_SECONDS = 20
 CORPUS_LOCK_POLL_SECONDS = 0.5
 # Canonical execution/trial namespaces sharing the processed-session table.
 # No broker import or observation can become a dependency of shadow proof.
+
+
+@dataclass(frozen=True)
+class _CoalescedRetry:
+    attempt_id: str
+    subject: str
+    queue_clock: float
+    queue_at: datetime
+    deadline_clock: float
+    deadline_at: datetime
+    work_remaining: float
 
 
 def _evidence(database_url, include_paper):
@@ -288,9 +299,12 @@ class Reader:
                         self._start_supersession(from_attempt=True)
                         self._enforce_supersession()
                         if not self.supersession_failed:
-                            self._coalesced_retry = (self.attempt_id, key,
-                                self.queue_deadline_clock, self.queue_deadline_at,
-                                self.attempt_deadline_clock, self.attempt_deadline)
+                            self._coalesced_retry = _CoalescedRetry(
+                                self.attempt_id, key,
+                                self.attempt_deadline_clock if resumed else self.queue_deadline_clock,
+                                self.attempt_deadline if resumed else self.queue_deadline_at,
+                                self.attempt_deadline_clock, self.attempt_deadline,
+                                work_remaining=self.work_remaining)
                         answer = (key, None, observer_failure.failure(
                             'SUBJECT_CHANGED', 'BEFORE_OBSERVATION'), self.wall_clock())
             with self.lock:
@@ -579,12 +593,13 @@ class Reader:
                                >= rows[0].valid_until)
             coalesced = self._coalesced_retry
             if coalesced is not None:
-                if (coalesced[0] != self.attempt_id or key == coalesced[1]
+                if (coalesced.attempt_id != self.attempt_id or key == coalesced.subject
                         or self.supersession_failed):
                     self._coalesced_retry = coalesced = None
-                elif not (self.pending_clock <= self.clock() < coalesced[2]
-                        and self.pending_at <= self.wall_clock() < coalesced[3]
-                        and self.clock() < coalesced[4] and self.wall_clock() < coalesced[5]):
+                elif not (self.pending_clock <= self.clock() < coalesced.queue_clock
+                        and self.pending_at <= self.wall_clock() < coalesced.queue_at
+                        and self.clock() < coalesced.deadline_clock
+                        and self.wall_clock() < coalesced.deadline_at):
                     self._coalesced_retry = coalesced = None
                     self.diagnostic = observer_failure.failure('TRANSPORT_TIMEOUT', 'QUEUE')
                     self.failure_diagnostic = self.diagnostic
@@ -642,10 +657,11 @@ class Reader:
                 self.pending_at = self.wall_clock()
                 self.work_started = None
                 self.work_clock = None
-                self.work_remaining = DEADLINE_SECONDS
-                self.queue_deadline_clock = (coalesced[2] if coalesced is not None
+                self.work_remaining = (coalesced.work_remaining if coalesced is not None
+                    else DEADLINE_SECONDS)
+                self.queue_deadline_clock = (coalesced.queue_clock if coalesced is not None
                     else self.pending_clock+DEADLINE_SECONDS)
-                self.queue_deadline_at = (coalesced[3] if coalesced is not None
+                self.queue_deadline_at = (coalesced.queue_at if coalesced is not None
                     else self.pending_at+timedelta(seconds=DEADLINE_SECONDS))
                 self.queue_last_clock, self.queue_last_at = self.pending_clock, self.pending_at
                 self.attempt_id = uuid.uuid4().hex
@@ -654,9 +670,9 @@ class Reader:
                     else hashlib.sha256(str(key).encode()).hexdigest())
                 self.attempt_admitted_at = self.pending_at
                 allowance = 2*DEADLINE_SECONDS if self.execution_slot is not None else DEADLINE_SECONDS
-                self.attempt_deadline = (coalesced[5] if coalesced is not None
+                self.attempt_deadline = (coalesced.deadline_at if coalesced is not None
                     else self.pending_at+timedelta(seconds=allowance))
-                self.attempt_deadline_clock = (coalesced[4] if coalesced is not None
+                self.attempt_deadline_clock = (coalesced.deadline_clock if coalesced is not None
                     else self.pending_clock+allowance)
                 self._coalesced_retry = None
                 self._repairing_supersession = self.supersession_failed
