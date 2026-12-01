@@ -79,7 +79,8 @@ def physical_predecessor(module, raw):
 def unchanged_compiler_body(module, raw):
     raw = physical_predecessor(module, raw)
     if module == close_basis.MODULE:
-        if hashlib.sha256(raw).hexdigest() == close_basis.ACTION_WINDOW_COMPILER_SHA256:
+        if hashlib.sha256(raw).hexdigest() in {
+                close_basis.ACTION_WINDOW_COMPILER_SHA256, close_basis.CONTENT_PROOF_COMPILER_SHA256}:
             original = predecessor_sources()[module].encode()
             # Restore just the qualified retained reader, then apply the
             # independent full-source comparison to every other expression.
@@ -213,7 +214,7 @@ def test_exact_current_compiler_preserves_original_contribution_and_unknown_byte
     assert mapper(changed)==hashlib.sha256(changed).hexdigest()
 
 
-@pytest.mark.parametrize('name', ['normalized_layout.py', 'read_contract.py'])
+@pytest.mark.parametrize('name', ['normalized_layout.py', 'read_contract.py', 'action_coverage_material.py'])
 def test_unknown_batch_storage_or_sql_cannot_inherit_original_compiler_identity(name, monkeypatch):
     raw = Path(importlib.import_module(close_basis.MODULE).__file__).read_bytes()
     raw = economic_manifest.previous_source(close_basis.MODULE, raw)

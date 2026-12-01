@@ -50,6 +50,8 @@ def _source_covered(refs, symbol, day):
 
 def _read_window(conn, *, version, start=None, end=None, with_records=False):
     """One statement snapshot, with each complete parent and requested child returned once."""
+    from sentinel.feed import action_coverage_material as material, store
+    proofs = material.snapshot()
     # The dated catalog comes from authenticated coverage, so missing child
     # rows remain visible. Never infer the expected days from surviving history.
     children = """
@@ -59,28 +61,45 @@ def _read_window(conn, *, version, start=None, end=None, with_records=False):
                 AND h.publication_version=c.publication_version
           WHERE d.key::date>%s AND d.key::date<=%s)
     """ if with_records else "NULL"
-    params = (start, end, version) if with_records else (version,)
-    rows = conn.execute(
-        "SELECT p.version,p.evidence ? 'action_history',p.evidence->'action_history',"
-        "c.payload,c.payload_sha256,c.basis,c.through," + children +
-        " FROM sentinel_corpus_publications p LEFT JOIN sentinel_action_coverage c "
-        "ON c.publication_version=p.version WHERE p.version<=%s "
-        "AND (p.evidence ? 'action_history' OR c.publication_version IS NOT NULL) ORDER BY p.version", params)
+    params = (version, version, list(proofs), start, end) if with_records else (version, version, list(proofs))
+    statement = (
+        "WITH parents AS MATERIALIZED ("
+        " SELECT p.version,p.evidence ? 'action_history' AS declared,p.evidence->'action_history' AS commitment,"
+        " c.*,encode(sha256(convert_to(c.payload::text,'UTF8')),'hex') AS wire_sha"
+        " FROM sentinel_corpus_publications p LEFT JOIN sentinel_action_coverage c"
+        " ON c.publication_version=p.version WHERE p.version<=%s"
+        " AND (p.evidence ? 'action_history' OR c.publication_version IS NOT NULL))"
+        " SELECT c.version,c.declared,c.commitment,"
+        " CASE WHEN c.declared AND c.version<>%s AND c.wire_sha=ANY(%s::text[])"
+        " THEN NULL ELSE c.payload END,c.payload_sha256,c.basis,c.through," + children +
+        ",c.wire_sha FROM parents c")
     current = None
     result = {}
-    for number, declared, commitment, payload, sha, basis, through, days in rows:
-        if declared:
-            if payload is None:
-                raise ValueError("RETAINED_ACTION_COVERAGE_MISSING: " + str(number))
-            if (digest(payload) != sha or commitment != sha
-                    or payload['basis'] != str(basis) or payload['through'] != str(through)):
-                raise ValueError("RETAINED_ACTION_COVERAGE_CORRUPT: " + str(number))
-        if number == version:
-            current = (declared, payload, sha, basis, through)
-        for day, record, record_sha, expected in days or ():
-            if not declared or record is None or digest(record) != record_sha or record_sha != expected:
-                raise ValueError("RETAINED_ACTION_EVIDENCE_CORRUPT")
-            result[day] = record
+    versions = {}
+    # Stream one wide parent at a time, without a server sort or an eager list
+    # of every decoded predecessor. Explicit precedence preserves the old
+    # ascending-publication interpretation independently of physical row order.
+    with store.streaming_cursor(conn, statement, params, batch=1) as rows:
+        for number, declared, commitment, payload, sha, basis, through, days, wire_sha in rows:
+            if declared:
+                proof = proofs.get(wire_sha) if number != version else None
+                if payload is None and proof is not None:
+                    checked_sha, payload = material.restore(proof)
+                elif payload is not None:
+                    checked_sha = digest(payload)
+                else:
+                    raise ValueError("RETAINED_ACTION_COVERAGE_MISSING: " + str(number))
+                if (checked_sha != sha or commitment != sha
+                        or payload['basis'] != str(basis) or payload['through'] != str(through)):
+                    raise ValueError("RETAINED_ACTION_COVERAGE_CORRUPT: " + str(number))
+                material.remember(wire_sha, checked_sha, payload)
+            if number == version:
+                current = (declared, payload, sha, basis, through)
+            for day, record, record_sha, expected in days or ():
+                if not declared or record is None or digest(record) != record_sha or record_sha != expected:
+                    raise ValueError("RETAINED_ACTION_EVIDENCE_CORRUPT")
+                if number >= versions.get(day, -1):
+                    versions[day], result[day] = number, record
     return current, dict(sorted(result.items()))
 
 
