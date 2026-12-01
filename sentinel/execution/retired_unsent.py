@@ -7,6 +7,24 @@ from sentinel.execution.states import IN_FLIGHT, TERMINAL, CommandState
 
 _ACTIVE = sorted(state.value for state in IN_FLIGHT | {CommandState.PLANNED})
 
+# Only retrospective panel proofs use this chain. Every hop stays in the
+# completed decision/session and exact ownership domain; UNION bounds cycles.
+_DISPLAY_PLAN_CHAIN = """EXISTS (
+    WITH RECURSIVE display_plans(plan_id,superseded_by) AS (
+        SELECT p.plan_id,p.superseded_by FROM sentinel_execution_plans p
+        WHERE p.plan_id=waiting.plan_id
+          AND (p.decision_session,p.effective_session,p.deployment_id,p.broker,p.broker_account_id,p.takeover_epoch)
+             =(waiting.decision_session,waiting.effective_session,waiting.deployment_id,
+               waiting.broker,waiting.broker_account_id,waiting.takeover_epoch)
+        UNION
+        SELECT p.plan_id,p.superseded_by FROM display_plans prior
+        JOIN sentinel_execution_plans p ON p.plan_id=prior.superseded_by
+        WHERE (p.decision_session,p.effective_session,p.deployment_id,p.broker,p.broker_account_id,p.takeover_epoch)
+             =(waiting.decision_session,waiting.effective_session,waiting.deployment_id,
+               waiting.broker,waiting.broker_account_id,waiting.takeover_epoch)
+    ) SELECT 1 FROM display_plans WHERE plan_id=current.plan_id
+)"""
+
 
 def no_planned_buy_native_match(payload, planned_keys):
     """A restored checkpoint is not proof if native list or exact GET found it."""
@@ -105,8 +123,8 @@ def _completed_close_anchor(conn, cycle, *, now):
     session = calendar.latest_closed_session(now)
     following = calendar.next_session(session)
     opened = calendar.session_window(following)[0]
-    rows = conn.execute("""
-        SELECT prior.cycle_id,prior.plan_id,prior.state
+    rows = conn.execute(f"""
+        SELECT waiting.cycle_id,waiting.plan_id,waiting.state
         FROM sentinel_automation_cycles closing
         JOIN sentinel_automation_control control ON control.id=1
           AND closing.control_generation=control.generation
@@ -114,13 +132,13 @@ def _completed_close_anchor(conn, cycle, *, now):
           AND closing.config_sha256=control.config_sha256
           AND (closing.deployment_id,closing.broker,closing.broker_account_id,closing.takeover_epoch)
               =(control.deployment_id,control.broker,control.broker_account_id,control.takeover_epoch)
-        JOIN sentinel_execution_plans plan ON plan.superseded_by IS NULL
-          AND (plan.deployment_id,plan.broker,plan.broker_account_id,plan.takeover_epoch)
+        JOIN sentinel_execution_plans current ON current.superseded_by IS NULL
+          AND (current.deployment_id,current.broker,current.broker_account_id,current.takeover_epoch)
               =(closing.deployment_id,closing.broker,closing.broker_account_id,closing.takeover_epoch)
-        JOIN sentinel_automation_cycles prior ON prior.plan_id=plan.plan_id
-          AND prior.state='SUCCEEDED' AND prior.completed_at<=closing.prepare_at
-          AND prior.effective_session=closing.decision_session
-          AND prior.decision_session<closing.decision_session
+        JOIN sentinel_automation_cycles waiting ON {_DISPLAY_PLAN_CHAIN}
+          AND waiting.state='SUCCEEDED' AND waiting.completed_at<=closing.prepare_at
+          AND waiting.effective_session=closing.decision_session
+          AND waiting.decision_session<closing.decision_session
         WHERE closing.cycle_id=%s AND closing.plan_id IS NULL AND NOT closing.historical_state_only
           AND closing.decision_session=%s AND closing.effective_session=%s AND closing.execution_open_at=%s
           AND closing.prepare_at<=%s AND %s<closing.execution_open_at
@@ -151,21 +169,27 @@ def _retired_evidence(conn, cycle_id, plan_id, retired_count, *, current_keys,
               AND %s<waiting.execute_at AND newest.seq=%s AND newest.observed_at=%s
               AND newest.seq::text=waiting.last_clean_reconciliation_id"""
         phase_args = waiting
+    control_generation = ('waiting.control_generation BETWEEN 1 AND control.generation'
+                          if completed else 'waiting.control_generation=control.generation')
+    control_identity = ('(waiting.control_generation<control.generation OR '
+                        '(waiting.certificate_sha256=control.certificate_sha256 '
+                        'AND waiting.config_sha256=control.config_sha256))' if completed else
+                        'waiting.certificate_sha256=control.certificate_sha256 '
+                        'AND waiting.config_sha256=control.config_sha256')
+    plan_anchor = _DISPLAY_PLAN_CHAIN if completed else 'current.plan_id=waiting.plan_id'
     rows = conn.execute(f"""
         SELECT cmd.client_key, old.execute_at, old.completed_at, prior.seq,
                waiting.broker, waiting.broker_account_id, newest.seq
         FROM sentinel_automation_cycles waiting
         JOIN sentinel_automation_control control ON control.id=1
-          AND waiting.control_generation=control.generation
-          AND waiting.certificate_sha256=control.certificate_sha256
-          AND waiting.config_sha256=control.config_sha256
+          AND {control_generation} AND {control_identity}
           AND (waiting.deployment_id,waiting.broker,waiting.broker_account_id,waiting.takeover_epoch)
              =(control.deployment_id,control.broker,control.broker_account_id,control.takeover_epoch)
         JOIN sentinel_account_binding binding ON binding.id=1
           AND binding.ownership_state='SENTINEL_OWNED'
           AND (binding.deployment_id,binding.broker,binding.broker_account_id,binding.takeover_epoch)
              =(waiting.deployment_id,waiting.broker,waiting.broker_account_id,waiting.takeover_epoch)
-        JOIN sentinel_execution_plans current ON current.plan_id=waiting.plan_id
+        JOIN sentinel_execution_plans current ON {plan_anchor}
           AND current.superseded_by IS NULL
           AND (current.decision_session,current.effective_session)
              =(waiting.decision_session,waiting.effective_session)
