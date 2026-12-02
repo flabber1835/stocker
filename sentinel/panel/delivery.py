@@ -114,12 +114,15 @@ def opening_due_handoff(panel):
             or broker.freshness is not None and panel.now >= broker.as_of+broker.freshness
             or broker.broker_working_orders != 0 or broker.broker_active_commands != 0
             or broker.broker_uncertain_commands != 0
-            or paper is None or not paper.required_current or paper.recovery is not None
-            or paper.paper_alignment not in {'SCHEDULED','SCHEDULED_WITH_HISTORY'}
-            or paper.status != (model.OK if paper.paper_alignment == 'SCHEDULED' else model.WARN)
-            or paper.valid_until != plan.execute_at-timedelta(microseconds=1)
-            or not _aware(paper.as_of) or paper.as_of >= paper.valid_until
-            or paper.freshness is not None and panel.now >= paper.as_of+paper.freshness):
+            or paper is None):
+        return False
+    scheduled = (paper.required_current and paper.recovery is None
+        and paper.paper_alignment in {'SCHEDULED','SCHEDULED_WITH_HISTORY'}
+        and paper.status == (model.OK if paper.paper_alignment == 'SCHEDULED' else model.WARN)
+        and paper.valid_until == plan.execute_at-timedelta(microseconds=1)
+        and _aware(paper.as_of) and paper.as_of < paper.valid_until
+        and (paper.freshness is None or panel.now < paper.as_of+paper.freshness))
+    if not (scheduled or model.checking_paper_row(paper, now=panel.now)):
         return False
     expected = {'broker', 'paper_reconciliation', 'paper_plan',
                 'automation_cycle', 'automation_step_open'}

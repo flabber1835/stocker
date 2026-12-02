@@ -21,6 +21,12 @@ def due_panel(*, now=None, age=1, alignment='SCHEDULED_WITH_HISTORY'):
     broker = replace(page.row('broker'), valid_until=execute)
     paper = replace(model.paper_reconciliation_row(state=alignment,cycle_state='WAITING_OPEN',
         scheduled_until=execute),as_of=original,freshness=timedelta(minutes=10))
+    if alignment == 'CHECKING':
+        deadline = now+timedelta(minutes=1)
+        paper = model.Row('paper_reconciliation','Paper','CHECK IN PROGRESS',model.WARN,
+            required_current=True,valid_until=deadline,
+            recovery=model.RecoveryEvidence(phase='FINANCIAL_VERIFICATION',automatic=True,deadline=deadline),
+            operational_fact=model.OperationalFact(kind='PAPER_VERIFICATION',state='CHECKING'))
     # Native liveness may be newer than execute_at; it must be checked now.
     leader = replace(page.row('automation_leader'), as_of=now,
                      valid_until=now+timedelta(seconds=12))
@@ -29,7 +35,7 @@ def due_panel(*, now=None, age=1, alignment='SCHEDULED_WITH_HISTORY'):
                                        for r in page.rows])
 
 
-@pytest.mark.parametrize('alignment', ['SCHEDULED','SCHEDULED_WITH_HISTORY'])
+@pytest.mark.parametrize('alignment', ['SCHEDULED','SCHEDULED_WITH_HISTORY','CHECKING'])
 def test_signed_due_composition_never_records_a_false_expiry_incident(operational, monkeypatch, alignment):
     db, owner, _ = operational
     monkeypatch.setattr(sources, 'build_panel', lambda **_: due_panel(alignment=alignment))
@@ -57,6 +63,37 @@ def test_both_native_scheduled_classifications_have_the_same_due_handoff(alignme
     malformed = replace(row,status=model.WARN if alignment == 'SCHEDULED' else model.OK)
     assert not delivery.opening_due_handoff(replace(page,
         rows=[malformed if r.key == row.key else r for r in page.rows]))
+
+
+@pytest.mark.parametrize('fault',[None,'expired','manual','phase','failed','unknown','deadline','future','not_required'])
+def test_current_owned_paper_check_does_not_turn_the_same_due_handoff_into_failure(fault):
+    page = due_panel()
+    deadline = page.now+timedelta(minutes=1)
+    checking = model.Row('paper_reconciliation','Paper','CHECK IN PROGRESS',model.WARN,
+        required_current=True,valid_until=deadline,
+        recovery=model.RecoveryEvidence(phase='FINANCIAL_VERIFICATION',automatic=True,deadline=deadline),
+        operational_fact=model.OperationalFact(kind='PAPER_VERIFICATION',state='CHECKING'))
+    if fault == 'expired': checking = replace(checking,valid_until=page.now,
+        recovery=replace(checking.recovery,deadline=page.now))
+    elif fault == 'manual': checking = replace(checking,recovery=replace(checking.recovery,operator_required=True))
+    elif fault == 'phase': checking = replace(checking,recovery=replace(checking.recovery,phase='SOURCE_FRONTIER'))
+    elif fault in {'failed','unknown'}: checking = replace(checking,status=model.FAIL if fault=='failed' else model.UNKNOWN)
+    elif fault == 'deadline': checking = replace(checking,valid_until=deadline+timedelta(seconds=1))
+    elif fault == 'future': checking = replace(checking,as_of=page.now+timedelta(minutes=1))
+    elif fault == 'not_required': checking = replace(checking,required_current=False)
+    page = replace(page,rows=[checking if r.key==checking.key else r for r in page.rows])
+    assert delivery.opening_due_handoff(page) is (fault is None)
+
+
+def test_current_paper_check_admission_has_an_executed_falsifier(monkeypatch):
+    source = inspect.getsource(delivery.opening_due_handoff)
+    needle = 'scheduled or model.checking_paper_row(paper, now=panel.now)'
+    assert source.count(needle) == 1
+    scope = {}
+    exec(source.replace(needle,'scheduled'),vars(delivery),scope)
+    monkeypatch.setattr(delivery,'opening_due_handoff',scope['opening_due_handoff'])
+    with pytest.raises(AssertionError):
+        test_current_owned_paper_check_does_not_turn_the_same_due_handoff_into_failure(None)
 
 
 @pytest.mark.parametrize('fault', ['negative','unknown','account','authority','leader','alerts',
@@ -100,7 +137,7 @@ def test_stalled_or_negative_waiting_view_still_reaches_signed_review(operationa
     assert state(db)['active']
 
 
-@pytest.mark.parametrize('alignment', ['SCHEDULED','SCHEDULED_WITH_HISTORY'])
+@pytest.mark.parametrize('alignment', ['SCHEDULED','SCHEDULED_WITH_HISTORY','CHECKING'])
 def test_final_publication_rechecks_even_if_initial_composition_guard_is_omitted(operational, monkeypatch, alignment):
     db, owner, _ = operational
     original = delivery.opening_due_handoff

@@ -43,6 +43,17 @@ def test_only_documented_definitions_changed_from_independent_base_ast():
         assert hashlib.sha256(ast.dump(tree,include_attributes=False).encode()).hexdigest() == record['unchanged_ast_sha256']
 
 
+def test_close_audit_retains_the_exact_published_candidate():
+    profile = basis._profile()
+    published = profile['retained_predecessors']['c1c971daf1854dd9c065ad0d267c6bdea5993167']['files']
+    actual = admission._source_files(basis.PROFILE.parent)
+    assert len(published) == 540
+    assert admission.source_closure(published) == 'f0d011dfe8a8180858f5cda9e0b6c25fcc65e8ecb28011d441a3e1bc160de941'
+    assert {name for name in actual if actual[name] != published[name]} == {
+        'panel/composition.py','panel/delivery.py','url_selected_source_basis.py'}
+    assert basis.predecessor_view(actual,previous=published) == published
+
+
 @pytest.mark.parametrize('name', ['execution/account_status.py','execution/opening_display.py',
     'panel/composition.py','panel/delivery.py','panel/presentation.py','panel/projection_service.py',
     'url_selected_source_basis.py','runtime_admission.py','economic_manifest.py'])

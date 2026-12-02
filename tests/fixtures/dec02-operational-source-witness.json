@@ -24,9 +24,10 @@
     "panel/composition.py": {
       "before_sha256": "3cb346564d35a0557982911ebdf134856e9e43bc9f1c8235f2f7d772c8abd636",
       "changed_definitions": [
-        "collect"
+        "collect",
+        "stable_boundary"
       ],
-      "unchanged_ast_sha256": "7328280fb7bf6a2e1b5c6c9289bdf7af21e843e3317832633f930944a1a290dd"
+      "unchanged_ast_sha256": "d0ab7977d8a2fcc0eebf3ad33dc9c01d3b48ac782674c1f72c1b31d040ea2693"
     },
     "panel/delivery.py": {
       "before_sha256": "7ef86d665451de58bb0e278dbe3212203334824b3f4688c2df0242222018c1e7",

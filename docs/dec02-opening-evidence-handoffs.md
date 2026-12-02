@@ -116,7 +116,42 @@ of a future installed close.
 
 ## Qualification
 
-The final sealed candidate passed 553 targeted tests with no failures, errors
+### Follow-up audit: collection crosses a clock
+
+The wider review reproduced the same failure at the close with a completed
+run's broker/PAPER deadlines. `build_panel` deliberately timestamps the
+completed collection. `stable_boundary` then treats deadlines already before
+that timestamp as negative facts, losing that they were current when collection
+began. The signed-publication regression was healthy before the close, became
+expired during collection and reached review on the first candidate.
+
+Record the composition worker's start instant locally and retain any original
+positive/WARN row or plan deadline crossed before the completed panel time.
+Refuse that candidate through the existing SUPERSEDED path and recollect.
+Do not move the signed observation window to collection start: a slow cold
+collection remains valid when all its own proofs are still current. Preserve
+the existing exclusions for late-refreshed leader/worker/alert liveness and
+discovery polling. Already-expired facts at collection start follow the normal
+failure path; a current explicit FAIL/UNKNOWN, future-clock fact or source error retains immediate
+negative precedence. No clock, recovery allowance or financial permit renews.
+
+The opening audit also reproduced the due-boundary failure while an owned,
+still-current typed PAPER CHECKING row was present. The broker/plan clocks were
+the same; requiring only the two scheduled PAPER classifications omitted this
+existing normal check state. Admit the existing `checking_paper_row` proof as
+an alternative, bounded by its original deadline and the same original
+execute_at + 30 seconds. It remains unavailable financial evidence; an expired,
+manual, unknown, failed or malformed check never earns the exception. Validate
+the producer panel before either handoff decision.
+
+Qualify both signed close publication and unrelated account/recovery expiry,
+already-expired and explicit-negative precedence, unchanged proof clocks,
+slow-but-current collections, final publication expiry, and executed omission
+falsifiers. Retain published candidate `c1c971daf1854dd9c065ad0d267c6bdea5993167`
+and the installed predecessor separately in the complete source seal.
+
+Published candidate `c1c971daf1854dd9c065ad0d267c6bdea5993167` passed
+553 targeted tests with no failures, errors
 or skips, in 1211.73 seconds under Python 3.12, one CPU, 1 GiB RAM with swap
 disabled and no network. All broker reads were synthetic and PostgreSQL was
 private. The two warnings were the existing Starlette/httpx deprecation and
@@ -134,7 +169,7 @@ identity guards, signed close delivery and dependent feed reprojection.
 Exact commands are recorded in the PR description. Wealth Core and the full
 local suite were not run.
 
-The complete 540-module candidate closure is
+The published C1 candidate's complete 540-module closure is
 `f0d011dfe8a8180858f5cda9e0b6c25fcc65e8ecb28011d441a3e1bc160de941`;
 the profile SHA256 is
 `9793610abc75d13911cf2c14cdae7deaa46b77dc1e30eb501ec258fdd191a8eb`.
@@ -147,3 +182,20 @@ the final run. Complete log SHA256:
 
 Required GitHub CI remains the merge/release gate. Qualification made no
 installed release, control, book, journal or ACK changes.
+
+### Follow-up qualification result
+
+The final wider audit passed 646 tests with no failures, errors or skips.
+It used the same pinned Python 3.12 lens, one CPU, 1 GiB RAM, no swap/network,
+private PostgreSQL and synthetic reads. An exact private Linux copy was
+verified against the mounted checkout before and after the run, including
+runtime source/profile bytes and every selected test module. The spawned
+collector cohort separately passed all ten cases with the corrected private
+wrapper. This is fixture qualification, not an installed close observation.
+
+The follow-up complete runtime closure is
+`7e1ce1ef378cfb308dcee66251cfb97ceeb88f93f34f12a82ec3c35c990fe5e4`; profile SHA256:
+`0457eeb2276190367dc53e1f51a1a016cff2939e414207a7799fa2389cada596`. The published C1 inventory,
+every installed predecessor and economic identity remain intact. Complete audit
+log SHA256: `73495e62a54d1699889752ef3064fdb6ba14976700e82cc4879135fc84d810fe`. Exact commands are in PR 663.
+No installed release, control, book, journal or ACK action was performed.
