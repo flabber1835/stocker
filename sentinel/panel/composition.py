@@ -84,7 +84,7 @@ def failure(owner_id, instance, exc):
 
 
 def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None):
-    from sentinel.panel import projection_service as producer, readiness_handoff, segment_disclosure, sources
+    from sentinel.panel import delivery, projection_service as producer, readiness_handoff, segment_disclosure, sources
     from sentinel.panel.serialization import preflight
     context,subjects,basis = producer._display_coordinates(database_url)
     panel = segment_disclosure.disclose(sources.build_panel(state_dir=Path(state_dir),
@@ -96,6 +96,8 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
         panel = replace(panel, trial_details={**panel.trial_details, 'composition_candidate':witness})
     if producer._coordinates(database_url) != (context,subjects):
         raise producer.CollectionSuperseded('composition inputs changed')
+    if delivery.opening_due_handoff(panel):
+        raise producer.CollectionSuperseded('scheduled opening handoff requires recollection')
     preflight(panel)
     raw = snapshots._PANEL.dump_python(panel,mode='json',warnings='error')
     snapshots._validate_panel(raw)

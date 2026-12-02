@@ -82,6 +82,10 @@ def test_preopen_collector_uses_native_gets_without_writing_financial_journal(db
         f.calls.clear()
         assert collect(db, f)
         assert all(path == '/v2/account' for _, path in f.calls)
+        saved = db.execute('SELECT flags->%s FROM sentinel_broker_account_evidence '
+            'ORDER BY seq DESC LIMIT 1', (opening_display.FLAG,)).fetchone()[0]
+        assert saved is not None
+        assert opening_display.Receipt.model_validate(saved).observed_at == at
         assert opening_display.observed_at(db, cycle_id=CYCLE, plan_id=PLAN, reconciliation=seq) == at
         db.execute("UPDATE sentinel_automation_cycles SET state='EXECUTING'")
         db.commit()
@@ -98,6 +102,18 @@ def test_account_only_poll_outside_preopen_window_never_mints_visibility(db, mon
     assert collect(db, f)
     assert all(path == '/v2/account' for _, path in f.calls)
     assert opening_display.observed_at(db, cycle_id=CYCLE, plan_id=PLAN, reconciliation=seq) is None
+
+
+def test_retained_receipt_regression_detects_return_none(db, monkeypatch):
+    import inspect
+    source = inspect.getsource(opening_display.collect)
+    needle = 'if saved is not None:\n        return saved'
+    assert source.count(needle) == 1
+    namespace = dict(vars(opening_display))
+    exec(source.replace(needle, 'if saved is not None:\n        return None'), namespace)
+    monkeypatch.setattr(opening_display, 'collect', namespace['collect'])
+    with pytest.raises(AssertionError):
+        test_preopen_collector_uses_native_gets_without_writing_financial_journal(db, monkeypatch, None)
 
 
 @pytest.mark.parametrize('fault', [None, 'renewed', 'earlier', 'future', 'missing', 'stale', 'at_execution', 'negative'])

@@ -1,5 +1,10 @@
 # Sentinel current operating contract
 
+[December 2 opening evidence handoffs](dec02-opening-evidence-handoffs.md)
+records the due-boundary review race, retained pre-open receipt and bounded
+account-timeout attribution repairs. Targeted private qualification passed;
+installation remains a separate backed PAPER release step.
+
 [December 1 deferred observer handoff](dec01-deferred-subject-handoff.md)
 preserves a yielded check's original total deadline and remaining work across
 a changed-subject retry.

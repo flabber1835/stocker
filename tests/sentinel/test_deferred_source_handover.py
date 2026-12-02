@@ -45,7 +45,9 @@ def test_complete_observer_source_edge_retains_every_prior_release():
     assert previous['panel/authority_reader.py'] == BEFORE
     actual = admission._source_files(basis.PROFILE.parent)
     assert set(actual) == set(previous)
-    assert {name for name in actual if actual[name] != previous[name]} == {
+    delivered = profile['retained_predecessors'][
+        'd552697bac80b7ffd43bf22116ba3e0a52cd84af']['files']
+    assert {name for name in delivered if delivered[name] != previous[name]} == {
         'panel/authority_reader.py', 'url_selected_source_basis.py'}
     assert profile['authority_effect'] == 'NONE'
     assert basis.predecessor_view(actual, previous=previous) == previous

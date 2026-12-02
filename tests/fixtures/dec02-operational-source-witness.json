@@ -1,0 +1,56 @@
+{
+  "ast_python": [
+    3,
+    12
+  ],
+  "modules": {
+    "execution/account_status.py": {
+      "before_sha256": "3c0b9144b0a5ccccaf2ed1fed9552738e93b87dac477d7c2cdd15ce670fc8f07",
+      "changed_definitions": [
+        "_ReadProgress",
+        "_observation",
+        "_collect",
+        "collect"
+      ],
+      "unchanged_ast_sha256": "fcbd6866ff9692e138d3fa8a2d23fa0f2c81619af44ca83ca46b3137f77f5f99"
+    },
+    "execution/opening_display.py": {
+      "before_sha256": "0e0e2db5fb8645f69c186dcdfaa9bd4db20f41cb43deb693b2050de096ccbc57",
+      "changed_definitions": [
+        "collect"
+      ],
+      "unchanged_ast_sha256": "2847369fa5f9f3d9324f4438323ad41c97d7ec2727138c4a1dd4fbed5d13f788"
+    },
+    "panel/composition.py": {
+      "before_sha256": "3cb346564d35a0557982911ebdf134856e9e43bc9f1c8235f2f7d772c8abd636",
+      "changed_definitions": [
+        "collect"
+      ],
+      "unchanged_ast_sha256": "7328280fb7bf6a2e1b5c6c9289bdf7af21e843e3317832633f930944a1a290dd"
+    },
+    "panel/delivery.py": {
+      "before_sha256": "7ef86d665451de58bb0e278dbe3212203334824b3f4688c2df0242222018c1e7",
+      "changed_definitions": [
+        "opening_due_handoff",
+        "opening_refresh_deadline"
+      ],
+      "unchanged_ast_sha256": "1209b1b36bc09aff6cf2ff51bd066b2ab3b148d653e10aa9a2319d07052d6055"
+    },
+    "panel/presentation.py": {
+      "before_sha256": "1a3e914bf45a8df90076851071654ea367fb8c5a57dc3da03b4260916cb81cf5",
+      "changed_definitions": [
+        "dashboard_health"
+      ],
+      "unchanged_ast_sha256": "0d588299a737903389016c4d86bd48e6422ba076c813300362971960b2179073"
+    },
+    "panel/projection_service.py": {
+      "before_sha256": "e253067f1e0506b3ebd40675defe9bfe45bbe2573baf57836264e500e369cdd1",
+      "changed_definitions": [
+        "publish_once"
+      ],
+      "unchanged_ast_sha256": "830109918751b6ced01ba52a72f00022d86f3c3817bcc7effcdcaa4383a75b37"
+    }
+  },
+  "revision": "d552697bac80b7ffd43bf22116ba3e0a52cd84af",
+  "source_sha256": "c6469d7b2c910f2719dca2075f3b8eb2cd4d4a20088604f5304189512764407f"
+}

@@ -266,6 +266,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         # boundary. Apply the same known-instant contract to this final handoff.
         panel = replace(panel, rows=[sources._utc_row(row) for row in panel.rows])
         view = postclose_feed_wait.project_panel(panel, now=now, subject=current_basis['native']['SHADOW'])
+        if delivery.opening_due_handoff(view):
+            raise CollectionSuperseded('scheduled opening handoff requires recollection')
         view = _with_activation_fee_wait(conn, view, now=now, state_dir=state_dir)
         # The scoped evidence above belongs to one repeatable-read snapshot.
         # Take locks only for the write boundary. PostgreSQL rejects a changed
