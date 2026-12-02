@@ -5,7 +5,7 @@ import inspect
 
 import pytest
 
-from sentinel.panel import composition, model, presentation, projection_service as producer, review_store, sources
+from sentinel.panel import composition, model, operational_snapshot as snapshots, presentation, projection_service as producer, review_store, sources
 from tests.sentinel.test_operational_projection_service import operational, conn, pg, state  # noqa: F401
 from tests.sentinel.test_panel_completed_history_health import completed_panel
 from tests.support.panel_composition import compose_and_publish
@@ -191,3 +191,101 @@ def test_negative_precedence_omission_has_an_executed_falsifier(operational,monk
     monkeypatch.setattr(composition,'stable_boundary',scope['stable_boundary'])
     with pytest.raises(producer.CollectionSuperseded):
         test_explicit_other_negative_keeps_precedence_over_crossed_positive(operational,monkeypatch,model.FAIL)
+
+
+def masked_clock_panel(*, now, key='broker', masked='recovery', recovery_changes=None):
+    page = ordinary_panel(now=now,key=key)
+    producer_deadline = CLOSE-timedelta(seconds=20) if masked=='recovery' else CLOSE
+    recovery_deadline = CLOSE if masked=='recovery' else CLOSE-timedelta(seconds=20)
+    recovery = model.RecoveryEvidence(phase='BROKER_PREFLIGHT_REFRESH' if key=='broker' else 'FEED_INGEST',
+        automatic=True,deadline=recovery_deadline,**(recovery_changes or {}))
+    target = model.Row(key,key,'17 positions' if key=='broker' else 'ACQUIRING',
+        model.OK if key=='broker' else model.WARN,as_of=CLOSE-timedelta(minutes=1),
+        valid_until=producer_deadline,required_current=True,recovery=recovery)
+    return replace(page,rows=[target if row.key==key else row for row in page.rows])
+
+
+@pytest.mark.parametrize('key,masked',[('broker','recovery'),('ingest','recovery'),('broker','producer')])
+def test_original_clock_masked_by_past_clock_is_recollected(operational,monkeypatch,key,masked):
+    db,owner,_ = operational
+    started,finished = CLOSE-timedelta(seconds=1),CLOSE+timedelta(seconds=1)
+    page = masked_clock_panel(now=finished,key=key,masked=masked)
+    assert page.row(key).effective_status(started) in {model.OK,model.WARN}
+    assert page.row(key).effective_status(finished)==model.FAIL
+    clock = clocks(monkeypatch,started,finished)
+    def collect(**_):
+        clock['now'] = finished
+        return page
+    monkeypatch.setattr(sources,'build_panel',collect)
+    with pytest.raises(producer.CollectionSuperseded):
+        compose_and_publish(db.info.dsn,owner,'/private','masked-clock-crossed')
+    assert state(db) is None
+
+
+@pytest.mark.parametrize('masked',['recovery','producer'])
+def test_masked_future_clock_still_bounds_final_publication(operational,monkeypatch,masked):
+    db,owner,_ = operational
+    started,finished = CLOSE-timedelta(seconds=2),CLOSE-timedelta(seconds=1)
+    page = masked_clock_panel(now=finished,masked=masked)
+    clock = clocks(monkeypatch,started,finished)
+    def collect(**_):
+        clock['now'] = finished
+        return page
+    monkeypatch.setattr(sources,'build_panel',collect)
+    result = composition.collect(db.info.dsn,owner,'/private','masked-final-clock')
+    assert datetime.fromisoformat(result['valid_until']) == CLOSE
+    assert page.row('broker').valid_until == (CLOSE-timedelta(seconds=20) if masked=='recovery' else CLOSE)
+    clock['now'] = CLOSE+timedelta(seconds=1)
+    with pytest.raises((producer.CollectionSuperseded,composition.Pending)):
+        producer.publish_once(db.info.dsn,owner,'/private','masked-final-clock')
+    assert state(db) is None
+
+
+@pytest.mark.parametrize('masked',['recovery','producer'])
+def test_direct_snapshot_lifetime_retains_the_same_masked_future_clock(masked):
+    page = masked_clock_panel(now=CLOSE-timedelta(seconds=1),masked=masked)
+    assert snapshots.original_boundary(page)==CLOSE
+
+
+@pytest.mark.parametrize('case',['already-expired','manual','exhausted','operator'])
+def test_ineligible_recovery_clock_never_defers_a_real_failure(operational,monkeypatch,case):
+    db,owner,_ = operational
+    changes = {'operator_required':True} if case=='operator' else (
+        {'maximum_attempts':1,'attempt':1} if case=='exhausted' else {})
+    started = CLOSE+timedelta(seconds=1) if case=='already-expired' else CLOSE-timedelta(seconds=1)
+    finished = CLOSE+timedelta(seconds=2)
+    page = masked_clock_panel(now=finished,recovery_changes=changes)
+    if case=='manual':
+        page = replace(page,rows=[replace(row,recovery=replace(row.recovery,automatic=False))
+            if row.key=='broker' else row for row in page.rows])
+    clock = clocks(monkeypatch,started,finished)
+    def collect(**_):
+        clock['now'] = finished
+        return page
+    monkeypatch.setattr(sources,'build_panel',collect)
+    compose_and_publish(db.info.dsn,owner,'/private','masked-clock-negative')
+    assert 'broker' in state(db)['active']
+
+
+@pytest.mark.parametrize('omission',['recovery','producer'])
+def test_masked_clock_omission_has_an_executed_falsifier(operational,monkeypatch,omission):
+    source = inspect.getsource(snapshots.source_boundaries)
+    needle = ('stamps.append(row.recovery.deadline)' if omission=='recovery' else
+              '_row_boundary(replace(row, recovery=None))')
+    assert source.count(needle)==1
+    scope = {}
+    exec(source.replace(needle,'pass' if omission=='recovery' else 'None'),vars(snapshots),scope)
+    monkeypatch.setattr(snapshots,'source_boundaries',scope['source_boundaries'])
+    with pytest.raises((AssertionError,pytest.fail.Exception)):
+        test_original_clock_masked_by_past_clock_is_recollected(operational,monkeypatch,'broker',omission)
+
+
+def test_recovery_eligibility_omission_has_an_executed_falsifier(operational,monkeypatch):
+    source = inspect.getsource(snapshots.source_boundaries)
+    needle = 'row.recovery.active(at)'
+    assert source.count(needle)==1
+    scope = {}
+    exec(source.replace(needle,'True'),vars(snapshots),scope)
+    monkeypatch.setattr(snapshots,'source_boundaries',scope['source_boundaries'])
+    with pytest.raises(producer.CollectionSuperseded):
+        test_ineligible_recovery_clock_never_defers_a_real_failure(operational,monkeypatch,'manual')

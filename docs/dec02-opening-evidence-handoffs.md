@@ -199,3 +199,70 @@ The follow-up complete runtime closure is
 every installed predecessor and economic identity remain intact. Complete audit
 log SHA256: `73495e62a54d1699889752ef3064fdb6ba14976700e82cc4879135fc84d810fe`. Exact commands are in PR 663.
 No installed release, control, book, journal or ACK action was performed.
+
+### Recovery clocks masked by earlier expired producer clocks
+
+Decision: 2026-12-02, before implementation, following the observed close.
+The current source reduced a row's producer expiry and recovery deadline to one
+earliest clock before deciding which clocks were already past. An expired broker
+observation therefore hid a later, originally active preflight recovery wake.
+The close recorded an expiry incident during that handoff. A credential-free
+replay of the qualified candidate reproduces both missing bounds: a recovery
+wake crossed during collection and one crossed after collection but before
+publication. Conversely, an expired recovery clock can hide a producer expiry
+that still matters to a current positive observation.
+
+Keep the producer's selected expiry separately from the existing combined row
+boundary. Also retain the original automatic recovery deadline for a required
+current positive/warning row when its recovery was active at collection entry.
+Cap a still-current composition by every such future clock, and recollect a
+composition that crossed one while reading. This does not renew a producer
+receipt, recovery budget, callback ownership, financial verdict or thirty-second
+composition lifetime. Preserve explicit failure/UNKNOWN/future-clock precedence,
+source errors and the existing late-liveness/discovery exclusions. Expired,
+manual, exhausted or operator-required recovery cannot acquire a new allowance.
+
+The separately observed native corpus-lock preflight warning retains its
+documented ordinary notification behavior. It recovered automatically into the
+normal closing-data wait; do not silence it or rewrite its delivered payload.
+Retain the exact independently certified predecessor
+`e2ea056576d8f0caaa2f9a40afb1dba71dff3b7f`, its full 540-module source closure,
+all earlier source witnesses and the unchanged economic identity. Qualify signed
+collection/publication, both masked-clock directions, original bounds and
+negative precedence with private PostgreSQL, plus an executed clock-omission
+falsifier. No installed release changes until the successor passes required CI.
+
+Use one pure source-clock enumerator in the signed-snapshot module for both
+ordinary snapshot lifetime and composition's collection-entry comparison.
+Otherwise a direct snapshot publisher can retain the same masked future clock
+after composition is fixed. Keep the existing presentation row boundary, which
+describes original evidence freshness, unchanged. The shared enumerator controls
+only when a snapshot must be collected again; it never changes row verdicts or
+financial eligibility. Retain the snapshot module's independent verified-base
+bytes/unchanged AST alongside the existing operational witness. The earlier
+composition-only qualification is superseded by qualification of this complete
+shared correction.
+
+### Shared recovery-clock qualification
+
+The complete shared correction passed 312 targeted tests with no failures,
+errors or skips on the pinned Python 3.12 lens. The private PostgreSQL run used
+half a CPU, 512 MiB RAM, no swap and no network. The read-only mounted checkout
+matched its private Linux copy before and after qualification. Coverage includes
+signed collection and final publication, direct snapshot lifetime, both masking
+directions, ineligible recovery, explicit negative precedence and executed
+producer-clock, recovery-clock and eligibility omission falsifiers. The retained
+unmodified-candidate signed regression failed before the fix as intended.
+
+The full 540-module source closure is
+`08743a49eb0a989c25899d98e9e2d57f88f3c3bd68e64be805536cd1361febf5`;
+profile SHA256 is
+`e985c0e18c32b8a8a000d7ff4f8d31e3a34034358d2a8fb3cd9d652f0307df8a`.
+Every single-module mutation was refused. All predecessor pins and the economic
+identity remain unchanged. Complete log SHA256 is
+`30774e5ae8527a7740fa4e018dbae02be9aaef2452e71022c7eed4ab2971fed4`;
+JUnit SHA256 is
+`29d31c637247144e88abce56a67d582fe828b071182fe727342a5f4afcb3cb9b`.
+Exact selectors and command are recorded in the successor PR. Required GitHub CI
+remains the merge/release gate; this qualification changed no installed release,
+control, book, journal or acknowledgment.

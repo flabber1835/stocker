@@ -37,6 +37,14 @@
       ],
       "unchanged_ast_sha256": "1209b1b36bc09aff6cf2ff51bd066b2ab3b148d653e10aa9a2319d07052d6055"
     },
+    "panel/operational_snapshot.py": {
+      "before_sha256": "28e1b3ea1bf5690f3276fa9bf46a9329d6d6d187d55144464e53833585d9e3f2",
+      "changed_definitions": [
+        "source_boundaries",
+        "original_boundary"
+      ],
+      "unchanged_ast_sha256": "966b1a67f014ab261afe1a19afd3391ea72a8e9d972e78e9e3d04b068c490ea5"
+    },
     "panel/presentation.py": {
       "before_sha256": "1a3e914bf45a8df90076851071654ea367fb8c5a57dc3da03b4260916cb81cf5",
       "changed_definitions": [
