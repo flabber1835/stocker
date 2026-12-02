@@ -1723,6 +1723,8 @@ def dashboard_health(panel) -> dict:
                        and stage.operational_fact.state == 'WAITING_OPEN')
             progress = ('Scheduled execution due · checking recorded status' if waiting and intent is not None
                         and panel.now >= intent.execute_at else
+                        'Checking account before market open' if waiting and intent is not None
+                        and intent.execution_open_at is not None and panel.now < intent.execution_open_at else
                         'Market open · confirming execution schedule' if waiting else
                         'Refreshing opening evidence')
             return _with_trading_continuity(panel, dict(status='pending', color='blue', label=progress+' · last verified values dated',

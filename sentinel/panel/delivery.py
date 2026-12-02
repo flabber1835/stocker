@@ -66,6 +66,76 @@ def finish_display_handoff(panel, *, now, owner_expiry, snapshot_expiry, account
                    observation_display_current=now < snapshot_expiry and complete)
 
 
+def opening_due_handoff(panel):
+    """Recollect a due waiting view; this grants no current financial evidence."""
+    from sentinel.panel.operational_snapshot import MAX_SECONDS
+    from sentinel.panel.presentation import (
+        _HISTORY_CURRENT_FACTS, _aware, _current_health_fact, _current_input_session,
+        _enabled_policy, _row_boundary, _workflow, health_facts,
+    )
+
+    saved = panel.row('paper_plan')
+    plan = saved.paper_plan if saved is not None else None
+    if (not panel.local_paper_mode or panel.is_live_trading or panel.source_errors
+            or len({row.key for row in panel.rows}) != len(panel.rows)
+            or plan is None or saved.status != model.OK
+            or not plan.execute_at <= panel.now
+            or not panel.now < plan.execute_at + timedelta(seconds=MAX_SECONDS)
+            or saved.valid_until != plan.execute_at or not _aware(saved.as_of)
+            or saved.as_of >= plan.execute_at
+            or saved.freshness is not None and panel.now >= saved.as_of+saved.freshness
+            or any(leg.action == 'UNAVAILABLE' for leg in plan.legs)
+            or not _enabled_policy(panel.row('automation'))
+            or not all(_current_health_fact(panel, key) for key in _HISTORY_CURRENT_FACTS
+                       if key != 'broker')
+            or not panel.row('alpaca_account').can_show_paper_account(panel.now)
+            or not _current_input_session(panel, str(plan.decision_session))):
+        return False
+    for key, phase in (('automation_cycle', 'AUTOMATION_WAITING_OPEN'),
+                       ('automation_step_open', 'AUTOMATION_OPEN')):
+        row = panel.row(key)
+        recovery = row.recovery if row is not None else None
+        schedule = row.operational_fact.schedule if row is not None and row.operational_fact else None
+        if (row is None or not _workflow(row, 'WAITING_OPEN') or row.status != model.WARN
+                or row.effective_status(panel.now) != model.WARN or not row.required_current
+                or not _aware(row.as_of) or row.as_of >= plan.execute_at or row.is_stale(panel.now)
+                or recovery is None or recovery.phase != phase or not recovery.automatic
+                or recovery.operator_required or not recovery.active(panel.now)
+                or not _aware(recovery.deadline) or panel.now >= recovery.deadline
+                or recovery.next_attempt_at != plan.execute_at or schedule is None
+                or schedule.execution_start != plan.execute_at
+                or schedule.market_open != plan.execution_open_at
+                or schedule.recovery_deadline != recovery.deadline):
+            return False
+    broker, paper = panel.row('broker'), panel.row('paper_reconciliation')
+    if (broker is None or broker.status != model.OK or not broker.required_current
+            or broker.recovery is not None or broker.valid_until != plan.execute_at
+            or not _aware(broker.as_of) or broker.as_of >= plan.execute_at
+            or broker.freshness is not None and panel.now >= broker.as_of+broker.freshness
+            or broker.broker_working_orders != 0 or broker.broker_active_commands != 0
+            or broker.broker_uncertain_commands != 0
+            or paper is None):
+        return False
+    scheduled = (paper.required_current and paper.recovery is None
+        and paper.paper_alignment in {'SCHEDULED','SCHEDULED_WITH_HISTORY'}
+        and paper.status == (model.OK if paper.paper_alignment == 'SCHEDULED' else model.WARN)
+        and paper.valid_until == plan.execute_at-timedelta(microseconds=1)
+        and _aware(paper.as_of) and paper.as_of < paper.valid_until
+        and (paper.freshness is None or panel.now < paper.as_of+paper.freshness))
+    if not (scheduled or model.checking_paper_row(paper, now=panel.now)):
+        return False
+    expected = {'broker', 'paper_reconciliation', 'paper_plan',
+                'automation_cycle', 'automation_step_open'}
+    for row in panel.rows:
+        boundary = _row_boundary(row)
+        if (row.status in {model.FAIL, model.UNKNOWN} or row.is_future(panel.now)
+                or row.key not in expected and row.required_current
+                and (row.is_stale(panel.now) or boundary is not None and panel.now >= boundary)):
+            return False
+    facts = health_facts(panel)
+    return not (set(facts['active']) | set(facts['warnings'])) - expected
+
+
 def opening_refresh_deadline(panel):
     """Bound an opening refresh label to the original signed display window."""
     from sentinel.panel.operational_snapshot import MAX_SECONDS
@@ -95,6 +165,9 @@ def opening_refresh_deadline(panel):
             if schedule.execution_start != plan.execute_at or bell not in (None, schedule.market_open):
                 return None
             bell = schedule.market_open
+        if (bell is not None and bell-timedelta(minutes=3) <= generated <= panel.now < bell
+                and set(panel.observation_changed_scopes) == {'PAPER'}):
+            return boundary
         if any(stamp is not None and generated < stamp <= panel.now for stamp in (bell, plan.execute_at)):
             return boundary
     trading = panel.row('trading_run')

@@ -5,6 +5,7 @@ No execution grant, journal transition or financial reconciliation is issued.
 from __future__ import annotations
 
 import asyncio
+import json
 from decimal import Decimal
 from fractions import Fraction
 
@@ -25,6 +26,36 @@ _MOVING_FUNDED_BOOK = object()
 RESERVATION_SCHEMA = "sentinel.operator-account-reservation/1"
 MARKET_WORKING_SCHEMA = "sentinel.operator-market-order/1"
 RESERVATION_FLAG = "operator_order_reservation"
+
+
+class _ReadProgress:
+    """Diagnostics only; neither the timer nor log delivery controls collection."""
+    def __init__(self):
+        self.clock = asyncio.get_running_loop().time
+        self.started = self.clock()
+        self.phase = 'START'
+        self.reported = False
+        self.budget_ms = int(DEADLINE_SECONDS*1000)
+
+    async def read(self, phase, operation):
+        self.phase = phase
+        return await operation
+
+    def timeout(self):
+        if self.reported:
+            return
+        self.reported = True
+        try:
+            from sentinel import supervisor_io
+            if self.phase not in {'START', 'FIRST_ACCOUNT', 'SECOND_ACCOUNT',
+                                  'NATIVE_ORDERS', 'RESERVATION', 'VALIDATE'}:
+                return
+            supervisor_io._pipe_report(json.dumps(dict(
+                schema='sentinel.account-read-timeout/1', phase=self.phase,
+                elapsed_ms=min(2147483647,max(0,int((self.clock()-self.started)*1000))),
+                budget_ms=self.budget_ms),sort_keys=True,separators=(',',':')))
+        except Exception:
+            pass
 
 
 class AccountStatusRefused(ValueError):
@@ -222,10 +253,11 @@ def _healthy_cash_snapshot(snapshot):
             and snapshot.equity > 0 and 0 <= snapshot.buying_power <= snapshot.cash)
 
 
-async def _observation(conn, *, reader, bound, commands, config):
+async def _observation(conn, *, reader, bound, commands, config, progress):
     from sentinel.execution import observed_dollar_hold
     conn.commit()  # Never retain a database transaction over provider I/O.
-    snapshot = await reader.account_snapshot()
+    snapshot = await progress.read('FIRST_ACCOUNT', reader.account_snapshot())
+    progress.phase = 'VALIDATE'
     _inspection_account_or_refuse(snapshot, bound[2])
     first = snapshot.identity
     native = native_activity._uuid(first.raw.get("id"), "NATIVE_ACCOUNT_ID_REQUIRED")
@@ -238,11 +270,13 @@ async def _observation(conn, *, reader, bound, commands, config):
         dollar_basket = observed_dollar_hold.basket(conn, bound)
         conn.commit()
     if dollar_basket:
-        dollar_proof = await observed_dollar_hold.capture(reader, dollar_basket, snapshot)
+        dollar_proof = await progress.read('RESERVATION',
+            observed_dollar_hold.capture(reader, dollar_basket, snapshot))
     elif (market and _healthy_cash_snapshot(snapshot)
             or commands and not market and snapshot.cash > snapshot.buying_power):
-        native_orders = await _native_orders(reader, commands)
-    last = await reader.account_snapshot()
+        native_orders = await progress.read('NATIVE_ORDERS', _native_orders(reader, commands))
+    last = await progress.read('SECOND_ACCOUNT', reader.account_snapshot())
+    progress.phase = 'VALIDATE'
     observed_at = conn.execute('SELECT clock_timestamp()').fetchone()[0]
     _inspection_account_or_refuse(last, bound[2])
     if ((last.identity.broker, last.identity.account_id, last.identity.raw.get("id"))
@@ -285,17 +319,17 @@ async def _observation(conn, *, reader, bound, commands, config):
     return last, proof, unsettled, current_commands, observed_at
 
 
-async def _collect(conn, *, reader, bound, commands, config=None):
+async def _collect(conn, *, reader, bound, commands, progress, config=None):
     clock = asyncio.get_running_loop().time
     started = clock()
     last, proof, unsettled, current, observed_at = await _observation(
-        conn, reader=reader, bound=bound, commands=commands, config=config)
+        conn, reader=reader, bound=bound, commands=commands, config=config, progress=progress)
     remaining = min(3, DEADLINE_SECONDS - (clock() - started) - 0.5)
     if unsettled and remaining > 0:
         try:
             async with asyncio.timeout(remaining):
                 last, proof, unsettled, current, observed_at = await _observation(
-                    conn, reader=reader, bound=bound, commands=current, config=config)
+                    conn, reader=reader, bound=bound, commands=current, config=config, progress=progress)
         except TimeoutError:
             conn.rollback()
             if (_bound(conn) if config is None else _bound(conn, config=config)) != bound:
@@ -396,9 +430,17 @@ async def collect(conn, *, config, reader=None, report_reservation_recheck=False
     if live or (commands == [] and hasattr(reader, 'observe')):
         from sentinel.execution import opening_display
         opening = await opening_display.collect(conn, reader=reader, bound=bound)
-    sample = await asyncio.wait_for(
-        _collect(conn, reader=reader, bound=bound, commands=commands,
-                 config=config if live else None), DEADLINE_SECONDS)
+    progress = _ReadProgress()
+    timer = asyncio.get_running_loop().call_later(DEADLINE_SECONDS, progress.timeout)
+    try:
+        sample = await asyncio.wait_for(
+            _collect(conn, reader=reader, bound=bound, commands=commands, progress=progress,
+                     config=config if live else None), DEADLINE_SECONDS)
+    except TimeoutError:
+        progress.timeout()
+        raise
+    finally:
+        timer.cancel()
     if sample[2] is _MOVING_FUNDED_BOOK:
         # Two changing intervals (or an exhausted read budget) cannot update
         # the last coherent observation or extend its deadline.

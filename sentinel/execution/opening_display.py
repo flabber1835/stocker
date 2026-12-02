@@ -145,8 +145,9 @@ async def collect(conn, *, reader, bound):
     if sample is None:
         return None
     scope, now = sample
-    if _saved(conn, bound, scope, now) is not None:
-        return None
+    saved = _saved(conn, bound, scope, now)
+    if saved is not None:
+        return saved
     try:
         payload = journal.load_observation_payload(conn, scope.reconciliation)
     except journal.ObservationEvidenceUncertifiable:

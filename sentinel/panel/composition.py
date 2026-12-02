@@ -31,15 +31,27 @@ def path(instance):
     return Path(tempfile.gettempdir())/('sentinel-composition-'+instance+'.json')
 
 
-def stable_boundary(panel):
+def stable_boundary(panel, *, started_at=None):
+    from sentinel.panel import model
     from sentinel.panel.postclose_feed_wait import project_panel
+    from sentinel.panel.presentation import _row_boundary, health_facts
     panel = project_panel(panel, now=panel.now)
     discovery = any(row.key == 'automation_cycle' and row.operational_fact is not None
         and row.operational_fact.state == 'DISCOVERY_WAIT' for row in panel.rows)
     rows = [row for row in panel.rows if row.key not in {'automation_leader','shadow_worker','alert_dispatcher'}
         and not (discovery and (row.key == 'automation_cycle' or row.key.startswith('automation_step_')))]
-    return min(panel.now+timedelta(seconds=SECONDS),
+    boundary = min(panel.now+timedelta(seconds=SECONDS),
         snapshots.original_boundary(replace(panel, rows=rows)))
+    if started_at is not None and not panel.source_errors:
+        crossed = [stamp for row in rows if row.status in {model.OK, model.WARN}
+            for stamp in (_row_boundary(row), row.paper_plan.execute_at if row.paper_plan is not None else None)
+            if stamp is not None and started_at < stamp <= panel.now]
+        if crossed:
+            active = set(health_facts(panel)['active'])
+            if not any(row.key in active and (row.status in {model.FAIL, model.UNKNOWN}
+                       or row.is_future(panel.now)) for row in panel.rows):
+                boundary = min(boundary, *crossed)
+    return boundary
 
 
 def native_services(conn, rows, *, worker=None):
@@ -84,8 +96,9 @@ def failure(owner_id, instance, exc):
 
 
 def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None):
-    from sentinel.panel import projection_service as producer, readiness_handoff, segment_disclosure, sources
+    from sentinel.panel import delivery, projection_service as producer, readiness_handoff, segment_disclosure, sources
     from sentinel.panel.serialization import preflight
+    started_at = datetime.now(timezone.utc)
     context,subjects,basis = producer._display_coordinates(database_url)
     panel = segment_disclosure.disclose(sources.build_panel(state_dir=Path(state_dir),
         database_url=database_url,shadow_observer=shadow_observer),database_url)
@@ -99,7 +112,9 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
     preflight(panel)
     raw = snapshots._PANEL.dump_python(panel,mode='json',warnings='error')
     snapshots._validate_panel(raw)
-    boundary = stable_boundary(panel)
+    if delivery.opening_due_handoff(panel):
+        raise producer.CollectionSuperseded('scheduled opening handoff requires recollection')
+    boundary = stable_boundary(panel, started_at=started_at)
     if datetime.now(timezone.utc) >= boundary:
         raise producer.CollectionSuperseded('composition expired before completion')
     _write(instance,dict(schema=PURPOSE,owner=owner_id,instance=instance,outcome='PUBLISHED',
