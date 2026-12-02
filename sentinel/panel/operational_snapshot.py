@@ -109,20 +109,28 @@ def subjects(conn, database_url, *, facts=None):
     return result
 
 
+def source_boundaries(row, *, at):
+    """Keep independently relevant clocks without renewing any source fact."""
+    from dataclasses import replace
+    from sentinel.panel.presentation import _row_boundary
+    stamps = [_row_boundary(row), _row_boundary(replace(row, recovery=None)),
+              row.paper_plan.execute_at if row.paper_plan is not None else None]
+    if (row.required_current and row.status in {model.OK, model.WARN}
+            and row.recovery is not None and row.recovery.active(at)):
+        stamps.append(row.recovery.deadline)
+    return tuple(stamp for stamp in stamps if stamp is not None)
+
+
 def original_boundary(panel):
     """Bound collection without renewing any underlying evidence deadline.
 
     An already expired row remains an observed negative fact. A future boundary
     can change its effective verdict and must end this snapshot first.
     """
-    from sentinel.panel.presentation import _row_boundary, dashboard_health
+    from sentinel.panel.presentation import dashboard_health
     bounds = [panel.now + timedelta(seconds=MAX_SECONDS)]
     for row in panel.rows:
-        boundary = _row_boundary(row)
-        if boundary is not None and boundary > panel.now:
-            bounds.append(boundary)
-        if row.paper_plan is not None and row.paper_plan.execute_at > panel.now:
-            bounds.append(row.paper_plan.execute_at)
+        bounds.extend(stamp for stamp in source_boundaries(row, at=panel.now) if stamp > panel.now)
     health_boundary = dashboard_health(panel).get('valid_until')
     if health_boundary is not None:
         boundary = datetime.fromisoformat(health_boundary)

@@ -34,18 +34,20 @@ def path(instance):
 def stable_boundary(panel, *, started_at=None):
     from sentinel.panel import model
     from sentinel.panel.postclose_feed_wait import project_panel
-    from sentinel.panel.presentation import _row_boundary, health_facts
+    from sentinel.panel.presentation import health_facts
     panel = project_panel(panel, now=panel.now)
     discovery = any(row.key == 'automation_cycle' and row.operational_fact is not None
         and row.operational_fact.state == 'DISCOVERY_WAIT' for row in panel.rows)
     rows = [row for row in panel.rows if row.key not in {'automation_leader','shadow_worker','alert_dispatcher'}
         and not (discovery and (row.key == 'automation_cycle' or row.key.startswith('automation_step_')))]
+    reference = started_at if started_at is not None else panel.now
+    source_times = [(row, stamp) for row in rows
+                    for stamp in snapshots.source_boundaries(row, at=reference)]
     boundary = min(panel.now+timedelta(seconds=SECONDS),
         snapshots.original_boundary(replace(panel, rows=rows)))
     if started_at is not None and not panel.source_errors:
-        crossed = [stamp for row in rows if row.status in {model.OK, model.WARN}
-            for stamp in (_row_boundary(row), row.paper_plan.execute_at if row.paper_plan is not None else None)
-            if stamp is not None and started_at < stamp <= panel.now]
+        crossed = [stamp for row, stamp in source_times if row.status in {model.OK, model.WARN}
+            and started_at < stamp <= panel.now]
         if crossed:
             active = set(health_facts(panel)['active'])
             if not any(row.key in active and (row.status in {model.FAIL, model.UNKNOWN}
