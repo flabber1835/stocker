@@ -122,6 +122,35 @@ Keep evidence from failed attempts available for review.
 
 ## Partial CI reruns and qualification provenance
 
+Decision: 2026-12-02. PR promotion evaluates the PR qualification checks for the
+tested head, including applicable optional PR checks. A separately dispatched
+manual campaign is not PR qualification. GitHub returns both events' check runs
+for one commit, including duplicate job names; mixing them can make a fully
+qualified release impossible to promote.
+
+Exclude a check only when its positive check-suite identity belongs to an
+independently listed `workflow_dispatch` run for the exact same repository and
+tested head, and the check itself has the expected GitHub Actions app and head.
+Require the manual-run identities to be unique and disjoint from the five
+selected PR producer runs. Malformed or unavailable authority refuses. All other
+checks keep the existing uniqueness, required-name and completed-success gates;
+the selected original PR workflows, jobs, artifacts and same-tree proofs remain
+independently verified. This does not reinterpret failed, cancelled or incomplete
+manual campaigns as successful qualification, delete their evidence, or permit
+their runtime artifacts to replace the successful PR producer.
+Verify the selected producer runs first and reuse those returned identities when
+checking that no manual suite overlaps a producer suite; do not fetch each run
+again just to classify its checks.
+
+Qualification: 208 focused promotion, certification-manifest, host-verifier and
+host-compatibility cases passed in the network-disabled Python 3.12 test image.
+The original policy failed the mixed-event regression. Executed omission
+falsifiers detected both removal of manual-suite filtering and removal of its
+exact-head guard. Python 3.8 grammar checks passed. A GET-only replay against the
+actual retained PR663 producer authority accepted the qualified PR while keeping
+the failed/cancelled manual records unchanged; it issued no certificate and made
+no runtime or financial mutation. Required CI still owns release certification.
+
 Decision: 2026-10-16. A workflow's latest validation attempt is distinct from
 the attempt that produced retained qualification. GitHub can report an inherited
 job under a later attempt after rerunning only a reporting job; neither that

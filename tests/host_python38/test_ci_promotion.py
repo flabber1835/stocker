@@ -23,6 +23,23 @@ class PromotionHostCompatibility(unittest.TestCase):
     def test_metadata_only_is_accepted(self):
         policy.verify_images(*self.images(), "a" * 40, "b" * 40)
 
+    def test_manual_suites_require_exact_separate_host_authority(self):
+        repo = {"id": policy.REPOSITORY_ID, "full_name": policy.REPOSITORY}
+        run = dict(id=20, check_suite_id=30, event="workflow_dispatch", head_sha="a" * 40,
+                   repository=repo, head_repository=repo)
+        class Client:
+            def json(self, path):
+                return {"workflow_runs": [run]}
+        producer = dict(id=10, check_suite_id=11)
+        plan = {"tested_commit": "a" * 40, "workflows": [{"run": 10}]}
+        self.assertEqual(policy.manual_check_suites(Client(), plan, [producer]), {30})
+        for key, wrong in (("id", True), ("check_suite_id", 11), ("head_sha", "b" * 40)):
+            original = run[key]
+            run[key] = wrong
+            with self.subTest(key=key), self.assertRaises(policy.PromotionRefused):
+                policy.manual_check_suites(Client(), plan, [producer])
+            run[key] = original
+
     def test_changed_layers_are_refused(self):
         before, after = self.images()
         after["RootFS"]["Layers"] = ["sha256:" + "4" * 64]
