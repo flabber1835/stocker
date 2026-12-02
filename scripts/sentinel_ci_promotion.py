@@ -77,7 +77,30 @@ def tree(client, commit):
     return git(value["tree"].get("sha"))
 
 
-def check_pr(client, plan):
+def manual_check_suites(client, plan, producer_runs):
+    producers = {positive(run.get("id")) for run in producer_runs}
+    producer_suites = {positive(run.get("check_suite_id")) for run in producer_runs}
+    require(len(producers) == len(producer_suites) == len(producer_runs),
+            "producer run or check-suite identities are ambiguous")
+    require(producers == {positive(row["run"]) for row in plan["workflows"]},
+            "producer runs differ from selected PR qualification")
+    manual = rows(client, "/repos/%s/actions/runs?head_sha=%s&event=workflow_dispatch" %
+                  (REPOSITORY, plan["tested_commit"]), "workflow_runs")
+    seen, suites = set(), set()
+    for run in manual:
+        run_id, suite = positive(run.get("id")), positive(run.get("check_suite_id"))
+        require(run.get("event") == "workflow_dispatch"
+                and run.get("head_sha") == plan["tested_commit"]
+                and same_repo(run.get("repository")) and same_repo(run.get("head_repository"))
+                and run_id not in producers and suite not in producer_suites
+                and run_id not in seen and suite not in suites,
+                "manual workflow check-suite authority differs")
+        seen.add(run_id)
+        suites.add(suite)
+    return suites
+
+
+def check_pr(client, plan, producer_runs):
     pr = client.json("/repos/%s/pulls/%d" % (REPOSITORY, positive(plan["pr"])))
     require(pr.get("merged") is True and pr.get("merge_commit_sha") == plan["source_commit"]
             and isinstance(pr.get("base"), dict) and pr["base"].get("ref") == "main"
@@ -89,6 +112,21 @@ def check_pr(client, plan):
             "complete merged tree differs from tested tree")
     checks = rows(client, "/repos/%s/commits/%s/check-runs?filter=latest" %
                   (REPOSITORY, plan["tested_commit"]), "check_runs")
+    manual_suites = manual_check_suites(client, plan, producer_runs)
+    applicable = []
+    for check in checks:
+        suite = check.get("check_suite")
+        require(isinstance(suite, dict), "check-suite identity is unavailable")
+        suite_id = positive(suite.get("id"))
+        if suite_id in manual_suites:
+            app = check.get("app")
+            require(check.get("head_sha") == plan["tested_commit"]
+                    and isinstance(app, dict) and type(app.get("id")) is int
+                    and app["id"] == 15368 and app.get("slug") == "github-actions",
+                    "manual check does not match its authenticated suite")
+            continue
+        applicable.append(check)
+    checks = applicable
     names = [x.get("name") for x in checks]
     require(len(names) == len(set(names)) and
             {"host-python-38-exact-head", "sentinel-exact-head", "iPhone WebKit and PWA",
@@ -253,14 +291,13 @@ def validate_plan(plan):
 
 def verify_plan(client, plan):
     validate_plan(plan)
-    check_pr(client, plan)
     workflow_rows = plan["workflows"]
     require(isinstance(workflow_rows, list) and len(workflow_rows) == len(WORKFLOWS)
             and all(isinstance(x, dict) for x in workflow_rows)
             and {x.get("path") for x in workflow_rows} == set(WORKFLOWS),
             "qualification workflow inventory differs")
-    for row in workflow_rows:
-        check_run(client, row, plan["tested_commit"])
+    producer_runs = [check_run(client, row, plan["tested_commit"]) for row in workflow_rows]
+    check_pr(client, plan, producer_runs)
     safety = next(x for x in workflow_rows if x["path"] == WORKFLOWS[0])
     check_artifact(client, plan["artifact"], "sentinel-tested-image-" + plan["tested_commit"], safety["run"])
     if plan["schema"] == PRODUCER_PLAN_SCHEMA:

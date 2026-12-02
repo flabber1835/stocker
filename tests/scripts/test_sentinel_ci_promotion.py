@@ -34,7 +34,7 @@ def authority():
     for i, path in enumerate(policy.WORKFLOWS):
         run_id = 100 + i
         plan["workflows"].append({"path": path, "run": run_id, "attempt": 1})
-        runs[run_id] = {"id": run_id, "workflow_id": 333697638 if i == 0 else 900 + i,
+        runs[run_id] = {"id": run_id, "check_suite_id": 1000 + i, "workflow_id": 333697638 if i == 0 else 900 + i,
             "path": path, "head_sha": TESTED, "event": "pull_request", "status": "completed",
             "conclusion": "success", "run_attempt": 1, "repository": repo, "head_repository": repo}
     for i, role in ((0, None), (1, "composition"), (2, "browser")):
@@ -56,7 +56,9 @@ def authority():
             plan["artifact"] = item
     pr = {"number": 501, "merged": True, "merged_at": "2026-10-10T00:00:00Z", "merge_commit_sha": MERGED,
           "base": {"ref": "main", "repo": repo}, "head": {"sha": TESTED, "repo": repo}}
-    checks = [{"name": name, "head_sha": TESTED, "status": "completed", "conclusion": "success"}
+    checks = [{"name": name, "head_sha": TESTED, "status": "completed", "conclusion": "success",
+               "check_suite": {"id": 1002 if name == "iPhone WebKit and PWA" else
+                                      1001 if name == "composition-synthetic-merge" else 1000}}
               for name in ("host-python-38-exact-head", "sentinel-exact-head", "iPhone WebKit and PWA",
                            "composition-synthetic-merge")]
 
@@ -70,8 +72,12 @@ def authority():
                 return pr
             if "/check-runs" in path:
                 return {"check_runs": checks}
+            if "/actions/runs?" in path:
+                assert "event=workflow_dispatch" in path and "head_sha=" + TESTED in path
+                return {"workflow_runs": [x for x in runs.values() if x["event"] == "workflow_dispatch"]}
             if "/actions/workflows/" in path:
-                return {"workflow_runs": [x for x in runs.values() if x["path"].endswith(tail[-2])]}
+                return {"workflow_runs": [x for x in runs.values() if x["path"].endswith(tail[-2])
+                                         and ("event=pull_request" not in path or x["event"] == "pull_request")]}
             if "/actions/artifacts/" in path:
                 return artifacts[int(tail[-1])]
             if tail[-1] == "jobs":
@@ -99,6 +105,72 @@ def test_exact_tree_selection_and_independent_authority_reobservation(authority,
 def test_pr_always_runs_full_qualification_without_reading_github(monkeypatch, tmp_path):
     monkeypatch.setattr(promote, "identity", lambda root: {"source_commit": TESTED, "source_tree": TREE})
     assert promote.select(tmp_path, None, "pull_request", "refs/pull/501/merge")["mode"] == "full"
+
+
+def manual_campaign(authority):
+    _, _, _, checks, runs, _ = authority
+    run = dict(runs[100], id=700, check_suite_id=7000, event="workflow_dispatch", conclusion="cancelled")
+    runs[700] = run
+    check = dict(checks[0], check_suite={"id": 7000}, app={"id": 15368, "slug": "github-actions"}, conclusion="cancelled")
+    checks.append(check)
+    checks.append(dict(check, name="go-campaign-exact-head-financial", conclusion="failure"))
+    return run, check
+
+
+def test_manual_campaign_checks_cannot_replace_or_block_pr_qualification(authority, monkeypatch, tmp_path):
+    plan, client, _, checks, _, _ = authority
+    manual_campaign(authority)
+    retained = deepcopy(checks)
+    monkeypatch.setattr(promote, "identity", lambda root: {"source_commit": MERGED, "source_tree": TREE})
+    assert promote.select(tmp_path, client, "push", "refs/heads/main") == plan
+    policy.verify_plan(client, plan)
+    assert checks == retained  # Original failed/cancelled records are not rewritten.
+
+
+@pytest.mark.parametrize("change", ["failed-pr", "missing-required", "duplicate-pr", "unknown-check"])
+def test_manual_checks_never_hide_unqualified_pr_checks(authority, change):
+    plan, client, _, checks, _, _ = authority
+    manual_campaign(authority)
+    if change == "failed-pr": checks[0]["conclusion"] = "failure"
+    elif change == "missing-required": checks.pop(0)
+    elif change == "duplicate-pr": checks.append(deepcopy(checks[0]))
+    else: checks.append(dict(checks[0], name="optional-pr-check", conclusion="failure"))
+    with pytest.raises(policy.PromotionRefused): policy.verify_plan(client, plan)
+
+
+@pytest.mark.parametrize("change", ["run-id-bool", "suite-id-bool", "foreign-head", "foreign-repo",
+    "foreign-head-repo", "selected-producer", "producer-suite", "duplicate-suite", "check-head", "check-app", "check-suite-shape",
+    "check-suite-bool", "check-suite-list", "producer-id", "producer-suite-bool"])
+def test_manual_exclusion_requires_exact_independent_authority(authority, change):
+    plan, client, _, checks, runs, _ = authority
+    run, check = manual_campaign(authority)
+    if change == "run-id-bool": run['id'] = True
+    elif change == "suite-id-bool": run['check_suite_id'] = True
+    elif change == "foreign-head": run['head_sha'] = 'f' * 40
+    elif change == "foreign-repo": run['repository'] = {'id': 1, 'full_name': policy.REPOSITORY}
+    elif change == "foreign-head-repo": run['head_repository'] = {'id': 1, 'full_name': policy.REPOSITORY}
+    elif change == "selected-producer": run['id'] = plan['workflows'][0]['run']
+    elif change == "producer-suite": run['check_suite_id'] = runs[100]['check_suite_id']
+    elif change == "duplicate-suite": runs[701] = dict(run, id=701)
+    elif change == "check-head": check['head_sha'] = 'f' * 40
+    elif change == "check-app": check['app'] = {'id': 1, 'slug': 'other'}
+    elif change == "check-suite-bool": check['check_suite'] = {'id': True}
+    elif change == "check-suite-list": check['check_suite'] = {'id': [7000]}
+    elif change == "producer-id": runs[100]['id'] = 999
+    elif change == "producer-suite-bool": runs[100]['check_suite_id'] = True
+    else: check['check_suite'] = None
+    with pytest.raises(policy.PromotionRefused): policy.verify_plan(client, plan)
+
+
+def test_manual_authority_failure_is_not_an_empty_exclusion(authority, monkeypatch):
+    plan, client, *_ = authority
+    original = client.json
+    def unavailable(path):
+        if '/actions/runs?' in path:
+            raise policy.PromotionRefused('authority unavailable')
+        return original(path)
+    monkeypatch.setattr(client, 'json', unavailable)
+    with pytest.raises(policy.PromotionRefused): policy.verify_plan(client, plan)
 
 
 @pytest.mark.parametrize("change", ["tree", "missing", "expired", "workflow-failed"])
