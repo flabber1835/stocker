@@ -15,7 +15,9 @@ WITNESS = Path(__file__).resolve().parents[1]/'fixtures/dec02-close-source-witne
 def test_close_edge_is_complete_and_preserves_every_retained_inventory():
     profile = basis._profile()
     previous = profile['retained_predecessors'][BASE]['files']
-    actual = admission._source_files(basis.PROFILE.parent)
+    current = admission._source_files(basis.PROFILE.parent)
+    actual = profile['retained_predecessors']['53780fbdb64dc6ef0907d9739784105c4d2fa57b']['files']
+    assert basis.predecessor_view(current, previous=actual) == actual
     witness = json.loads(WITNESS.read_bytes())
     assert len(previous) == 540 and len(actual) == 542
     assert set(actual)-set(previous) == set(witness['added'])
