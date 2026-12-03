@@ -65,6 +65,16 @@ whole-host admission for each additional local container; use actual CI when
 host headroom refuses. Preserve all retained source closures and economic
 identity through the canonical source-history handoff.
 
+The independent definition witness must compare the retained base and candidate
+under the same Python interpreter. Preserve the original digest pins and retain
+the three exact base source files, authenticated by their existing SHA256s;
+Python 3.12 and 3.14 format `ast.dump` differently. Compare the remaining ASTs
+after removing only the documented definitions, and falsify that comparison
+with an undocumented top-level change. The current source checker authenticates
+the complete current candidate, so historical-edge tests must translate that
+candidate to the retained target. A historical inventory alone must not acquire
+current-candidate authority merely by being supplied to the current checker.
+
 Windows memory pressure was independently observed. PostgreSQL raw usage
 included substantial file/shared memory and application bursts subsided. These
 observations do not establish a host/kernel leak or a database defect. No cache

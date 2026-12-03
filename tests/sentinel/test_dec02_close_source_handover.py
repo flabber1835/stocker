@@ -25,7 +25,9 @@ def test_close_edge_is_complete_and_preserves_every_retained_inventory():
         *witness['added'], *witness['modules'], 'url_selected_source_basis.py'}
     assert witness['source_sha256'] == admission.source_closure(previous) == (
         '08743a49eb0a989c25899d98e9e2d57f88f3c3bd68e64be805536cd1361febf5')
-    assert basis.predecessor_view(actual, previous=previous) == previous
+    # Only the complete current candidate is authenticated by the current checker.
+    assert basis.predecessor_view(current, previous=previous) == previous
+    assert basis.predecessor_view(actual, previous=previous) is actual
     for revision, record in profile['retained_predecessors'].items():
         assert (len(record['files']),admission.source_closure(record['files'])) == basis.RETAINED_PREDECESSORS[revision]
     assert economic_manifest.identity(schema='sentinel.close-repair-economic-proof/1')['sha256'] == (
