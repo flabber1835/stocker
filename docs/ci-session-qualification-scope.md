@@ -180,3 +180,39 @@ synthetic financial time: this campaign does not certify an actual-time parent
 idle attestation, native broker timing or opening latency. Host/database skew,
 SQL lifecycle, process, lease, callback and monotonic clocks remain actual;
 no production guard, permission, expiry limit or deadline changes.
+
+### Crash before publishing the recovered execution wake
+
+The `42b` campaign proved B's positive partial recovery and durable future
+`RETRY_WAIT/EXECUTE` wake, then incorrectly expected replacement C to observe
+the completed order immediately. Its no-GET wait follows the existing
+[recover-the-same-obligation contract](audit-repair-recovery.md): a restart
+inherits that recorded wake. Retain the failed expectation, not a production
+scheduler defect. Do not move the wake, host clock or recovery guard.
+
+Choose an explicit earlier crash boundary for B only: invoke the original
+service `_invoke` once with unchanged arguments, let its canonical RECOVER
+callback finish and durably record the partial order, and signal a context-owned
+event after its actual READY_TO_EXECUTE result returns. First retain that exact
+result as a fresh, fsynced private sibling receipt of at most two MiB. A failed
+write must fail the fixture before signalling readiness. The parent reads the
+bounded original diagnostic and keeps the protected cohort's reserved-cash
+assertion against the actual partial command and unchanged funding basis.
+Receipt retention does not alter or forward the callback result. Pause the parent for at
+most ten seconds before it can publish that result into the future execution
+wake; fail the fixture if it is not killed. The normal callback heartbeat has
+already ended. The parent must observe the committed partial order, the still-
+due RECOVER/RECONCILING cycle and a live original B lease before killing its
+exact owned process. C can then legitimately recover the completed order and
+publish the unchanged future execution wake. Keep all final positive order,
+cash, funding, UNKNOWN and one-POST assertions.
+
+After C stops and its real lease expires, start ordinary worker D without the
+fault option. Require a new higher live lease while the cycle's last fence and
+future wake remain C's; no premature adoption or broker request is permitted.
+Prove D completed an actual supported loop tick, then stopped cleanly, with
+unchanged cycle/fingerprint, command/fill/event journal, source book and provider
+request counts. This separately qualifies restart after a committed future
+wake instead of expecting the scheduler to ignore it. Default fixture behavior,
+callback results, production code, original clocks, permissions and budgets are
+unchanged.

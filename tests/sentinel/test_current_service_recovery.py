@@ -272,6 +272,122 @@ def test_manual_authority_preflight_checks_actual_and_generated_instants(monkeyp
     assert len(queries) == 2 and all('clock_timestamp()' in query for query in queries)
 
 
+@pytest.mark.parametrize('phase,disposition', [
+    ('RECOVER', 'READY_TO_EXECUTE'), ('RECOVER', 'RECONCILE'), ('RECOVER', 'SUCCEEDED'),
+    ('EXECUTE', 'READY_TO_EXECUTE'), ('PREFLIGHT_RECOVER', 'READY_TO_EXECUTE'),
+])
+def test_owned_result_fault_follows_canonical_completion_only_for_exact_recovery(tmp_path, monkeypatch, phase, disposition):
+    import threading
+    import json
+    event = threading.Event()
+    receipt = tmp_path/'worker-B.recovery-result.json'
+    callbacks, pauses = [], []
+    args, options = (object(), object()), dict(phase=phase, permit=object(), heartbeat_conn_factory=object())
+    original = dict(disposition=disposition, original_financial_result='retained')
+    async def invoke(*received, **kwargs):
+        assert not event.is_set(), 'result signal preceded canonical callback'
+        assert received == args and kwargs == options
+        callbacks.append(True)
+        return original
+    async def sleep(seconds):
+        assert callbacks == [True] and event.is_set(), 'fault preceded completed canonical callback'
+        assert json.loads(receipt.read_bytes()) == original, 'real result was not retained before the signal'
+        pauses.append(seconds)
+    monkeypatch.setattr(worker_fixture.asyncio, 'sleep', sleep)
+    if phase == 'RECOVER' and disposition == 'READY_TO_EXECUTE':
+        with pytest.raises(AssertionError, match='not killed within ten seconds'):
+            asyncio.run(worker_fixture._invoke_before_owned_result_publication(invoke, event, receipt, *args, **options))
+        assert event.is_set() and pauses == [10]
+    else:
+        assert asyncio.run(worker_fixture._invoke_before_owned_result_publication(invoke, event, receipt, *args, **options)) is original
+        assert not event.is_set() and pauses == [] and not receipt.exists()
+    assert callbacks == [True]
+
+
+def test_failed_original_callback_never_signals_the_owned_result_fault(tmp_path):
+    import threading
+    event = threading.Event()
+    primary = RuntimeError('canonical recovery failed')
+    async def invoke(*args, **kwargs):
+        raise primary
+    with pytest.raises(RuntimeError) as found:
+        asyncio.run(worker_fixture._invoke_before_owned_result_publication(invoke, event,
+            tmp_path/'never-created.json', phase='RECOVER'))
+    assert found.value is primary and not event.is_set()
+
+
+@pytest.mark.parametrize('name', ['private-whole-service-A', 'private-whole-service-C', 'private-whole-service-D', 'foreign'])
+def test_post_recovery_fault_option_is_owned_by_only_worker_b(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(worker_fixture.multiprocessing, 'get_context', lambda *_: SimpleNamespace(
+        Event=lambda: pytest.fail('foreign fault reached process creation'),
+        Pipe=lambda **_: pytest.fail('foreign fault reached process creation')))
+    with pytest.raises(AssertionError, match='fault belongs only to owned worker B'):
+        with worker_fixture.whole_service_process(lambda *_: pytest.fail('foreign factory called'),
+                name=name, evidence_path=tmp_path/'never-created.json', pause_after_recover_ready=True):
+            pytest.fail('foreign worker started')
+
+
+def test_result_fault_phase_guard_removal_is_detected(tmp_path, monkeypatch):
+    source = inspect.getsource(worker_fixture._invoke_before_owned_result_publication)
+    needle = "kwargs.get('phase') == 'RECOVER'"
+    assert source.count(needle) == 1
+    namespace = dict(vars(worker_fixture))
+    exec(source.replace(needle, 'True'), namespace)
+    monkeypatch.setattr(worker_fixture, '_invoke_before_owned_result_publication',
+                        namespace['_invoke_before_owned_result_publication'])
+    with pytest.raises(AssertionError, match='not killed within ten seconds'):
+        test_owned_result_fault_follows_canonical_completion_only_for_exact_recovery(tmp_path, monkeypatch, 'EXECUTE', 'READY_TO_EXECUTE')
+
+
+@pytest.mark.parametrize('failure', ['permission', 'disk_full', 'short_write', 'oversize'])
+def test_result_receipt_failure_never_signals_readiness_or_pauses(monkeypatch, failure):
+    from contextlib import nullcontext
+    import errno
+    import threading
+    ready = threading.Event()
+    original = dict(disposition='READY_TO_EXECUTE', diagnostic={'protected_cohort': {'reserved_cash': '123.45'}})
+    if failure == 'oversize':
+        original['extra'] = 'x' * (2 * 1024**2)
+    invoked, opened = [], []
+    async def invoke(*args, **kwargs):
+        invoked.append(True)
+        return original
+    async def no_pause(*args):
+        pytest.fail('failed receipt publication reached the readiness pause')
+    def open_receipt(mode):
+        opened.append(mode)
+        assert mode == 'xb' and invoked == [True] and not ready.is_set()
+        if failure == 'permission':
+            raise PermissionError('private receipt unwritable')
+        def write(raw):
+            if failure == 'disk_full':
+                raise OSError(errno.ENOSPC, 'private receipt storage full')
+            return len(raw)-1
+        return nullcontext(SimpleNamespace(write=write, flush=lambda: pytest.fail('incomplete write was flushed')))
+    monkeypatch.setattr(worker_fixture.asyncio, 'sleep', no_pause)
+    expected = PermissionError if failure == 'permission' else OSError if failure == 'disk_full' else AssertionError
+    with pytest.raises(expected):
+        asyncio.run(worker_fixture._invoke_before_owned_result_publication(invoke, ready,
+            SimpleNamespace(open=open_receipt), phase='RECOVER'))
+    assert invoked == [True] and not ready.is_set()
+    assert opened == ([] if failure == 'oversize' else ['xb'])
+
+
+def test_result_fault_worker_owner_guard_removal_is_detected(tmp_path, monkeypatch):
+    source = inspect.getsource(worker_fixture.whole_service_process)
+    tree = ast.parse(source)
+    function = tree.body[0]
+    owners = [node for node in function.body if isinstance(node, ast.Assert)
+              and isinstance(node.msg, ast.Constant) and node.msg.value == 'fault belongs only to owned worker B']
+    assert len(owners) == 1
+    function.body.remove(owners[0])
+    namespace = dict(vars(worker_fixture))
+    exec(compile(ast.fix_missing_locations(tree), '<removed-fault-owner>', 'exec'), namespace)
+    monkeypatch.setattr(worker_fixture, 'whole_service_process', namespace['whole_service_process'])
+    with pytest.raises(pytest.fail.Exception, match='foreign fault reached process creation'):
+        test_post_recovery_fault_option_is_owned_by_only_worker_b(tmp_path, monkeypatch, 'private-whole-service-D')
+
+
 @pytest.mark.parametrize("service", [False, True])
 def test_private_broker_proxies_stream_and_close_finite_activity_responses(service):
     from tests.support.current_service_faults import ServiceProxyTransport

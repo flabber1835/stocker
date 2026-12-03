@@ -325,7 +325,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
 
         print('CURRENT_SERVICE_RECOVERY fresh whole worker B during transport outage', flush=True)
         with whole_service_process(factory, name='private-whole-service-B',
-                evidence_path=tmp_path/'worker-B.json') as worker_b:
+                evidence_path=tmp_path/'worker-B.json', pause_after_recover_ready=True) as worker_b:
             def refused_recovery():
                 value = load_cycle()
                 return (value if value.last_fence_token > lost_lease[1]
@@ -342,19 +342,31 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             assert any(item['point'] == 'TRANSPORT_DISCONNECTED' for item in provider.snapshot()['faults'])
             provider.set_mode('CONNECTED')
 
+            wait_until(worker_b['recover_ready'].is_set, seconds=180,
+                description='owned B canonical recovery returned before parent result publication', worker=worker_b)
             partial = wait_until(lambda: (value if (value := current_command()).state is CommandState.PARTIALLY_FILLED
                 else None), seconds=180, description='whole worker B positively recovers original partial fill', worker=worker_b)
             coherent_order(partial)
             assert partial.filled_quantity == 1
-            waited = wait_until(lambda: (value if (value := load_cycle()).state is CycleState.RETRY_WAIT
-                and value.diagnostic.get('retry_phase') == 'EXECUTE' else None),
-                seconds=60, description='new submissions wait for immutable future execution wake', worker=worker_b)
-            assert waited.next_wake_at == cycle.execute_at == timing.execute_at
-            cohort = waited.diagnostic.get('protected_cohort')
+            result_path = worker_b['recovery_result_path']
+            assert result_path.is_file() and not result_path.is_symlink()
+            with result_path.open('rb') as result_stream:
+                result_bytes = result_stream.read(2 * 1024**2 + 1)
+            assert len(result_bytes) <= 2 * 1024**2
+            original_result = json.loads(result_bytes)
+            assert original_result['disposition'] == 'READY_TO_EXECUTE'
+            cohort = original_result['diagnostic'].get('protected_cohort')
             assert cohort is not None
             assert Decimal(cohort['reserved_cash']) == partial.remaining * partial.order_terms.limit_price
-            assert provider.snapshot()['state']['requests']['POST /v2/orders'] == 1
+            pending = load_cycle()
             second_lease = lease()
+            assert second_lease[0] == 'private-whole-service-B' and second_lease[2] > second_lease[3]
+            assert pending.state is CycleState.RECONCILING or (
+                pending.state is CycleState.RETRY_WAIT and pending.diagnostic.get('retry_phase') == 'RECOVER'
+                and pending.next_wake_at is not None and pending.next_wake_at <= second_lease[3])
+            assert pending.next_wake_at != timing.execute_at
+            assert pending.plan_id == cycle.plan_id and pending.plan_fingerprint == cycle.plan_fingerprint
+            assert provider.snapshot()['state']['requests']['POST /v2/orders'] == 1
             worker_b['kill']()
 
         provider.complete_first()
@@ -457,6 +469,45 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             assert worker_c['process'].exitcode == 0
             stopped = json.loads((tmp_path/'worker-C.json').read_text())
             assert stopped['status'] == 'STOPPED' and stopped['ticks'] > 0
+
+        wait_until(lambda: lease()[2] <= lease()[3], seconds=config.lease_seconds+15,
+            description='real database lease of stopped worker C expires')
+        cycle_before_d = load_cycle().model_dump()
+        assert cycle_before_d['next_wake_at'] == timing.execute_at
+        assert datetime.now(timezone.utc) < timing.execute_at, 'ordinary restart profile requires its original future wake'
+        def journal_rows():
+            conn.rollback()
+            rows = {table: conn.execute('SELECT to_jsonb(t) FROM '+table+' t ORDER BY to_jsonb(t)::text').fetchall()
+                for table in ('sentinel_commands', 'sentinel_fills', 'sentinel_command_events')}
+            conn.rollback()
+            return rows
+        journal_before_d = journal_rows()
+        provider_before_d = provider.snapshot()
+        print('CURRENT_SERVICE_RECOVERY ordinary worker D preserves the committed future wake', flush=True)
+        with whole_service_process(factory, name='private-whole-service-D',
+                evidence_path=tmp_path/'worker-D.json') as worker_d:
+            assert worker_d['recover_ready'] is None
+            def d_waiting():
+                current_lease = lease()
+                conn.rollback()
+                instance = conn.execute('SELECT state FROM sentinel_automation_service_instances WHERE instance_id=%s',
+                    ('private-whole-service-D',)).fetchone()
+                conn.rollback()
+                return current_lease if (current_lease[0] == 'private-whole-service-D'
+                    and current_lease[1] > deferred.last_fence_token and current_lease[2] > current_lease[3]
+                    and instance == ('WAITING',)) else None
+            wait_until(d_waiting, seconds=30,
+                description='ordinary replacement owns a fresh live lease while waiting', worker=worker_d)
+            worker_d['stop'].set()
+            worker_d['process'].join(timeout=30)
+            assert not worker_d['process'].is_alive() and worker_d['process'].exitcode == 0
+            stopped = json.loads((tmp_path/'worker-D.json').read_text())
+            assert stopped['status'] == 'STOPPED' and stopped['ticks'] > 0
+            assert load_cycle().model_dump() == cycle_before_d
+            assert journal_rows() == journal_before_d
+            assert provider.snapshot() == provider_before_d
+            assert rolling_checkpoint.read(conn).model_dump(by_alias=True) == origin
+            conn.rollback()
 
 
 
