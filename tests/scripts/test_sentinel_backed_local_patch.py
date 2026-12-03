@@ -101,7 +101,8 @@ def _live_observer_compose_pair():
     candidate = (ROOT / name).read_bytes()
     assert candidate.count(patch._VERIFIER_THREADS_ENV) == 1
     candidate = candidate.replace(patch._VERIFIER_THREADS_ENV, b'', 1)
-    assert hashlib.sha256(candidate).hexdigest() == patch._LIVE_OBSERVER_COMPOSE_SHA256
+    # Keep the historical fixture independent of the digest-mutation falsifier.
+    assert hashlib.sha256(candidate).hexdigest() == '2a432cce312c0e59cff9953da77a0b727a546bf0e47ddef9b4a91629fe952058'
     panel = candidate.index(b'  sentinel-panel:\n')
     next_service = candidate.index(b'  sentinel-authority-permissions:\n')
     original = candidate[:panel] + candidate[next_service:]
