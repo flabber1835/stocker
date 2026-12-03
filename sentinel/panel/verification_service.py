@@ -8,6 +8,7 @@ if __name__ == '__main__' and sys.argv[1:] == ['--health']:
     raise SystemExit(health())
 
 from collections import deque
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -614,11 +615,17 @@ def _refresh_readers(conn, readers, database_url, owner_id, previous, stopped, d
                             options['defer_refresh_until'] = reserve
         if scope == 'PAPER':
             _adopt_valuation_answer(conn, reader, database_url, now=datetime.now(timezone.utc))
-        result = reader.read(database_url, include_paper=scope == 'PAPER', **options)
-        if stopped.is_set():
-            conn.rollback()
-            return
-        value = snapshot(reader, result, scope=scope, now=datetime.now(timezone.utc))
+        # A completion between result and diagnostic capture must not pair an
+        # unconsumed COMPLETED attempt with a still-pending financial receipt.
+        with getattr(reader, 'publication_state', nullcontext)():
+            result = reader.read(database_url, include_paper=scope == 'PAPER', **options)
+            if stopped.is_set():
+                conn.rollback()
+                return
+            value = snapshot(reader, result, scope=scope, now=datetime.now(timezone.utc))
+            retained_reader = getattr(reader, 'pending_failed_attempt', None)
+            retained = retained_reader() if retained_reader is not None else None
+            attempt = reader.attempt_state()
         financial_changed = False
         current = previous.get(scope)
         if value is not None and (current is None or {
@@ -632,9 +639,6 @@ def _refresh_readers(conn, readers, database_url, owner_id, previous, stopped, d
                 financial_changed = True
             elif value is None:
                 conn.rollback()
-        retained_reader = getattr(reader, 'pending_failed_attempt', None)
-        retained = retained_reader() if retained_reader is not None else None
-        attempt = reader.attempt_state()
         diagnostic_key = attempt_store.scope_key(scope)
         diagnostic_changed = False
         if retained is not None:

@@ -40,6 +40,17 @@ permission cache or schema-wide removal of invalidation.
 
 ## Closing status, readiness and review
 
+An observed producer race can publish a pending financial receipt with a
+COMPLETED attempt: the background thread may finish after receipt capture but
+before diagnostic capture. COMPLETED is not a validated result and must not be
+treated as positive progress. Capture read, financial envelope, retained-failure
+handoff and attempt metadata under one reentrant reader lock, then release that
+lock before database publication. The background completion remains queued for
+the existing wakeup and next coherent capture. Preserve original worker/result
+clocks and validate any completed negative normally. This fixes a reproducible
+code race; the historical nine-second episode did not retain enough evidence
+to assert that it was the same occurrence.
+
 Carry one typed, current-publication progress explanation across publication,
 readiness measurement, canonical attestation, independent verification and
 plan preparation. Derive its bound from the existing exact owner, attempt,

@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-from threading import Event, Lock, Thread
+from threading import Event, RLock, Thread
 import time
 import uuid
 
@@ -142,7 +142,7 @@ class Reader:
         self.scope_label = scope_label or 'full retained financial verification'
         self.retain_failed_attempt = retain_failed_attempt
         self._failed_attempt_handoff = None
-        self.lock = Lock()
+        self.lock = RLock()
         self.pending = None
         self.answer = None
         self.completed = None
@@ -184,6 +184,10 @@ class Reader:
         self.supersession_last_at = None
         self.supersession_last_clock = None
         self.supersession_failed = False
+
+    def publication_state(self):
+        """Keep a producer's result and diagnostic capture in one reader state."""
+        return self.lock
 
     def attempt_state(self):
         """Small validated parent-owned diagnostics for the background projector."""

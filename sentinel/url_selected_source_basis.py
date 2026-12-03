@@ -211,7 +211,7 @@ RETAINED_PREDECESSORS = {
     INSTALLED_PREDECESSOR_REVISION: (434, '85165e291f835307e86d45a1c678d44529ce42d1d46713614147c676ade7c47b'),
 }
 STRUCTURAL_PROFILE_SHA256 = '139d811983db0777eb6a92949e7e6adbe1c12d063c05d40c461f918cc741c5a0'
-PROFILE_SHA256 = '954ba165b6cc8e84e0d14540c1d61aa2c0bd845f27b6b92d9231d54a94011272'
+PROFILE_SHA256 = 'ae6b19fea0000d1a852d8aac38f07351f9c7bb501f43098443ba5d62ed2ccc39'
 PROFILE = Path(__file__).with_name('url-selected-trading-transition.json')
 _SCHEMA = 'sentinel.url-selected-trading-transition/134'
 _SELF = 'url_selected_source_basis.py'
