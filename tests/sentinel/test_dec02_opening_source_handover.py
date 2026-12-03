@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from sentinel import economic_manifest, runtime_admission as admission, url_selected_source_basis as basis
+from tests.support.retained_source import DEC02_OPENING, retained_source
 
 REVISION = 'd552697bac80b7ffd43bf22116ba3e0a52cd84af'
 CLOSURE = 'c6469d7b2c910f2719dca2075f3b8eb2cd4d4a20088604f5304189512764407f'
@@ -42,7 +43,7 @@ def test_only_documented_definitions_changed_from_independent_base_ast():
     previous = basis._profile()['retained_predecessors'][REVISION]['files']
     for path, record in witness['modules'].items():
         assert previous[path] == record['before_sha256']
-        tree = ast.parse((basis.PROFILE.parent/path).read_bytes())
+        tree = ast.parse(retained_source(DEC02_OPENING, path))
         tree.body = [node for node in tree.body if getattr(node,'name',None) not in record['changed_definitions']]
         if path == 'execution/account_status.py':
             tree.body = [node for node in tree.body if not (

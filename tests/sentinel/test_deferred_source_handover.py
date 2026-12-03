@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from sentinel import runtime_admission as admission, url_selected_source_basis as basis
-from sentinel.panel import authority_reader
+from tests.support.retained_source import DEFERRED_READER, retained_source
 
 REVISION = 'e6a0cfb423c1e1e60afe194d3865c40df98450bc'
 CLOSURE = '725e93217854edf9c9a9ffc80da345369305771ccf8993173401fc6dc73d0484'
@@ -17,7 +17,7 @@ WITNESS = Path(__file__).resolve().parents[1]/'support/authority-reader-e6a0cfb.
 def test_only_the_two_observer_handoff_methods_and_explicit_record_changed():
     original = WITNESS.read_bytes()
     assert hashlib.sha256(original).hexdigest() == BEFORE
-    trees = [ast.parse(raw) for raw in (original, Path(authority_reader.__file__).read_bytes())]
+    trees = [ast.parse(raw) for raw in (original, retained_source(DEFERRED_READER, 'panel/authority_reader.py'))]
     imports = next(node for node in trees[1].body if isinstance(node, ast.ImportFrom)
                    and node.module == 'dataclasses')
     assert [item.name for item in imports.names] == ['dataclass', 'replace']

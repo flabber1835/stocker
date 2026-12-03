@@ -6,7 +6,7 @@ from zipfile import ZipFile
 import pytest
 
 from sentinel import economic_manifest, runtime_admission as admission, url_selected_source_basis as basis
-from tests.support.retained_source import SIX_AREA, OPENING, INSTALLED, SAMPLES, retained_source, sample
+from tests.support.retained_source import SIX_AREA, OPENING, INSTALLED, DEC02_OPENING, DEFERRED_READER, SAMPLES, retained_source, sample
 
 
 def test_composed_inventory_preserves_economics_and_both_original_campaigns():
@@ -15,7 +15,7 @@ def test_composed_inventory_preserves_economics_and_both_original_campaigns():
     assert len(actual) == 542
     assert actual == {**profile['candidate_files'], basis._SELF:
         hashlib.sha256(Path(basis.__file__).read_bytes()).hexdigest()}
-    for revision in (SIX_AREA, OPENING, INSTALLED):
+    for revision in (SIX_AREA, OPENING, INSTALLED, DEC02_OPENING, DEFERRED_READER):
         old = profile['retained_predecessors'][revision]['files']
         assert basis.predecessor_view(actual, previous=old) == old
         assert (len(old), admission.source_closure(old)) == basis.RETAINED_PREDECESSORS[revision]
@@ -39,7 +39,7 @@ def test_every_compressed_git_sample_matches_its_independent_retained_inventory(
     with ZipFile(SAMPLES) as archive:
         names = archive.namelist()
     assert len(names) == len(set(names)) and names
-    assert {name.split('/',1)[0] for name in names} == {SIX_AREA, OPENING, INSTALLED}
+    assert {name.split('/',1)[0] for name in names} == {SIX_AREA, OPENING, INSTALLED, DEC02_OPENING, DEFERRED_READER}
     for name in names:
         revision, path = name.split('/',1)
         assert path.endswith('.py.txt')

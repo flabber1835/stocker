@@ -8,6 +8,8 @@ from sentinel import runtime_admission as admission, url_selected_source_basis a
 SIX_AREA = 'ad334db4ad7a03898b2c99bed84697061b100f07'
 OPENING = 'c90e336a934564d499797e57ebf43189d40536e8'
 INSTALLED = '53780fbdb64dc6ef0907d9739784105c4d2fa57b'
+DEC02_OPENING = 'ce075e38845c15c9233798bb3977dea996ebad37'
+DEFERRED_READER = 'd552697bac80b7ffd43bf22116ba3e0a52cd84af'
 SAMPLES = Path(__file__).resolve().parents[1]/'fixtures/dec03-retained-source-samples.zip'
 
 

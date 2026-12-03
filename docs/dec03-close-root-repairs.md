@@ -143,8 +143,11 @@ reuse. Run focused Python 3.12 tests, real isolated PostgreSQL/process cases and
 resource-bounded composed scenarios where required, then exact-head CI. Fresh
 whole-host admission precedes each additional container; refusal is not bypassed.
 
-Preserve the original PR 667, PR 668 and installed-main source witnesses as
-historical edges. Authenticate their complete retained inventories and exact
+Preserve the original PR 667, PR 668, installed-main and Dec 2 opening source
+witnesses as historical edges. The Dec 2 opening AST witness must inspect its
+exact retained `ce075e3` endpoint, and the deferred-reader AST witness its
+`d552697` endpoint, not later overlapping operational changes.
+Authenticate their complete retained inventories and exact
 Git blob samples independently of the composed candidate, then run their
 original semantic checks against those original bytes. The current checker
 must still reject any missing or changed current module before translating a
