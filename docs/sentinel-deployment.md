@@ -1,5 +1,10 @@
 # Sentinel current operating contract
 
+[Remaining December 2 close observations](dec02-close-observation-repairs.md)
+records the shared revision lock, deferred-verification readiness handoff,
+ACK-only delivery gap, health renewal and whole-host memory investigation.
+The repairs require independent qualification and PR delivery.
+
 [December 2 opening evidence handoffs](dec02-opening-evidence-handoffs.md)
 records collection-clock and due-boundary review races at the open/close,
 retained pre-open receipts and bounded account-timeout attribution repairs.

@@ -398,7 +398,8 @@ class TestTheHarnessDoesNotClaimACpuEnvelope:
 
     @pytest.mark.parametrize('available,expected', [
         ('', 'UNMEASURED'), ('0', 'PRESSURE'), ('1024', 'OBSERVED')])
-    def test_real_report_does_not_invent_missing_host_memory(self, tmp_path, available, expected):
+    @pytest.mark.parametrize('windows', [False, True])
+    def test_real_report_does_not_invent_missing_host_memory(self, tmp_path, available, expected, windows):
         import re
         body = self.body()
         start = body.index('import csv, hashlib, json, os, pathlib, sys')
@@ -407,17 +408,24 @@ class TestTheHarnessDoesNotClaimACpuEnvelope:
         samples.write_text('iso8601,container,mem_bytes,mem_limit_bytes,cpu_pct,host_mem_available_bytes\n'
                            'fixture,sentinel-test,10,100,1,' + available + '\n')
         target = tmp_path / 'report.json'
+        admission = tmp_path / 'admission.json'
+        admission.write_text(json.dumps({'observed':{'windows':{'available_bytes':2**32} if windows else None}}))
         env = dict(os.environ)
         env.update({key: '0' for key in re.findall(r'env\["([A-Z_]+)"\]', producer)})
-        env.update(SAMPLES=str(samples), REPORT=str(target), LIMITS_JSON='{}',
+        env.update(SAMPLES=str(samples), REPORT=str(target), LIMITS_JSON='{}', MEMORY_ADMISSION=str(admission),
                    OOM_JSON='[]', PHASE_STATE='{}', COMMAND_JSON='[]',
                    CAPS_JSON=json.dumps({'host': {'mem_total': 1024}}))
         result = subprocess.run([sys.executable, '-c', producer], env=env,
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode == 0, result.stderr
         report = json.loads(target.read_text())
-        assert report['host_memory_verdict'].startswith(expected)
-        assert report['host_min_mem_available_bytes'] == (int(available) if available else None)
+        if windows:
+            assert report['host_memory_verdict'] == 'UNMEASURED_WINDOWS'
+            assert report['host_min_mem_available_bytes'] is None
+            assert report['linux_guest_min_mem_available_bytes'] == (int(available) if available else None)
+        else:
+            assert report['host_memory_verdict'].startswith(expected)
+            assert report['host_min_mem_available_bytes'] == (int(available) if available else None)
 
     def test_the_verdicts_are_SEPARATE(self):
         """One summary word for both limits would either overclaim CPU or

@@ -196,9 +196,16 @@ def acknowledged_view_owned(conn, panel, now):
     event, = tail
     details = event['details']
     if (event['sequence'] != state['head'] or event['kind'] != 'ACKNOWLEDGED'
+            or event['at'] != state['reviewed_at']
             or not isinstance(details, dict)
             or set(details) != {'actor', 'reviewed_head', 'alert_ids'}
-            or details['reviewed_head'] != previous.head or details['alert_ids'] != []):
+            or details['reviewed_head'] != previous.head
+            or not isinstance(details['actor'], str) or not 0 < len(details['actor']) <= 120
+            or not isinstance(details['alert_ids'], list) or len(details['alert_ids']) > 1000
+            or not all(isinstance(identity, str) and re.fullmatch('[a-f0-9]{64}', identity)
+                       for identity in details['alert_ids'])
+            or details['alert_ids'] != sorted(set(details['alert_ids']))
+            or _notices(conn)):
         return None
     return _result(conn, previous.scope, state, now, subject=state['view_sha256'])
 

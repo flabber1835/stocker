@@ -171,6 +171,24 @@ def test_resource_score_is_computed_and_tight_measurement_blocks(tmp_path):
     assert "daily: measured headroom below policy" in result["failures"]
 
 
+def test_windows_guest_sample_cannot_satisfy_whole_host_resource_policy(tmp_path):
+    from scripts.sentinel_local_delivery import memory
+    def refuses(folder, annotate):
+        folder.mkdir()
+        policy, report = resource_inputs(folder,headroom_basis_points=3000)
+        value = json.loads(report.read_bytes())
+        value['host_min_mem_available_bytes'] = 8*1024**3
+        annotate(value,{'observed':{'windows':{'available_bytes':2*1024**3}}})
+        write(report,value)
+        result = evidence.score_resources(policy_path=policy,measurement_paths=[report],
+                                          output=folder/'result.json')
+        assert result['verdict'] == 'BLOCKED'
+        assert 'daily: host memory disposition is not accepted' in result['failures']
+    refuses(tmp_path/'qualified',memory.measurement_basis)
+    with pytest.raises(AssertionError):
+        refuses(tmp_path/'removed_guest_guard',lambda *_:None)
+
+
 def test_publication_evidence_binds_exact_canonical_row_and_source(monkeypatch,
                                                                    tmp_path):
     base = tmp_path / "base.json"

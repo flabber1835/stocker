@@ -790,6 +790,7 @@ def test_timed_out_oneoff_cleanup_is_scoped_to_this_request(tmp_path,monkeypatch
 def test_direct_offline_image_timeout_has_owned_cleanup_guard(tmp_path,monkeypatch,foreign):
     host=host_module.Host.__new__(host_module.Host)
     host.request=request(tmp_path);host.clean={};host.operation_dir=tmp_path
+    host.admit_memory=lambda budget, **kw: None
     calls=[]
     def run(argv,**kwargs):
         calls.append(argv)
@@ -801,7 +802,7 @@ def test_direct_offline_image_timeout_has_owned_cleanup_guard(tmp_path,monkeypat
     monkeypatch.setattr(host_module.subprocess,'run',run)
     reason='OWNERSHIP_CHANGED' if foreign else 'TIMED_OUT'
     with pytest.raises(model.DeliveryRefused,match=reason):
-        host.run(['docker','run','--rm','--network','none','exact-image'])
+        host.run(['docker','run','--rm','--network','none','--memory','128m','exact-image'])
     removals=[c for c in calls if c[:3]==['docker','rm','-f']]
     assert len(removals)==(0 if foreign else 1)
 

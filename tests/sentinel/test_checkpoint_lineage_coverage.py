@@ -17,7 +17,8 @@ def preindex_registry(monkeypatch):
     # The imported fixture makes real observations and COMPLETE prefixes. Only
     # predecessor installation lacks the newly introduced access-path component.
     selected = operational_schema.ACCESS_PATH_COMPONENTS
-    monkeypatch.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS', ())
+    monkeypatch.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS', tuple(
+        name for name in selected if name != access.__name__))
     return selected
 
 

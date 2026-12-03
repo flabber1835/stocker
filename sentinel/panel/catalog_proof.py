@@ -71,6 +71,11 @@ def _identity(conn, module_name):
     module = importlib.import_module(module_name)
     tables = sorted(module.extension_tables)
     pairs = sorted(module.extension_triggers)
+    functions = set(module.extension_functions)
+    if module_name == 'sentinel.panel.operational_schema':
+        from sentinel.panel import revision_commit
+        pairs = sorted(set(pairs) | revision_commit.extension_triggers)
+        functions.update(revision_commit.extension_functions)
     # DROP and modifications of the audit itself can escape ddl_command_end.
     # Read native versions of the same public objects the pinned comparison
     # covers, including added columns, defaults, indexes or trigger overloads.
@@ -105,7 +110,7 @@ def _identity(conn, module_name):
             WHERE p.pronamespace='public'::regnamespace AND p.proname=ANY(%s::name[])
         ) AS objects ORDER BY kind,id
         """, (sorted(set(tables) | {table for table, _ in pairs}), tables,
-              [name for _, name in pairs], sorted(module.extension_functions))).fetchall()
+              [name for _, name in pairs], sorted(functions))).fetchall()
     return (os.getpid(),conn.info.host,conn.info.port,meta,guard,versions,
             hashlib.sha256(catalog.CATALOG_PATH.read_bytes()).hexdigest(),catalog.CATALOG_SHA256)
 

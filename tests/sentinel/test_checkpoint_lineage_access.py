@@ -18,10 +18,11 @@ PARAMS = dict(allowed_names=['rolling-cold-start:v1', 'rolling-daily-checkpoint:
 
 @pytest.fixture
 def predecessor(conn, monkeypatch):
-    # Reproduce the actual installed predecessor without manufacturing a new
-    # version of its immutable marker or contracts map.
+    # Omit this access path while keeping independently qualified extensions.
+    # The original immutable marker and its contracts map remain unchanged.
     with monkeypatch.context() as prior:
-        prior.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS', ())
+        prior.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS', tuple(
+            name for name in operational_schema.ACCESS_PATH_COMPONENTS if name != access.__name__))
         original = operational_schema.install_quiescent(conn)
     assert access.require_schema(conn, allow_absent=True) is False
     conn.rollback()
@@ -167,6 +168,7 @@ def test_lost_installed_component_never_becomes_a_clean_predecessor(conn, predec
     else:
         conn.execute(f'ALTER TABLE sentinel_processed_sessions DISABLE TRIGGER {access.ROW_TRIGGER}')
         conn.execute('DELETE FROM sentinel_processed_sessions WHERE cursor_name=%s', (access.CURSOR,))
+        conn.execute('SET CONSTRAINTS ALL IMMEDIATE')
         conn.execute(f'ALTER TABLE sentinel_processed_sessions ENABLE TRIGGER {access.ROW_TRIGGER}')
     conn.commit()
     for operation in (lambda:access.require_schema(conn, allow_absent=True),
