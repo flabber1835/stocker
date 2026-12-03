@@ -348,7 +348,10 @@ function failRead(read) {
         assert.equal(reads[0].started,stamp+expectedFirst,'short current proof must start its read before expiry');
         assert(reads.every((r,i)=>!i || r.started-reads[i-1].started>=5000),'ordinary polling keeps its five-second floor');
         assert(observations.every(o=>!o.withdrawn),'healthy in-flight refresh cannot flash red');
-        if (config.requireAmber) assert(observations.some(o=>o.refreshing && !o.withdrawn),'expired healthy transport must withdraw green');
+        if (config.requireAmber) {
+          assert(observations.some(o=>o.refreshing && !o.withdrawn),'expired healthy transport must withdraw green');
+          assert(observations.some(o=>o.state === 'state warn' && !o.withdrawn),'bounded refresh progress is amber');
+        }
         for (const view of observations) {
           const firstExpiredTick=view.generated+budget;
           if (view.at>=firstExpiredTick && !installed.includes(view.at)) {
@@ -571,7 +574,7 @@ function failRead(read) {
     }
     assert.equal(reads.length, previousReads + 1, 'foreground starts exactly one current read');
     const expected = ['hidden-initial-due', 'hidden-timer', 'hidden-response'].includes(input.wake) ? 'state ok' :
-      initialHealth === 'red' ? 'state fail' : 'state checking';
+      initialHealth === 'red' ? 'state fail' : 'state warn';
     assert.equal(badge.className, expected,
       'foreground resume separates device freshness from server health');
     assert.equal(document.body.dataset.generatedAt, original, 'foreground resume cannot renew original clocks');

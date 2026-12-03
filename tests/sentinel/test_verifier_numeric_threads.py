@@ -41,8 +41,9 @@ print(json.dumps({'threads': len(list(Path('/proc/self/task').iterdir())),
     assert json.loads(child.stdout) == {'threads': 1, 'sum': 16773120}
 
 
-def test_removed_openblas_limit_falsifier():
-    env = verifier_environment()['environment'].copy()
-    del env['OPENBLAS_NUM_THREADS']
+def test_oversubscribed_numeric_pool_is_detected_by_actual_worker(monkeypatch):
+    service = verifier_environment()
+    service['environment'] = dict(service['environment'], **dict.fromkeys(THREADS, '16'))
+    monkeypatch.setattr(sys.modules[__name__], 'verifier_environment', lambda: service)
     with pytest.raises(AssertionError):
-        assert all(env.get(key) == '1' for key in THREADS)
+        test_spawned_numeric_worker_inherits_limits_and_preserves_exact_arithmetic()

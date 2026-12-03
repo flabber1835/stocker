@@ -201,11 +201,11 @@ def test_failed_refresh_preserves_dashboard_and_recovers_without_duplicate_reads
 
 def test_owned_expired_refresh_uses_amber_progress_without_renewing_proof():
     result = run_refresh('busy', wake='transport-matrix', panel=transport_panel(),
-                         case={'latencyMs': 6400})
+                         case={'latencyMs': 6400, 'requireAmber': True})
     assert result.returncode == 0, result.stderr
     broken = run_refresh('busy', wake='transport-matrix', panel=transport_panel(),
-                         case={'latencyMs': 6400}, mutation='refresh-progress')
-    assert broken.returncode != 0 and 'owned refresh keeps expired proof' in broken.stderr
+                         case={'latencyMs': 6400, 'requireAmber': True}, mutation='refresh-progress')
+    assert broken.returncode != 0 and 'bounded refresh progress is amber' in broken.stderr
 
 
 @pytest.mark.parametrize('failure', ['partial','wrong-current-marker','wrong-partial-marker','missing-marker'])

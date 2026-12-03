@@ -790,6 +790,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
       }}, 15000);
     }}
     var started = performance.now();
+    if (resumeStarted !== null && !originalCurrent()){{ showResume(); }}
     var response;
     var responseStatus;
     var receivingBody = false;
