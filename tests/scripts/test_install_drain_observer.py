@@ -126,6 +126,7 @@ def test_unknown_observer_failure_does_not_fall_back_to_polling():
 
 def test_owned_observer_timeout_keeps_original_cleanup_bounds_and_exact_image(monkeypatch):
     host=object.__new__(hosts.Host);host.request={'owner':'fixture'};host.clean={};calls=[]
+    host.admit_memory=lambda budget,**_kw:None
     def subprocess_run(argv,**kwargs):
         calls.append((argv,kwargs))
         if argv[:2]==['docker','run']:
@@ -142,7 +143,7 @@ def test_owned_observer_timeout_keeps_original_cleanup_bounds_and_exact_image(mo
         return original(argv,**kwargs)
     host.run=run
     with pytest.raises(model.DeliveryRefused,match='TIMED_OUT'):
-        host.run(['docker','run','--rm',NEW_IMAGE],timeout=.01,cleanup_image=NEW_IMAGE)
+        host.run(['docker','run','--rm','--memory','128m',NEW_IMAGE],timeout=.01,cleanup_image=NEW_IMAGE)
     assert len(calls)==2 and calls[-1][1]['timeout']==15
     assert len(removed)==1 and removed[0][1]['timeout']==20
     assert removed[0][0][-1]=='f'*64
@@ -176,6 +177,7 @@ def test_failed_cleanup_observation_is_unknown_never_assumed_absence(monkeypatch
 
 def test_nonzero_observer_cli_cleans_live_exact_helper_before_refusing(tmp_path,monkeypatch):
     host=object.__new__(hosts.Host);host.request={'owner':'fixture'};host.clean={};host.operation_dir=tmp_path
+    host.admit_memory=lambda budget,**_kw:None
     calls=[]
     def run(argv,**kwargs):
         calls.append((argv,kwargs))
@@ -189,17 +191,18 @@ def test_nonzero_observer_cli_cleans_live_exact_helper_before_refusing(tmp_path,
         return SimpleNamespace(returncode=0,stdout=b'',stderr=b'')
     monkeypatch.setattr(hosts.subprocess,'run',run)
     with pytest.raises(model.DeliveryRefused,match='CHILD_OPERATION_REFUSED'):
-        host.run(['docker','run','--rm',NEW_IMAGE],timeout=1,cleanup_image=NEW_IMAGE)
+        host.run(['docker','run','--rm','--memory','128m',NEW_IMAGE],timeout=1,cleanup_image=NEW_IMAGE)
     assert len(calls)==3 and calls[-1][1]['timeout']==20
     assert next(tmp_path.glob('private-command-error-*')).read_bytes()==b'private-child-output\nprivate-error'
 
 
 def test_cleanup_unknown_preserves_primary_nonzero_child_diagnostic(tmp_path,monkeypatch):
     host=object.__new__(hosts.Host);host.request={'owner':'fixture'};host.clean={};host.operation_dir=tmp_path
+    host.admit_memory=lambda budget,**_kw:None
     monkeypatch.setattr(hosts.subprocess,'run',lambda argv,**kwargs:SimpleNamespace(
         returncode=1,stdout=b'private-canary',stderr=b'private-canary'))
     with pytest.raises(model.DeliveryRefused,match='CLEANUP_OUTCOME_UNKNOWN') as error:
-        host.run(['docker','run','--rm',NEW_IMAGE],timeout=1,cleanup_image=NEW_IMAGE)
+        host.run(['docker','run','--rm','--memory','128m',NEW_IMAGE],timeout=1,cleanup_image=NEW_IMAGE)
     assert isinstance(error.value.__cause__,model.DeliveryRefused)
     assert str(error.value.__cause__).startswith('CHILD_OPERATION_REFUSED: private-command-error-')
     assert 'private-canary' not in str(error.value)+str(error.value.__cause__)

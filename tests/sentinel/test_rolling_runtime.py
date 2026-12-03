@@ -120,6 +120,44 @@ def test_auxiliary_handoff_runs_only_after_the_two_durable_commits(conn, publish
     assert status(conn).state.state_hash == result.state.state_hash
 
 
+@pytest.mark.parametrize('remove_boundary',[False,True])
+def test_retained_candidate_handoff_finishes_read_without_replaying(conn,published,monkeypatch,remove_boundary):
+    from psycopg.pq import TransactionStatus
+    import inspect
+    class Interrupted(RuntimeError):
+        pass
+    def interrupted():
+        assert conn.info.transaction_status == TransactionStatus.IDLE
+        raise Interrupted('durable candidate before authority')
+    args=dict(through='2026-09-14',observation_id=OBS,starting_cash=100_000)
+    with pytest.raises(Interrupted):
+        runtime.advance(conn,**args,committed=interrupted)
+    candidate = initial.resume(conn,observation_id=OBS,starting_cash=100_000)
+    assert candidate.verification == shadow.CANDIDATE and authority.latest(conn,OBS) == []
+    conn.rollback()
+    monkeypatch.setattr(initial,'initialize',lambda *_a,**_kw:pytest.fail('durable candidate replayed'))
+    calls=[]
+    def handoff():
+        assert conn.info.transaction_status == TransactionStatus.IDLE, 'uncommitted validation read'
+        calls.append(True)
+    retry=runtime.advance
+    if remove_boundary:
+        source=inspect.getsource(runtime.advance)
+        guard='                        conn.commit()  # Finish only the retained-candidate validation read.\n'
+        assert source.count(guard) == 1
+        namespace={}
+        exec(compile(source.replace(guard,''),'<removed read boundary>','exec'),vars(runtime),namespace)
+        retry=namespace['advance']
+        with pytest.raises(AssertionError,match='uncommitted validation read'):
+            retry(conn,**args,committed=handoff)
+        assert authority.latest(conn,OBS) == []
+    else:
+        result=retry(conn,**args,committed=handoff)
+        assert calls == [True,True]
+        assert result.record_sha256 == candidate.record_sha256
+        assert result.verification == shadow.VERIFIED and len(authority.latest(conn,OBS)) == 1
+
+
 def test_new_attestation_persists_its_already_measured_readiness(conn, published, monkeypatch):
     from sentinel.feed import readers, readiness
     monkeypatch.setattr(readiness, 'check_readiness', lambda *_a, **_kw:

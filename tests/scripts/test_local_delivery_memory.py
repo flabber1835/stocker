@@ -149,6 +149,7 @@ def test_compose_admission_uses_exact_selected_ceiling_and_retains_refusal(tmp_p
 @pytest.mark.parametrize('budget',[None,True,0,-1,'384m'])
 def test_unknown_or_unbounded_compose_service_refuses_before_observation(tmp_path, monkeypatch, budget):
     monkeypatch.setattr(memory,'observe',pytest.fail)
+    before=set(tmp_path.iterdir())
     with pytest.raises(DeliveryRefused,match='BOUND_REQUIRED'):
         memory.admit_compose({'selected':{'mem_limit':budget}},'selected',tmp_path/'none.json')
-    assert not list(tmp_path.iterdir())
+    assert set(tmp_path.iterdir()) == before

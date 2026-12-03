@@ -249,6 +249,7 @@ def test_installed_access_hmac_failure_refuses_metadata(conn, predecessor, monke
     row['hmac_sha256'] = 'f'*64
     conn.execute(f'ALTER TABLE sentinel_processed_sessions DISABLE TRIGGER {access.ROW_TRIGGER}')
     conn.execute('UPDATE sentinel_processed_sessions SET state=%s WHERE cursor_name=%s', (Jsonb(row), access.CURSOR))
+    conn.execute('SET CONSTRAINTS ALL IMMEDIATE')
     conn.execute(f'ALTER TABLE sentinel_processed_sessions ENABLE TRIGGER {access.ROW_TRIGGER}')
     conn.commit()
     with pytest.raises(access.AccessPathRefused, match='AUTHENTICATION_FAILED'):

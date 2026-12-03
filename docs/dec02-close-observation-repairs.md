@@ -106,6 +106,11 @@ old projection or unrelated financial failure never earns this wait.
 Signed heartbeats may tighten their wall-clock representation of the same
 original monotonic worker deadline. Clamp the wait to that earlier bound and
 permit a same-owner tightening across observation; any extension still refuses.
+When resuming an authenticated, already durable candidate that lacks authority,
+finish its validation read transaction before invoking the commit handoff. Keep
+the session writer lock and immutable publication pin across that boundary.
+Never replay the candidate; retain the subsequent fresh closure, timing, input
+and backup checks before the actual authority commit.
 After the fully verified canonical producer publishes the real replacement hint,
 it retires the pending descriptor. A corrupt auxiliary descriptor cannot then
 poison every later close. Neither a reader nor an unverified retry may remove or

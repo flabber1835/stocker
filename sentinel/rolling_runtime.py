@@ -328,6 +328,7 @@ def advance(conn, *, through, observation_id, starting_cash, prepared_binding=No
                         if attested is not None:
                             return _result(candidate, attested)
                         # Candidate already committed; do not replay its transition.
+                        conn.commit()  # Finish only the retained-candidate validation read.
                     else:
                         if attested is None:
                             raise Refused("ROLLING_CANDIDATE_MUST_BE_ATTESTED_FIRST")
