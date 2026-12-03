@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 import inspect
+import asyncio
 import textwrap
 from types import SimpleNamespace
 
@@ -29,6 +30,28 @@ def provider(*, worst=False, cash="1000"):
         forbid_quotes=True, marketable_limit_fills=worst)
     http.started = gateway.time.monotonic()
     return http
+
+
+@pytest.mark.parametrize('proxy', [False, True])
+def test_local_http_provider_accepts_readonly_trace_extension(proxy):
+    http = provider()
+    transport = http
+    if proxy:
+        import os
+        from tests.support.current_workflow_faults import ProxyTransport
+        def request(method, url, params, pid):
+            assert method == 'GET' and pid == os.getpid()
+            response = http.get(url, params)
+            return dict(payload=response.payload, text=response.text, status=response.status_code)
+        transport = ProxyTransport(SimpleNamespace(request=request), parent_pid=os.getpid())
+    async def trace(_event, _info):
+        pass
+    async def observe():
+        async with transport.AsyncClient(timeout=8) as client:
+            return await client.get('https://paper-api.alpaca.markets/v2/account', extensions={'trace':trace})
+    response = asyncio.run(observe())
+    assert response.json()['account_number'] == http.account
+    assert http.requests['GET /v2/account'] == 1 and not http.orders and not http.positions
 
 
 def body(**changes):

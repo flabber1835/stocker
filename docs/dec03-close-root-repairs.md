@@ -56,6 +56,14 @@ placeholder. Keep existing append-only history and acknowledgement authority.
 Use bounded allowlisted refusal-stage/attempt diagnostics to explain lost
 handoffs. Server JSON/HTML and the owned browser refresh must agree about
 bounded progress; offline, unowned and exhausted refresh remains unavailable.
+Human progress color must not determine trading continuity. When the underlying
+display is unavailable, preserve STATUS_UNKNOWN and withhold any next-plan
+action even if a separately bounded progress explanation is shown in amber.
+Current measured stops still dominate. Neither amber styling nor a dated missed
+window may manufacture current execution readiness.
+An opening handoff must also bind any displayed trading run to the exact saved
+plan and WAITING_OPEN state. A mismatched or unreadable run cannot explain that
+plan's progress, even inside a still-bounded display window.
 
 ## Preflight contention
 

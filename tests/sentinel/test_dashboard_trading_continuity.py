@@ -266,6 +266,26 @@ def test_unavailable_observation_is_checking_not_a_fabricated_stop():
     assert health['trading_continuity']['reason_codes'] == ['STATUS_UNKNOWN']
 
 
+def test_amber_progress_keeps_unavailable_trading_continuity_unknown():
+    panel = replace(_panel(), observation_current=False, observation_display_current=False)
+    health = dict(status='warn', color='amber', label='Checking closing status · last verified values dated',
+        active_conditions=[], review_conditions=[], valid_until=BOUND.isoformat(), plan_readiness='unavailable')
+    result = presentation._with_trading_continuity(panel, health)['trading_continuity']
+    assert result['reason_codes'] == ['STATUS_UNKNOWN']
+    assert result['next_action'] is None and datetime.fromisoformat(result['valid_until']) == BOUND
+
+
+def test_progress_color_cannot_replace_availability_guard(monkeypatch):
+    source = textwrap.dedent(inspect.getsource(presentation._with_trading_continuity))
+    guard = "elif health['color'] in {'neutral', 'blue'} or not current:"
+    assert source.count(guard) == 1
+    namespace = dict(vars(presentation))
+    exec(source.replace(guard, "elif health['color'] in {'neutral', 'blue'}:"), namespace)
+    monkeypatch.setattr(presentation, '_with_trading_continuity', namespace['_with_trading_continuity'])
+    with pytest.raises(AssertionError):
+        test_amber_progress_keeps_unavailable_trading_continuity_unknown()
+
+
 def test_failed_notification_delivery_is_amber_only_with_proved_missed_open():
     panel = _panel()
     failed = model.Row('automation_alerts', 'Alerts', '1 DLQ', model.FAIL,

@@ -187,7 +187,9 @@ class ProxyTransport:
             async def __aexit__(self, *_args):
                 return False
 
-            async def get(self, url, headers=None, params=None):
+            async def get(self, url, headers=None, params=None, extensions=None):
+                if extensions is not None:
+                    assert set(extensions) == {'trace'} and callable(extensions['trace'])
                 value = provider.request('GET', url, dict(params or {}), os.getpid())
                 return Response(value['payload'], text=value['text'], status=value['status'])
 

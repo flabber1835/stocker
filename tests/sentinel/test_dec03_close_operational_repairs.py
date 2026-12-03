@@ -82,6 +82,17 @@ def test_valuation_counter_guard_has_executed_falsifier(operational, monkeypatch
         refuses_native_change(operational, monkeypatch, 'mixed')
 
 
+def test_valuation_chain_bound_has_executed_falsifier(operational, monkeypatch):
+    code = textwrap.dedent(inspect.getsource(deps._account_advance))
+    guard = 'not 1 <= current[1]-prior[1] <= 16'
+    assert code.count(guard) == 1
+    namespace = dict(vars(deps))
+    exec(code.replace(guard, 'current[1]-prior[1] < 1'), namespace)
+    monkeypatch.setattr(deps, '_account_advance', namespace['_account_advance'])
+    with pytest.raises(AssertionError):
+        test_all_valuation_appends_must_exhaust_the_counter(operational, 17)
+
+
 def test_collector_owns_one_client_for_two_reads_then_closes_it(db, monkeypatch):
     f = fixture(db, monkeypatch)
     factory = f.reader._http_provider().AsyncClient

@@ -229,8 +229,9 @@ def test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_
                                       else 'Scheduled execution due · checking recorded status')
     assert health['plan_readiness'] == 'unavailable'
     html = render(page)
-    assert 'id="operational-state" class="state checking"' in html
-    assert _marquee(html) == ('/static/caesars-status-green-still.gif', True)
+    assert 'id="operational-state" class="state warn"' in html
+    assert 'SYSTEM HEALTH AMBER — OPENING EVIDENCE REFRESHING' in html
+    assert _marquee(html) == ('/static/caesars-status-amber.gif', False)
     assert _marquee(html, browser_state='not-current') == ('/static/caesars-status-green-still.gif', True)
     module = importlib.import_module('sentinel.panel.app')
     monkeypatch.setattr(module,'_read_panel',lambda:page)

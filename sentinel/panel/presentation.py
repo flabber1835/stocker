@@ -1497,8 +1497,10 @@ def _health_facts(panel, classifications, *, boundaries) -> dict:
 def _with_trading_continuity(panel, health: dict) -> dict:
     """Publish one typed human verdict without changing any raw row verdict."""
     from sentinel.panel.continuity_model import NextAction, TradingContinuity
+    from sentinel.panel.delivery import display_current
 
     missed = _missed_open_witness(panel)
+    current = display_current(panel)
     blocking = tuple(health['active_conditions'])
     warning = set(health['review_conditions'])
     next_action = None
@@ -1525,7 +1527,7 @@ def _with_trading_continuity(panel, health: dict) -> dict:
         if (trial is not None and trial.effective_status(panel.now) == 'fail'
                 and trial.trial_reason_codes in _MISSED_TRIAL_REASON_TUPLES):
             warning.add('trial_verification')
-        if health['color'] in {'amber', 'green'}:
+        if health['color'] in {'amber', 'green'} and current:
             next_action = NextAction(kind='PREPARE_NEXT_PLAN',
                                      at=missed.next_eligible_decision_at,
                                      evidence_key='paper_reconciliation')
@@ -1541,7 +1543,7 @@ def _with_trading_continuity(panel, health: dict) -> dict:
     reasons = []
     if health['color'] == 'red':
         reasons.append('CURRENT_TRADING_STOP')
-    elif health['color'] in {'neutral', 'blue'}:
+    elif health['color'] in {'neutral', 'blue'} or not current:
         reasons.append('STATUS_UNKNOWN')
     else:
         if missed is not None:

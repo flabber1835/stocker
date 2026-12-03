@@ -159,6 +159,10 @@ def opening_refresh_deadline(panel):
     plan_row = panel.row('paper_plan')
     plan = plan_row.paper_plan if plan_row is not None else None
     if state == 'WAITING_OPEN' and plan is not None and plan_row.status == model.OK:
+        run = panel.row('trading_run')
+        if run is not None and (run.trading_run is None or run.trading_run.intent != plan
+                                or run.trading_run.state != 'WAITING_OPEN'):
+            return None
         bell = plan.execution_open_at
         schedule = cycle.operational_fact.schedule
         if schedule is not None:

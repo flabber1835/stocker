@@ -80,7 +80,7 @@ def test_signed_waiting_warning_survives_bell_as_partial_status(operational, mon
     assert health['active_conditions'] == []
     assert not payload['observation']['current'] and not payload['observation']['strict_current']
     assert payload['operator_review'] is None and app.operational_health().status_code == 503
-    assert 'id="operational-state" class="state checking"' in app.panel().body.decode()
+    assert 'id="operational-state" class="state warn"' in app.panel().body.decode()
     assert datetime.fromisoformat(health['valid_until']) <= view.row('automation_leader').valid_until
     with pytest.raises(review_store.ReviewRefused):
         projection_service.guard_acknowledgement(database, view, dsn)
@@ -120,7 +120,8 @@ def test_consecutive_partial_responses_use_their_own_signed_clocks(
     dsn = database.info.dsn
     clock[0] = BELL + timedelta(microseconds=45370)
     first = projection_service.read(dsn, display=True)
-    assert presentation.dashboard_health(first)['color'] == 'blue'
+    first_health = presentation.dashboard_health(first)
+    assert first_health['color'] == 'amber' and first_health['opening_refresh']
     lease_expiry = first_expiry
     if next_snapshot_published:
         generated = BELL + timedelta(seconds=1, microseconds=111956)
@@ -141,7 +142,10 @@ def test_consecutive_partial_responses_use_their_own_signed_clocks(
         assert page.observation_generated_at == generated and page.row('automation_leader').valid_until == lease_expiry
         payload = serialization.public_payload(page)
         health = payload['dashboard_health']
-        assert not payload['observation']['current'] and health['color'] == 'blue'
+        assert not payload['observation']['current'] and health['color'] in {'amber', 'blue'}
+        if health['color'] == 'amber':
+            assert health['opening_refresh'] and health['plan_readiness'] == 'unavailable'
+            assert page.now < datetime.fromisoformat(health['valid_until']) <= display_expiry
         assert 'shadow_worker' not in health['active_conditions']
         by_key = {r['key']:r for r in payload['rows']}
         assert not by_key['shadow_worker']['current'] and by_key['shadow_worker']['original_status'] == model.UNKNOWN
@@ -172,7 +176,9 @@ def test_waiting_warning_is_bound_to_the_saved_run_and_original_evidence(tmp_pat
         observation_valid_until=GENERATED+timedelta(seconds=snapshots.MAX_SECONDS))
     assert presentation._opening_reporting_deadline(page) == page.row('automation_leader').valid_until
     changed = replace(page, observation_changed_scopes=('PAPER',))
-    assert presentation.dashboard_health(changed)['color'] == 'blue'
+    changed_health = presentation.dashboard_health(changed)
+    assert changed_health['color'] == 'amber' and changed_health['opening_refresh']
+    assert changed_health['trading_continuity']['reason_codes'] == ['STATUS_UNKNOWN']
     run = page.row('trading_run')
     unknown = trading_environment_row('https://api.alpaca.markets')
     wrong_run = replace(run, trading_run=run.trading_run.model_copy(update={
@@ -192,3 +198,16 @@ def test_waiting_warning_is_bound_to_the_saved_run_and_original_evidence(tmp_pat
     assert halt.status == model.FAIL
     failed = replace(page, rows=[halt if r.key == halt.key else r for r in page.rows])
     assert presentation.dashboard_health(failed)['color'] == 'red'
+
+
+def test_removed_saved_run_binding_is_detected(tmp_path, monkeypatch):
+    import inspect
+    import textwrap
+    source = textwrap.dedent(inspect.getsource(delivery.opening_refresh_deadline))
+    guard = 'run.trading_run.intent != plan'
+    assert source.count(guard) == 1
+    namespace = dict(vars(delivery))
+    exec(source.replace(guard, 'False'), namespace)
+    monkeypatch.setattr(delivery, 'opening_refresh_deadline', namespace['opening_refresh_deadline'])
+    with pytest.raises(AssertionError):
+        test_waiting_warning_is_bound_to_the_saved_run_and_original_evidence(tmp_path)

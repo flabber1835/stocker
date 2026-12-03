@@ -331,7 +331,11 @@ def paper_and_delivery(conn,published,clock,config,certificate,monkeypatch,tmp_p
         from sentinel import execution_collector
         reader = campaign._broker(conn,cycle.effective_session.isoformat())
         conn.rollback()
-        assert execution_collector.collect_once('ACCOUNT',reader=reader,config=campaign.sentinel_config)=='COLLECTED'
+        collected = execution_collector.collect_once('ACCOUNT',reader=reader,config=campaign.sentinel_config)
+        refusal = conn.execute("SELECT payload FROM sentinel_alert_outbox "
+            "WHERE event_type='ACCOUNT_STATUS_COLLECTION_FAILED' ORDER BY created_at DESC LIMIT 1").fetchone()
+        conn.rollback()
+        assert collected == 'COLLECTED', (collected, refusal)
         for _ in range(20):
             before = conn.execute("SELECT count(*) FROM sentinel_alert_outbox WHERE event_type='BROKER_FILL'").fetchone()[0]
             conn.rollback()

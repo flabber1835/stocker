@@ -165,6 +165,8 @@ def test_source_type_notification_guard_has_a_falsifier(monkeypatch):
     (PreflightPublicationPinUnavailable('owned publication',
         publisher_deadline_at=datetime(2026, 10, 28, 12, tzinfo=timezone.utc)), 'PREFLIGHT_RECOVER', True),
     (PreflightPublicationPinUnavailable('unproved owner'), 'PREFLIGHT_RECOVER', False),
+    (PreflightPublicationPinUnavailable('publisher proof expired',
+        publisher_deadline_at=datetime(2026, 10, 27, tzinfo=timezone.utc)), 'PREFLIGHT_RECOVER', False),
     (ClosingDataPending('closing frontier pending'), 'REFRESH', True),
     (SourceDataPending('invalid provider row'), 'REFRESH', False),
     (TransientInfrastructureFailure('database unavailable'), 'REFRESH', False),
