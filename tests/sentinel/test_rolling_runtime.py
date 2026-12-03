@@ -158,6 +158,80 @@ def test_retained_candidate_handoff_finishes_read_without_replaying(conn,publish
         assert result.verification == shadow.VERIFIED and len(authority.latest(conn,OBS)) == 1
 
 
+@pytest.mark.parametrize('phase',['renewal','projection'])
+@pytest.mark.parametrize('remove_rollback',[False,True])
+def test_postcommit_auxiliary_sql_failure_cannot_poison_financial_result(
+        conn,published,tmp_path,monkeypatch,phase,remove_rollback):
+    import inspect
+    from sentinel import shadow_health_projection as health, shadow_health_renewal as renewal
+    from sentinel import shadow_supervisor as supervisor
+    from sentinel.execution import journal
+    config=shadow_service.ShadowServiceConfig(conn.info.dsn,OBS,Decimal(100_000),
+        shadow_runtime.SHADOW_PUBLICATION_TIMING_POLICY,300,True)
+    monkeypatch.setenv('SENTINEL_FEED_SERVICE_MODE','SHADOW')
+    monkeypatch.setenv('SENTINEL_STATE_DIR',str(tmp_path))
+    monkeypatch.setattr(shadow_service.ShadowServiceConfig,'from_env',lambda:config)
+    monkeypatch.setattr(supervisor,'_close_worker',lambda _: {'private_failure_injection':True})
+    failures=[]
+    def failed(*args,**kwargs):
+        failures.append(True)
+        return conn.execute('SELECT 1/0')
+    monkeypatch.setattr(renewal,'publish',failed if phase=='renewal' else lambda *_a,**_kw:False)
+    monkeypatch.setattr(health,'publish',failed if phase=='projection' else lambda *_a,**_kw:None)
+    operation=runtime.service_advance
+    if remove_rollback:
+        source=inspect.getsource(operation)
+        comment=('Failed renewal reads follow a durable commit.' if phase=='renewal'
+                 else 'Authority is already durable; discard auxiliary reads.')
+        guard='                    conn.rollback()  # '+comment+'\n'
+        assert source.count(guard) == 1
+        namespace={}
+        exec(compile(source.replace(guard,''),'<removed auxiliary rollback>','exec'),vars(runtime),namespace)
+        operation=namespace['service_advance']
+        with pytest.raises(psycopg.errors.InFailedSqlTransaction):
+            operation(conn,through='2026-09-14',observation_id=OBS,starting_cash=100_000)
+        conn.rollback()
+        # A final-hint failure must not be misclassified as a failed authority commit.
+        assert len(authority.latest(conn,OBS)) == (0 if phase=='renewal' else 1)
+    else:
+        result=operation(conn,through='2026-09-14',observation_id=OBS,starting_cash=100_000)
+        assert result.verification == shadow.VERIFIED and len(authority.latest(conn,OBS)) == 1
+        conn.rollback()
+        peer=store.connect(conn.info.dsn)
+        try:
+            with journal.writer_lock(peer,recovery_only=True):
+                pass
+        finally:
+            peer.close()
+    assert len(failures) == (2 if phase=='renewal' and not remove_rollback else 1)
+
+
+def test_unchanged_hint_sql_failure_preserves_book_and_releases_writer(conn,published,tmp_path,monkeypatch):
+    from sentinel import shadow_health_projection as health
+    from sentinel.execution import journal
+    result=advance(conn)
+    inventory,present=health._inventory(conn)
+    assert present
+    conn.rollback()
+    config=shadow_service.ShadowServiceConfig(conn.info.dsn,OBS,Decimal(100_000),
+        shadow_runtime.SHADOW_PUBLICATION_TIMING_POLICY,300,True)
+    monkeypatch.setenv('SENTINEL_FEED_SERVICE_MODE','SHADOW')
+    monkeypatch.setenv('SENTINEL_STATE_DIR',str(tmp_path))
+    monkeypatch.setattr(shadow_service.ShadowServiceConfig,'from_env',lambda:config)
+    def failed(*args):
+        conn.execute('SELECT 1/0')
+    monkeypatch.setattr(health,'publish',failed)
+    runtime._refresh_unchanged_health(conn,result,inventory)
+    assert authority.latest(conn,OBS)[0].record_sha256 == result.record_sha256
+    conn.rollback()
+    peer=store.connect(conn.info.dsn)
+    try:
+        with journal.writer_lock(peer,recovery_only=True):
+            pass
+    finally:
+        peer.close()
+
+
 def test_new_attestation_persists_its_already_measured_readiness(conn, published, monkeypatch):
     from sentinel.feed import readers, readiness
     monkeypatch.setattr(readiness, 'check_readiness', lambda *_a, **_kw:

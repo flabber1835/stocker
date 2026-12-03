@@ -111,6 +111,12 @@ finish its validation read transaction before invoking the commit handoff. Keep
 the session writer lock and immutable publication pin across that boundary.
 Never replay the candidate; retain the subsequent fresh closure, timing, input
 and backup checks before the actual authority commit.
+An auxiliary SQL failure caught inside the writer scope must roll back its
+failed metadata-read transaction before canonical work or lock release proceeds.
+Both handoff callbacks occur after durable commits (including the retained
+candidate's read boundary); final hint publication follows durable authority.
+Those rollbacks cannot discard financial work. The unchanged-hint refresh keeps
+its existing context-manager rollback and writer-release contract.
 After the fully verified canonical producer publishes the real replacement hint,
 it retires the pending descriptor. A corrupt auxiliary descriptor cannot then
 poison every later close. Neither a reader nor an unverified retry may remove or

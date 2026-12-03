@@ -482,6 +482,7 @@ def service_advance(conn, *, through, observation_id, starting_cash, acquisition
                     shadow_health_renewal.publish(config, conn, session=through,
                         owner=shadow_supervisor._close_worker(config))
                 except Exception as exc:
+                    conn.rollback()  # Failed renewal reads follow a durable commit.
                     print('WARNING: shadow health renewal handoff unavailable: ' +
                           type(exc).__name__, file=sys.stderr, flush=True)
             result = advance(conn, through=through, observation_id=observation_id,
@@ -493,6 +494,7 @@ def service_advance(conn, *, through, observation_id, starting_cash, acquisition
                     shadow_health_projection.publish(
                         shadow_service.ShadowServiceConfig.from_env(), result.to_dict(), conn)
                 except Exception as exc:
+                    conn.rollback()  # Authority is already durable; discard auxiliary reads.
                     print('WARNING: shadow health projection unavailable: ' +
                           type(exc).__name__, file=sys.stderr, flush=True)
         return result
