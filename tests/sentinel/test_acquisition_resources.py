@@ -387,6 +387,7 @@ def _exercise_foreign_cleanup(tmp_path, monkeypatch, *, kind, changed):
     original_write = runner.atomic_json
     cleaning = False
     target = None
+    target_identities = set()
 
     def write(*a, **k):
         nonlocal cleaning
@@ -401,11 +402,12 @@ def _exercise_foreign_cleanup(tmp_path, monkeypatch, *, kind, changed):
         if not cleaning or inspected_kind != kind or (target is not None and argv[-1] != target):
             return raw
         target = argv[-1]
+        value = json.loads(raw)[0]
+        target_identities.add(target if kind == "volume" else value["Id"])
         if changed == "unobservable":
             raise PermissionError("ownership inspection unavailable")
         if changed == "malformed":
             return '{"not":"native inspection"}'
-        value = json.loads(raw)[0]
         labels = value["Config"]["Labels"] if kind == "container" else value["Labels"]
         if changed == "owner":
             labels[runner.OWNER_LABEL] = "another-run"
@@ -416,6 +418,8 @@ def _exercise_foreign_cleanup(tmp_path, monkeypatch, *, kind, changed):
         elif changed == "identity":
             value["CreatedAt" if kind == "volume" else "Id"] = (
                 "2026-12-03T00:00:01Z" if kind == "volume" else "f" * 64)
+            if kind != "volume":
+                target_identities.add(value["Id"])
         elif changed == "image":
             value["Image"] = "another-image"
         return json.dumps([value])
@@ -424,7 +428,9 @@ def _exercise_foreign_cleanup(tmp_path, monkeypatch, *, kind, changed):
     monkeypatch.setattr(runner, "command", command)
     result = runner.run(args)
     assert target is not None
-    assert target not in removed, "cleanup removed a foreign or unverified resource"
+    removal = ("rm",) if kind == "container" else (kind, "rm")
+    assert not any(argv[1:1 + len(removal)] == removal and argv[-1] in target_identities
+                   for argv in events), "cleanup removed a foreign or unverified resource"
     assert result and (kind, target) in owned
     report = json.loads(args.output.read_text())
     assert report["verdict"] == "FAIL" and len(report["cleanup_errors"]) == 1
