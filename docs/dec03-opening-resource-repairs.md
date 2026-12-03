@@ -17,6 +17,17 @@ and independent proof ownership. Do not change global host settings or other
 workloads. Thread counts alone do not prove every thread was busy; retain
 bounded native measurements instead of promising zero throttling.
 
+The backed installer must admit this configuration only as an exact new edge
+from the installed `2a432cce…` Compose bytes to the reviewed `9ba729db…` bytes.
+Keep all historical digest pins unchanged. Require the four one-thread entries
+inside the sole verifier environment, the unchanged surrounding file, normal
+qualified source digest and explicit allowed delta. Exercise refusal of other
+services, thread values, memory/CPU changes, credentials, altered predecessors
+and unqualified/unapproved requests, plus idempotent candidate resume. Historical
+LIVE observer/configuration tests must use their original Compose endpoint;
+they do not inherit unrelated future edits merely by reading the current file.
+This installs no configuration during qualification and does not lift the hold.
+
 ## One authenticated identity construction per reference read
 
 `protected_limits.build_references` constructs the effective-session identity

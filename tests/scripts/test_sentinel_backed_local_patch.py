@@ -99,6 +99,9 @@ def test_exact_compose_guard_has_executed_falsifier(verifier_grace_host, monkeyp
 def _live_observer_compose_pair():
     name = 'docker-compose.sentinel-automation.yml'
     candidate = (ROOT / name).read_bytes()
+    assert candidate.count(patch._VERIFIER_THREADS_ENV) == 1
+    candidate = candidate.replace(patch._VERIFIER_THREADS_ENV, b'', 1)
+    assert hashlib.sha256(candidate).hexdigest() == patch._LIVE_OBSERVER_COMPOSE_SHA256
     panel = candidate.index(b'  sentinel-panel:\n')
     next_service = candidate.index(b'  sentinel-authority-permissions:\n')
     original = candidate[:panel] + candidate[next_service:]
@@ -140,6 +143,60 @@ def test_live_observer_compose_digest_falsifier(tmp_path, monkeypatch):
     monkeypatch.setattr(patch, '_LIVE_OBSERVER_COMPOSE_SHA256', hashlib.sha256(altered).hexdigest())
     with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
         test_backed_installer_accepts_only_exact_live_observer_wiring(tmp_path, 'neighbor')
+
+
+def _verifier_threads_pair():
+    name = 'docker-compose.sentinel-automation.yml'
+    candidate = (ROOT/name).read_bytes()
+    assert candidate.count(patch._VERIFIER_THREADS_ENV) == 1
+    original = candidate.replace(patch._VERIFIER_THREADS_ENV, b'', 1)
+    assert hashlib.sha256(original).hexdigest() == '2a432cce312c0e59cff9953da77a0b727a546bf0e47ddef9b4a91629fe952058'
+    assert hashlib.sha256(candidate).hexdigest() == patch._VERIFIER_THREADS_CANDIDATE_SHA256
+    return name, original, candidate
+
+
+def test_backed_installer_accepts_and_resumes_exact_verifier_numeric_limits(tmp_path):
+    host, name, original, candidate = _backed_compose_host(tmp_path, *_verifier_threads_pair())
+    host.verify_compose('predecessor')
+    host.install_compose()
+    host.install_compose()
+    host.verify_compose('candidate')
+    assert (host.deployment/name).read_bytes() == candidate
+    assert not patch._allowed_compose_change('docker-compose.sentinel.yml', original, candidate)
+
+
+@pytest.mark.parametrize('fault', ['other_change', 'thread_value', 'other_service', 'memory',
+                                 'credentials', 'wrong_predecessor', 'unqualified', 'unapproved'])
+def test_backed_installer_refuses_other_numeric_limit_changes(tmp_path, fault):
+    name, original, candidate = _verifier_threads_pair()
+    if fault == 'other_change':
+        candidate += b'\n# unrelated edit\n'
+    elif fault == 'thread_value':
+        candidate = candidate.replace(b'OPENBLAS_NUM_THREADS: "1"', b'OPENBLAS_NUM_THREADS: "16"', 1)
+    elif fault == 'other_service':
+        candidate = candidate.replace(b'  sentinel-verifier:\n', b'  other-verifier:\n', 1)
+    elif fault == 'memory':
+        candidate = candidate.replace(b'    mem_limit: 1g\n', b'    mem_limit: 2g\n', 1)
+    elif fault == 'credentials':
+        candidate = candidate.replace(patch._VERIFIER_THREADS_ENV,
+            patch._VERIFIER_THREADS_ENV + b'      ALPACA_API_KEY: injected\n', 1)
+    elif fault == 'wrong_predecessor':
+        original += b'\n# foreign predecessor\n'
+    host, name, original, _ = _backed_compose_host(tmp_path, name, original, candidate)
+    if fault == 'unqualified':
+        host.request['qualification']['source_files'][name] = '0'*64
+    elif fault == 'unapproved':
+        host.request['allowed_delta'] = []
+    for action in (lambda: host.verify_compose('predecessor'), host.install_compose):
+        with pytest.raises(patch.DeliveryRefused, match='BACKED_COMPOSITION_CHANGE_REFUSED'):
+            action()
+    assert (host.deployment/name).read_bytes() == original
+
+
+def test_verifier_numeric_installation_guard_has_executed_falsifier(tmp_path, monkeypatch):
+    monkeypatch.setattr(patch, '_allowed_compose_change', lambda *_: True)
+    with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
+        test_backed_installer_refuses_other_numeric_limit_changes(tmp_path, 'other_change')
 
 
 def _verifier_config_pair():
