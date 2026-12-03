@@ -666,7 +666,7 @@ def source_fixture(monkeypatch, plan):
         pub.authority_reads.append((connection, session))
         return SimpleNamespace(candidate_id="candidate", manifest=manifest, resolver=resolver), session, str(plan.decision_session), resolver
     monkeypatch.setattr(feed_inputs, "_snapshot_identity_authorities", authorities)
-    monkeypatch.setattr(feed_inputs, "resolver", lambda *_args, **_kwargs: SimpleNamespace(provider_asset_ids={"SEC-AAA": "asset-a", "SEC-BBB": "asset-b"}))
+    monkeypatch.setattr(feed_inputs, "_resolver_from_authorities", lambda *_args, **_kwargs: SimpleNamespace(provider_asset_ids={"SEC-AAA": "asset-a", "SEC-BBB": "asset-b"}))
     monkeypatch.setattr(decision, "publication_fingerprint", lambda _: plan.publication_fingerprint)
     return pub
 
@@ -697,6 +697,32 @@ def test_source_factory_refuses_publication_drift_before_raw_read(monkeypatch):
     with pytest.raises(projections.TargetProjectionRefused, match="publication"):
         limits.build_references(conn, plan=plan, projection=projection)
     assert conn.calls == []
+
+
+def test_reference_factory_reuses_only_this_reads_identity_graph(monkeypatch):
+    _state, plan, projection, _refs = protected_case()
+    pub = source_fixture(monkeypatch, plan)
+    conn = ReferenceConnection([("SEC-AAA", "AAA", 100), ("SEC-BBB", "BBB", 100)])
+    first = limits.build_references(conn, plan=plan, projection=projection)
+    assert len(pub.authority_reads) == 1
+    assert first.provider_asset_ids == {"SEC-AAA": "asset-a", "SEC-BBB": "asset-b"}
+    conn.stock_rows[0] = ("SEC-AAA", "AAA", 101)
+    second = limits.build_references(conn, plan=plan, projection=projection)
+    assert len(pub.authority_reads) == 2
+    assert first.prices["SEC-AAA"] == D(100) and second.prices["SEC-AAA"] == D(101)
+
+
+def test_repeated_identity_construction_falsifier(monkeypatch):
+    from sentinel.execution import feed_inputs
+    _state, plan, projection, _refs = protected_case()
+    pub = source_fixture(monkeypatch, plan)
+    original = limits.build_references
+    broken = _broken(original, 'feed_inputs._resolver_from_authorities(conn, authorities)',
+                     'feed_inputs.resolver(conn, pub, session=str(plan.effective_session))')
+    conn = ReferenceConnection([("SEC-AAA", "AAA", 100), ("SEC-BBB", "BBB", 100)])
+    broken(conn, plan=plan, projection=projection)
+    with pytest.raises(AssertionError):
+        assert len(pub.authority_reads) == 1
 
 
 def test_source_factory_refuses_lost_installed_layout_before_raw_read(monkeypatch):

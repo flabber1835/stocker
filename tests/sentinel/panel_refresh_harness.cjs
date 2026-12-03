@@ -71,7 +71,8 @@ function assertFreshness(phase, message) {
   const current = phase === 'refreshing' && age >= -5000 && age < Number(input.budget)*1000 &&
     document.body.dataset.refreshPending !== 'true';
   const red = document.body.dataset.health === 'red';
-  assert.equal(badge.className, red ? 'state fail' : offline ? 'state neutral' : current ? 'state ok' : 'state checking', message);
+  const progress = phase === 'refreshing' && !current && !offline;
+  assert.equal(badge.className, red ? 'state fail' : offline ? 'state neutral' : current ? 'state ok' : progress ? 'state warn' : 'state checking', message);
   assert.equal(classes.has('not-current'), offline, message);
   assert.equal(withdrawn(), phase === 'expired', message);
   assert.equal(classes.has('checking-status'), !offline && !current, message);

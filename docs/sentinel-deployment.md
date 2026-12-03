@@ -1,5 +1,10 @@
 # Sentinel current operating contract
 
+[December 3 opening resource repairs](dec03-opening-resource-repairs.md) records
+bounded verifier numeric threads, removal of duplicate identity construction
+within one reference read, and explicit dated browser refresh progress.
+Qualification and PR delivery do not change the installation hold.
+
 [Remaining December 2 close observations](dec02-close-observation-repairs.md)
 records the shared revision lock, deferred-verification readiness handoff,
 ACK-only delivery gap, health renewal and whole-host memory investigation.
