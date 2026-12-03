@@ -147,6 +147,131 @@ def test_private_failure_diagnostic_is_bounded_and_preserves_original_failure(mo
         assert not queries and 'OSError' in diagnostic
 
 
+def test_private_issuer_default_expiry_and_explicit_aware_normalization():
+    from tests.support.current_workflow_authority import _authority_instants
+    zone = timezone(timedelta(hours=-8))
+    provided = datetime(2026, 12, 3, 1, 2, 3, 987654, tzinfo=zone)
+    issued, expires = _authority_instants(provided, None)
+    assert issued == provided.astimezone(timezone.utc).replace(microsecond=0)
+    assert expires == issued + timedelta(days=1)
+    explicit = provided + timedelta(days=4)
+    assert _authority_instants(provided, explicit) == (
+        issued, explicit.astimezone(timezone.utc).replace(microsecond=0))
+    with pytest.raises(ValueError, match='clock must be timezone-aware'):
+        _authority_instants(provided.replace(tzinfo=None), None)
+    with pytest.raises(ValueError, match='expiry must be timezone-aware'):
+        _authority_instants(provided, explicit.replace(tzinfo=None))
+
+
+@pytest.mark.parametrize('actual,financial', [
+    ('2026-12-03T01:00:00+00:00', '2026-12-03T14:25:00+00:00'),
+    ('2026-12-04T23:00:00+00:00', '2026-12-07T14:25:00+00:00'),
+    ('2026-12-24T19:00:00+00:00', '2026-12-28T14:25:00+00:00'),
+])
+def test_private_lifecycle_uses_actual_database_time_and_covers_future_market(actual, financial):
+    from tools import current_session_service_recovery as scenario
+    actual, financial = datetime.fromisoformat(actual), datetime.fromisoformat(financial)
+    queries, rolled_back = [], []
+    def execute(sql):
+        queries.append(sql)
+        return SimpleNamespace(fetchone=lambda: (actual,))
+    conn = SimpleNamespace(rollback=lambda: rolled_back.append(True), execute=execute)
+    issued, expires = scenario._private_issuance_window(conn, financial)
+    assert issued == actual and issued <= financial < expires
+    assert expires == max(actual, financial) + timedelta(days=1)
+    assert queries == ['SELECT clock_timestamp()'] and rolled_back == [True, True]
+
+
+def _private_signed_lifecycle(case):
+    import hashlib
+    import json
+    from tests.sentinel.test_signed_authority import NOW, claims, signed
+    document = claims(not_before='2026-08-14T00:00:00Z' if case == 'future' else '2026-08-13T00:00:00Z')
+    raw = signed(document)
+    digest = hashlib.sha256(raw).hexdigest()
+    sql_now = NOW + timedelta(days=8 if case == 'expired' else 0)
+    instant = lambda key: datetime.fromisoformat(document[key].replace('Z', '+00:00'))
+    row = (document['issuer_generation'], digest, raw, json.loads(raw), document,
+        json.loads(raw)['key_id'], document['certificate_id'], document['issuer_generation'],
+        document['supersedes_certificate_sha256'], instant('not_before'), instant('expires_at'),
+        'ACTIVE', False, False, sql_now)
+    return raw, digest, sql_now, row
+
+
+@pytest.mark.parametrize('case', ['valid', 'future', 'expired'])
+def test_real_sql_idle_lifecycle_guard_keeps_future_and_expired_authority_refusals(case):
+    from sentinel import authority, automation_runtime
+    from tests.sentinel.test_signed_authority import ROOTS
+    raw, digest, sql_now, row = _private_signed_lifecycle(case)
+    queries = []
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def execute(self, sql): queries.append(sql)
+        def fetchone(self): return row
+    runtime = object.__new__(automation_runtime.ProductionAutomation)
+    runtime._idle_foreground_deadline = None
+    conn = SimpleNamespace(cursor=Cursor)
+    if case == 'valid':
+        assert runtime._idle_certificate_identity(conn, expected_sha256=digest).certificate_sha256 == digest
+        assert authority.verify_signed_certificate(raw, now=sql_now, trust_roots=ROOTS).certificate_sha256 == digest
+    else:
+        with pytest.raises(authority.AuthorityRefused, match='lifecycle changed'):
+            runtime._idle_certificate_identity(conn, expected_sha256=digest)
+        with pytest.raises(authority.AuthorityRefused, match='not yet valid' if case == 'future' else 'expired'):
+            authority.verify_signed_certificate(raw, now=sql_now, trust_roots=ROOTS)
+    assert len(queries) == 1 and 'clock_timestamp()' in queries[0]
+
+
+@pytest.mark.parametrize('case', ['future', 'expired'])
+def test_real_sql_lifecycle_time_guard_removal_is_detected(monkeypatch, case):
+    from sentinel import automation_runtime
+    method = automation_runtime.ProductionAutomation._idle_certificate_identity
+    source = textwrap.dedent(inspect.getsource(method))
+    needle = ('row[14] < not_before.astimezone(timezone.utc)' if case == 'future'
+              else 'row[14] >= expires_at.astimezone(timezone.utc)')
+    assert source.count(needle) == 1
+    namespace = dict(vars(automation_runtime))
+    exec(source.replace(needle, 'False'), namespace)
+    monkeypatch.setattr(automation_runtime.ProductionAutomation, '_idle_certificate_identity',
+                        namespace['_idle_certificate_identity'])
+    with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
+        test_real_sql_idle_lifecycle_guard_keeps_future_and_expired_authority_refusals(case)
+
+
+@pytest.mark.parametrize('financial_expired', [False, True])
+def test_manual_authority_preflight_checks_actual_and_generated_instants(monkeypatch, financial_expired):
+    from sentinel import authority, automation_runtime
+    from tests.sentinel.test_signed_authority import ROOTS
+    from tools import current_session_service_recovery as scenario
+    raw, digest, actual, row = _private_signed_lifecycle('valid')
+    observed, queries = [], []
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *_args): pass
+        def execute(self, sql): queries.append(sql)
+        def fetchone(self): return row
+    def execute(sql):
+        queries.append(sql)
+        return SimpleNamespace(fetchone=lambda: (actual,))
+    def load(reader, *, now):
+        assert reader is conn
+        observed.append(now)
+        return authority.verify_signed_certificate(raw, now=now, trust_roots=ROOTS)
+    monkeypatch.setattr(authority, 'load_active_signed_certificate', load)
+    conn = SimpleNamespace(rollback=lambda: None, cursor=Cursor, execute=execute)
+    runtime = object.__new__(automation_runtime.ProductionAutomation)
+    runtime._idle_foreground_deadline = None
+    financial = actual + timedelta(days=8 if financial_expired else 3)
+    if financial_expired:
+        with pytest.raises(authority.AuthorityRefused, match='expired'):
+            scenario._require_private_authority_clocks(conn, runtime, digest, financial)
+    else:
+        scenario._require_private_authority_clocks(conn, runtime, digest, financial)
+    assert observed == [actual, financial]
+    assert len(queries) == 2 and all('clock_timestamp()' in query for query in queries)
+
+
 @pytest.mark.parametrize("service", [False, True])
 def test_private_broker_proxies_stream_and_close_finite_activity_responses(service):
     from tests.support.current_service_faults import ServiceProxyTransport

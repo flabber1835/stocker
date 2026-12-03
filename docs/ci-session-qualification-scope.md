@@ -154,3 +154,29 @@ falsifier. On failure, retain a bounded read-only snapshot of control, cycle and
 instance scheduling fields before the existing private-control cleanup fences
 the test database; failure to collect that diagnostic cannot mask the primary
 failure. Keep financial books, account/order payloads and secrets out of it.
+
+### Actual certificate lifecycle with generated market time
+
+The follow-up campaign's bounded diagnostic observed an engaged kill switch and
+a BLOCKED cycle with `idle signed certificate lifecycle changed`. The issuer
+had used the generated pre-open market instant as the certificate's not-before
+time. PostgreSQL's actual clock was earlier. The production parent's SQL-only
+mutable lifecycle check correctly refused that future certificate; it must not
+be patched or bypassed, and existing certificate rows must not be retimestamped.
+
+Mint a new disposable certificate using a freshly sampled actual database time
+for issuance, not-before, review, installation and activation. Its explicit expiry
+is one day after the later of that actual instant and the generated market
+instant, covering weekends/holidays while retaining the production 35-day cap.
+The shared test issuer accepts an optional aware expiry; ordinary callers keep
+their existing one-day default. Production candidate/claim validation owns the
+ordering and maximum lifetime. Before any worker starts, require the actual
+SQL-only lifecycle check and genuine signed-certificate verification at both
+actual and generated instants. Keep future/not-yet-valid and expired refusals.
+
+Market data, provider economics, calendar and financial callback inputs remain
+generated. Full idle authority observation still consumes that declared
+synthetic financial time: this campaign does not certify an actual-time parent
+idle attestation, native broker timing or opening latency. Host/database skew,
+SQL lifecycle, process, lease, callback and monotonic clocks remain actual;
+no production guard, permission, expiry limit or deadline changes.

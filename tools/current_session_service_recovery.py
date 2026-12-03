@@ -127,6 +127,32 @@ def _activity_reads(snapshot):
             if name.startswith(routes)}
 
 
+def _private_issuance_window(conn, financial_now):
+    """One real lifecycle clock; generated market time only bounds its expiry."""
+    conn.rollback()
+    actual = conn.execute('SELECT clock_timestamp()').fetchone()[0]
+    conn.rollback()
+    if actual.tzinfo is None or actual.utcoffset() is None:
+        raise ValueError('private issuance database clock must be aware')
+    if financial_now.tzinfo is None or financial_now.utcoffset() is None:
+        raise ValueError('private issuance market clock must be aware')
+    actual = actual.astimezone(timezone.utc)
+    return actual, max(actual, financial_now.astimezone(timezone.utc)) + timedelta(days=1)
+
+
+def _require_private_authority_clocks(conn, runtime, certificate, financial_now):
+    """Earn the unchanged real SQL lifecycle guard before any worker launch."""
+    from sentinel import authority
+
+    conn.rollback()
+    actual = conn.execute('SELECT clock_timestamp()').fetchone()[0]
+    assert runtime._idle_certificate_identity(conn,
+        expected_sha256=certificate).certificate_sha256 == certificate
+    for instant in (actual, financial_now):
+        assert authority.load_active_signed_certificate(conn, now=instant).certificate_sha256 == certificate
+    conn.rollback()
+
+
 def test_current_whole_service_restart_takes_over_real_lease_without_reposting_unknown(
         conn, current, monkeypatch, tmp_path):
     if sys.platform != "linux":
@@ -147,7 +173,9 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
     assert attested.verification == 'VERIFIED' and attested.state.state_hash == formed.state.state_hash
     conn.rollback()
     controller, strategy = production_strategy_for_test()
-    certificate = issue_current_paper_authority(conn, monkeypatch, tmp_path, now=clock.now(),
+    issued_at, expires_at = _private_issuance_window(conn, clock.now())
+    certificate = issue_current_paper_authority(conn, monkeypatch, tmp_path, now=issued_at,
+        expires_at=expires_at,
         observation_id=OBSERVATION, controller=controller, strategy=strategy,
         automation_config_sha256=config.fingerprint)
     _install_spawned_observer_inputs(monkeypatch,
@@ -183,6 +211,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
                 automation_config=config, holder_id=holder)
 
         setup = factory('private-whole-service-setup')
+        _require_private_authority_clocks(conn, setup, certificate, clock.now())
         enroll_generated_account(conn, campaign=setup, clock=clock, observation_id=OBSERVATION)
         control = ControlBinding(deployment_id=bound.deployment_id, broker=bound.broker,
             broker_account_id=bound.broker_account_id, takeover_epoch=bound.takeover_epoch,
@@ -271,6 +300,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             assert protected_funding.load_basis(conn, plan_id=plan.plan_id) == basis
             conn.rollback()
 
+        _require_private_authority_clocks(conn, setup, certificate, clock.now())
         provider.set_mode('BLOCK_LOOKUP')
         print('CURRENT_SERVICE_RECOVERY start complete worker A with real UTC', flush=True)
         with whole_service_process(factory, name='private-whole-service-A',
