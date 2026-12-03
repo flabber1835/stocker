@@ -25,6 +25,7 @@ from sentinel.automation import schedule, store as automation_store
 from sentinel.automation.model import (AutomationConfig, ControlBinding, CycleContext, CycleSpec,
     CycleState, ExecuteResult, PrepareResult, RefreshResult)
 from sentinel.config import DEFAULT_BASE_URL, SentinelConfig
+from sentinel.automation_worker import ProductionAutomation as WorkerProductionAutomation
 from sentinel.execution import journal, protected_funding
 from sentinel.execution.states import CommandState
 # Import path setup without registering any legacy autouse guard substitutions.
@@ -118,7 +119,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
 
         def factory(holder):
             transport = ServiceProxyTransport(provider, worker_pid=os.getpid())
-            class Campaign(automation_runtime.ProductionAutomation):
+            class Campaign(WorkerProductionAutomation):
                 def _broker(self, reader, session):
                     broker = super()._broker(reader, session)
                     broker._http_provider = lambda: transport
@@ -224,7 +225,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
                 evidence_path=tmp_path/'worker-A.json') as worker_a:
             fault = wait_until(lambda: next((item for item in provider.snapshot()['faults']
                 if item['point'] == 'BLOCKED_LOOKUP'), None),
-                seconds=180, description='whole worker A reaches blocked native recovery lookup')
+                seconds=180, description='whole worker A reaches blocked native recovery lookup', worker=worker_a)
             assert fault['worker_pid'] == worker_a['process'].pid
             callback = linux_process_identity(fault['callback_pid'])
             assert callback['parent_pid'] == worker_a['process'].pid
@@ -249,7 +250,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
                     and value.state is CycleState.RETRY_WAIT
                     and value.diagnostic.get('retry_phase') == 'RECOVER' else None)
             refused = wait_until(refused_recovery, seconds=180,
-                description='fresh leader durably defers UNKNOWN through transport outage')
+                description='fresh leader durably defers UNKNOWN through transport outage', worker=worker_b)
             assert lease()[0] == 'private-whole-service-B'
             unknown = current_command()
             assert unknown.state in {CommandState.UNKNOWN, CommandState.SEND_PENDING}
@@ -260,12 +261,12 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             provider.set_mode('CONNECTED')
 
             partial = wait_until(lambda: (value if (value := current_command()).state is CommandState.PARTIALLY_FILLED
-                else None), seconds=180, description='whole worker B positively recovers original partial fill')
+                else None), seconds=180, description='whole worker B positively recovers original partial fill', worker=worker_b)
             coherent_order(partial)
             assert partial.filled_quantity == 1
             waited = wait_until(lambda: (value if (value := load_cycle()).state is CycleState.RETRY_WAIT
                 and value.diagnostic.get('retry_phase') == 'EXECUTE' else None),
-                seconds=60, description='new submissions wait for immutable future execution wake')
+                seconds=60, description='new submissions wait for immutable future execution wake', worker=worker_b)
             assert waited.next_wake_at == cycle.execute_at == timing.execute_at
             cohort = waited.diagnostic.get('protected_cohort')
             assert cohort is not None
@@ -281,12 +282,12 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
         with whole_service_process(factory, name='private-whole-service-C',
                 evidence_path=tmp_path/'worker-C.json') as worker_c:
             final = wait_until(lambda: (value if (value := current_command()).state is CommandState.FILLED
-                else None), seconds=180, description='fresh whole worker records provider completion')
+                else None), seconds=180, description='fresh whole worker records provider completion', worker=worker_c)
             coherent_order(final)
             assert final.filled_quantity == original.quantity
             deferred = wait_until(lambda: (value if (value := load_cycle()).state is CycleState.RETRY_WAIT
                 and value.diagnostic.get('retry_phase') == 'EXECUTE' else None),
-                seconds=60, description='remaining basket stays deferred until original wake')
+                seconds=60, description='remaining basket stays deferred until original wake', worker=worker_c)
             assert deferred.last_fence_token > second_lease[1] > lost_lease[1]
             assert lease()[0] == 'private-whole-service-C'
             assert deferred.next_wake_at == timing.execute_at

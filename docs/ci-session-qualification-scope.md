@@ -100,3 +100,31 @@ label and image still agree; report refusal or cleanup failure without PASS.
 The local 512-MiB exit-137 attempt produced no JUnit and remains failed evidence,
 not a qualification result. This explicit campaign does not relax any owner,
 private-host, financial, clock, broker or ordinary CI guard.
+
+### Restoring the supported worker fixture
+
+The first explicit campaign at `085e5296e012960117939621db17464d2fdc52ec`
+(run `47055212462`) failed one scenario with no skips. Its owned container was
+removed; native OOMKilled was false and cgroup oom/oom_kill/max counters were
+zero. Worker A invoked the deliberately retired `ProductionAutomation.run()`
+API, exited, and the parent waited for a recovery lookup that could never occur.
+Retain that failure as qualification-fixture evidence, not a production defect.
+
+Restore the existing documented assembly: construct the recovery-aware
+`ProductionAutomation` selected by `automation_worker`, then invoke its actual
+service loop with its connect factory, bounded control wake, real UTC, ordinary
+async sleep and `alert_wake=None`. Keep the worker's idle-observer teardown.
+The original generated market/authority clock remains a synthetic financial
+input. The private provider's `/v2/clock` timestamp is sampled fresh from actual
+UTC on every read; its is_open/next_open/next_close fields remain explicitly
+generated financial/calendar inputs. Recovery's host datetime, SQL clock and
+unchanged broker/host/database skew comparison all remain actual. This supplies
+the existing guard's external input instead of patching that guard or its
+host clock. It proves neither native clock-skew behavior nor exchange
+availability. Service, lease, process and monotonic clocks remain actual.
+Do not bypass backup,
+clock-skew, transport, authority or callback guards. The direct `.run()` remains
+forbidden. Parent observation must report an exited owned worker immediately
+instead of spending its unchanged observation budget waiting for impossible
+progress. Preserve exact PID/start identity, UNKNOWN recovery, lease takeover,
+the original future execution wake and one-POST assertions.

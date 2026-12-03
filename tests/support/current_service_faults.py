@@ -41,6 +41,14 @@ class ServiceWorkflowAlpaca(DurableWorkflowAlpaca):
             else:
                 self.gate.set()
 
+    def get(self, url, params):
+        response = super().get(url, params)
+        if self.path(url) == '/v2/clock':
+            # Transport time is actual; market-open/calendar facts retain the
+            # declared generated financial clock. Never patch the skew guard.
+            response.payload = {**response.payload, 'timestamp': datetime.now(timezone.utc).isoformat()}
+        return response
+
     def request(self, method, url, parameters, callback_pid, worker_pid):
         if method == 'GET':
             with self._lock:
@@ -133,19 +141,43 @@ def process_gone_or_zombie(pid, *, start_ticks):
     return found['start_ticks'] != start_ticks or found['state'] in {'Z', 'X'}
 
 
-def wait_until(check, *, seconds, description):
+def _require_worker_alive(worker, description):
+    if worker is not None and worker['process'].exitcode is not None:
+        path = worker['evidence_path']
+        detail = path.read_text() if path.is_file() else 'no child result'
+        raise AssertionError('private whole worker exited: '
+            f"exitcode={worker['process'].exitcode}, result={detail[:4096]}: {description}")
+
+
+def wait_until(check, *, seconds, description, worker=None):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
+        _require_worker_alive(worker, description)
         value = check()
         if value:
+            _require_worker_alive(worker, description)
             return value
         time.sleep(.05)
     raise AssertionError('private service timeout: ' + description)
 
 
+async def _run_current_worker(runtime, stop):
+    """Use the same supported service composition and teardown as automation_worker."""
+    try:
+        return await runtime.service.run(runtime.connect, stop=stop,
+            clock=lambda: datetime.now(timezone.utc), sleep=asyncio.sleep,
+            alert_wake=None, control_wake=runtime.bounded_control_wake)
+    finally:
+        try:
+            runtime._stop_idle_authority_observer()
+        except Exception:
+            # Match the worker: its process fence still owns orphan cleanup.
+            pass
+
+
 @contextmanager
 def whole_service_process(factory, *, name, evidence_path):
-    """A real complete ProductionAutomation.run process with exact PID ownership."""
+    """One supported service-loop process with exact PID ownership."""
     context = multiprocessing.get_context('fork')
     parent_channel, child_channel = context.Pipe(duplex=False)
     stop = context.Event()
@@ -159,8 +191,7 @@ def whole_service_process(factory, *, name, evidence_path):
             identity = linux_process_identity(os.getpid())
             child_channel.send({'nonce': nonce, 'identity': identity})
             child_channel.close()
-            count = asyncio.run(service.run(stop=stop,
-                clock=lambda: datetime.now(timezone.utc)))
+            count = asyncio.run(_run_current_worker(service, stop))
             evidence_path.write_text(json.dumps({'status': 'STOPPED', 'ticks': count}, sort_keys=True))
         except BaseException as exc:
             evidence_path.write_text(json.dumps({'status': 'FAILED', 'type': type(exc).__name__}, sort_keys=True))
@@ -192,7 +223,8 @@ def whole_service_process(factory, *, name, evidence_path):
             process.join(timeout=10)
             assert not process.is_alive() and process.exitcode == -signal.SIGKILL
 
-        yield {'process': process, 'identity': identity, 'kill': kill, 'stop': stop}
+        yield {'process': process, 'identity': identity, 'kill': kill, 'stop': stop,
+               'evidence_path': evidence_path}
     finally:
         stop.set()
         process.join(timeout=12)
