@@ -234,7 +234,7 @@ def _fake_resource_experiment(tmp_path, monkeypatch, *, fail_at=None, after_crea
                      if object_kind == kind and (value["Id"] == target or name == target)]
             assert len(names) == 1, "cleanup targeted an unowned identity"
             name = names[0]
-            removed.append(name)
+            removed.append((kind, name))
             if cleanup_failure and name.endswith("-worker"):
                 raise OSError("secondary cleanup failure")
             owned.discard((kind, name))
@@ -265,9 +265,9 @@ def test_each_creation_failure_cleans_only_its_requested_resources(tmp_path, mon
     assert not owned, "a failed resource request escaped cleanup"
     result = json.loads(args.output.read_text())
     assert result["verdict"] == "FAIL" and "primary" in result["failure"]
-    requested = [argv[-1] for argv in events if argv[1:3] in
+    requested = [(argv[1], argv[-1]) for argv in events if argv[1:3] in
                  (("network", "create"), ("volume", "create"))]
-    requested += [argv[argv.index("--name") + 1] for argv in events if argv[1:2] == ("run",)]
+    requested += [("container", argv[argv.index("--name") + 1]) for argv in events if argv[1:2] == ("run",)]
     assert set(removed) <= set(requested), "cleanup reached an unrequested resource"
 
 
@@ -470,9 +470,9 @@ def test_creation_name_collision_never_deletes_the_foreign_resource(tmp_path, mo
 
     monkeypatch.setattr(runner, "command", command)
     assert runner.run(args) and not owned and collision is not None
-    assert not any(argv[1:2] == ("rm",) and argv[-1] in (collision, "e" * 64) for argv in events)
-    assert not any(argv[1:3] in (("volume", "rm"), ("network", "rm"))
-                   and argv[-1] in (collision, "e" * 64) for argv in events)
+    removal = ("rm",) if kind == "container" else (kind, "rm")
+    assert not any(argv[1:1 + len(removal)] == removal and argv[-1] in (collision, "e" * 64)
+                   for argv in events), "cleanup removed the foreign collision resource"
     report = json.loads(args.output.read_text())
     assert "name already used" in report["failure"]
     assert any("resource ownership changed" in error for error in report["cleanup_errors"])
