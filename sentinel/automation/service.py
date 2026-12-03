@@ -261,7 +261,7 @@ def _callback_child(
             "backup_busy_reason": exc.reason.value if isinstance(exc, BackupProofBusy) else None,
             "retry_after_seconds": getattr(exc, "retry_after_seconds", 0),
             "publisher_deadline_at": (exc.publisher_deadline_at
-                if type(exc) is ClosingDataPending else None),
+                if type(exc) in (ClosingDataPending, PreflightPublicationPinUnavailable) else None),
             "worker_deadline_at": (exc.worker_deadline_at
                 if type(exc) is ClosingDataPending else None),
             "recheck_at": exc.recheck_at if type(exc) is ClosingDataPending else None,
@@ -309,9 +309,11 @@ def _decode_child_callback(payload: bytes):
         raise KeyboardInterrupt(detail)
     trusted = _CHILD_EXCEPTION_TYPES.get((module, qualname))
     if bool(envelope.get("reviewed")) and trusted is not None:
-        if trusted is ClosingDataPending:
+        if trusted in (ClosingDataPending, PreflightPublicationPinUnavailable):
             deadlines = {}
-            for field in ('publisher_deadline_at', 'worker_deadline_at', 'recheck_at'):
+            fields = (('publisher_deadline_at', 'worker_deadline_at', 'recheck_at')
+                      if trusted is ClosingDataPending else ('publisher_deadline_at',))
+            for field in fields:
                 raw_deadline = envelope.get(field)
                 try:
                     if raw_deadline is not None and not isinstance(raw_deadline, str):
@@ -870,6 +872,14 @@ class AutomationService:
                         worker_deadline_at=exc.worker_deadline_at)
                     if closing_wait is not None:
                         diagnostic["closing_data_wait"] = closing_wait
+            if (not terminal and phase == 'PREFLIGHT_RECOVER'
+                    and type(exc) is PreflightPublicationPinUnavailable
+                    and exc.publisher_deadline_at is not None):
+                from sentinel.automation.closing_data_notifications import marker
+                closing_wait = marker(cycle=cycle, observed_at=now, next_retry_at=retry_at,
+                    publisher_deadline_at=exc.publisher_deadline_at)
+                if closing_wait is not None:
+                    diagnostic['closing_data_wait'] = closing_wait
         changes = {
             "next_wake_at": retry_at,
             "failure_code": failure_code,

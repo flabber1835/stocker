@@ -115,6 +115,32 @@ def test_real_metadata_and_exact_attempt_explain_wait_without_earning_verdict(me
     assert waiting.project_panel(recorded, now=NOW, subject=SUBJECT) == result
 
 
+@pytest.mark.parametrize('fault,stage', [(None, 'PROVED'), ('runtime', 'RUNTIME'),
+    ('attempt', 'ATTEMPT'), ('binding', 'BINDING'), ('clock', 'JOB')])
+def test_handoff_diagnostics_retain_the_refused_boundary_without_granting_authority(metadata, fault, stage):
+    from sentinel.panel import review
+    conn, panel = metadata
+    if fault == 'runtime':
+        panel.trial_details['verification_attempts']['SHADOW']['runtime']['git_commit'] = '3'*40
+    elif fault == 'attempt':
+        panel.trial_details['verification_attempts']['SHADOW']['latest']['subject_sha256'] = 'e'*64
+    elif fault == 'binding':
+        conn.execute('UPDATE sentinel_operational_snapshots SET candidate_id=%s', (uuid.uuid4(),))
+    elif fault == 'clock':
+        conn.execute('UPDATE sentinel_snapshot_jobs SET deadline=%s', (NOW,))
+    diagnostic = {}
+    proof = handoff.capture(conn, panel, subject=SUBJECT, owner_expiry=NOW+timedelta(minutes=5),
+        now=NOW, diagnostic=diagnostic)
+    typed = handoff.HandoffDiagnostic.model_validate_json(json.dumps(diagnostic))
+    assert typed.stage == stage and typed.financial_authority is False
+    assert (proof is not None) is (fault is None)
+    explained = replace(panel, trial_details={**panel.trial_details,
+        'readiness_handoff_diagnostic': diagnostic})
+    assert review.condition_evidence(explained, ['feed'])['feed']['handoff'] == diagnostic
+    # A diagnostic, including PROVED, is never a signed progress permission.
+    assert waiting.project_panel(explained, now=NOW, subject=SUBJECT).row('feed').effective_status(NOW) == model.FAIL
+
+
 @pytest.mark.parametrize('fault', ['subject','failed','superseded','diagnostic','runtime','stale',
     'prior_attempt','future_work','missing_runtime','missing_attempt','bad_hash','wrong_candidate','wrong_job','foreign_publication',
     'foreign_session','expired_job','unpublished','negative_feed','dead_worker','ambiguous'])
@@ -352,7 +378,7 @@ def test_partial_close_reads_only_matching_committed_source_progress(metadata, m
     assert not delivery.display_current(refreshed) and not refreshed.observation_current
     health = presentation.dashboard_health(refreshed)
     assert (health['color'], health['label'], health['plan_readiness']) == (
-        'blue', 'Checking closing status · last verified values dated', 'unavailable')
+        'amber', 'Checking closing status · last verified values dated', 'unavailable')
     assert serialization.public_payload(refreshed)['operator_review'] is None
     assert delivery.closing_refresh_deadline(replace(refreshed, now=until)) is None
 

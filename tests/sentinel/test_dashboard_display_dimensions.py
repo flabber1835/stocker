@@ -224,7 +224,7 @@ def test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_
         observation_changed_scopes=changed, observation_retained=True, observation_display_keys=(),
         rows=[row for row in page.rows if row.key not in {'paper_plan','automation_cycle'}] + [plan_row, cycle])
     health = dashboard_health(page)
-    assert health['color'] == 'blue' and health['opening_refresh'] is True
+    assert health['color'] == 'amber' and health['opening_refresh'] is True
     assert health['label'].startswith('Market open · confirming execution schedule' if cutoff == 'market'
                                       else 'Scheduled execution due · checking recorded status')
     assert health['plan_readiness'] == 'unavailable'
@@ -268,6 +268,7 @@ def test_partial_execution_refresh_requires_original_finite_callback():
     assert dashboard_health(replace(page, now=deadline))['color'] == 'blue'
 
 
+@pytest.mark.parametrize('owned', [False, True])
 @pytest.mark.parametrize('action,online,health_color,current,expected_class,expected_badge', [
     ('pendingRefresh', True, 'green', True, '', 'state ok'),
     ('showResume', True, 'green', True, '', 'state ok'),
@@ -281,7 +282,7 @@ def test_partial_execution_refresh_requires_original_finite_callback():
     ('invalidate', False, 'red', False, 'not-current', 'state fail'),
 ])
 def test_browser_refresh_preserves_valid_color_then_distinguishes_checking_from_offline(
-        action, online, health_color, current, expected_class, expected_badge):
+        action, online, health_color, current, expected_class, expected_badge, owned):
     page = display_page()
     if health_color == 'red':
         failed = model.Row('backup_restore', 'Backup', 'FAILED', model.FAIL)
@@ -289,7 +290,8 @@ def test_browser_refresh_preserves_valid_color_then_distinguishes_checking_from_
                                    if row.key != 'backup_restore'] + [failed])
     html = render(page)
     functions = []
-    for name in ('pendingRefresh', 'showResume', 'invalidate', 'showLastVerifiedStatus', 'rememberWarning'):
+    for name in ('pendingRefresh', 'resumeCurrent', 'continuityCurrent', 'showResume',
+                 'invalidate', 'showLastVerifiedStatus', 'rememberWarning'):
         start = html.index('  function '+name+'(')
         end = html.index('\n  function ', start+2)
         functions.append(html[start:end])
@@ -305,12 +307,15 @@ const context={document:{body:{dataset:{health:p.health}},documentElement:{class
   contains:(value)=>classes.has(value)}}},
   navigator:{onLine:p.online},badge,heartbeat,generated:p.generated,verifiedWarning:null,readFailure:null,
   invalidated:!p.online,hardFailure:false,refreshDelayed:false,originalCurrent:()=>p.current,
+  performance:{now:()=>0},requests:{pending:()=>p.owned},
+  ordinaryStarted:p.owned?0:null,ordinaryEligible:p.owned,resumeStarted:p.owned?0:null,resumeExhausted:false,
   withdrawPreparation:()=>{},clockReversed:()=>false,refreshDocument:()=>{}};
 vm.runInNewContext(p.script+';rememberWarning();'+p.action+'(false,false);',context);
 process.stdout.write(JSON.stringify({classes:[...classes],badge:badge.className,text:badge.textContent}));'''
     result = subprocess.run([node, '-e', harness], input=json.dumps({
         'script':'\n'.join(functions), 'action':action, 'online':online,
-        'health':health_color, 'current':current, 'generated':int(page.now.timestamp()*1000)}),
+        'health':health_color, 'current':current, 'owned':owned,
+        'generated':int(page.now.timestamp()*1000)}),
         text=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
     state = json.loads(result.stdout)
@@ -318,6 +323,8 @@ process.stdout.write(JSON.stringify({classes:[...classes],badge:badge.className,
     if action == 'invalidate' and online:
         expected_classes.append('expired-status')
     assert state['classes'] == expected_classes
+    if owned and action == 'showResume' and online and health_color == 'green' and not current:
+        expected_badge = 'state warn'
     assert state['badge'] == expected_badge
     if current:
         assert state['text'] == 'Current status'

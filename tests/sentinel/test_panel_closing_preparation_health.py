@@ -281,7 +281,7 @@ def test_authenticated_bounded_shadow_work_preserves_unknown_readiness(monkeypat
     if fault is None:
         assert facts == {'active':[], 'warnings':[]}
         assert health['label'] == 'Checking strategy for the next open · last verified values dated'
-        assert health['color'] == 'blue'
+        assert health['color'] == 'amber'
         assert page.row('shadow_verification').value == 'CHECK IN PROGRESS'
         assert page.row('book').shadow_book is None
     else:
@@ -331,7 +331,7 @@ def test_friday_published_market_data_cannot_make_pending_monday_plan_green():
     panel = model.Panel(rows=[feed, worker, plan], now=now, local_paper_mode=True, operator_review=review)
     health = presentation.dashboard_health(panel)
     assert (health['color'], health['label'], health['plan_readiness'], health['valid_until']) == (
-        'blue', 'Checking strategy for the next open · last verified values dated', 'pending', until.isoformat())
+        'amber', 'Checking strategy for the next open · last verified values dated', 'pending', until.isoformat())
     assert not health['active_conditions'] and not health['review_conditions']
     failed = changed_history_panel(panel, 'shadow_worker', status=model.FAIL)
     assert presentation.dashboard_health(failed)['color'] == 'red'

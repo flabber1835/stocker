@@ -200,9 +200,12 @@ for (const residualMs of [3360,1550,670]) {
       await expect.poll(()=>pending.length).toBe(2);
     }
     if (residualMs!==670) {
+      const originalStamp=await page.locator('body').getAttribute('data-generated-at');
       await page.clock.runFor(Date.parse(documents.received)-await page.evaluate(()=>Date.now()));
-      await expect(headline).toHaveClass('state checking');
+      await expect(headline).toHaveClass('state warn');
       await expect(headline).toContainText('REFRESHING STATUS');
+      await expect(page.locator('html')).toHaveClass(/checking-status/);
+      await expect(page.locator('body')).toHaveAttribute('data-generated-at',originalStamp);
       await expect(page.locator('html')).not.toHaveClass(/not-current/);
     }
     pending.at(-1)(documents.next);

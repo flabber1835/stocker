@@ -237,7 +237,7 @@ def test_partial_close_uses_original_progress_and_keeps_affected_rows_unavailabl
         observation_generated_at=now-timedelta(seconds=1), observation_valid_until=until)
     health = presentation.dashboard_health(panel)
     assert (health['color'], health['plan_readiness'], health['valid_until']) == (
-        'blue', 'unavailable', until.isoformat())
+        'amber', 'unavailable', until.isoformat())
     assert 'data-closing-refresh="true"' in render(panel)
     assert not delivery.display_current(panel) and not delivery.row_current(panel, plan)
     lost = replace(panel, rows=[replace(worker, status=model.FAIL), feed, plan])

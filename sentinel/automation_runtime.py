@@ -2275,7 +2275,11 @@ class ProductionAutomation:
                     and (context.cycle.state.value == 'DISCOVERED'
                          or store.cycle_preflight_recovery_pending(context.cycle))
                     and _native_publication_pin(exc, broker_read=True) is not None):
-                raise PreflightPublicationPinUnavailable(str(mapped or exc)) from exc
+                wait = _publication_closing_wait(
+                    _native_publication_pin(exc, broker_read=True),
+                    database_url=self.sentinel_config.database_url, cycle=context.cycle)
+                raise PreflightPublicationPinUnavailable(str(mapped or exc),
+                    publisher_deadline_at=wait.publisher_deadline_at if wait else None) from exc
             if mapped is None or mapped is exc:
                 raise
             raise mapped from exc

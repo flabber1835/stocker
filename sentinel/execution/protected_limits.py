@@ -255,8 +255,9 @@ def build_references(conn, *, plan, projection, policy=None, additional_security
                 or projection.plan_fingerprint != plan.fingerprint()
                 or projection.through_session != plan.effective_session):
             raise TargetProjectionRefused("prior RAW reference publication differs from plan")
-        refs, _requested, _end, resolver = feed_inputs._snapshot_identity_authorities(
+        authorities = feed_inputs._snapshot_identity_authorities(
             conn, pub, session=str(plan.effective_session))
+        refs, _requested, _end, resolver = authorities
         symbols = {}
         for sid in sorted(wanted):
             symbol = ("BIL" if sid == DEFENSIVE_SECURITY_ID else
@@ -285,7 +286,7 @@ def build_references(conn, *, plan, projection, policy=None, additional_security
             raise TargetProjectionRefused("prior RAW BIL source row is ambiguous")
         if rows and rows[0][0] is not None:
             prices[DEFENSIVE_SECURITY_ID] = _positive(Decimal(str(rows[0][0])), "prior RAW BIL close")
-        source = feed_inputs.resolver(conn, pub, session=str(plan.effective_session))
+        source = feed_inputs._resolver_from_authorities(conn, authorities)
         native = {sid: asset for sid, asset in source.provider_asset_ids.items() if sid in wanted}
         return PriorCloseReferences(plan.fingerprint(), plan.decision_session, plan.effective_session,
             publication_fingerprint(pub), refs.candidate_id, refs.manifest.snapshot_id,

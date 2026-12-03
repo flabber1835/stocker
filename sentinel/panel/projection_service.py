@@ -259,9 +259,11 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         panel = replace(panel, now=now, trial_details={**details,
             'verification_attempts': {key: value for key, value in diagnostics.items() if value is not None}})
         from sentinel.panel import readiness_handoff
+        handoff_diagnostic = {}
         progress = readiness_handoff.capture(conn, panel, subject=current_basis['native']['SHADOW'],
-            owner_expiry=owner[1], now=now, prepared_candidate=prepared)
-        panel = replace(panel, trial_details={**panel.trial_details, 'readiness_handoff': progress})
+            owner_expiry=owner[1], now=now, prepared_candidate=prepared, diagnostic=handoff_diagnostic)
+        panel = replace(panel, trial_details={**panel.trial_details, 'readiness_handoff': progress,
+            'readiness_handoff_diagnostic': handoff_diagnostic})
         # Fresh receipt/native overlays enter after build_panel's producer
         # boundary. Apply the same known-instant contract to this final handoff.
         panel = replace(panel, rows=[sources._utc_row(row) for row in panel.rows])

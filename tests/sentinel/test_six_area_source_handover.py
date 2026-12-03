@@ -7,6 +7,7 @@ import sys
 
 from sentinel import economic_manifest, runtime_admission as admission, url_selected_source_basis as basis
 from tests.support.opening_predecessor import six_area_predecessor
+from tests.support.retained_source import SIX_AREA, retained_source
 
 
 BASE = '53780fbdb64dc6ef0907d9739784105c4d2fa57b'
@@ -34,14 +35,16 @@ def witness():
 def test_six_area_edge_is_complete_and_keeps_all_historical_inventories():
     profile = basis._profile()
     previous = profile['retained_predecessors'][BASE]['files']
-    actual = admission._source_files(basis.PROFILE.parent)
+    current = admission._source_files(basis.PROFILE.parent)
+    actual = profile['retained_predecessors'][SIX_AREA]['files']
     proof = witness()
     assert len(previous) == len(actual) == 542
     assert admission.source_closure(previous) == proof['source_sha256'] == BASE_CLOSURE
     assert proof['revision'] == BASE and proof['added'] == []
     assert set(actual) == set(previous)
     assert {name for name in actual if actual[name] != previous[name]} == {*DEFINITIONS, basis._SELF}
-    assert basis.predecessor_view(actual, previous=previous) == previous
+    assert basis.predecessor_view(current, previous=actual) == actual
+    assert basis.predecessor_view(current, previous=previous) == previous
     for revision, record in profile['retained_predecessors'].items():
         assert (len(record['files']), admission.source_closure(record['files'])) == basis.RETAINED_PREDECESSORS[revision]
     assert economic_manifest.identity(schema='sentinel.six-area-operational-proof/1')['sha256'] == (
@@ -53,7 +56,7 @@ def test_only_exact_operational_definitions_and_imports_changed():
     proof = witness()
     assert set(proof['modules']) == set(DEFINITIONS)
     for path, record in proof['modules'].items():
-        current = (basis.PROFILE.parent/path).read_bytes()
+        current = retained_source(SIX_AREA, path)
         prior = six_area_predecessor(path, current)
         assert hashlib.sha256(prior).hexdigest() == previous[path] == record['before_sha256']
         assert hashlib.sha256(current).hexdigest() == record['after_sha256']

@@ -138,8 +138,9 @@ def _planless_preflight_retry(cycle: Mapping) -> RecoveryEvidence | None:
         boundary = min(deadline, opened - timedelta(microseconds=1))
     else:
         boundary = wake
-    return RecoveryEvidence(phase='AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY',
+    recovery = RecoveryEvidence(phase='AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY',
         automatic=True, attempt=attempt, next_attempt_at=wake, deadline=boundary)
+    return _closing_data_recovery(cycle, recovery)
 
 
 def _reconciliation_retry(cycle: Mapping) -> RecoveryEvidence | None:

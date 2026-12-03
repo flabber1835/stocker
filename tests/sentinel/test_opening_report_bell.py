@@ -74,7 +74,7 @@ def test_signed_waiting_warning_survives_bell_as_partial_status(operational, mon
     assert response.status_code == 200 and response.headers['X-Sentinel-Panel-Status'] == 'PARTIAL'
     payload = json.loads(response.body)
     health = payload['dashboard_health']
-    assert health['color'] == 'blue' and health['opening_refresh']
+    assert health['color'] == 'amber' and health['opening_refresh']
     worker = next(row for row in payload['rows'] if row['key'] == 'shadow_worker')
     assert worker['original_status'] == model.UNKNOWN and not worker['current']
     assert health['active_conditions'] == []

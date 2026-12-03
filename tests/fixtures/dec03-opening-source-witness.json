@@ -1,0 +1,28 @@
+{
+  "revision": "53780fbdb64dc6ef0907d9739784105c4d2fa57b",
+  "modules": {
+    "execution/feed_inputs.py": {
+      "before_sha256": "653a69bc4d76ec45b882d369f0e7bf93b5b2d6f9ee014f242047ae5392a9fb62",
+      "changed_definitions": [
+        "resolver",
+        "_resolver_from_authorities"
+      ],
+      "unchanged_ast_sha256": "5fb3f0e7f48cfc478d0d0f5418a6d89e8bf8ead15369252aaf19aa222b1d1a27"
+    },
+    "execution/protected_limits.py": {
+      "before_sha256": "7749238ad95f77be0f1a6c72e50880dcac742010dfc3a1bb59dc74ed25eb299f",
+      "changed_definitions": [
+        "build_references"
+      ],
+      "unchanged_ast_sha256": "6f9489eee8dfec9ea57168f6d7d739a4da91f925b8af7b8efa8a9e59d31537d9"
+    },
+    "panel/render.py": {
+      "before_sha256": "da062522704fd39e57c57c1de18aa628fe642c38897dc65d4b4e0d007b38c010",
+      "changed_definitions": [
+        "render"
+      ],
+      "unchanged_ast_sha256": "3352fecafed7d0db945cb8331020adbbcd037d85e395b542341ff54d7a135e15"
+    }
+  },
+  "source_sha256": "fe6caa44a57ae81a1ff0beaf050255f7e8e19d7075d54a084787a4bceb1fcfef"
+}

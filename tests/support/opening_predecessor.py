@@ -36,6 +36,8 @@ def predecessor(module, raw):
 
 def six_area_predecessor(module, raw):
     """Recover only the exact independently fetched pre-repair main bytes."""
+    from tests.support.retained_source import integrated_predecessor
+    raw = integrated_predecessor(module, raw)
     return _before_reviewed_changes(module, raw, 'six-area-operational-predecessor.json',
         '93c4533c03cfa40d5b1c5b14eee5e75b2195c3f1258055745c6a6d488d6d7d3d',
         '53780fbdb64dc6ef0907d9739784105c4d2fa57b')

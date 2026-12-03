@@ -148,7 +148,13 @@ def opening_resolver(conn, *, session):
 
 
 def resolver(conn, pub, *, session):
-    refs, requested, end, future = _snapshot_identity_authorities(conn, pub, session=session)
+    return _resolver_from_authorities(
+        conn, _snapshot_identity_authorities(conn, pub, session=session))
+
+
+def _resolver_from_authorities(conn, authorities):
+    """Assemble from this read's authenticated tuple; never retain permission."""
+    refs, requested, end, future = authorities
     historical = refs.resolver
     provider = refs.manifest.provider
 

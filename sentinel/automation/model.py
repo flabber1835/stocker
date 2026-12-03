@@ -51,6 +51,14 @@ class RefreshPublicationPinUnavailable(TransientInfrastructureFailure):
 class PreflightPublicationPinUnavailable(TransientInfrastructureFailure):
     """A planless preflight could not acquire its native corpus reader pin."""
 
+    def __init__(self, detail, *, publisher_deadline_at=None):
+        super().__init__(detail)
+        if publisher_deadline_at is not None and (
+                not isinstance(publisher_deadline_at, datetime)
+                or publisher_deadline_at.utcoffset() is None):
+            raise ValueError('publisher deadline must be an aware datetime')
+        self.publisher_deadline_at = publisher_deadline_at
+
 
 class BackupProofBusy(TransientInfrastructureFailure):
     """A strict backup proof owner refused admission during its work."""

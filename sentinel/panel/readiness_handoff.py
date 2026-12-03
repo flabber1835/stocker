@@ -24,6 +24,16 @@ from sentinel.panel import model, observer_failure
 ADMISSION_WINDOW = timedelta(seconds=60)
 
 
+class HandoffDiagnostic(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True, frozen=True)
+    schema_version: Literal['sentinel.readiness-handoff-diagnostic/1'] = Field(alias='schema')
+    stage: Literal['CHECK', 'FEED_WORKER', 'RUNTIME', 'ATTEMPT', 'PUBLICATION',
+                   'BINDING', 'JOB', 'CLOCKS', 'CHECKPOINT', 'PROVED']
+    financial_authority: Literal[False]
+    subject_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+    observed_at: datetime
+
+
 class Progress(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, frozen=True)
     schema_version: Literal['sentinel.readiness-handoff-progress/1'] = Field(alias='schema')
@@ -284,15 +294,24 @@ def _compose_candidate_owned(conn, owner_id, panel, memo):
     return None
 
 
-def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, prepared_candidate=None):
+def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, prepared_candidate=None,
+            diagnostic=None):
     """Use already-authenticated attempt diagnostics; preserve their exact key.
 
     The caller samples OWNER and attempt_store in the same transaction. Only
     the composition worker supplies a memo that permits a cold archive read.
     One indexed metadata query is needed only during this missing-verdict gap.
     """
+    trace = diagnostic
+    def stage(name):
+        if trace is not None:
+            trace.update(HandoffDiagnostic(schema='sentinel.readiness-handoff-diagnostic/1',
+                stage=name, financial_authority=False, subject_sha256=subject,
+                observed_at=now).model_dump(mode='json', by_alias=True))
+    stage('CHECK')
     if not checking(panel, now=now):
         return None
+    stage('FEED_WORKER')
     feed = next((row for row in panel.rows if row.key == 'feed'), None)
     worker = next((row for row in panel.rows if row.key == 'shadow_worker'), None)
     shadow = next(row for row in panel.rows if row.key == 'shadow_verification')
@@ -306,9 +325,11 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
         return None
     diagnostic = panel.trial_details.get('verification_attempts', {}).get('SHADOW')
     try:
+        stage('RUNTIME')
         if not _current_diagnostic(diagnostic):
             return None
         attempt = observer_failure.Attempt.model_validate_json(json.dumps(diagnostic['latest']))
+        stage('ATTEMPT')
         closed = calendar.session_window(feed.source_session)[1]
         deferred = _deferred_attempt(attempt, published=feed.as_of, worker=worker, now=now)
         if (attempt.diagnostic is not None and not deferred) or attempt.latched_failure is not None:
@@ -321,6 +342,7 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
         predecessor = _verified_predecessor(attempt, subject=subject, feed=feed, worker=worker, now=now)
         if not potential_work and not candidate and not predecessor:
             return None
+        stage('PUBLICATION')
         records = conn.execute(
             'SELECT p.version,p.previous_version,p.window_end,p.evidence,'
             'b.job_id,b.candidate_id,b.validation_sha256,j.state,j.publication_version,'
@@ -337,6 +359,7 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
         (version, previous, session, evidence, job, candidate_id, validation, state,
          published, owned, raw, sha, created, deadline, start, run_id, header_at, published_at) = records[0]
         binding = evidence.get('rolling_snapshot') if isinstance(evidence, dict) else None
+        stage('BINDING')
         if (version != feed.source_publication_version or str(session) != feed.source_session
                 or not isinstance(binding, dict) or binding.get('schema') != operational_snapshot.SCHEMA
                 or binding.get('job_id') != str(job) or binding.get('candidate_id') != str(candidate_id)
@@ -344,6 +367,7 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
             return None
         pub = Publication(version, previous, str(run_id) if run_id else None,
                           str(start), str(session), evidence)
+        stage('JOB')
         request, deadline = close_observation.published_job(pub, binding,
             dict(job_id=job, candidate_id=owned, state=state, publication_version=published,
                  request=raw, request_sha256=sha, created_at=created, deadline=deadline),
@@ -358,6 +382,7 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
         checkpoint = None
         admission = None
         verification = None
+        stage('CLOCKS')
         if (potential_work or not candidate) and (
                 type(previous) is not int or previous <= 0
                 or not all(isinstance(t, datetime) and t.utcoffset() == timedelta(0)
@@ -375,6 +400,7 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
             boundary = min(boundary, attempt.work_deadline or attempt.deadline,
                            attempt.supersession_deadline or attempt.deadline)
         elif candidate:
+            stage('CHECKPOINT')
             if candidate_memo is not None:
                 checkpoint = candidate_memo.read(conn, subject=subject, pub=pub, binding=binding,
                                                  closed=closed, now=now)
@@ -399,13 +425,15 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
             boundary = min(boundary, published_at + ADMISSION_WINDOW)
             if now >= boundary:
                 return None
-        return Progress(schema='sentinel.readiness-handoff-progress/1',
+        result = Progress(schema='sentinel.readiness-handoff-progress/1',
             publication_version=version, session=feed.source_session,
             subject_sha256=subject, attempt_id=attempt.attempt_id,
             checkpoint_sha256=checkpoint, admission_publication_at=admission,
             verification_publication_at=verification,
             deferred_attempt_at=attempt.admitted_at if deferred else None,
             observed_at=now, deadline=boundary.astimezone(timezone.utc)).model_dump(mode='json', by_alias=True)
+        stage('PROVED')
+        return result
     except (KeyError, TypeError, ValueError, OverflowError, RuntimeError):
         return None
 

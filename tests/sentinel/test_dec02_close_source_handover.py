@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from sentinel import economic_manifest, runtime_admission as admission, url_selected_source_basis as basis
+from tests.support.retained_source import INSTALLED, retained_source
 
 BASE = 'ce075e38845c15c9233798bb3977dea996ebad37'
 WITNESS = Path(__file__).resolve().parents[1]/'fixtures/dec02-close-source-witness.json'
@@ -15,8 +16,6 @@ WITNESS = Path(__file__).resolve().parents[1]/'fixtures/dec02-close-source-witne
 def test_close_edge_is_complete_and_preserves_every_retained_inventory():
     profile = basis._profile()
     previous = profile['retained_predecessors'][BASE]['files']
-    # Preserve this earlier close campaign's own source scope. The current
-    # complete successor must authenticate before recovering that exact view.
     current = admission._source_files(basis.PROFILE.parent)
     actual = profile['retained_predecessors']['53780fbdb64dc6ef0907d9739784105c4d2fa57b']['files']
     assert basis.predecessor_view(current, previous=actual) == actual
@@ -27,7 +26,9 @@ def test_close_edge_is_complete_and_preserves_every_retained_inventory():
         *witness['added'], *witness['modules'], 'url_selected_source_basis.py'}
     assert witness['source_sha256'] == admission.source_closure(previous) == (
         '08743a49eb0a989c25899d98e9e2d57f88f3c3bd68e64be805536cd1361febf5')
+    # Only the complete current candidate is authenticated by the current checker.
     assert basis.predecessor_view(current, previous=previous) == previous
+    assert basis.predecessor_view(actual, previous=previous) is actual
     for revision, record in profile['retained_predecessors'].items():
         assert (len(record['files']),admission.source_closure(record['files'])) == basis.RETAINED_PREDECESSORS[revision]
     assert economic_manifest.identity(schema='sentinel.close-repair-economic-proof/1')['sha256'] == (
@@ -39,7 +40,7 @@ def test_only_documented_operational_definitions_and_constants_changed():
     previous = basis._profile()['retained_predecessors'][BASE]['files']
     for path, record in witness['modules'].items():
         assert previous[path] == record['before_sha256']
-        tree = ast.parse((basis.PROFILE.parent/path).read_bytes())
+        tree = ast.parse(retained_source(INSTALLED, path))
         tree.body = [node for node in tree.body if getattr(node,'name',None) not in record['changed_definitions']
             and not (isinstance(node,ast.Assign) and any(isinstance(target,ast.Name)
                 and target.id in record['changed_constants'] for target in node.targets))]

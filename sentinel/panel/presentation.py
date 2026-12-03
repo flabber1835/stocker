@@ -1630,7 +1630,7 @@ def dashboard_health(panel) -> dict:
     if ((checking_until is not None or close_work_label == 'Checking strategy for the next open')
             and not negative and not facts['warnings']
             and review is not None and review.status == 'CLEAN'):
-        status = 'pending'
+        status = 'warn'
         label = 'Checking strategy for the next open · last verified values dated'
     if not negative and status == 'warn':
         if review is None or review.status == 'UNAVAILABLE':
@@ -1638,7 +1638,7 @@ def dashboard_health(panel) -> dict:
         elif review.status == 'REVIEW' and not facts['warnings']:
             label = 'Acknowledgement required'
         elif close_work_label is not None and not facts['warnings']:
-            label = close_work_label
+            label = close_work_label+(' · last verified values dated' if checking_until is not None else '')
         elif not facts['warnings'] and _execution_work_normal(panel):
             label = 'Refreshing recorded broker evidence'
     broker = panel.row('broker')
@@ -1727,13 +1727,13 @@ def dashboard_health(panel) -> dict:
                         and intent.execution_open_at is not None and panel.now < intent.execution_open_at else
                         'Market open · confirming execution schedule' if waiting else
                         'Refreshing opening evidence')
-            return _with_trading_continuity(panel, dict(status='pending', color='blue', label=progress+' · last verified values dated',
+            return _with_trading_continuity(panel, dict(status='warn', color='amber', label=progress+' · last verified values dated',
                         valid_until=opening.isoformat(), plan_readiness='unavailable',
                         active_conditions=facts['active'], review_conditions=facts['warnings'],
                         opening_refresh=True))
         closing = closing_refresh_deadline(panel)
         if closing is not None:
-            return _with_trading_continuity(panel, dict(status='pending', color='blue', label='Checking closing status · last verified values dated',
+            return _with_trading_continuity(panel, dict(status='warn', color='amber', label='Checking closing status · last verified values dated',
                         valid_until=closing.isoformat(), plan_readiness='unavailable',
                         active_conditions=facts['active'], review_conditions=facts['warnings'],
                         closing_refresh=True))

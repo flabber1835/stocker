@@ -13,6 +13,7 @@ from sentinel.automation import closing_data_notifications as policy, outbox, se
 from sentinel.automation.model import (
     AutomationConfig, ClosingDataPending, CycleState, SoftwareDefect,
     SourceDataPending, TransientInfrastructureFailure,
+    PreflightPublicationPinUnavailable,
 )
 from sentinel.dual_reconciliation import DualReconciliationPending
 from sentinel.feed.rolling_go_inputs import RollingSourceFrontierPending
@@ -161,6 +162,9 @@ def test_source_type_notification_guard_has_a_falsifier(monkeypatch):
 
 
 @pytest.mark.parametrize('exception,phase,quiet', [
+    (PreflightPublicationPinUnavailable('owned publication',
+        publisher_deadline_at=datetime(2026, 10, 28, 12, tzinfo=timezone.utc)), 'PREFLIGHT_RECOVER', True),
+    (PreflightPublicationPinUnavailable('unproved owner'), 'PREFLIGHT_RECOVER', False),
     (ClosingDataPending('closing frontier pending'), 'REFRESH', True),
     (SourceDataPending('invalid provider row'), 'REFRESH', False),
     (TransientInfrastructureFailure('database unavailable'), 'REFRESH', False),
