@@ -11,7 +11,7 @@ on:
         description: Full sensitivity campaigns or one positive GO lifecycle
         type: choice
         default: all
-        options: [all, positive]
+        options: [all, positive, current-session]
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ permissions:
   checks: read
 
 concurrency:
-  group: production-composition-${{ github.event.pull_request.number || github.ref }}
+  group: production-composition-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.campaign == 'current-session' && '-manual-current-session' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -107,7 +107,7 @@ jobs:
       fail-fast: false
       matrix:
         scope: ${{ fromJSON(github.event_name == 'pull_request' && '["synthetic-merge"]' || '["exact-head"]') }}
-        campaign: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["smoke"]' || inputs.campaign == 'positive' && '["positive"]' || '["operator","preparation","financial","handoff"]') }}
+        campaign: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["smoke"]' || inputs.campaign == 'current-session' && '["current-session"]' || inputs.campaign == 'positive' && '["positive"]' || '["operator","preparation","financial","handoff"]') }}
 
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -169,7 +169,7 @@ jobs:
           python -m pip check
 
       - name: Compile composition and authority surfaces
-        if: ${{ needs.qualification-source.outputs.mode == 'full' }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}
         run: |
           python -m compileall -q -f \
             tests/production_composition \
@@ -181,7 +181,7 @@ jobs:
             scripts/sentinel_go_verified_entry.py
 
       - name: Run authority matrix and real host-process regressions
-        if: ${{ needs.qualification-source.outputs.mode == 'full' }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -206,7 +206,7 @@ jobs:
           fi
 
       - name: Re-run adjacent GO authority regressions
-        if: ${{ needs.qualification-source.outputs.mode == 'full' }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -235,7 +235,7 @@ jobs:
           fi
 
       - name: Run physical restore and upgrade seam
-        if: ${{ needs.qualification-source.outputs.mode == 'full' }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}
         shell: bash
         env:
           ALPACA_HARNESS_REQUIRE_POSTGRES: '1'
@@ -260,7 +260,7 @@ jobs:
           fi
 
       - name: Run real Docker/PostgreSQL composition gates
-        if: ${{ needs.qualification-source.outputs.mode == 'full' }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -269,7 +269,7 @@ jobs:
             --output artifacts/production-composition/live.json
 
       - name: Verify live evidence
-        if: ${{ needs.qualification-source.outputs.mode == 'full' }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}
         run: |
           python - <<'PY'
           import json
@@ -283,7 +283,7 @@ jobs:
           PY
 
       - name: Run canonical production GO end to end
-        if: ${{ needs.qualification-source.outputs.mode == 'full' && (github.event_name == 'workflow_dispatch') }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' && (github.event_name == 'workflow_dispatch') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -302,7 +302,7 @@ jobs:
             --output artifacts/production-composition/production-go-e2e.json
 
       - name: Verify canonical GO evidence
-        if: ${{ needs.qualification-source.outputs.mode == 'full' && (github.event_name == 'workflow_dispatch') }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' && (github.event_name == 'workflow_dispatch') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -366,13 +366,48 @@ jobs:
           PY
 
       - name: Retain composition evidence
-        if: ${{ needs.qualification-source.outputs.mode == 'full' && (always()) }}
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' && (always()) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: production-composition-${{ matrix.scope }}-${{ matrix.campaign }}-${{ github.sha }}
           path: |
             artifacts/production-composition
             artifacts/sentinel/go-validation
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check actual session for the explicit manual owner
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && github.event_name == 'workflow_dispatch' && matrix.campaign == 'current-session' }}
+        env:
+          SENTINEL_CURRENT_SESSION_CAMPAIGN: current-session
+        run: |
+          python -B tools/current_session_ci.py status --source-sha "$GITHUB_SHA" \
+            --evidence-dir artifacts/current-session
+
+      - name: Build the exact pinned current-session lens
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && github.event_name == 'workflow_dispatch' && matrix.campaign == 'current-session' }}
+        run: |
+          set -euo pipefail
+          docker build --build-arg SOURCE_GIT_SHA="$GITHUB_SHA" \
+            -t "sentinel-current-runtime:$GITHUB_SHA" -f Dockerfile.sentinel .
+          docker build --build-arg SOURCE_GIT_SHA="$GITHUB_SHA" \
+            --build-arg SENTINEL_IMAGE="sentinel-current-runtime:$GITHUB_SHA" \
+            -t "sentinel-current-test:$GITHUB_SHA" -f Dockerfile.sentinel-test .
+
+      - name: Qualify the registered current-session worker recovery
+        if: ${{ needs.qualification-source.outputs.mode == 'full' && github.event_name == 'workflow_dispatch' && matrix.campaign == 'current-session' }}
+        env:
+          SENTINEL_CURRENT_SESSION_CAMPAIGN: current-session
+        run: |
+          python -B tools/current_session_ci.py host --source-sha "$GITHUB_SHA" \
+            --image "sentinel-current-test:$GITHUB_SHA" --evidence-dir artifacts/current-session
+
+      - name: Retain separate manual current-session evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && matrix.campaign == 'current-session' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: current-session-worker-recovery-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/current-session
           if-no-files-found: error
           retention-days: 30
 

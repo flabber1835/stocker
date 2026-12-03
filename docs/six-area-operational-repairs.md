@@ -88,3 +88,19 @@ protected backtest or unrelated Wealth Core tests. Preserve historical source
 pins and extend the complete operational source closure with an authenticated
 predecessor edge; do not repin economic fixtures. Required CI must pass before
 reporting the PR validated. No merge or installation is implied by this change.
+
+## Separate manual current-session evidence
+
+Decision before implementation, 2026-12-03 UTC. A local 512-MiB whole-worker
+attempt exited 137 before JUnit; intermittent Windows headroom also refuses
+additional local containers. Retain both facts without PASS. Finish this
+separate generated-functional evidence through an explicit `current-session`
+dispatch of the existing production-composition workflow, using the same
+registered MANUAL_ONLY owner and exact selector. Preserve its existing jobs
+and promotion success contract; select a manual-only matrix campaign rather
+than adding an ordinarily skipped job. Keep normal PR/GO qualification intact.
+The source/head-bound, network-isolated two-GiB test lens requires fresh shared
+host admission, actual session eligibility and exactly one passing JUnit case.
+Retain scoped NONE evidence and native cleanup ownership. Full limits and the
+decision are in [current-session scope](ci-session-qualification-scope.md).
+This is neither a new installation gate nor opening-timing/native-broker proof.

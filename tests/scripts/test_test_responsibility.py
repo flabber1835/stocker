@@ -22,6 +22,70 @@ from tools.validate_test_responsibility import (
 from tools.verify_test_owner_execution import _delegated_required_contracts
 
 
+def _current_session_workflow():
+    return (ROOT / '.github/workflows/production-composition-harness.yml').read_text()
+
+
+def _require_manual_matrix_rejected(text, projector=_promotion_pr_view):
+    refused = False
+    try:
+        projector(text)
+    except AssertionError:
+        refused = True
+    assert refused, 'unsafe manual matrix borrowed automatic owner execution'
+
+
+def test_manual_session_projection_keeps_the_ordinary_pr_authority_owner_executable():
+    from tools import validate_test_responsibility as responsibility
+    projected = _promotion_pr_view(_current_session_workflow())
+    body = _job_body(projected, 'composition')
+    assert responsibility._unconditional_command_present(
+        body, 'python tools/verify_test_owner_execution.py --owner production-composition.authority')
+    assert "matrix.campaign == 'current-session'" in body
+
+
+@pytest.mark.parametrize('change', ['automatic-current-session', 'missing-matrix', 'foreign-job'])
+def test_manual_session_projection_refuses_a_different_automatic_matrix(change):
+    from tools import validate_test_responsibility as responsibility
+    text = _current_session_workflow()
+    original = responsibility.CURRENT_SESSION_CAMPAIGN_MATRIX
+    assert original in text
+    if change == 'automatic-current-session':
+        changed = original.replace("&& '[\"smoke\"]'", "&& '[\"current-session\"]'", 1)
+        text = text.replace(original, changed, 1)
+    elif change == 'missing-matrix':
+        text = text.replace('        campaign: '+original, "        campaign: ['current-session']", 1)
+    else:
+        text = text.replace('  composition:\n', '  unrelated-composition:\n', 1)
+    _require_manual_matrix_rejected(text)
+
+
+def test_unknown_manual_exclusion_condition_cannot_hide_a_disabled_owner():
+    from tools import validate_test_responsibility as responsibility
+    text = _current_session_workflow()
+    condition = "${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}"
+    assert condition in text
+    text = text.replace(condition, condition.replace(' }}', ' && false }}'))
+    body = _job_body(_promotion_pr_view(text), 'composition')
+    assert not responsibility._unconditional_command_present(
+        body, 'python tools/verify_test_owner_execution.py --owner production-composition.authority')
+
+
+def test_removed_manual_matrix_guard_is_detected():
+    import inspect
+    from tools import validate_test_responsibility as responsibility
+    source = inspect.getsource(responsibility._promotion_pr_view)
+    guard = 'require(job_id == "composition" and'
+    assert source.count(guard) == 1
+    namespace = dict(vars(responsibility))
+    exec(source.replace(guard, 'require(True or job_id == "composition" and', 1), namespace)
+    text = _current_session_workflow()
+    original = responsibility.CURRENT_SESSION_CAMPAIGN_MATRIX
+    changed = original.replace("&& '[\"smoke\"]'", "&& '[\"current-session\"]'", 1)
+    with pytest.raises(AssertionError, match='unsafe manual matrix'):
+        _require_manual_matrix_rejected(text.replace(original, changed, 1), namespace['_promotion_pr_view'])
+
+
 _PERMANENT_FEATURE_MODULES = (
     'test_issuer_admission.py', 'test_issuer_enrollment.py', 'test_issuer_executor_gate.py',
     'test_issuer_funding_namespace.py', 'test_issuer_guarded_gate.py',

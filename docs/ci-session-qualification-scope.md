@@ -64,3 +64,39 @@ invoked by the host's frozen-source private qualification launcher. Its result
 retains that launcher's original commit/source/physical-container evidence.
 The ordinary CI module tests registry identity, both actual-calendar outcomes,
 missing-evidence refusal, and preservation of the manual scenario's scope.
+
+## Explicit remote current-session campaign
+
+Decision before implementation, 2026-12-03 UTC. The existing production
+composition workflow may explicitly dispatch `campaign=current-session` for
+the same registered manual owner. This adds no automatic PR scenario or release
+gate. Preserve the ordinary source-selection, database-preflight and composition
+jobs: an additional skipped job would break their exact-success promotion
+contract. Select one current-session composition matrix entry only for the
+explicit manual dispatch, retaining its exact-head checkout and setup. Ordinary
+GO campaigns keep their existing commands and acceptance rules. The manual
+dispatch has its own concurrency suffix so it cannot cancel normal qualification.
+The manual
+campaign publishes separate owner evidence, without ordinary composition
+checkout/reuse artifacts, and cannot qualify a PR-triggered promotion source.
+
+Build the existing pinned production image and test lens from that exact SHA.
+Use one disposable, labelled container with no network or provider secrets,
+one CPU, a two-GiB memory/swap ceiling and 512 PIDs. Immediately before starting
+it, require the shared fresh host-memory admission check with its two-GiB bound
+plus the existing one-GiB reserve. Mount source read-only and evidence writable.
+The existing direct-selector allowance above applies: the exact registered
+scenario uses its independently owned private PostgreSQL fixtures inside this
+container; no running account or external database is admitted.
+
+Validate the unchanged manual registry and actual current-session eligibility
+before launching and again before pytest. An unavailable or crossed execution
+wake remains BLOCKED/refused, never a skip or fabricated PASS. Accept exactly
+one passing registered scenario with no skips/errors/failures. Bind the scoped
+NONE receipt to commit, source/module/registry, image/container, log and JUnit
+identities. Retain container exit/OOM and cgroup memory events before deletion.
+Always attempt cleanup of only the exact native container ID whose operation
+label and image still agree; report refusal or cleanup failure without PASS.
+The local 512-MiB exit-137 attempt produced no JUnit and remains failed evidence,
+not a qualification result. This explicit campaign does not relax any owner,
+private-host, financial, clock, broker or ordinary CI guard.

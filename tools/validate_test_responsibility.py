@@ -59,6 +59,12 @@ _SCOPE_SHA = (
     "(github.event.pull_request.head.sha || github.sha) || github.sha }}"
 )
 _EXACT_SCOPE_IF = "${{ matrix.scope == 'exact-head' }}"
+CURRENT_SESSION_CAMPAIGN_MATRIX = (
+    "${{ fromJSON(github.event_name != 'workflow_dispatch' && '[\"smoke\"]' || "
+    "inputs.campaign == 'current-session' && '[\"current-session\"]' || "
+    "inputs.campaign == 'positive' && '[\"positive\"]' || "
+    "'[\"operator\",\"preparation\",\"financial\",\"handoff\"]') }}"
+)
 _SCOPE_PROOF_COMMAND = "python tools/verify_ci_scope.py"
 EXPECTED_HOST_PYTHON = "3.8.15"
 PROTECTED_TEMPLATES = {
@@ -482,6 +488,19 @@ def _promotion_pr_view(text: str) -> str:
         for step in _step_slices(body):
             condition = _field_from_step(step, "if")
             raw = "\n".join(step) + "\n"
+            original = raw
+            manual_exclusions = {
+                "${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' }}": full,
+                "${{ needs.qualification-source.outputs.mode == 'full' && matrix.campaign != 'current-session' && (always()) }}":
+                    "${{ needs.qualification-source.outputs.mode == 'full' && (always()) }}",
+            }
+            if condition in manual_exclusions:
+                require(job_id == "composition" and
+                        _job_scalar(body, ("strategy", "matrix", "campaign")) == CURRENT_SESSION_CAMPAIGN_MATRIX,
+                        "manual session: automatic composition matrix differs")
+                projected = manual_exclusions[condition]
+                raw = raw.replace("if: " + condition, "if: " + projected, 1)
+                condition = projected
             replacement = raw
             if condition == promoted:
                 replacement = ""
@@ -498,7 +517,7 @@ def _promotion_pr_view(text: str) -> str:
                 }
                 if condition in replacements:
                     replacement = raw.replace("if: " + condition, "if: " + replacements[condition], 1)
-            changed = changed.replace(raw.rstrip("\n"), replacement.rstrip("\n"), 1)
+            changed = changed.replace(original.rstrip("\n"), replacement.rstrip("\n"), 1)
         changed = changed.replace("    if: " + full + "\n", "")
         changed = changed.replace("needs: [qualification-source, runtime-build, parallel-certification]",
                                   "needs: [runtime-build, parallel-certification]")
