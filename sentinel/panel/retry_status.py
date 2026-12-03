@@ -140,7 +140,9 @@ def _planless_preflight_retry(cycle: Mapping) -> RecoveryEvidence | None:
         boundary = wake
     recovery = RecoveryEvidence(phase='AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY',
         automatic=True, attempt=attempt, next_attempt_at=wake, deadline=boundary)
-    return _closing_data_recovery(cycle, recovery)
+    # Publisher contention bounds this preflight; it does not turn recovery
+    # into REFRESH or bypass the broker's matching preflight witness.
+    return replace(_closing_data_recovery(cycle, recovery), phase=recovery.phase)
 
 
 def _reconciliation_retry(cycle: Mapping) -> RecoveryEvidence | None:

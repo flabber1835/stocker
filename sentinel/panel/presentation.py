@@ -1638,7 +1638,8 @@ def dashboard_health(panel) -> dict:
         elif review.status == 'REVIEW' and not facts['warnings']:
             label = 'Acknowledgement required'
         elif close_work_label is not None and not facts['warnings']:
-            label = close_work_label+(' · last verified values dated' if checking_until is not None else '')
+            dated = checking_until is not None or close_work_label == 'Checking strategy for the next open'
+            label = close_work_label+(' · last verified values dated' if dated else '')
         elif not facts['warnings'] and _execution_work_normal(panel):
             label = 'Refreshing recorded broker evidence'
     broker = panel.row('broker')
@@ -1746,7 +1747,8 @@ def dashboard_health(panel) -> dict:
                 label=label, valid_until=boundary.isoformat() if boundary is not None else None,
                 plan_readiness=plan_readiness, active_conditions=facts['active'],
                 review_conditions=facts['warnings'],
-                **({'close_preparation_pending': True} if close_work_label == label else {})))
+                **({'close_preparation_pending': True} if close_work_label is not None
+                   and label in {close_work_label, close_work_label+' · last verified values dated'} else {})))
 
 
 _LIVE_COPY = {

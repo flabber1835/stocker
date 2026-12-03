@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
 import inspect
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -57,6 +58,24 @@ def test_sql_summary_step_and_source_share_typed_preparation_and_original_deadli
     assert all('SELECT ' in sql and 'UPDATE ' not in sql for sql, _ in connection.queries)
     assert len(connection.queries) == 1
     assert projections(closing_cycle(publisher_deadline=None))[1].recovery.deadline == OPEN-timedelta(microseconds=1)
+
+
+@pytest.mark.parametrize('callback', [False, True])
+def test_owned_publisher_bounds_preflight_without_turning_it_into_refresh(callback):
+    deadline = WAKE+timedelta(minutes=1)
+    record = closing_cycle(publisher_deadline=deadline).values
+    diagnostic = json.loads(record['diagnostic'])
+    diagnostic.update(retry_phase='PREFLIGHT_RECOVER', callback_failure='TRANSIENT_INFRASTRUCTURE',
+        exception_type='sentinel.automation.model.PreflightPublicationPinUnavailable')
+    cycle = {**record, **diagnostic, 'diagnostic': diagnostic,
+        'failure_code': 'PreflightPublicationPinUnavailable'}
+    if callback:
+        cycle['observation_callback'] = dict(started_at=WAKE+timedelta(seconds=1),
+                                             deadline=WAKE+timedelta(minutes=5))
+    result = retry_status._planless_preflight_retry(cycle)
+    assert result is not None and result.phase == 'AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY'
+    assert result.deadline == (deadline-timedelta(microseconds=1) if callback else WAKE)
+    assert result.next_attempt_at == WAKE
 
 
 @pytest.mark.parametrize('invalid', [
