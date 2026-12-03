@@ -132,6 +132,12 @@ must still reject any missing or changed current module before translating a
 retained identity. This avoids weakening old financial witnesses merely because
 another operational campaign changed the same file. Seal the union of both
 authenticated histories and retain each exact PR head in the new catalog.
+Store the exact historical Git samples in one bounded ZIP fixture, reading only
+the requested entry and authenticating its original source hash after decode.
+This keeps copied source witnesses out of the review diff and avoids repeatedly
+copying almost three MiB of duplicate test inputs into qualification lenses.
+The archive is test-only, has no executable/extraction path, and grants no source
+identity unless the whole current candidate and retained inventory authenticate.
 
 Windows kernel allocation retention remains an external investigation. The
 existing trace and incomplete reopened comparison do not identify a faulty
