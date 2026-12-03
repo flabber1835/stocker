@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[Six-area operational repairs](six-area-operational-repairs.md) records optional
+verifier transaction isolation, experiment cleanup/admission, semantic native
+contradiction identity and adjacent scheduler/teardown qualification.
+
 [Remaining December 2 close observations](dec02-close-observation-repairs.md)
 records the shared revision lock, deferred-verification readiness handoff,
 ACK-only delivery gap, health renewal and whole-host memory investigation.

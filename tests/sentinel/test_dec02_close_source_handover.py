@@ -15,7 +15,11 @@ WITNESS = Path(__file__).resolve().parents[1]/'fixtures/dec02-close-source-witne
 def test_close_edge_is_complete_and_preserves_every_retained_inventory():
     profile = basis._profile()
     previous = profile['retained_predecessors'][BASE]['files']
-    actual = admission._source_files(basis.PROFILE.parent)
+    # Preserve this earlier close campaign's own source scope. The current
+    # complete successor must authenticate before recovering that exact view.
+    current = admission._source_files(basis.PROFILE.parent)
+    actual = profile['retained_predecessors']['53780fbdb64dc6ef0907d9739784105c4d2fa57b']['files']
+    assert basis.predecessor_view(current, previous=actual) == actual
     witness = json.loads(WITNESS.read_bytes())
     assert len(previous) == 540 and len(actual) == 542
     assert set(actual)-set(previous) == set(witness['added'])
@@ -23,7 +27,7 @@ def test_close_edge_is_complete_and_preserves_every_retained_inventory():
         *witness['added'], *witness['modules'], 'url_selected_source_basis.py'}
     assert witness['source_sha256'] == admission.source_closure(previous) == (
         '08743a49eb0a989c25899d98e9e2d57f88f3c3bd68e64be805536cd1361febf5')
-    assert basis.predecessor_view(actual, previous=previous) == previous
+    assert basis.predecessor_view(current, previous=previous) == previous
     for revision, record in profile['retained_predecessors'].items():
         assert (len(record['files']),admission.source_closure(record['files'])) == basis.RETAINED_PREDECESSORS[revision]
     assert economic_manifest.identity(schema='sentinel.close-repair-economic-proof/1')['sha256'] == (

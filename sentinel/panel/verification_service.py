@@ -553,8 +553,11 @@ def _refresh_readers(conn, readers, database_url, owner_id, previous, stopped, d
                             and (reader.completed is not None
                                  or reader.deferred_from_subject is not None)):
                         try:
-                            hint = shadow_admission_wait.observe(
-                                conn, database_url, previous[scope], now=now)
+                            # An optional SQL refusal must not abort the outer
+                            # snapshot before the mandatory reserve reads.
+                            with conn.transaction():
+                                hint = shadow_admission_wait.observe(
+                                    conn, database_url, previous[scope], now=now)
                         except Exception:
                             hint = None
                         if hint is not None:

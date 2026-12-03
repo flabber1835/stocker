@@ -3,9 +3,11 @@ from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 import inspect
 import json
+import textwrap
 from threading import Event
 import time
 
+import psycopg
 import pytest
 
 from sentinel import local_paper, rolling_authority, snapshot_scan_admission
@@ -293,6 +295,128 @@ def test_service_starts_ordinary_scan_when_wait_unavailable(close, monkeypatch, 
         slot.release()
     if reader.pending is not None:
         reader.pending.join(3)
+
+
+def _exercise_optional_probe(conn, monkeypatch, fault):
+    """Keep native reserve SQL and snapshot/session ownership after real SQL errors."""
+    from sentinel import schema
+    from sentinel.panel import attempt_store
+    from psycopg.pq import TransactionStatus
+
+    schema.ensure_schema(conn)
+    conn.execute('CREATE TABLE optional_hint_snapshot(value integer NOT NULL)')
+    conn.execute('INSERT INTO optional_hint_snapshot VALUES (1)')
+    conn.execute('CREATE TABLE optional_hint_locked(value integer)')
+    conn.execute("SET statement_timeout='2s'")
+    conn.execute("SET lock_timeout='2s'")
+    conn.execute('SELECT pg_advisory_lock(%s,%s)', verification_service.OWNER_LOCK)
+    conn.commit()
+    blocker = psycopg.connect(conn.info.dsn)
+    if fault == 'lock_timeout':
+        blocker.execute('LOCK TABLE optional_hint_locked IN ACCESS EXCLUSIVE MODE')
+    monkeypatch.setattr(local_paper, 'enabled', lambda: True)
+    monkeypatch.setattr(snapshot_scan_admission, 'occupied', lambda _conn: False)
+    monkeypatch.setattr(verification_service, 'snapshot', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(attempt_store, 'publish_owned', lambda *_args, **_kwargs: False)
+    started = Event()
+    errors, reserves = [], []
+    backend = conn.info.backend_pid
+    def unavailable_probe(probe, *_args, **_kwargs):
+        assert probe.info.backend_pid == backend
+        assert probe.execute('SHOW transaction_read_only').fetchone() == ('on',)
+        assert probe.execute('SELECT value FROM optional_hint_snapshot').fetchone() == (1,)
+        with psycopg.connect(conn.info.dsn) as writer:
+            writer.execute('UPDATE optional_hint_snapshot SET value=2')
+        try:
+            if fault == 'statement_timeout':
+                probe.execute("SET LOCAL statement_timeout='20ms'")
+                probe.execute('SELECT pg_sleep(.1)')
+            elif fault == 'lock_timeout':
+                probe.execute("SET LOCAL lock_timeout='20ms'")
+                probe.execute('SELECT value FROM optional_hint_locked')
+            elif fault == 'malformed':
+                raise ValueError('signed admission hint malformed')
+        except psycopg.Error as exc:
+            errors.append(exc.sqlstate)
+            raise
+        return None
+    monkeypatch.setattr(shadow_admission_wait, 'observe', unavailable_probe)
+    for name in ('_opening_scan_reserve', '_closing_scan_reserve'):
+        original = getattr(verification_service, name)
+        def native_reserve(probe, now, *, _name=name, _original=original):
+            assert probe.info.backend_pid == backend
+            assert probe.execute('SHOW transaction_read_only').fetchone() == ('on',)
+            assert probe.info.transaction_status == TransactionStatus.INTRANS
+            assert probe.execute('SHOW statement_timeout').fetchone() == ('2s',)
+            assert probe.execute('SHOW lock_timeout').fetchone() == ('2s',)
+            # Rolling back the optional savepoint must not replace the coherent
+            # outer snapshot with the independently committed successor.
+            assert probe.execute('SELECT value FROM optional_hint_snapshot').fetchone() == (1,)
+            reserves.append(_name)
+            if fault == 'required_sql' and _name == '_opening_scan_reserve':
+                probe.execute("SET LOCAL statement_timeout='20ms'")
+                probe.execute('SELECT pg_sleep(.1)')
+            return _original(probe, now)
+        monkeypatch.setattr(verification_service, name, native_reserve)
+    instant = datetime.now(timezone.utc)
+    rows = [model.Row(key, key, 'prior verified observation', model.OK)
+            for key in read_projection.SHADOW_KEYS]
+    def scan(*_args, **_kwargs):
+        started.set()
+        return rows, {}, [], []
+    reader = authority_reader.Reader(
+        wall_clock=lambda: instant, clock=time.monotonic,
+        evidence_reader=lambda *_: '2'*64,
+        key_factory=lambda _url, _paper, key: key,
+        runner=scan, expected_keys=read_projection.SHADOW_KEYS,
+        execution_slot=verification_service._ObserverSlot())
+    reader.configuration = '1'*64
+    reader.completed = rows, [], instant-timedelta(seconds=100)
+    try:
+        verification_service._refresh_readers(conn, {'SHADOW': reader}, conn.info.dsn,
+            'private-owner', {'SHADOW': ('prior-receipt', 'prior-signature')},
+            Event(), time.monotonic()+10)
+        assert started.wait(3), 'ordinary verification never started'
+        assert reader.attempt_id is not None and reader.deferred_until is None
+        assert reserves == ['_opening_scan_reserve', '_closing_scan_reserve']
+        assert errors == ({'statement_timeout': ['57014'], 'lock_timeout': ['55P03']}.get(fault, []))
+        assert conn.execute('SELECT value FROM optional_hint_snapshot').fetchone() == (2,)
+        with psycopg.connect(conn.info.dsn) as contender:
+            assert contender.execute('SELECT pg_try_advisory_lock(%s,%s)',
+                                     verification_service.OWNER_LOCK).fetchone() == (False,)
+        assert conn.info.backend_pid == backend
+    finally:
+        if reader.pending is not None:
+            reader.pending.join(3)
+        conn.rollback()
+        conn.execute('SELECT pg_advisory_unlock(%s,%s)', verification_service.OWNER_LOCK)
+        conn.commit()
+        blocker.close()
+
+
+@pytest.mark.parametrize('fault', ['statement_timeout', 'lock_timeout', 'malformed', 'unavailable'])
+def test_optional_hint_failures_preserve_snapshot_and_start_scan(conn, monkeypatch, fault):
+    _exercise_optional_probe(conn, monkeypatch, fault)
+
+
+def test_optional_hint_savepoint_removal_reproduces_aborted_transaction(conn, monkeypatch):
+    original = textwrap.dedent(inspect.getsource(verification_service._refresh_readers))
+    protected = ('                            with conn.transaction():\n'
+                 '                                hint = shadow_admission_wait.observe(\n'
+                 '                                    conn, database_url, previous[scope], now=now)')
+    assert original.count(protected) == 1
+    namespace = dict(vars(verification_service))
+    exec(original.replace(protected,
+        '                            hint = shadow_admission_wait.observe(\n'
+        '                                conn, database_url, previous[scope], now=now)'), namespace)
+    monkeypatch.setattr(verification_service, '_refresh_readers', namespace['_refresh_readers'])
+    with pytest.raises(psycopg.errors.InFailedSqlTransaction):
+        _exercise_optional_probe(conn, monkeypatch, 'statement_timeout')
+
+
+def test_optional_hint_guard_keeps_mandatory_reserve_sql_failure_visible(conn, monkeypatch):
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        _exercise_optional_probe(conn, monkeypatch, 'required_sql')
 
 
 def test_unrelated_cursor_guard_removal_is_caught(close):

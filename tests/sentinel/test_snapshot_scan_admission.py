@@ -2,12 +2,82 @@
 from threading import Event,Thread
 from contextlib import nullcontext
 import time
+import select
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import psycopg
 import pytest
 
 from sentinel import committed_read, snapshot_scan_admission as gate
 from tests.sentinel.test_rolling_snapshot_publisher import pg  # noqa: F401
+
+
+def test_due_prewarm_kill_does_not_bypass_a_slow_backend_or_restart_reader(pg, monkeypatch):
+    """A killed client can leave its real PostgreSQL query alive until completion."""
+    from sentinel import opening_prewarm
+
+    child_source = '''
+import sys
+import psycopg
+from sentinel import snapshot_scan_admission as gate
+with psycopg.connect(sys.argv[1]) as conn:
+    with gate.discretionary(), gate.admitted(conn):
+        print(conn.info.backend_pid, flush=True)
+        conn.execute('SELECT pg_sleep(3)')
+'''
+    child = subprocess.Popen([sys.executable, '-B', '-c', child_source, pg.sync_dsn],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    now = datetime.now(timezone.utc)
+    cycle = SimpleNamespace(state=SimpleNamespace(value='WAITING_OPEN'),
+        historical_state_only=False, plan_id='same-plan', cycle_id='same-cycle',
+        control_generation=1, plan_fingerprint='same-fingerprint',
+        execute_at=now + timedelta(seconds=1))
+    runtime = SimpleNamespace(_opening_warm_process=child, _operational_source_only=True,
+        _dual_run_enabled=True, service=SimpleNamespace(_idle_cycle_proof=('owned', cycle)))
+    with psycopg.connect(pg.sync_dsn) as observer, psycopg.connect(pg.sync_dsn) as foreground:
+        try:
+            assert select.select([child.stdout], [], [], 8)[0], 'private reader did not start'
+            backend = int(child.stdout.readline())
+            deadline = time.monotonic() + 5
+            while True:
+                state = observer.execute('SELECT wait_event FROM pg_stat_activity WHERE pid=%s',
+                                         (backend,)).fetchone()
+                observer.rollback()
+                if state == ('PgSleep',):
+                    break
+                assert time.monotonic() < deadline, 'private backend never entered its query'
+                time.sleep(.01)
+            assert gate.occupied(foreground)
+            foreground.rollback()
+            # stop() must only signal/poll. Waiting for this optional child would
+            # put its kernel/backend teardown on the due financial callback.
+            original_wait = child.wait
+            with monkeypatch.context() as patch:
+                patch.setattr(child, 'wait', lambda *_a, **_k: pytest.fail('blocked due handoff'))
+                opening_prewarm.stop(runtime)
+                patch.setattr(opening_prewarm.subprocess, 'Popen',
+                    lambda *_a, **_k: pytest.fail('started a second due reader'))
+                opening_prewarm.start(runtime, now)
+            original_wait(timeout=5)
+            # The original bounded financial admission still refuses while a
+            # dying reader's backend owns the resource; it does not borrow it.
+            with pytest.raises((psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable)):
+                with gate.admitted(foreground, wait_seconds=.05):
+                    pytest.fail('foreground bypassed an occupied snapshot resource')
+            assert foreground.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+            with gate.admitted(foreground, wait_seconds=5):
+                assert foreground.execute('SELECT 1').fetchone() == (1,)
+            assert cycle.execute_at == now + timedelta(seconds=1)
+            assert cycle.plan_id == 'same-plan' and cycle.control_generation == 1
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+            child.stdout.close()
+            child.stderr.close()
 
 
 def test_native_admission_serializes_and_acquires_snapshot_after_wait(pg):
