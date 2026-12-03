@@ -128,3 +128,29 @@ forbidden. Parent observation must report an exited owned worker immediately
 instead of spending its unchanged observation budget waiting for impossible
 progress. Preserve exact PID/start identity, UNKNOWN recovery, lease takeover,
 the original future execution wake and one-POST assertions.
+
+### Generated inputs across both authority observer processes
+
+The `051` campaign (`47059672469`) reached the real private provider with whole
+workers A and B, then timed out waiting for B's partial-fill recovery after the
+provider reconnected. Retain the failure. Its provider trace contains no later
+GET and no OOM; the final control/cycle rows were not captured. Source tracing
+found that only the callback authority observer received the disposable public
+roots and generated financial clock. The supported service's separate spawned
+idle observer used default roots and actual financial time. A refusal there can
+carry a current subject and block the cycle while its worker remains alive;
+that explains the symptoms but is not an observed final database verdict.
+
+Supply the same explicit generated public-root file and the financial clock's
+current instant to both real observer entrypoints. Capture the idle observer's
+instant when its original constructor is called, after setup advances business
+time, using a module-level picklable wrapper. Keep the original observer class,
+spawn, shared progress, fences, SQL, leases, host/PostgreSQL/skew clocks and
+monotonic budgets intact. Never replace an observer's verdict, disable control
+wakes, patch recovery's host datetime, or rehabilitate invalid/expired authority.
+Both wrappers must still parse the real supplied roots and execute the original
+authority validator. Add negative input/expiry checks and a removed-handoff
+falsifier. On failure, retain a bounded read-only snapshot of control, cycle and
+instance scheduling fields before the existing private-control cleanup fences
+the test database; failure to collect that diagnostic cannot mask the primary
+failure. Keep financial books, account/order payloads and secrets out of it.

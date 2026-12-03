@@ -9,6 +9,7 @@ callback, provider, exchange-session or live-money qualification.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
@@ -55,10 +56,23 @@ def _observe_with_generated_authority_inputs(roots_file, business_now, *args):
         return automation_runtime._observe_callback_authority(*args)
 
 
+def _observe_idle_with_generated_authority_inputs(roots_file, business_now, *args):
+    """Carry only the declared financial inputs into the real idle reader."""
+    from sentinel.authority import validation
+
+    parse_roots = validation.load_trust_roots
+    with pytest.MonkeyPatch.context() as inputs:
+        inputs.setattr(validation, 'load_trust_roots', lambda _path=None: parse_roots(roots_file))
+        BusinessClock(business_now).install(inputs)
+        return automation_runtime._observe_idle_control_authority(*args)
+
+
 def _install_spawned_observer_inputs(monkeypatch, *, roots_file, clock):
     from sentinel import supervisor_io
+    from sentinel.automation import idle_authority
 
     run_observer = supervisor_io.run
+    observer_type = idle_authority.IdleAuthorityObserver
 
     def run(function, *args, **kwargs):
         if function is automation_runtime._observe_callback_authority:
@@ -67,6 +81,44 @@ def _install_spawned_observer_inputs(monkeypatch, *, roots_file, clock):
         return run_observer(function, *args, **kwargs)
 
     monkeypatch.setattr(supervisor_io, 'run', run)
+
+    def idle_observer(function, *args):
+        if function is automation_runtime._observe_idle_control_authority:
+            function = partial(_observe_idle_with_generated_authority_inputs, roots_file, clock.now())
+        return observer_type(function, *args)
+
+    monkeypatch.setattr(idle_authority, 'IdleAuthorityObserver', idle_observer)
+
+
+@contextmanager
+def _retain_private_scheduling_failure(conn):
+    """Observe the original failure before the private control is withdrawn."""
+    try:
+        yield
+    except BaseException:
+        evidence = {}
+        try:
+            conn.rollback()
+            with conn.transaction():
+                conn.execute("SET LOCAL statement_timeout='1000ms'")
+                conn.execute("SET LOCAL lock_timeout='250ms'")
+                evidence['control'] = conn.execute(
+                    "SELECT generation,enabled,kill_switch_engaged,authority_verdict,clock_timestamp() "
+                    "FROM sentinel_automation_control WHERE id=1").fetchone()
+                evidence['cycles'] = conn.execute(
+                    "SELECT state,next_wake_at,left(failure_code,128),left(failure_detail,1024),"
+                    "left(diagnostic->>'retry_phase',64),left(diagnostic->>'control_poll_failure',64),last_fence_token "
+                    "FROM sentinel_automation_cycles ORDER BY updated_at DESC LIMIT 3").fetchall()
+                evidence['instances'] = conn.execute(
+                    "SELECT left(instance_id,200),left(state,64),heartbeat_at,next_wake_at,callback_started_at,callback_deadline_at "
+                    "FROM sentinel_automation_service_instances ORDER BY updated_at DESC LIMIT 4").fetchall()
+        except BaseException as exc:
+            evidence['diagnostic_failure'] = type(exc).__name__
+        try:
+            print('PRIVATE_SERVICE_SCHEDULING_FAILURE=' + json.dumps(evidence, default=str, sort_keys=True), flush=True)
+        except BaseException:
+            pass
+        raise
 
 
 def _activity_reads(snapshot):
@@ -115,7 +167,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             account=bound.broker_account_id, cash='50000', assets=assets,
             window=lambda: (timing.execution_open_at, timing.execution_close_at),
             forbid_quotes=True, marketable_limit_fills=True) as (provider, provider_pid), \
-            fenced_private_control(dsn, provider) as owned:
+            fenced_private_control(dsn, provider) as owned, _retain_private_scheduling_failure(conn):
 
         def factory(holder):
             transport = ServiceProxyTransport(provider, worker_pid=os.getpid())

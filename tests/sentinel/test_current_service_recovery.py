@@ -22,6 +22,131 @@ from tests.support.current_service_faults import assert_owned_worker
 from tests.support import current_service_faults as worker_fixture
 
 
+def test_both_spawned_authority_observers_receive_latest_generated_inputs(monkeypatch):
+    from functools import partial
+    import pickle
+    from sentinel import automation_runtime, supervisor_io
+    from sentinel.automation import idle_authority
+    from tests.support.current_workflow_clock import BusinessClock
+    from tools import current_session_service_recovery as scenario
+
+    constructed, supervised = [], []
+    marker = object()
+    def original_observer(function, *args):
+        constructed.append((function, args))
+        return marker
+    def original_run(function, *args, **kwargs):
+        supervised.append((function, args, kwargs))
+        return marker
+    monkeypatch.setattr(idle_authority, 'IdleAuthorityObserver', original_observer)
+    monkeypatch.setattr(supervisor_io, 'run', original_run)
+    clock = BusinessClock(datetime(2026, 12, 3, 14, 29, tzinfo=timezone.utc))
+    roots = Path('/private/generated-public-roots.json')
+    scenario._install_spawned_observer_inputs(monkeypatch, roots_file=roots, clock=clock)
+    clock.instant += timedelta(minutes=2)
+    original_args = (object(), object(), object())
+    assert idle_authority.IdleAuthorityObserver(
+        automation_runtime._observe_idle_control_authority, *original_args) is marker
+    function, args = constructed.pop()
+    assert isinstance(function, partial), 'idle observer missing generated input handoff'
+    assert function.func is scenario._observe_idle_with_generated_authority_inputs
+    assert function.args == (roots, clock.now()) and args == original_args
+    # Only the explicit portable inputs cross spawn, not BusinessClock's local class.
+    unpickled = pickle.loads(pickle.dumps(function))
+    assert unpickled.func is function.func and unpickled.args == function.args
+    assert supervisor_io.run(automation_runtime._observe_callback_authority, *original_args,
+        start_method='spawn', timeout=2) is marker
+    callback, args, options = supervised.pop()
+    assert callback.func is scenario._observe_with_generated_authority_inputs
+    assert callback.args == (roots, clock.now()) and args == original_args
+    assert options == {'start_method': 'spawn', 'timeout': 2}
+    unrelated = lambda: None
+    assert idle_authority.IdleAuthorityObserver(unrelated, *original_args) is marker
+    assert constructed.pop() == (unrelated, original_args)
+
+
+@pytest.mark.parametrize('observer', ['callback', 'idle'])
+@pytest.mark.parametrize('case', ['valid', 'invalid_roots', 'expired'])
+def test_generated_observer_inputs_preserve_real_root_and_expiry_validation(tmp_path, monkeypatch, observer, case):
+    import base64
+    from sentinel import authority, automation_recovery, automation_runtime
+    from sentinel.authority import validation
+    from tests.sentinel.test_signed_authority import KEY_ID, NOW, PUBLIC, claims, signed
+    from tools import current_session_service_recovery as scenario
+
+    roots = tmp_path/'generated-public-roots.json'
+    roots.write_bytes(authority.canonical_json_bytes(dict(
+        schema='sentinel.ed25519_trust_roots/1', roots=[dict(
+            key_id=KEY_ID, algorithm='Ed25519', public_key=base64.urlsafe_b64encode(PUBLIC).rstrip(b'=').decode(),
+            status='ACTIVE', not_before='2020-01-01T00:00:00Z', not_after='2030-01-01T00:00:00Z')])) + b'\n')
+    if case == 'invalid_roots':
+        roots.write_text('{}')
+    instant = NOW + timedelta(days=10 if case == 'expired' else 0)
+    certificate = signed(claims())
+    original_roots = validation.load_trust_roots
+    original_clock = automation_runtime.datetime
+    passed = []
+    arguments = (object(), object(), object(), object(), object())
+    def actual_validator(*args):
+        assert args == arguments
+        assert automation_recovery.datetime is datetime, 'real recovery host time was replaced'
+        assert automation_runtime.datetime.now(timezone.utc) == instant
+        passed.append(True)
+        return validation.verify_signed_certificate(certificate)
+    target = ('_observe_callback_authority' if observer == 'callback' else '_observe_idle_control_authority')
+    monkeypatch.setattr(automation_runtime, target, actual_validator)
+    wrapper = (scenario._observe_with_generated_authority_inputs if observer == 'callback'
+               else scenario._observe_idle_with_generated_authority_inputs)
+    if case == 'valid':
+        assert wrapper(roots, instant, *arguments).key_id == KEY_ID
+    else:
+        with pytest.raises(authority.AuthorityRefused, match='expired' if case == 'expired' else None):
+            wrapper(roots, instant, *arguments)
+    assert passed == [True]
+    assert validation.load_trust_roots is original_roots and automation_runtime.datetime is original_clock
+    assert automation_recovery.datetime is datetime
+
+
+def test_removed_idle_observer_input_handoff_is_detected(monkeypatch):
+    from tools import current_session_service_recovery as scenario
+    source = inspect.getsource(scenario._install_spawned_observer_inputs)
+    needle = "monkeypatch.setattr(idle_authority, 'IdleAuthorityObserver', idle_observer)"
+    assert source.count(needle) == 1
+    namespace = dict(vars(scenario))
+    exec(source.replace(needle, 'pass'), namespace)
+    monkeypatch.setattr(scenario, '_install_spawned_observer_inputs', namespace['_install_spawned_observer_inputs'])
+    with pytest.raises(AssertionError, match='idle observer missing generated input handoff'):
+        test_both_spawned_authority_observers_receive_latest_generated_inputs(monkeypatch)
+
+
+@pytest.mark.parametrize('available', [False, True])
+def test_private_failure_diagnostic_is_bounded_and_preserves_original_failure(monkeypatch, capsys, available):
+    from contextlib import nullcontext
+    from tools import current_session_service_recovery as scenario
+    queries = []
+    def rollback():
+        if not available:
+            raise OSError('private diagnostic connection lost')
+    def execute(sql):
+        queries.append(sql)
+        return SimpleNamespace(fetchone=lambda: ('CONTROL',), fetchall=lambda: [('SCHEDULING',)])
+    conn = SimpleNamespace(rollback=rollback, transaction=nullcontext, execute=execute)
+    primary = RuntimeError('original scenario failure')
+    with pytest.raises(RuntimeError) as found:
+        with scenario._retain_private_scheduling_failure(conn):
+            raise primary
+    assert found.value is primary
+    diagnostic = capsys.readouterr().out
+    assert diagnostic.startswith('PRIVATE_SERVICE_SCHEDULING_FAILURE=')
+    if available:
+        assert len(queries) == 5
+        assert queries[:2] == ["SET LOCAL statement_timeout='1000ms'", "SET LOCAL lock_timeout='250ms'"]
+        assert any('LIMIT 3' in sql for sql in queries) and any('LIMIT 4' in sql for sql in queries)
+        assert all('sentinel_commands' not in sql and 'sentinel_fills' not in sql for sql in queries)
+    else:
+        assert not queries and 'OSError' in diagnostic
+
+
 @pytest.mark.parametrize("service", [False, True])
 def test_private_broker_proxies_stream_and_close_finite_activity_responses(service):
     from tests.support.current_service_faults import ServiceProxyTransport
