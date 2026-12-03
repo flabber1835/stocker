@@ -31,7 +31,7 @@ PRESENTATION_COMPONENTS = ('sentinel.panel.review_schema',
                            'sentinel.automation.notification_completion')
 # Access paths have independent installation witnesses; never re-sign the
 # original immutable operational contracts map to add one.
-ACCESS_PATH_COMPONENTS = ('sentinel.checkpoint_lineage_access',)
+ACCESS_PATH_COMPONENTS = ('sentinel.checkpoint_lineage_access', 'sentinel.panel.revision_commit')
 _LOCK = (1397706832, 1330660145)
 _FUNCTION = 'sentinel_operational_installation_guard'
 _TRIGGER = 'sentinel_operational_installation_guard'
@@ -217,7 +217,16 @@ def legacy_catalog(conn, catalog):
     filtered_indexes = {
         name: {key: value for key, value in values.items() if (name, key) not in excluded_indexes}
         for name, values in indexes.items() if name not in excluded_tables}
-    return (*(without_extensions(item) for item in (relations, columns, constraints)),
+    # Constraint triggers also create pg_constraint entries on the original
+    # source tables. Hide only the four exact, already authenticated replacements.
+    from sentinel.panel import revision_commit
+    commit_constraints = ({(table, 'op_commit_' + table.removeprefix('sentinel_'))
+                           for table, _ in revision_commit.REPLACED}
+                          if revision_commit in optional_present else set())
+    filtered_constraints = {name: [value for value in values
+        if (name, value[0]) not in commit_constraints] for name,values in constraints.items()
+        if name not in excluded_tables}
+    return (without_extensions(relations), without_extensions(columns), filtered_constraints,
             filtered_indexes, filtered_triggers)
 
 

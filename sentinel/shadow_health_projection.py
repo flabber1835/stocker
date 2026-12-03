@@ -188,6 +188,8 @@ def publish(config, result, conn):
         runtime_authority_sha256=result['runtime_authority_sha256'],
         **_calendar_bounds(value.session)).model_dump()
     _write({'projection': payload, 'hmac_sha256': _signature(payload)}, path())
+    from sentinel import shadow_health_renewal
+    shadow_health_renewal.retire(path())
 
 
 class ProjectionRenewalRequired(ValueError):

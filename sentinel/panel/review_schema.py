@@ -73,3 +73,6 @@ def install_quiescent(conn):
                 raise operational_schema.OperationalSchemaRefused('DASHBOARD_INSTALL_REQUIRES_FENCE')
             from sentinel.panel import review_migration
             review_migration.install(conn)
+            original = operational_schema.installation(conn, required=False)
+            if original is not None:
+                operational_schema._install_access_paths(conn, original)

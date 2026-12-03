@@ -654,6 +654,16 @@ def _health_snapshot(max_age_seconds, config, *, financial=True):
             return 0  # Recovering worker is live; financial admission stays red.
         return _health_failure('FINANCIAL_PENDING', f"REFUSED: shadow financial readiness pending: {exc}", exc)
     except shadow_health_projection.ProjectionRenewalRequired as exc:
+        if exc.binding == 'inventory' and owner is not None:
+            from sentinel import shadow_health_renewal
+            target = LATCH_FILE.with_name('shadow-health-projection.json')
+            if shadow_health_renewal.pending(resolved, owner=owner, target=target):
+                after = _close_worker(resolved)
+                if (after and all(after[key] == owner[key] for key in
+                        ('incarnation', 'attempt_id', 'live_worker', 'armed_at'))
+                        and after['observed_at'] >= owner['observed_at']
+                        and datetime.now(timezone.utc) < after['worker_deadline'] <= owner['worker_deadline']):
+                    return 0
         cause = {'inventory': 'INVENTORY_CHANGED', 'config': 'CONFIG_CHANGED'}.get(exc.binding, 'HINT_RENEWAL')
         return _health_failure(cause, f"REFUSED: shadow frontier health failed: {type(exc).__name__}: {exc}", exc)
     except Exception as exc:  # structural corruption still fails health closed

@@ -107,6 +107,19 @@ def test_first_runtime_approval_is_signed_bound_and_idempotent(conn, published):
         assert conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0] == 0
 
 
+def test_auxiliary_handoff_runs_only_after_the_two_durable_commits(conn, published):
+    from psycopg.pq import TransactionStatus
+    commits = []
+    def committed():
+        assert conn.info.transaction_status == TransactionStatus.IDLE
+        commits.append(True)
+    result = runtime.advance(conn, through='2026-09-14', observation_id=OBS,
+        starting_cash=100_000, committed=committed)
+    assert commits == [True, True]
+    assert result.verification == shadow.VERIFIED and result.shadow_verdict == shadow.SHADOW_GO
+    assert status(conn).state.state_hash == result.state.state_hash
+
+
 def test_new_attestation_persists_its_already_measured_readiness(conn, published, monkeypatch):
     from sentinel.feed import readers, readiness
     monkeypatch.setattr(readiness, 'check_readiness', lambda *_a, **_kw:

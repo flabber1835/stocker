@@ -65,6 +65,8 @@ class Host:
         argv=list(argv)
         owned_name=None
         if argv[:2]==['docker','run']:
+            from .memory import container_budget
+            self.admit_memory(container_budget(argv), operation='disposable-container')
             owned_name='sentinel-delivery-probe-'+uuid.uuid4().hex
             argv[2:2]=['--name',owned_name,'--label',
                 'sentinel.local-delivery.request='+digest(self.request)]
@@ -102,6 +104,14 @@ class Host:
                 except DeliveryRefused as secondary:raise secondary from primary
             raise primary
         return result
+
+    def admit_memory(self, budget, *, operation):
+        from . import memory
+        evidence = memory.observe()
+        atomic_json(self.operation_dir/('memory-admission-'+uuid.uuid4().hex+'.json'),
+                    dict(operation=operation, budget_bytes=budget,
+                         reserve_bytes=memory.RESERVE_BYTES, observed_at=time.time(), **evidence))
+        memory.require_headroom(budget, evidence)
 
     def _cleanup_owned(self, name, *, image=None):
         deadline=time.monotonic()+15

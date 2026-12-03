@@ -184,6 +184,9 @@ def fake_host(inputs):
             assert name in host_module.COMPOSE
             self.calls.append(('immutable-compose',OLD,name))
             return inputs.files[name].encode()
+        def admit_memory(self, budget, *, operation):
+            assert budget == 384*1024**2 and operation == 'source-only-build'
+            self.memory_checked = True
         @contextmanager
         def owned(self):
             self.calls.append('lock')
@@ -243,6 +246,16 @@ def test_offline_build_has_only_exact_tracked_runtime_source_and_retained_eviden
     assert host.calls[0]=='lock' and host.calls[-1]=='unlock'
     with pytest.raises(model.DeliveryRefused,match='ALREADY_STARTED'):
         run_build(inputs,monkeypatch)
+
+
+def test_source_build_memory_refusal_precedes_build_started_record(inputs,monkeypatch):
+    class PressureHost(fake_host(inputs)):
+        def admit_memory(self,budget,*,operation):
+            raise model.DeliveryRefused('ADDITIONAL_WORK_WINDOWS_MEMORY_PRESSURE')
+    with pytest.raises(model.DeliveryRefused,match='WINDOWS_MEMORY_PRESSURE'):
+        run_build(inputs,monkeypatch,host_type=PressureHost)
+    assert not (inputs.folder/'build-started.json').exists()
+    assert not (inputs.folder/'build.log').exists()
 
 
 @pytest.mark.parametrize('drift',['strategy','wealth'])

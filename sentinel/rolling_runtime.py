@@ -305,7 +305,7 @@ def observe_status(conn, *, observation_id, starting_cash, observe_handoff=None)
     return _verified_result(classified)
 
 
-def advance(conn, *, through, observation_id, starting_cash, prepared_binding=None):
+def advance(conn, *, through, observation_id, starting_cash, prepared_binding=None, committed=None):
     """Pin publication and behavioral ownership through both durable commits."""
     try:
         inputs.require_schemas(conn)
@@ -339,6 +339,8 @@ def advance(conn, *, through, observation_id, starting_cash, prepared_binding=No
                             pub=pub, binding=binding, context=context)
                 # Every path reaching here has a durable checkpoint. This clock
                 # sample happens strictly after that commit or restart read.
+                if committed is not None:
+                    committed()
                 completed = initial._timing(conn, through)
                 # Loading a retained predecessor binds its book provenance.
                 # Re-read the process identity after a policy transition so the
@@ -370,6 +372,8 @@ def advance(conn, *, through, observation_id, starting_cash, prepared_binding=No
                 readiness.save_snapshot(
                     conn, readers.bound_readiness(pub, report), commit=False)
                 conn.commit()
+                if committed is not None:
+                    committed()
                 return _result(candidate, value)
     except BaseException:
         conn.rollback()
@@ -467,8 +471,20 @@ def service_advance(conn, *, through, observation_id, starting_cash, acquisition
     # the second attempt consumes only the exact newly published correction.
     def commit(prepared_binding):
         with journal.writer_lock(conn):
+            def committed():
+                import os, sys
+                if os.environ.get('SENTINEL_FEED_SERVICE_MODE') != 'SHADOW':
+                    return
+                try:
+                    from sentinel import shadow_health_renewal, shadow_service, shadow_supervisor
+                    config = shadow_service.ShadowServiceConfig.from_env()
+                    shadow_health_renewal.publish(config, conn, session=through,
+                        owner=shadow_supervisor._close_worker(config))
+                except Exception as exc:
+                    print('WARNING: shadow health renewal handoff unavailable: ' +
+                          type(exc).__name__, file=sys.stderr, flush=True)
             result = advance(conn, through=through, observation_id=observation_id,
-                             starting_cash=starting_cash, prepared_binding=prepared_binding)
+                             starting_cash=starting_cash, prepared_binding=prepared_binding, committed=committed)
             import os, sys
             if os.environ.get('SENTINEL_FEED_SERVICE_MODE') == 'SHADOW':
                 try:

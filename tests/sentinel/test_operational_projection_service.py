@@ -325,6 +325,12 @@ def test_ack_composition_refuses_other_changes(operational, monkeypatch, fault):
     review.Recorder().acknowledge(original, conn.info.dsn, original.operator_review.token,
         actor='private qualifier',
         snapshot_guard=lambda c, p: producer.guard_acknowledgement(c, p, conn.info.dsn))
+    if fault == 'notification':
+        # ACK of the original delivered notice is now a pure metadata handoff.
+        # A newly arrived, unseen notice must still withdraw that reuse.
+        conn.execute("INSERT INTO sentinel_alert_outbox(alert_id,idempotency_key,schema_version,"
+            "event_type,severity,payload,state,max_attempts) VALUES (%s,'private-new',1,'TRIAL_NOT_VERIFIED',"
+            "'CRITICAL','{}','DELIVERED',3)", ('b'*64,))
     key, now = review_store.scope(conn), review_store.database_now(conn)
     current = review_store._read_state(conn, key, now)
     if fault == 'new_event':
@@ -358,7 +364,10 @@ def test_ack_composition_refuses_other_changes(operational, monkeypatch, fault):
         if fault == 'notification':
             publish(operational)
             refreshed = producer.read(conn.info.dsn, display=True)
-            assert refreshed.observation_current and refreshed.operator_review.status == 'CLEAN'
+            assert refreshed.observation_current and refreshed.operator_review.status == 'REVIEW'
+            assert conn.execute('SELECT ack_state FROM sentinel_alert_outbox WHERE alert_id=%s',
+                                ('b'*64,)).fetchone() == ('UNACKNOWLEDGED',)
+            conn.rollback()
 
 
 def test_background_failure_and_recovery_record_once_without_any_http(operational):

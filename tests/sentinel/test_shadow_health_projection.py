@@ -286,7 +286,10 @@ def test_canonical_worker_publishes_projection_and_io_failure_does_not_change_bo
     monkeypatch.setattr(shadow_service.ShadowServiceConfig,'from_env',lambda:config)
     actual=shadow_recovery.advance_once
     monkeypatch.setattr(shadow_worker,'advance_once',lambda value:actual(value,now=init._now(conn)))
+    from sentinel import shadow_health_renewal
+    shadow_health_renewal._path(health.path()).write_text('{')
     assert shadow_worker.main()==0
+    assert not shadow_health_renewal._path(health.path()).exists()
     assert health.health(config,fallback=forbidden)['service_health']=='HEALTHY_ATTESTED'
     before=rolling_runtime.status(conn,observation_id=OBS,starting_cash=50000).to_dict()
     conn.rollback()

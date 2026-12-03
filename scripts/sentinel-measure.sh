@@ -24,7 +24,8 @@
 #                            with control codes, so a tee'd log is unreadable
 #                            and unparseable, and the first frame's CPU figure
 #                            is meaningless anyway
-# /proc/meminfo              host MemAvailable. A container inside its limit on
+# /proc/meminfo              Linux MemAvailable (guest only under WSL).
+#                            A container inside its limit on
 #                            a host that is swapping is not a passing envelope
 # pg_stat_database           temp_bytes. The corpus sort spills, and a spill is
 #                            invisible to `docker stats` — it is disk, and it is
@@ -189,6 +190,9 @@ echo "${LIMITS_JSON}" | "${HOST_PYTHON}" -m json.tool
 
 # ── the database has to be up BEFORE the baseline ────────────────────────────
 step "bringing up ${DB_SERVICE}"
+"${HOST_PYTHON}" -m scripts.sentinel_local_delivery.memory --limits-json "${LIMITS_JSON}" \
+  --service "${DB_SERVICE}" --output "${ART}/${PHASE}-${STAMP}-database-memory-admission.json" \
+  || die "whole-host memory admission refused the additional database work"
 ${COMPOSE} up -d "${DB_SERVICE}" >/dev/null
 for _ in $(seq 1 60); do
   ${COMPOSE} exec -T "${DB_SERVICE}" pg_isready -U sentinel -h 127.0.0.1 \
@@ -256,6 +260,10 @@ trap 'kill "${SAMPLER}" 2>/dev/null || true' EXIT INT TERM
 
 # ── the phase ────────────────────────────────────────────────────────────────
 step "running: $*"
+MEMORY_ADMISSION="${ART}/${PHASE}-${STAMP}-memory-admission.json"
+"${HOST_PYTHON}" -m scripts.sentinel_local_delivery.memory --limits-json "${LIMITS_JSON}" \
+  --service "$1" --output "${MEMORY_ADMISSION}" \
+  || die "whole-host memory admission refused the measured phase"
 START_EPOCH="$(date +%s)"
 set +e
 # NOT --rm, and that is the fix for a real weakness in the evidence.
@@ -321,10 +329,11 @@ RUNTIME_IMAGE_ID="${RUNTIME_IMAGE_ID}" RUNTIME_REVISION="${RUNTIME_REVISION}" \
 TEST_REPOSITORY="${TEST_REPOSITORY}" TEST_REF="${TEST_REF}" \
 TEST_DIGEST="${SENTINEL_TEST_IMAGE_DIGEST}" \
 TEST_IMAGE_ID="${TEST_IMAGE_ID}" TEST_REVISION="${TEST_REVISION}" \
-SAMPLES="${SAMPLES}" REPORT="${REPORT}" \
+SAMPLES="${SAMPLES}" REPORT="${REPORT}" MEMORY_ADMISSION="${MEMORY_ADMISSION}" \
 "${HOST_PYTHON}" <<'PY'
 import csv, hashlib, json, os, pathlib, sys
 from collections import defaultdict
+from scripts.sentinel_local_delivery.memory import measurement_basis
 
 env = os.environ
 rows = list(csv.DictReader(open(env["SAMPLES"])))
@@ -502,6 +511,7 @@ if report["phase_container"].get("oom_killed"):
 elif any(o.get("oom_killed") for o in report["oom_and_restarts"]):
     report["memory_verdict"] = report["headroom_verdict"] = \
         "OOM KILLED (another container)"
+measurement_basis(report, json.loads(pathlib.Path(env['MEMORY_ADMISSION']).read_bytes()))
 if report["phase_container"].get("image_id") != env["RUNTIME_IMAGE_ID"]:
     report["memory_verdict"] = report["headroom_verdict"] = \
         "REVIEWED IMAGE MISMATCH"

@@ -218,6 +218,7 @@ def build(*, source, deployment, predecessor_receipt, qualification, qualificati
         (context/'Dockerfile').write_text(dockerfile,encoding='utf-8')
         command = ['docker','build','--network','none','--pull=false','--progress','plain',
             '--build-arg','SOURCE_GIT_SHA='+commit,'-t',tag,str(context)]
+        host.admit_memory(384*1024**2, operation='source-only-build')
         write_new(folder/'build-started.json',dict(schema=BUILD_SCHEMA,commit=commit,
             qualification_sha256=qualification_sha256,foundation=old['image'],command=command,
             at=utcnow().isoformat()))

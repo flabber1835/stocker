@@ -30,6 +30,11 @@ def _attempt(subject, outcome, observed_at):
     if outcome == 'VERIFIED':
         value.update(work_started_at=admitted.isoformat(), completed_at=observed_at.isoformat(),
                      work_deadline=(admitted + timedelta(minutes=5)).isoformat())
+    elif outcome == 'DEFERRED':
+        from sentinel.panel.observer_failure import failure
+        from sentinel.snapshot_scan_admission import DiscretionaryScanDeferred
+        value['diagnostic'] = failure('FOREGROUND_BUSY','OBSERVATION',
+            error=DiscretionaryScanDeferred('private foreground yield')).model_dump(mode='json',by_alias=True)
     return value
 
 
@@ -96,8 +101,9 @@ def _new_publication(conn, owner):
 
 
 @pytest.mark.parametrize('measured_failure', [False, True])
+@pytest.mark.parametrize('attempt_state', ['QUEUED', 'DEFERRED'])
 def test_signed_panel_during_closing_publication_before_verifier_admission(
-        operational, monkeypatch, measured_failure):
+        operational, monkeypatch, measured_failure, attempt_state):
     conn, owner, condition = operational
     monkeypatch.setenv('SENTINEL_GIT_COMMIT', '1' * 40)
     monkeypatch.setenv('SENTINEL_RUNTIME_IMAGE_DIGEST', 'sha256:' + '2' * 64)
@@ -139,7 +145,7 @@ def test_signed_panel_during_closing_publication_before_verifier_admission(
     def admit_new_subject():
         assert permit_admission.wait(10), 'collector never sampled the admission gap'
         with store.connect(dsn, connect_timeout=2, statement_timeout_ms=3000) as verifier:
-            _write_attempt(verifier, owner, current_subject, 'QUEUED')
+            _write_attempt(verifier, owner, current_subject, attempt_state)
 
     def read_close(client, expected_subject):
         publish(operational)

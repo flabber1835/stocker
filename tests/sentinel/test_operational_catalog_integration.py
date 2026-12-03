@@ -258,6 +258,7 @@ def test_completed_marker_guard_bypass_cannot_masquerade_as_predecessor(conn):
     extension.install_quiescent(conn)
     conn.execute('ALTER TABLE sentinel_processed_sessions DISABLE TRIGGER sentinel_operational_installation_guard')
     conn.execute("DELETE FROM sentinel_processed_sessions WHERE cursor_name='operational-schema:v1'")
+    conn.execute('SET CONSTRAINTS ALL IMMEDIATE')
     conn.execute('ALTER TABLE sentinel_processed_sessions ENABLE TRIGGER sentinel_operational_installation_guard')
     conn.commit()
     with pytest.raises(extension.OperationalSchemaRefused, match='MARKER_LOST'):

@@ -13,10 +13,17 @@ CLOSURE = 'c6469d7b2c910f2719dca2075f3b8eb2cd4d4a20088604f5304189512764407f'
 WITNESS = Path(__file__).resolve().parents[1]/'fixtures/dec02-operational-source-witness.json'
 
 
+def opening_endpoint():
+    actual = admission._source_files(basis.PROFILE.parent)
+    endpoint = basis._profile()['retained_predecessors']['ce075e38845c15c9233798bb3977dea996ebad37']['files']
+    assert basis.predecessor_view(actual, previous=endpoint) == endpoint
+    return endpoint
+
+
 def test_exact_operational_edge_preserves_every_predecessor_and_economics():
     profile = basis._profile()
     previous = profile['retained_predecessors'][REVISION]['files']
-    actual = admission._source_files(basis.PROFILE.parent)
+    actual = opening_endpoint()
     witness = json.loads(WITNESS.read_bytes())
     assert witness['revision'] == REVISION and witness['source_sha256'] == CLOSURE
     assert len(previous) == len(actual) == 540 and admission.source_closure(previous) == CLOSURE
@@ -46,7 +53,7 @@ def test_only_documented_definitions_changed_from_independent_base_ast():
 def test_close_audit_retains_the_exact_published_candidate():
     profile = basis._profile()
     published = profile['retained_predecessors']['c1c971daf1854dd9c065ad0d267c6bdea5993167']['files']
-    actual = admission._source_files(basis.PROFILE.parent)
+    actual = opening_endpoint()
     assert len(published) == 540
     assert admission.source_closure(published) == 'f0d011dfe8a8180858f5cda9e0b6c25fcc65e8ecb28011d441a3e1bc160de941'
     assert {name for name in actual if actual[name] != published[name]} == {

@@ -167,6 +167,7 @@ def test_lost_installed_component_never_becomes_a_clean_predecessor(conn, predec
     else:
         conn.execute(f'ALTER TABLE sentinel_processed_sessions DISABLE TRIGGER {access.ROW_TRIGGER}')
         conn.execute('DELETE FROM sentinel_processed_sessions WHERE cursor_name=%s', (access.CURSOR,))
+        conn.execute('SET CONSTRAINTS ALL IMMEDIATE')
         conn.execute(f'ALTER TABLE sentinel_processed_sessions ENABLE TRIGGER {access.ROW_TRIGGER}')
     conn.commit()
     for operation in (lambda:access.require_schema(conn, allow_absent=True),
