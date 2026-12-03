@@ -84,7 +84,9 @@ def test_failed_health_hint_still_releases_ownership(service, monkeypatch, capsy
         raise OSError("projection unavailable")
     monkeypatch.setattr(shadow_health_projection, "publish", failed)
     assert invoke(service) is service.result
-    assert service.events == ["rollback", "acquire", "advance", "release"]
+    # Auxiliary reads are discarded after the durable result, before unlock.
+    assert service.events == ["rollback", "acquire", "advance", "rollback", "release"]
+    assert not service.held[0]
     assert "shadow health projection unavailable: OSError" in capsys.readouterr().err
 
 
