@@ -203,3 +203,59 @@ def test_signed_heartbeat_can_tighten_but_never_extend_observed_deadline(handoff
     if microseconds < 0:
         assert original(config,owner=owner,target=target)
         assert not original(config,owner=owner,target=target,now=owner['worker_deadline'])
+
+
+@pytest.mark.parametrize('transition,expected',[('renewed',0),('latch',1),('unacknowledged',1),('unstable',1)])
+def test_actual_hint_publication_reobserves_completed_handoff(handoff,monkeypatch,transition,expected):
+    config,conn,target=handoff
+    commit_candidate(handoff)
+    old=projection._signed_projection(config,target)
+    inventory,present=projection._inventory(conn)
+    assert present
+    begin=projection._utc(old.current_until)
+    following=begin+timedelta(days=1)
+    renewed=projection.Projection(schema_id=projection.SCHEMA,config_sha256=old.config_sha256,
+        inventory_sha256=inventory,session=old.waiting_session,record_sha256='c'*64,
+        runtime_authority_sha256='d'*64,waiting_session=following.date().isoformat(),
+        calendar_identity=old.calendar_identity,valid_from=begin.isoformat(),
+        current_until=following.isoformat(),
+        valid_until=(projection._utc(old.valid_until)+timedelta(days=1)).isoformat()).model_dump()
+    original_pending=renewal.pending
+    original_health=projection.health
+    reads=[]
+    def health(*args,**kwargs):
+        reads.append(True)
+        if len(reads)>2:
+            raise ValueError('hint observation retry exceeded')
+        return original_health(*args,**kwargs)
+    def publication(*args,**kwargs):
+        # Stand-in for the fully verified publisher's atomic hint replacement.
+        # Financial publication itself is qualified separately with the real book.
+        value=dict(renewed)
+        if transition=='unstable':
+            value['inventory_sha256']=('0' if len(reads)==1 else '1')*64
+        projection._write({'projection':value,'hmac_sha256':projection._signature(value)},target)
+        renewal.retire(target)
+        if transition=='latch':
+            supervisor.LATCH_FILE.write_text('critical')
+        elif transition=='unacknowledged':
+            live.clear()
+        return original_pending(*args,**kwargs)
+    monkeypatch.setattr(projection,'health',health)
+    monkeypatch.setattr(renewal,'pending',publication)
+    def acceptance():
+        reads.clear()
+        assert supervisor._health_snapshot(30,config) == expected
+        if transition in {'renewed','unstable'}:
+            assert len(reads) == 2  # One bounded observation after actual hint replacement.
+    acceptance()
+    if transition=='unstable':
+        source=inspect.getsource(supervisor._health_snapshot)
+        guard='if renewal_retry and exc.projection_inventory is not None:'
+        assert source.count(guard) == 1
+        namespace={}
+        exec(compile(source.replace(guard,'if exc.projection_inventory is not None:'),
+            '<removed hint retry bound>','exec'),vars(supervisor),namespace)
+        monkeypatch.setattr(supervisor,'_health_snapshot',namespace['_health_snapshot'])
+        with pytest.raises(AssertionError):
+            acceptance()

@@ -18,10 +18,11 @@ PARAMS = dict(allowed_names=['rolling-cold-start:v1', 'rolling-daily-checkpoint:
 
 @pytest.fixture
 def predecessor(conn, monkeypatch):
-    # Reproduce the actual installed predecessor without manufacturing a new
-    # version of its immutable marker or contracts map.
+    # Omit this access path while keeping independently qualified extensions.
+    # The original immutable marker and its contracts map remain unchanged.
     with monkeypatch.context() as prior:
-        prior.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS', ())
+        prior.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS', tuple(
+            name for name in operational_schema.ACCESS_PATH_COMPONENTS if name != access.__name__))
         original = operational_schema.install_quiescent(conn)
     assert access.require_schema(conn, allow_absent=True) is False
     conn.rollback()

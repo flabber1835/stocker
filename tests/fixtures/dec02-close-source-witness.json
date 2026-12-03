@@ -12,7 +12,7 @@
       "changed_definitions": [
         "require_extension"
       ],
-      "unchanged_ast_sha256": "3c2ba0e1a5df5bbff740d7024c74b26929a757f8ae35ed8219af314e9d5e1ac0"
+      "unchanged_ast_sha256": "2d4fbb91510ebc9576744175bc7fb7f323eb8f8f11335a46fd9c6668c786e9d8"
     },
     "operational_schema.py": {
       "before_sha256": "4c33193fbdc67cb8872fdedbddd4ebf791669a835a70d61448aabb956427c1c3",
@@ -22,7 +22,15 @@
       "changed_definitions": [
         "legacy_catalog"
       ],
-      "unchanged_ast_sha256": "a3daba6b92b41bcf0cda7b9b83ba406effb08a765ed6b21e7a582d8d01e22194"
+      "unchanged_ast_sha256": "0223472882167788018202c75fc062f5e6b4c3c17631f3ea542033a0ddfb533e"
+    },
+    "panel/catalog_proof.py": {
+      "before_sha256": "b4ebc9416c9a33837298c9ec36ef65c2205fdd1cedf7305c51d6aa6edb7959e1",
+      "changed_constants": [],
+      "changed_definitions": [
+        "_identity"
+      ],
+      "unchanged_ast_sha256": "595e5b068238e9ac97137c3c82c240f3d3b8df9a407ed21fd1dab487cae980db"
     },
     "panel/readiness_handoff.py": {
       "before_sha256": "782c77c01d6aa2f8907f30883fae1e2c644652066888cf4a13aae1d038bf739d",
@@ -35,7 +43,7 @@
         "close_check_deadline",
         "deadline"
       ],
-      "unchanged_ast_sha256": "85a88d8395baf2239d3579a9e9caf0c13ee1bcf25e5954c5f25ea36969431932"
+      "unchanged_ast_sha256": "35d4dd8c06ad8e759568821e8adc959b2d352bf350a6b1d1f72e043e8435e1a9"
     },
     "panel/review.py": {
       "before_sha256": "c0f07d416961461948e635eb6915497f3f7883fae15846f895538bf2e93e52b8",
@@ -43,7 +51,7 @@
       "changed_definitions": [
         "acknowledged_view_owned"
       ],
-      "unchanged_ast_sha256": "e4c2642c968e8266bdf39549bf7c009ea1da5febce12639c25cbc25270a14dc6"
+      "unchanged_ast_sha256": "7fc04aff7e16933e234c0445f27b1f86c543722b33be41f9631ccf5d668ab339"
     },
     "panel/review_schema.py": {
       "before_sha256": "ba6763222b607fb77a385a156cae7f3b5538f6d11bc18b2312e6390486c80b6e",
@@ -51,7 +59,7 @@
       "changed_definitions": [
         "install_quiescent"
       ],
-      "unchanged_ast_sha256": "ae260fb09a4d17d71e510d333bd57151253df000fd0b111250bd82bedd3bbd71"
+      "unchanged_ast_sha256": "8ae8511360ef60003c4bb826ce4d27fe3eaaafcb0b3d88ebfac35fd0451217a1"
     },
     "rolling_runtime.py": {
       "before_sha256": "1e30cf1c11edf31ba921094f2ce71323c7324f49f2daec24ce98f5f534be311b",
@@ -60,15 +68,17 @@
         "advance",
         "service_advance"
       ],
-      "unchanged_ast_sha256": "1b4e990c5adc34cfb6c1a50f47f1de81a7b19b55ec602977fd9d0dcbae757b59"
+      "unchanged_ast_sha256": "f89e05d37d3ee493d216e895788e34dc1d1bbb04469a590737682885ae1b9a1c"
     },
     "shadow_health_projection.py": {
       "before_sha256": "fd392a7260e67f400a7f36f9130c2137839a40b697894368e0410b51fdd5d110",
       "changed_constants": [],
       "changed_definitions": [
+        "ProjectionRenewalRequired",
+        "health",
         "publish"
       ],
-      "unchanged_ast_sha256": "f6e535bafe71797ce3e9c7ef5b7d1976db3ec2d523d25129e24cb5ace3b40648"
+      "unchanged_ast_sha256": "0315568d87b807fd3634c6b1c749d7de2ac42ac90e1f56a60eb117d7326db23c"
     },
     "shadow_supervisor.py": {
       "before_sha256": "c198c527dfbd6c999d84971b22b9c5272d26fc7a0067393806f422c2f3e5c0f4",
@@ -76,7 +86,7 @@
       "changed_definitions": [
         "_health_snapshot"
       ],
-      "unchanged_ast_sha256": "5a2bdc5e3ed8d4d207c8a4d268f8dbc94f5b806666e1af50341d4930dae7c3dd"
+      "unchanged_ast_sha256": "09402ae6a004cb111d5a41219b9a04fe76f15bf1c123982763f5221271a41f04"
     }
   },
   "revision": "ce075e38845c15c9233798bb3977dea996ebad37",

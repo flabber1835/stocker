@@ -109,7 +109,8 @@ def test_absolute_lifetime_and_mutable_priority_remain_independent(conn, monkeyp
     calls = []
 
     def count(*args, **kwargs):
-        calls.append(1)
+        if args[1] == panel_schema.__name__:
+            calls.append(1)
         return full(*args, **kwargs)
 
     monkeypatch.setattr(operational_catalog, 'require_extension', count)
@@ -147,17 +148,40 @@ def test_language_rename_changes_definitions_without_public_ddl(conn):
         read_projection._require_display_schema(conn)
 
 
-def test_structural_comparison_remains_available_to_restricted_reader(conn):
+@pytest.mark.parametrize('damage', [None, 'disabled', 'missing'])
+def test_structural_comparison_remains_available_to_restricted_reader(conn, monkeypatch, damage):
     operational_schema.install_quiescent(conn)
-    conn.execute('CREATE ROLE private_structural_reader')
+    if damage == 'disabled':
+        conn.execute('ALTER TABLE sentinel_processed_sessions DISABLE TRIGGER op_commit_processed_sessions')
+    elif damage == 'missing':
+        conn.execute('DROP TRIGGER op_commit_processed_sessions ON sentinel_processed_sessions')
+    role = psycopg.sql.Identifier('private_structural_reader_' + (damage or 'valid'))
+    conn.execute(psycopg.sql.SQL('CREATE ROLE {}').format(role))
     conn.execute('REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC')
-    conn.execute('GRANT SELECT ON sentinel_operational_read_revisions,sentinel_alert_delivery_priority '
-                 'TO private_structural_reader')
+    conn.execute(psycopg.sql.SQL('GRANT SELECT ON sentinel_operational_read_revisions,'
+                 'sentinel_alert_delivery_priority TO {}').format(role))
     conn.commit()
     begin(conn)
-    conn.execute('SET LOCAL ROLE private_structural_reader')
+    conn.execute(psycopg.sql.SQL('SET LOCAL ROLE {}').format(role))
     assert conn.execute("SELECT has_function_privilege('pg_control_system()','EXECUTE')").fetchone() == (False,)
-    assert read_projection._require_display_schema(conn)
+    if damage is None:
+        assert read_projection._require_display_schema(conn)
+        from sentinel.panel import revision_commit
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            revision_commit.require_schema(conn)
+    else:
+        def refuses():
+            with pytest.raises(operational_catalog.OperationalCatalogRefused, match='CATALOG_CHANGED'):
+                read_projection._require_display_schema(conn)
+        refuses()
+        full = operational_catalog.require_extension
+        def omitted(current, name, **kwargs):
+            if name == 'sentinel.panel.revision_commit':
+                return True
+            return full(current, name, **kwargs)
+        monkeypatch.setattr(operational_catalog, 'require_extension', omitted)
+        with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
+            refuses()
 
 
 def test_source_column_visibility_matches_information_schema(conn):

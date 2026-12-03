@@ -49,6 +49,10 @@ def guarded_writer(conn, monkeypatch):
     with journal.writer_lock(conn, recovery_only=True):
         conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
             "VALUES ('broker-cash-activity:v1:alpaca:PRIVATE-PAPER','2026-11-06','{}')")
+        # Source invalidation is deferred now. Hold the actual row explicitly
+        # so this separate read-only authority oracle still exercises contention.
+        conn.execute("SELECT revision FROM sentinel_operational_read_revisions "
+                     "WHERE scope='PAPER' FOR NO KEY UPDATE").fetchone()
         yield conn, grant, arguments, checks
         conn.rollback()
 

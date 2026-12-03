@@ -150,7 +150,7 @@ def test_missing_unrelated_failed_or_ambiguous_progress_never_quiets_feed(metada
 
 def test_removing_exact_attempt_subject_guard_is_detected(metadata,monkeypatch):
     code=textwrap.dedent(inspect.getsource(handoff.capture))
-    guard='attempt.subject_sha256 == subject and '
+    guard='attempt.subject_sha256 == subject\n                           and '
     assert code.count(guard)==1
     namespace={}
     exec(compile(code.replace(guard,''),'<removed-progress-subject>','exec'),vars(handoff),namespace)

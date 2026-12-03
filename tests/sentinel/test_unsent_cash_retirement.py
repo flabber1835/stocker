@@ -135,6 +135,9 @@ def test_retirement_preserves_qualified_catalog_and_shadow_revision(qualified_ca
         new = successor(conn, context)
         revisions = lambda: dict(conn.execute(
             'SELECT scope,revision FROM sentinel_operational_read_revisions').fetchall())
+        # This oracle observes per-row invalidation inside the transaction;
+        # default deferred/commit timing is qualified by test_revision_commit.
+        conn.execute('SET CONSTRAINTS ALL IMMEDIATE')
         before = revisions()
         retirement.record(conn, prepared=prepared, successor=new)
         after = revisions()

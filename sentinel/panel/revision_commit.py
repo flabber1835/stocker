@@ -116,7 +116,21 @@ def require_schema(conn, *, allow_absent=False):
 
 def original_catalog(conn, actual, expected):
     """Recognize only this exact, authenticated replacement of the base catalog."""
-    if not require_schema(conn, allow_absent=True):
+    privileges = conn.execute("SELECT has_table_privilege("
+        "to_regclass('public.sentinel_processed_sessions'),'SELECT'),"
+        "has_function_privilege('pg_catalog.pg_control_system()','EXECUTE')").fetchone()
+    if all(privileges):
+        present = require_schema(conn, allow_absent=True)
+    else:
+        # Structural readers have never required access to financial marker rows
+        # or cluster identity. Exact catalog proof grants no financial authority.
+        from sentinel.operational_catalog import require_extension
+        present = conn.execute('SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname=ANY(%s)) '
+            'OR to_regprocedure(%s) IS NOT NULL',
+            (sorted(name for _, name in extension_triggers), FUNCTION+'()')).fetchone()[0]
+        if present:
+            require_extension(conn, __name__)
+    if not present:
         return actual
     result = dict(actual)
     result['triggers'] = sorted([*actual['triggers'],

@@ -30,7 +30,7 @@ def test_exact_operational_edge_preserves_every_predecessor_and_economics():
     assert {name for name in actual if actual[name] != previous[name]} == {
         *witness['modules'], 'url_selected_source_basis.py'}
     assert profile['authority_effect'] == 'NONE'
-    assert basis.predecessor_view(actual, previous=previous) == previous
+    assert basis.predecessor_view(admission._source_files(basis.PROFILE.parent), previous=previous) == previous
     for revision, record in profile['retained_predecessors'].items():
         assert (len(record['files']), admission.source_closure(record['files'])) == basis.RETAINED_PREDECESSORS[revision]
     identity = economic_manifest.identity(schema='sentinel.test-economic-identity/1')
@@ -58,7 +58,7 @@ def test_close_audit_retains_the_exact_published_candidate():
     assert admission.source_closure(published) == 'f0d011dfe8a8180858f5cda9e0b6c25fcc65e8ecb28011d441a3e1bc160de941'
     assert {name for name in actual if actual[name] != published[name]} == {
         'panel/composition.py','panel/delivery.py','panel/operational_snapshot.py','url_selected_source_basis.py'}
-    assert basis.predecessor_view(actual,previous=published) == published
+    assert basis.predecessor_view(admission._source_files(basis.PROFILE.parent),previous=published) == published
 
 
 @pytest.mark.parametrize('name', ['execution/account_status.py','execution/opening_display.py',

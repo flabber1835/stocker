@@ -195,10 +195,12 @@ def publish(config, result, conn):
 class ProjectionRenewalRequired(ValueError):
     """Negative auxiliary evidence; only the canonical producer can renew it."""
 
-    def __init__(self, reason: str, *, session: str | None = None, binding: str | None = None):
+    def __init__(self, reason: str, *, session: str | None = None, binding: str | None = None,
+                 projection_inventory: str | None = None):
         self.reason = reason
         self.session = session
         self.binding = binding
+        self.projection_inventory = projection_inventory
         super().__init__('shadow health projection ' + reason)
 
 
@@ -220,7 +222,8 @@ def health(config, *, fallback, target=None, now=None, observe_close_wait=False)
                 wait = _publication_wait(conn, projection, pubs[-2][0], pubs[-1][0], now)
                 if wait is not None:
                     return wait
-            raise ProjectionRenewalRequired('binding changed', session=projection.session, binding='inventory')
+            raise ProjectionRenewalRequired('binding changed', session=projection.session, binding='inventory',
+                                            projection_inventory=projection.inventory_sha256)
     finally:
         conn.rollback()
         conn.close()

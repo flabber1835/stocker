@@ -38,6 +38,22 @@ objects refuse; generic catalog normalization is forbidden. Carry existing
 authenticated evidence coverage only through the exact owned DDL epoch advance;
 never repair an already stale or unknown prefix. No ordinary read performs DDL.
 
+Keep the existing restricted dashboard reader's catalog-only boundary. It may
+compare exact public trigger/function definitions without SELECT on financial
+cursor rows or EXECUTE on pg_control_system. When either privilege is absent,
+the base catalog projection compares the complete pinned replacement catalog;
+it does not read installation state or grant installation/financial authority.
+Privileged installation and runtime verification still authenticate the signed
+marker and database binding. Missing, partial, disabled or altered replacement
+objects refuse in both paths. Structural cache qualification counts the requested
+component independently of its nested replacement comparison.
+The cached structural identity must include the new extension's exact native
+trigger and function versions, including source tables it does not own. A real
+DROP TRIGGER can leave the ordinary DDL epoch unchanged; the prior cache surface
+contained only original trigger names and missed the replacements. Include the
+replacement surface in the same original finite cache lifetime, without caching
+financial installation validity or extending any proof clock.
+
 The native corpus pin still excludes simultaneous publication while its canonical
 reader owns the immutable input. A bounded retry behind that owner is expected;
 neither a second publisher nor a duplicate canonical book is a repair. The
@@ -117,6 +133,13 @@ Both handoff callbacks occur after durable commits (including the retained
 candidate's read boundary); final hint publication follows durable authority.
 Those rollbacks cannot discard financial work. The unchanged-hint refresh keeps
 its existing context-manager rollback and writer-release contract.
+The actual hint can replace and retire the pending descriptor between a probe's
+inventory observation and its handoff read. Carry the authenticated inventory
+of the hint that refused. Only a newly signed hint with a different inventory
+permits one complete re-observation of process markers and real financial health
+inside the existing probe budget. An unchanged hint does not trigger a retry;
+an unstable successor cannot loop. Critical/unacknowledged markers still win,
+and neither this read nor the retry renews any deadline or pending proof.
 After the fully verified canonical producer publishes the real replacement hint,
 it retires the pending descriptor. A corrupt auxiliary descriptor cannot then
 poison every later close. Neither a reader nor an unverified retry may remove or

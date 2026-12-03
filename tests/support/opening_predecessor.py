@@ -7,6 +7,9 @@ from pathlib import Path
 def predecessor(module, raw):
     # Reconstruct the verified pre-opening source for the older architecture
     # checks, including their original guard-removal tests.
+    raw = _before_reviewed_changes(module, raw, 'close-observation-predecessor.json',
+        '66b74774d1cfd1c5a9ef34d795bf1c4c44d2dfba37c5cd0dee9e84e67c89a952',
+        'ce075e38845c15c9233798bb3977dea996ebad37')
     raw = _before_reviewed_changes(module, raw, 'nov30-paper-authority-predecessor.json',
         '9e3b8ab9d06a0ea63a7177ed7a801d88df79fc92b7132893bbf1c28e79601af7',
         '491a885af0042609c04504727f37ec35be1c2a19')

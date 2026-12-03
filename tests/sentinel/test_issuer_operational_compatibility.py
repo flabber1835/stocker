@@ -7,6 +7,7 @@ from pathlib import Path
 import textwrap
 
 import pytest
+from psycopg.pq import TransactionStatus
 
 from sentinel import operational_catalog, operational_ddl_epoch, operational_schema
 from tests.support.opening_predecessor import predecessor
@@ -300,7 +301,8 @@ def _predecessor_bytes(name, raw):
             text = text.replace(current, previous)
         return text.encode('utf-8')
     if name == 'operational_catalog.py':
-        current = "CATALOG_SHA256 = '"+operational_catalog.CATALOG_SHA256+"'"
+        # The exact close overlay above restores the verified pre-close pin.
+        current = "CATALOG_SHA256 = 'f693c4869b050d056285270a3b1464f6b056efbc35ffe2b2856f6048aefd22d5'"
         assert raw.count(current.encode()) == 1
         return raw.replace(current.encode(), ("CATALOG_SHA256 = '"+
             PREDECESSOR_SOURCE_SHA256['operational-catalog-v1.json']+"'").encode())
@@ -401,6 +403,8 @@ def test_private_issuer_appends_advance_only_paper_without_schema_or_epoch_chang
     before_revisions = dict(conn.execute(
         'SELECT scope,revision FROM sentinel_operational_read_revisions').fetchall())
     before_epoch = operational_ddl_epoch.current(conn)
+    before_catalogs = {name: operational_catalog.capture_extension(conn, importlib.import_module(name))
+                       for name in PREDECESSOR_CONTRACTS}
     conn.rollback()
     source = IssuerReferenceSnapshot.create(observed_at_utc=NOW,
         associations=[dict(cik='0000000001', ticker=ticker, exchange='NYSE')
@@ -433,8 +437,7 @@ def test_private_issuer_appends_advance_only_paper_without_schema_or_epoch_chang
     assert operational_schema.require_schema(conn)
     for name in PREDECESSOR_CONTRACTS:
         assert operational_catalog.require_extension(conn, name)
-        expected = operational_catalog._catalog()[name]
-        assert operational_catalog.capture_extension(conn, importlib.import_module(name)) == expected
+        assert operational_catalog.capture_extension(conn, importlib.import_module(name)) == before_catalogs[name]
     assert_predecessor_contracts()
 
 
@@ -459,11 +462,13 @@ def test_prepared_issuer_metadata_does_not_block_fresh_authority_verdict(conn,mo
         context.prepare_for_transport(publication=None,state=current,plan=plan,
             projection=projection,reconciliation=reconciliation())
         assert context.evidence is not None and context.error is None
+        assert conn.info.transaction_status == TransactionStatus.IDLE, 'pre-transport metadata not committed'
         if deny or reserve:
             decision=context.check_buy(security_id='A',reconciliation=reconciliation(),
                 instruments={'A':BrokerInstrument('A','AAA','native-A')},reserve=True)
             if deny:
                 assert not decision.allowed and decision.reason=='ISSUER_IDENTITY_UNRESOLVED'
+                assert conn.info.transaction_status == TransactionStatus.IDLE, 'denied shortfall metadata not committed'
             else:
                 assert decision.allowed
         # This is the real dependency/trigger written by fresh guarded reads.
@@ -491,7 +496,6 @@ def test_prepared_issuer_metadata_does_not_block_fresh_authority_verdict(conn,mo
 
 
 def test_removing_pre_transport_metadata_commit_is_detected(conn,monkeypatch):
-    import psycopg
     from sentinel.execution import issuer_runtime
     source=textwrap.dedent(inspect.getsource(issuer_runtime.PaperIssuerAdmission.prepare_for_transport))
     guard='    self.conn.commit()'
@@ -501,12 +505,11 @@ def test_removing_pre_transport_metadata_commit_is_detected(conn,monkeypatch):
          issuer_runtime.__dict__,namespace)
     monkeypatch.setattr(issuer_runtime.PaperIssuerAdmission,'prepare_for_transport',
                         namespace['prepare_for_transport'])
-    with pytest.raises(psycopg.errors.LockNotAvailable):
+    with pytest.raises(AssertionError, match='pre-transport metadata not committed'):
         test_prepared_issuer_metadata_does_not_block_fresh_authority_verdict(conn,monkeypatch,False,False)
 
 
 def test_removing_denied_shortfall_commit_is_detected(conn,monkeypatch):
-    import psycopg
     from sentinel.execution import issuer_runtime
     source=textwrap.dedent(inspect.getsource(issuer_runtime.PaperIssuerAdmission.check_buy))
     guard='        self.conn.commit()'
@@ -515,7 +518,7 @@ def test_removing_denied_shortfall_commit_is_detected(conn,monkeypatch):
     exec(compile(source.replace(guard,'        pass'),'<missing issuer shortfall commit>','exec'),
          issuer_runtime.__dict__,namespace)
     monkeypatch.setattr(issuer_runtime.PaperIssuerAdmission,'check_buy',namespace['check_buy'])
-    with pytest.raises(psycopg.errors.LockNotAvailable):
+    with pytest.raises(AssertionError, match='denied shortfall metadata not committed'):
         test_prepared_issuer_metadata_does_not_block_fresh_authority_verdict(conn,monkeypatch,True,False)
 
 

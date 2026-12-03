@@ -599,7 +599,7 @@ def _health(max_age_seconds: float, *, config=None) -> int:
         return _health_failure('DEPENDENCY', f"REFUSED: shadow health dependency unavailable: {type(exc).__name__}", exc)
 
 
-def _health_snapshot(max_age_seconds, config, *, financial=True):
+def _health_snapshot(max_age_seconds, config, *, financial=True, renewal_retry=True):
     # Child exit precedes the supervisor's durable acknowledgement. Resolve
     # that handoff inside the existing helper budget; never call it healthy
     # merely because its parent is alive or a previous positive is retained.
@@ -664,6 +664,16 @@ def _health_snapshot(max_age_seconds, config, *, financial=True):
                         and after['observed_at'] >= owner['observed_at']
                         and datetime.now(timezone.utc) < after['worker_deadline'] <= owner['worker_deadline']):
                     return 0
+            if renewal_retry and exc.projection_inventory is not None:
+                try:
+                    latest = shadow_health_projection._signed_projection(resolved, target)
+                except (OSError, ValueError, KeyError, TypeError, OverflowError):
+                    latest = None
+                if latest is not None and latest.inventory_sha256 != exc.projection_inventory:
+                    # Recheck all process/UNKNOWN markers as well as the actual
+                    # replacement hint; the outer helper keeps its original budget.
+                    return _health_snapshot(max_age_seconds, resolved,
+                                            financial=financial, renewal_retry=False)
         cause = {'inventory': 'INVENTORY_CHANGED', 'config': 'CONFIG_CHANGED'}.get(exc.binding, 'HINT_RENEWAL')
         return _health_failure(cause, f"REFUSED: shadow frontier health failed: {type(exc).__name__}: {exc}", exc)
     except Exception as exc:  # structural corruption still fails health closed
