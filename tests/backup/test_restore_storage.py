@@ -342,7 +342,9 @@ def test_runtime_media_manifest_keeps_ordinary_capacity_import_independent_of_re
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     for name in names:
-        assert Path(name).name == name
+        relative = Path(name)
+        assert not relative.is_absolute() and '..' not in relative.parts
+        (scripts / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "scripts" / name, scripts / name)
     result = subprocess.run(
         [sys.executable, "-B", "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
