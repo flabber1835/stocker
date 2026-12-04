@@ -150,7 +150,11 @@ def _account_job_near_publication_deadline(progress):
           patch.object(opening_display, 'collect', optional),
           patch.object(account_status, '_observation', read),
           patch.object(account_status, '_publish', publish)):
-        return collector.collect_once('ACCOUNT', reader=Mock(), config=config, connection_factory=Mock())
+        # This reader exposes only the observed capability. An unrestricted Mock
+        # invents the adapter's optional async observation scope and fails before
+        # the patched read reaches the deterministic publication checkpoint.
+        return collector.collect_once('ACCOUNT', reader=Mock(spec=['observe']),
+            config=config, connection_factory=Mock())
 
 
 @pytest.mark.parametrize('legacy_limit,expected', [(False, 'COLLECTED'), (True, 'TimeoutError')])
@@ -170,7 +174,8 @@ def test_supervised_opening_account_can_publish_near_its_deadlines(monkeypatch, 
         monkeypatch.delenv(name, raising=False)
     stop = Event()
     monkeypatch.setattr(stop, 'wait', lambda _: stop.set())
-    monkeypatch.setattr(supervisor_io, 'report', lambda _: None)
+    reports = []
+    monkeypatch.setattr(supervisor_io, 'report', reports.append)
     results = []
 
     def runner(operation, *args, timeout, start_method):
@@ -201,6 +206,7 @@ def test_supervised_opening_account_can_publish_near_its_deadlines(monkeypatch, 
                 start_method=start_method, cancelled=lambda: False))
 
     assert collector.run(stopped=stop, runner=runner) == 0
+    assert reports == (['execution collector unavailable: TimeoutError'] if legacy_limit else [])
     assert results == [expected]
 
 

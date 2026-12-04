@@ -9,7 +9,7 @@ import pytest
 from sentinel import shadow_runtime
 from sentinel.feed import store
 from sentinel.feed.publication import CorpusLockUnavailable
-from sentinel.panel import authority_reader as reader, model, sources
+from sentinel.panel import authority_reader as reader, display_dependencies, model, sources
 from sentinel.panel import read_projection, shadow_source_wait, verification_service as verifier
 from tests.sentinel.test_corpus_publication import pg  # noqa: F401
 
@@ -98,6 +98,19 @@ def test_book_adapter_does_not_swallow_typed_read_failure(monkeypatch, error_typ
 @pytest.mark.parametrize('paper', [False, True])
 def test_verifier_retries_complete_observation_on_fresh_connection(projection, monkeypatch, paper):
     calls = []
+    captured = []
+    subject = 'b'*64
+    monkeypatch.setattr(read_projection, 'subject_for', lambda *args: subject)
+    def capture(connection, database_url, *, dashboard):
+        assert database_url == 'dbname=fixture' and dashboard is False and not connection.closed
+        captured.append(connection)
+        basis = dict(schema=display_dependencies._LEGACY,
+            native={'SHADOW':'a'*64, 'PAPER':subject}, receipts={'SHADOW':None, 'PAPER':None},
+            paper_revision=['00000000-0000-0000-0000-000000000001',0,'1'],
+            account_table=['1','1'], account_anchor=None)
+        display_dependencies.validate_basis(basis)
+        return basis
+    monkeypatch.setattr(display_dependencies, 'capture', capture)
     clock = Clock()
     retry = reader.retry_observation_read
     monkeypatch.setattr(reader, 'retry_observation_read', lambda operation: retry(
@@ -115,9 +128,10 @@ def test_verifier_retries_complete_observation_on_fresh_connection(projection, m
     monkeypatch.setattr(shadow_runtime, 'verified_shadow_status', observe)
     monkeypatch.setattr(sources, '_verified_shadow_book_rows', lambda *args, **kwargs: (
         [model.Row(key, key, 'verified', model.OK) for key in ('exposure', 'book', 'terminals')], []))
-    result = verifier.observe('dbname=fixture', paper, 'exact-subject')
+    result = verifier.observe('dbname=fixture', paper, subject)
     assert result['errors'] == [] and all(row['status'] == model.OK for row in result['rows'])
     assert len(calls) == len(projection) == 2 and clock.waits == [.5]
+    assert captured == (projection if paper else [])
     assert all(connection.closed for connection in projection)
 
 
