@@ -115,26 +115,3 @@ def test_paper_fill_observation_closes_one_shared_client(db, monkeypatch):
     assert asyncio.run(fill_notifications.collect(db, config=f.config, reader=f.broker, now=NOW)) == 2
     assert len(clients) == 1 and clients[0].is_closed
     assert len(f.account_calls) >= 2  # Reuse does not remove account brackets.
-
-
-def test_300_session_navigation_keeps_global_byte_order_with_one_metadata_read(conn, record_property):
-    from types import SimpleNamespace
-    import json
-    from sentinel.feed import rolling_builder
-    conn.execute('CREATE TEMP TABLE sentinel_acquisition_bindings (job_id text, component text, part_id text)')
-    conn.execute('CREATE TEMP TABLE sentinel_acquisition_price_links (part_id text, payload_part_id text)')
-    conn.execute('CREATE TEMP TABLE sentinel_acquisition_prices (part_id text, session date, '
-                 'ticker text, payload text, PRIMARY KEY(part_id,session,ticker))')
-    conn.execute("INSERT INTO sentinel_acquisition_bindings SELECT 'fixture','SEP.'||i,i::text "
-                 'FROM generate_series(0,9) i')
-    conn.execute("INSERT INTO sentinel_acquisition_prices SELECT (i/30)::text,"
-        "DATE '2026-01-01'+i,symbol,jsonb_build_object('date',DATE '2026-01-01'+i,'ticker',symbol)::text "
-        "FROM generate_series(0,299) i CROSS JOIN unnest(ARRAY['BFAM','BF.B']) symbol")
-    expected = conn.execute('SELECT payload FROM sentinel_acquisition_prices '
-                             'ORDER BY session,ticker COLLATE "C"').fetchall()
-    counted = CountedConnection(conn)
-    actual = list(rolling_builder._alpaca_rows(counted, SimpleNamespace(job_id='fixture')))
-    assert actual == [json.loads(row[0]) for row in expected]
-    assert len(counted.calls) == 3  # Binding before/after and one navigation query.
-    record_property('session_navigation_queries_before', 301)
-    record_property('session_navigation_queries_after', 1)

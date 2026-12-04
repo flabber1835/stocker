@@ -100,11 +100,11 @@ economic golden was changed. The pre-existing acquisition mutation probe again
 targets its original code. This refusal is why physical read simplification is
 recorded as a rejected proposal here.
 
-Portable local checks initially passed on Python 3.12:
+Portable local checks passed on Python 3.12:
 
 ```text
 python -m pytest tests/sentinel/test_market_boundary_consolidation.py tests/sentinel/test_alpaca_certification_boundary.py tests/sentinel/test_limit_day_transport.py tests/sentinel/test_url_selected_transport.py -q --disable-warnings --maxfail=2 --tb=short
-169 passed before removing the two rejected-prototype tests; final count recorded in PR metadata
+167 passed
 
 python -m pytest tests/sentinel/test_verifier_queue_wakeup.py -k 'coalesc or resource_grant or clock_high_water or public_queue_bound or stale_queue_guard or expired_queue_guard or owner_admission_guard or metadata_read_cannot or negative_visible' -q --disable-warnings --maxfail=2 --tb=short
 23 passed, 57 deselected

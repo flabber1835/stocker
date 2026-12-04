@@ -198,25 +198,16 @@ def _alpaca_rows(conn, lease, *, verifier=None):
     bindings = conn.execute(bindings_sql, (lease.job_id,)).fetchall()
     base_ids = [bound for bound, _ in bindings]
     payload_ids = [payload for _, payload in bindings]
-    # Loose index traversal visits one key per part/session, not every price.
-    # Read navigation once; payloads still stream and sort one session at a time.
-    sessions_sql = ("WITH RECURSIVE days(part_id,session) AS ("
-        "SELECT refs.part_id,first.session FROM (SELECT DISTINCT unnest(%s::text[]) part_id) refs "
+    next_session_sql = ("SELECT min(next.session) FROM unnest(%s::text[]) AS refs(part_id) "
         "CROSS JOIN LATERAL (SELECT p.session FROM sentinel_acquisition_prices p "
-        "WHERE p.part_id=refs.part_id ORDER BY p.session LIMIT 1) first UNION ALL "
-        "SELECT days.part_id,next.session FROM days CROSS JOIN LATERAL ("
-        "SELECT p.session FROM sentinel_acquisition_prices p WHERE p.part_id=days.part_id "
-        "AND p.session>days.session ORDER BY p.session LIMIT 1) next) "
-        "SELECT DISTINCT session FROM days ORDER BY session LIMIT 10001")
-    sessions = conn.execute(sessions_sql, (payload_ids,)).fetchall()
-    if len(sessions) > 10000:
-        raise PartCorrupt("Alpaca retained session inventory exceeds its bound")
+        "WHERE p.part_id=refs.part_id {after} ORDER BY p.session LIMIT 1) next")
     query = ("SELECT refs.bound,p.session,p.ticker,p.payload "
         "FROM unnest(%s::text[],%s::text[]) AS refs(bound,payload) "
         "JOIN sentinel_acquisition_prices p ON p.part_id=refs.payload WHERE p.session=%s "
         'ORDER BY p.ticker COLLATE "C"')
     previous = None
-    for (day,) in sessions:
+    day = conn.execute(next_session_sql.format(after=""), (payload_ids,)).fetchone()[0]
+    while day is not None:
         with store.streaming_cursor(conn, query, (base_ids, payload_ids, day), batch=5000) as cur:
             for part_id, session, ticker, encoded in cur:
                 row = verifier.add(part_id, encoded, session, ticker) if verifier else json.loads(encoded)
@@ -225,6 +216,7 @@ def _alpaca_rows(conn, lease, *, verifier=None):
                     raise PartCorrupt("Alpaca retained price key is duplicate or corrupt")
                 previous = key
                 yield row
+        day = conn.execute(next_session_sql.format(after="AND p.session>%s"), (payload_ids, day)).fetchone()[0]
     if conn.execute(bindings_sql, (lease.job_id,)).fetchall() != bindings:
         raise PartCorrupt("Alpaca retained price bindings changed during traversal")
     if verifier:

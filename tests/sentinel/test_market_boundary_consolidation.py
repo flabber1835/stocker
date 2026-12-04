@@ -10,7 +10,6 @@ import pytest
 from sentinel import execution_collector as collector
 from sentinel.execution import alpaca, executor, fill_notifications
 from sentinel.execution.contract import Side
-from sentinel.feed import rolling_builder
 from sentinel.panel import authority_reader as reader, readiness_handoff as handoff
 from tests.sentinel.test_alpaca_boundary_overlay import adapter
 
@@ -112,24 +111,3 @@ def test_progress_classification_preserves_original_wire_shape(field, kind):
     assert progress.kind is kind
     assert 'kind' not in progress.model_dump(by_alias=True)
     assert progress.observed_at == NOW and progress.deadline == value['deadline']
-
-
-def test_session_inventory_refuses_before_unbounded_payload_traversal():
-    responses = iter([[], [(NOW.date(),)]*10001])
-    def execute(*_):
-        return SimpleNamespace(fetchall=lambda: next(responses))
-    from sentinel.feed.acquisition_parts import PartCorrupt
-    with pytest.raises(PartCorrupt, match='session inventory exceeds'):
-        list(rolling_builder._alpaca_rows(SimpleNamespace(execute=execute),
-                                         SimpleNamespace(job_id='bounded')))
-
-
-def test_session_inventory_bound_has_an_executed_falsifier(monkeypatch):
-    import inspect
-    code = inspect.getsource(rolling_builder._alpaca_rows)
-    assert code.count('len(sessions) > 10000') == 1
-    namespace = dict(vars(rolling_builder))
-    exec(code.replace('len(sessions) > 10000', 'False'), namespace)
-    monkeypatch.setattr(rolling_builder, '_alpaca_rows', namespace['_alpaca_rows'])
-    with pytest.raises((AttributeError, StopIteration, RuntimeError)):
-        test_session_inventory_refuses_before_unbounded_payload_traversal()
