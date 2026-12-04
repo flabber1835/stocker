@@ -128,7 +128,7 @@ def valuation_basis(basis):
 
 def valuation_only_advance(conn, database_url, before, after, *, facts=None,
                            completed_now=None):
-    """Prove one necessarily-bumping valuation append exhausts the guarded +1."""
+    """Prove a bounded chain of valuation appends exhausts every invalidation."""
     return _account_advance(conn, database_url, before, after, facts=facts,
                             completed_now=completed_now, added_opening=False)
 
@@ -140,17 +140,23 @@ def _account_advance(conn, database_url, before, after, *, facts, completed_now,
     prior, current = before['paper_revision'], after['paper_revision']
     anchor, latest = before['account_anchor'], after['account_anchor']
     if (anchor is None or latest is None or before['account_table'] != after['account_table']
-            or prior[0] != current[0] or current[1] != prior[1] + 1
+            or prior[0] != current[0] or not 1 <= current[1]-prior[1] <= 16
+            or added_opening and current[1] != prior[1] + 1
             or int(latest[0]) <= int(anchor[0]) or latest[1] != current[2]):
         return False
     if read_projection._subject_for_revision(conn, database_url, 'PAPER', prior,
             facts=facts) != before['native']['PAPER']:
         return False
     appended = conn.execute('SELECT a.seq::text,a.xmin::text,a.ctid::text '
-        'FROM sentinel_broker_account_evidence a WHERE a.seq>%s ORDER BY a.seq LIMIT 2',
+        'FROM sentinel_broker_account_evidence a WHERE a.seq>%s ORDER BY a.seq LIMIT 17',
         (int(anchor[0]),)).fetchall()
-    if appended != [tuple(latest)]:
+    if len(appended) != current[1]-prior[1] or appended[-1:] != [tuple(latest)]:
         return False
+    return all(_account_edge(conn, old, new, completed_now=completed_now, added_opening=added_opening)
+               for old, new in zip([anchor, *appended[:-1]], appended))
+
+
+def _account_edge(conn, anchor, latest, *, completed_now, added_opening):
     # The old anchor must still be exactly the signed physical row. The second
     # predicate is the installed trigger's skip predicate, evaluated by PostgreSQL.
     proof = conn.execute("SELECT old.xmin::text,old.ctid::text,new.xmin::text,new.ctid::text,"

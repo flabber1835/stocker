@@ -71,12 +71,13 @@ test('close refresh retains an independent card and names the pending next-open 
   });
   await page.goto('http://127.0.0.1:18947/');
   await expect(page.locator('#operational-state')).toHaveText('Checking closing status · last verified values dated');
+  await expect(page.locator('body')).toHaveAttribute('data-health','amber');
   await expect(page.locator('#status-broker')).toHaveAttribute('data-current','true');
   await expect(page.locator('#status-paper_plan')).toHaveAttribute('data-current','false');
   await page.clock.runFor(5000);
   await expect(page.locator('#operational-state')).toHaveText('Checking strategy for the next open · last verified values dated');
-  await expect(page.locator('#operational-state')).toHaveAttribute('title', /CHECKING CURRENT EVIDENCE/);
-  await expect(page.locator('body')).toHaveAttribute('data-health','blue');
+  await expect(page.locator('#operational-state')).toHaveAttribute('title', /SYSTEM HEALTH AMBER/);
+  await expect(page.locator('body')).toHaveAttribute('data-health','amber');
   await expect(page.locator('#status-broker')).toHaveAttribute('data-current','true');
   await expect(page.locator('#status-paper_plan')).toHaveAttribute('data-status','pending');
 });
@@ -200,9 +201,12 @@ for (const residualMs of [3360,1550,670]) {
       await expect.poll(()=>pending.length).toBe(2);
     }
     if (residualMs!==670) {
+      const originalStamp=await page.locator('body').getAttribute('data-generated-at');
       await page.clock.runFor(Date.parse(documents.received)-await page.evaluate(()=>Date.now()));
-      await expect(headline).toHaveClass('state checking');
+      await expect(headline).toHaveClass('state warn');
       await expect(headline).toContainText('REFRESHING STATUS');
+      await expect(page.locator('html')).toHaveClass(/checking-status/);
+      await expect(page.locator('body')).toHaveAttribute('data-generated-at',originalStamp);
       await expect(page.locator('html')).not.toHaveClass(/not-current/);
     }
     pending.at(-1)(documents.next);

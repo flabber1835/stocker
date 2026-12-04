@@ -7,6 +7,46 @@ This work measures the production acquisition path before changing its resource
 policy. It grants no GO, economic, broker or NAS authority. The input profiles
 are explicit synthetic loads, not a claim about the current vendor row counts.
 
+The December 3 operational repair additionally requires a fresh observation
+through the shared local-delivery memory admission policy immediately before
+each database, provider and worker launch. Preserve the one-GiB reserve plus
+that container's requested finite ceiling on Linux and, under WSL, Windows.
+Admission samples are recorded separately from measured container capacity;
+they do not establish continuous whole-host headroom.
+Both the selected worker image and the exact pinned PostgreSQL image must be
+preloaded locally. Resolve their immutable native image IDs before creating
+experiment resources; the runner does not automatically pull an absent image.
+This makes cleanup's image-identity check independent of mutable image tags.
+Run the controller under Linux or WSL so the shared policy can freshly read
+the Linux host/guest counters and, under WSL, Windows physical counters. Native
+Windows imports remain portable, but the controller now refuses new experiment
+containers with `ADDITIONAL_WORK_HOST_MEMORY_UNMEASURED` when `/proc` evidence is
+unavailable. Windows physical availability cannot substitute for the Linux
+Docker guest's unmeasured capacity. This is a deliberate safe restriction of
+the earlier native-Windows launcher; invoke it from Linux/WSL instead.
+
+Report storage cannot gate cleanup. After any requested resource creation,
+attempt ownership verification and cleanup even if creation acknowledgement,
+log retention or report writing fails. Bind every created object to the exact
+run with a random owner label. Recheck its native name, label and creation
+identity before deletion; containers also require the pinned image identity
+and are removed by immutable ID. Unknown, replaced, malformed or unavailable
+ownership evidence refuses that deletion and records a cleanup error while
+other owned resources still get their independent cleanup attempt. Volumes
+have no immutable removal ID: compare their original creation timestamp when
+known, recheck their exact label/name immediately before scoped removal, and
+never reuse a run's names. A lost creation acknowledgement may be recovered
+only from matching native owner evidence.
+Retain the primary failure
+and secondary errors separately, fail the run on either, and emit the complete
+report to stderr if final report storage is unavailable. A cleanup failure must
+not prevent attempts for the other owned resources. No foreign resource may be
+removed. Interruption during an evidence operation follows the same cleanup
+path; this does not claim recovery after an uncatchable host/process death.
+The initial atomic report remains FAIL with cleanup pending. Only the final
+report can record PASS after all cleanup and evidence operations succeeded;
+failed final storage cannot expose an earlier successful provisional report.
+
 ## Experiment design
 
 Use separate containers for a streaming synthetic Tables/ZIP server, PostgreSQL
@@ -70,7 +110,7 @@ limit or claim that a few successful profiles prove bounded use for every input.
 
 ## Reproduction
 
-Use Python 3.12 and Docker with Linux containers and cgroup v2. The controller
+Use Python 3.12 under Linux/WSL and Docker with Linux containers and cgroup v2. The controller
 uses only Python's standard library; the image supplies acquisition dependencies.
 Build the repository's test image first using its normal build procedure, then:
 

@@ -1497,8 +1497,10 @@ def _health_facts(panel, classifications, *, boundaries) -> dict:
 def _with_trading_continuity(panel, health: dict) -> dict:
     """Publish one typed human verdict without changing any raw row verdict."""
     from sentinel.panel.continuity_model import NextAction, TradingContinuity
+    from sentinel.panel.delivery import display_current
 
     missed = _missed_open_witness(panel)
+    current = display_current(panel)
     blocking = tuple(health['active_conditions'])
     warning = set(health['review_conditions'])
     next_action = None
@@ -1525,7 +1527,7 @@ def _with_trading_continuity(panel, health: dict) -> dict:
         if (trial is not None and trial.effective_status(panel.now) == 'fail'
                 and trial.trial_reason_codes in _MISSED_TRIAL_REASON_TUPLES):
             warning.add('trial_verification')
-        if health['color'] in {'amber', 'green'}:
+        if health['color'] in {'amber', 'green'} and current:
             next_action = NextAction(kind='PREPARE_NEXT_PLAN',
                                      at=missed.next_eligible_decision_at,
                                      evidence_key='paper_reconciliation')
@@ -1541,7 +1543,7 @@ def _with_trading_continuity(panel, health: dict) -> dict:
     reasons = []
     if health['color'] == 'red':
         reasons.append('CURRENT_TRADING_STOP')
-    elif health['color'] in {'neutral', 'blue'}:
+    elif health['color'] in {'neutral', 'blue'} or not current:
         reasons.append('STATUS_UNKNOWN')
     else:
         if missed is not None:
@@ -1630,7 +1632,7 @@ def dashboard_health(panel) -> dict:
     if ((checking_until is not None or close_work_label == 'Checking strategy for the next open')
             and not negative and not facts['warnings']
             and review is not None and review.status == 'CLEAN'):
-        status = 'pending'
+        status = 'warn'
         label = 'Checking strategy for the next open · last verified values dated'
     if not negative and status == 'warn':
         if review is None or review.status == 'UNAVAILABLE':
@@ -1638,7 +1640,8 @@ def dashboard_health(panel) -> dict:
         elif review.status == 'REVIEW' and not facts['warnings']:
             label = 'Acknowledgement required'
         elif close_work_label is not None and not facts['warnings']:
-            label = close_work_label
+            dated = checking_until is not None or close_work_label == 'Checking strategy for the next open'
+            label = close_work_label+(' · last verified values dated' if dated else '')
         elif not facts['warnings'] and _execution_work_normal(panel):
             label = 'Refreshing recorded broker evidence'
     broker = panel.row('broker')
@@ -1727,13 +1730,13 @@ def dashboard_health(panel) -> dict:
                         and intent.execution_open_at is not None and panel.now < intent.execution_open_at else
                         'Market open · confirming execution schedule' if waiting else
                         'Refreshing opening evidence')
-            return _with_trading_continuity(panel, dict(status='pending', color='blue', label=progress+' · last verified values dated',
+            return _with_trading_continuity(panel, dict(status='warn', color='amber', label=progress+' · last verified values dated',
                         valid_until=opening.isoformat(), plan_readiness='unavailable',
                         active_conditions=facts['active'], review_conditions=facts['warnings'],
                         opening_refresh=True))
         closing = closing_refresh_deadline(panel)
         if closing is not None:
-            return _with_trading_continuity(panel, dict(status='pending', color='blue', label='Checking closing status · last verified values dated',
+            return _with_trading_continuity(panel, dict(status='warn', color='amber', label='Checking closing status · last verified values dated',
                         valid_until=closing.isoformat(), plan_readiness='unavailable',
                         active_conditions=facts['active'], review_conditions=facts['warnings'],
                         closing_refresh=True))
@@ -1746,7 +1749,8 @@ def dashboard_health(panel) -> dict:
                 label=label, valid_until=boundary.isoformat() if boundary is not None else None,
                 plan_readiness=plan_readiness, active_conditions=facts['active'],
                 review_conditions=facts['warnings'],
-                **({'close_preparation_pending': True} if close_work_label == label else {})))
+                **({'close_preparation_pending': True} if close_work_label is not None
+                   and label in {close_work_label, close_work_label+' · last verified values dated'} else {})))
 
 
 _LIVE_COPY = {

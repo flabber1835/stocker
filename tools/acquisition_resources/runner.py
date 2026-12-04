@@ -2,15 +2,65 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
+import sys
 import time
 import uuid
 
+from scripts.sentinel_local_delivery import memory
+from scripts.sentinel_local_delivery.model import atomic_json
 from tools.acquisition_resources.profiles import SPECS
 from tools.acquisition_resources.measurement import memory_limit, pairs, qualifies
 
 POSTGRES = "postgres:16@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b"
 GIB = 1024 ** 3
+OWNER_LABEL = "org.sentinel.acquisition-resource-owner"
+
+
+def _admit_container(role, budget, report):
+    evidence = memory.observe()
+    report.setdefault("host_admissions", []).append(dict(
+        role=role, budget_bytes=budget, reserve_bytes=memory.RESERVE_BYTES,
+        observed=evidence))
+    memory.require_headroom(budget, evidence)
+
+
+def _write_report(output, report):
+    """Keep report-storage failure secondary to the original experiment result."""
+    try:
+        atomic_json(output, report)
+        return True
+    except (Exception, KeyboardInterrupt) as exc:
+        report.setdefault("report_errors", []).append(f"{type(exc).__name__}: {exc}")
+        report["verdict"] = "FAIL"
+        return False
+
+
+def _owned_resource(kind, name, owner, *, expected=None, image=None):
+    """An unavailable or replaced object is never permission to remove its name."""
+    argv = ("docker", "inspect", name) if kind == "container" else ("docker", kind, "inspect", name)
+    raw = command(*argv, check=False)
+    if not raw:
+        raise RuntimeError("resource ownership is unobservable: " + name)
+    rows = json.loads(raw)
+    if rows == []:
+        return None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RuntimeError("resource ownership is malformed: " + name)
+    value = rows[0]
+    config = value.get("Config")
+    labels = ((config.get("Labels") if isinstance(config, dict) else None)
+              if kind == "container" else value.get("Labels"))
+    actual_name = "/" + name if kind == "container" else name
+    identity = value.get("CreatedAt") if kind == "volume" else value.get("Id")
+    if (value.get("Name") != actual_name or not isinstance(labels, dict)
+            or labels.get(OWNER_LABEL) != owner or not isinstance(identity, str) or not identity
+            or (kind != "volume" and re.fullmatch(r"[0-9a-f]{64}", identity) is None)
+            or (expected is not None and identity != expected)
+            or (kind == "container" and value.get("Image") != image)):
+        raise RuntimeError("resource ownership changed: " + name)
+    return value
 
 
 def command(*args, timeout=60, check=True):
@@ -55,7 +105,9 @@ def ready(name, args, deadline):
 
 
 def run(args):
-    prefix = "acq-resource-" + uuid.uuid4().hex[:12]
+    owner = uuid.uuid4().hex
+    prefix = "acq-resource-" + owner[:12]
+    label = OWNER_LABEL + "=" + owner
     network = prefix + "-net"
     db, provider, worker = [prefix + "-" + role for role in ("db", "provider", "worker")]
     volumes = [prefix + "-db", prefix + "-cache"]
@@ -65,37 +117,52 @@ def run(args):
                   worker_limit=args.worker_memory_mib * 1024**2, database_limit=GIB,
                   worker_cpus=args.worker_cpus,
                   resources=dict(network=network, volumes=volumes,
+                                 owner_label=dict(key=OWNER_LABEL, value=owner),
                                  containers=dict(worker=worker, provider=provider, database=db)))
-    args.output.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + args.deadline_seconds
     samples = []
     cleanup_errors = []
-    created_volumes = []
-    created_network = False
+    requested_volumes = []
+    requested_network = None
+    requested_containers = []
     try:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         report["image"] = json.loads(command("docker", "image", "inspect", args.image))[0]["Id"]
         image = report["image"]  # A concurrent tag rebuild cannot change this run.
         report["postgres_image"] = POSTGRES
-        command("docker", "network", "create", "--internal", network)
-        created_network = True
+        postgres_image = json.loads(command("docker", "image", "inspect", POSTGRES))[0]["Id"]
+        # A command timeout can lose an acknowledgement after actual creation.
+        requested_network = dict(name=network, identity=None)
+        requested_network["identity"] = command("docker", "network", "create", "--internal", "--label", label, network)
         for volume in volumes:
-            command("docker", "volume", "create", volume)
-            created_volumes.append(volume)
-        command("docker", "run", "-d", "--name", db, "--network", network, "--network-alias", "database",
+            requested = dict(name=volume, identity=None)
+            requested_volumes.append(requested)
+            command("docker", "volume", "create", "--label", label, volume)
+            requested["identity"] = _owned_resource("volume", volume, owner)["CreatedAt"]
+        _admit_container("database", GIB, report)
+        requested = dict(role="database", name=db, image=postgres_image, identity=None)
+        requested_containers.append(requested)
+        requested["identity"] = command("docker", "run", "-d", "--name", db, "--label", label, "--network", network, "--network-alias", "database",
                 "--memory", str(GIB), "--memory-swap", str(GIB), "--shm-size", "1g", "--cpus", "1.5",
                 "--mount", f"type=volume,src={volumes[0]},dst=/var/lib/postgresql/data",
-                "-e", "POSTGRES_PASSWORD=resource-fixture-only", POSTGRES)
+                "-e", "POSTGRES_PASSWORD=resource-fixture-only", postgres_image)
         common = ["--network", network, "--entrypoint", "python", "-w", "/qualification",
                   "-e", "PYTHONPATH=/qualification:/qualification/shared:/qualification/scripts",
                   "-e", "SENTINEL_REPO_ROOT=/qualification"]
-        command("docker", "run", "-d", "--name", provider, "--network-alias", "provider", *common,
+        _admit_container("provider", 512 * 1024**2, report)
+        requested = dict(role="provider", name=provider, image=image, identity=None)
+        requested_containers.append(requested)
+        requested["identity"] = command("docker", "run", "-d", "--name", provider, "--label", label, "--network-alias", "provider", *common,
                 "--memory", "512m", "--memory-swap", "512m", "--cpus", "1", image,
                 "-m", "tools.acquisition_resources.fixtures", "--profile", args.profile)
         ready(db, ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"], deadline)
         ready(provider, ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/metrics',timeout=5).read()"], deadline)
         print(json.dumps(dict(event="fixture_ready", profile=args.profile)), flush=True)
         limit = report["worker_limit"]
-        command("docker", "run", "-d", "--name", worker, *common,
+        _admit_container("worker", limit, report)
+        requested = dict(role="worker", name=worker, image=image, identity=None)
+        requested_containers.append(requested)
+        requested["identity"] = command("docker", "run", "-d", "--name", worker, "--label", label, *common,
                 "--memory", str(limit), "--memory-swap", str(limit), "--cpus", str(args.worker_cpus),
                 "--mount", f"type=volume,src={volumes[1]},dst=/var/lib/sentinel",
                 "-e", "SENTINEL_STATE_DIR=/var/lib/sentinel",
@@ -143,31 +210,49 @@ def run(args):
     except (Exception, KeyboardInterrupt) as exc:
         report["failure"] = f"{type(exc).__name__}: {exc}"
     finally:
-        # Save the primary result before any fallible evidence/cleanup operation.
-        args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        for role, name in (("worker", worker), ("provider", provider), ("database", db)):
+        qualified_verdict = report["verdict"]
+        report.update(verdict="FAIL", cleanup_pending=True)
+        initially_written = _write_report(args.output, report)
+        report["cleanup_pending"] = False
+        if initially_written:
+            report["verdict"] = qualified_verdict
+        for requested in reversed(requested_containers):
+            role, name = requested["role"], requested["name"]
             try:
-                raw = command("docker", "inspect", name, check=False)
-                if raw and raw != "[]":
-                    report[role + "_final_state"] = json.loads(raw)[0]["State"]
-                    try:
-                        log = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=30)
-                        if log.returncode:
-                            raise RuntimeError("could not retain " + role + " logs")
-                        args.output.with_suffix("." + role + ".log").write_text(log.stdout + log.stderr, encoding="utf-8")
-                    finally:
-                        command("docker", "rm", "-f", name)
-            except Exception as exc:
+                native = _owned_resource("container", name, owner,
+                    expected=requested["identity"], image=requested["image"])
+                if native is None:
+                    continue
+                try:
+                    report[role + "_final_state"] = native["State"]
+                    log = subprocess.run(["docker", "logs", native["Id"]], capture_output=True, text=True, timeout=30)
+                    if log.returncode:
+                        raise RuntimeError("could not retain " + role + " logs")
+                    args.output.with_suffix("." + role + ".log").write_text(log.stdout + log.stderr, encoding="utf-8")
+                except (Exception, KeyboardInterrupt) as exc:
+                    cleanup_errors.append(f"{name}: {type(exc).__name__}: {exc}")
+                finally:
+                    command("docker", "rm", "-f", native["Id"])
+            except (Exception, KeyboardInterrupt) as exc:
                 cleanup_errors.append(f"{name}: {type(exc).__name__}: {exc}")
-        for kind, name in [("volume", v) for v in created_volumes] + ([("network", network)] if created_network else []):
+        for kind, requested in [("volume", v) for v in requested_volumes] + ([("network", requested_network)] if requested_network else []):
+            name = requested["name"]
             try:
-                command("docker", kind, "rm", name)
-            except Exception as exc:
+                native = _owned_resource(kind, name, owner, expected=requested["identity"])
+                if native is not None:
+                    command("docker", kind, "rm", name if kind == "volume" else native["Id"])
+            except (Exception, KeyboardInterrupt) as exc:
                 cleanup_errors.append(f"{name}: {type(exc).__name__}: {exc}")
         if cleanup_errors:
             report["cleanup_errors"] = cleanup_errors
             report["verdict"] = "FAIL"
-        args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        if not _write_report(args.output, report):
+            # Storage and stderr may both be unavailable; cleanup still ran.
+            try:
+                print(json.dumps(dict(event="report_unavailable", report=report), sort_keys=True),
+                      file=sys.stderr, flush=True)
+            except (Exception, KeyboardInterrupt):
+                pass
     print(json.dumps(dict(event="complete", verdict=report["verdict"], output=str(args.output))), flush=True)
     return report["verdict"] != "PASS_WITHIN_SYNTHETIC_PROFILE"
 

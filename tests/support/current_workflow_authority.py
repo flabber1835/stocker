@@ -46,10 +46,21 @@ def private_exposure_ceiling() -> str:
     return PRIVATE_MAXIMUM_EXPOSURE
 
 
+def _authority_instants(now: datetime, expires_at: datetime | None) -> tuple[datetime, datetime]:
+    """Normalize caller inputs; production candidate validation owns validity."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('isolated issuer clock must be timezone-aware')
+    issued = now.astimezone(timezone.utc).replace(microsecond=0)
+    expires = expires_at if expires_at is not None else issued + timedelta(days=1)
+    if expires.tzinfo is None or expires.utcoffset() is None:
+        raise ValueError('isolated issuer expiry must be timezone-aware')
+    return issued, expires.astimezone(timezone.utc).replace(microsecond=0)
+
+
 def issue_current_paper_authority(
         conn, monkeypatch, tmp_path, *, now: datetime, observation_id: str,
         controller, strategy: dict, automation_config_sha256: str,
-        starting_cash: Decimal = Decimal('50000')) -> str:
+        starting_cash: Decimal = Decimal('50000'), expires_at: datetime | None = None) -> str:
     """Issue and activate a finite, genuinely signed disposable PAPER claim.
 
     Call after the real canonical formation/restart. ``automation_config_sha256``
@@ -57,9 +68,7 @@ def issue_current_paper_authority(
     The helper owns its explicit lifecycle transaction boundaries, and it keeps
     the root-loader override until the caller's monkeypatch fixture ends.
     """
-    if now.tzinfo is None or now.utcoffset() is None:
-        raise ValueError('isolated issuer clock must be timezone-aware')
-    now = now.astimezone(timezone.utc).replace(microsecond=0)
+    now, expires_at = _authority_instants(now, expires_at)
     actual_controller, actual_strategy = production_strategy()
     assert strategy == actual_strategy
     assert controller.digest == actual_controller.digest == controller_for_identity(strategy).digest
@@ -103,7 +112,7 @@ def issue_current_paper_authority(
         strategy_identity=strategy, automation_config_sha256=automation_config_sha256,
         warmup=warmup, maximum_exposure=private_exposure_ceiling(),
         reviewer='isolated automated qualification', ticket='current-operational-workflow',
-        not_before=now, expires_at=now+timedelta(days=1), now=now)
+        not_before=now, expires_at=expires_at, now=now)
 
     # Derive the installation context afresh from the independent current
     # readers; never validate by copying candidate['claims']['bindings'].

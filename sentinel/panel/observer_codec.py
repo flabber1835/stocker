@@ -9,7 +9,7 @@ from sentinel.panel import model
 MAX_BYTES = 32 * 1024
 
 
-def pack(rows, errors, *, observed_at):
+def pack(rows, errors, *, observed_at, valuation_basis=None):
     value = {'rows': [asdict(row) for row in rows], 'errors': errors,
              'observed_at': observed_at}
     for raw, row in zip(value['rows'], rows):
@@ -25,6 +25,10 @@ def pack(rows, errors, *, observed_at):
                                     if row.shadow_projection else None)
         raw['operational_fact'] = (row.operational_fact.model_dump(mode='json')
                                    if row.operational_fact else None)
+    if valuation_basis is not None:
+        from sentinel.panel.display_dependencies import validate_basis
+        validate_basis(valuation_basis)
+        value['valuation_basis'] = valuation_basis
     if (len(json.dumps(value, default=str, allow_nan=False).encode()) > MAX_BYTES
             or len(pickle.dumps(value)) > MAX_BYTES):
         raise ValueError('financial observer result exceeds bound')

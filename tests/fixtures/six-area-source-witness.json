@@ -1,0 +1,88 @@
+{
+  "added": [],
+  "economic_sha256": "72c5617c1aa37d69f00375f4cc4b6105b1f79c3f2d078a37f3383dd7678797c6",
+  "modules": {
+    "execution/terminal_fill_disagreement.py": {
+      "after_imports": [
+        "ImportFrom(module='dataclasses', names=[alias(name='asdict'), alias(name='fields')], level=0)",
+        "ImportFrom(module='datetime', names=[alias(name='datetime'), alias(name='timezone')], level=0)",
+        "ImportFrom(module='decimal', names=[alias(name='Decimal'), alias(name='InvalidOperation')], level=0)",
+        "ImportFrom(module='fractions', names=[alias(name='Fraction')], level=0)",
+        "Import(names=[alias(name='hashlib')])",
+        "Import(names=[alias(name='json')])",
+        "ImportFrom(module='sentinel.execution.identity', names=[alias(name='ALPACA_PAPER_BROKER')], level=0)",
+        "ImportFrom(module='sentinel.execution.journal', names=[alias(name='JournalUnitOfWork')], level=0)",
+        "ImportFrom(module='sentinel.execution.contract', names=[alias(name='BrokerFill'), alias(name='BrokerInstrument'), alias(name='BrokerOrder'), alias(name='OrderTerms'), alias(name='Side')], level=0)",
+        "ImportFrom(module='sentinel.execution.states', names=[alias(name='CommandState')], level=0)"
+      ],
+      "after_sha256": "1de4152fe39d8860dcb14a33e66fb059c93d69227862f34fff5f9cae49cc54d9",
+      "before_imports": [
+        "ImportFrom(module='datetime', names=[alias(name='datetime')], level=0)",
+        "ImportFrom(module='fractions', names=[alias(name='Fraction')], level=0)",
+        "Import(names=[alias(name='hashlib')])",
+        "Import(names=[alias(name='json')])",
+        "ImportFrom(module='sentinel.execution.identity', names=[alias(name='ALPACA_PAPER_BROKER')], level=0)",
+        "ImportFrom(module='sentinel.execution.journal', names=[alias(name='JournalUnitOfWork')], level=0)"
+      ],
+      "before_sha256": "092a04b826be5d1c76574c9b41872de265f58c2812ed13d1235e7bef63fdaedb",
+      "changed_definitions": [
+        "_account",
+        "_decimal",
+        "_evidence",
+        "_facts",
+        "_fill",
+        "_instant",
+        "_order",
+        "_shape",
+        "_text",
+        "_typed_evidence",
+        "confirmed"
+      ],
+      "unchanged_ast_sha256": "351e03275e90fcc43d8675f1bc8ec5f648462737f400760ae0e02cbd9a9f36e8"
+    },
+    "panel/verification_service.py": {
+      "after_imports": [
+        "ImportFrom(module='__future__', names=[alias(name='annotations')], level=0)",
+        "Import(names=[alias(name='sys')])",
+        "ImportFrom(module='collections', names=[alias(name='deque')], level=0)",
+        "ImportFrom(module='datetime', names=[alias(name='datetime'), alias(name='timedelta'), alias(name='timezone')], level=0)",
+        "Import(names=[alias(name='json')])",
+        "Import(names=[alias(name='os')])",
+        "Import(names=[alias(name='signal')])",
+        "ImportFrom(module='threading', names=[alias(name='Condition'), alias(name='Event')], level=0)",
+        "Import(names=[alias(name='time')])",
+        "Import(names=[alias(name='uuid')])",
+        "ImportFrom(module='psycopg.errors', names=[alias(name='LockNotAvailable'), alias(name='QueryCanceled'), alias(name='SerializationFailure')], level=0)",
+        "ImportFrom(module='sentinel.panel', names=[alias(name='authority_reader', asname='financial'), alias(name='model'), alias(name='observer_codec'), alias(name='observer_failure'), alias(name='read_projection')], level=0)",
+        "ImportFrom(module='sentinel.panel', names=[alias(name='operational_schema', asname='schema')], level=0)",
+        "ImportFrom(module='sentinel.panel.verification_monitor', names=[alias(name='paper_unknown')], level=0)",
+        "ImportFrom(module='sentinel.panel.verification_health', names=[alias(name='VERIFIER_HEARTBEAT')], level=0)"
+      ],
+      "after_sha256": "efc18e5578b1b192f78a9fe99ad25a0ff933687758f099eb2920d2c9a7b45a72",
+      "before_imports": [
+        "ImportFrom(module='__future__', names=[alias(name='annotations')], level=0)",
+        "Import(names=[alias(name='sys')])",
+        "ImportFrom(module='collections', names=[alias(name='deque')], level=0)",
+        "ImportFrom(module='datetime', names=[alias(name='datetime'), alias(name='timedelta'), alias(name='timezone')], level=0)",
+        "Import(names=[alias(name='json')])",
+        "Import(names=[alias(name='os')])",
+        "Import(names=[alias(name='signal')])",
+        "ImportFrom(module='threading', names=[alias(name='Condition'), alias(name='Event')], level=0)",
+        "Import(names=[alias(name='time')])",
+        "Import(names=[alias(name='uuid')])",
+        "ImportFrom(module='psycopg.errors', names=[alias(name='LockNotAvailable'), alias(name='QueryCanceled'), alias(name='SerializationFailure')], level=0)",
+        "ImportFrom(module='sentinel.panel', names=[alias(name='authority_reader', asname='financial'), alias(name='model'), alias(name='observer_codec'), alias(name='observer_failure'), alias(name='read_projection')], level=0)",
+        "ImportFrom(module='sentinel.panel', names=[alias(name='operational_schema', asname='schema')], level=0)",
+        "ImportFrom(module='sentinel.panel.verification_monitor', names=[alias(name='paper_unknown')], level=0)",
+        "ImportFrom(module='sentinel.panel.verification_health', names=[alias(name='VERIFIER_HEARTBEAT')], level=0)"
+      ],
+      "before_sha256": "f24bdb3cfa133e01c890deb9431f40c97d4ed86c82cb0e7eaa3e131c5a41afc2",
+      "changed_definitions": [
+        "_refresh_readers"
+      ],
+      "unchanged_ast_sha256": "87fd4304873dfa35d2037889a27faa50669817fb0c8432e41e362e8551f13752"
+    }
+  },
+  "revision": "53780fbdb64dc6ef0907d9739784105c4d2fa57b",
+  "source_sha256": "fe6caa44a57ae81a1ff0beaf050255f7e8e19d7075d54a084787a4bceb1fcfef"
+}

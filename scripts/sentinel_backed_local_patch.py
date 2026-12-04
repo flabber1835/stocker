@@ -52,6 +52,21 @@ _VERIFIER_PROBE = (
 _VERIFIER_CONFIG_PREDECESSOR_SHA256 = 'fa94441022dc618ef598d3d1f08b117b3d8c609b77a4168967882f7274cb5dde'
 _VERIFIER_CONFIG_CANDIDATE_SHA256 = '768bfbf7a4beb4ee37ccc21cc750aa9fec8945ef932ed15e55889b4d6e7e4029'
 _LIVE_OBSERVER_COMPOSE_SHA256 = '2a432cce312c0e59cff9953da77a0b727a546bf0e47ddef9b4a91629fe952058'
+_VERIFIER_THREADS_CANDIDATE_SHA256 = '9ba729db9934e033be7ecce2e5628f61bb1b5320d2a4a745ef99d4b9ccfa0328'
+_NUMERIC_ROLES_CANDIDATE_SHA256 = 'a2c77bb085f05e4320c97715b9acffd7e8147ff0b51330745d427342bc4970f8'
+_AUTOMATION_THREADS_ENV = (
+    b'      OPENBLAS_NUM_THREADS: "1"\n'
+    b'      OMP_NUM_THREADS: "1"\n'
+    b'      MKL_NUM_THREADS: "1"\n'
+    b'      NUMEXPR_NUM_THREADS: "1"\n'
+)
+_VERIFIER_THREADS_ENV = (
+    b'      # Each warm/spawned verifier shares 0.5 CPU. Avoid per-process BLAS pools.\n'
+    b'      OPENBLAS_NUM_THREADS: "1"\n'
+    b'      OMP_NUM_THREADS: "1"\n'
+    b'      MKL_NUM_THREADS: "1"\n'
+    b'      NUMEXPR_NUM_THREADS: "1"\n'
+)
 _VERIFIER_CONFIG_FORWARDING = b'''      # Read-only continuity needs the worker's non-secret scheduling identity.
       # Keep broker credentials and authorized-worker capability out of here.
       SENTINEL_PAPER_DEBUG_WINDOW: ${SENTINEL_PAPER_DEBUG_WINDOW:-}
@@ -102,6 +117,23 @@ def _allowed_compose_change(name, previous, candidate):
     """Admit the documented byte-for-byte automation Compose changes."""
     if name != 'docker-compose.sentinel-automation.yml':
         return False
+    if (hashlib.sha256(candidate).hexdigest() == _NUMERIC_ROLES_CANDIDATE_SHA256
+            and hashlib.sha256(previous).hexdigest() in {
+                _LIVE_OBSERVER_COMPOSE_SHA256, _VERIFIER_THREADS_CANDIDATE_SHA256}):
+        workers = list(_AUTOMATION_SERVICE.finditer(candidate))
+        if len(workers) == 1 and workers[0].group().count(_AUTOMATION_THREADS_ENV) == 1:
+            worker = workers[0]
+            prior = candidate[:worker.start()] + worker.group().replace(
+                _AUTOMATION_THREADS_ENV, b'', 1) + candidate[worker.end():]
+            if prior == previous or _allowed_compose_change(name, previous, prior):
+                return True
+    # One verifier-only numeric pool limit edge; historical bytes stay pinned.
+    if (hashlib.sha256(previous).hexdigest() == _LIVE_OBSERVER_COMPOSE_SHA256
+            and hashlib.sha256(candidate).hexdigest() == _VERIFIER_THREADS_CANDIDATE_SHA256):
+        verifiers = list(_VERIFIER_SERVICE.finditer(candidate))
+        if (len(verifiers) == 1 and verifiers[0].group().count(_VERIFIER_THREADS_ENV) == 1
+                and candidate.replace(_VERIFIER_THREADS_ENV, b'', 1) == previous):
+            return True
     # Exact LIVE observer file wiring and matching non-secret alert settings.
     if (hashlib.sha256(previous).hexdigest() == _VERIFIER_CONFIG_CANDIDATE_SHA256
             and hashlib.sha256(candidate).hexdigest() == _LIVE_OBSERVER_COMPOSE_SHA256):

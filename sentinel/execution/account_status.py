@@ -5,6 +5,7 @@ No execution grant, journal transition or financial reconciliation is issued.
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
 from decimal import Decimal
 from fractions import Fraction
@@ -34,12 +35,23 @@ class _ReadProgress:
         self.clock = asyncio.get_running_loop().time
         self.started = self.clock()
         self.phase = 'START'
+        self.transport_phase = 'NOT_OBSERVED'
         self.reported = False
         self.budget_ms = int(DEADLINE_SECONDS*1000)
 
     async def read(self, phase, operation):
         self.phase = phase
         return await operation
+
+    async def trace(self, event, _info):
+        # Never retain hostnames, request/response objects, headers or bodies.
+        stages = {'connection.connect_tcp.started': 'CONNECT', 'connection.start_tls.started': 'TLS',
+            'http11.send_request_headers.started': 'SEND_HEADERS', 'http2.send_request_headers.started': 'SEND_HEADERS',
+            'http11.send_request_body.started': 'SEND_BODY', 'http2.send_request_body.started': 'SEND_BODY',
+            'http11.receive_response_headers.started': 'RESPONSE_HEADERS', 'http2.receive_response_headers.started': 'RESPONSE_HEADERS',
+            'http11.receive_response_body.started': 'RESPONSE_BODY', 'http2.receive_response_body.started': 'RESPONSE_BODY'}
+        if isinstance(event, str) and event in stages:
+            self.transport_phase = stages[event]
 
     def timeout(self):
         if self.reported:
@@ -50,9 +62,11 @@ class _ReadProgress:
             if self.phase not in {'START', 'FIRST_ACCOUNT', 'SECOND_ACCOUNT',
                                   'NATIVE_ORDERS', 'RESERVATION', 'VALIDATE'}:
                 return
+            elapsed = min(2147483647,max(0,int((self.clock()-self.started)*1000)))
             supervisor_io._pipe_report(json.dumps(dict(
                 schema='sentinel.account-read-timeout/1', phase=self.phase,
-                elapsed_ms=min(2147483647,max(0,int((self.clock()-self.started)*1000))),
+                elapsed_ms=elapsed, deadline_lateness_ms=max(0,elapsed-self.budget_ms),
+                transport_phase=self.transport_phase,
                 budget_ms=self.budget_ms),sort_keys=True,separators=(',',':')))
         except Exception:
             pass
@@ -433,9 +447,16 @@ async def collect(conn, *, config, reader=None, report_reservation_recheck=False
     progress = _ReadProgress()
     timer = asyncio.get_running_loop().call_later(DEADLINE_SECONDS, progress.timeout)
     try:
-        sample = await asyncio.wait_for(
-            _collect(conn, reader=reader, bound=bound, commands=commands, progress=progress,
-                     config=config if live else None), DEADLINE_SECONDS)
+        async def observe():
+            # One client belongs to this observation, including its second fresh
+            # account read. Cancellation closes it before the next observation.
+            scope = getattr(reader, '_observation_scope', None)
+            if callable(scope):
+                progress.transport_phase = 'CLIENT_SETUP'
+            async with scope(timeout=DEADLINE_SECONDS, trace=progress.trace) if callable(scope) else nullcontext():
+                return await _collect(conn, reader=reader, bound=bound, commands=commands,
+                    progress=progress, config=config if live else None)
+        sample = await asyncio.wait_for(observe(), DEADLINE_SECONDS)
     except TimeoutError:
         progress.timeout()
         raise

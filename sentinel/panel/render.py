@@ -502,6 +502,8 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
                                 if current_activation_fee_wait(panel) is not None else
                                 'SYSTEM HEALTH AMBER — CLOSING EVIDENCE REFRESHING'
                                 if health.get('closing_refresh') else
+                                'SYSTEM HEALTH AMBER — OPENING EVIDENCE REFRESHING'
+                                if health.get('opening_refresh') else
                                 'SYSTEM HEALTH AMBER — NEXT-OPEN PREPARATION IN PROGRESS'
                                 if health.get('close_preparation_pending') else
                                 'SYSTEM HEALTH AMBER — DEGRADED OR NEEDS REVIEW')
@@ -790,6 +792,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
       }}, 15000);
     }}
     var started = performance.now();
+    if (resumeStarted !== null && !originalCurrent()){{ showResume(); }}
     var response;
     var responseStatus;
     var receivingBody = false;
@@ -902,6 +905,9 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     refreshDelayed = true;
     document.documentElement.classList.add("checking-status");
     showLastVerifiedStatus("checking for an update", "REFRESHING STATUS — LAST KNOWN VALUES");
+    // Transport progress is amber; dated rows retain their original proof clocks.
+    // Unowned, offline or exhausted refreshes still use unavailable styling.
+    if (!verifiedWarning && continuityCurrent()){{ badge.className = "state warn"; }}
     heartbeat.textContent = (readFailure ? readFailure.label : "Refreshing status") + " · last known observation " +
       new Date(generated).toISOString();
   }}

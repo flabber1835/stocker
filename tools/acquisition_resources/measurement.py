@@ -9,7 +9,7 @@ import time
 
 
 def process_peak():
-    import resource  # Worker-only: the native controller also runs on Windows.
+    import resource  # Worker-only: importing the controller remains portable.
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
 
 

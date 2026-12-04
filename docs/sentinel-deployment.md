@@ -1,5 +1,18 @@
 # Sentinel current operating contract
 
+[December 3 closing repairs](dec03-close-root-repairs.md) records combined
+qualification of the earlier repairs, bounded verification reuse, consistent
+closing-progress and review classification, native resource ownership and
+collector/acquisition work reductions. Installation remains on hold.
+
+[December 3 opening resource repairs](dec03-opening-resource-repairs.md) records
+bounded verifier numeric threads, removal of duplicate identity construction
+within one reference read, and explicit dated browser refresh progress.
+
+[Six-area operational repairs](six-area-operational-repairs.md) records optional
+verifier transaction isolation, experiment cleanup/admission, semantic native
+contradiction identity and adjacent scheduler/teardown qualification.
+
 [Remaining December 2 close observations](dec02-close-observation-repairs.md)
 records the shared revision lock, deferred-verification readiness handoff,
 ACK-only delivery gap, health renewal and whole-host memory investigation.

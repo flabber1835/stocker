@@ -12,6 +12,7 @@ from sentinel.feed import calendar
 
 SCHEMA = 'sentinel.closing-data-wait/1'
 EXCEPTION_TYPE = 'sentinel.automation.model.ClosingDataPending'
+_PREFLIGHT_TYPE = 'sentinel.automation.model.PreflightPublicationPinUnavailable'
 _CLOCKS = ('decision_close_at', 'prepare_at', 'execution_open_at', 'execute_at',
            'execution_close_at', 'observed_at', 'next_retry_at')
 _FIELDS = frozenset(('schema', 'decision_session', 'effective_session',
@@ -84,10 +85,18 @@ def quiet_event(detail, *, state):
         if not isinstance(diagnostic, Mapping):
             return False
         value = diagnostic.get('closing_data_wait')
-        return (detail.get('failure_code') == 'ClosingDataPending'
+        classification = (detail.get('failure_code'), diagnostic.get('exception_type'),
+            diagnostic.get('retry_phase'), diagnostic.get('callback_failure'))
+        ordinary = (detail.get('failure_code') == 'ClosingDataPending'
             and diagnostic.get('exception_type') == EXCEPTION_TYPE
             and diagnostic.get('retry_phase') == 'REFRESH'
-            and diagnostic.get('callback_failure') == 'SOURCE_DATA_PENDING'
+            and diagnostic.get('callback_failure') == 'SOURCE_DATA_PENDING')
+        preflight = (classification == ('PreflightPublicationPinUnavailable', _PREFLIGHT_TYPE,
+                                        'PREFLIGHT_RECOVER', 'TRANSIENT_INFRASTRUCTURE')
+                     and isinstance(value, Mapping)
+                     and value.get('publisher_deadline_at') is not None
+                     and value.get('worker_deadline_at') is None)
+        return ((ordinary or preflight)
             and diagnostic.get('notifier_action') == 'RETRY_SCHEDULED'
             and _valid(value)
             and _instant(detail['next_wake_at']) == _instant(value['next_retry_at'])

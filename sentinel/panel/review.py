@@ -67,6 +67,15 @@ def condition_evidence(panel, keys):
                     result[key].update(
                         code='FINANCIAL_RECEIPT_'+match.group(1),
                         exception_type=match.group(2))
+        if key == 'feed' and row.feed_readiness == 'AWAITING_VERDICT':
+            from sentinel.panel.readiness_handoff import HandoffDiagnostic
+            try:
+                handoff = HandoffDiagnostic.model_validate_json(json.dumps(
+                    panel.trial_details.get('readiness_handoff_diagnostic')))
+                if handoff.observed_at == panel.now:
+                    result[key]['handoff'] = handoff.model_dump(mode='json', by_alias=True)
+            except (TypeError, ValueError):
+                pass
         failure = panel.trial_details.get('worker_observation_failure')
         if key == 'operational_projection' and row.status == UNKNOWN:
             from sentinel.panel.observer_failure import Failure

@@ -9,6 +9,7 @@ callback, provider, exchange-session or live-money qualification.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
@@ -25,6 +26,7 @@ from sentinel.automation import schedule, store as automation_store
 from sentinel.automation.model import (AutomationConfig, ControlBinding, CycleContext, CycleSpec,
     CycleState, ExecuteResult, PrepareResult, RefreshResult)
 from sentinel.config import DEFAULT_BASE_URL, SentinelConfig
+from sentinel.automation_worker import ProductionAutomation as WorkerProductionAutomation
 from sentinel.execution import journal, protected_funding
 from sentinel.execution.states import CommandState
 # Import path setup without registering any legacy autouse guard substitutions.
@@ -54,10 +56,23 @@ def _observe_with_generated_authority_inputs(roots_file, business_now, *args):
         return automation_runtime._observe_callback_authority(*args)
 
 
+def _observe_idle_with_generated_authority_inputs(roots_file, business_now, *args):
+    """Carry only the declared financial inputs into the real idle reader."""
+    from sentinel.authority import validation
+
+    parse_roots = validation.load_trust_roots
+    with pytest.MonkeyPatch.context() as inputs:
+        inputs.setattr(validation, 'load_trust_roots', lambda _path=None: parse_roots(roots_file))
+        BusinessClock(business_now).install(inputs)
+        return automation_runtime._observe_idle_control_authority(*args)
+
+
 def _install_spawned_observer_inputs(monkeypatch, *, roots_file, clock):
     from sentinel import supervisor_io
+    from sentinel.automation import idle_authority
 
     run_observer = supervisor_io.run
+    observer_type = idle_authority.IdleAuthorityObserver
 
     def run(function, *args, **kwargs):
         if function is automation_runtime._observe_callback_authority:
@@ -67,11 +82,75 @@ def _install_spawned_observer_inputs(monkeypatch, *, roots_file, clock):
 
     monkeypatch.setattr(supervisor_io, 'run', run)
 
+    def idle_observer(function, *args):
+        if function is automation_runtime._observe_idle_control_authority:
+            function = partial(_observe_idle_with_generated_authority_inputs, roots_file, clock.now())
+        return observer_type(function, *args)
+
+    monkeypatch.setattr(idle_authority, 'IdleAuthorityObserver', idle_observer)
+
+
+@contextmanager
+def _retain_private_scheduling_failure(conn):
+    """Observe the original failure before the private control is withdrawn."""
+    try:
+        yield
+    except BaseException:
+        evidence = {}
+        try:
+            conn.rollback()
+            with conn.transaction():
+                conn.execute("SET LOCAL statement_timeout='1000ms'")
+                conn.execute("SET LOCAL lock_timeout='250ms'")
+                evidence['control'] = conn.execute(
+                    "SELECT generation,enabled,kill_switch_engaged,authority_verdict,clock_timestamp() "
+                    "FROM sentinel_automation_control WHERE id=1").fetchone()
+                evidence['cycles'] = conn.execute(
+                    "SELECT state,next_wake_at,left(failure_code,128),left(failure_detail,1024),"
+                    "left(diagnostic->>'retry_phase',64),left(diagnostic->>'control_poll_failure',64),last_fence_token "
+                    "FROM sentinel_automation_cycles ORDER BY updated_at DESC LIMIT 3").fetchall()
+                evidence['instances'] = conn.execute(
+                    "SELECT left(instance_id,200),left(state,64),heartbeat_at,next_wake_at,callback_started_at,callback_deadline_at "
+                    "FROM sentinel_automation_service_instances ORDER BY updated_at DESC LIMIT 4").fetchall()
+        except BaseException as exc:
+            evidence['diagnostic_failure'] = type(exc).__name__
+        try:
+            print('PRIVATE_SERVICE_SCHEDULING_FAILURE=' + json.dumps(evidence, default=str, sort_keys=True), flush=True)
+        except BaseException:
+            pass
+        raise
+
 
 def _activity_reads(snapshot):
     routes = ('GET /v2/account/activities', 'GET /v2beta1/events/activities')
     return {name: count for name, count in snapshot['state']['requests'].items()
             if name.startswith(routes)}
+
+
+def _private_issuance_window(conn, financial_now):
+    """One real lifecycle clock; generated market time only bounds its expiry."""
+    conn.rollback()
+    actual = conn.execute('SELECT clock_timestamp()').fetchone()[0]
+    conn.rollback()
+    if actual.tzinfo is None or actual.utcoffset() is None:
+        raise ValueError('private issuance database clock must be aware')
+    if financial_now.tzinfo is None or financial_now.utcoffset() is None:
+        raise ValueError('private issuance market clock must be aware')
+    actual = actual.astimezone(timezone.utc)
+    return actual, max(actual, financial_now.astimezone(timezone.utc)) + timedelta(days=1)
+
+
+def _require_private_authority_clocks(conn, runtime, certificate, financial_now):
+    """Earn the unchanged real SQL lifecycle guard before any worker launch."""
+    from sentinel import authority
+
+    conn.rollback()
+    actual = conn.execute('SELECT clock_timestamp()').fetchone()[0]
+    assert runtime._idle_certificate_identity(conn,
+        expected_sha256=certificate).certificate_sha256 == certificate
+    for instant in (actual, financial_now):
+        assert authority.load_active_signed_certificate(conn, now=instant).certificate_sha256 == certificate
+    conn.rollback()
 
 
 def test_current_whole_service_restart_takes_over_real_lease_without_reposting_unknown(
@@ -94,7 +173,9 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
     assert attested.verification == 'VERIFIED' and attested.state.state_hash == formed.state.state_hash
     conn.rollback()
     controller, strategy = production_strategy_for_test()
-    certificate = issue_current_paper_authority(conn, monkeypatch, tmp_path, now=clock.now(),
+    issued_at, expires_at = _private_issuance_window(conn, clock.now())
+    certificate = issue_current_paper_authority(conn, monkeypatch, tmp_path, now=issued_at,
+        expires_at=expires_at,
         observation_id=OBSERVATION, controller=controller, strategy=strategy,
         automation_config_sha256=config.fingerprint)
     _install_spawned_observer_inputs(monkeypatch,
@@ -114,11 +195,11 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             account=bound.broker_account_id, cash='50000', assets=assets,
             window=lambda: (timing.execution_open_at, timing.execution_close_at),
             forbid_quotes=True, marketable_limit_fills=True) as (provider, provider_pid), \
-            fenced_private_control(dsn, provider) as owned:
+            fenced_private_control(dsn, provider) as owned, _retain_private_scheduling_failure(conn):
 
         def factory(holder):
             transport = ServiceProxyTransport(provider, worker_pid=os.getpid())
-            class Campaign(automation_runtime.ProductionAutomation):
+            class Campaign(WorkerProductionAutomation):
                 def _broker(self, reader, session):
                     broker = super()._broker(reader, session)
                     broker._http_provider = lambda: transport
@@ -130,6 +211,7 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
                 automation_config=config, holder_id=holder)
 
         setup = factory('private-whole-service-setup')
+        _require_private_authority_clocks(conn, setup, certificate, clock.now())
         enroll_generated_account(conn, campaign=setup, clock=clock, observation_id=OBSERVATION)
         control = ControlBinding(deployment_id=bound.deployment_id, broker=bound.broker,
             broker_account_id=bound.broker_account_id, takeover_epoch=bound.takeover_epoch,
@@ -218,13 +300,14 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             assert protected_funding.load_basis(conn, plan_id=plan.plan_id) == basis
             conn.rollback()
 
+        _require_private_authority_clocks(conn, setup, certificate, clock.now())
         provider.set_mode('BLOCK_LOOKUP')
         print('CURRENT_SERVICE_RECOVERY start complete worker A with real UTC', flush=True)
         with whole_service_process(factory, name='private-whole-service-A',
                 evidence_path=tmp_path/'worker-A.json') as worker_a:
             fault = wait_until(lambda: next((item for item in provider.snapshot()['faults']
                 if item['point'] == 'BLOCKED_LOOKUP'), None),
-                seconds=180, description='whole worker A reaches blocked native recovery lookup')
+                seconds=180, description='whole worker A reaches blocked native recovery lookup', worker=worker_a)
             assert fault['worker_pid'] == worker_a['process'].pid
             callback = linux_process_identity(fault['callback_pid'])
             assert callback['parent_pid'] == worker_a['process'].pid
@@ -242,14 +325,14 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
 
         print('CURRENT_SERVICE_RECOVERY fresh whole worker B during transport outage', flush=True)
         with whole_service_process(factory, name='private-whole-service-B',
-                evidence_path=tmp_path/'worker-B.json') as worker_b:
+                evidence_path=tmp_path/'worker-B.json', pause_after_recover_ready=True) as worker_b:
             def refused_recovery():
                 value = load_cycle()
                 return (value if value.last_fence_token > lost_lease[1]
                     and value.state is CycleState.RETRY_WAIT
                     and value.diagnostic.get('retry_phase') == 'RECOVER' else None)
             refused = wait_until(refused_recovery, seconds=180,
-                description='fresh leader durably defers UNKNOWN through transport outage')
+                description='fresh leader durably defers UNKNOWN through transport outage', worker=worker_b)
             assert lease()[0] == 'private-whole-service-B'
             unknown = current_command()
             assert unknown.state in {CommandState.UNKNOWN, CommandState.SEND_PENDING}
@@ -259,19 +342,31 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             assert any(item['point'] == 'TRANSPORT_DISCONNECTED' for item in provider.snapshot()['faults'])
             provider.set_mode('CONNECTED')
 
+            wait_until(worker_b['recover_ready'].is_set, seconds=180,
+                description='owned B canonical recovery returned before parent result publication', worker=worker_b)
             partial = wait_until(lambda: (value if (value := current_command()).state is CommandState.PARTIALLY_FILLED
-                else None), seconds=180, description='whole worker B positively recovers original partial fill')
+                else None), seconds=180, description='whole worker B positively recovers original partial fill', worker=worker_b)
             coherent_order(partial)
             assert partial.filled_quantity == 1
-            waited = wait_until(lambda: (value if (value := load_cycle()).state is CycleState.RETRY_WAIT
-                and value.diagnostic.get('retry_phase') == 'EXECUTE' else None),
-                seconds=60, description='new submissions wait for immutable future execution wake')
-            assert waited.next_wake_at == cycle.execute_at == timing.execute_at
-            cohort = waited.diagnostic.get('protected_cohort')
+            result_path = worker_b['recovery_result_path']
+            assert result_path.is_file() and not result_path.is_symlink()
+            with result_path.open('rb') as result_stream:
+                result_bytes = result_stream.read(2 * 1024**2 + 1)
+            assert len(result_bytes) <= 2 * 1024**2
+            original_result = json.loads(result_bytes)
+            assert original_result['disposition'] == 'READY_TO_EXECUTE'
+            cohort = original_result['diagnostic'].get('protected_cohort')
             assert cohort is not None
             assert Decimal(cohort['reserved_cash']) == partial.remaining * partial.order_terms.limit_price
-            assert provider.snapshot()['state']['requests']['POST /v2/orders'] == 1
+            pending = load_cycle()
             second_lease = lease()
+            assert second_lease[0] == 'private-whole-service-B' and second_lease[2] > second_lease[3]
+            assert pending.state is CycleState.RECONCILING or (
+                pending.state is CycleState.RETRY_WAIT and pending.diagnostic.get('retry_phase') == 'RECOVER'
+                and pending.next_wake_at is not None and pending.next_wake_at <= second_lease[3])
+            assert pending.next_wake_at != timing.execute_at
+            assert pending.plan_id == cycle.plan_id and pending.plan_fingerprint == cycle.plan_fingerprint
+            assert provider.snapshot()['state']['requests']['POST /v2/orders'] == 1
             worker_b['kill']()
 
         provider.complete_first()
@@ -281,12 +376,12 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
         with whole_service_process(factory, name='private-whole-service-C',
                 evidence_path=tmp_path/'worker-C.json') as worker_c:
             final = wait_until(lambda: (value if (value := current_command()).state is CommandState.FILLED
-                else None), seconds=180, description='fresh whole worker records provider completion')
+                else None), seconds=180, description='fresh whole worker records provider completion', worker=worker_c)
             coherent_order(final)
             assert final.filled_quantity == original.quantity
             deferred = wait_until(lambda: (value if (value := load_cycle()).state is CycleState.RETRY_WAIT
                 and value.diagnostic.get('retry_phase') == 'EXECUTE' else None),
-                seconds=60, description='remaining basket stays deferred until original wake')
+                seconds=60, description='remaining basket stays deferred until original wake', worker=worker_c)
             assert deferred.last_fence_token > second_lease[1] > lost_lease[1]
             assert lease()[0] == 'private-whole-service-C'
             assert deferred.next_wake_at == timing.execute_at
@@ -374,6 +469,45 @@ def test_current_whole_service_restart_takes_over_real_lease_without_reposting_u
             assert worker_c['process'].exitcode == 0
             stopped = json.loads((tmp_path/'worker-C.json').read_text())
             assert stopped['status'] == 'STOPPED' and stopped['ticks'] > 0
+
+        wait_until(lambda: lease()[2] <= lease()[3], seconds=config.lease_seconds+15,
+            description='real database lease of stopped worker C expires')
+        cycle_before_d = load_cycle().model_dump()
+        assert cycle_before_d['next_wake_at'] == timing.execute_at
+        assert datetime.now(timezone.utc) < timing.execute_at, 'ordinary restart profile requires its original future wake'
+        def journal_rows():
+            conn.rollback()
+            rows = {table: conn.execute('SELECT to_jsonb(t) FROM '+table+' t ORDER BY to_jsonb(t)::text').fetchall()
+                for table in ('sentinel_commands', 'sentinel_fills', 'sentinel_command_events')}
+            conn.rollback()
+            return rows
+        journal_before_d = journal_rows()
+        provider_before_d = provider.snapshot()
+        print('CURRENT_SERVICE_RECOVERY ordinary worker D preserves the committed future wake', flush=True)
+        with whole_service_process(factory, name='private-whole-service-D',
+                evidence_path=tmp_path/'worker-D.json') as worker_d:
+            assert worker_d['recover_ready'] is None
+            def d_waiting():
+                current_lease = lease()
+                conn.rollback()
+                instance = conn.execute('SELECT state FROM sentinel_automation_service_instances WHERE instance_id=%s',
+                    ('private-whole-service-D',)).fetchone()
+                conn.rollback()
+                return current_lease if (current_lease[0] == 'private-whole-service-D'
+                    and current_lease[1] > deferred.last_fence_token and current_lease[2] > current_lease[3]
+                    and instance == ('WAITING',)) else None
+            wait_until(d_waiting, seconds=30,
+                description='ordinary replacement owns a fresh live lease while waiting', worker=worker_d)
+            worker_d['stop'].set()
+            worker_d['process'].join(timeout=30)
+            assert not worker_d['process'].is_alive() and worker_d['process'].exitcode == 0
+            stopped = json.loads((tmp_path/'worker-D.json').read_text())
+            assert stopped['status'] == 'STOPPED' and stopped['ticks'] > 0
+            assert load_cycle().model_dump() == cycle_before_d
+            assert journal_rows() == journal_before_d
+            assert provider.snapshot() == provider_before_d
+            assert rolling_checkpoint.read(conn).model_dump(by_alias=True) == origin
+            conn.rollback()
 
 
 

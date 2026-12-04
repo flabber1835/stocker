@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 import json
 import multiprocessing
 from multiprocessing.managers import BaseManager
@@ -40,6 +41,14 @@ class ServiceWorkflowAlpaca(DurableWorkflowAlpaca):
                 self.gate.clear()
             else:
                 self.gate.set()
+
+    def get(self, url, params):
+        response = super().get(url, params)
+        if self.path(url) == '/v2/clock':
+            # Transport time is actual; market-open/calendar facts retain the
+            # declared generated financial clock. Never patch the skew guard.
+            response.payload = {**response.payload, 'timestamp': datetime.now(timezone.utc).isoformat()}
+        return response
 
     def request(self, method, url, parameters, callback_pid, worker_pid):
         if method == 'GET':
@@ -133,20 +142,73 @@ def process_gone_or_zombie(pid, *, start_ticks):
     return found['start_ticks'] != start_ticks or found['state'] in {'Z', 'X'}
 
 
-def wait_until(check, *, seconds, description):
+def _require_worker_alive(worker, description):
+    if worker is not None and worker['process'].exitcode is not None:
+        path = worker['evidence_path']
+        detail = path.read_text() if path.is_file() else 'no child result'
+        raise AssertionError('private whole worker exited: '
+            f"exitcode={worker['process'].exitcode}, result={detail[:4096]}: {description}")
+
+
+def wait_until(check, *, seconds, description, worker=None):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
+        _require_worker_alive(worker, description)
         value = check()
         if value:
+            _require_worker_alive(worker, description)
             return value
         time.sleep(.05)
     raise AssertionError('private service timeout: ' + description)
 
 
+async def _invoke_before_owned_result_publication(invoke, ready, receipt, *args, **kwargs):
+    """An optional parent crash window after the complete canonical callback."""
+    value = await invoke(*args, **kwargs)
+    disposition = (value.get('disposition') if isinstance(value, dict)
+                   else getattr(value, 'disposition', None))
+    if kwargs.get('phase') == 'RECOVER' and disposition == 'READY_TO_EXECUTE':
+        raw = json.dumps(value.model_dump(mode='json') if hasattr(value, 'model_dump') else value,
+                         sort_keys=True, allow_nan=False).encode('utf-8')
+        assert len(raw) <= 2 * 1024**2, 'owned recovery result receipt exceeds two MiB'
+        with receipt.open('xb') as stream:
+            assert stream.write(raw) == len(raw), 'owned recovery result receipt write was incomplete'
+            stream.flush()
+            os.fsync(stream.fileno())
+        ready.set()
+        await asyncio.sleep(10)
+        raise AssertionError('owned B recovery-result fault was not killed within ten seconds')
+    return value
+
+
+async def _run_current_worker(runtime, stop, *, recover_ready=None, recovery_result_path=None):
+    """Use the same supported service composition and teardown as automation_worker."""
+    original_invoke = runtime.service._invoke if recover_ready is not None else None
+    if recover_ready is not None:
+        assert recovery_result_path is not None, 'owned recovery result receipt path is required'
+        runtime.service._invoke = partial(_invoke_before_owned_result_publication,
+            original_invoke, recover_ready, recovery_result_path)
+    try:
+        return await runtime.service.run(runtime.connect, stop=stop,
+            clock=lambda: datetime.now(timezone.utc), sleep=asyncio.sleep,
+            alert_wake=None, control_wake=runtime.bounded_control_wake)
+    finally:
+        if original_invoke is not None:
+            runtime.service._invoke = original_invoke
+        try:
+            runtime._stop_idle_authority_observer()
+        except Exception:
+            # Match the worker: its process fence still owns orphan cleanup.
+            pass
+
+
 @contextmanager
-def whole_service_process(factory, *, name, evidence_path):
-    """A real complete ProductionAutomation.run process with exact PID ownership."""
+def whole_service_process(factory, *, name, evidence_path, pause_after_recover_ready=False):
+    """One supported service-loop process with exact PID ownership."""
     context = multiprocessing.get_context('fork')
+    assert not pause_after_recover_ready or name == 'private-whole-service-B', 'fault belongs only to owned worker B'
+    recover_ready = context.Event() if pause_after_recover_ready else None
+    recovery_result_path = evidence_path.with_suffix('.recovery-result.json') if pause_after_recover_ready else None
     parent_channel, child_channel = context.Pipe(duplex=False)
     stop = context.Event()
     nonce = uuid.uuid4().hex
@@ -159,8 +221,8 @@ def whole_service_process(factory, *, name, evidence_path):
             identity = linux_process_identity(os.getpid())
             child_channel.send({'nonce': nonce, 'identity': identity})
             child_channel.close()
-            count = asyncio.run(service.run(stop=stop,
-                clock=lambda: datetime.now(timezone.utc)))
+            count = asyncio.run(_run_current_worker(service, stop, recover_ready=recover_ready,
+                                                  recovery_result_path=recovery_result_path))
             evidence_path.write_text(json.dumps({'status': 'STOPPED', 'ticks': count}, sort_keys=True))
         except BaseException as exc:
             evidence_path.write_text(json.dumps({'status': 'FAILED', 'type': type(exc).__name__}, sort_keys=True))
@@ -192,7 +254,9 @@ def whole_service_process(factory, *, name, evidence_path):
             process.join(timeout=10)
             assert not process.is_alive() and process.exitcode == -signal.SIGKILL
 
-        yield {'process': process, 'identity': identity, 'kill': kill, 'stop': stop}
+        yield {'process': process, 'identity': identity, 'kill': kill, 'stop': stop,
+               'evidence_path': evidence_path, 'recover_ready': recover_ready,
+               'recovery_result_path': recovery_result_path}
     finally:
         stop.set()
         process.join(timeout=12)

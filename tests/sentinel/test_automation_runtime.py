@@ -931,17 +931,25 @@ async def test_only_preflight_identity_horizon_is_typed_availability(monkeypatch
 
 
 @async_test
+@pytest.mark.parametrize('publisher', [False, True])
 @pytest.mark.parametrize('kind,typed', [
     ('planless', True), ('before_authority', True), ('bound_plan', False),
     ('live', False), ('other_db_failure', False), ('unreviewed', False),
 ])
-async def test_preflight_preserves_exact_guarded_read_corpus_pin(monkeypatch, kind, typed):
+async def test_preflight_preserves_exact_guarded_read_corpus_pin(monkeypatch, kind, typed, publisher):
     from contextlib import nullcontext
     from sentinel.feed.publication import CorpusLockUnavailable
 
     cfg = config()
     state = CycleState.RECONCILING if kind == 'bound_plan' else CycleState.DISCOVERED
     ctx = context(cfg, state=state, plan=plan() if kind == 'bound_plan' else None)
+    from sentinel import source_publication_wait
+    deadline = ctx.cycle.execution_open_at-timedelta(minutes=1)
+    reads = []
+    def publisher_proof(database_url, *, decision_session):
+        reads.append((database_url, decision_session))
+        return SimpleNamespace(decision_session=decision_session, publisher_deadline=deadline) if publisher else None
+    monkeypatch.setattr(source_publication_wait, 'observe', publisher_proof)
     runtime = production(cfg)
     conn = FakeConnection()
     broker = SimulatedBroker()
@@ -974,6 +982,11 @@ async def test_preflight_preserves_exact_guarded_read_corpus_pin(monkeypatch, ki
     with pytest.raises(expected) as caught:
         await runtime.recover(ctx)
     assert type(caught.value) is expected
+    if typed:
+        assert caught.value.publisher_deadline_at == (deadline if publisher else None)
+        assert reads == [(runtime.sentinel_config.database_url, str(ctx.cycle.decision_session))]
+    else:
+        assert reads == []
     assert broker.calls == [] and conn.closed == 1
 
 

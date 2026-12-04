@@ -129,7 +129,7 @@ def test_removing_numeric_maximum_qualification_is_caught_by_real_counter_oracle
         test_valuation_appends_keep_numeric_anchor_at_digit_boundaries(operational,9,10,False)
 
 
-@pytest.mark.parametrize('change', ['mixed','identical_mixed','two_appends','anchor_update',
+@pytest.mark.parametrize('change', ['mixed','identical_mixed','anchor_update',
     'anchor_delete','unrelated','out_of_order','configuration','ddl','wrong_version'])
 def test_counterproof_refuses_every_unproved_native_change(operational,monkeypatch,change):
     c,_,_=operational
@@ -143,7 +143,6 @@ def test_counterproof_refuses_every_unproved_native_change(operational,monkeypat
     if change!='unrelated':
         account(c,equity='100' if change=='identical_mixed' else '103',commit=False,
             observed_at=datetime.now(timezone.utc)-timedelta(hours=1) if change=='out_of_order' else None)
-    if change=='two_appends':account(c,equity='104',commit=False)
     if change=='ddl':c.execute('CREATE TABLE private_display_ddl_falsifier(id integer)')
     c.commit()
     if change=='configuration':monkeypatch.setenv('SENTINEL_PAPER_BUY_CAP_BPS','101')
@@ -491,12 +490,13 @@ def test_serialization_conflict_is_superseded_without_recording_failure(monkeypa
     assert producer.collect_result('unused','unused','unused','unused')=={'outcome':'SUPERSEDED'}
 
 
-@pytest.mark.parametrize('guard,change',[('counter','current[1] != prior[1] + 1'),
+@pytest.mark.parametrize('guard,change',[('counter','len(appended) != current[1]-prior[1]'),
     ('cause','and proof[4:7] == (True, True, True)')])
 def test_executed_counter_and_cause_omission_falsifiers(operational,monkeypatch,guard,change):
-    source=textwrap.dedent(inspect.getsource(deps._account_advance));assert change in source
+    function = deps._account_advance if guard == 'counter' else deps._account_edge
+    source=textwrap.dedent(inspect.getsource(function));assert change in source
     scope=dict(vars(deps));exec(source.replace(change,'False' if guard=='counter' else ''),scope)
-    monkeypatch.setattr(deps,'_account_advance',scope['_account_advance'])
+    monkeypatch.setattr(deps,function.__name__,scope[function.__name__])
     with pytest.raises(AssertionError):
         test_counterproof_refuses_every_unproved_native_change(operational,monkeypatch,
             'mixed' if guard=='counter' else 'identical_mixed')
@@ -605,7 +605,7 @@ def test_periodic_observer_does_not_displace_still_proved_completion(operational
 
 
 @pytest.mark.parametrize('change', ['cash-admission', 'account-block', 'nonpositive', 'nan',
-                                    'future', 'two-unseen', 'order-dependency', 'expired'])
+                                    'future', 'order-dependency', 'expired'])
 def test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operational, change):
     from sentinel.panel import verification_service
     c, owner, reader, previous, result = completed_reader(operational)
@@ -613,8 +613,6 @@ def test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operati
     if change == 'order-dependency':
         c.execute('UPDATE sentinel_automation_control SET generation=generation+1 WHERE id=1')
         c.commit()
-    if change == 'two-unseen':
-        account(c, equity='102')
     account(c, equity={'nonpositive':'0', 'nan':'NaN'}.get(change, '103'),
             flags={'account_blocked':True} if change == 'account-block' else None,
             buying_power='49' if change == 'cash-admission' else '50',
@@ -629,11 +627,11 @@ def test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operati
 
 
 def test_removing_positive_equity_check_reuses_negative_valuation(operational, monkeypatch):
-    code = textwrap.dedent(inspect.getsource(deps._account_advance))
+    code = textwrap.dedent(inspect.getsource(deps._account_edge))
     check = 'proof[8:] != (True, True)'
     assert code.count(check) == 1
     scope = dict(vars(deps))
     exec(code.replace(check, 'proof[8] is not True'), scope)
-    monkeypatch.setattr(deps, '_account_advance', scope['_account_advance'])
+    monkeypatch.setattr(deps, '_account_edge', scope['_account_edge'])
     with pytest.raises(AssertionError):
         test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operational, 'nonpositive')

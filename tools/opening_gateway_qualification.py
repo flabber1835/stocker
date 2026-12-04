@@ -93,7 +93,9 @@ class LocalAlpaca:
                 assert kwargs.pop("timeout") == 60.0
                 yield await self.get(url, **kwargs)
 
-            async def get(self, url, headers=None, params=None):
+            async def get(self, url, headers=None, params=None, extensions=None):
+                if extensions is not None:
+                    assert set(extensions) == {'trace'} and callable(extensions['trace'])
                 return owner.get(url, dict(params or {}))
 
             async def post(self, url, headers=None, json=None):

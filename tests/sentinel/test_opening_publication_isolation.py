@@ -30,7 +30,8 @@ def test_removed_compatible_lock_fails_concurrent_writer(operational,monkeypatch
 def test_paper_observation_uses_one_snapshot_across_a_concurrent_commit(operational,monkeypatch):
     c,_,_=operational
     c.execute('CREATE TABLE opening_read_fixture(value integer)');c.execute('INSERT INTO opening_read_fixture VALUES(1)');c.commit()
-    monkeypatch.setattr(verifier.read_projection,'subject_for',lambda *a:'same')
+    expected = verifier.read_projection.subject_for(c.info.dsn, True)
+    monkeypatch.setattr(verifier.read_projection,'subject_for',lambda *a:expected)
     def observe(reader,**kwargs):
         before=reader.execute('SELECT value FROM opening_read_fixture').fetchone()[0]
         with psycopg.connect(c.info.dsn) as writer:
@@ -39,7 +40,7 @@ def test_paper_observation_uses_one_snapshot_across_a_concurrent_commit(operatio
         assert reader.execute('SELECT value FROM opening_read_fixture').fetchone()==(before,)
         return model.Row('paper_reconciliation','PAPER','PENDING',model.WARN)
     monkeypatch.setattr(sources,'_dual_paper_row',observe)
-    verifier._observe_once(c.info.dsn,True,'same')
+    verifier._observe_once(c.info.dsn,True,expected)
 
 
 def test_removed_repeatable_snapshot_fails_observation(operational,monkeypatch):

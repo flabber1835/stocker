@@ -573,9 +573,9 @@ class AlpacaExecutionBroker(ExecutionBroker):
             self._clock_provider(), where="Alpaca observation clock")
 
     @asynccontextmanager
-    async def _observation_scope(self):
+    async def _observation_scope(self, *, timeout=None, trace=None):
         async with AsyncExitStack() as stack:
-            token = self._observation_clients.set((stack, []))
+            token = self._observation_clients.set((stack, [], timeout, trace))
             try:
                 yield
             finally:
@@ -588,17 +588,20 @@ class AlpacaExecutionBroker(ExecutionBroker):
             async with self._httpx.AsyncClient(timeout=timeout) as client:
                 yield client
             return
-        stack, clients = scope
+        stack, clients, limit, _ = scope
         if not clients:
-            clients.append(await stack.enter_async_context(self._httpx.AsyncClient(timeout=timeout)))
+            clients.append(await stack.enter_async_context(self._httpx.AsyncClient(
+                timeout=min(timeout, limit) if limit is not None else timeout)))
         yield clients[0]
 
     async def _get(self, path: str, params: Optional[dict] = None):
         async with self._read_client(20.0) as client:
             self._require_transport_authority()
+            scope = self._observation_clients.get()
+            diagnostic = {'extensions': {'trace': scope[3]}} if scope is not None and scope[3] is not None else {}
             resp = await client.get(
                 f"{self.base_url}{path}", headers=self._headers(),
-                params=params or {})
+                params=params or {}, **diagnostic)
             if resp.status_code in (401, 403):
                 raise AlpacaCredentialsRefused(
                     f"Alpaca read authority refused with HTTP {resp.status_code}")

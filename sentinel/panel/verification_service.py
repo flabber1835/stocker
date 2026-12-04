@@ -8,6 +8,7 @@ if __name__ == '__main__' and sys.argv[1:] == ['--health']:
     raise SystemExit(health())
 
 from collections import deque
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -118,6 +119,7 @@ def _observe_shadow(database_url):
 
 
 def _observe_once(database_url, include_paper, expected_key):
+    valuation = None
     if read_projection.subject_for(database_url, include_paper) != expected_key:
         raise observer_failure.ObservationSuperseded(
             'BEFORE_OBSERVATION', 'verification subject changed before observation')
@@ -130,6 +132,11 @@ def _observe_once(database_url, include_paper, expected_key):
         conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=sources.STATEMENT_TIMEOUT_MS)
         try:
             conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            from sentinel.panel import display_dependencies
+            valuation = display_dependencies.capture(conn, database_url, dashboard=False)
+            if valuation['native']['PAPER'] != expected_key:
+                raise observer_failure.ObservationSuperseded(
+                    'BEFORE_OBSERVATION', 'PAPER snapshot does not match admitted subject')
             rows = [sources._dual_paper_row(conn, informational_paper_mirror=informational_paper_mirror,
                                             publication=readers, feed_store=store)]
             errors = []
@@ -137,6 +144,10 @@ def _observe_once(database_url, include_paper, expected_key):
             conn.rollback(); conn.close()
         observed = datetime.now(timezone.utc)
     result = observer_codec.pack(rows, errors, observed_at=observed)
+    if include_paper and not errors and read_projection.reusable_paper_outcome(rows, now=observed):
+        # This is a private candidate, never a receipt. The owner must prove
+        # every subsequent invalidation before adopting the original result.
+        return observer_codec.pack(rows, errors, observed_at=observed, valuation_basis=valuation)
     if read_projection.subject_for(database_url, include_paper) != expected_key:
         raise observer_failure.ObservationSuperseded(
             'AFTER_OBSERVATION', 'verification subject changed during observation')
@@ -491,6 +502,41 @@ def _renew_completed_paper_subject(conn, reader, database_url, owner_id, previou
         return True
 
 
+def _adopt_valuation_answer(conn, reader, database_url, *, now):
+    """Avoid discarding eligible completed work for proved equity-only appends."""
+    from sentinel.panel import display_dependencies
+    with reader.lock:
+        answer = reader.answer
+        if answer is None or answer[2] is not None or not isinstance(answer[1], dict):
+            return False
+        key, candidate, _, completed = answer
+        if set(candidate) != {'rows', 'errors', 'observed_at', 'valuation_basis'}:
+            return False
+        value = {k: v for k, v in candidate.items() if k != 'valuation_basis'}
+        # Strip the private witness even when it cannot authorize adoption.
+        reader.answer = (key, value, None, completed)
+        try:
+            observer_codec.validate_envelope(value, frozenset({'paper_reconciliation'}))
+            rows = [observer_codec.row_from_observation(row) for row in value['rows']]
+            observed, before = value['observed_at'], candidate['valuation_basis']
+            display_dependencies.validate_basis(before)
+            if (value['errors'] or not timedelta(0) <= now-observed < timedelta(seconds=financial.REFRESH_SECONDS)
+                    or not read_projection.reusable_paper_outcome(rows, now=now)
+                    or not before or before['native']['PAPER'] != key):
+                return False
+        except (ValueError, TypeError, KeyError, OverflowError):
+            return False
+        with conn.transaction(force_rollback=True):
+            conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            after = display_dependencies.capture(conn, database_url, dashboard=False)
+            if (before['native']['SHADOW'] != after['native']['SHADOW']
+                    or key != after['native']['PAPER'] and not display_dependencies.valuation_only_advance(
+                        conn, database_url, before, after, completed_now=now)):
+                return False
+        reader.answer = (after['native']['PAPER'], value, None, completed)
+        return True
+
+
 def _financial_publication(conn, database_url, scope, value, previous, *, now):
     """Prepare one current subject publication in the owner's coherent snapshot."""
     from sentinel import receipt_authentication
@@ -553,8 +599,11 @@ def _refresh_readers(conn, readers, database_url, owner_id, previous, stopped, d
                             and (reader.completed is not None
                                  or reader.deferred_from_subject is not None)):
                         try:
-                            hint = shadow_admission_wait.observe(
-                                conn, database_url, previous[scope], now=now)
+                            # An optional SQL refusal must not abort the outer
+                            # snapshot before the mandatory reserve reads.
+                            with conn.transaction():
+                                hint = shadow_admission_wait.observe(
+                                    conn, database_url, previous[scope], now=now)
                         except Exception:
                             hint = None
                         if hint is not None:
@@ -564,11 +613,19 @@ def _refresh_readers(conn, readers, database_url, owner_id, previous, stopped, d
                         reserve = reserve or _closing_scan_reserve(conn, now)
                         if reserve is not None:
                             options['defer_refresh_until'] = reserve
-        result = reader.read(database_url, include_paper=scope == 'PAPER', **options)
-        if stopped.is_set():
-            conn.rollback()
-            return
-        value = snapshot(reader, result, scope=scope, now=datetime.now(timezone.utc))
+        if scope == 'PAPER':
+            _adopt_valuation_answer(conn, reader, database_url, now=datetime.now(timezone.utc))
+        # A completion between result and diagnostic capture must not pair an
+        # unconsumed COMPLETED attempt with a still-pending financial receipt.
+        with getattr(reader, 'publication_state', nullcontext)():
+            result = reader.read(database_url, include_paper=scope == 'PAPER', **options)
+            if stopped.is_set():
+                conn.rollback()
+                return
+            value = snapshot(reader, result, scope=scope, now=datetime.now(timezone.utc))
+            retained_reader = getattr(reader, 'pending_failed_attempt', None)
+            retained = retained_reader() if retained_reader is not None else None
+            attempt = reader.attempt_state()
         financial_changed = False
         current = previous.get(scope)
         if value is not None and (current is None or {
@@ -582,9 +639,6 @@ def _refresh_readers(conn, readers, database_url, owner_id, previous, stopped, d
                 financial_changed = True
             elif value is None:
                 conn.rollback()
-        retained_reader = getattr(reader, 'pending_failed_attempt', None)
-        retained = retained_reader() if retained_reader is not None else None
-        attempt = reader.attempt_state()
         diagnostic_key = attempt_store.scope_key(scope)
         diagnostic_changed = False
         if retained is not None:

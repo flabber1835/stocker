@@ -1,0 +1,103 @@
+{
+  "modules": {
+    "execution/terminal_fill_disagreement.py": {
+      "after": "1de4152fe39d8860dcb14a33e66fb059c93d69227862f34fff5f9cae49cc54d9",
+      "before": "092a04b826be5d1c76574c9b41872de265f58c2812ed13d1235e7bef63fdaedb",
+      "edits": [
+        [
+          1,
+          4,
+          "from datetime import datetime\n"
+        ],
+        [
+          10,
+          12,
+          ""
+        ],
+        [
+          25,
+          119,
+          "def _evidence(refusal, order_id):\n"
+        ],
+        [
+          123,
+          125,
+          "    account = observation['account_identity']\n    if not account or account['broker'] != ALPACA_PAPER_BROKER or observation['completeness'] != 'COMPLETE':\n"
+        ],
+        [
+          126,
+          129,
+          "    exact = next((e for e in observation['exact_order_evidence']\n                  if e['order'] and e['order']['broker_order_id'] == order_id), None)\n    if not exact or exact['order']['state'] != 'FILLED':\n"
+        ],
+        [
+          130,
+          138,
+          "    order = exact['order']\n    if order['external_replacement'] or order['replaces'] or order['replaced_by']:\n"
+        ],
+        [
+          139,
+          141,
+          "    if any(o['broker_order_id'] == order_id and o != order for o in observation['orders']):\n"
+        ],
+        [
+          142,
+          147,
+          "    fills = [f for f in observation['fills'] if f['broker_order_id'] == order_id]\n    if (not fills or any(not f.get('activity_id') for f in fills)\n            or sum(Fraction(f['quantity']) for f in fills) != Fraction(order['filled_quantity'])):\n"
+        ],
+        [
+          148,
+          157,
+          "    # Exclude request times and incidental account balances from the identity.\n    # Include all original native fill and order fields, including cash postings.\n    proof = [account['broker'], account['account_id'], order, sorted(fills, key=lambda f: f['activity_id'])]\n"
+        ],
+        [
+          158,
+          164,
+          "    start = min(datetime.fromisoformat(started_at), datetime.fromisoformat(exact['request_started_at']))\n    end = max(datetime.fromisoformat(observation['observed_at']), datetime.fromisoformat(exact['request_completed_at']))\n"
+        ],
+        [
+          165,
+          172,
+          ""
+        ],
+        [
+          182,
+          183,
+          "        key = 'terminal-fill-comparison:' + digest\n"
+        ]
+      ]
+    },
+    "panel/verification_service.py": {
+      "after": "efc18e5578b1b192f78a9fe99ad25a0ff933687758f099eb2920d2c9a7b45a72",
+      "before": "f24bdb3cfa133e01c890deb9431f40c97d4ed86c82cb0e7eaa3e131c5a41afc2",
+      "edits": [
+        [
+          555,
+          560,
+          "                            hint = shadow_admission_wait.observe(\n                                conn, database_url, previous[scope], now=now)\n"
+        ]
+      ]
+    },
+    "url_selected_source_basis.py": {
+      "after": "b6990e52041bbe1a82890c4464b2f03b0e70bd630a31a268b13c201776c27e1e",
+      "before": "1e3819042b4b3365a8b83f292054045dd100da8c664e0d7814174101036dcbb3",
+      "edits": [
+        [
+          77,
+          78,
+          ""
+        ],
+        [
+          211,
+          212,
+          "PROFILE_SHA256 = '7a2a10503d8d39576d2af285ade7965da473a4e98e7d2201046becad4997168f'\n"
+        ],
+        [
+          213,
+          214,
+          "_SCHEMA = 'sentinel.url-selected-trading-transition/131'\n"
+        ]
+      ]
+    }
+  },
+  "predecessor": "53780fbdb64dc6ef0907d9739784105c4d2fa57b"
+}

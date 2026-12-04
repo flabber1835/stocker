@@ -25,8 +25,12 @@ harness = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(harness)
 
 FULL_QUALIFICATION = "${{ needs.qualification-source.outputs.mode == 'full' }}"
+AUTOMATIC_COMPOSITION = (
+    "${{ needs.qualification-source.outputs.mode == 'full' && "
+    "matrix.campaign != 'current-session' }}")
 MANUAL_FULL_GO = (
     "${{ needs.qualification-source.outputs.mode == 'full' && "
+    "matrix.campaign != 'current-session' && "
     "(github.event_name == 'workflow_dispatch') }}")
 
 
@@ -34,11 +38,12 @@ def _require_manual_full_go(workflow):
     composition = workflow["jobs"]["composition"]
     assert composition["strategy"]["matrix"]["campaign"] == (
         "${{ fromJSON(github.event_name != 'workflow_dispatch' && '[\"smoke\"]' || "
+        "inputs.campaign == 'current-session' && '[\"current-session\"]' || "
         "inputs.campaign == 'positive' && '[\"positive\"]' || "
         "'[\"operator\",\"preparation\",\"financial\",\"handoff\"]') }}")
     dispatch = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]["campaign"]
     assert dispatch["default"] == "all"
-    assert dispatch["options"] == ["all", "positive"]
+    assert dispatch["options"] == ["all", "positive", "current-session"]
     steps = composition["steps"]
     launchers = [step for step in steps
                  if "python tools/production_go_e2e_audit.py" in step.get("run", "")]
@@ -62,7 +67,7 @@ def _require_manual_full_go(workflow):
     }
     automatic = [step for step in steps if step.get("name") in checks]
     assert len(automatic) == len(checks)
-    assert all(step.get("if") == FULL_QUALIFICATION for step in automatic)
+    assert all(step.get("if") == AUTOMATIC_COMPOSITION for step in automatic)
     database_check = next(step for step in preflight["steps"]
                           if step.get("name") == "Exercise real read-only cursors and predecessor plan")
     assert database_check.get("if") == FULL_QUALIFICATION

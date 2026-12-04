@@ -40,7 +40,9 @@ def test_deadline_reports_phase_before_cleanup_without_publishing(db, monkeypatc
     event, during_cleanup = events[0]
     assert not during_cleanup
     assert event == dict(schema='sentinel.account-read-timeout/1', phase=phase,
-                         elapsed_ms=event['elapsed_ms'], budget_ms=20)
+                         elapsed_ms=event['elapsed_ms'], budget_ms=20,
+                         deadline_lateness_ms=max(0,event['elapsed_ms']-20),
+                         transport_phase='CLIENT_SETUP')
     assert type(event['elapsed_ms']) is int and 15 <= event['elapsed_ms'] <= 2000
     assert calls == blocked
     assert db.execute('SELECT count(*) FROM sentinel_broker_account_evidence').fetchone()[0] == 0
@@ -66,7 +68,7 @@ def test_unavailable_diagnostic_cannot_replace_original_timeout(db, monkeypatch,
     with pytest.raises(TimeoutError, match='SECRET-provider-body-and-key'):
         collect(db, f)
     assert len(seen) == 1 and 'SECRET' not in seen[0]
-    assert len(seen[0]) < 256
+    assert len(seen[0]) < 384
     assert json.loads(seen[0])['phase'] == 'FIRST_ACCOUNT'
     assert db.execute('SELECT count(*) FROM sentinel_broker_account_evidence').fetchone()[0] == 0
 
