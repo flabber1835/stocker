@@ -43,13 +43,14 @@ def _causal_adapter(obj, monkeypatch, tmp_path, verifier):
 
 
 @pytest.mark.parametrize('stage', ['preflight', 'quiesced', 'causal'])
+@pytest.mark.parametrize('autocommit', [False, True])
 @pytest.mark.parametrize('instant', [
     datetime(2026, 10, 6, 17, 30, tzinfo=timezone.utc),
     datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc),
     datetime(2026, 10, 4, 17, 30, tzinfo=timezone.utc),
 ])
 def test_installer_runs_real_operational_shadow_preflight_during_market_hours(
-        monkeypatch, tmp_path, stage, instant, capsys):
+        monkeypatch, tmp_path, stage, instant, capsys, autocommit):
     from sentinel import shadow_service as shadow
     from sentinel.feed import operational_snapshot, readers
     class Clock(datetime):
@@ -67,6 +68,7 @@ def test_installer_runs_real_operational_shadow_preflight_during_market_hours(
         def rollback(self): calls.append('rollback')
         def close(self): calls.append('close')
     conn = Conn()
+    conn.autocommit = autocommit
     monkeypatch.setattr(shadow.feed_store, 'connect', lambda _: conn)
     monkeypatch.setattr(shadow.schema, 'require_runtime_schema', lambda _: None)
     monkeypatch.setattr(readers, 'current', lambda _: 'rolling-publication')
@@ -128,7 +130,8 @@ def test_installer_runs_real_operational_shadow_preflight_during_market_hours(
         assert len(cleaned) == 1 and cleaned[0].startswith('sentinel-go-owned-')
         env['SENTINEL_VALIDATED_DATA_PUBLICATION_SHA256'] = review.data_publication_sha256
     assert calls == ([] if stage=='preflight' else
-        ['BEGIN TRANSACTION READ ONLY', 'provider-verified', 'rollback', 'close'])
+        [('BEGIN TRANSACTION READ ONLY' if autocommit else 'SET TRANSACTION READ ONLY'),
+         'provider-verified', 'rollback', 'close'])
     assert obj.env == obj.runner.env == env
 
 

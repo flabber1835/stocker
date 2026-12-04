@@ -106,16 +106,49 @@ def _lock_owner(conn, owner_id):
     return owner[0]
 
 
+def _input_scopes(include_attempts):
+    return ['SHADOW', 'PAPER', *(['DIAGNOSTIC:SHADOW', 'DIAGNOSTIC:PAPER'] if include_attempts else [])]
+
+
 def lock_inputs(conn, *, include_attempts=False):
     """Short publication/ACK boundary; never lock plans, commands or authority."""
     conn.execute("SET LOCAL lock_timeout='1000ms'")
     conn.execute(f'SELECT scope FROM {schema.REVISION} '
                  "WHERE scope IN ('SHADOW','PAPER') ORDER BY scope FOR KEY SHARE").fetchall()
-    scopes = ['SHADOW', 'PAPER']
-    if include_attempts:
-        scopes.extend(('DIAGNOSTIC:SHADOW', 'DIAGNOSTIC:PAPER'))
     conn.execute(f'SELECT scope FROM {schema.RECEIPTS} '
-                 'WHERE scope=ANY(%s) ORDER BY scope FOR SHARE', (scopes,)).fetchall()
+                 'WHERE scope=ANY(%s) ORDER BY scope FOR SHARE', (_input_scopes(include_attempts),)).fetchall()
+
+
+def _receipt_versions(conn, *, include_attempts):
+    return conn.execute(f'SELECT scope,signature,xmin::text,ctid::text FROM {schema.RECEIPTS} '
+        'WHERE scope=ANY(%s) ORDER BY scope', (_input_scopes(include_attempts),)).fetchall()
+
+
+def _publication_fence(conn, database_url, owner_id, *, context, subjects,
+                       receipt_versions, include_attempts):
+    """Start the short write snapshot after collection; retain exact input versions."""
+    from sentinel.panel import display_dependencies, operational_snapshot as snapshots, read_projection
+
+    conn.rollback()
+    conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+    conn.execute("SET LOCAL lock_timeout='1000ms'")
+    _stage('OWNER')
+    try:
+        expiry = _lock_owner(conn, owner_id)
+    except snapshots.SnapshotUnavailable as exc:
+        raise CollectionSuperseded('operational projection owner changed before publication') from exc
+    _stage('INPUT_FENCE')
+    lock_inputs(conn, include_attempts=include_attempts)
+    _stage('FINAL_CONTEXT')
+    facts = read_projection._subject_facts(conn)
+    basis = display_dependencies.capture(conn, database_url, facts=facts)
+    if (snapshots.context(conn, database_url) != context
+            or display_dependencies.combined_subjects(basis) != subjects
+            or _receipt_versions(conn, include_attempts=include_attempts) != receipt_versions):
+        raise CollectionSuperseded('operational projection inputs changed before publication')
+    conn.execute(f'SELECT scope FROM {schema.RECEIPTS} '
+                 "WHERE scope='DASHBOARD' FOR UPDATE").fetchall()
+    return expiry
 
 
 def _with_activation_fee_wait(conn, panel, *, now, state_dir=None):
@@ -264,6 +297,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         now = review.store.database_now(conn)
         if now >= stable_expiry:
             raise CollectionSuperseded('composition expired before publication')
+        receipt_versions = _receipt_versions(conn, include_attempts=True)
         diagnostics = {scope: attempt_store.read_owned(conn, scope=scope, now=now)
                        for scope in ('SHADOW', 'PAPER')}
         details = dict(panel.trial_details)
@@ -283,15 +317,15 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         if delivery.opening_due_handoff(view):
             raise CollectionSuperseded('scheduled opening handoff requires recollection')
         view = _with_activation_fee_wait(conn, view, now=now, state_dir=state_dir)
-        # The scoped evidence above belongs to one repeatable-read snapshot.
-        # Take locks only for the write boundary. PostgreSQL rejects a changed
-        # row version, so a concurrent renewal cannot authorize an old view.
-        _stage('OWNER')
-        _lock_owner(conn, owner_id)
-        _stage('INPUT_FENCE')
-        lock_inputs(conn, include_attempts=True)
-        conn.execute(f'SELECT scope FROM {schema.RECEIPTS} '
-                     "WHERE scope='DASHBOARD' FOR UPDATE").fetchall()
+        # Collection remains coherent without holding a renewable owner row.
+        # The fresh, equally coherent write snapshot locks ownership first and
+        # accepts the candidate only for the exact captured input versions.
+        fenced_expiry = _publication_fence(conn, database_url, owner_id,
+            context=context, subjects=subjects, receipt_versions=receipt_versions,
+            include_attempts=True)
+        now = review.store.database_now(conn)
+        if now >= stable_expiry:
+            raise CollectionSuperseded('composition expired before publication')
         _stage('REVIEW')
         result = recorder.observe_owned(conn, view, database_url)
         panel = replace(panel, operator_review=result)
@@ -300,7 +334,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         from sentinel.panel.serialization import preflight
         preflight(view)
         envelope, signature = snapshots.encode(panel, context_sha256=context, subjects=subjects,
-            valid_until=min(snapshots.original_boundary(view), owner[1], stable_expiry))
+            valid_until=min(snapshots.original_boundary(view), owner[1], fenced_expiry, stable_expiry))
         _stage('PUBLISH')
         snapshots.publish_owned(conn, owner_id=owner_id, value=envelope,
             signature=signature, context_sha256=context, subjects=subjects, now=now)
@@ -327,10 +361,10 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
         context_sha256, subjects = snapshots.context(conn, database_url), snapshots.subjects(conn, database_url)
-        owner_expiry = _lock_owner(conn, owner_id)
-        lock_inputs(conn)
-        conn.execute(f'SELECT scope FROM {schema.RECEIPTS} '
-                     "WHERE scope='DASHBOARD' FOR UPDATE").fetchall()
+        receipt_versions = _receipt_versions(conn, include_attempts=False)
+        owner_expiry = _publication_fence(conn, database_url, owner_id,
+            context=context_sha256, subjects=subjects, receipt_versions=receipt_versions,
+            include_attempts=False)
         now = review.store.database_now(conn)
         detail = 'Operational collection failed · '+failure.safe_detail()
         panel = model.Panel(now=now, rows=[model.Row('operational_projection',
