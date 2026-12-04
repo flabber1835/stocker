@@ -20,16 +20,47 @@ WINDOWS_COMMAND = (
 )
 
 
+_RUN_VALUE_OPTIONS = frozenset({
+    '--memory', '-m', '--memory-swap', '--memory-reservation', '--cpus',
+    '--pids-limit', '--network', '--user', '-u', '--mount', '--volume', '-v',
+    '--env', '-e', '--env-file', '--name', '--label', '-l', '--entrypoint',
+    '--pull', '--platform', '--cap-drop', '--cap-add', '--security-opt',
+    '--workdir', '-w', '--restart', '--hostname', '--cidfile', '--ulimit',
+    '--stop-timeout', '--device', '--tmpfs',
+})
+_RUN_FLAGS = frozenset({
+    '--rm', '--read-only', '--init', '--interactive', '-i', '--tty', '-t',
+    '--detach', '-d',
+})
+
+
 def container_budget(argv):
-    """Require a finite, unambiguous bound for every new disposable container."""
-    values = []
-    for i, arg in enumerate(argv):
-        if arg == '--memory' and i+1 < len(argv):
-            values.append(argv[i+1])
-        elif arg.startswith('--memory='):
-            values.append(arg.partition('=')[2])
-        elif arg == '-m' and i+1 < len(argv):
-            values.append(argv[i+1])
+    """Read only Docker options, before IMAGE and its independent command."""
+    if list(argv[:2]) != ['docker', 'run']:
+        raise DeliveryRefused('ADDITIONAL_WORK_MEMORY_BOUND_REQUIRED')
+    values, i = [], 2
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '--':
+            if i+1 >= len(argv):
+                raise DeliveryRefused('ADDITIONAL_WORK_MEMORY_BOUND_REQUIRED')
+            break
+        if not arg.startswith('-'):
+            break  # IMAGE ends Docker options.
+        name, equal, value = arg.partition('=')
+        if name in _RUN_VALUE_OPTIONS:
+            if not equal:
+                i += 1
+                if i >= len(argv):
+                    raise DeliveryRefused('ADDITIONAL_WORK_MEMORY_BOUND_REQUIRED')
+                value = argv[i]
+            if name in {'--memory', '-m'}:
+                values.append(value)
+        elif name not in _RUN_FLAGS or equal and not name.startswith('--'):
+            raise DeliveryRefused('ADDITIONAL_WORK_MEMORY_BOUND_REQUIRED')
+        i += 1
+    else:
+        raise DeliveryRefused('ADDITIONAL_WORK_MEMORY_BOUND_REQUIRED')
     if len(values) != 1 or not re.fullmatch(r'[1-9][0-9]*[bkmg]?', values[0], re.I):
         raise DeliveryRefused('ADDITIONAL_WORK_MEMORY_BOUND_REQUIRED')
     text = values[0].lower()

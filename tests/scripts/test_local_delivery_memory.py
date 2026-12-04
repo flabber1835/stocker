@@ -71,6 +71,47 @@ def test_actual_docker_bound_is_used(argv, expected):
     assert memory.container_budget(['docker','run',*argv,'image']) == expected
 
 
+@pytest.mark.parametrize('command', [
+    ['python', '-B', '-m', 'sentinel.shadow_drain_observer', '--timeout', '180'],
+    ['python', '-m', 'pytest', '--memory', '8g'],
+    ['-m', '8g'],
+])
+def test_container_command_cannot_change_the_docker_memory_bound(command):
+    argv = ['docker', 'run', '--rm', '-i', '--network', 'none', '--read-only',
+            '--memory', '128m', '--entrypoint', 'python', 'sha256:'+'a'*64, *command]
+    assert memory.container_budget(argv) == 128*1024**2
+
+
+@pytest.mark.parametrize('argv', [
+    ['image', 'python', '--memory', '128m'],
+    ['--entrypoint', 'python', 'image', '-m', '128m'],
+    ['--memory', '128m', '-m', '256m', 'image', 'python'],
+    ['--memory', '128m', '--unknown-option', 'value', 'image'],
+    ['--memory', '128m', '--'],
+])
+def test_command_flags_or_ambiguous_docker_options_cannot_admit_work(argv):
+    with pytest.raises(DeliveryRefused, match='BOUND_REQUIRED'):
+        memory.container_budget(['docker', 'run', *argv])
+
+
+def test_option_values_and_explicit_separator_have_their_own_boundaries():
+    assert memory.container_budget(['docker', 'run', '--memory=128m',
+        '--entrypoint', '-m', '--env', 'SETTING=--memory=8g', '--', 'image',
+        '--memory', '8g']) == 128*1024**2
+
+
+def test_image_boundary_guard_has_an_executed_falsifier():
+    source = inspect.getsource(memory.container_budget)
+    guard = 'break  # IMAGE ends Docker options.'
+    assert source.count(guard) == 1
+    namespace = dict(vars(memory))
+    exec(source.replace(guard, 'i += 1; continue'), namespace)
+    args = ['docker', 'run', '--memory', '128m', 'image', 'python', '-m', 'module']
+    assert memory.container_budget(args) == 128*1024**2
+    with pytest.raises(DeliveryRefused):
+        namespace['container_budget'](args)
+
+
 @pytest.mark.parametrize('argv', [[], ['--memory','0'], ['--memory','-1'], ['--memory','max'],
     ['--memory','384m','--memory','768m'], ['--memory=384m','-m','768m'], ['--memory']])
 def test_unbounded_or_ambiguous_new_container_refuses(argv):
