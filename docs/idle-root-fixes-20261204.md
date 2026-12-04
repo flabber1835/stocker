@@ -212,4 +212,3 @@ stubs remained effective; its corrected executed falsifier passes. Neither
 correction changes production source or requires another source seal. Final
 exact-head CI results and links belong to PR 671. No merge or installation is
 authorized by this qualification.
-
