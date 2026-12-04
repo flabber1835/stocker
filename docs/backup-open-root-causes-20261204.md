@@ -29,18 +29,42 @@ without a usable WSL interoperability socket, so the daily base was overdue.
 The init socket `/run/WSL/1_interop` also fails in the service; an existing relay
 socket succeeded in an isolated systemd probe. Forwarding that observed relay
 restored one real base renewal and current WAL-chain publication. A durable
-repair must resolve usable interoperability for capacity reads without inventing
-capacity, backup evidence, timestamps or successful maintenance.
+repair resolves a currently existing relay socket for each Windows probe. It
+prefers a valid ambient relay, otherwise a bounded inventory of live WSL relay
+processes. Init sockets, symlinks, foreign paths and dead/reused PIDs cannot
+establish that transport. The actual capacity/memory command executes once;
+missing transport remains unavailable. Share this resolver between physical
+storage and host-memory reads. No Windows probe receives broker credentials in
+arguments, and no fallback invents capacity, backup evidence, timestamps or
+successful maintenance.
+
+The cleared service PATH also omits Windows executables. Resolve PowerShell
+through PATH when present, otherwise use the existing canonical Windows
+PowerShell absolute path. This selects an executable, never a substitute
+measurement; execution failure still refuses admission.
 
 The 26-hour daily-base objective is distinct from execution's current recovery
-chain admission. Any presentation correction must preserve genuine missing,
-conflicting, malformed and expired recovery proofs and the restore-drill clock.
+chain admission. Show an overdue objective as a typed, reviewable warning only
+when the complete base and semantic restore reports agree with a current verified
+runtime chain and no other failure is present. Its validity is capped by the
+original chain and restore deadlines. Preserve genuine missing, conflicting,
+malformed and expired proofs, newer failed maintenance and the restore-drill
+clock. This warning grants no order authority and cannot be acknowledged away
+while active. Carry the original daily objective timestamp independently: a
+cached current chain can change from OK to warning at that objective, while its
+actual recovery-proof deadline remains unchanged.
 
 ## Opening evidence
 
 At 14:32:52 UTC the working-order reconciliation rows used the 14:32:51 next
 wake as their proof deadline and recorded a failure. The next publication
-recovered about five seconds later; the cycle succeeded at 14:33:42. A supported
-active callback may use only its exact owner-bound, original finite callback
-proof. A poll timestamp cannot establish or extend execution authority. Retain
-the incident and require review after recovery; do not acknowledge it in code.
+recovered about five seconds later; the cycle succeeded at 14:33:42. The existing
+positive, clean working-order receipt has its own original 60-second validity.
+Use that deadline, capped at session close, across the due-poll/startup gap.
+Retain the actual next wake as scheduling information. Once an exact owner-bound
+callback is observed, also cap the row at that original callback deadline.
+Neither polling nor callback startup renews the receipt's observation clock.
+Malformed, stale or contradictory evidence, lost ownership and UNKNOWN outcomes
+retain refusal. No scheduler, heartbeat, broker operation or invocation budget
+changes. Retain the incident and require review after recovery; do not
+acknowledge it in code.

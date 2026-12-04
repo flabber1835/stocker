@@ -2,6 +2,7 @@
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from scripts.sentinel_local_delivery import memory
 
@@ -11,7 +12,8 @@ class DeliveryMemoryCompatibility(unittest.TestCase):
         windows = dict(available_bytes=2**30,total_bytes=2**34,paged_pool_bytes=1,nonpaged_pool_bytes=1)
         def read(path):
             return 'MemAvailable: 8388608 kB\n' if path.endswith('meminfo') else 'microsoft-standard-WSL2'
-        actual = memory.observe(read_text=read,run=lambda *a,**kw:SimpleNamespace(stdout=json.dumps(windows).encode()))
+        with patch.object(memory, 'windows_argv', list):
+            actual = memory.observe(read_text=read,run=lambda *a,**kw:SimpleNamespace(stdout=json.dumps(windows).encode()))
         self.assertEqual(actual['linux_available_bytes'],2**33)
         self.assertEqual(actual['windows'],windows)
         with self.assertRaisesRegex(memory.DeliveryRefused,'WINDOWS_MEMORY_PRESSURE'):

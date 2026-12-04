@@ -195,7 +195,8 @@ _HISTORY_CURRENT_FACTS = (
 
 def _current_health_fact(panel, key: str) -> bool:
     row = panel.row(key)
-    if (row is None or row.effective_status(panel.now) != 'ok'
+    if (row is None or (row.effective_status(panel.now) != 'ok'
+            and not (key == 'backup_restore' and row.has_current_backup_chain(panel.now)))
             or not _aware(row.as_of) or row.is_future(panel.now) or row.is_stale(panel.now)):
         return False
     boundary = _row_boundary(row)

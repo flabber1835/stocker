@@ -143,7 +143,8 @@ def test_working_recovery_rows_follow_the_same_fenced_callback_and_withdraw_on_c
         step = next(r for r in steps if r.key == "automation_step_reconcile")
         return (row.effective_status(at), step.effective_status(at))
 
-    assert statuses(NOW) == (model.FAIL, model.FAIL)
+    assert statuses(NOW) == (model.WARN, model.WARN)
+    assert statuses(observed+timedelta(seconds=61)) == (model.FAIL, model.FAIL)
     cycle["observation_callback"] = dict(started_at=wake, deadline=NOW+timedelta(minutes=2))
     assert statuses(NOW) == (model.WARN, model.WARN)
     assert statuses(observed+timedelta(seconds=61)) == (model.FAIL, model.FAIL)
@@ -157,6 +158,16 @@ def test_working_receipt_expiry_falsifier(monkeypatch):
 
     mutant = _compiled(retry_status._working_order_recovery,
         'min(end, closed, observed + timedelta(seconds=60))', 'min(end, closed)')
+    monkeypatch.setattr(retry_status, '_working_order_recovery', mutant)
+    with pytest.raises(AssertionError):
+        test_working_recovery_rows_follow_the_same_fenced_callback_and_withdraw_on_contradiction()
+
+
+def test_working_receipt_poll_deadline_regression_has_an_executed_falsifier(monkeypatch):
+    from sentinel.panel import retry_status
+    from tests.sentinel.test_order_terms_schema import _compiled
+
+    mutant = _compiled(retry_status._working_order_recovery, 'end = closed', 'end = wake')
     monkeypatch.setattr(retry_status, '_working_order_recovery', mutant)
     with pytest.raises(AssertionError):
         test_working_recovery_rows_follow_the_same_fenced_callback_and_withdraw_on_contradiction()

@@ -383,7 +383,9 @@ def _working_order_recovery(cycle, diagnostic):
             or not current_working_receipt(diagnostic, plan_id=cycle.get('plan_id'),
                 observation_id=cycle.get('clean_reconciliation_id'), now=updated)):
         return None
-    end = wake
+    # A poll becoming due does not expire the producer's clean 60-second
+    # observation. Callback registration can follow that wake after startup.
+    end = closed
     callback = cycle.get('observation_callback')
     if callback is not None:
         if not isinstance(callback, Mapping):
@@ -393,6 +395,7 @@ def _working_order_recovery(cycle, diagnostic):
             return None
     observed = datetime.fromisoformat(diagnostic['observed_at'])
     return RecoveryEvidence(phase='WORKING_ORDER_RECONCILIATION', automatic=True,
+        next_attempt_at=wake,
         deadline=min(end, closed, observed + timedelta(seconds=60)))
 
 

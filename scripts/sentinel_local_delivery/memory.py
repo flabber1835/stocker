@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from .windows_interop import windows_argv
+
 from .model import DeliveryRefused
 
 RESERVE_BYTES = 1024**3
@@ -79,7 +81,8 @@ def observe(*, read_text=None, run=None):
         result = {'linux_available_bytes':int(found[0])*1024, 'windows':None}
         release = read('/proc/sys/kernel/osrelease').lower()
         if 'microsoft' in release or 'wsl' in release:
-            child = execute(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_COMMAND],
+            child = execute(windows_argv(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_COMMAND]),
                             capture_output=True, timeout=5, check=True)
             if len(child.stdout) > 8192:
                 raise ValueError('host counters exceed bound')

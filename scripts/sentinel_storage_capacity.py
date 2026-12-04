@@ -14,6 +14,7 @@ import sys
 
 from sentinel_maintenance_process import run_bounded
 import sentinel_restore_storage as scratch_storage
+from sentinel_local_delivery.windows_interop import WindowsInteropUnavailable, windows_argv
 
 GIB = 1024 ** 3
 RESERVE = 10 * GIB
@@ -96,8 +97,12 @@ Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     executable = shutil.which("powershell.exe") or (
         "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
-    record = json.loads(runner([executable, "-NoProfile", "-NonInteractive",
-                                "-EncodedCommand", encoded]))
+    try:
+        command = windows_argv([executable, "-NoProfile", "-NonInteractive",
+                                "-EncodedCommand", encoded])
+    except WindowsInteropUnavailable as exc:
+        raise Refused("Windows interoperability is unavailable for physical capacity admission") from exc
+    record = json.loads(runner(command))
     free = record["free"]
     if not isinstance(free, dict) or any(type(n) is not int or n < 0 for n in free.values()):
         raise Refused("Windows physical free-space observation is invalid")

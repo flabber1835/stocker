@@ -12,6 +12,12 @@ from scripts.sentinel_local_delivery.model import DeliveryRefused
 GiB = 1024**3
 
 
+@pytest.fixture(autouse=True)
+def isolated_windows_transport(monkeypatch):
+    # Counter parsing is independent of the real host's WSL socket namespace.
+    monkeypatch.setattr(memory, 'windows_argv', list)
+
+
 def evidence(available=4*GiB):
     return dict(linux_available_bytes=6*GiB, windows=dict(available_bytes=available,
         total_bytes=16*GiB, paged_pool_bytes=2*GiB, nonpaged_pool_bytes=GiB))
@@ -47,6 +53,14 @@ def test_windows_counter_failure_refuses_extra_work(error):
         raise error
     with pytest.raises(DeliveryRefused, match='UNMEASURED'):
         memory.observe(read_text=read, run=fail)
+
+
+def test_missing_windows_transport_refuses_before_a_counter_process(monkeypatch):
+    def unavailable(_):
+        raise OSError('relay unavailable')
+    monkeypatch.setattr(memory, 'windows_argv', unavailable)
+    with pytest.raises(DeliveryRefused, match='UNMEASURED'):
+        memory.observe(read_text=read, run=lambda *a, **kw:pytest.fail('counter launched'))
 
 
 def test_non_wsl_has_no_windows_dependency():
