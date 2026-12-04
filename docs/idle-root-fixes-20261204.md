@@ -121,7 +121,7 @@ duplicate event work; it does not attribute every observed sequential scan to
 this query or establish an end-to-end CPU reduction. The cycle-history readers,
 independent checkpoint inventories and useful cleanup retain their full proofs.
 
-Qualification reuses the existing local test image in one network-disabled,
+Main qualification reuses the existing local test image in one network-disabled,
 read-only container, with private PostgreSQL in tmpfs: 768 MiB memory, 768 MiB
 memory-plus-swap, one CPU and 192 PIDs. No production volumes, broker transport
 or credentials are mounted. Initial private-suite peak was 314.6 MiB with zero
@@ -212,3 +212,26 @@ stubs remained effective; its corrected executed falsifier passes. Neither
 correction changes production source or requires another source seal. Final
 exact-head CI results and links belong to PR 671. No merge or installation is
 authorized by this qualification.
+
+CI's adjacent installer-adapter suite also pinned the former BEGIN statement
+on a connection without autocommit. Its fake connection now declares its actual
+mode, and the same market-hours, pre-open and weekend matrix covers both modes.
+Provider verification, rollback/close order, narrowed environments and financial
+advance/worker-start tripwires remain asserted. This is a test update restoring
+the documented transaction contract, with no installer or production-source edit.
+
+The follow-up passed **45 tests** in 16.36 seconds. It used the same existing
+image, a freshly admitted 512 MiB/one-CPU isolated container, and explicit
+`SENTINEL_REPO_ROOT=/workspace` so installer imports selected the mounted current
+scripts. The first container had already been retired. Peak was 184.7 MiB, with
+zero memory.max/OOM/OOM-kill events; the follow-up automatically retired too.
+All Docker/install subprocesses in the adapter fixture are intercepted; no actual
+installation is performed. Effective inner command:
+
+```sh
+SENTINEL_REPO_ROOT=/workspace python -m pytest \
+  tests/sentinel/test_install_reviewed_command_environment.py \
+  tests/sentinel/test_idle_root_fixes.py \
+  -q -p no:cacheprovider --disable-warnings --maxfail=3 --tb=short \
+  --junitxml=/evidence/idle-installer.xml
+```
