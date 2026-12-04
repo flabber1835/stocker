@@ -235,3 +235,39 @@ SENTINEL_REPO_ROOT=/workspace python -m pytest \
   -q -p no:cacheprovider --disable-warnings --maxfail=3 --tb=short \
   --junitxml=/evidence/idle-installer.xml
 ```
+
+The complete CI run subsequently found one remaining legacy shadow SQL adapter
+that recognized only BEGIN READ ONLY. Its model now recognizes exactly the two
+supported read-only statements and declares autocommit explicitly. Recovery of
+genesis/trailing candidates and permanent refusal at the following open cover
+both modes. Positive/negative SQL-model checks and an executed whitelist omission
+falsifier still reject read-write and unmodeled transaction commands. The real
+PostgreSQL tripwire remains the independent proof of actual read-only execution.
+
+The complete adjacent shadow suite passed **178 tests** in 29.31 seconds:
+
+```sh
+SENTINEL_REPO_ROOT=/workspace python -m pytest \
+  tests/sentinel/test_shadow_observation.py \
+  tests/sentinel/test_shadow_service.py \
+  tests/sentinel/test_idle_root_fixes.py \
+  tests/sentinel/test_install_reviewed_command_environment.py \
+  -q -p no:cacheprovider --disable-warnings --maxfail=3 --tb=short \
+  --junitxml=/evidence/idle-shadow-adjacent.xml
+```
+
+The adapter's direct consumers also passed **91 tests** in 45.05 seconds:
+
+```sh
+SENTINEL_REPO_ROOT=/workspace python -m pytest \
+  tests/sentinel/test_rolling_reader.py \
+  tests/sentinel/test_shadow_history_availability.py \
+  tests/v5/test_shadow_publication_identity.py \
+  -q -p no:cacheprovider --disable-warnings --maxfail=3 --tb=short \
+  --junitxml=/evidence/idle-shadow-consumers.xml
+```
+
+These sequential, freshly admitted follow-ups each used 512 MiB/one CPU and
+automatically retired, peaking at 191.3 and 233.0 MiB respectively with zero
+memory.max/OOM/OOM-kill events. No production source, financial authority,
+source seal or economic fixture changed for these test-adapter corrections.

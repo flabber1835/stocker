@@ -1007,7 +1007,8 @@ def test_activation_after_following_open_cannot_commit_genesis():
 
 
 class FakePostgres:
-    def __init__(self):
+    def __init__(self, *, autocommit=False):
+        self.autocommit = autocommit
         self.rows = {}
         self.pending = {}
         self.statements = []
@@ -1044,7 +1045,7 @@ class FakeCursor:
     def execute(self, statement, params=None):
         sql = " ".join(statement.lower().split())
         self.conn.statements.append(sql)
-        if sql == "begin transaction read only":
+        if sql in {"begin transaction read only", "set transaction read only"}:
             self.result = []
         elif sql.startswith("select version, previous_version, run_id, window_start, window_end, evidence"):
             # These legacy adapter fixtures have no rolling publication.
@@ -1079,6 +1080,37 @@ class FakeCursor:
 
     def fetchone(self):
         return self.result[0] if self.result else None
+
+
+@pytest.mark.parametrize("statement", ["BEGIN TRANSACTION READ ONLY", "SET TRANSACTION READ ONLY"])
+def test_shadow_sql_adapter_accepts_only_explicit_supported_read_entry(statement):
+    conn = FakePostgres()
+    with conn.cursor() as cursor:
+        cursor.execute(statement)
+        assert cursor.fetchall() == []
+    assert conn.statements == [statement.lower()]
+
+
+@pytest.mark.parametrize("statement", ["SET TRANSACTION READ WRITE", "BEGIN TRANSACTION READ WRITE",
+                                        "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"])
+def test_shadow_sql_adapter_refuses_unmodeled_transaction_commands(statement):
+    with pytest.raises(AssertionError):
+        with FakePostgres().cursor() as cursor:
+            cursor.execute(statement)
+
+
+def test_shadow_sql_adapter_whitelist_has_executed_falsifier(monkeypatch):
+    import inspect
+    import textwrap
+
+    code = textwrap.dedent(inspect.getsource(FakeCursor.execute))
+    guard = 'sql in {"begin transaction read only", "set transaction read only"}'
+    assert code.count(guard) == 1
+    namespace = {}
+    exec(code.replace(guard, 'sql.startswith(("begin transaction", "set transaction"))'), globals(), namespace)
+    monkeypatch.setattr(FakeCursor, 'execute', namespace['execute'])
+    with pytest.raises(pytest.fail.Exception):
+        test_shadow_sql_adapter_refuses_unmodeled_transaction_commands("SET TRANSACTION READ WRITE")
 
 
 def _install_runtime_gates(monkeypatch, conn, *, session=FIRST, version=7):
@@ -1339,9 +1371,10 @@ def test_crash_after_candidate_commit_recovers_only_before_open(monkeypatch):
 
 
 @pytest.mark.parametrize("partial", ["GENESIS_ONLY", "TRAILING_CANDIDATE"])
+@pytest.mark.parametrize("autocommit", [False, True])
 def test_shadow_service_restart_recovers_exact_partial_lineage_end_to_end(
-        monkeypatch, partial):
-    conn = FakePostgres()
+        monkeypatch, partial, autocommit):
+    conn = FakePostgres(autocommit=autocommit)
     publication, _canonical = _install_runtime_gates(monkeypatch, conn)
     runtime_identity = {
         **TEST_RUNTIME_IDENTITY,
@@ -1373,7 +1406,10 @@ def test_shadow_service_restart_recovers_exact_partial_lineage_end_to_end(
         publication_timing_policy=SR.SHADOW_PUBLICATION_TIMING_POLICY,
         poll_seconds=300)
 
+    before = len(conn.statements)
     classified = SS.preflight(config, now=_preopen_clock())
+    assert conn.statements[before] == (
+        'begin transaction read only' if autocommit else 'set transaction read only')
     assert classified["status"] == "RECOVERY_REQUIRED"
     assert classified["recovery_kind"] == partial
     result = SS.advance_once(config, now=_preopen_clock())
@@ -1384,9 +1420,10 @@ def test_shadow_service_restart_recovers_exact_partial_lineage_end_to_end(
     assert len(store.records()) == len(store.authorities()) == 1
 
 
+@pytest.mark.parametrize("autocommit", [False, True])
 def test_shadow_service_partial_lineage_is_permanently_refused_at_cutoff(
-        monkeypatch):
-    conn = FakePostgres()
+        monkeypatch, autocommit):
+    conn = FakePostgres(autocommit=autocommit)
     store = SO.PostgresShadowObservationStore(
         conn, observation_id="year-end-2026")
     observer, _ = _observer(store=store)
@@ -1406,10 +1443,13 @@ def test_shadow_service_partial_lineage_is_permanently_refused_at_cutoff(
         publication_timing_policy=SR.SHADOW_PUBLICATION_TIMING_POLICY,
         poll_seconds=300)
 
+    before = len(conn.statements)
     with pytest.raises(SR.ShadowRuntimeRefused,
                        match="retrospective fill refused"):
         SS._preflight(conn, config, now=opened)
 
+    assert conn.statements[before] == (
+        'begin transaction read only' if autocommit else 'set transaction read only')
     assert len(store.records()) == 1
     assert store.authorities() == []
 
