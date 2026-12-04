@@ -125,9 +125,91 @@ Qualification reuses the existing local test image in one network-disabled,
 read-only container, with private PostgreSQL in tmpfs: 768 MiB memory, 768 MiB
 memory-plus-swap, one CPU and 192 PIDs. No production volumes, broker transport
 or credentials are mounted. Initial private-suite peak was 314.6 MiB with zero
-memory.max/OOM events; record final measurements with the completed run.
+memory.max/OOM events. The full local qualification lifetime peaked at 751.7 MiB,
+still below 768 MiB, with zero memory.max, OOM or OOM-kill events. This includes
+large historical-source falsifier workloads, not a production memory benchmark.
 
 The exact economic identity remains
 `72c5617c1aa37d69f00375f4cc4b6105b1f79c3f2d078a37f3383dd7678797c6`.
 The next source seal retains all 135 earlier source inventories unchanged and
 adds the verified installed base, with no new production module or authority.
+
+## Completed local checks and CI handoff
+
+The focused final command passed **70 tests** in 76.79 seconds. It includes the
+query oracle and bounds, real two-connection races, coherent native-write
+concurrency, scheduled account rebinding (including real rows with no as_of),
+original expiry caps, ACK during collection, before/after commit transport loss,
+and executed omission falsifiers. The two warnings concern JUnit measurement
+properties. The independent nine-case commit/clock/transaction subset also passed.
+
+```sh
+python -m pytest \
+  tests/sentinel/test_idle_root_fixes.py \
+  tests/sentinel/test_idle_publication_fence.py \
+  tests/sentinel/test_idle_scheduled_observation.py \
+  tests/sentinel/test_idle_root_source_handover.py \
+  tests/sentinel/test_idle_commit_boundary.py \
+  -q -p no:cacheprovider --disable-warnings --maxfail=3 --tb=short \
+  --junitxml=/tmp/idle-root-final-targeted.xml
+```
+
+The broader adjacent-path command below reached **1,081 passed, zero failures**
+in 1,948.35 seconds before an intentional interrupt during the remaining generic
+source-history matrix. Every earlier selected domain module completed. That
+remaining matrix is covered by full CI; it is not reported as a completed local
+suite. A still earlier pre-seal run stopped intentionally at 290 passed. Avoid
+adding these counts together as distinct tests.
+
+```sh
+python -m pytest \
+  tests/sentinel/test_idle_root_fixes.py \
+  tests/sentinel/test_idle_publication_fence.py \
+  tests/sentinel/test_idle_scheduled_observation.py \
+  tests/sentinel/test_idle_root_source_handover.py \
+  tests/sentinel/test_operational_projection_service.py \
+  tests/sentinel/test_operational_projection_runtime.py \
+  tests/sentinel/test_operational_read_projection.py \
+  tests/sentinel/test_operational_snapshot.py \
+  tests/sentinel/test_operational_coherence.py \
+  tests/sentinel/test_opening_publication_isolation.py \
+  tests/sentinel/test_dashboard_dependency_handoff.py \
+  tests/sentinel/test_dec03_close_operational_repairs.py \
+  tests/sentinel/test_close_projection_coherence.py \
+  tests/sentinel/test_close_projection_ownership.py \
+  tests/sentinel/test_verifier_queue_wakeup.py \
+  tests/sentinel/test_idle_leader_progress.py \
+  tests/sentinel/test_market_boundary_postgres.py \
+  tests/sentinel/test_market_boundary_consolidation.py \
+  tests/sentinel/test_shadow_service.py \
+  tests/sentinel/test_shadow_native_probe.py \
+  tests/sentinel/test_shadow_reusable_probe.py \
+  tests/sentinel/test_shadow_drain_polling.py \
+  tests/sentinel/test_shadow_retention_ownership.py \
+  tests/sentinel/test_bounded_retention_progress.py \
+  tests/sentinel/test_operational_collection_liveness.py \
+  tests/sentinel/test_operational_projection_worker.py \
+  tests/sentinel/test_compact_source_history.py \
+  tests/sentinel/test_url_selected_source_basis.py \
+  tests/sentinel/test_six_area_source_handover.py \
+  -q -p no:cacheprovider --disable-warnings --maxfail=3 --tb=short \
+  --junitxml=/tmp/idle-root-qualified.xml
+```
+
+Test ownership validation passed with no unowned or incident-named additions:
+
+```sh
+python tools/validate_test_responsibility.py \
+  --base 2cb54c540d230a908a8b015bf0154db7e56f04f2 \
+  --output C:/GitHub/stocker/.codex-tmp/shared-recovery/idle-root-fixes-20261204/test-responsibility.json
+git diff --check 2cb54c540d230a908a8b015bf0154db7e56f04f2 HEAD
+```
+
+CI caught CRLF line endings in the independently retained test counterpart. Only
+line endings were normalized; its Python AST and original query are unchanged.
+A new deliberate-break test also needed its live module globals so fixture
+stubs remained effective; its corrected executed falsifier passes. Neither
+correction changes production source or requires another source seal. Final
+exact-head CI results and links belong to PR 671. No merge or installation is
+authorized by this qualification.
+

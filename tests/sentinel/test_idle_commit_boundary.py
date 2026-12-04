@@ -129,8 +129,8 @@ def test_redundant_begin_has_executed_falsifier(pg, monkeypatch, function, entry
     code = textwrap.dedent(inspect.getsource(getattr(shadow_service, function)))
     guard = '"SET TRANSACTION READ ONLY"'
     assert code.count(guard) == 1
-    scope = dict(vars(shadow_service))
-    exec(code.replace(guard, '"BEGIN TRANSACTION READ ONLY"'), scope)
-    monkeypatch.setattr(shadow_service, function, scope[function])
+    namespace = {}
+    exec(code.replace(guard, '"BEGIN TRANSACTION READ ONLY"'), vars(shadow_service), namespace)
+    monkeypatch.setattr(shadow_service, function, namespace[function])
     with pytest.raises(AssertionError, match='redundant transaction entry'):
         guards.test_shadow_read_entry_is_read_only_without_redundant_begin(pg, monkeypatch, False, entry)
