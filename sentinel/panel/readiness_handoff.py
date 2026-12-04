@@ -5,8 +5,9 @@ rechecks the live metadata in its fenced transaction. HTTP consumes the signed
 snapshot's explanation, never launches verification.
 This is operational progress, never a data verdict or financial authority.
 """
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from enum import StrEnum
 import json
 import os
 import re
@@ -34,6 +35,14 @@ class HandoffDiagnostic(BaseModel):
     observed_at: datetime
 
 
+class ProgressKind(StrEnum):
+    ADMISSION = 'ADMISSION'
+    VERIFIER_ROLLOVER = 'VERIFIER_ROLLOVER'
+    DEFERRED = 'DEFERRED'
+    CANDIDATE = 'CANDIDATE'
+    VERIFICATION = 'VERIFICATION'
+
+
 class Progress(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, frozen=True)
     schema_version: Literal['sentinel.readiness-handoff-progress/1'] = Field(alias='schema')
@@ -47,6 +56,18 @@ class Progress(BaseModel):
     deferred_attempt_at: datetime | None = None
     observed_at: datetime
     deadline: datetime
+
+    @property
+    def kind(self) -> ProgressKind:
+        """Classify the validated legacy wire shape without changing signed bytes."""
+        for field, kind in (
+                (self.admission_publication_at, ProgressKind.ADMISSION),
+                (self.verification_publication_at, ProgressKind.VERIFIER_ROLLOVER),
+                (self.deferred_attempt_at, ProgressKind.DEFERRED),
+                (self.checkpoint_sha256, ProgressKind.CANDIDATE)):
+            if field is not None:
+                return kind
+        return ProgressKind.VERIFICATION
 
     @model_validator(mode='after')
     def clocks(self):
@@ -73,6 +94,12 @@ class Progress(BaseModel):
                 or not deferred <= self.observed_at < self.deadline <= deferred+timedelta(seconds=600)):
             raise ValueError('deferred progress exceeded its original attempt clock')
         return self
+
+
+@dataclass(frozen=True)
+class CurrentProgress:
+    proof: Progress
+    deadline: datetime
 
 
 def checking(panel, *, now):
@@ -505,7 +532,7 @@ def publication_refresh(conn, panel, *, subject, owner_expiry, now):
                    observation_display_keys=(*view.observation_display_keys, 'feed', 'ingest'))
 
 
-def deadline(panel, *, subject, now):
+def classify(panel, *, subject, now) -> CurrentProgress | None:
     """Consume only the signed composition's original scoped explanation."""
     if not checking(panel, now=now):
         return None
@@ -524,14 +551,14 @@ def deadline(panel, *, subject, now):
                 or proof.checkpoint_sha256 is not None and (
                     worker.operational_fact is None or worker.operational_fact.state != 'ACTIVE_WORKER')):
             return None
-        if proof.admission_publication_at is not None or proof.verification_publication_at is not None:
+        if proof.kind in {ProgressKind.ADMISSION, ProgressKind.VERIFIER_ROLLOVER}:
             diagnostic = panel.trial_details.get('verification_attempts', {}).get('SHADOW')
             if not diagnostic or diagnostic.get('observation_fresh') is not True:
                 return None
             attempt = observer_failure.Attempt.model_validate_json(json.dumps(diagnostic['latest']))
             if attempt.attempt_id != proof.attempt_id:
                 return None
-        if proof.deferred_attempt_at is not None:
+        if proof.kind is ProgressKind.DEFERRED:
             diagnostic = panel.trial_details.get('verification_attempts', {}).get('SHADOW')
             if not _current_diagnostic(diagnostic):
                 return None
@@ -542,16 +569,22 @@ def deadline(panel, *, subject, now):
                                             if t is not None)
                     or not _work_attempt(attempt, published=feed.as_of, worker=worker, now=now)):
                 return None
-        if proof.admission_publication_at is not None:
+        if proof.kind is ProgressKind.ADMISSION:
             if (not _verified_predecessor(attempt, subject=subject, feed=feed, worker=worker, now=now)
                     or not attempt.completed_at < proof.admission_publication_at <= feed.as_of):
                 return None
-        elif proof.verification_publication_at is not None:
+        elif proof.kind is ProgressKind.VERIFIER_ROLLOVER:
             if (proof.verification_publication_at > feed.as_of
                     or not _superseded_attempt(attempt, subject=subject,
                         published=proof.verification_publication_at, worker=worker, now=now)
                     or proof.deadline > min(attempt.work_deadline, attempt.supersession_deadline)):
                 return None
-        return min(proof.deadline, worker.valid_until)
+        return CurrentProgress(proof, min(proof.deadline, worker.valid_until))
     except (KeyError, TypeError, ValueError, OverflowError, StopIteration, RuntimeError):
         return None
+
+
+
+def deadline(panel, *, subject, now):
+    current = classify(panel, subject=subject, now=now)
+    return current.deadline if current is not None else None

@@ -493,7 +493,7 @@ def test_serialization_conflict_is_superseded_without_recording_failure(monkeypa
 @pytest.mark.parametrize('guard,change',[('counter','len(appended) != current[1]-prior[1]'),
     ('cause','and proof[4:7] == (True, True, True)')])
 def test_executed_counter_and_cause_omission_falsifiers(operational,monkeypatch,guard,change):
-    function = deps._account_advance if guard == 'counter' else deps._account_edge
+    function = deps._account_advance if guard == 'counter' else deps._valid_account_edge
     source=textwrap.dedent(inspect.getsource(function));assert change in source
     scope=dict(vars(deps));exec(source.replace(change,'False' if guard=='counter' else ''),scope)
     monkeypatch.setattr(deps,function.__name__,scope[function.__name__])
@@ -627,11 +627,11 @@ def test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operati
 
 
 def test_removing_positive_equity_check_reuses_negative_valuation(operational, monkeypatch):
-    code = textwrap.dedent(inspect.getsource(deps._account_edge))
+    code = textwrap.dedent(inspect.getsource(deps._valid_account_edge))
     check = 'proof[8:] != (True, True)'
     assert code.count(check) == 1
     scope = dict(vars(deps))
     exec(code.replace(check, 'proof[8] is not True'), scope)
-    monkeypatch.setattr(deps, '_account_edge', scope['_account_edge'])
+    monkeypatch.setattr(deps, '_valid_account_edge', scope['_valid_account_edge'])
     with pytest.raises(AssertionError):
         test_completed_rebind_refuses_a_valuation_without_a_complete_witness(operational, 'nonpositive')

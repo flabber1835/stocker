@@ -101,6 +101,25 @@ class _ProvenUnsentPurchaseDeferral(RuntimeError):
     """The writer restored the exact order after consuming no-transport proof."""
 
 
+@dataclass(frozen=True)
+class ReductionBarrier:
+    required_keys: frozenset[str]
+    unresolved_keys: tuple[str, ...]
+
+
+def _reduction_barrier(observation, open_commands) -> ReductionBarrier:
+    """A sale survives restart even when committed sizing makes its delta zero.
+
+    Reconciliation adopts broker sales first. The observed union remains a
+    fail-closed backstop if a stale journal could not adopt one of those sales.
+    Neither a zero delta nor a local acknowledgment proves available proceeds.
+    """
+    observed = {order.client_key for order in observation.orders
+                if order.side is Side.SELL and order.is_working and order.client_key}
+    journaled = {command.client_key for command in open_commands if command.side is Side.SELL}
+    return ReductionBarrier(frozenset(journaled | observed), tuple(sorted(observed - journaled)))
+
+
 def adopt_plan(conn, plan: ExecutionPlan) -> ExecutionPlan:
     """Make `plan` the ONE current execution intent, durably.
 
@@ -493,30 +512,9 @@ async def _execute_session_locked(*, broker: ExecutionBroker, conn,
     runtime = rec.runtime_state
     open_commands = journal.in_flight_commands(conn, deployment)
 
-    # A reduction barrier survives the process that created it.  On restart a
-    # working SELL is already included in ``committed`` and can make the newly
-    # computed delta exactly zero.  That does not make its proceeds exist, and
-    # it must not let a different-security BUY step around the sale merely
-    # because this invocation did not submit it.
-    observed_working_sells = {
-        order.client_key: order
-        for order in observation.orders
-        if order.side is Side.SELL and order.is_working
-        and order.client_key
-    }
-    outstanding_reductions = {
-        command.client_key: command
-        for command in open_commands
-        if command.side is Side.SELL
-    }
-    # A broker-side Sentinel sale absent from a stale local journal is adopted
-    # by reconciliation above.  Keeping the observation in the union is a
-    # fail-closed backstop for an adoption conflict: the sale is still real and
-    # still blocks every increase even when its row could not be installed.
-    outstanding_reduction_keys = set(outstanding_reductions) \
-        | set(observed_working_sells)
-    unresolved_reduction_keys = sorted(
-        set(observed_working_sells) - set(outstanding_reductions))
+    barrier = _reduction_barrier(observation, open_commands)
+    outstanding_reduction_keys = set(barrier.required_keys)
+    unresolved_reduction_keys = list(barrier.unresolved_keys)
 
     # 2. SIZE EVERYTHING against one observation, before acting on any of it.
     #    Sizing incrementally as we go would measure each delta against a book

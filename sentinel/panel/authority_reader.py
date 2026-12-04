@@ -26,7 +26,7 @@ CORPUS_LOCK_POLL_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
-class _CoalescedRetry:
+class _AttemptBudget:
     attempt_id: str
     subject: str
     queue_clock: float
@@ -34,6 +34,19 @@ class _CoalescedRetry:
     deadline_clock: float
     deadline_at: datetime
     work_remaining: float
+
+
+def _admit_budget(key, tick, instant, *, queued, predecessor=None):
+    """Pure admission: retry identity is new, original finite budgets are not."""
+    subject = (key if isinstance(key, str) and len(key) == 64
+        and all(character in '0123456789abcdef' for character in key)
+        else hashlib.sha256(str(key).encode()).hexdigest())
+    if predecessor is not None:
+        return replace(predecessor, attempt_id=uuid.uuid4().hex, subject=subject)
+    allowance = 2*DEADLINE_SECONDS if queued else DEADLINE_SECONDS
+    return _AttemptBudget(uuid.uuid4().hex, subject,
+        tick+DEADLINE_SECONDS, instant+timedelta(seconds=DEADLINE_SECONDS),
+        tick+allowance, instant+timedelta(seconds=allowance), DEADLINE_SECONDS)
 
 
 def _evidence(database_url, include_paper):
@@ -303,7 +316,7 @@ class Reader:
                         self._start_supersession(from_attempt=True)
                         self._enforce_supersession()
                         if not self.supersession_failed:
-                            self._coalesced_retry = _CoalescedRetry(
+                            self._coalesced_retry = _AttemptBudget(
                                 self.attempt_id, key,
                                 self.attempt_deadline_clock if resumed else self.queue_deadline_clock,
                                 self.attempt_deadline if resumed else self.queue_deadline_at,
@@ -404,6 +417,30 @@ class Reader:
             self.pending = None
         if self.completion is not None:
             self.completion.set()
+
+    def _begin_attempt(self, key, coalesced):
+        """Admit once; a coalesced retry inherits every original budget."""
+        self.last_attempt = self.clock()
+        self.pending_clock = self.last_attempt
+        self.pending_key = key
+        self.pending_at = self.wall_clock()
+        self.work_started = None
+        self.work_clock = None
+        budget = _admit_budget(key, self.pending_clock, self.pending_at,
+            queued=self.execution_slot is not None, predecessor=coalesced)
+        self.work_remaining = budget.work_remaining
+        self.queue_deadline_clock, self.queue_deadline_at = budget.queue_clock, budget.queue_at
+        self.queue_last_clock, self.queue_last_at = self.pending_clock, self.pending_at
+        self.attempt_id, self.attempt_subject = budget.attempt_id, budget.subject
+        self.attempt_admitted_at = self.pending_at
+        self.attempt_deadline = budget.deadline_at
+        self.attempt_deadline_clock = budget.deadline_clock
+        self._coalesced_retry = None
+        self._repairing_supersession = self.supersession_failed
+        self.attempt_completed_at = None
+        self.attempt_outcome = 'QUEUED'
+        if self.retain_failed_attempt:
+            self.diagnostic = None
 
     def read(self, database_url, *, include_paper=True, allow_start=True,
              awaiting_until=None, awaiting_since=None, defer_refresh_until=None,
@@ -655,35 +692,7 @@ class Reader:
                         json.dumps(failed, allow_nan=False))
                 self.check_reason = ('PRIOR_CHECK_FAILED' if self.failure is not None else
                                      'PERIODIC_REFRESH' if fresh is not None else self.check_reason)
-                self.last_attempt = self.clock()
-                self.pending_clock = self.last_attempt
-                self.pending_key = key
-                self.pending_at = self.wall_clock()
-                self.work_started = None
-                self.work_clock = None
-                self.work_remaining = (coalesced.work_remaining if coalesced is not None
-                    else DEADLINE_SECONDS)
-                self.queue_deadline_clock = (coalesced.queue_clock if coalesced is not None
-                    else self.pending_clock+DEADLINE_SECONDS)
-                self.queue_deadline_at = (coalesced.queue_at if coalesced is not None
-                    else self.pending_at+timedelta(seconds=DEADLINE_SECONDS))
-                self.queue_last_clock, self.queue_last_at = self.pending_clock, self.pending_at
-                self.attempt_id = uuid.uuid4().hex
-                self.attempt_subject = (key if isinstance(key, str) and len(key) == 64
-                    and all(character in '0123456789abcdef' for character in key)
-                    else hashlib.sha256(str(key).encode()).hexdigest())
-                self.attempt_admitted_at = self.pending_at
-                allowance = 2*DEADLINE_SECONDS if self.execution_slot is not None else DEADLINE_SECONDS
-                self.attempt_deadline = (coalesced.deadline_at if coalesced is not None
-                    else self.pending_at+timedelta(seconds=allowance))
-                self.attempt_deadline_clock = (coalesced.deadline_clock if coalesced is not None
-                    else self.pending_clock+allowance)
-                self._coalesced_retry = None
-                self._repairing_supersession = self.supersession_failed
-                self.attempt_completed_at = None
-                self.attempt_outcome = 'QUEUED'
-                if self.retain_failed_attempt:
-                    self.diagnostic = None
+                self._begin_attempt(key, coalesced)
                 self.pending = Thread(target=self._work,
                     args=(key, database_url, include_paper), daemon=True,
                     name='sentinel-panel-financial-observer')

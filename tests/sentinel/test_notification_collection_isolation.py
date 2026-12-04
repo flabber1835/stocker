@@ -102,14 +102,14 @@ def test_collector_uses_separate_bounded_calls_and_never_needs_push_key(monkeypa
     monkeypatch.setattr(collector.supervisor_io,'report',lambda *args:None)
     assert collector.run(stopped=stop,runner=runner)==0
     assert [(operation, args) for operation, args, _ in calls] == [
+        (collector.collect_once, ('FILL', 0)),
         (collector.collect_once, ('ACCOUNT',)),
         (collector.record_stall, ('ACCOUNT', 'TimeoutError')),
-        (collector.collect_once, ('FILL', 0)),
     ]
     assert [options for _, _, options in calls] == [
+        {'timeout': 30, 'start_method': 'spawn'},
         {'timeout': 48, 'start_method': 'spawn'},
         {'timeout': 5, 'start_method': 'spawn'},
-        {'timeout': 30, 'start_method': 'spawn'},
     ]
 
 

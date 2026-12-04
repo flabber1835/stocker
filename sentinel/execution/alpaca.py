@@ -1697,8 +1697,8 @@ class HardenedAlpacaExecutionBroker(OriginalAlpaca):
         if isinstance(payload, dict) and payload.get("order_class") == "":
             payload = dict(payload)
             payload["order_class"] = "simple"
-        return super()._validate_submit_response(
-            payload, client_key=client_key, instrument=instrument,
+        return OriginalAlpaca._validate_submit_response(
+            self, payload, client_key=client_key, instrument=instrument,
             side=side, quantity=quantity, order_terms=order_terms, notional=notional)
 
     async def account_cash_activities(
@@ -1808,7 +1808,7 @@ class HardenedAlpacaExecutionBroker(OriginalAlpaca):
             completeness=contract.Completeness.TRUNCATED,
             last_activity_id=last_recognized_id)
 
-    async def _recent_fills_bounded(
+    async def _rest_recent_fills(
             self, since: datetime,
             through: Optional[datetime]) -> Sequence[contract.BrokerFill]:
         floor = _required_aware_ts(
@@ -1887,7 +1887,10 @@ class HardenedAlpacaExecutionBroker(OriginalAlpaca):
 
     async def recent_fills(
             self, since: datetime) -> Sequence[contract.BrokerFill]:
-        return await self._recent_fills_bounded(since, None)
+        return await self._rest_recent_fills(since, None)
+
+    # Historical recovery callers retain their existing entry point.
+    _recent_fills_bounded = _rest_recent_fills
 
     async def _observe_snapshot(
             self, *, terminal_floor: Optional[datetime] = None,
@@ -1896,12 +1899,12 @@ class HardenedAlpacaExecutionBroker(OriginalAlpaca):
         # reads around every major phase.  This overlay needs an additional
         # outer fence only when it adds fill-activity recovery work.
         if terminal_floor is None:
-            return await super()._observe_snapshot(
-                terminal_floor=terminal_floor,
+            return await OriginalAlpaca._observe_snapshot(
+                self, terminal_floor=terminal_floor,
                 recovery_through=recovery_through)
         account_before = await self.identify_account()
-        observed = await super()._observe_snapshot(
-            terminal_floor=terminal_floor,
+        observed = await OriginalAlpaca._observe_snapshot(
+            self, terminal_floor=terminal_floor,
             recovery_through=recovery_through)
 
         if not self.capabilities.recent_fill_history:
@@ -1953,7 +1956,7 @@ class HardenedAlpacaExecutionBroker(OriginalAlpaca):
 
 CurrentAlpaca = HardenedAlpacaExecutionBroker
 
-class FinancialGradeAlpacaExecutionBroker(CurrentAlpaca):
+class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
     """Alpaca adapter using stable asset identity and unified Activity SSE."""
 
     # The generic flag historically implied more than Alpaca can prove from
@@ -1961,7 +1964,7 @@ class FinancialGradeAlpacaExecutionBroker(CurrentAlpaca):
     # remains usable, but restore-grade safety is supplied by the independent
     # DB-incarnation/DAY-order fence below, not by this claim.
     capabilities = replace(
-        CurrentAlpaca.capabilities,
+        OriginalAlpaca.capabilities,
         complete_order_pagination=False,
         recent_fill_history=False,
     )
@@ -1976,6 +1979,12 @@ class FinancialGradeAlpacaExecutionBroker(CurrentAlpaca):
     candidate_financial_activity_sse = True
     candidate_account_fill_interval_evidence = True
     account_fill_interval_nas_accepted = False
+
+    # Select the account-bound read/validation behavior explicitly. Historical
+    # ticker adapters remain uncertified; production has no hardening MRO chain.
+    _validate_submit_response = HardenedAlpacaExecutionBroker._validate_submit_response
+    _observe_snapshot = HardenedAlpacaExecutionBroker._observe_snapshot
+    _rest_recent_fills = HardenedAlpacaExecutionBroker._rest_recent_fills
 
     async def submit(
             self, *, client_key: str,
@@ -2668,7 +2677,7 @@ class FinancialGradeAlpacaExecutionBroker(CurrentAlpaca):
     async def legacy_rest_recent_fills_probe(
             self, since: datetime) -> Sequence[contract.BrokerFill]:
         """Raw Account Activities REST fallback, diagnostic only."""
-        return await super().recent_fills(since)
+        return await self._rest_recent_fills(since, None)
 
 # Public adapter identity. Existing importers continue to ask for
 # AlpacaExecutionBroker and receive the complete final class directly.

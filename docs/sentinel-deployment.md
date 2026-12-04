@@ -1,5 +1,10 @@
 # Sentinel current operating contract
 
+[Market-boundary consolidation](market-boundary-consolidation.md) records the
+owner-authorized single-PR simplification of open, close, idle and adjacent
+orchestration. Its implementation and qualification do not install or activate
+a release or change the existing financial authority.
+
 [December 3 closing repairs](dec03-close-root-repairs.md) records combined
 qualification of the earlier repairs, bounded verification reuse, consistent
 closing-progress and review classification, native resource ownership and
