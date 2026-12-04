@@ -49,8 +49,10 @@ with the pre-change query and inspect the real PostgreSQL access plan. Do not
 replace independent history validation with a revision-only success cache.
 
 Separate the publisher's coherent repeatable-read observation from its short
-read-committed commit fence. End the read transaction before acquiring mutable
-owner/input locks. Under those same existing locks, recapture and compare the
+repeatable-read commit fence. End the read transaction before acquiring mutable
+owner/input locks. The owner lock is the fresh transaction's first snapshot read;
+all scoped receipt/diagnostic writers already lock that same owner first. Under
+those same existing locks, recapture and compare the
 exact context, native subjects, financial receipt versions and diagnostic receipt
 versions before reviewing or publishing. A changed input is SUPERSEDED; missing,
 replaced or expired ownership refuses. Reuse no ReadFrame or transaction-bound
@@ -58,6 +60,11 @@ facts after rollback. Preserve original composition/evidence expiries, publicati
 and ACK atomicity, fresh negatives, existing lock ordering, bounded lock waits
 and explicit commit uncertainty. Negative publication uses the same short fenced
 write principle. No authority or broker operation consumes these display facts.
+An unchanged owner may renew its lease during collection without discarding the
+candidate, but the original candidate/owner expiry still caps the final result.
+An update racing the first lock can still supersede safely under existing bounded
+retry; no retry renews collection deadlines. Read-committed source capture is
+deliberately excluded because it would mix independently changing facts.
 
 Enter shadow read-only transactions according to the connection's actual
 autocommit mode: an explicit BEGIN for autocommit, a SET TRANSACTION for an
@@ -97,3 +104,30 @@ do not run production experiments or infer an end-to-end speedup from row counts
 Record actual commands, results, limits and any rejected proposal here and in the
 PR. Required exact-head CI must pass before this task is handed off. No merge or
 installation follows it.
+
+## Measured qualification
+
+The notice-sensitive private PostgreSQL test reproduced SQLSTATE 25001 on both
+ordinary psycopg entry paths before the change. Both paths now pass in ordinary
+and autocommit modes, including an executed read-only write refusal.
+
+The differential query test uses the independently retained original function
+from the verified base. With 2,000 and 20,000 unrelated events, actual PostgreSQL
+EXPLAIN ANALYZE returned identical witness bytes and reduced selected event-row
+work from 32 to 16. Both private plans used the existing index. A GET/read-only,
+EXPLAIN-only check against the installed database also selected two bitmap heap
+scans before and one after (estimated 1,700 events, 108 pages). This attributes
+duplicate event work; it does not attribute every observed sequential scan to
+this query or establish an end-to-end CPU reduction. The cycle-history readers,
+independent checkpoint inventories and useful cleanup retain their full proofs.
+
+Qualification reuses the existing local test image in one network-disabled,
+read-only container, with private PostgreSQL in tmpfs: 768 MiB memory, 768 MiB
+memory-plus-swap, one CPU and 192 PIDs. No production volumes, broker transport
+or credentials are mounted. Initial private-suite peak was 314.6 MiB with zero
+memory.max/OOM events; record final measurements with the completed run.
+
+The exact economic identity remains
+`72c5617c1aa37d69f00375f4cc4b6105b1f79c3f2d078a37f3383dd7678797c6`.
+The next source seal retains all 135 earlier source inventories unchanged and
+adds the verified installed base, with no new production module or authority.

@@ -284,7 +284,23 @@ def completed_history(rows, *, now):
 
 def reusable_paper_outcome(rows, *, now):
     return (completed_history(rows, now=now)
+            or scheduled_paper_observation(rows, now=now)
             or len(rows) == 1 and model.observed_opening_cutoff(rows[0], now=now))
+
+
+def scheduled_paper_observation(rows, *, now):
+    """Keep a proved pre-open observation, including its historical warning."""
+    if not isinstance(now, datetime) or now.utcoffset() != timedelta(0) or len(rows) != 1:
+        return False
+    row = rows[0]
+    expected = {'SCHEDULED': model.OK, 'SCHEDULED_WITH_HISTORY': model.WARN}
+    return (row.key == 'paper_reconciliation' and row.paper_alignment in expected
+            and row.status == expected[row.paper_alignment]
+            and row.required_current is True and row.recovery is None
+            and isinstance(row.valid_until, datetime)
+            and row.valid_until.utcoffset() == timedelta(0) and now < row.valid_until
+            and (row.as_of is None or isinstance(row.as_of, datetime)
+                 and row.as_of.utcoffset() == timedelta(0) and row.as_of <= now))
 
 
 def rebase_completed_paper(conn, database_url, stored, *, now, facts=None,

@@ -1,0 +1,42 @@
+"""Exact installed-source compatibility, without economic or authority changes."""
+import hashlib
+import json
+
+import pytest
+
+from sentinel import economic_manifest, runtime_admission as admission, url_selected_source_basis as basis
+
+
+BASE = '2cb54c540d230a908a8b015bf0154db7e56f04f2'
+CLOSURE = '1a2b058da54ad5021c793c96e97e3fc6ec99ee16117385734ecb412f5b5dd5bb'
+CHANGED = {'automation/store.py', 'panel/projection_service.py', 'panel/read_projection.py',
+           'shadow_service.py', 'url_selected_source_basis.py'}
+
+
+def test_idle_repairs_preserve_installed_source_and_every_prior_history():
+    profile = basis._profile()
+    previous = profile['retained_predecessors'][BASE]['files']
+    assert len(previous) == 542 and admission.source_closure(previous) == CLOSURE
+    current = admission._source_files(basis.PROFILE.parent)
+    assert set(current) == set(previous)
+    assert {name for name in current if current[name] != previous[name]} == CHANGED
+    assert basis.predecessor_view(current, previous=previous) == previous
+    retained = {key:value for key,value in profile['retained_predecessors'].items() if key != BASE}
+    assert len(retained) == 135 and profile['authority_effect'] == 'NONE'
+    raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
+    assert hashlib.sha256(raw).hexdigest() == '1735430038d68c27dcff58901e57ab5d55414b8feee1c4018a29b9d2ecc80b77'
+    assert economic_manifest.identity(schema='sentinel.six-area-operational-proof/1')['sha256'] == (
+        '72c5617c1aa37d69f00375f4cc4b6105b1f79c3f2d078a37f3383dd7678797c6')
+
+
+@pytest.mark.parametrize('fault', ['changed', 'missing', 'extra'])
+def test_unsealed_idle_neighbor_cannot_inherit_compatibility(fault):
+    previous = basis._profile()['retained_predecessors'][BASE]['files']
+    current = admission._source_files(basis.PROFILE.parent)
+    if fault == 'changed':
+        current['panel/projection_service.py'] = 'f'*64
+    elif fault == 'missing':
+        current.pop('shadow_service.py')
+    else:
+        current['unqualified.py'] = 'f'*64
+    assert basis.predecessor_view(current, previous=previous) == current

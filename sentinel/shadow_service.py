@@ -48,7 +48,8 @@ def _preflight(conn, config: ShadowServiceConfig, *,
                allow_stale_frontier: bool = False) -> dict:
     """Classify only empty, attested, or exactly recoverable lineage state."""
     with conn.cursor() as cur:
-        cur.execute("BEGIN TRANSACTION READ ONLY")
+        cur.execute("BEGIN TRANSACTION READ ONLY" if getattr(conn, 'autocommit', False)
+                    else "SET TRANSACTION READ ONLY")
     schema.require_runtime_schema(conn)
     if config.operational_source_only:
         _require_operational_source(conn)
@@ -230,7 +231,8 @@ def _advance_rolling(config, *, target, acquisition_deadline, now=None):
     try:
         if config.operational_source_only:
             with conn.cursor() as cur:
-                cur.execute("BEGIN TRANSACTION READ ONLY")
+                cur.execute("BEGIN TRANSACTION READ ONLY" if getattr(conn, 'autocommit', False)
+                            else "SET TRANSACTION READ ONLY")
             schema.require_runtime_schema(conn)
             _require_operational_source(conn)
             conn.rollback()

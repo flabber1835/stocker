@@ -397,9 +397,9 @@ def test_background_failure_and_recovery_record_once_without_any_http(operationa
 
 
 @pytest.mark.parametrize('replace_owner', [False, True])
-def test_slow_close_handoff_allows_owner_renewal_and_discards_changed_snapshot(
+def test_slow_close_handoff_keeps_renewed_owner_but_discards_replacement(
         operational, monkeypatch, replace_owner):
-    from sentinel.panel import readiness_handoff
+    from sentinel.panel import composition, readiness_handoff
 
     conn, owner, _ = operational
     instance = 'slow-close-qualifier'
@@ -423,13 +423,19 @@ def test_slow_close_handoff_allows_owner_renewal_and_discards_changed_snapshot(
         race.setattr(readiness_handoff, 'capture', concurrent_renewal)
         result = producer.collect_result(conn.info.dsn, owner, '/private', instance)
     assert renewed == [(replacement,)], 'fast collector blocked the verifier owner heartbeat'
-    assert result == {'outcome': 'SUPERSEDED'}
-    assert state(conn) == before
-    assert conn.execute(f'SELECT signature FROM {snapshots.schema.RECEIPTS} '
-                        "WHERE scope='DASHBOARD'").fetchone() == old
+    current_state = state(conn)
+    if replace_owner:
+        assert current_state == before
+        assert result == {'outcome': 'SUPERSEDED'}
+        assert conn.execute(f'SELECT signature FROM {snapshots.schema.RECEIPTS} '
+                            "WHERE scope='DASHBOARD'").fetchone() == old
+    else:
+        assert {k:v for k,v in current_state.items() if k != 'observed_at'} == {
+            k:v for k,v in before.items() if k != 'observed_at'}
+        assert result['outcome'] == 'PUBLISHED'
+        assert datetime.fromisoformat(result['valid_until']) <= composition.read(
+            owner, instance, now=datetime.now(timezone.utc))[3]
     conn.rollback()
-    if not replace_owner:
-        assert producer.collect_result(conn.info.dsn, owner, '/private', instance)['outcome'] == 'PUBLISHED'
 
 
 def test_negative_receipt_committed_during_close_handoff_supersedes_old_view(
@@ -502,7 +508,7 @@ def test_negative_publication_allows_owner_renewal_before_its_write_fence(operat
     from sentinel.panel import observer_failure
 
     conn, owner, _ = operational
-    prior = publish(operational)
+    publish(operational)
     before = state(conn)
     diagnostic = observer_failure.failure('READ_TIMEOUT', 'OBSERVATION').model_dump(
         mode='json', by_alias=True)
@@ -518,11 +524,12 @@ def test_negative_publication_allows_owner_renewal_before_its_write_fence(operat
 
     with monkeypatch.context() as race:
         race.setattr(snapshots, 'subjects', renew)
-        with pytest.raises(psycopg.errors.SerializationFailure):
-            producer.publish_failure(conn.info.dsn, owner, 'one-verifier', diagnostic)
-    assert state(conn) == before
-    assert producer.read(conn.info.dsn).observation_valid_until.isoformat() == prior['valid_until']
+        producer.publish_failure(conn.info.dsn, owner, 'one-verifier', diagnostic)
+    after = state(conn)
+    assert after != before
+    assert producer.read(conn.info.dsn).row('operational_projection').status == model.UNKNOWN
     producer.publish_failure(conn.info.dsn, owner, 'one-verifier', diagnostic)
+    assert state(conn)['head'] == after['head'], 'repeated negative publication created another incident'
     assert producer.read(conn.info.dsn).row('operational_projection').status == model.UNKNOWN
 
 
