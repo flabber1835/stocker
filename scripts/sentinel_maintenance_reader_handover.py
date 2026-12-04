@@ -33,6 +33,7 @@ from sentinel_local_delivery.model import DeliveryRefused, canonical, digest, re
 UNIT = 'sentinel-paper-backup-maintenance.service'
 DROPIN = 'zz-sentinel-qualified-reader.conf'
 SCHEMA = 'sentinel.maintenance-reader-handover/2'
+RECORD_LIMIT = 16*1024*1024  # Existing local-delivery JSON record contract.
 PURPOSE = b'sentinel-maintenance-reader-handover-v1\0'
 PHASES = ('PREPARED', 'STOP_REQUESTED', 'STOPPED', 'DROPIN_INSTALLED',
           'HOST_SELECTED', 'DEPLOYMENT_SELECTED', 'START_REQUESTED', 'STARTED', 'VERIFIED',
@@ -62,17 +63,21 @@ def safe_path(value):
     return path
 
 
-def raw_file(path, *, optional=False):
+def raw_file(path, *, optional=False, limit=1024*1024):
     path = safe_path(path)
     if optional and not path.exists():
         return None
-    raw = environment._selection_bytes(path, 1024*1024)
+    raw = environment._selection_bytes(path, limit)
     require(path.stat().st_uid == os.getuid(), 'READER_FILE_OWNER_CHANGED')
     return raw
 
 
 def file_sha(path):
     return hashlib.sha256(raw_file(path)).hexdigest()
+
+
+def record_sha(path):
+    return hashlib.sha256(raw_file(path, limit=RECORD_LIMIT)).hexdigest()
 
 
 def runtime_pointer(root, values):
@@ -388,7 +393,7 @@ class Native:
         require(safe_path(spec['qualification']) == cert_path, 'READER_CERTIFICATION_PATH_CHANGED')
         files = {}
         def document(path):
-            raw = raw_file(path)
+            raw = raw_file(path, limit=RECORD_LIMIT)
             files[str(path)] = hashlib.sha256(raw).hexdigest()
             try:
                 value = json.loads(raw)
@@ -492,7 +497,7 @@ class Native:
             and not qualification.git(old_root,'status','--porcelain','--untracked-files=no')
             and file_sha(old_root/'scripts/sentinel_backup_maintenance.py') == spec['old_script_sha256'],
             'READER_OLD_SOURCE_CHANGED')
-        require(file_sha(spec['application_receipt']) == spec['application_receipt_sha256'],
+        require(record_sha(spec['application_receipt']) == spec['application_receipt_sha256'],
             'READER_APPLICATION_RECEIPT_CHANGED')
         host_tool = self.host_tool(commit,spec['host_tool']['qualification'],spec['host_tool']['qualification_sha256'])
         extra = {}
@@ -651,7 +656,7 @@ class Handover:
                 old_commit=selected['commit'], old_environment_sha256=selected['environment_sha256'],
                 old_script_sha256=selected['script_sha256'], qualification=str(safe_path(qualification_path)),
                 qualification_sha256=qualification_sha256, application_receipt=str(safe_path(application_receipt)),
-                application_receipt_sha256=file_sha(application_receipt),host_tool=dict(
+                application_receipt_sha256=record_sha(application_receipt),host_tool=dict(
                     qualification=str(safe_path(host_qualification_path)),qualification_sha256=host_qualification_sha256))
             spec.update(self.platform.assets(spec))
             unit = self.platform.unit(); reader = self.platform.reader(str(deployment),str(old),required=True)

@@ -190,6 +190,52 @@ def lab(tmp_path,monkeypatch):
     return FakeSystemd(tmp_path,monkeypatch)
 
 
+def test_real_sized_verified_application_receipt_survives_full_handover(lab):
+    dump(lab.receipt, dict(stage='VERIFIED', artifacts={'retained_evidence':'x'*1776000}))
+    assert 1024*1024 < lab.receipt.stat().st_size < 16*1024*1024
+    prepared = lab.prepare()
+    assert prepared['request']['application_receipt_sha256'] == hashlib.sha256(lab.receipt.read_bytes()).hexdigest()
+    assert lab.operation.resume()['phase'] == 'VERIFIED'
+
+
+def test_large_application_receipt_mutation_still_refuses_before_stopping_reader(lab):
+    dump(lab.receipt, dict(stage='VERIFIED', artifacts={'retained_evidence':'x'*1776000}))
+    lab.prepare()
+    dump(lab.receipt, dict(stage='VERIFIED', artifacts={'retained_evidence':'y'*1776000}))
+    with pytest.raises(DeliveryRefused, match='READER_APPLICATION_RECEIPT_CHANGED'):
+        lab.operation.resume()
+    assert 'stop' not in lab.calls
+
+
+@pytest.mark.parametrize('name', ['.env', 'selection.json', 'worker.py', 'unit.conf'])
+def test_larger_application_records_do_not_expand_ordinary_metadata_bound(tmp_path, name):
+    path = tmp_path/name
+    with path.open('wb') as stream: stream.truncate(1024*1024+1)
+    with pytest.raises(DeliveryRefused, match='ENVIRONMENT_READER_SELECTION_INVALID'):
+        module.file_sha(path)
+
+
+def test_original_one_mib_record_limit_has_an_executed_regression_falsifier(lab, monkeypatch):
+    dump(lab.receipt, dict(stage='VERIFIED', artifacts={'retained_evidence':'x'*1776000}))
+    assert module.record_sha(lab.receipt) == hashlib.sha256(lab.receipt.read_bytes()).hexdigest()
+    monkeypatch.setattr(module, 'RECORD_LIMIT', 1024*1024)
+    with pytest.raises(DeliveryRefused, match='ENVIRONMENT_READER_SELECTION_INVALID'):
+        lab.prepare()
+    assert 'stop' not in lab.calls
+
+
+def test_application_record_overflow_guard_has_an_executed_falsifier(tmp_path, monkeypatch):
+    path = tmp_path/'receipt.json'
+    with path.open('wb') as stream: stream.truncate(16*1024*1024+1)
+    def refuses():
+        with pytest.raises(DeliveryRefused, match='ENVIRONMENT_READER_SELECTION_INVALID'):
+            module.record_sha(path)
+    refuses()
+    monkeypatch.setattr(module, 'RECORD_LIMIT', 16*1024*1024+1)
+    with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
+        refuses()
+
+
 @pytest.fixture
 def certified(lab, monkeypatch):
     from sentinel_autonomous_deploy_ci_runtime import SoftwareVerification

@@ -1,5 +1,23 @@
 # Operation-owned action inputs and shared archive byte proofs
 
+## December 4 receipt-reader qualification
+
+The owner-authorized PR 672 application handover completed at merged revision
+6b3b6e2ac3fc8d37966c798f8bf6138b5021cbfb. Its intact VERIFIED receipt is
+1,776,533 bytes. The maintenance handover mistakenly reads that application
+record through its one-MiB metadata reader, although the existing delivery JSON
+record contract permits sixteen MiB. Keep the application image, request,
+receipt, book, journal and authority unchanged.
+
+Use the existing sixteen-MiB record bound when hashing the application receipt
+and reading protected-release JSON documents. Keep the one-MiB bound for ordinary
+metadata, the tighter signed-selection bounds, owner/alias checks and read-before/
+read-after identity checks. Qualify this host-only correction through the existing
+three-file qualified-host descendant contract before continuing reader handover.
+Cover a real-sized receipt through preparation and revalidation, record overflow,
+ordinary metadata overflow and an executed bound falsifier. No new base, restore
+drill or application installation is required for this tool correction.
+
 Decision 2026-11-09, before implementation. The owner authorizes the two
 demonstrated performance corrections, with root causes fixed and local delivery
 continuing from qualified application 277160861e2353d8ad93d15da8e2615ebdb11c18.
