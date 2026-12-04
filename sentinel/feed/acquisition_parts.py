@@ -145,10 +145,10 @@ class Parts:
         if encoded is not None:
             from sentinel.feed.acquisition_limits import check
             check('ACQUISITION_REFERENCE_BYTES', len(encoded), MAX_REFERENCE_BYTES)
-        content = (fingerprint(prices) if prices is not None else
-                   hashlib.sha256(encoded.encode('ascii')).hexdigest() if encoded is not None else digest(None))
+        reference = hashlib.sha256(encoded.encode('ascii')).hexdigest() if encoded is not None else None
+        content = fingerprint(prices) if prices is not None else reference if reference is not None else digest(None)
         manifest = dict(schema=SCHEMA, job_id=self.lease.job_id, component=component, generation=generation,
-                        content_sha256=content, reference_sha256=digest(payload) if payload is not None else None,
+                        content_sha256=content, reference_sha256=reference,
                         rows=rows, evidence=evidence)
         part_id = digest(manifest)
         large = encoded is not None and len(encoded) > JSONB_REFERENCE_BYTES

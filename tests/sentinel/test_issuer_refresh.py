@@ -406,7 +406,7 @@ def test_collector_keeps_account_fill_priority_and_issuer_deadline_and_failure_i
             stop.set();raise TimeoutError('private response '+EMAIL)
     monkeypatch.setattr(collector.supervisor_io,'report',messages.append)
     assert collector.run(stopped=stop,runner=runner)==0
-    assert [args[0] for operation,args,_ in calls]==['ACCOUNT','FILL','ISSUER']
+    assert [args[0] for operation,args,_ in calls]==['FILL','ACCOUNT','ISSUER']
     assert calls[-1][2]=={'timeout':15,'start_method':'spawn'}
     assert all(operation is collector.collect_once for operation,_,_ in calls)
     assert messages==['execution collector unavailable: TimeoutError']

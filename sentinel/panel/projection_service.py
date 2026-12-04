@@ -157,8 +157,20 @@ def _financial_receipt_overlay(conn, database_url, panel, *, now, changed, facts
         # This composition has no selected financial observer. Its control and
         # account evidence still follow the ordinary native refresh paths.
         return {}, {}
-    arguments = dict(now=now, facts=facts, native_subjects=basis.get('native'),
-                     display_basis=basis or None, with_error_scopes=True)
+    if not basis:
+        return _read_financial_scopes(conn, database_url, panel, now=now, changed=changed,
+                                     frame=None, facts=facts)
+    with read_projection.owned_frame(conn, database_url, facts=facts, basis=basis) as frame:
+        return _read_financial_scopes(conn, database_url, panel, now=now, changed=changed, frame=frame)
+
+
+def _read_financial_scopes(conn, database_url, panel, *, now, changed, frame, facts=None):
+    from psycopg.errors import SerializationFailure
+    from sentinel.panel import read_projection
+
+    arguments = dict(now=now, frame=frame, with_error_scopes=True)
+    if frame is None:
+        arguments['facts'] = facts
     if 'GLOBAL' in panel.financial_source_errors:
         include_paper = panel.row('paper_reconciliation') is not None
         conn.execute('SAVEPOINT financial_global_refresh')

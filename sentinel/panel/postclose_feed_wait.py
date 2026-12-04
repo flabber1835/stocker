@@ -227,13 +227,12 @@ def project_panel(panel, *, now, subject=None, prepare_witness=None):
     financial = [row for row in panel.rows if row.key in read_projection.SHADOW_KEYS]
     automation = [row for row in panel.rows
                   if row.key not in feed_keys | read_projection.SHADOW_KEYS | {'shadow_worker'}]
-    boundary = None
-    if subject is not None:
-        boundary = readiness_handoff.deadline(panel, subject=subject, now=now)
+    current = readiness_handoff.classify(panel, subject=subject, now=now) if subject is not None else None
+    boundary = current.deadline if current is not None else None
     feeds, automation = project_progress(feeds, automation, financial, worker, now=now, handoff=boundary)
     if boundary is not None:
-        progress = panel.trial_details['readiness_handoff']
-        stage = ('Verification admission is pending. ' if progress.get('admission_publication_at')
+        progress = current.proof
+        stage = ('Verification admission is pending. ' if progress.kind is readiness_handoff.ProgressKind.ADMISSION
                  else 'A matching bounded verification is in progress. ')
         feeds = [replace(row, valid_until=boundary,
             detail=('Current publication is awaiting its measured readiness handoff. '

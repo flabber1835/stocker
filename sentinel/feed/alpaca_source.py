@@ -910,6 +910,12 @@ class AlpacaSource:
         safe_symbols = {row["ticker"] for row in self.selected} - self.action_affected
         if not safe_symbols:
             raise AlpacaTransportRefused("no candidate securities remain after action quarantine")
+        selection_sha256 = digest(self.selected)
+        actions_sha256 = digest({"affected": sorted(self.action_affected),
+            "reset_after": self.reset_after, "splits": self.splits,
+            'identity_bindings': self.identity_bindings,
+            'merger_conversions': self.merger_conversions,
+            'identity_breaks': self.identity_breaks})
         for number, (lo, hi) in enumerate(self.months, 1):
             starts = defaultdict(set)
             for symbol in safe_symbols:
@@ -924,13 +930,8 @@ class AlpacaSource:
             month_symbols = set().union(*starts.values()) if starts else set()
             component = f"SEP.{lo}.{hi}"
             generation = {"provider": self.provider, "component": component,
-                          "selection_sha256": digest(self.selected),
-                          "actions_sha256": digest({"affected": sorted(self.action_affected),
-                                                    "reset_after": self.reset_after,
-                                                    "splits": self.splits,
-                                                    'identity_bindings': self.identity_bindings,
-                                                    'merger_conversions': self.merger_conversions,
-                                                    'identity_breaks': self.identity_breaks}),
+                          "selection_sha256": selection_sha256,
+                          "actions_sha256": actions_sha256,
                           "asof": str(self.window.end)}
             def acquire():
                 raw, adjusted, raw_proofs, adjusted_proofs = {}, {}, [], []

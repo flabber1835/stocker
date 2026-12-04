@@ -152,39 +152,48 @@ def _account_advance(conn, database_url, before, after, *, facts, completed_now,
         (int(anchor[0]),)).fetchall()
     if len(appended) != current[1]-prior[1] or appended[-1:] != [tuple(latest)]:
         return False
-    return all(_account_edge(conn, old, new, completed_now=completed_now, added_opening=added_opening)
-               for old, new in zip([anchor, *appended[:-1]], appended))
+    anchors = [anchor, *appended[:-1]]
+    proofs = _account_edges(conn, anchors, appended, added_opening=added_opening)
+    return (len(proofs) == len(appended) and all(
+        proof[0] == index and _valid_account_edge(proof[1:], old, new, completed_now=completed_now)
+        for index, (proof, old, new) in enumerate(zip(proofs, anchors, appended, strict=True), 1)))
 
 
-def _account_edge(conn, anchor, latest, *, completed_now, added_opening):
-    # The old anchor must still be exactly the signed physical row. The second
-    # predicate is the installed trigger's skip predicate, evaluated by PostgreSQL.
-    proof = conn.execute("SELECT old.xmin::text,old.ctid::text,new.xmin::text,new.ctid::text,"
-        "NOT (new.observed_at>=old.observed_at "
-        "AND new.observed_at-old.observed_at<=interval '10 minutes' "
-        "AND (new.observed_at AT TIME ZONE 'America/New_York')::date="
-        "(old.observed_at AT TIME ZONE 'America/New_York')::date "
-        "AND (to_jsonb(new)-'seq'-'observed_at') IS NOT DISTINCT FROM "
-        "(to_jsonb(old)-'seq'-'observed_at')),"
-        "(CASE WHEN %s THEN (to_jsonb(new)-'seq'-'observed_at'-'equity') "
-        "#- '{flags,operator_opening_observation}' ELSE to_jsonb(new)-'seq'-'observed_at'-'equity' END) "
-        "IS NOT DISTINCT FROM "
-        "(to_jsonb(old)-'seq'-'observed_at'-'equity'),"
-        "new.observed_at>=old.observed_at,new.observed_at,"
-        "new.observed_at-old.observed_at<=interval '10 minutes' "
-        "AND (new.observed_at AT TIME ZONE 'America/New_York')::date="
-        "(old.observed_at AT TIME ZONE 'America/New_York')::date,"
-        "CASE WHEN old.equity NOT IN ('NaN'::numeric,'Infinity'::numeric) "
-        "AND new.equity NOT IN ('NaN'::numeric,'Infinity'::numeric) "
-        "THEN old.equity>0 AND new.equity>0 ELSE false END "
-        "FROM sentinel_broker_account_evidence old,sentinel_broker_account_evidence new "
-        "WHERE old.seq=%s AND new.seq=%s", (added_opening, int(anchor[0]), int(latest[0]))).fetchone()
+def _account_edges(conn, anchors, latest, *, added_opening):
+    """At most sixteen edges, evaluated together in the caller's snapshot."""
+    return conn.execute(
+        'SELECT edges.ordinal,old.xmin::text,old.ctid::text,new.xmin::text,new.ctid::text,NOT '
+        "(new.observed_at>=old.observed_at AND new.observed_at-old.observed_at<=interval '10 "
+        "minutes' AND (new.observed_at AT TIME ZONE 'America/New_York')::date=(old.observed_at AT "
+        "TIME ZONE 'America/New_York')::date AND (to_jsonb(new)-'seq'-'observed_at') IS NOT "
+        "DISTINCT FROM (to_jsonb(old)-'seq'-'observed_at')),(CASE WHEN %s THEN "
+        "(to_jsonb(new)-'seq'-'observed_at'-'equity') #- '{flags,operator_opening_observation}' "
+        "ELSE to_jsonb(new)-'seq'-'observed_at'-'equity' END) IS NOT DISTINCT FROM "
+        "(to_jsonb(old)-'seq'-'observed_at'-'equity'),new.observed_at>=old.observed_at,new.observed_at,new.observed_at-old.observed_at<=interval "
+        "'10 minutes' AND (new.observed_at AT TIME ZONE 'America/New_York')::date=(old.observed_at "
+        "AT TIME ZONE 'America/New_York')::date,CASE WHEN old.equity NOT IN "
+        "('NaN'::numeric,'Infinity'::numeric) AND new.equity NOT IN "
+        "('NaN'::numeric,'Infinity'::numeric) THEN old.equity>0 AND new.equity>0 ELSE false END "
+        'FROM unnest(%s::bigint[],%s::bigint[]) WITH ORDINALITY AS edges(old_seq,new_seq,ordinal) '
+        'JOIN sentinel_broker_account_evidence old ON old.seq=edges.old_seq JOIN '
+        'sentinel_broker_account_evidence new ON new.seq=edges.new_seq ORDER BY edges.ordinal',
+        (added_opening, [int(row[0]) for row in anchors],
+         [int(row[0]) for row in latest])).fetchall()
+
+
+def _valid_account_edge(proof, anchor, latest, *, completed_now):
     if completed_now is not None and (proof is None or proof[8:] != (True, True)
                                       or proof[7] > completed_now):
         return False
     return (proof is not None and tuple(proof[:2]) == tuple(anchor[1:])
             and tuple(proof[2:4]) == tuple(latest[1:])
             and proof[4:7] == (True, True, True))
+
+
+def _account_edge(conn, anchor, latest, *, completed_now, added_opening):
+    proofs = _account_edges(conn, [anchor], [latest], added_opening=added_opening)
+    return (len(proofs) == 1 and _valid_account_edge(proofs[0][1:], anchor, latest,
+                                                   completed_now=completed_now))
 
 
 def completed_account_row(conn, panel, *, now):

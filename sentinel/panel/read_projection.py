@@ -1,7 +1,8 @@
 """Authenticated finite read receipts, independent of HTTP and producer liveness."""
 from __future__ import annotations
 
-from dataclasses import replace
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -60,6 +61,43 @@ def _subject_facts(conn):
 
 def _require_display_schema(conn):
     return schema.require_schema(conn, verifier=catalog_proof.require)
+
+
+def _transaction_marker(conn):
+    if conn.info.transaction_status.name != 'INTRANS':
+        raise ValueError('read frame requires an active transaction')
+    marker = conn.execute("SELECT transaction_timestamp(),current_setting('transaction_isolation'),"
+                          "pg_current_snapshot()::text").fetchone()
+    if marker[1] not in {'repeatable read', 'serializable'}:
+        raise ValueError('read frame requires a coherent snapshot')
+    return marker
+
+
+@dataclass
+class ReadFrame:
+    """Read setup owned by one caller's transaction; never a financial verdict."""
+    connection: object
+    database_url: str
+    marker: tuple
+    facts: tuple
+    basis: dict
+    active: bool = True
+
+    def require(self, conn, database_url):
+        if (not self.active or conn is not self.connection or database_url != self.database_url
+                or _transaction_marker(conn) != self.marker):
+            raise ValueError('read frame left its owning transaction')
+
+
+@contextmanager
+def owned_frame(conn, database_url, *, facts, basis):
+    marker = _transaction_marker(conn)
+    _require_display_schema(conn)
+    frame = ReadFrame(conn, database_url, marker, facts, basis)
+    try:
+        yield frame
+    finally:
+        frame.active = False
 
 
 def _subject(conn, database_url, scope, *, facts=None):
@@ -418,7 +456,7 @@ def _activation_paper_rows(conn, rows, *, now):
 
 
 def read_owned(conn, database_url, *, include_paper=True, now=None, only_scope=None, facts=None,
-               native_subjects=None, display_basis=None, with_error_scopes=False):
+               native_subjects=None, display_basis=None, with_error_scopes=False, frame=None):
     """Read through the caller's snapshot without owning its transaction.
 
     Optional facts, native subjects and display basis come from this same transaction's
@@ -426,7 +464,15 @@ def read_owned(conn, database_url, *, include_paper=True, now=None, only_scope=N
     """
     scopes=_selected_scopes(include_paper,only_scope)
     instant = now or datetime.now(timezone.utc)
-    _require_display_schema(conn)
+    if frame is None:
+        _require_display_schema(conn)
+    else:
+        if not isinstance(frame, ReadFrame) or any(
+                item is not None for item in (facts, native_subjects, display_basis)):
+            raise ValueError('read frame must supply all shared coordinates')
+        frame.require(conn, database_url)
+        facts, display_basis = frame.facts, frame.basis
+        native_subjects = display_basis['native']
     facts_error = None
     if facts is None and native_subjects is None:
         try:

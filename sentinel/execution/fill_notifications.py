@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
@@ -41,15 +42,31 @@ def _binding(conn, *, config=None):
             value.takeover_epoch)
 
 
-def _existing(conn):
+def _existing(conn, *, client_keys=None, fill_keys=None):
+    predicates, params = [], []
+    for field, keys in (('client_key', client_keys), ('fill_key', fill_keys)):
+        if keys is not None:
+            predicates.append(f"payload->>'{field}'=ANY(%s)")
+            params.append(sorted(keys))
     rows = conn.execute(
-        "SELECT payload FROM sentinel_alert_outbox WHERE event_type='BROKER_FILL'").fetchall()
+        "SELECT payload FROM sentinel_alert_outbox WHERE event_type='BROKER_FILL'"
+        + (" AND " + " AND ".join(predicates) if predicates else ""), tuple(params)).fetchall()
     return [row[0] for row in rows]
 
 
-def _covered(payloads, client_key):
-    return sum((Fraction(Decimal(p["quantity"])) for p in payloads
-                if p.get("client_key") == client_key), Fraction(0))
+def _coverage(payloads):
+    covered = {}
+    for payload in payloads:
+        key = payload.get('client_key')
+        covered[key] = covered.get(key, Fraction(0)) + Fraction(Decimal(payload['quantity']))
+    return covered
+
+
+def _receipts_by_fill(payloads):
+    result = {}
+    for payload in payloads:
+        result.setdefault(payload.get('fill_key'), []).append(payload)
+    return result
 
 
 def _candidates(conn, bound, since, *, rotation):
@@ -64,13 +81,13 @@ def _candidates(conn, bound, since, *, rotation):
          list(_NATIVE_POLL_STATES))).fetchall()
     if not rows:
         return []
-    existing = _existing(conn)
+    covered = _coverage(_existing(conn, client_keys={row[0] for row in rows}))
     eligible = []
     for row in rows:
         command = dict(zip(("client_key", "broker_order_id", "broker_id", "symbol",
             "security_id", "side", "quantity", "filled_quantity", "order_terms",
             "notional", "state"), row, strict=True))
-        command["covered"] = _covered(existing, command["client_key"])
+        command["covered"] = covered.get(command["client_key"], Fraction(0))
         if (command["covered"] < Fraction(command["filled_quantity"])
                 or command["state"] in _NATIVE_POLL_STATES):
             eligible.append(command)
@@ -205,16 +222,16 @@ async def _collect(conn, *, reader, since, now, config=None, rotation=0, respons
     current = _binding(conn) if config is None else _binding(conn, config=config)
     if current != bound:
         raise FillNotificationRefused("DURABLE_BINDING_CHANGED")
-    existing = _existing(conn)
+    existing = _receipts_by_fill(_existing(conn, fill_keys={alert['payload']['fill_key'] for alert in alerts}))
     for alert in alerts:
         payload = alert["payload"]
-        for prior in existing:
-            if prior.get("fill_key") == payload["fill_key"]:
-                if not outbox._same_fill_receipt(prior, payload):
-                    raise FillNotificationRefused("NATIVE_FILL_ID_REUSED")
-                if prior.get("native_activity", payload["native_activity"]) != payload["native_activity"]:
-                    raise FillNotificationRefused("NATIVE_FILL_CHANGED")
-        if not any(p.get("fill_key") == payload["fill_key"] for p in existing):
+        prior_receipts = existing.get(payload['fill_key'], ())
+        for prior in prior_receipts:
+            if not outbox._same_fill_receipt(prior, payload):
+                raise FillNotificationRefused("NATIVE_FILL_ID_REUSED")
+            if prior.get("native_activity", payload["native_activity"]) != payload["native_activity"]:
+                raise FillNotificationRefused("NATIVE_FILL_CHANGED")
+        if not prior_receipts:
             # The ledger can win the insert after the preceding read. Compare
             # the exact immutable fill on conflict, including both provenances.
             try:
@@ -222,7 +239,7 @@ async def _collect(conn, *, reader, since, now, config=None, rotation=0, respons
                     outbox._insert_fill_receipt(cur, alert)
             except outbox.ImmutableAlertChanged as exc:
                 raise FillNotificationRefused("NATIVE_FILL_ID_REUSED") from exc
-            existing.append(payload)
+            existing[payload['fill_key']] = [payload]
     conn.commit()
     return len(alerts)
 
@@ -253,7 +270,9 @@ async def collect(conn, *, config, reader=None, now=None, rotation=0):
         from sentinel.execution.alpaca import AlpacaExecutionBroker
         reader = AlpacaExecutionBroker(api_key=config.alpaca_key,
             secret_key=config.alpaca_secret, base_url=config.base_url)
-    return await asyncio.wait_for(
-        _collect(conn, reader=reader, since=since, now=now,
-                 config=config if live else None, rotation=rotation,
-                 response_clock=response_clock), DEADLINE_SECONDS)
+    async def observe():
+        scope = getattr(reader, '_observation_scope', None) if not live else None
+        async with scope(timeout=DEADLINE_SECONDS) if callable(scope) else nullcontext():
+            return await _collect(conn, reader=reader, since=since, now=now,
+                config=config if live else None, rotation=rotation, response_clock=response_clock)
+    return await asyncio.wait_for(observe(), DEADLINE_SECONDS)

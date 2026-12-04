@@ -130,6 +130,13 @@ def collect_once(kind, fill_rotation=0, *, reader=None, config=None, connection_
         conn.rollback(); conn.close()
 
 
+def _due_collection(jobs, due, now, completed):
+    """Oldest due first; fill latency wins ties, each job runs once per sweep."""
+    priority = {'FILL': 0, 'ACCOUNT': 1, 'ISSUER': 2}
+    ready = [job for job in jobs if job[1] and job[0] not in completed and now >= due[job[0]]]
+    return min(ready, key=lambda job: (due[job[0]], priority[job[0]]), default=None)
+
+
 def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
     from sentinel import local_paper
     from sentinel.execution import account_status, fill_notifications, issuer_refresh, opening_display
@@ -150,15 +157,20 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
     try:
         while not stopped.is_set():
             live = trading_endpoint(os.environ.get('ALPACA_BASE_URL', DEFAULT_BASE_URL)).environment is TradingEnvironment.LIVE
-            for kind, enabled, interval, timeout in (
+            jobs = (
                     ('ACCOUNT',live or local_paper.enabled(),account_status.POLL_SECONDS,
                      DEADLINE_SECONDS if live else paper_account_deadline),
                     ('FILL',bool(os.environ.get(fill_notifications.SINCE_ENV)),fill_notifications.POLL_SECONDS,
                      DEADLINE_SECONDS),
                     ('ISSUER',(live or local_paper.enabled()) and bool(os.environ.get(CONTACT_ENV)),3600,
-                     issuer_refresh.DEADLINE_SECONDS)):
-                if not enabled or stopped.is_set() or clock() < due[kind]:
-                    continue
+                     issuer_refresh.DEADLINE_SECONDS))
+            completed = set()
+            while not stopped.is_set():
+                selected = _due_collection(jobs, due, clock(), completed)
+                if selected is None:
+                    break
+                kind, _, interval, timeout = selected
+                completed.add(kind)
                 due[kind] = clock()+interval
                 args = (kind,)
                 if kind == 'FILL':
