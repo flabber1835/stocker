@@ -66,8 +66,10 @@ def _require_display_schema(conn):
 def _transaction_marker(conn):
     if conn.info.transaction_status.name != 'INTRANS':
         raise ValueError('read frame requires an active transaction')
-    marker = conn.execute("SELECT transaction_timestamp(),current_setting('transaction_isolation'),"
-                          "pg_current_snapshot()::text").fetchone()
+    marker = conn.execute("SELECT pg_catalog.transaction_timestamp(),"
+        "pg_catalog.current_setting('transaction_isolation'),pg_catalog.pg_current_snapshot()::text,"
+        "current_user,session_user,pg_catalog.current_setting('search_path'),"
+        "pg_catalog.current_setting('transaction_read_only')").fetchone()
     if marker[1] not in {'repeatable read', 'serializable'}:
         raise ValueError('read frame requires a coherent snapshot')
     return marker

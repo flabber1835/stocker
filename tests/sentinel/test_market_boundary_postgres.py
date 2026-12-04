@@ -60,7 +60,8 @@ def test_batched_edges_match_retained_pg_oracle(operational, fault, record_prope
     c.rollback()
 
 
-@pytest.mark.parametrize('boundary', ['commit', 'rollback', 'closed', 'connection', 'isolation'])
+@pytest.mark.parametrize('boundary', [
+    'commit', 'rollback', 'closed', 'connection', 'isolation', 'role', 'search_path', 'read_only'])
 def test_read_frame_cannot_escape_snapshot(operational, boundary):
     c, _, _ = operational
     c.rollback()
@@ -75,6 +76,12 @@ def test_read_frame_cannot_escape_snapshot(operational, boundary):
                 'READ COMMITTED' if boundary == 'isolation' else 'REPEATABLE READ'))
         elif boundary == 'closed':
             frame.active = False
+        elif boundary == 'role':
+            c.execute('SET LOCAL ROLE pg_read_all_data')
+        elif boundary == 'search_path':
+            c.execute('SET LOCAL search_path=pg_catalog,public')
+        elif boundary == 'read_only':
+            c.execute('SET LOCAL transaction_read_only=on')
         with pytest.raises(ValueError, match='read frame'):
             frame.require(object() if boundary == 'connection' else c, c.info.dsn)
     assert not frame.active
@@ -85,6 +92,14 @@ def test_read_frame_transaction_guard_has_executed_falsifier(operational, monkey
     monkeypatch.setattr(read_projection, '_transaction_marker', lambda _: ('unchanged',))
     with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
         test_read_frame_cannot_escape_snapshot(operational, 'commit')
+
+
+@pytest.mark.parametrize('boundary', ['role', 'search_path', 'read_only'])
+def test_read_frame_context_guard_has_executed_falsifier(operational, monkeypatch, boundary):
+    original = read_projection._transaction_marker
+    monkeypatch.setattr(read_projection, '_transaction_marker', lambda c: original(c)[:3])
+    with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
+        test_read_frame_cannot_escape_snapshot(operational, boundary)
 
 
 def test_paper_fill_observation_closes_one_shared_client(db, monkeypatch):
