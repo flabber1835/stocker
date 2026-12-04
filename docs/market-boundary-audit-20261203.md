@@ -34,8 +34,8 @@ changed. No production credentials, volumes or networks were used for tests.
 | Fill collection repeatedly scans receipts | Coverage scanned receipts per command; collision checks scanned them per alert. Fresh outbox reads loaded unrelated payloads. | Scope reads to candidate client/fill keys, build exact Fraction coverage and receipt indexes once, retain all duplicate provenance comparisons and the fresh post-network read. |
 | Fill reads create repeated clients | The PAPER collector did not enter the adapter's existing finite observation scope. | One client per bounded PAPER observation; normal exit/cancellation closes it. Every GET still checks transport authority; account brackets remain. |
 | Due collection priority is implicit | Fixed account/fill/issuer iteration could put a newly due fill behind another job after a slow account read. | Recompute oldest-due selection after each bounded job, fill wins ties, each kind runs at most once per sweep. Preserve intervals, timeouts, reservation retry and issuer deferral. |
-| Close acquisition repeats invariant hashing | Every month recomputed identical selection/action digests; reference payload was serialized/hashed twice. | Hoist generation digests and reuse canonical reference bytes. Independent price fingerprints remain separate. |
-| Close traversal repeats navigation round trips | Each traversal asked for the next session after every session's payload stream. | One bounded recursive index-key inventory, then the same per-session C-collation streams and independent verifier. Final bindings are reread. No global price sort or full price materialization. |
+| Close acquisition repeats invariant hashing | Every month recomputed identical selection/action digests; reference payload was serialized/hashed twice. | Hoist generation digests. Retain reference hashing after the prototype failed physical-reader qualification; independent fingerprints remain separate. |
+| Close traversal repeats navigation round trips | Each traversal asked for the next session after every session's payload stream. | Prototype rejected by the pinned economic-identity gate. Retain the existing index navigation, per-session C-collation streams, independent verifier and final binding reread. |
 
 ## Decisions to retain existing mechanisms
 
@@ -84,15 +84,27 @@ Mechanism counts, not an end-to-end speedup claim:
 | Mechanism | Before | After | Qualification |
 | --- | --- | --- | --- |
 | Sixteen account edges | 16 edge SQL calls | 1 edge SQL call | PG differential counts actual calls and compares every result with retained SQL. |
-| 300-session navigation | 301 next-key metadata reads per traversal | 1 metadata read | PG fixture compares all 600 ordered payloads with an independent global-order oracle; payloads still use 300 bounded streams. |
+| 300-session navigation | 301 next-key metadata reads per traversal | Prototype proposed 1; rejected | Candidate changed the qualified physical-reader contribution; existing traversal retained. No speedup claimed. |
 | Fill coverage/receipt matching | Repeated command/receipt and alert/receipt scans | One coverage pass and one receipt index per observation | Exact Fraction totals, duplicate provenance, immutable conflicts and post-network reread regressions. SQL still performs its own qualified reads; no new database index is claimed. |
 | Generation digests | Two invariant digests per month | Two per acquisition | Existing acquisition/recovery manifest and economic-identity tests must remain unchanged. |
 
-Portable local checks passed on Python 3.12:
+The first Linux run passed 2,503 cases in the affected shard and failed the
+independent pinned economic identity. A diagnostic probe replaced only the
+candidate `feed/rolling_builder.py` and `feed/acquisition_parts.py` source reads
+with the verified base bytes: the identity changed from
+`59577944bdb04f07be61ac93fd2f7953014c73429de0698e9b54709ba3988637` back to
+`72c5617c1aa37d69f00375f4cc4b6105b1f79c3f2d078a37f3383dd7678797c6`.
+Only the physical rolling-builder contribution differed. Both prototypes and
+their prototype-only tests were removed; no manifest, historical witness or
+economic golden was changed. The pre-existing acquisition mutation probe again
+targets its original code. This refusal is why physical read simplification is
+recorded as a rejected proposal here.
+
+Portable local checks initially passed on Python 3.12:
 
 ```text
 python -m pytest tests/sentinel/test_market_boundary_consolidation.py tests/sentinel/test_alpaca_certification_boundary.py tests/sentinel/test_limit_day_transport.py tests/sentinel/test_url_selected_transport.py -q --disable-warnings --maxfail=2 --tb=short
-169 passed
+169 passed before removing the two rejected-prototype tests; final count recorded in PR metadata
 
 python -m pytest tests/sentinel/test_verifier_queue_wakeup.py -k 'coalesc or resource_grant or clock_high_water or public_queue_bound or stale_queue_guard or expired_queue_guard or owner_admission_guard or metadata_read_cannot or negative_visible' -q --disable-warnings --maxfail=2 --tb=short
 23 passed, 57 deselected
@@ -110,8 +122,7 @@ below the 1 GiB reserve even before the proposed 768 MiB container. No reclamati
 production container execution or resource-limit bypass was attempted.
 
 Linux CI owns the remaining real PG16 and process qualification. Added bounded
-account differential and transaction-lifetime falsifiers, 300-session traversal
-comparison and fill-client lifetime coverage. Added a real journal/reconcile/
+account differential and transaction-lifetime/context falsifiers and fill-client lifetime coverage. Added a real journal/reconcile/
 executor close-holiday-idle-open-partial-UNKNOWN-restart-early-close sequence
 under the existing simulator test owner. This is execution/scheduling evidence;
 it does not replace current-profile source, issuer, worker, backup or delivery

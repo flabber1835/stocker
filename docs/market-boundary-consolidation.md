@@ -102,13 +102,14 @@ Account and fill deadlines and issuer opening deferral remain unchanged.
 ## Close acquisition
 
 Hoist unchanged selection/action digests out of the monthly acquisition loop.
-Hash an already canonical reference payload once and preserve independent price
-fingerprints. Reduce repeated session-navigation metadata reads where an exact
-bounded session inventory preserves duplicate/key/order detection, all rows,
-and the final unchanged binding check. Keep bounded per-session traversal and
-its C collation. Admission, normalization and independent expected-key sealing
-retain their separate checks. The complete 300-session acquisition and provider
-corroboration remain required; no assumed new-day-only refresh is introduced.
+Retain reference hashing and per-session navigation exactly: the attempted
+optimizations changed the authenticated physical-reader contribution and failed
+an independently pinned economic-identity gate. Restoring those two modules
+restores the exact prior identity. Reject these prototypes in this PR rather
+than add another compatibility witness or repin a golden. Keep bounded
+per-session traversal and C collation, binding rereads, independent price
+fingerprints, expected-key sealing, the complete 300-session acquisition and
+provider corroboration.
 
 ## Timing and subprocess mechanics
 
@@ -160,6 +161,6 @@ the final qualification gate.
 | Transaction-owned read evidence | Finite connection/transaction/snapshot-bound frame implemented; PG escape tests and falsifier added. |
 | Batched account append proof | One ordered batch implemented; retained SQL oracle, physical/quantity/cash/finite-value differential tests added. |
 | Notification indexes, observation client and job priority | Implemented; exact receipt comparison and fresh publication-time reread retained. |
-| Close acquisition digests and navigation | Implemented; bounded 300-session ordering/count test and inventory-bound falsifier added. |
+| Close acquisition digests and navigation | Invariant monthly digests hoisted. Navigation/reference-hash prototypes rejected by the pinned economic-identity gate; existing physical reader retained exactly. |
 | Timing and subprocess primitives | Audited; existing shared mechanisms retained. Different policy/ownership semantics do not justify merging them. |
 | Retained source history and composed qualification | Canonical generator sealed candidate and retained all 135 predecessor revisions; simulation composition added; Linux CI pending. |
