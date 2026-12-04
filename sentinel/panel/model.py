@@ -161,13 +161,14 @@ class OperationalFact(BaseModel):
                    'AWAITING_VERDICT', 'VERIFIED', 'ACTIVE_WORKER',
                    'PENDING', 'CHECKING', 'AWAITING_NEXT_DECISION', 'STOPPED',
                    'HISTORICAL_READINESS_WITHDRAWN', 'ROLLOUT_RENEWAL_PENDING',
-                   'ACTIVATION_VERDICT_WITHDRAWN', 'READY_SNAPSHOT', 'NOT_REPORTED']
+                   'ACTIVATION_VERDICT_WITHDRAWN', 'READY_SNAPSHOT', 'NOT_REPORTED', 'CHAIN_CURRENT']
     session: date | None = None
     sessions_behind: int | None = Field(default=None, ge=0, le=2**31-1, strict=True)
     exposure: Decimal | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     opening: OpeningEvidence | None = None
     schedule: OpeningSchedule | None = None
     execution_refusal: ExecutionRefusal | None = Field(default=None, exclude_if=lambda value: value is None)
+    backup_objective_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode='after')
     def coherent_fact(self):
@@ -180,7 +181,7 @@ class OperationalFact(BaseModel):
             'MARKET_DATA': {'READY', 'NOT_READY', 'AWAITING_VERDICT'},
             'SHADOW_VERIFICATION': {'VERIFIED'},
             'SHADOW_WORKER': {'ACTIVE_WORKER', 'STOPPED', 'NOT_REPORTED'},
-            'BACKUP_REPORT': {'NOT_REPORTED'},
+            'BACKUP_REPORT': {'NOT_REPORTED', 'CHAIN_CURRENT'},
             'PAPER_VERIFICATION': {'PENDING', 'CHECKING', 'AWAITING_NEXT_DECISION', 'BLOCKED',
                                    'SUPERSEDED', 'HISTORICAL_READINESS_WITHDRAWN'},
             'EXECUTION_PROGRESS': {'EXECUTING', 'RECONCILING', 'AWAITING_NEXT_DECISION'},
@@ -190,6 +191,10 @@ class OperationalFact(BaseModel):
         }
         if self.state not in states[self.kind]:
             raise ValueError('operational state belongs to another producer')
+        backup = (self.kind, self.state) == ('BACKUP_REPORT', 'CHAIN_CURRENT')
+        if (backup != (self.backup_objective_at is not None)
+                or backup and self.backup_objective_at.utcoffset() != timedelta(0)):
+            raise ValueError('backup objective belongs to its current recovery-chain fact')
         if self.schedule is not None and self.kind != 'AUTOMATION_CYCLE':
             raise ValueError('opening schedule belongs to its cycle')
         if self.execution_refusal is not None and (self.kind != 'AUTOMATION_CYCLE'
@@ -756,6 +761,12 @@ class Row:
 
     def effective_status(self, now: datetime) -> str:
         """Apply the shared operator recoverability policy."""
+        if (self.operational_fact is not None
+                and (self.operational_fact.kind, self.operational_fact.state)
+                    == ('BACKUP_REPORT', 'CHAIN_CURRENT')):
+            if not self.has_current_backup_chain(now):
+                return FAIL
+            return WARN if self.status == WARN or now > self.operational_fact.backup_objective_at else OK
         if self.paper_alignment in {'SCHEDULED_WITH_HISTORY', 'COMPLETED_WITH_HISTORY'}:
             if (self.paper_alignment == 'COMPLETED_WITH_HISTORY'
                     and (not isinstance(self.as_of, datetime)
@@ -803,6 +814,16 @@ class Row:
             self.status, stale=self.is_stale(now), future=self.is_future(now),
             required_current=self.required_current, recovery=self.recovery,
             now=now)
+
+    def has_current_backup_chain(self, now: datetime) -> bool:
+        """Dated producer proof; a daily maintenance objective is not its expiry."""
+        fact = self.operational_fact
+        return (self.key == 'backup_restore' and fact is not None
+            and (fact.kind, fact.state) == ('BACKUP_REPORT', 'CHAIN_CURRENT')
+            and self.status in {OK, WARN} and self.required_current is True and self.recovery is None
+            and isinstance(self.as_of, datetime) and self.as_of.utcoffset() == timedelta(0)
+            and isinstance(self.valid_until, datetime) and self.valid_until.utcoffset() == timedelta(0)
+            and self.as_of < self.valid_until and not self.is_future(now) and not self.is_stale(now))
 
     def can_show_shadow_book(self, now: datetime) -> bool:
         """Use the same authenticated holdings boundary in JSON and HTML."""
@@ -2687,6 +2708,14 @@ def backup_restore_row(
         except (ValueError, TypeError, OverflowError):
             # Malformed progress is never permission to mask a real failure.
             pass
+    chain_current = (not failures or failures == ['base backup exceeds 26h objective'])
+    if chain_current and all(stamp <= now for stamp in stamps):
+        chain_deadline = min(restore_at+timedelta(days=31), runtime_valid_until)
+        return Row('backup_restore', 'Backup / Restore', value,
+            WARN if failures else OK, detail, as_of, required_current=True,
+            valid_until=chain_deadline,
+            operational_fact=OperationalFact(kind='BACKUP_REPORT', state='CHAIN_CURRENT',
+                backup_objective_at=base_at+timedelta(hours=26)))
     return Row(
         "backup_restore", "Backup / Restore", value,
         WARN if recoverable else (FAIL if failures else OK), detail, as_of,

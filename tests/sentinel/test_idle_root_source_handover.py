@@ -8,6 +8,7 @@ from sentinel import economic_manifest, runtime_admission as admission, url_sele
 
 
 BASE = '2cb54c540d230a908a8b015bf0154db7e56f04f2'
+IDLE_RELEASE = 'e3358c76e7d8f5645b8e04e6203844d1f0b88fd8'
 CLOSURE = '1a2b058da54ad5021c793c96e97e3fc6ec99ee16117385734ecb412f5b5dd5bb'
 CHANGED = {'automation/store.py', 'panel/projection_service.py', 'panel/read_projection.py',
            'shadow_service.py', 'url_selected_source_basis.py'}
@@ -18,10 +19,13 @@ def test_idle_repairs_preserve_installed_source_and_every_prior_history():
     previous = profile['retained_predecessors'][BASE]['files']
     assert len(previous) == 542 and admission.source_closure(previous) == CLOSURE
     current = admission._source_files(basis.PROFILE.parent)
-    assert set(current) == set(previous)
-    assert {name for name in current if current[name] != previous[name]} == CHANGED
+    released = profile['retained_predecessors'][IDLE_RELEASE]['files']
+    assert set(released) == set(previous)
+    assert {name for name in released if released[name] != previous[name]} == CHANGED
+    assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
-    retained = {key:value for key,value in profile['retained_predecessors'].items() if key != BASE}
+    retained = {key:value for key,value in profile['retained_predecessors'].items()
+                if key not in {BASE, IDLE_RELEASE}}
     assert len(retained) == 135 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == '1735430038d68c27dcff58901e57ab5d55414b8feee1c4018a29b9d2ecc80b77'

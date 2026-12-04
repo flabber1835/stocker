@@ -47,6 +47,10 @@ class ShellLab:
                      "sentinel_maintenance_process.py", "sentinel_backup_deadlines.py",
                      "sentinel_backup_publication.py"):
             shutil.copy2(ROOT / "scripts" / name, self.scripts / name)
+        interop = self.scripts / "sentinel_local_delivery"
+        interop.mkdir()
+        for name in ("__init__.py", "windows_interop.py"):
+            shutil.copy2(ROOT / "scripts/sentinel_local_delivery" / name, interop / name)
         package = self.repo / "sentinel"
         package.mkdir()
         (package / "__init__.py").write_text("")

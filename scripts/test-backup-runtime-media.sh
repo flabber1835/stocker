@@ -31,7 +31,9 @@ for name in sentinel-base-backup.sh sentinel-backup-status.sh sentinel-backup-li
             sentinel-archive-wal.sh sentinel_host_python.py sentinel_backup_lock.py \
             sentinel_lock_ownership.py sentinel_storage_capacity.py sentinel_restore_storage.py \
             sentinel_maintenance_process.py sentinel_backup_deadlines.py \
+            sentinel_local_delivery/__init__.py sentinel_local_delivery/windows_interop.py \
             sentinel-env.sh sentinel_env.py go-archive-format-v1.json; do
+  mkdir -p "$repo/scripts/$(dirname "$name")"
   cp "scripts/$name" "$repo/scripts/$name"
 done
 cp docker-compose.sentinel-backup.yml "$repo/"

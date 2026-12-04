@@ -12,6 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import sentinel_storage_capacity as capacity
 
 
+@pytest.fixture(autouse=True)
+def isolated_windows_counter(monkeypatch):
+    monkeypatch.setattr(capacity, 'windows_argv', list)
+
+
 @pytest.mark.parametrize('code', [0, 1])
 def test_observer_uses_its_existing_bounded_process_contract(monkeypatch, code):
     calls = []

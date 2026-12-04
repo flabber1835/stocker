@@ -74,8 +74,13 @@ def test_backup_row_bounds_every_original_producer_objective(earliest):
         base_proof=base,restore_proof=restore,runtime_proof=runtime,
         runtime_valid_until=runtime_until,now=NOW)
     assert row.effective_status(NOW)==model.OK
-    assert row.valid_until==expected
-    assert row.effective_status(expected+timedelta(microseconds=1))==model.FAIL
+    if earliest=='base':
+        assert row.operational_fact.backup_objective_at==expected
+        assert row.valid_until==runtime_until
+        assert row.effective_status(expected+timedelta(microseconds=1))==model.WARN
+    else:
+        assert row.valid_until==expected
+        assert row.effective_status(expected+timedelta(microseconds=1))==model.FAIL
 
 
 def test_removed_backup_clock_selection_is_detected(db,monkeypatch):
@@ -94,14 +99,11 @@ def test_removed_backup_clock_selection_is_detected(db,monkeypatch):
 
 
 def test_removed_backup_row_deadline_is_detected(db,monkeypatch):
-    tree=ast.parse(textwrap.dedent(inspect.getsource(model.backup_restore_row)))
-    matches=[k for n in ast.walk(tree) if isinstance(n,ast.Call) for k in n.keywords
-        if k.arg=='valid_until' and isinstance(k.value,ast.Call)
-        and isinstance(k.value.func,ast.Name) and k.value.func.id=='min']
-    assert len(matches)==1
-    matches[0].value=ast.Constant(None)
-    ast.fix_missing_locations(tree);namespace={}
-    exec(compile(tree,'<removed-backup-delivery-deadline>','exec'),vars(model),namespace)
+    source=textwrap.dedent(inspect.getsource(model.backup_restore_row))
+    guard='chain_deadline = min(restore_at+timedelta(days=31), runtime_valid_until)'
+    assert source.count(guard)==1
+    namespace={}
+    exec(source.replace(guard,'chain_deadline = restore_at+timedelta(days=31)'),vars(model),namespace)
     monkeypatch.setattr(model,'backup_restore_row',namespace['backup_restore_row'])
     with pytest.raises(AssertionError):
         test_composed_backup_expires_at_original_deadline_without_reobservation(db,monkeypatch)

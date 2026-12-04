@@ -250,7 +250,14 @@ def test_backup_lag_is_amber_only_while_restore_authority_remains_valid() -> Non
 
     assert model.backup_restore_row(
         **common, recovery=recovery()).effective_status(NOW) == WARN
-    assert model.backup_restore_row(**common).effective_status(NOW) == FAIL
+    row = model.backup_restore_row(**common)
+    assert row.effective_status(NOW) == WARN
+    assert row.has_current_backup_chain(NOW) and row.recovery is None
+    assert row.valid_until == common['runtime_valid_until']
+    assert row.effective_status(row.valid_until + timedelta(microseconds=1)) == FAIL
+    assert model.backup_restore_row(
+        **{**common, 'restore_at': NOW - timedelta(days=32)}, recovery=recovery()
+    ).effective_status(NOW) == FAIL
     broken = {**runtime, "wal_segments": 0}
     assert model.backup_restore_row(
         **{**common, "runtime_proof": broken}, recovery=recovery()

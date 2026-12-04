@@ -12,6 +12,12 @@ from scripts.sentinel_local_delivery.model import DeliveryRefused
 GiB = 1024**3
 
 
+@pytest.fixture(autouse=True)
+def isolated_windows_transport(monkeypatch):
+    # Counter parsing is independent of the real host's WSL socket namespace.
+    monkeypatch.setattr(memory, 'windows_argv', list)
+
+
 def evidence(available=4*GiB):
     return dict(linux_available_bytes=6*GiB, windows=dict(available_bytes=available,
         total_bytes=16*GiB, paged_pool_bytes=2*GiB, nonpaged_pool_bytes=GiB))
@@ -49,6 +55,14 @@ def test_windows_counter_failure_refuses_extra_work(error):
         memory.observe(read_text=read, run=fail)
 
 
+def test_missing_windows_transport_refuses_before_a_counter_process(monkeypatch):
+    def unavailable(_):
+        raise OSError('relay unavailable')
+    monkeypatch.setattr(memory, 'windows_argv', unavailable)
+    with pytest.raises(DeliveryRefused, match='UNMEASURED'):
+        memory.observe(read_text=read, run=lambda *a, **kw:pytest.fail('counter launched'))
+
+
 def test_non_wsl_has_no_windows_dependency():
     def native(path):
         return read(path) if path.endswith('meminfo') else '6.18.0-linux'
@@ -69,6 +83,47 @@ def test_windows_reserve_is_independent_of_large_guest_availability(available, a
     (['--memory=1g'],GiB), (['-m','128m'],128*1024**2), (['--memory','1024'],1024)])
 def test_actual_docker_bound_is_used(argv, expected):
     assert memory.container_budget(['docker','run',*argv,'image']) == expected
+
+
+@pytest.mark.parametrize('command', [
+    ['python', '-B', '-m', 'sentinel.shadow_drain_observer', '--timeout', '180'],
+    ['python', '-m', 'pytest', '--memory', '8g'],
+    ['-m', '8g'],
+])
+def test_container_command_cannot_change_the_docker_memory_bound(command):
+    argv = ['docker', 'run', '--rm', '-i', '--network', 'none', '--read-only',
+            '--memory', '128m', '--entrypoint', 'python', 'sha256:'+'a'*64, *command]
+    assert memory.container_budget(argv) == 128*1024**2
+
+
+@pytest.mark.parametrize('argv', [
+    ['image', 'python', '--memory', '128m'],
+    ['--entrypoint', 'python', 'image', '-m', '128m'],
+    ['--memory', '128m', '-m', '256m', 'image', 'python'],
+    ['--memory', '128m', '--unknown-option', 'value', 'image'],
+    ['--memory', '128m', '--'],
+])
+def test_command_flags_or_ambiguous_docker_options_cannot_admit_work(argv):
+    with pytest.raises(DeliveryRefused, match='BOUND_REQUIRED'):
+        memory.container_budget(['docker', 'run', *argv])
+
+
+def test_option_values_and_explicit_separator_have_their_own_boundaries():
+    assert memory.container_budget(['docker', 'run', '--memory=128m',
+        '--entrypoint', '-m', '--env', 'SETTING=--memory=8g', '--', 'image',
+        '--memory', '8g']) == 128*1024**2
+
+
+def test_image_boundary_guard_has_an_executed_falsifier():
+    source = inspect.getsource(memory.container_budget)
+    guard = 'break  # IMAGE ends Docker options.'
+    assert source.count(guard) == 1
+    namespace = dict(vars(memory))
+    exec(source.replace(guard, 'i += 1; continue'), namespace)
+    args = ['docker', 'run', '--memory', '128m', 'image', 'python', '-m', 'module']
+    assert memory.container_budget(args) == 128*1024**2
+    with pytest.raises(DeliveryRefused):
+        namespace['container_budget'](args)
 
 
 @pytest.mark.parametrize('argv', [[], ['--memory','0'], ['--memory','-1'], ['--memory','max'],

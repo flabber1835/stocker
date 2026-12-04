@@ -13,6 +13,12 @@ import sentinel_storage_capacity as capacity
 from test_shell_lifecycle import ShellLab
 
 
+@pytest.fixture(autouse=True)
+def isolated_windows_counter(monkeypatch):
+    # These tests inject counter responses. Transport is qualified separately.
+    monkeypatch.setattr(capacity, "windows_argv", list)
+
+
 def test_two_copies_on_same_drive_are_added_not_checked_separately():
     # 25 GiB can fit either 11 GiB copy + reserve, but cannot fit both.
     with pytest.raises(capacity.Refused, match="insufficient physical"):
@@ -84,6 +90,15 @@ def test_windows_observer_resolves_paths_and_reports_only_disk_metadata(monkeypa
         return json.dumps({"distro_path": "D:\\Ubuntu", "docker_path": "E:\\Docker\\docker_data.vhdx",
                            "free": {"D:": 40 * capacity.GIB, "E:": 80 * capacity.GIB}})
     assert capacity.windows_storage(runner)["free"]["D:"] == 40 * capacity.GIB
+
+
+def test_missing_windows_transport_refuses_before_observing_capacity(monkeypatch):
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    def unavailable(_):
+        raise capacity.WindowsInteropUnavailable("relay unavailable")
+    monkeypatch.setattr(capacity, "windows_argv", unavailable)
+    with pytest.raises(capacity.Refused, match="interoperability is unavailable"):
+        capacity.windows_storage(lambda _: pytest.fail("counter launched without transport"))
 
 
 def test_native_wsl_observer_never_requires_desktop_settings_or_disk(monkeypatch):
