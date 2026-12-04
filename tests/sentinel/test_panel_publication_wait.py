@@ -29,7 +29,7 @@ def record():
     request=PreparationRequest(window=PriceWindow.through('2026-10-26'),
         strategy_sha256='a'*64,dependencies_sha256='b'*64).model_dump(mode='json')
     return [request,digest(request),'ACQUIRING',NOW-timedelta(minutes=40),END,
-            NOW-timedelta(minutes=15),NOW-timedelta(minutes=25),'active',NOW]
+            NOW-timedelta(minutes=15),NOW-timedelta(minutes=25),'active',NOW,False]
 
 
 def test_atomic_work_may_outlive_the_visible_committed_lease_without_reviving_it(record):
@@ -59,6 +59,9 @@ def test_invalid_or_expired_work_cannot_explain_unavailability(record,fault):
 def observed(monkeypatch,record,*,include_paper=False,subjects=None):
     state={'closed':False,'rolled_back':False}
     class Connection:
+        def cursor(self):
+            from contextlib import nullcontext
+            return nullcontext(self)
         def execute(self,query,args=None):
             if query==waiting.PROOF_SQL:
                 assert args==(CORPUS_LOCK_KEY,)

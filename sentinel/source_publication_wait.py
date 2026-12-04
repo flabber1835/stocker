@@ -7,22 +7,26 @@ does not inspect a portfolio or roll back the caller's financial transaction.
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from sentinel import committed_read
 from sentinel.feed import calendar, rolling_jobs, store
 from sentinel.feed.publication import CORPUS_LOCK_KEY
 from sentinel.feed.rolling_contract import digest
 
 
 PROOF_SQL = """SELECT j.request,j.request_sha256,j.state,j.created_at,j.deadline,
-    j.lease_until,a.xact_start,a.state,clock_timestamp()
+    j.lease_until,a.xact_start,a.state,clock_timestamp(),
+    NOT (a.backend_xid::text=j.xmax::text AND l.granted) AS queued
     FROM sentinel_snapshot_jobs j
     JOIN sentinel_operational_snapshot_jobs o USING(job_id)
     JOIN sentinel_snapshot_workers w ON w.job_id=j.job_id AND w.owner=j.owner
-    JOIN pg_stat_activity a ON a.backend_xid::text=j.xmax::text
+    JOIN pg_stat_activity a ON (a.backend_xid::text=j.xmax::text
+        OR a.backend_xid::text=w.xmax::text)
         AND a.datid=(SELECT oid FROM pg_database WHERE datname=current_database())
-    WHERE j.owner IS NOT NULL AND j.fence>0 AND j.xmax::text<>'0'
-        AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid
-            AND l.locktype='advisory' AND l.granted AND l.mode='ExclusiveLock'
-            AND l.objsubid=1 AND ((l.classid::bigint << 32)|l.objid::bigint)=%s)
+    JOIN pg_locks l ON l.pid=a.pid AND l.locktype='advisory' AND l.mode='ExclusiveLock'
+        AND l.objsubid=1 AND ((l.classid::bigint << 32)|l.objid::bigint)=%s
+    WHERE j.owner IS NOT NULL AND j.fence>0
+        AND ((a.backend_xid::text=j.xmax::text AND l.granted)
+             OR a.backend_xid::text=w.xmax::text)
     ORDER BY j.created_at DESC LIMIT 2"""
 
 
@@ -39,15 +43,17 @@ def deadline_from_record(record, *, now):
 
     A committed lease can look old while this exact atomic transaction holds
     the corpus lock. Its original job deadline and following open still bind.
+    A queued registration never outlives its original committed lease.
     """
     try:
-        raw, sha, state, created, deadline, lease_until, started, backend_state, sampled = record
-        if (state not in {'ACQUIRING', 'STAGING', 'VALIDATING', 'READY'}
+        raw, sha, state, created, deadline, lease_until, started, backend_state, sampled, queued = record
+        if (type(queued) is not bool or state not in {'ACQUIRING', 'STAGING', 'VALIDATING', 'READY'}
                 or backend_state not in {'active', 'idle in transaction'}
                 or any(not isinstance(value, datetime) or value.utcoffset() is None
                        for value in (created, deadline, lease_until, started, sampled, now))
                 or abs((sampled - now).total_seconds()) > 5
                 or not created <= started <= lease_until <= deadline
+                or queued and sampled >= lease_until
                 or not created <= sampled < deadline or digest(raw) != sha):
             return None
         request = rolling_jobs.PreparationRequest.model_validate(raw)
@@ -55,7 +61,8 @@ def deadline_from_record(record, *, now):
         if (decision != calendar.latest_closed_session(now)
                 or created < calendar.session_window(decision)[1]):
             return None
-        return min(deadline, calendar.session_window(calendar.next_session(decision))[0]) - timedelta(microseconds=1)
+        return min(deadline, lease_until if queued else deadline,
+                   calendar.session_window(calendar.next_session(decision))[0]) - timedelta(microseconds=1)
     except (AttributeError, TypeError, ValueError):
         return None
 
@@ -69,7 +76,7 @@ def observe(database_url, *, decision_session=None, now=None):
     conn, result = None, None
     try:
         conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
-        conn.execute('BEGIN TRANSACTION READ ONLY')
+        committed_read.begin_read_only(conn)
         records = conn.execute(PROOF_SQL, (CORPUS_LOCK_KEY,)).fetchall()
         sampled_now = datetime.now(timezone.utc) if now is None else now
         if len(records) == 1:
@@ -79,7 +86,8 @@ def observe(database_url, *, decision_session=None, now=None):
                 if decision_session is None or decision == str(decision_session):
                     result = PublicationWaitProof(
                         decision_session=decision, deadline=deadline,
-                        publisher_deadline=records[0][4], observed_at=sampled_now)
+                        publisher_deadline=min(records[0][4], records[0][5]) if records[0][9] else records[0][4],
+                        observed_at=sampled_now)
     except Exception:
         # This is optional explanatory evidence. Failure must never relabel the
         # original typed refusal or grant a quieter availability classification.

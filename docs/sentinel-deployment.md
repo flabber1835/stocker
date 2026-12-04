@@ -1,5 +1,10 @@
 # Sentinel current operating contract
 
+[December 4 closing trace repairs](dec04-close-root-repairs.md) records queued
+publisher ownership proof, pre-snapshot metadata serialization, common read-only
+entry and bounded deferred subject rollover. Delivery is PR-only; installation
+and acknowledgement remain separate owner actions.
+
 [Market-boundary consolidation](market-boundary-consolidation.md) records the
 owner-authorized single-PR simplification of open, close, idle and adjacent
 orchestration. Its implementation and qualification do not install or activate

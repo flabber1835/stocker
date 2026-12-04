@@ -25,7 +25,7 @@ def test_idle_repairs_preserve_installed_source_and_every_prior_history():
     assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
     retained = {key:value for key,value in profile['retained_predecessors'].items()
-                if key not in {BASE, IDLE_RELEASE}}
+                if key not in {BASE, IDLE_RELEASE, 'e4ce75c6ea405d54bec7baf9171a5399c5bc0959'}}
     assert len(retained) == 135 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == '1735430038d68c27dcff58901e57ab5d55414b8feee1c4018a29b9d2ecc80b77'
@@ -44,3 +44,34 @@ def test_unsealed_idle_neighbor_cannot_inherit_compatibility(fault):
     else:
         current['unqualified.py'] = 'f'*64
     assert basis.predecessor_view(current, previous=previous) == current
+
+
+CLOSE_BASE = 'e4ce75c6ea405d54bec7baf9171a5399c5bc0959'
+CLOSE_CHANGED = {'cli/status.py','feed/retention.py','committed_read.py','feed/writer_schedule.py',
+           'panel/projection_service.py','panel/readiness_handoff.py','shadow_service.py',
+           'source_publication_wait.py','url_selected_source_basis.py'}
+
+
+def test_complete_close_repairs_keep_every_previous_inventory_and_economic_identity():
+    profile = basis._profile()
+    previous = profile['retained_predecessors'][CLOSE_BASE]['files']
+    current = admission._source_files(basis.PROFILE.parent)
+    assert len(previous) == len(current) == 542
+    assert {name for name in current if current[name] != previous[name]} == CLOSE_CHANGED
+    assert basis.predecessor_view(current,previous=previous) == previous
+    retained = {key:value for key,value in profile['retained_predecessors'].items() if key != CLOSE_BASE}
+    assert len(retained) == 137 and profile['authority_effect'] == 'NONE'
+    raw = json.dumps(retained,sort_keys=True,separators=(',',':')).encode()
+    assert hashlib.sha256(raw).hexdigest() == '981952496c267ce82603b455026136b302f41c9382830139009cda80148a3a0d'
+    assert economic_manifest.identity(schema='sentinel.six-area-operational-proof/1')['sha256'] == (
+        '72c5617c1aa37d69f00375f4cc4b6105b1f79c3f2d078a37f3383dd7678797c6')
+
+
+@pytest.mark.parametrize('fault',['changed','missing','extra'])
+def test_unsealed_close_neighbor_gets_no_compatibility(fault):
+    previous = basis._profile()['retained_predecessors'][CLOSE_BASE]['files']
+    current = admission._source_files(basis.PROFILE.parent)
+    if fault == 'changed':current['feed/writer_schedule.py'] = 'f'*64
+    elif fault == 'missing':current.pop('source_publication_wait.py')
+    else:current['unqualified_close.py'] = 'f'*64
+    assert basis.predecessor_view(current,previous=previous) == current

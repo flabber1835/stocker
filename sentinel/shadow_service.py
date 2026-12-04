@@ -19,7 +19,7 @@ import sys
 import time
 from typing import Optional, Sequence
 
-from sentinel import schema, shadow_runtime
+from sentinel import committed_read, schema, shadow_runtime
 from sentinel.feed import calendar, ingest, readiness, writer_schedule
 from sentinel.feed import store as feed_store
 from sentinel.shadow_service_config import (
@@ -47,9 +47,7 @@ def _preflight(conn, config: ShadowServiceConfig, *,
                now: Optional[datetime] = None,
                allow_stale_frontier: bool = False) -> dict:
     """Classify only empty, attested, or exactly recoverable lineage state."""
-    with conn.cursor() as cur:
-        cur.execute("BEGIN TRANSACTION READ ONLY" if getattr(conn, 'autocommit', False)
-                    else "SET TRANSACTION READ ONLY")
+    committed_read.begin_read_only(conn)
     schema.require_runtime_schema(conn)
     if config.operational_source_only:
         _require_operational_source(conn)
@@ -230,9 +228,7 @@ def _advance_rolling(config, *, target, acquisition_deadline, now=None):
     discard_connection = False
     try:
         if config.operational_source_only:
-            with conn.cursor() as cur:
-                cur.execute("BEGIN TRANSACTION READ ONLY" if getattr(conn, 'autocommit', False)
-                            else "SET TRANSACTION READ ONLY")
+            committed_read.begin_read_only(conn)
             schema.require_runtime_schema(conn)
             _require_operational_source(conn)
             conn.rollback()

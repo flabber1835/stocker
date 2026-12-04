@@ -133,6 +133,9 @@ def _publication_fence(conn, database_url, owner_id, *, context, subjects,
     conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
     conn.execute("SET LOCAL lock_timeout='1000ms'")
     _stage('OWNER')
+    # LOCK does not freeze the repeatable-read snapshot. Wait for owner/receipt
+    # writers before the first row SELECT; their row locks alone freeze it early.
+    conn.execute(f'LOCK TABLE {schema.OWNER} IN EXCLUSIVE MODE')
     try:
         expiry = _lock_owner(conn, owner_id)
     except snapshots.SnapshotUnavailable as exc:

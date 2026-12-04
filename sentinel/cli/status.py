@@ -85,7 +85,7 @@ def cmd_status(config: SentinelConfig, _args=None) -> int:
 
 def cmd_shadow_status(config: SentinelConfig, _args=None) -> int:
     """Verify and print only the broker-free performance chain."""
-    from sentinel import schema, shadow_runtime
+    from sentinel import committed_read, schema, shadow_runtime
     from sentinel.automation_runtime import shadow_config_from_env
     from sentinel.feed import store as feed_store
 
@@ -96,8 +96,7 @@ def cmd_shadow_status(config: SentinelConfig, _args=None) -> int:
         _enabled, observation_id, starting_cash = shadow_config_from_env()
         conn = feed_store.connect(config.database_url)
         try:
-            with conn.cursor() as cur:
-                cur.execute("BEGIN TRANSACTION READ ONLY")
+            committed_read.begin_read_only(conn)
             schema.require_runtime_schema(conn)
             result = shadow_runtime.verified_shadow_status(
                 conn, observation_id=observation_id,
