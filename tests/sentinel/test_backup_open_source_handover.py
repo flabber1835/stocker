@@ -8,6 +8,7 @@ from sentinel import economic_manifest, runtime_admission as admission, url_sele
 
 
 BASE = 'e3358c76e7d8f5645b8e04e6203844d1f0b88fd8'
+RELEASE = 'e4ce75c6ea405d54bec7baf9171a5399c5bc0959'
 CHANGED = {'panel/model.py', 'panel/presentation.py', 'panel/retry_status.py',
            'url_selected_source_basis.py'}
 
@@ -18,10 +19,12 @@ def test_backup_open_repairs_preserve_every_installed_and_historical_source():
     current = admission._source_files(basis.PROFILE.parent)
     assert len(previous) == 542 and admission.source_closure(previous) == (
         'b7c89843af71abfa45202fddc2e3a821d2a9b5e75641f0ab75fecd1a2f954ad3')
-    assert set(current) == set(previous)
-    assert {name for name in current if current[name] != previous[name]} == CHANGED
+    released = profile['retained_predecessors'][RELEASE]['files']
+    assert set(current) == set(released) == set(previous)
+    assert {name for name in released if released[name] != previous[name]} == CHANGED
+    assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
-    retained = {key: value for key, value in profile['retained_predecessors'].items() if key != BASE}
+    retained = {key: value for key, value in profile['retained_predecessors'].items() if key not in {BASE, RELEASE}}
     assert len(retained) == 136 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == (

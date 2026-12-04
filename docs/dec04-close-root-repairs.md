@@ -63,7 +63,7 @@ The adjacent feed-ready close-check review found that its new predecessor branch
 
 ## Completed local qualification
 
-The retained JUnit evidence contains **715 distinct passing case identities**: 234 focused/readiness cases and 551 adjacent cases, with 70 overlapping. These are deduplicated passing IDs across targeted runs, not a sum of invocation totals. The final deferred/readiness module passed all **47** cases after the worker-expiry repair. The full adjacent selections contributed 281 and 291 passes, including notification reconstruction, ACK atomicity, retention admission, status transactions, foreground yielding, shadow service, opening observation isolation and snapshot admission.
+The retained JUnit evidence contains **730 distinct passing case identities**: 234 focused/readiness cases and 566 adjacent cases, with 70 overlapping. These are deduplicated passing IDs across targeted runs, not a sum of invocation totals. The final deferred/readiness module passed all **47** cases after the worker-expiry repair. The full adjacent selections contributed 281 and 291 passes, including notification reconstruction, ACK atomicity, retention admission, status transactions, foreground yielding, shadow service, opening observation isolation and snapshot admission.
 
 Executed falsifiers remove the pre-snapshot lock, coherent isolation, exact native/receipt comparison, registered queue XID, original queue lease, remaining wait budget, deferred diagnostic/episode, worker eligibility and worker expiry. Their controls detect those omissions. The notice-sensitive real-driver checks cover both ordinary and autocommit entry, actual write refusal, and owned rollback/close behavior. The original first baselines reproduced six failing cases with three controls passing; the adjacent heartbeat-expiry baseline separately reproduced five valid failing cases.
 
@@ -186,4 +186,16 @@ The adjacent test-port audit additionally found the scoped-JIT acquisition-hint 
 
 ```sh
 python -m pytest tests/sentinel/test_retention_pin_planning.py::test_acquisition_hint_is_scoped_and_restored -q -p no:cacheprovider --disable-warnings --maxfail=8 --tb=short --junitxml=/evidence/retention-adapter-final.xml
+```
+
+CI's rolling shard additionally exercised the strict coordinator SQL fixture through freeze, build and publication. Nine cases rejected the newly required worker-registration row-lock query before their intended phase/cleanup assertions. The fixture now admits only the exact registration query and owner/job pair, and asserts registration occurs before each phase enters the corpus queue. The complete unchanged coordinator, original mutation guards, exception ordering and uncertain-response/disposal cases pass (11 cases; no Sentinel source change):
+
+```sh
+python -m pytest tests/sentinel/test_rolling_writer_schedule_integration.py -q -p no:cacheprovider --disable-warnings --maxfail=8 --tb=short --junitxml=/evidence/rolling-coordinator-final.xml
+```
+
+The other CI finding was the latest historical backup/opening handover test comparing the current tree against its old four-file release delta. It now compares the authenticated retained release inventory to that same predecessor, preserves the original four-file set, closure, history digest and economic digest, and separately proves the current complete successor maps to that release. Its three unknown-neighbor refusals remain intact. Combined coordinator and old/new source-history qualification passed all 23 cases:
+
+```sh
+python -m pytest tests/sentinel/test_rolling_writer_schedule_integration.py tests/sentinel/test_backup_open_source_handover.py tests/sentinel/test_idle_root_source_handover.py -q -p no:cacheprovider --disable-warnings --maxfail=8 --tb=short --junitxml=/evidence/ci-fixtures-final.xml
 ```
