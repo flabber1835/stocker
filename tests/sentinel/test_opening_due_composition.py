@@ -170,11 +170,15 @@ def test_preopen_refresh_label_explains_only_original_bounded_check():
         observation_display_current=False, observation_changed_scopes=('PAPER',),
         observation_generated_at=generated, observation_valid_until=generated+timedelta(seconds=30))
     result = presentation.dashboard_health(page)
-    assert result['color'] == 'blue'
+    assert result['color'] == 'amber' and result['opening_refresh'] is True
     assert result['label'].startswith('Checking account before market open')
+    assert result['label'].endswith('last verified values dated')
+    assert result['plan_readiness'] == 'unavailable'
     assert delivery.opening_refresh_deadline(page) == page.observation_valid_until
-    assert delivery.opening_refresh_deadline(replace(page,now=page.observation_valid_until)) is None
-    assert delivery.opening_refresh_deadline(replace(page,observation_changed_scopes=('SHADOW',))) is None
+    for unproved in (replace(page,now=page.observation_valid_until),
+                     replace(page,observation_changed_scopes=('SHADOW',))):
+        assert delivery.opening_refresh_deadline(unproved) is None
+        assert presentation.dashboard_health(unproved)['color'] == 'blue'
 
 
 def test_captured_dec02_clock_boundaries_recollect_without_rewriting_history():

@@ -217,12 +217,16 @@ def test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_
     execute = opened + timedelta(minutes=1)
     preview = plan_row.paper_plan.model_copy(update={'execution_open_at':opened, 'execute_at':execute})
     plan_row = replace(plan_row, paper_plan=preview, valid_until=execute)
+    original_run = page.row('trading_run')
+    trading = replace(original_run,
+        trading_run=original_run.trading_run.model_copy(update={'intent':preview}))
     cycle = model.Row('automation_cycle', 'Cycle', 'WAITING_OPEN', model.WARN,
         operational_fact=model.OperationalFact(kind='AUTOMATION_CYCLE', state='WAITING_OPEN'))
     changed = ('PAPER',) if cutoff == 'execution' else ()
     page = replace(page, observation_generated_at=page.now-timedelta(milliseconds=500),
         observation_changed_scopes=changed, observation_retained=True, observation_display_keys=(),
-        rows=[row for row in page.rows if row.key not in {'paper_plan','automation_cycle'}] + [plan_row, cycle])
+        rows=[row for row in page.rows if row.key not in {'paper_plan','automation_cycle','trading_run'}]
+             + [plan_row, cycle, trading])
     health = dashboard_health(page)
     assert health['color'] == 'amber' and health['opening_refresh'] is True
     assert health['label'].startswith('Market open · confirming execution schedule' if cutoff == 'market'
@@ -241,6 +245,8 @@ def test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_
 
     assert dashboard_health(replace(page, observation_changed_scopes=('SHADOW',)))['color']=='blue'
     assert dashboard_health(replace(page, now=page.observation_valid_until))['color']=='blue'
+    mismatched = replace(page, rows=[original_run if row.key == 'trading_run' else row for row in page.rows])
+    assert dashboard_health(mismatched)['color']=='blue'
     failure = model.Row('backup_restore', 'Backup', 'Proof failed', model.FAIL)
     adverse = replace(page, rows=[row for row in page.rows if row.key != 'backup_restore'] + [failure])
     assert dashboard_health(adverse)['color']=='red'
