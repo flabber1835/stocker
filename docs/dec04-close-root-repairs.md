@@ -63,7 +63,7 @@ The adjacent feed-ready close-check review found that its new predecessor branch
 
 ## Completed local qualification
 
-The retained JUnit evidence contains **714 distinct passing case identities**: 234 focused/readiness cases and 550 adjacent cases, with 70 overlapping. These are deduplicated passing IDs across targeted runs, not a sum of invocation totals. The final deferred/readiness module passed all **47** cases after the worker-expiry repair. The full adjacent selections contributed 281 and 291 passes, including notification reconstruction, ACK atomicity, retention admission, status transactions, foreground yielding, shadow service, opening observation isolation and snapshot admission.
+The retained JUnit evidence contains **715 distinct passing case identities**: 234 focused/readiness cases and 551 adjacent cases, with 70 overlapping. These are deduplicated passing IDs across targeted runs, not a sum of invocation totals. The final deferred/readiness module passed all **47** cases after the worker-expiry repair. The full adjacent selections contributed 281 and 291 passes, including notification reconstruction, ACK atomicity, retention admission, status transactions, foreground yielding, shadow service, opening observation isolation and snapshot admission.
 
 Executed falsifiers remove the pre-snapshot lock, coherent isolation, exact native/receipt comparison, registered queue XID, original queue lease, remaining wait budget, deferred diagnostic/episode, worker eligibility and worker expiry. Their controls detect those omissions. The notice-sensitive real-driver checks cover both ordinary and autocommit entry, actual write refusal, and owned rollback/close behavior. The original first baselines reproduced six failing cases with three controls passing; the adjacent heartbeat-expiry baseline separately reproduced five valid failing cases.
 
@@ -180,4 +180,10 @@ python -m pytest \
   --maxfail=8 \
   --tb=short \
   --junitxml=/evidence/adjacent-b.xml
+```
+
+The adjacent test-port audit additionally found the scoped-JIT acquisition-hint wrapper lacked the driver cursor interface. Its real PostgreSQL reproduction failed before correction and passed afterward (one additional distinct case, no Sentinel source change):
+
+```sh
+python -m pytest tests/sentinel/test_retention_pin_planning.py::test_acquisition_hint_is_scoped_and_restored -q -p no:cacheprovider --disable-warnings --maxfail=8 --tb=short --junitxml=/evidence/retention-adapter-final.xml
 ```
