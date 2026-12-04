@@ -615,3 +615,63 @@ class TestTheUnleveredEnvelopeIsEnforcedNotDocumented:
         """The envelope must not have broken the thing it guards."""
         p = self.project({"A": D("0.5"), "B": D("0.5")}, exposure=D("0.55"))
         assert p.invested_notional == D("5500")
+
+
+# Execution/scheduling composition under this existing simulator owner.
+# Current-profile source, authority and service composition have separate GO CI.
+def test_close_holiday_idle_partial_unknown_restart_open_and_early_close(conn):
+    from sentinel.automation import schedule
+    from sentinel.automation.model import AutomationConfig
+    from sentinel.execution import reconcile
+    from sentinel.feed import store
+
+    timing = schedule.for_decision_session('2026-11-25', AutomationConfig())
+    assert timing.effective_session == date(2026, 11, 27)
+    assert timing.execution_close_at.hour == 18  # 13:00 New York early close.
+    b = broker()
+    opening = replace(plan(effective=timing.effective_session, plan_id='close-open'),
+        decision_session=date(2026, 11, 25), target_basket={'SEC-AAA': D(10)})
+    executor.adopt_plan(conn, opening)
+    idle = asyncio.run(reconcile.reconcile(broker=b, conn=conn, binding=None, deployment=DEPLOY))
+    assert idle.observation is not None and not journal.load_commands(conn, DEPLOY)
+    assert not any(call.startswith('submit:') for call in b.calls)
+    conn.rollback()
+
+    def execute(connection, selected, today):
+        return asyncio.run(executor.execute_session(broker=b, conn=connection,
+            deployment=DEPLOY, plan=selected, instruments=INSTRUMENTS, today=today))
+
+    b.schedule_submit(F.ACCEPT_THEN_TIMEOUT)
+    opened = execute(conn, opening, timing.effective_session)
+    assert len(opened.submitted) == 1 and opened.submitted[0].state is S.UNKNOWN
+    key = opened.submitted[0].client_key
+    conn.rollback()
+    dsn = conn.info.dsn
+    # A replacement process sees the same durable command identity and the
+    # external broker's partial fill; it must not send a replacement purchase.
+    restarted = store.connect(dsn)
+    try:
+        b.fill(key, '4')
+        recovered = execute(restarted, opening, timing.effective_session)
+        assert recovered.submitted == ()
+        command = journal.load_commands(restarted, DEPLOY)[0]
+        assert command.client_key == key and command.state is S.PARTIALLY_FILLED
+        b.fill(key)
+        assert execute(restarted, opening, timing.effective_session).submitted == ()
+        assert journal.load_commands(restarted, DEPLOY)[0].state is S.FILLED
+        restarted.rollback()
+
+        following = schedule.for_decision_session('2026-11-27', AutomationConfig())
+        assert following.effective_session == date(2026, 11, 30)
+        closing = replace(opening, plan_id='early-close-next',
+            decision_session=date(2026, 11, 27), effective_session=following.effective_session,
+            target_basket={'SEC-AAA': D(5)})
+        executor.adopt_plan(restarted, closing)
+        reduced = execute(restarted, closing, date(2026, 11, 27))
+        assert len(reduced.submitted) == 1
+        assert reduced.submitted[0].side.value == 'SELL' and reduced.submitted[0].quantity == D(5)
+        assert len([call for call in b.calls if call.startswith('submit:')]) == 2
+        assert len(journal.load_commands(restarted, DEPLOY)) == 2
+    finally:
+        restarted.rollback()
+        restarted.close()

@@ -13,6 +13,18 @@ from tests.sentinel.test_paper_fill_notification_recovery import (
 from tests.support.account_edge_oracle import _account_edge as original_edge
 
 
+class CountedConnection:
+    def __init__(self, connection):
+        self.connection, self.calls = connection, []
+
+    def execute(self, sql, params=()):
+        self.calls.append(sql)
+        return self.connection.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+
 @pytest.mark.parametrize('fault', [None, 'cash', 'negative', 'nan', 'physical', 'missing'])
 def test_batched_edges_match_retained_pg_oracle(operational, fault, record_property):
     c, _, _ = operational
@@ -31,16 +43,20 @@ def test_batched_edges_match_retained_pg_oracle(operational, fault, record_prope
     if fault == 'missing':
         c.execute('DELETE FROM sentinel_broker_account_evidence WHERE seq=%s', (int(anchors[7][0]),))
     now = datetime.now(timezone.utc)
-    old = [original_edge(c, a, b, completed_now=now, added_opening=False)
+    counted = CountedConnection(c)
+    old = [original_edge(counted, a, b, completed_now=now, added_opening=False)
            for a, b in zip(anchors, anchors[1:])]
-    proofs = deps._account_edges(c, anchors[:-1], anchors[1:], added_opening=False)
+    old_count = len(counted.calls)
+    counted.calls.clear()
+    proofs = deps._account_edges(counted, anchors[:-1], anchors[1:], added_opening=False)
     indexed = {row[0]: row[1:] for row in proofs}
     new = [deps._valid_account_edge(indexed.get(i), a, b, completed_now=now)
            for i, (a, b) in enumerate(zip(anchors, anchors[1:]), 1)]
     assert new == old
     assert all(new) is (fault is None)
-    record_property('edge_sql_calls_before', 16)
-    record_property('edge_sql_calls_after', 1)
+    assert (old_count, len(counted.calls)) == (16, 1)
+    record_property('edge_sql_calls_before', old_count)
+    record_property('edge_sql_calls_after', len(counted.calls))
     c.rollback()
 
 
@@ -84,3 +100,26 @@ def test_paper_fill_observation_closes_one_shared_client(db, monkeypatch):
     assert asyncio.run(fill_notifications.collect(db, config=f.config, reader=f.broker, now=NOW)) == 2
     assert len(clients) == 1 and clients[0].is_closed
     assert len(f.account_calls) >= 2  # Reuse does not remove account brackets.
+
+
+def test_300_session_navigation_keeps_global_byte_order_with_one_metadata_read(conn, record_property):
+    from types import SimpleNamespace
+    import json
+    from sentinel.feed import rolling_builder
+    conn.execute('CREATE TEMP TABLE sentinel_acquisition_bindings (job_id text, component text, part_id text)')
+    conn.execute('CREATE TEMP TABLE sentinel_acquisition_price_links (part_id text, payload_part_id text)')
+    conn.execute('CREATE TEMP TABLE sentinel_acquisition_prices (part_id text, session date, '
+                 'ticker text, payload text, PRIMARY KEY(part_id,session,ticker))')
+    conn.execute("INSERT INTO sentinel_acquisition_bindings SELECT 'fixture','SEP.'||i,i::text "
+                 'FROM generate_series(0,9) i')
+    conn.execute("INSERT INTO sentinel_acquisition_prices SELECT (i/30)::text,"
+        "DATE '2026-01-01'+i,symbol,jsonb_build_object('date',DATE '2026-01-01'+i,'ticker',symbol)::text "
+        "FROM generate_series(0,299) i CROSS JOIN unnest(ARRAY['BFAM','BF.B']) symbol")
+    expected = conn.execute('SELECT payload FROM sentinel_acquisition_prices '
+                             'ORDER BY session,ticker COLLATE "C"').fetchall()
+    counted = CountedConnection(conn)
+    actual = list(rolling_builder._alpaca_rows(counted, SimpleNamespace(job_id='fixture')))
+    assert actual == [json.loads(row[0]) for row in expected]
+    assert len(counted.calls) == 3  # Binding before/after and one navigation query.
+    record_property('session_navigation_queries_before', 301)
+    record_property('session_navigation_queries_after', 1)

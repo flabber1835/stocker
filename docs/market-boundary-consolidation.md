@@ -37,8 +37,9 @@ capability flags, account brackets, pagination and UNKNOWN classification.
 
 ## Verification lifecycle
 
-Group the Reader's attempt clocks and lifecycle into typed state with explicit
-queue, running, deferred and terminal transitions. Keep retained financial
+Group the Reader's admission clocks into typed state and isolate the admission
+transition from result consumption and presentation. Retain the existing running,
+deferred and terminal transitions. Keep retained financial
 results, identity-read failures and the uncommitted failed-attempt handoff
 independent. Extract pure transition/validation rules from worker I/O and
 presentation. Preserve the original queue/work/total/supersession budgets,
@@ -72,7 +73,7 @@ retain their existing sequence and cash barriers.
 ## Coherent read evidence
 
 Extend the existing facts/native-subject/display-basis parameters into one
-typed frame owned by a read-only repeatable-read transaction. Reuse schema,
+typed frame for read evidence owned by a repeatable-read transaction. Reuse schema,
 catalog and subject setup only in that same transaction. The frame binds its
 connection and transaction and refuses use after commit, rollback, another
 connection or isolation change. Independent observations and final publication
@@ -142,18 +143,20 @@ by measurements with its evidence; do not weaken a guard to obtain a speedup.
 
 ## Implementation and evidence ledger
 
-The following workstreams are tracked together in this PR. Completion evidence
-and exact test commands will be recorded here after implementation.
+The following workstreams are tracked together in PR 670. The detailed
+[audit and evidence](market-boundary-audit-20261203.md) records the accepted
+changes, intentionally retained mechanisms and qualification limits. CI remains
+the final qualification gate.
 
 | Workstream | Status |
 | --- | --- |
-| Explicit REST/SSE dispatch and adapter consolidation | Pending |
-| Typed verifier lifecycle | Pending |
-| Shared progress/status classification | Pending |
-| Execution orchestration stages | Pending |
-| Transaction-owned read evidence | Pending |
-| Batched account append proof | Pending |
-| Notification indexes, observation client and job priority | Pending |
-| Close acquisition digests and navigation | Pending |
-| Timing and subprocess primitives | Pending |
-| Retained source history and composed qualification | Pending |
+| Explicit REST/SSE dispatch and adapter consolidation | Implemented; portable transport regressions and dispatch falsifier pass. |
+| Typed verifier lifecycle | Typed admission and isolated transition implemented; 23 focused queue/clock/coalescing tests pass. Other independently owned lifecycle state retained. |
+| Shared progress/status classification | Typed validated classification and compatibility deadline entry point implemented. |
+| Execution orchestration stages | Pure restart reduction barrier extracted; I/O ordering and execute/recover grants retained. |
+| Transaction-owned read evidence | Finite connection/transaction/snapshot-bound frame implemented; PG escape tests and falsifier added. |
+| Batched account append proof | One ordered batch implemented; retained SQL oracle, physical/quantity/cash/finite-value differential tests added. |
+| Notification indexes, observation client and job priority | Implemented; exact receipt comparison and fresh publication-time reread retained. |
+| Close acquisition digests and navigation | Implemented; bounded 300-session ordering/count test and inventory-bound falsifier added. |
+| Timing and subprocess primitives | Audited; existing shared mechanisms retained. Different policy/ownership semantics do not justify merging them. |
+| Retained source history and composed qualification | Canonical generator sealed candidate and retained all 135 predecessor revisions; simulation composition added; Linux CI pending. |
