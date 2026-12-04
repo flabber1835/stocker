@@ -75,8 +75,11 @@ retain their existing sequence and cash barriers.
 Extend the existing facts/native-subject/display-basis parameters into one
 typed frame for read evidence owned by a repeatable-read transaction. Reuse schema,
 catalog and subject setup only in that same transaction. The frame binds its
-connection and transaction and refuses use after commit, rollback, another
-connection or isolation change. Independent observations and final publication
+connection and transaction, including effective/session role, search path and
+read-only setting. It refuses use after commit, rollback, another connection,
+isolation change or a change to those transaction settings. Qualify the marker's
+built-in SQL functions so a changed search path cannot redefine the marker.
+Independent observations and final publication
 fences remain fresh. No connection-wide/global successful verdict is added.
 Retained SHADOW inventory must still detect changed or added dependencies;
 history length alone does not justify replacing it with a revision number.
