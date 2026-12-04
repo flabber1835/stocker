@@ -29,12 +29,12 @@ class CountedConnection:
 def test_batched_edges_match_retained_pg_oracle(operational, fault, record_property):
     c, _, _ = operational
     account(c)
-    anchors = c.execute('SELECT seq::text,xmin::text,ctid::text FROM '
-                        'sentinel_broker_account_evidence ORDER BY seq DESC LIMIT 1').fetchall()
+    anchors = c.execute('SELECT a.seq::text,a.xmin::text,a.ctid::text FROM '
+                        'sentinel_broker_account_evidence a ORDER BY a.seq DESC LIMIT 1').fetchall()
     for index in range(16):
         account(c, equity=str(101+index))
-        anchors.extend(c.execute('SELECT seq::text,xmin::text,ctid::text FROM '
-                       'sentinel_broker_account_evidence ORDER BY seq DESC LIMIT 1').fetchall())
+        anchors.extend(c.execute('SELECT a.seq::text,a.xmin::text,a.ctid::text FROM '
+                       'sentinel_broker_account_evidence a ORDER BY a.seq DESC LIMIT 1').fetchall())
     if fault in {'cash', 'negative', 'nan', 'physical'}:
         assignment = {'cash': 'cash=49', 'negative': 'equity=-1',
                       'nan': "equity='NaN'", 'physical': 'equity=equity'}[fault]
