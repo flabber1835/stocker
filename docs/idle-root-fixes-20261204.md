@@ -1,0 +1,99 @@
+# Idle read work and publication boundaries
+
+Decision before implementation, December 4, 2026. Verified base:
+`2cb54c540d230a908a8b015bf0154db7e56f04f2`. The owner requested root-cause
+repairs, adjacent-path qualification and one PR monitored until CI passes.
+Merge and installation are explicitly excluded. PAPER financial authority,
+canonical history, UNKNOWN outcomes, execution guards, REQUIRED_V1 durability
+and the protected backtest remain unchanged.
+
+## Evidence and scope
+
+The installed-release observation ran 06:45:14–07:00:17 UTC, with 31 samples.
+Every sample was current, green and WAITING_OPEN under the same leader/fence.
+Average combined container CPU was 0.45 core. No restart, OOM, deadlock or
+financial plan/command/fill transition was recorded. This is idle evidence,
+not opening or closing qualification.
+
+The findings require different dispositions:
+
+* The idle cycle witness repeatedly joins a small selected lineage against the
+  complete event relation. Existing indexes do not oblige that join to use a
+  bounded per-cycle path. The trace recorded 1,354 sequential cycle-event scans
+  and 2,708,000 row visits. Checkpoint inventories also repeat, but their complete
+  independently fresh coverage is an intentional integrity boundary.
+* Two receipt-lock serialization conflicts occurred when late FOR SHARE locks
+  encountered rows renewed after a repeatable-read observation began. Subsequent
+  owner-row conflicts showed the same distinction between a coherent read and
+  a mutable publication fence. Existing retries safely refused stale views;
+  they also discarded already collected work.
+* Shadow preflight and operational advance issue explicit BEGIN READ ONLY on
+  ordinary non-autocommit psycopg connections. The driver already starts that
+  transaction, producing the observed redundant-BEGIN warning.
+* One equity-only account update caused a five-second PAPER read. Its actual
+  SCHEDULED_WITH_HISTORY classification is excluded by the existing completed-
+  outcome reuse predicate. This is current policy, not a failed implementation
+  of that predicate.
+* PostgreSQL's 1 GiB memory.max counter advanced 400 without OOM. Its working
+  memory fell after reclaim; this is not evidence of a leak. Repeated reads and
+  normal cache/retention traffic must be measured before proposing more memory.
+
+## Selected changes
+
+Use the existing (cycle_id, seq) index through a bounded lateral event inventory
+for the selected lineage. Collect at most 257 ordered event versions in total,
+including the existing genesis prohibition. The public witness remains absent
+at more than 32 lineage members or 256 events, or for every existing physical,
+clock, ownership, generation and special-recovery refusal. Compare actual results
+with the pre-change query and inspect the real PostgreSQL access plan. Do not
+replace independent history validation with a revision-only success cache.
+
+Separate the publisher's coherent repeatable-read observation from its short
+read-committed commit fence. End the read transaction before acquiring mutable
+owner/input locks. Under those same existing locks, recapture and compare the
+exact context, native subjects, financial receipt versions and diagnostic receipt
+versions before reviewing or publishing. A changed input is SUPERSEDED; missing,
+replaced or expired ownership refuses. Reuse no ReadFrame or transaction-bound
+facts after rollback. Preserve original composition/evidence expiries, publication
+and ACK atomicity, fresh negatives, existing lock ordering, bounded lock waits
+and explicit commit uncertainty. Negative publication uses the same short fenced
+write principle. No authority or broker operation consumes these display facts.
+
+Enter shadow read-only transactions according to the connection's actual
+autocommit mode: an explicit BEGIN for autocommit, a SET TRANSACTION for an
+ordinary implicit transaction. Preserve ownership of rollback/close and prove
+that the executed transaction is genuinely read-only, with notice detection.
+
+Extend valuation-only observation reuse to the precisely bounded scheduled
+PAPER classifications after their original schedule proof has completed. Keep
+the historical warning and pending financial meaning. Require the original
+non-future observation and pre-open expiry, unchanged SHADOW/plan/control/source
+scope, the existing exact account-edge/counter proof, and every existing refusal
+for changed cash, flags, orders, source, generation, schema and physical versions.
+Never reuse across the opening boundary or refresh original proof clocks. This
+changes only observation work; it cannot turn scheduled history into completed
+PAPER reconciliation or execution permission.
+
+Keep resource ceilings, current whole-host admission, the verifier's finite FIFO
+slot, periodic independent verification, the 30-second authority/checkpoint
+checks and useful retention. The 23,552 observed cleanup deletions were progress,
+not repeated planning. No production instrumentation, extension, setting,
+container, source or control mutation is part of development qualification.
+
+## Qualification gates
+
+Use private PostgreSQL and blocked broker transport. Add independently retained
+SQL/result counterparts, real two-connection publication races, physical/clock/
+scope escape falsifiers, a notice-sensitive read-only startup test, and scheduled
+valuation reuse tests that fail when any new guard is omitted. Cover negative
+receipts, owner replacement/expiry, diagnostic-only updates, commit failure,
+close/open transitions, queue/deadline preservation, idle/health/retention and
+legacy autocommit callers. Retain existing execution and historical source
+counterparts. Run the actual economic-identity gate before accepting any source
+optimization; never re-pin an economic golden or historical witness.
+
+Measure relevant private query and memory work under admitted existing ceilings;
+do not run production experiments or infer an end-to-end speedup from row counts.
+Record actual commands, results, limits and any rejected proposal here and in the
+PR. Required exact-head CI must pass before this task is handed off. No merge or
+installation follows it.
