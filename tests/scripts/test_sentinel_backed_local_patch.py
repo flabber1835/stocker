@@ -17,6 +17,15 @@ patch=importlib.import_module('sentinel_backed_local_patch')
 from tests.scripts import test_sentinel_local_delivery_evidence as fixture
 
 
+
+def _released_automation_compose():
+    # These compatibility edges belong to the delivered 61d source, not evolving HEAD.
+    path = Path(__file__).resolve().parents[1] / 'support/backed-compose-61d7b177.yml.txt'
+    raw = path.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == 'a2c77bb085f05e4320c97715b9acffd7e8147ff0b51330745d427342bc4970f8'
+    return raw
+
+
 def _without_automation_threads(candidate):
     worker, = patch._AUTOMATION_SERVICE.finditer(candidate)
     assert worker.group().count(patch._AUTOMATION_THREADS_ENV) == 1
@@ -27,7 +36,7 @@ def _without_automation_threads(candidate):
 @pytest.mark.parametrize('prior_verifier', [False, True])
 def test_combined_numeric_role_edge_is_exact(tmp_path, prior_verifier):
     name = 'docker-compose.sentinel-automation.yml'
-    candidate = (ROOT/name).read_bytes()
+    candidate = _released_automation_compose()
     previous = _without_automation_threads(candidate)
     if not prior_verifier:
         previous = previous.replace(patch._VERIFIER_THREADS_ENV, b'', 1)
@@ -121,7 +130,7 @@ def test_exact_compose_guard_has_executed_falsifier(verifier_grace_host, monkeyp
 
 def _live_observer_compose_pair():
     name = 'docker-compose.sentinel-automation.yml'
-    candidate = _without_automation_threads((ROOT / name).read_bytes())
+    candidate = _without_automation_threads(_released_automation_compose())
     assert candidate.count(patch._VERIFIER_THREADS_ENV) == 1
     candidate = candidate.replace(patch._VERIFIER_THREADS_ENV, b'', 1)
     # Keep the historical fixture independent of the digest-mutation falsifier.
@@ -171,7 +180,7 @@ def test_live_observer_compose_digest_falsifier(tmp_path, monkeypatch):
 
 def _verifier_threads_pair():
     name = 'docker-compose.sentinel-automation.yml'
-    candidate = _without_automation_threads((ROOT/name).read_bytes())
+    candidate = _without_automation_threads(_released_automation_compose())
     assert candidate.count(patch._VERIFIER_THREADS_ENV) == 1
     original = candidate.replace(patch._VERIFIER_THREADS_ENV, b'', 1)
     assert hashlib.sha256(original).hexdigest() == '2a432cce312c0e59cff9953da77a0b727a546bf0e47ddef9b4a91629fe952058'

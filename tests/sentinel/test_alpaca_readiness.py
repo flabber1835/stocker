@@ -114,3 +114,15 @@ def test_changed_native_event_is_a_source_conflict():
 def test_history_inventory_is_bounded():
     result, _, _ = run([{"type":"unrelated"}] * 513)
     assert result.status == "PENDING" and result.signals == ()
+
+
+def test_optional_system_scope_and_credentials_are_confined_to_the_authorized_cli_role():
+    from pathlib import Path
+    import yaml
+    compose = yaml.safe_load((Path(__file__).resolve().parents[2] / "docker-compose.sentinel-automation.yml").read_text())
+    names = {"SENTINEL_ALPACA_SYSTEM_READINESS_SCOPE", "SENTINEL_ALPACA_SYSTEM_API_KEY", "SENTINEL_ALPACA_SYSTEM_SECRET_KEY"}
+    owners = {role for role, service in compose["services"].items()
+              if names & set(service.get("environment", {}))}
+    assert owners == {"sentinel-authorized-cli"}
+    environment = compose["services"]["sentinel-authorized-cli"]["environment"]
+    assert {name: environment[name] for name in names} == {name: "${" + name + ":-}" for name in names}
