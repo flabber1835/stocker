@@ -1,0 +1,26 @@
+{
+  "modules": {
+    "paper/recovery.py": {
+      "after": "341fdf34e450e6a0dc5e473284246332d6cd164aa54023ca5631cdf2187204c3",
+      "before": "16354cda3317ea9b36fcb677dde031c1788bfe980bd71f3dd643bfb09277ecd1",
+      "edits": [
+        [
+          79,
+          80,
+          ""
+        ],
+        [
+          243,
+          253,
+          "        activity_state = await _broker_cash_state_or_refuse(\n            conn, broker=broker, binding=binding, through=clock())\n"
+        ],
+        [
+          368,
+          371,
+          ""
+        ]
+      ]
+    }
+  },
+  "predecessor": "846f7b85b36ced98f5cf93c61ac91c07615fa7e0"
+}

@@ -57,6 +57,8 @@ def connection(postgres, monkeypatch):
 def publish(connection, tmp_path, **overrides):
     options = dict(decision_session=SESSION, deadline=DEADLINE, certificate_sha256=CERTIFICATE,
                    now=NOW, state_dir=tmp_path)
+    if overrides.get('scheduler_owned') is True:
+        options['scheduler_owner'] = (9, 'fixture-worker', 7)
     return fee_wait.publish_owned(connection, **(options | overrides))
 
 
@@ -156,3 +158,75 @@ def test_authenticated_unknown_reason_is_not_a_wait(connection, tmp_path, reason
     envelope["signature"] = fee_wait._sign(envelope["value"])
     target.write_bytes(fee_wait._canonical(envelope))
     assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) is None
+
+
+def scheduler_control(connection):
+    connection.execute('ALTER TABLE sentinel_automation_control ADD COLUMN certificate_sha256 text, '
+        'ADD COLUMN deployment_id text, ADD COLUMN broker text, ADD COLUMN broker_account_id text, '
+        'ADD COLUMN takeover_epoch bigint')
+    connection.execute("UPDATE sentinel_automation_control SET enabled=true, kill_switch_engaged=false, "
+        "certificate_sha256=%s, deployment_id='fixture', broker='alpaca', "
+        "broker_account_id='PAFIXTURE', takeover_epoch=4", (CERTIFICATE,))
+    connection.execute('CREATE TEMP TABLE sentinel_automation_lease '
+        '(id int, holder_id text, fence_token bigint, control_generation bigint, expires_at timestamptz)')
+    connection.execute("INSERT INTO sentinel_automation_lease VALUES (1,'fixture-worker',7,9,clock_timestamp()+interval '1 hour')")
+
+
+def test_running_scheduler_wait_requires_its_exact_distinct_owner(connection, tmp_path):
+    scheduler_control(connection)
+    wait = publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING', scheduler_owned=True)
+    assert wait is not None and wait.scheduler_owned and wait.valid_until == NOW+timedelta(seconds=360)
+    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) == wait
+    assert publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING') is None
+    envelope = json.loads((tmp_path/fee_wait.FILENAME).read_bytes())
+    assert envelope['value']['schema'] == fee_wait.SCHEDULER_SCHEMA
+    assert envelope['value']['owner'] == 'SCHEDULER'
+    fee_wait.clear_owned(connection, decision_session=SESSION, certificate_sha256=CERTIFICATE, state_dir=tmp_path)
+    assert not (tmp_path/fee_wait.FILENAME).exists()
+
+
+@pytest.mark.parametrize('change', [
+    'UPDATE sentinel_automation_control SET enabled=false',
+    'UPDATE sentinel_automation_control SET kill_switch_engaged=true',
+    'UPDATE sentinel_automation_control SET generation=generation+1',
+    "UPDATE sentinel_automation_control SET certificate_sha256=repeat('0',64)",
+    "UPDATE sentinel_automation_control SET deployment_id='foreign'",
+    "UPDATE sentinel_automation_control SET broker_account_id='PAFOREIGN'",
+    "UPDATE sentinel_automation_control SET broker='alpaca-live'",
+    'UPDATE sentinel_automation_control SET takeover_epoch=takeover_epoch+1',
+    'UPDATE sentinel_automation_lease SET fence_token=fence_token+1',
+    "UPDATE sentinel_automation_lease SET holder_id='replacement-worker'",
+    'UPDATE sentinel_automation_lease SET expires_at=clock_timestamp()',
+])
+def test_running_wait_is_withdrawn_on_changed_control_or_account(connection, tmp_path, change):
+    scheduler_control(connection)
+    assert publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING', scheduler_owned=True) is not None
+    connection.execute(change)
+    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) is None
+
+
+@pytest.mark.parametrize('reason,owned', [('FEE_POSTING_PENDING', True),
+    ('ACTIVITY_STREAM_INTERRUPTED', True), ('CASH_AMOUNT_PENDING', 1)])
+def test_scheduler_shape_cannot_reclassify_other_pending_conditions(connection, tmp_path, reason, owned):
+    scheduler_control(connection)
+    assert publish(connection, tmp_path, reason=reason, scheduler_owned=owned) is None
+
+
+@pytest.mark.parametrize('owner', [(8, 'fixture-worker', 7), (9, 'old-worker', 7),
+    (9, 'fixture-worker', 6), None, (True, 'fixture-worker', 7), (9, 'fixture-worker', True)])
+def test_stale_callback_cannot_publish_for_a_new_owner(connection, tmp_path, owner):
+    scheduler_control(connection)
+    assert publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING',
+        scheduler_owned=True, scheduler_owner=owner) is None
+
+
+def test_removed_original_callback_owner_guard_is_detected(connection, tmp_path, monkeypatch):
+    import inspect
+    source = inspect.getsource(fee_wait._subject)
+    mutant = source.replace('if scheduler_owner is not None and owner != scheduler_owner:', 'if False:')
+    assert source != mutant
+    namespace = {}
+    exec(compile(mutant, '<removed-cash-owner-guard>', 'exec'), fee_wait.__dict__, namespace)
+    monkeypatch.setattr(fee_wait, '_subject', namespace['_subject'])
+    with pytest.raises(AssertionError):
+        test_stale_callback_cannot_publish_for_a_new_owner(connection, tmp_path, (9, 'old-worker', 7))

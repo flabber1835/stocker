@@ -579,6 +579,123 @@ def appliance(tmp_path, cls, *, failure=None):
 
 
 @pytest.mark.parametrize('cls', CLASSES)
+def test_qualified_missing_amount_hands_off_to_the_same_running_scheduler(tmp_path, monkeypatch, cls):
+    from datetime import datetime, timedelta, timezone
+    from sentinel.paper_fee_wait_protocol import preparation_wait_record
+    obj, events, control, running = appliance(tmp_path, cls)
+    now = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
+    opening = now+timedelta(hours=1)
+    monkeypatch.setattr(core, '_utcnow', lambda: now)
+    monkeypatch.setattr(core.time, 'sleep', lambda _: pytest.fail('cash retry remained in the activation host'))
+    obj._operational_source_only = True
+    obj.env.update(SENTINEL_LOCAL_PAPER_MODE='OWNER_AUTHORIZED_FUNCTION_FIRST_V1',
+                   SENTINEL_LOCAL_PAPER_BACKUP_POLICY='REQUIRED_V1')
+    obj.reviewed_validation.validation = {'valid_until': core._utc_text(now+timedelta(hours=2))}
+    obj.assert_activation_timing = lambda session, **_: dict(target=session, frontier=session,
+        execution_open_at=opening.isoformat(), prospective=True, target_source_final=True)
+    cli = obj._authorized_cli
+    def prepare(args, **kwargs):
+        if args[0] != 'prepare-paper-plan':
+            return cli(args, **kwargs)
+        events.append('prepare-paper-plan')
+        assert not any(running.values()) and control['kill_switch_engaged'] and not control['enabled']
+        return SimpleNamespace(returncode=EXIT_NATIVE_FEE_WAIT,
+            stdout=preparation_wait_record('2026-10-08', 'CASH_AMOUNT_PENDING')+'\n', stderr='')
+    obj._authorized_cli = prepare
+    def fence(*args, **kwargs):
+        if not kwargs.get('clear'):
+            assert not any(running.values()) and not control['enabled'] and control['kill_switch_engaged']
+    obj._require_native_fee_wait_authority = fence
+    original_run = obj.runner.run
+    def run(args, **kwargs):
+        if args[-1] in {'sentinel-automation', 'sentinel-execution-collector'}:
+            assert 'resumed-attestation' in events and running['shadow']
+            assert events.count('shadow-health') == 2
+            assert control['enabled'] and not control['kill_switch_engaged']
+            events.append('start-'+args[-1])
+            if args[-1] == 'sentinel-automation': running['automation'] = True
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        return original_run(args, **kwargs)
+    obj.runner.run = run
+    obj._verify_dual_plan_shadow_reconciliation = lambda: pytest.fail('pending cash was claimed to be a prepared match')
+    with obj.activation_transition():
+        pending = obj.prepare_activate_start('certificate', '2026-10-08')
+    assert pending['financial_readiness'] == 'PENDING' and 'plan' not in pending
+    assert pending['deadline'] == core._utc_text(opening)
+    assert events.index('restore') < events.index('release-paper-automation-kill-switch')
+    assert events.index('resumed-attestation') < events.index('start-sentinel-automation')
+    assert 'current-paper-plan' not in events and events.count('prepare-paper-plan') == 1
+    assert all(running.values())
+
+
+@pytest.mark.parametrize('field,value', [
+    ('_preparation_wait_reason', 'ACTIVITY_STREAM_INTERRUPTED'),
+    ('_preparation_wait_reason', 'FEE_POSTING_PENDING'),
+    ('_operational_source_only', False), ('requested_policy_replacement', {}),
+    ('requested_initial_paper_recovery', {}), ('requested_unsent_recovery', {}),
+    ('mode', 'paper'), ('backup', ''), ('profile', ''), ('endpoint', 'https://api.alpaca.markets'),
+])
+def test_cash_scheduler_handoff_does_not_broaden_other_activation_paths(tmp_path, field, value):
+    obj, _, _, _ = appliance(tmp_path, CLASSES[-1])
+    obj._preparation_wait_reason = 'CASH_AMOUNT_PENDING'
+    obj._operational_source_only = True
+    obj.env.update(SENTINEL_LOCAL_PAPER_MODE='OWNER_AUTHORIZED_FUNCTION_FIRST_V1',
+                   SENTINEL_LOCAL_PAPER_BACKUP_POLICY='REQUIRED_V1')
+    if field == 'mode': obj.reviewed_validation.mode = value
+    elif field == 'backup': obj.env['SENTINEL_LOCAL_PAPER_BACKUP_POLICY'] = value
+    elif field == 'profile': obj.env['SENTINEL_LOCAL_PAPER_MODE'] = value
+    elif field == 'endpoint': obj.env['ALPACA_BASE_URL'] = value
+    else: setattr(obj, field, value)
+    assert not obj._cash_amount_scheduler_handoff_allowed()
+
+
+@pytest.mark.parametrize('case', ['pending', 'prepared', 'unresolved', 'no-authority',
+    'no-owner', 'past-wake', 'late-wake', 'terminal', 'timeout', 'changed-generation'])
+def test_activation_completion_observes_the_real_cash_scheduler_state(tmp_path, monkeypatch, case):
+    from datetime import datetime, timedelta, timezone
+    obj, events, _, _ = appliance(tmp_path, CLASSES[-1])
+    now = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
+    ticks = [0]
+    monkeypatch.setattr(core, '_utcnow', lambda: now+timedelta(seconds=ticks[0]))
+    monkeypatch.setattr(core.time, 'monotonic', lambda: ticks[0])
+    monkeypatch.setattr(core.time, 'sleep', lambda seconds: ticks.__setitem__(0, ticks[0]+seconds))
+    obj.cfg.health_timeout = 5
+    obj._cash_amount_scheduler_handoff = dict(deadline=core._utc_text(now+timedelta(minutes=5)))
+    health = dict(operational_ready=True, policy_state='LEADER_ACTIVE', broker_outcome_unresolved=0,
+        authority_verdict='PASS', authority_lifecycle_current=True, control_generation=8,
+        leader_holder='worker', fencing_token=9, certificate_sha256='c'*64,
+        deployment_id='fixture', broker_account_id='SIMULATED', latest_cycle_state='RETRY_WAIT',
+        latest_failure_code='NativeCashAmountWait', latest_failure_detail='CASH_AMOUNT_PENDING',
+        next_wake_at=(now+timedelta(seconds=30)).isoformat(), terminal_reason=None)
+    if case == 'prepared':
+        health.update(latest_cycle_state='PLAN_READY', latest_failure_code=None)
+    elif case == 'unresolved': health['broker_outcome_unresolved'] = 1
+    elif case == 'no-authority': health['authority_lifecycle_current'] = False
+    elif case == 'no-owner': health['policy_state'] = 'IDLE'
+    elif case == 'past-wake': health['next_wake_at'] = now.isoformat()
+    elif case == 'late-wake': health['next_wake_at'] = (now+timedelta(minutes=6)).isoformat()
+    elif case == 'terminal': health['latest_cycle_state'] = 'BLOCKED'
+    elif case in {'timeout', 'changed-generation'}:
+        health['latest_cycle_state'] = 'PREPARING'
+    def observe(**kwargs):
+        return dict(health, control_generation=health['control_generation']+(case == 'changed-generation'))
+    obj._automation_status = observe
+    obj._verify_dual_plan_shadow_reconciliation = lambda: events.append('verified-real-plan')
+    if case in {'pending', 'prepared'}:
+        assert obj._verify_cash_amount_scheduler(health) is health
+        assert ('verified-real-plan' in events) is (case == 'prepared')
+        assert (obj._cash_amount_scheduler_handoff is None) is (case == 'prepared')
+    else:
+        with pytest.raises(core.DeployRefused): obj._verify_cash_amount_scheduler(health)
+
+
+def test_removed_cash_handoff_scope_guard_is_detected(tmp_path, monkeypatch):
+    monkeypatch.setattr(core.AutonomousDeploy, '_cash_amount_scheduler_handoff_allowed', lambda self: True)
+    with pytest.raises(AssertionError):
+        test_cash_scheduler_handoff_does_not_broaden_other_activation_paths(tmp_path, 'mode', 'paper')
+
+
+@pytest.mark.parametrize('cls', CLASSES)
 def test_complete_activation_hands_off_all_writers_before_dispatch(tmp_path, cls):
     obj, events, control, running = appliance(tmp_path, cls)
     with obj.activation_transition():

@@ -1088,6 +1088,7 @@ class ActivationFeeWaitDisplay:
     observed_at: datetime
     valid_until: datetime
     reason: str = "FEE_POSTING_PENDING"
+    scheduler_owned: bool = False
 
 
 @dataclass(frozen=True)

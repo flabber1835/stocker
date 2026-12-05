@@ -372,6 +372,35 @@ def test_normal_scheduled_work_is_green_after_acknowledgement(conn):
     assert presentation.dashboard_health(replace(page,operator_review=result))['color']=='green'
 
 
+def test_cash_evidence_retry_acknowledges_only_operational_history(conn):
+    from tests.sentinel.test_cash_evidence_scheduler import cash_panel
+    page = cash_panel()
+    owner = review.Recorder()
+    before = conn.execute('SELECT * FROM sentinel_automation_control').fetchall()
+    observed = owner.observe(page, conn.info.dsn)
+    assert observed.status == 'REVIEW' and not observed.active and not observed.warnings
+    result = owner.acknowledge(page, conn.info.dsn, observed.token, actor='qualification operator')
+    shown = replace(page, operator_review=result)
+    assert presentation.dashboard_health(shown)['color'] == 'green'
+    assert shown.row('paper_plan').paper_plan is None
+    assert shown.row('paper_reconciliation').status == model.WARN
+    assert conn.execute('SELECT * FROM sentinel_automation_control').fetchall() == before
+    assert owner.observe(shown, conn.info.dsn).status == 'CLEAN'
+
+
+def test_cash_retry_ack_cannot_clear_a_concurrent_current_fault(conn):
+    from tests.sentinel.test_cash_evidence_scheduler import cash_panel
+    from tests.sentinel.test_panel_historical_mirror_schedule import changed_history_panel
+    page = cash_panel()
+    owner = review.Recorder()
+    observed = owner.observe(page, conn.info.dsn)
+    failed = changed_history_panel(page, 'authority', status=model.FAIL)
+    owner.observe(failed, conn.info.dsn)
+    with pytest.raises(Exception, match='active conditions'):
+        owner.acknowledge(failed, conn.info.dsn, observed.token, actor='qualification operator')
+    assert presentation.dashboard_health(failed)['color'] == 'red'
+
+
 def test_missing_required_current_fact_refuses_clean_state(conn):
     owner=review.Recorder();page=panel()
     value=owner.observe(replace(page,rows=page.rows[:-1]),conn.info.dsn)

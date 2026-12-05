@@ -1,5 +1,8 @@
 # Sentinel current operating contract
 
+[PAPER cash evidence and scheduler activation](paper-cash-evidence-scheduler.md)
+defines the shared guarded retry path for startup and ordinary operation.
+
 [Alpaca evidence lifecycle](alpaca-evidence-lifecycle.md) defines bounded pending
 evidence, replay, correction legs, restricted custody and scoped EOD observations.
 The candidate requires PR review and separate installation/activation.

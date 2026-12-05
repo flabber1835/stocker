@@ -451,6 +451,12 @@ def _activation_renewal_exposure(conn, rows, mismatch, *, now, valid_until):
               old_version, current_version)).fetchone()
     if proof != (True, True, True, True, True):
         return None
+    if getattr(wait, 'scheduler_owned', False):
+        return model.Row('exposure', 'Exposure', str(basis.target_core_exposure)+' NOT ADOPTED', model.WARN,
+            'The current verified controller decision is awaiting account-plan adoption while the Alpaca cash amount is pending.',
+            as_of=basis.observed_at, required_current=True, valid_until=min(valid_until, wait.valid_until),
+            operational_fact=model.OperationalFact(kind='CONTROLLER_DECISION',
+                state='NOT_ADOPTED', session=session, exposure=basis.target_core_exposure))
     return model.Row('exposure', 'Exposure', 'CURRENT PLAN NOT ADOPTED', model.UNKNOWN,
         'The preceding plan remains recorded under its own certificate. Current adoption is pending.',
         as_of=basis.observed_at, required_current=True, valid_until=min(valid_until, wait.valid_until),

@@ -205,3 +205,14 @@ def test_pending_copy_names_the_actual_evidence_without_awarding_machine_readine
     assert active.operational == panel.operational == model.FAIL
     assert active.rows == panel.rows
     assert presentation.dashboard_health(replace(active, now=END))["color"] == "red"
+
+
+def test_scheduler_owned_wait_never_hides_a_killed_or_stopped_system(panel, monkeypatch):
+    current = activation_fee_wait.ActivationFeeWait(DECISION, NOW, END, END, 'b'*64, 200,
+        'CASH_AMOUNT_PENDING', True)
+    monkeypatch.setattr(activation_fee_wait, 'read_owned', lambda *_, **__: current)
+    active = projection_service._with_activation_fee_wait(None, panel, now=NOW)
+    assert active.activation_fee_wait.scheduler_owned
+    assert presentation.current_activation_fee_wait(active) is None
+    assert presentation.dashboard_health(active)['color'] == 'red'
+    assert 'shadow_worker' in presentation.health_facts(active)['active']
