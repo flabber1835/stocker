@@ -3136,12 +3136,14 @@ def _scheduled_paper_mirror(conn, cycle, active_publication, frontier, mirror, *
         row = model.paper_reconciliation_row(state='HISTORICAL_READINESS_UNPROVED',
             cycle_state=cycle.get('state'),
             detail=history + 'current PAPER readiness is unproved')
-        if cycle.get('state') == 'WAITING_OPEN' and str(cycle.get('decision_session')) == frontier:
+        if (cycle.get('state') in {'WAITING_OPEN', 'RETRY_WAIT', 'PREPARING', 'DISCOVERED'}
+                and str(cycle.get('decision_session')) == frontier):
             from sentinel import activation_fee_wait
 
             now = datetime.now(timezone.utc)
             wait = activation_fee_wait.read_owned(conn, now=now)
             if (wait is not None and wait.decision_session.isoformat() == frontier
+                    and (cycle.get('state') == 'WAITING_OPEN' or getattr(wait, 'scheduler_owned', False))
                     and wait.observed_at <= now < wait.valid_until):
                 return replace(row, value='PAPER NOT VERIFIED · PENDING', status=model.PENDING,
                     as_of=wait.observed_at, valid_until=wait.valid_until, required_current=True,

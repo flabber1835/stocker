@@ -484,6 +484,7 @@ class BootstrapDeploy(hardened.AutonomousDeploy):
             "post_deploy_backup": post_backup,
             "activation_recovery_checkpoint": getattr(
                 self, '_activation_recovery_checkpoint', None),
+            "pending_cash_preparation": getattr(self, '_cash_amount_scheduler_handoff', None),
         }
         managed = {
             "SENTINEL_GIT_COMMIT": self.commit,
@@ -520,8 +521,9 @@ class BootstrapDeploy(hardened.AutonomousDeploy):
         publish_immutable(path, receipt)
         if dual:
             print(
-                "\nDEPLOYMENT PASS: certified shadow plus reconciled Alpaca "
-                "PAPER transport is operational")
+                "\nDEPLOYMENT PASS: certified shadow and Alpaca PAPER scheduler are operational")
+            if receipt['pending_cash_preparation'] is not None:
+                print('PAPER cash preparation pending; affected trading remains blocked by the execution gates')
             print(
                 "performance authority: broker-free shadow ledger; PAPER "
                 "accounting is display/reconciliation evidence only")

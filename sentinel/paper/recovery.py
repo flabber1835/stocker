@@ -77,6 +77,7 @@ from sentinel.execution.states import RuntimeState
 from sentinel.feed import calendar, publication, readiness, store as feed_store
 
 from .model import (
+    NativeActivityPending,
     NativeFeePostingPending,
     PaperActivationRefused,
     PaperRetryableRefused,
@@ -240,8 +241,16 @@ async def recover_automated_paper_cycle(
         account = await broker.account_snapshot()
         _recovery_account_identity_or_refuse(
             account, binding, grant.broker_account_id)
-        activity_state = await _broker_cash_state_or_refuse(
-            conn, broker=broker, binding=binding, through=clock())
+        native_pending = None
+        try:
+            activity_state = await _broker_cash_state_or_refuse(
+                conn, broker=broker, binding=binding, through=clock())
+        except NativeActivityPending as exc:
+            if not (dual_mode and plan is None and exc.reason == 'CASH_AMOUNT_PENDING'):
+                raise
+            # Cash is still unavailable. Finish the existing GET-only book
+            # observation before returning that wait; never skip its faults.
+            native_pending, activity_state = exc, None
 
         if dual_mode and plan is not None:
             try:
@@ -356,6 +365,9 @@ async def recover_automated_paper_cycle(
 
         if dual_mode:
             _dual_mutation_observation_or_refuse(result)
+
+        if native_pending is not None:
+            raise native_pending
 
         if plan is not None and target_projection is not None:
             from sentinel.execution import protected_funding, protected_limits

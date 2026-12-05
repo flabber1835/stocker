@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import stat
 import subprocess
 import sys
@@ -16,6 +17,26 @@ from tests.scripts.test_sentinel_backed_local_patch import patch
 from sentinel_local_delivery import environment as env
 from sentinel_local_delivery.model import DeliveryRefused
 import sentinel_env
+
+
+def _start_private_reader(root, credentials):
+    process = subprocess.Popen(
+        [sys.executable, 'scripts/sentinel_backup_maintenance.py', '--loop'],
+        cwd=root, preexec_fn=credentials, stdout=subprocess.PIPE)
+    try:
+        with selectors.DefaultSelector() as ready:
+            ready.register(process.stdout, selectors.EVENT_READ)
+            assert ready.select(timeout=5), 'private native reader did not become ready'
+            assert process.stdout.readline() == b'PRIVATE_NATIVE_READER_READY\n'
+        assert process.poll() is None
+        process.stdout.close()
+        return process
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=3)
+        process.stdout.close()
+        raise
 
 
 @contextmanager
@@ -41,8 +62,7 @@ def separate_owner(case):
     write()
     def credentials():
         if os.geteuid()==0:os.setgroups([]);os.setgid(case.gid);os.setuid(case.uid)
-    process=subprocess.Popen([sys.executable,'scripts/sentinel_backup_maintenance.py','--loop'],
-        cwd=root,preexec_fn=credentials)
+    process=_start_private_reader(root, credentials)
     try:yield SimpleNamespace(root=root,value=value,path=path,write=write,process=process)
     finally:
         if process.poll() is None:process.terminate()
@@ -131,12 +151,11 @@ def private(tmp_path):
     root.chmod(0o755)
     scripts=root/'scripts';scripts.mkdir()
     script=scripts/'sentinel_backup_maintenance.py'
-    script.write_text('import time\ntime.sleep(120)\n')
+    script.write_text("import time\nprint('PRIVATE_NATIVE_READER_READY', flush=True)\ntime.sleep(120)\n")
     uid,gid=(10001,10001) if os.geteuid()==0 else (os.geteuid(),os.getegid())
     def credentials():
         if os.geteuid()==0:os.setgroups([]);os.setgid(gid);os.setuid(uid)
-    process=subprocess.Popen([sys.executable,'scripts/sentinel_backup_maintenance.py','--loop'],
-        cwd=root,preexec_fn=credentials)
+    process=_start_private_reader(root, credentials)
     previous={'SENTINEL_GIT_COMMIT':'1'*40,'SENTINEL_LOCAL_PAPER_BACKUP_POLICY':'REQUIRED_V1'}
     candidate=dict(previous,SENTINEL_GIT_COMMIT='2'*40)
     path=root/'.env';path.write_bytes(payload(previous));path.chmod(0o600)
@@ -153,8 +172,8 @@ def private(tmp_path):
         return result
     host.run=run
     try:
-        # Reading /proc is deterministic after Popen's exec handshake; no health
-        # or maintenance job is started by the dummy process.
+        # Probe /proc only after the dummy reader itself signals readiness.
+        # It starts no real health or maintenance job.
         yield SimpleNamespace(root=root,path=path,host=host,old=previous,new=candidate,
             process=process,uid=uid,gid=gid,calls=calls)
     finally:

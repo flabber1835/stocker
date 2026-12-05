@@ -1,5 +1,10 @@
 # Installation, preparation and activation
 
+The owner-authorized [PAPER cash evidence handoff](paper-cash-evidence-scheduler.md)
+allows the reviewed operational scheduler to own a typed missing-amount retry.
+Its explicit pending result is distinct from a prepared account plan; the
+ordinary financial gates continue to govern every order.
+
 [Readiness workflow](readiness-workflow.md) supersedes repeated fresh-base/full
 activation restores below with exact proof reuse and a new archived state
 checkpoint. Software and financial boundaries remain separate; schema migration
