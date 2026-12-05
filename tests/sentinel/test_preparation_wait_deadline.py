@@ -1,11 +1,12 @@
 """An activation-owner restart cannot grant the pending source a later window."""
 from datetime import datetime, timedelta, timezone
 import sys
+import os
 from pathlib import Path
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+SCRIPTS = Path(os.environ.get("SENTINEL_REPO_ROOT") or Path(__file__).resolve().parents[2]) / "scripts"
 _path_before = list(sys.path)
 try:
     sys.path.insert(0, str(SCRIPTS))

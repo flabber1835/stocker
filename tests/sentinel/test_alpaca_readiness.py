@@ -2,6 +2,7 @@
 import asyncio
 from datetime import date, datetime, timezone
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -119,7 +120,8 @@ def test_history_inventory_is_bounded():
 def test_optional_system_scope_and_credentials_are_confined_to_the_authorized_cli_role():
     from pathlib import Path
     import yaml
-    compose = yaml.safe_load((Path(__file__).resolve().parents[2] / "docker-compose.sentinel-automation.yml").read_text())
+    repository = Path(os.environ.get("SENTINEL_REPO_ROOT") or Path(__file__).resolve().parents[2])
+    compose = yaml.safe_load((repository / "docker-compose.sentinel-automation.yml").read_text())
     names = {"SENTINEL_ALPACA_SYSTEM_READINESS_SCOPE", "SENTINEL_ALPACA_SYSTEM_API_KEY", "SENTINEL_ALPACA_SYSTEM_SECRET_KEY"}
     owners = {role for role, service in compose["services"].items()
               if names & set(service.get("environment", {}))}
