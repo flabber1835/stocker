@@ -29,7 +29,7 @@ def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch
             active.pop()
     cycle = SimpleNamespace(decision_session=date(2026,10,15),effective_session=date(2026,10,16),
         deployment_id='test',broker='alpaca',broker_account_id='paper',takeover_epoch=1,
-        state=CycleState.DISCOVERED,plan_id=None)
+        state=CycleState.DISCOVERED,plan_id=None,certificate_sha256='d'*64)
     owner = object.__new__(module.ProductionAutomation)
     owner.connect = lambda:conn
     owner._operational_source_only = owner._dual_run_enabled = True
@@ -60,6 +60,14 @@ def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch
     monkeypatch.setattr(module,'_grant',lambda *a,**k:object())
     monkeypatch.setattr(module,'resolved_capability_graph',lambda broker:{})
     monkeypatch.setattr(module.journal,'in_flight_commands',lambda *a:[])
+    from sentinel import activation_fee_wait
+    cleared = []
+    def clear_wait(c, *, decision_session, certificate_sha256):
+        assert c is conn and active, 'cash-wait cleanup escaped callback publication pin'
+        assert decision_session == cycle.decision_session
+        assert certificate_sha256 == cycle.certificate_sha256
+        cleared.append(True)
+    monkeypatch.setattr(activation_fee_wait,'clear_owned',clear_wait)
     plan = SimpleNamespace(plan_id='plan',data_version=1,publication_fingerprint='a'*64,
         fingerprint=lambda:'b'*64)
     reconciliation = ReconciliationResult(runtime_state=RuntimeState.RUNNING)
@@ -86,6 +94,7 @@ def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch
             assert result.diagnostic['preparation_reconciliation'] == reconciliation.to_dict()
             assert result.diagnostic['cash_correction_classifications'] == []
     assert not active and closed == [True]
+    assert cleared == ([True] if operation == 'prepare' and not fail else [])
 
 
 @pytest.mark.parametrize('operation',['prepare','recover'])
