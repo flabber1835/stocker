@@ -230,10 +230,9 @@ def test_refused_intake_rolls_back_staged_receipts_before_caller_commits_other_w
 
 
 @pytest.mark.parametrize("kind,subtype", [("WH", "FWH"), ("CGD", "STCG"), ("CIL", None), ("DIV", "SPD")])
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
 def test_extended_cash_families_keep_native_predecessors_and_restore(scope, kind, subtype):
     conn, bound = scope
-    if bound["broker"] != "alpaca":
-        pytest.skip("new replacement policy is PAPER only")
     initial = _event(1, "2.13", kind=kind, activity_subtype=subtype)
     replacement = _event(2, "0", kind=kind, activity_subtype=subtype, predecessor=initial)
     _install_original(conn, bound, initial)
@@ -259,10 +258,9 @@ def _dated_reclassification(conn, bound):
         replacement_contract=revisions.FULL_REPLACEMENT)
 
 
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
 def test_reclassification_keeps_both_periods_and_capital_separate_from_expense(scope):
     conn, bound = scope
-    if bound["broker"] != "alpaca":
-        pytest.skip("new replacement policy is PAPER only")
     pair, result = _dated_reclassification(conn, bound)
     old, new = result.differences
     assert old.session == DAY and old.amount == -100
@@ -282,10 +280,9 @@ def test_reclassification_keeps_both_periods_and_capital_separate_from_expense(s
         replacement_contract=revisions.FULL_REPLACEMENT).accepted == 0
 
 
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
 def test_extended_reversal_is_atomic_and_omission_falsifier_detects_wrong_cash(scope, monkeypatch):
     conn, bound = scope
-    if bound["broker"] != "alpaca":
-        pytest.skip("new replacement policy is PAPER only")
     _, result = _dated_reclassification(conn, bound)
     conn.rollback()
     assert conn.execute("SELECT count(*) FROM sentinel_cash_flows").fetchone() == (0,)
@@ -305,10 +302,9 @@ def test_extended_correction_still_requires_cash_only_identity_and_unchanged_qua
         revisions.decode(before, dict(after, **damage), native_account_uuid=ACCOUNT, version=2)
 
 
+@pytest.mark.parametrize("scope", ["alpaca-live"], indirect=True)
 def test_extended_policy_does_not_enable_live(scope):
     conn, bound = scope
-    if bound["broker"] != "alpaca-live":
-        pytest.skip("LIVE refusal check")
     before = _event(1, "1", kind="WH")
     after = _event(2, "0", kind="WH", predecessor=before)
     pair = revisions.decode(before, after, native_account_uuid=ACCOUNT, version=2)
@@ -318,9 +314,9 @@ def test_extended_policy_does_not_enable_live(scope):
 
 
 @pytest.mark.parametrize("kind,subtype", [("WH", "FWH"), ("CGD", "STCG"), ("CIL", None)])
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
 def test_selected_paper_adapter_replays_extended_native_cash_to_the_durable_cursor(scope, kind, subtype):
     conn, bound = scope
-    if bound["broker"] != "alpaca": pytest.skip("PAPER extension")
     start = datetime.fromisoformat("2026-08-19T16:00:00+00:00")
     conn.execute("UPDATE sentinel_account_binding SET established_at=%s WHERE id=1", (start,))
     ordinary = _event(1, "3", kind=kind, activity_subtype=subtype, at=start.isoformat(), executed_at=start.isoformat())
@@ -337,11 +333,10 @@ def test_selected_paper_adapter_replays_extended_native_cash_to_the_durable_curs
     revisions.verify_restored(conn, **bound, expected_commitment=state.cash_revision_commitment)
 
 
+@pytest.mark.parametrize("scope", ["alpaca-live"], indirect=True)
 def test_restored_extended_receipt_cannot_enable_live(scope):
     import json
     conn, bound = scope
-    if bound["broker"] != "alpaca-live":
-        pytest.skip("LIVE restore boundary")
     before = _event(1, "1", kind="WH")
     after = _event(2, "0", kind="WH", predecessor=before)
     revision = revisions.decode(before, after, native_account_uuid=ACCOUNT, version=2)
