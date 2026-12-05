@@ -10,16 +10,14 @@ inventories. Unmerged PR 678 is superseded and must not be installed.
 
 ## Evidence and meaning
 
-Alpaca returned an executed USD `FEE / CAT` for business date 2026-12-04 and
-settlement date 2026-12-07 without a `net_amount` field. Its details contain no
-amount. Twenty-five earlier fees, including sixteen one-cent CAT fees, have
-explicit amounts and are recorded in the owned account ledger. Read-only
-reconciliation found $2,801.20 explained by the saved plan, durable fills and
-complete cash records, versus stable broker cash of $2,801.19. Two December 4
-executions total 10.672374157 shares; the published CAT calculation rounds to
-one cent. These observations support a bounded inference; they do not establish
-that an optional API field means a default amount or that a correction will
-ever arrive. The provider itself marks the event executed, not amount-pending.
+An executed USD `FEE / CAT` can be encountered without a `net_amount` field
+or an amount in its details. Read-only qualification reproduced an entirely
+absent amount and a stable cent-sized residual after the saved plan, durable
+fills and complete cash records reconciled. These observations support a
+bounded inference; they do not establish that an optional API field means a
+default amount or that a correction will ever arrive. The provider itself
+marks the event executed, not amount-pending. Keep account-specific balances,
+positions and raw qualification evidence in private recovery storage.
 
 The new rule is an explicit owner-selected PAPER accounting policy. It does
 not assert new Alpaca guarantees, source finality, verified historical returns,
@@ -151,18 +149,20 @@ backups, LIVE prohibition and the protected backtest.
 
 Local qualification on December 5 used fresh authenticated Alpaca observations,
 the production permanent-identity resolver and bounded recovery action reader,
-and the canonical read-only PAPER preparation wrapper. A private database held
-497,539 bytes of copied execution evidence; the canonical database connection
-remained repeatable-read/read-only and the wrapper prohibited broker mutations.
-The actual absent-field CAT event reconciled an exact one-cent expense against
-$2,801.20 explained cash and $2,801.19 observed cash. Its original payload,
-single expense, durable proof/membership and idempotent replay were verified;
-the private database was removed. The bounded probe peaked at 633,716,736 bytes
-inside a 768 MiB limit while preserving the normal 1 GiB host reserve.
+and the canonical read-only PAPER preparation wrapper. A disposable database
+held the minimum execution evidence; the canonical connection remained
+repeatable-read/read-only and the wrapper prohibited broker mutations.
+Original-payload preservation, single-expense persistence, durable
+proof/membership and idempotent replay were verified; the private database
+was removed. The bounded probe stayed inside a 768 MiB limit while preserving
+the normal 1 GiB host reserve.
 
 Targeted final accounting, replay, source-history, dashboard and installer tests
 passed 293 checks. Three credential falsifiers require root; they separately
 passed in an isolated test container with only their required file/uid/process
-capabilities. Earlier lifecycle regression coverage passed 558 checks. Required
+capabilities. Earlier lifecycle regression coverage passed 558 checks.
+Source-history and collector/cold-health integration additionally passed 422
+checks, preserving frozen predecessor inventories and negative no-write/import
+assertions while isolating test heartbeat paths. Required
 repository CI and the actual backed installation/activation remain delivery
 gates; this local result is not a production activation or acknowledgment.
