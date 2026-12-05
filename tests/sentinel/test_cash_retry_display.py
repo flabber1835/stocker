@@ -48,6 +48,7 @@ def test_full_native_producer_shape_is_healthy_only_after_owned_wait(monkeypatch
     current=projection_service._with_activation_fee_wait(None,page,now=NOW)
     assert presentation.health_facts(current)=={'active':[],'warnings':[]}
     assert current.row('exposure').status==page.row('exposure').status==model.WARN
+    assert current.row('exposure').recovery is not None, 'cash proof was attached after pending adoption was derived'
     assert current.row('exposure').recovery.phase=='PLANLESS_EXPOSURE_ADOPTION'
     assert current.row('broker').recovery==current.row('automation_cycle').recovery
     assert current.row('broker').broker_active_commands==1
@@ -79,9 +80,33 @@ def test_unmatched_callback_cannot_replace_a_native_pending_result():
     assert retry_status.project_cycle_recovery(raw).availability is not None
     for changed in (dict(observation_callback=None),dict(failure_code='Other'),
             dict(failure_detail='guessed'),dict(latest_failure_at=NOW.isoformat(),diagnostic={}),
+            dict(next_wake_at=NOW-timedelta(seconds=40)),
             dict(observation_callback={'started_at':NOW,'deadline':NOW}),
             dict(retry_phase='EXECUTE'),dict(plan_id='existing-plan')):
         assert retry_status.project_cycle_recovery(raw|changed).availability is None
+
+
+def test_proof_attachment_order_has_an_executed_falsifier(monkeypatch):
+    source=inspect.getsource(projection_service._with_activation_fee_wait)
+    broken=source.replace('return project_planless_exposure(current)','return current')
+    assert broken!=source
+    namespace={}
+    exec(compile(broken,'removed-cash-proof-projection-order','exec'),vars(projection_service),namespace)
+    monkeypatch.setattr(projection_service,'_with_activation_fee_wait',namespace['_with_activation_fee_wait'])
+    with pytest.raises(AssertionError,match='cash proof was attached'):
+        test_full_native_producer_shape_is_healthy_only_after_owned_wait(monkeypatch,False)
+
+
+def test_original_retry_failure_clock_has_an_executed_falsifier(monkeypatch):
+    source=inspect.getsource(retry_status._native_cash_amount_retry)
+    broken=source.replace('or not prepared <= failed < wake <= started < deadline',
+        'or not prepared <= failed <= started < deadline')
+    assert broken!=source
+    namespace={}
+    exec(compile(broken,'removed-native-callback-failure-before-wake','exec'),vars(retry_status),namespace)
+    monkeypatch.setattr(retry_status,'_native_cash_amount_retry',namespace['_native_cash_amount_retry'])
+    with pytest.raises(AssertionError):
+        test_unmatched_callback_cannot_replace_a_native_pending_result()
 
 
 def test_native_broker_guard_removal_is_detected(monkeypatch):
