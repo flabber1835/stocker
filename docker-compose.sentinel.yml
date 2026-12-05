@@ -236,6 +236,7 @@ services:
       # READ-ONLY mount of the ownership log. The panel displays that state; it
       # must never be able to write it.
       - sentinel_state:/var/lib/sentinel:ro
+      - sentinel_cash_wait:/var/lib/sentinel-cash-wait:ro
     healthcheck:
       # Bounded database/schema readiness; read-only and broker-free. See
       # sentinel/panel/app.py.
@@ -251,4 +252,5 @@ services:
 
 volumes:
   sentinel_state:
+  sentinel_cash_wait:
   sentinel_pgdata:

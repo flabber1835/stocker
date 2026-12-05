@@ -136,6 +136,7 @@ services:
       SENTINEL_AUTHORITY_ARTIFACTS_DIR: /var/lib/sentinel-authority
     volumes:
       - sentinel_state:/var/lib/sentinel
+      - sentinel_cash_wait:/var/lib/sentinel-cash-wait:ro
       - type: bind
         source: ${SENTINEL_AUTHORITY_ARTIFACTS_DIR:-./artifacts/authority}
         target: /var/lib/sentinel-authority
@@ -159,6 +160,8 @@ services:
     entrypoint: ["python", "-m", "sentinel.automation_supervisor"]
     volumes:
       - sentinel_state:/var/lib/sentinel:ro
+      # Only this bounded display-evidence namespace is writable.
+      - sentinel_cash_wait:/var/lib/sentinel-cash-wait
       - type: bind
         source: ${SENTINEL_AUTHORITY_ARTIFACTS_DIR:-./artifacts/authority}
         target: /var/lib/sentinel-authority
@@ -305,6 +308,7 @@ services:
       SENTINEL_REVIEWED_VALIDATION_BUNDLE_SHA256: ${SENTINEL_REVIEWED_VALIDATION_BUNDLE_SHA256:-}
     volumes:
       - sentinel_state:/var/lib/sentinel:ro
+      - sentinel_cash_wait:/var/lib/sentinel-cash-wait:ro
       # Read-only signed LIVE lifecycle inputs.
       - type: bind
         source: ${SENTINEL_AUTHORITY_ARTIFACTS_DIR:-./artifacts/authority}
