@@ -141,4 +141,3 @@ def test_pending_native_batch_leaves_committed_cash_and_cursor_unchanged(conn, p
     conn.commit()
     assert complete.last_event_id == later["event_id"] and complete.balance_total == initial.balance_total - Decimal("0.04")
     assert conn.execute("SELECT count(*) FROM sentinel_cash_flows").fetchone() == (2,)
-
