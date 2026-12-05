@@ -16,7 +16,7 @@ from tests.sentinel.test_activation_fee_wait import NOW as SQL_NOW
 
 def producer_panel(*, callback=False):
     page=cash_panel()
-    raw=cash_cycle(retry_phase='PREFLIGHT_RECOVER')
+    raw=cash_cycle(cycle_id='cash-cycle',retry_phase='PREFLIGHT_RECOVER')
     if callback:
         raw.update(failure_code=None,failure_detail=None,
             latest_failure_at=(NOW-timedelta(seconds=30)).isoformat(),
@@ -25,7 +25,7 @@ def producer_panel(*, callback=False):
         raw['diagnostic']={'latest_failure_at':raw['latest_failure_at']}
     raw['schedule']=model.opening_schedule(raw)
     fields={key:value for key,value in raw.items() if key in sources._AUTOMATION_CYCLE_ROW_FIELDS}
-    cycle=model.automation_cycle_row(installed=True,enabled=True,cycle_id='cash-cycle',**fields)
+    cycle=model.automation_cycle_row(installed=True,enabled=True,**fields)
     steps=model.automation_step_rows(installed=True,enabled=True,cycle=raw)
     broker=model.broker_row(available=True,positions=18,completeness='COMPLETE',runtime_state='RUNNING',
         working_orders=0,active_commands=1,uncertain_commands=0,command_counts={'PLANNED':1},
