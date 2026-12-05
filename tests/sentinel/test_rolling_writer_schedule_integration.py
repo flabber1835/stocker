@@ -39,9 +39,17 @@ class _Cursor:
             self.row = ('0', Decimal('0'))
         elif statement.startswith("SELECT set_config('lock_timeout'"):
             self.row = (params[0],)
+        elif statement == ('SELECT owner FROM sentinel_snapshot_workers '
+                           'WHERE owner=%s AND job_id=%s FOR UPDATE'):
+            assert params == ('private-fixture-owner', 'fixture-job')
+            assert connection.depth == 0
+            connection.registered_phase = phase
+            self.row = (params[0],)
         elif statement == 'SELECT pg_advisory_lock(%s)':
             assert params == (CORPUS_LOCK_KEY,)
             assert connection.depth == 0
+            assert connection.registered_phase == phase, 'writer queued without its registration'
+            connection.registered_phase = None
             connection.depth += 1
             connection.events.append(('turn', phase, 'enter'))
             self.row = (None,)
@@ -77,6 +85,7 @@ class _Connection:
         self.closed = False
         self.depth = 0
         self.completed_turns = 0
+        self.registered_phase = None
         self.phases = ['freeze', 'publication'] if ready else ['freeze', 'build', 'publication']
         self.unknown_phase = unknown_phase
         self.unknown_response = psycopg.OperationalError('lost acquisition response')

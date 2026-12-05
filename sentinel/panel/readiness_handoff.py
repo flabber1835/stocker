@@ -132,6 +132,15 @@ def _active_attempt(attempt, *, published, now):
         and (attempt.outcome == 'RUNNING') == (attempt.work_started_at is not None))
 
 
+def _active_worker(worker, *, published, now):
+    return (worker is not None and worker.key == 'shadow_worker' and worker.required_current
+        and worker.effective_status(now) == model.OK and not worker.is_future(now)
+        and worker.as_of is not None and published <= worker.as_of <= now
+        and worker.valid_until is not None and now < worker.valid_until
+        and worker.operational_fact is not None
+        and (worker.operational_fact.kind, worker.operational_fact.state) == ('SHADOW_WORKER','ACTIVE_WORKER'))
+
+
 def _deferred_attempt(attempt, *, published, worker, now):
     """A typed yield preserves only its original finite scheduling interval."""
     return (attempt.outcome == 'DEFERRED' and attempt.completed_at is None
@@ -142,12 +151,7 @@ def _deferred_attempt(attempt, *, published, worker, now):
         and published <= attempt.admitted_at <= now < attempt.deadline
         and (attempt.supersession_started_at is None or (
             attempt.supersession_started_at <= attempt.admitted_at and now < attempt.supersession_deadline))
-        and worker is not None and worker.key == 'shadow_worker' and worker.required_current
-        and worker.effective_status(now) == model.OK and not worker.is_future(now)
-        and worker.as_of is not None and published <= worker.as_of <= now
-        and worker.valid_until is not None and now < worker.valid_until
-        and worker.operational_fact is not None
-        and (worker.operational_fact.kind, worker.operational_fact.state) == ('SHADOW_WORKER','ACTIVE_WORKER'))
+        and _active_worker(worker, published=published, now=now))
 
 
 def _work_attempt(attempt, *, published, worker, now):
@@ -191,23 +195,27 @@ def close_check_deadline(panel, *, now):
     try:
         attempt = observer_failure.Attempt.model_validate_json(json.dumps(diagnostic['latest']))
         closed = calendar.session_window(session)[1]
-        if attempt.subject_sha256 != subject or not _work_attempt(
-                attempt, published=closed, worker=panel.row('shadow_worker'), now=now):
+        worker = panel.row('shadow_worker')
+        current = attempt.subject_sha256 == subject and _work_attempt(
+            attempt, published=closed, worker=worker, now=now)
+        rollover = feed.as_of is not None and _superseded_attempt(
+            attempt, subject=subject, published=feed.as_of, worker=worker, now=now)
+        if not current and not rollover:
             return None
         return min(t for t in (attempt.deadline, attempt.work_deadline, attempt.supersession_deadline,
+                               worker.valid_until if rollover or attempt.outcome == 'DEFERRED' else None,
                                panel.row('shadow_verification').valid_until) if t is not None)
     except (KeyError, ValueError, TypeError):
         return None
 
 
 def _superseded_attempt(attempt, *, subject, published, worker, now):
-    return (attempt.subject_sha256 != subject and attempt.outcome == 'RUNNING'
+    return (attempt.subject_sha256 != subject
         and attempt.supersession_started_at is not None
         and published <= attempt.supersession_started_at
-        and worker.operational_fact is not None
-        and worker.operational_fact.state == 'ACTIVE_WORKER'
-        and published <= worker.as_of <= now
-        and _active_attempt(attempt, published=published, now=now))
+        and _active_worker(worker, published=published, now=now)
+        and (attempt.outcome == 'RUNNING' and _active_attempt(attempt, published=published, now=now)
+             or _deferred_attempt(attempt, published=published, worker=worker, now=now)))
 
 
 def _checkpoint_bound(conn, *, pub, binding, closed, now):
@@ -363,7 +371,7 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
             return None
         current_attempt = (attempt.subject_sha256 == subject
                            and (attempt.outcome in {'QUEUED', 'RUNNING'} or deferred))
-        potential_work = current_attempt or (attempt.outcome == 'RUNNING'
+        potential_work = current_attempt or ((attempt.outcome == 'RUNNING' or deferred)
             and attempt.supersession_started_at is not None)
         candidate = _candidate_attempt(attempt, subject=subject, shadow=shadow, feed=feed, worker=worker, now=now)
         predecessor = _verified_predecessor(attempt, subject=subject, feed=feed, worker=worker, now=now)
@@ -457,7 +465,7 @@ def capture(conn, panel, *, subject, owner_expiry, now, candidate_memo=None, pre
             subject_sha256=subject, attempt_id=attempt.attempt_id,
             checkpoint_sha256=checkpoint, admission_publication_at=admission,
             verification_publication_at=verification,
-            deferred_attempt_at=attempt.admitted_at if deferred else None,
+            deferred_attempt_at=attempt.admitted_at if deferred and current_attempt else None,
             observed_at=now, deadline=boundary.astimezone(timezone.utc)).model_dump(mode='json', by_alias=True)
         stage('PROVED')
         return result
@@ -553,7 +561,7 @@ def classify(panel, *, subject, now) -> CurrentProgress | None:
             return None
         if proof.kind in {ProgressKind.ADMISSION, ProgressKind.VERIFIER_ROLLOVER}:
             diagnostic = panel.trial_details.get('verification_attempts', {}).get('SHADOW')
-            if not diagnostic or diagnostic.get('observation_fresh') is not True:
+            if not _current_diagnostic(diagnostic):
                 return None
             attempt = observer_failure.Attempt.model_validate_json(json.dumps(diagnostic['latest']))
             if attempt.attempt_id != proof.attempt_id:
@@ -577,7 +585,8 @@ def classify(panel, *, subject, now) -> CurrentProgress | None:
             if (proof.verification_publication_at > feed.as_of
                     or not _superseded_attempt(attempt, subject=subject,
                         published=proof.verification_publication_at, worker=worker, now=now)
-                    or proof.deadline > min(attempt.work_deadline, attempt.supersession_deadline)):
+                    or proof.deadline > min(t for t in (attempt.deadline, attempt.work_deadline,
+                                                        attempt.supersession_deadline) if t is not None)):
                 return None
         return CurrentProgress(proof, min(proof.deadline, worker.valid_until))
     except (KeyError, TypeError, ValueError, OverflowError, StopIteration, RuntimeError):

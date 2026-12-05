@@ -465,7 +465,7 @@ def publication_page(monkeypatch):
         strategy_sha256='a'*64, dependencies_sha256='b'*64).model_dump(mode='json')
     original = NOW+timedelta(days=2)
     record = [request, digest(request), 'READY', NOW-timedelta(minutes=40), original,
-        NOW-timedelta(minutes=15), NOW-timedelta(minutes=25), 'active', NOW]
+        NOW-timedelta(minutes=15), NOW-timedelta(minutes=25), 'active', NOW, False]
     deadline = source_publication_wait.deadline_from_record(record, now=NOW)
     opened = calendar.session_window('2026-11-10')[0]
     assert deadline == opened-timedelta(microseconds=1)

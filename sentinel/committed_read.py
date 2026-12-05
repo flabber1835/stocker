@@ -7,6 +7,13 @@ import os
 import pickle
 
 
+def begin_read_only(conn):
+    """Enter an owned read transaction without a second implicit-driver BEGIN."""
+    with conn.cursor() as cur:
+        cur.execute("BEGIN TRANSACTION READ ONLY" if getattr(conn, 'autocommit', False)
+                    else "SET TRANSACTION READ ONLY")
+
+
 class CommittedReadRefused(ValueError):
     pass
 

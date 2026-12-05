@@ -20,11 +20,14 @@ def conn(pg, monkeypatch):
     monkeypatch.delenv(writer_schedule.shadow_budget.DEADLINE_ENV, raising=False)
     monkeypatch.setattr(writer_schedule.acquisition_work, 'remaining', lambda: None)
     value = psycopg.connect(pg.sync_dsn)
+    value.execute('DROP TABLE IF EXISTS sentinel_snapshot_workers')
     value.execute('DROP TABLE IF EXISTS sentinel_snapshot_jobs CASCADE')
     value.execute('CREATE TABLE sentinel_snapshot_jobs ('
                   'job_id uuid PRIMARY KEY,state text,resume_state text,'
                   'deadline timestamptz,lease_until timestamptz,owner uuid,'
                   'fence bigint,candidate_id uuid,request jsonb,rows_done bigint,bytes_done bigint)')
+    value.execute('CREATE TABLE sentinel_snapshot_workers ('
+                  'owner uuid PRIMARY KEY,job_id uuid REFERENCES sentinel_snapshot_jobs(job_id))')
     value.execute('DROP TABLE IF EXISTS corpus_schedule_marker')
     value.execute('CREATE TABLE corpus_schedule_marker (value integer)')
     value.execute('INSERT INTO corpus_schedule_marker VALUES (1)')
@@ -41,6 +44,7 @@ def lease(conn, *, seconds=30):
                  "clock_timestamp()+%s*interval '1 second',"
                  "clock_timestamp()+%s*interval '1 second',%s,1,NULL,'{}',0,0)",
                  (value.job_id, seconds, seconds, value.owner))
+    conn.execute('INSERT INTO sentinel_snapshot_workers VALUES (%s,%s)', (value.owner,value.job_id))
     conn.commit()
     return value
 
@@ -391,4 +395,63 @@ def test_primary_integrity_failure_survives_cleanup(conn, pg, fault):
     if fault == 'unlock':
         notes = '\n'.join(primary.__notes__)
         assert 'OperationalError' in notes and SECRET not in notes
+    _available(pg)
+
+
+def test_registration_wait_and_corpus_queue_share_one_original_budget(conn, pg, monkeypatch):
+    monkeypatch.setattr(writer_schedule,'MAX_DRAIN_SECONDS',.6)
+    owned = lease(conn)
+    registrar = psycopg.connect(pg.sync_dsn)
+    reader = psycopg.connect(pg.sync_dsn)
+    writer = psycopg.connect(pg.sync_dsn)
+    registrar.execute('SELECT owner FROM sentinel_snapshot_workers WHERE owner=%s FOR UPDATE',
+                      (owned.owner,)).fetchone()
+    reader.execute('SELECT pg_advisory_lock_shared(%s)',(KEY,));reader.commit()
+    started = time.monotonic()
+    def enter():
+        with writer_schedule.turn(writer, owned):
+            pytest.fail('busy corpus must not grant a writer turn')
+    thread, outcome = _spawn(enter)
+    try:
+        until=time.monotonic()+2
+        while time.monotonic()<until:
+            if conn.execute("SELECT wait_event_type='Lock' FROM pg_stat_activity WHERE pid=%s",
+                            (writer.info.backend_pid,)).fetchone()[0]:break
+            conn.rollback();time.sleep(.005)
+        else:pytest.fail('registration lock was not attempted')
+        conn.rollback();time.sleep(.4);registrar.commit()
+        thread.join(timeout=2)
+        elapsed=time.monotonic()-started
+        assert not thread.is_alive()
+        assert isinstance(outcome.get('error'),publication.CorpusLockUnavailable),outcome
+        assert elapsed < .85, 'registration waiting replenished the original corpus queue budget'
+        assert not writer.closed and writer.execute('SELECT 1').fetchone()==(1,)
+        writer.rollback()
+    finally:
+        registrar.rollback();reader.close();registrar.close()
+        thread.join(timeout=2)
+        writer.close()
+        assert not thread.is_alive()
+
+
+def test_registration_elapsed_budget_has_executed_falsifier(conn, pg, monkeypatch):
+    import inspect,textwrap
+    code=textwrap.dedent(inspect.getsource(writer_schedule.turn.__wrapped__))
+    guard='            wait_ms = _milliseconds(seconds - (time.monotonic() - sampled))\n'
+    assert code.count(guard)==1
+    monkeypatch.setattr(writer_schedule,'MAX_DRAIN_SECONDS',.6)
+    scope=dict(vars(writer_schedule));exec(code.replace(guard,''),scope)
+    monkeypatch.setattr(writer_schedule,'turn',scope['turn'])
+    with pytest.raises(AssertionError,match='replenished'):
+        test_registration_wait_and_corpus_queue_share_one_original_budget(conn,pg,monkeypatch)
+
+
+def test_missing_worker_registration_cannot_enter_mutation(conn,pg):
+    owned=lease(conn)
+    conn.execute('DELETE FROM sentinel_snapshot_workers WHERE owner=%s',(owned.owner,));conn.commit()
+    writer=psycopg.connect(pg.sync_dsn)
+    with pytest.raises(jobs.JobRefused,match='registration is absent'):
+        with writer_schedule.turn(writer,owned):
+            pytest.fail('unregistered publisher entered mutation')
+    assert writer.closed
     _available(pg)

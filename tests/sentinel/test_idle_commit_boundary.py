@@ -126,11 +126,11 @@ def test_redundant_begin_has_executed_falsifier(pg, monkeypatch, function, entry
     from sentinel import shadow_service
     from tests.sentinel import test_idle_root_fixes as guards
 
-    code = textwrap.dedent(inspect.getsource(getattr(shadow_service, function)))
+    code = textwrap.dedent(inspect.getsource(shadow_service.committed_read.begin_read_only))
     guard = '"SET TRANSACTION READ ONLY"'
     assert code.count(guard) == 1
     namespace = {}
-    exec(code.replace(guard, '"BEGIN TRANSACTION READ ONLY"'), vars(shadow_service), namespace)
-    monkeypatch.setattr(shadow_service, function, namespace[function])
+    exec(code.replace(guard, '"BEGIN TRANSACTION READ ONLY"'), vars(shadow_service.committed_read), namespace)
+    monkeypatch.setattr(shadow_service.committed_read, 'begin_read_only', namespace['begin_read_only'])
     with pytest.raises(AssertionError, match='redundant transaction entry'):
         guards.test_shadow_read_entry_is_read_only_without_redundant_begin(pg, monkeypatch, False, entry)

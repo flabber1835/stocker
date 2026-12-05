@@ -131,6 +131,14 @@ def turn(conn, lease):
         wait_ms = _milliseconds(seconds - (time.monotonic() - sampled))
         with conn.cursor() as cur:
             cur.execute("SELECT set_config('lock_timeout', %s, true)", (f'{wait_ms}ms',))
+            # Bind this queued transaction to the existing fenced worker without
+            # retaining the job row lock that heartbeat/reclaim need to inspect.
+            cur.execute('SELECT owner FROM sentinel_snapshot_workers '
+                        'WHERE owner=%s AND job_id=%s FOR UPDATE', (lease.owner, lease.job_id))
+            if cur.fetchone() is None:
+                raise jobs.JobRefused('corpus writer registration is absent')
+            wait_ms = _milliseconds(seconds - (time.monotonic() - sampled))
+            cur.execute("SELECT set_config('lock_timeout', %s, true)", (f'{wait_ms}ms',))
             cur.execute('SELECT pg_advisory_lock(%s)', (CORPUS_LOCK_KEY,))
             # Consume the acknowledgement: a lost result leaves session-level
             # ownership unknown even if the server completed acquisition.

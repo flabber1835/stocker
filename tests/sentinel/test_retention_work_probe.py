@@ -117,6 +117,7 @@ def test_all_metadata_candidates_are_considered_beyond_the_pass_cursor(metadata)
 def test_metadata_query_actually_runs_in_a_read_only_transaction(metadata):
     observed=[]
     class Observed:
+        def cursor(self):return metadata.cursor()
         def execute(self,query,*args):
             if query.startswith('SELECT EXISTS('):
                 assert metadata.execute("SELECT current_setting('transaction_read_only')").fetchone()[0]=='on'
@@ -131,6 +132,7 @@ def test_metadata_query_actually_runs_in_a_read_only_transaction(metadata):
 def test_metadata_probe_is_read_only_for_autocommit_caller(metadata):
     metadata.autocommit = True
     class Observed:
+        def cursor(self):return metadata.cursor()
         autocommit = True
         def execute(self, query, *args):
             if query.startswith('SELECT EXISTS('):
@@ -178,6 +180,7 @@ def test_actual_positive_path_requires_backup_before_any_disposal(metadata,monke
 def test_one_timed_hint_does_not_hide_independent_work_or_bypass_backup(metadata,monkeypatch):
     seed(metadata,'acquisition')
     class Timed:
+        def cursor(self):return metadata.cursor()
         info=metadata.info
         def execute(self,query,*args):
             if query=='SELECT '+retention._HINTS[0]:return metadata.execute('SELECT pg_sleep(2)')

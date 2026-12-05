@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from sentinel import committed_read
 from sentinel.feed import rolling_jobs, rolling_store, store
 from sentinel.feed.rolling_contract import canonical_json
 
@@ -605,9 +606,7 @@ def _possible_work(conn):
     deadline = time.monotonic()+PROBE_SECONDS
     uncertain = False
     try:
-        # psycopg starts a transaction implicitly unless the caller selected autocommit.
-        conn.execute('BEGIN TRANSACTION READ ONLY' if getattr(conn, 'autocommit', False)
-                     else 'SET TRANSACTION READ ONLY')
+        committed_read.begin_read_only(conn)
         conn.execute("SET LOCAL lock_timeout='100ms'")
         progress = _read_progress(_Budget(conn,deadline,ceiling_ms=100))
         start = progress.next_class if progress else 0

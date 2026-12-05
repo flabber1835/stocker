@@ -318,6 +318,7 @@ def test_acquisition_hint_is_scoped_and_restored(pin_sql,monkeypatch):
     monkeypatch.setattr(normalized_layout,'available',lambda _:False)
     observed=[]
     class Actual:
+        def cursor(self):return conn.cursor()
         def execute(self,query,params=None):
             if query=='SELECT '+hints[5]:
                 observed.append(True)
