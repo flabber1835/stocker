@@ -47,6 +47,18 @@ class AssetIdAlpacaExecutionBroker(AlpacaExecutionBroker):
                     self.capabilities, account_cash_activity_evidence=True)
                 self.financial_activity_sse = True
 
+    async def advisory_system_readiness(self, *, system_date, through):
+        from sentinel.trading_environment import TradingEnvironment
+        from sentinel.execution.alpaca_readiness import AlpacaSystemReadiness
+        if self.environment is not TradingEnvironment.PAPER:
+            return None
+        source = AlpacaSystemReadiness.from_environment()
+        if source is None:
+            return None
+        observation = await source.observe(identify_account=self.identify_account,
+            system_date=system_date, through=through)
+        return observation.model_dump(mode="json")
+
     async def submit(
         self,
         *,

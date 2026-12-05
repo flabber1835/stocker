@@ -20,11 +20,11 @@ def test_backup_open_repairs_preserve_every_installed_and_historical_source():
     assert len(previous) == 542 and admission.source_closure(previous) == (
         'b7c89843af71abfa45202fddc2e3a821d2a9b5e75641f0ab75fecd1a2f954ad3')
     released = profile['retained_predecessors'][RELEASE]['files']
-    assert set(current) == set(released) == set(previous)
+    assert set(released) == set(previous)
     assert {name for name in released if released[name] != previous[name]} == CHANGED
     assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
-    retained = {key: value for key, value in profile['retained_predecessors'].items() if key not in {BASE, RELEASE}}
+    retained = {key: value for key, value in profile['retained_predecessors'].items() if key not in {BASE, RELEASE, basis.ALPACA_EVIDENCE_PREDECESSOR_REVISION}}
     assert len(retained) == 136 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == (

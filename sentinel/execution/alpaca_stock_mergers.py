@@ -29,14 +29,16 @@ def _scope(broker, account_id):
     return PREFIX + digest([broker, account_id]) + ':'
 
 
-def _candidate(raw):
+def _candidate(raw, *, extended=False):
+    from sentinel.execution.alpaca_custody import candidate
     return raw.get('activity_type') in {'MA', 'CIL', 'SPIN'} or (
-        (raw.get('activity_type'), raw.get('activity_subtype')) in {('DIV', 'SDIV'), ('VOF', 'VDST')})
+        (raw.get('activity_type'), raw.get('activity_subtype')) in {('DIV', 'SDIV'), ('VOF', 'VDST')}) or (
+        extended and candidate(raw))
 
 
-def _check_raw(raw, *, native, key):
+def _check_raw(raw, *, native, key, extended=False):
     try:
-        valid = (isinstance(raw, dict) and _candidate(raw)
+        valid = (isinstance(raw, dict) and _candidate(raw, extended=extended)
                  and _uuid(key) and _uuid(native) and raw.get('ref_id') == key
                  and isinstance(raw.get('event_id'), str) and _ULID.fullmatch(raw['event_id'])
                  and raw.get('account_id', native) == native)
@@ -58,7 +60,9 @@ def _load(conn, *, broker, account_id, proof, prefix):
             raise StockMergerEvidenceRefused('Alpaca merger activities exist without their committed cursor')
         return {}
     try:
-        valid = (isinstance(proof, dict) and set(proof) == {'native_account_id', 'sha256'}
+        valid = (isinstance(proof, dict) and (set(proof) == {'native_account_id', 'sha256'}
+                  or set(proof) == {'native_account_id', 'sha256', 'version'}
+                  and type(proof.get('version')) is int and proof['version'] == 2 and broker == 'alpaca')
                  and _uuid(proof['native_account_id']) and isinstance(proof['sha256'], str)
                  and re.fullmatch(r'[0-9a-f]{64}', proof['sha256']))
     except (ValueError, TypeError):
@@ -72,7 +76,7 @@ def _load(conn, *, broker, account_id, proof, prefix):
         if (not isinstance(state, dict) or set(state) != {'schema', 'scope', 'raw'}
                 or state['schema'] != SCHEMA or state['scope'] != [broker, account_id, native]):
             raise StockMergerEvidenceRefused('Alpaca merger activity row changed scope')
-        _check_raw(state['raw'], native=native, key=ref_id)
+        _check_raw(state['raw'], native=native, key=ref_id, extended=proof.get('version') == 2)
         retained[ref_id] = state['raw']
     if digest(retained) != proof['sha256']:
         raise StockMergerEvidenceRefused('Alpaca merger activity inventory differs from its commitment')
@@ -97,10 +101,10 @@ def record(conn, *, broker, account_id, prior, native_account, activities):
     seen = {row['event_id'] for row in retained.values()}
     for activity in activities:
         raw = activity.raw
-        if not _candidate(raw):
+        if not _candidate(raw, extended=broker == 'alpaca'):
             continue
         ref_id = activity.activity_id
-        _check_raw(raw, native=native, key=ref_id)
+        _check_raw(raw, native=native, key=ref_id, extended=broker == 'alpaca')
         if ref_id in retained:
             if retained[ref_id] != raw:
                 raise StockMergerEvidenceRefused('Alpaca merger activity changed under its native identity')
@@ -113,7 +117,10 @@ def record(conn, *, broker, account_id, prior, native_account, activities):
                      (prefix + ref_id, activity.activity_date, canonical_json(state)))
         retained[ref_id] = raw
         seen.add(raw['event_id'])
-    return dict(native_account_id=native, sha256=digest(retained))
+    proof = dict(native_account_id=native, sha256=digest(retained))
+    if broker == 'alpaca':
+        proof['version'] = 2
+    return proof
 
 
 def verify_restored(conn, *, state):
@@ -268,8 +275,60 @@ def _child_distribution(group, rows, *, observed_at):
         return None
 
 
-def movements(raw_events, *, observed_at):
-    """Recognize complete, exactly identified share-changing groups."""
+def _custody_group(group, rows, *, observed_at):
+    from sentinel.execution.alpaca_custody import CustodyGroup, candidate
+
+    try:
+        family = rows[0].get('activity_type'), rows[0].get('activity_subtype')
+        if not candidate(rows[0]) or any((raw.get('activity_type'), raw.get('activity_subtype')) != family for raw in rows):
+            return None
+        dates = {(raw['details']['position_date'],
+                  raw['details'].get('effective_date', raw['details'].get('ex_date'))) for raw in rows}
+        if len(dates) != 1:
+            return None
+        position_text, effective_text = dates.pop()
+        position, effective = _day(position_text), _day(effective_text)
+        if position > effective or effective > observed_at.date():
+            return None
+        changes = defaultdict(Fraction)
+        outgoing = False
+        for raw in rows:
+            quantity, amount = _money_or_qty(raw['qty']), _money_or_qty(raw['net_amount'])
+            if not _posted(raw, observed_at=observed_at, cash=amount):
+                return None
+            detail = raw['details']
+            if quantity == 0:
+                if detail.get('cash_payout') is not None and _money_or_qty(detail['cash_payout']) != amount:
+                    return None
+                continue
+            asset = raw['asset']['id']
+            if not _uuid(asset):
+                return None
+            if family[0] == 'REO' and amount:
+                return None  # Its separate cash leg owns consideration.
+            if quantity < 0:
+                outgoing = True
+                if detail.get('removed_qty') is not None and _money_or_qty(detail['removed_qty']) != -quantity:
+                    return None
+            else:
+                if detail.get('qty') is not None and _money_or_qty(detail['qty']) != quantity:
+                    return None
+                if all(key in detail for key in ('source_qty', 'source_rate', 'new_rate')):
+                    source, source_rate, new_rate = (_money_or_qty(detail[key])
+                        for key in ('source_qty', 'source_rate', 'new_rate'))
+                    if min(source, source_rate, new_rate) <= 0 or source * new_rate != quantity * source_rate:
+                        return None
+            changes[asset] += quantity
+        nonzero = tuple(sorted((asset, quantity) for asset, quantity in changes.items() if quantity))
+        if not outgoing or not nonzero:
+            return None
+        return CustodyGroup(group, nonzero, position, effective)
+    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+        return None
+
+
+def movements(raw_events, *, observed_at, extended=False):
+    """Recognize qualified transformations and scoped current-custody equations."""
     groups = defaultdict(list)
     assets = defaultdict(set)
     for row in raw_events:
@@ -277,6 +336,8 @@ def movements(raw_events, *, observed_at):
         if not isinstance(details, dict):
             continue
         group = details.get('ca_id'), details.get('group_id')
+        if extended and group[0] is None and _candidate(row, extended=True):
+            group = ('native:' + str(row.get('activity_type')) + ':' + str(row.get('activity_subtype') or ''), group[1])
         if all(isinstance(value, str) and 0 < len(value) <= 128 and value == value.strip()
                for value in group):
             groups[group].append(row)
@@ -287,13 +348,16 @@ def movements(raw_events, *, observed_at):
     for group, rows in sorted(groups.items()):
         item = (_movement(group, rows, observed_at=observed_at)
                 or _stock_dividend(group, rows, observed_at=observed_at)
-                or _child_distribution(group, rows, observed_at=observed_at))
+                or _child_distribution(group, rows, observed_at=observed_at)
+                or (_custody_group(group, rows, observed_at=observed_at) if extended else None))
         if item is not None:
             recognized.append(item)
     # A later compound asset movement needs date-ordered ownership replay.
-    return tuple(item for item in recognized
-                 if (item.old_asset is None or assets[item.old_asset] == {item.group})
-                 and (item.new_asset is None or assets[item.new_asset] == {item.group}))
+    from sentinel.execution.alpaca_custody import CustodyGroup
+    return tuple(item for item in recognized if (
+        all(assets[asset] == {item.group} for asset, _ in item.changes) if isinstance(item, CustodyGroup)
+        else (item.old_asset is None or assets[item.old_asset] == {item.group})
+             and (item.new_asset is None or assets[item.new_asset] == {item.group})))
 
 
 def explain(*, movements, commands, expected, observation, eligible):
@@ -305,6 +369,11 @@ def explain(*, movements, commands, expected, observation, eligible):
         positions[position.instrument.broker_id].append(position)
     restrictions = {}
     for item in movements:
+        from sentinel.execution.alpaca_custody import CustodyGroup, explain_group
+        if isinstance(item, CustodyGroup):
+            restrictions.update(explain_group(item, positions=positions, commands=commands,
+                expected=expected, observation=observation, restrictions=restrictions, eligible=eligible))
+            continue
         if item.old_asset is None:
             successors = positions.get(item.new_asset, ())
             if len(successors) != 1:
@@ -368,7 +437,8 @@ def reconciled_restrictions(conn, *, state, deployment, actions, commands, expec
         return {}
     retained = _load(conn, broker=state.broker, account_id=state.account_id,
         proof=state.stock_merger_proof, prefix=_scope(state.broker, state.account_id))
-    candidates = movements(retained.values(), observed_at=observation.observed_at)
+    candidates = movements(retained.values(), observed_at=observation.observed_at,
+                           extended=state.broker == 'alpaca')
     material = getattr(actions, 'material_events_for', None)
     scalar = getattr(actions, 'scalar_evidence_for', None)
     if not candidates or not callable(material) or not callable(scalar):

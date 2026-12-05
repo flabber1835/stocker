@@ -71,7 +71,7 @@ Alpaca's partner Activity SSE documentation does not establish retail access.
 | Fractional orders in LIVE | Exact fractional orders require current native eligibility. An asset explicitly restricted to whole-share orders can make a smaller sale through the regular command journal. The fractional remainder stays open, and purchases wait while that sale remains incomplete. |
 | Stock, cash and mixed mergers, and same-asset stock dividends | Complete exact native groups explain restricted broker inventory in either environment. Cash or mixed groups need the distinct posted cash leg. These receipts grant no disposal or purchase. |
 | Spinoff and rights distributions | Exact receipts for newly delivered child assets can explain custody. Parent identity and share changes need separate evidence. |
-| Other reorganizations and distributions | Complete production share-group handling still needs authoritative identities, exact dated allocations, and complete related postings. |
+| Other reorganizations and distributions | Qualified PAPER can explain currently posted multi-destination reorganization, tender, rights and warrant custody through exact dated native quantities and account holdings. Every affected asset stays restricted. Entitlement, later group legs and strategy allocation retain their independent evidence requirements. |
 | In-kind transfer | Exact, account-bound zero-cash postings can explain restricted inventory. Missing asset identity or later dependent transactions remain pending. Capital-flow valuation requires separate evidence. |
 | Newly introduced or contradictory event | Preserve uncertainty. Do not synthesize a fill, cash amount, position, entitlement or spending authority. |
 

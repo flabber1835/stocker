@@ -192,3 +192,16 @@ def test_projection_does_not_serialize_or_replay_the_live_consumer_witness(panel
     assert presentation.dashboard_health(decoded.panel)['color'] == 'red'
     with pytest.raises(operational_snapshot.SnapshotUnavailable, match='CONSUMER_STATE_REFUSED'):
         operational_snapshot._validate_panel(dict(value['panel'], activation_fee_wait={}))
+
+
+@pytest.mark.parametrize("reason,label", [("CASH_AMOUNT_PENDING", "Alpaca cash amount"),
+    ("ACTIVITY_STREAM_INTERRUPTED", "replay Alpaca activity")])
+def test_pending_copy_names_the_actual_evidence_without_awarding_machine_readiness(panel, monkeypatch, reason, label):
+    current = activation_fee_wait.ActivationFeeWait(DECISION, NOW, END, END, 'b'*64, 200, reason)
+    monkeypatch.setattr(activation_fee_wait, 'read_owned', lambda *_, **__: current)
+    active = projection_service._with_activation_fee_wait(None, panel, now=NOW)
+    health = presentation.dashboard_health(active)
+    assert label in health["label"] and health["color"] == "amber"
+    assert active.operational == panel.operational == model.FAIL
+    assert active.rows == panel.rows
+    assert presentation.dashboard_health(replace(active, now=END))["color"] == "red"

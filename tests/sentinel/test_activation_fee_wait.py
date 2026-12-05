@@ -133,3 +133,26 @@ def test_only_current_owner_can_clear_receipt(connection, tmp_path):
     assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) is not None
     fee_wait.clear_owned(connection, decision_session=SESSION, certificate_sha256=CERTIFICATE, state_dir=tmp_path)
     assert not (tmp_path / fee_wait.FILENAME).exists()
+
+
+@pytest.mark.parametrize("reason", ["ACTIVITY_STREAM_INTERRUPTED", "CASH_AMOUNT_PENDING"])
+def test_general_pending_reason_is_signed_and_keeps_original_fence_and_expiry(connection, tmp_path, reason):
+    wait = publish(connection, tmp_path, reason=reason)
+    assert wait.reason == reason and wait.deadline == DEADLINE
+    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) == wait
+    target = tmp_path / fee_wait.FILENAME
+    envelope = json.loads(target.read_bytes())
+    envelope["value"]["reason"] = "CASH_AMOUNT_PENDING" if reason != "CASH_AMOUNT_PENDING" else "ACTIVITY_STREAM_INTERRUPTED"
+    target.write_bytes(fee_wait._canonical(envelope))
+    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) is None
+
+
+@pytest.mark.parametrize("reason", ["UNKNOWN", None, [], {}])
+def test_authenticated_unknown_reason_is_not_a_wait(connection, tmp_path, reason):
+    publish(connection, tmp_path, reason="CASH_AMOUNT_PENDING")
+    target = tmp_path / fee_wait.FILENAME
+    envelope = json.loads(target.read_bytes())
+    envelope["value"]["reason"] = reason
+    envelope["signature"] = fee_wait._sign(envelope["value"])
+    target.write_bytes(fee_wait._canonical(envelope))
+    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) is None

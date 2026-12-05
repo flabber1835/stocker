@@ -129,6 +129,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     command: ["status"]
     environment:
+      SENTINEL_ALPACA_SYSTEM_READINESS_SCOPE: ${SENTINEL_ALPACA_SYSTEM_READINESS_SCOPE:-}
+      SENTINEL_ALPACA_SYSTEM_API_KEY: ${SENTINEL_ALPACA_SYSTEM_API_KEY:-}
+      SENTINEL_ALPACA_SYSTEM_SECRET_KEY: ${SENTINEL_ALPACA_SYSTEM_SECRET_KEY:-}
       <<: *sentinel-authorized-environment
       SENTINEL_AUTHORITY_ARTIFACTS_DIR: /var/lib/sentinel-authority
     volumes:

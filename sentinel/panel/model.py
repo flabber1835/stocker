@@ -1087,6 +1087,7 @@ class ActivationFeeWaitDisplay:
     decision_session: date
     observed_at: datetime
     valid_until: datetime
+    reason: str = "FEE_POSTING_PENDING"
 
 
 @dataclass(frozen=True)

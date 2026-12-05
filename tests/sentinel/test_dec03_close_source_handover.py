@@ -12,7 +12,9 @@ from tests.support.retained_source import SIX_AREA, OPENING, INSTALLED, DEC02_OP
 def test_composed_inventory_preserves_economics_and_both_original_campaigns():
     profile = basis._profile()
     actual = admission._source_files(basis.PROFILE.parent)
-    assert len(actual) == 542
+    released = profile['retained_predecessors'][basis.ALPACA_EVIDENCE_PREDECESSOR_REVISION]['files']
+    assert len(released) == 542
+    assert basis.predecessor_view(actual, previous=released) == released
     assert actual == {**profile['candidate_files'], basis._SELF:
         hashlib.sha256(Path(basis.__file__).read_bytes()).hexdigest()}
     for revision in (SIX_AREA, OPENING, INSTALLED, DEC02_OPENING, DEFERRED_READER):

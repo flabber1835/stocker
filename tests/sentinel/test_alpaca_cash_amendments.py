@@ -227,3 +227,124 @@ def test_refused_intake_rolls_back_staged_receipts_before_caller_commits_other_w
     assert broker_cash.load_activity_state(conn, **bound) == original
     assert conn.execute("SELECT amount FROM sentinel_cash_flows").fetchall() == [(Decimal("100"),)]
     revisions.verify_restored(conn, **bound, expected_commitment=None)
+
+
+@pytest.mark.parametrize("kind,subtype", [("WH", "FWH"), ("CGD", "STCG"), ("CIL", None), ("DIV", "SPD")])
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
+def test_extended_cash_families_keep_native_predecessors_and_restore(scope, kind, subtype):
+    conn, bound = scope
+    initial = _event(1, "2.13", kind=kind, activity_subtype=subtype)
+    replacement = _event(2, "0", kind=kind, activity_subtype=subtype, predecessor=initial)
+    _install_original(conn, bound, initial)
+    pair = revisions.decode(initial, replacement, native_account_uuid=ACCOUNT, version=2)
+    assert pair.version == 2
+    result = revisions.stage(conn, (pair,), **bound, native_account_uuid=ACCOUNT,
+        replacement_contract=revisions.FULL_REPLACEMENT)
+    assert [v.amount for v in result.differences] == [Decimal("-2.13")]
+    assert conn.execute("SELECT sum(amount) FROM sentinel_cash_flows").fetchone() == (Decimal(0),)
+    conn.commit()
+    revisions.verify_restored(conn, **bound, expected_commitment=result.commitment)
+    assert revisions.stage(conn, (pair,), **bound, native_account_uuid=ACCOUNT,
+        replacement_contract=revisions.FULL_REPLACEMENT).accepted == 0
+
+
+def _dated_reclassification(conn, bound):
+    original = _event(1, "100")
+    replacement = _event(2, "-2.25", kind="FEE", predecessor=original,
+        settle_date="2026-08-20", activity_subtype="CAT")
+    _install_original(conn, bound, original)
+    pair = revisions.decode(original, replacement, native_account_uuid=ACCOUNT, version=2)
+    return pair, revisions.stage(conn, (pair,), **bound, native_account_uuid=ACCOUNT,
+        replacement_contract=revisions.FULL_REPLACEMENT)
+
+
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
+def test_reclassification_keeps_both_periods_and_capital_separate_from_expense(scope):
+    conn, bound = scope
+    pair, result = _dated_reclassification(conn, bound)
+    old, new = result.differences
+    assert old.session == DAY and old.amount == -100
+    assert broker_cash.broker_flow_is_external(old.flow_id, old.detail)
+    assert new.session == date(2026, 8, 20) and new.amount == Decimal("-2.25")
+    assert not broker_cash.broker_flow_is_external(new.flow_id, new.detail)
+    assert conn.execute("SELECT session,sum(amount) FROM sentinel_cash_flows GROUP BY session ORDER BY session").fetchall() == [
+        (DAY, Decimal(0)), (date(2026, 8, 20), Decimal("-2.25"))]
+    conn.commit()
+    revisions.verify_restored(conn, **bound, expected_commitment=result.commitment)
+    assert len(broker_cash._native_cash_ledger(conn, **bound)) == 3
+    conn.execute("DELETE FROM sentinel_cash_flows WHERE flow_id=%s", (old.flow_id,))
+    with pytest.raises(revisions.CashRevisionRefused, match="missing or conflicting"):
+        broker_cash._native_cash_ledger(conn, **bound)
+    conn.rollback()
+    assert revisions.stage(conn, (pair,), **bound, native_account_uuid=ACCOUNT,
+        replacement_contract=revisions.FULL_REPLACEMENT).accepted == 0
+
+
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
+def test_extended_reversal_is_atomic_and_omission_falsifier_detects_wrong_cash(scope, monkeypatch):
+    conn, bound = scope
+    _, result = _dated_reclassification(conn, bound)
+    conn.rollback()
+    assert conn.execute("SELECT count(*) FROM sentinel_cash_flows").fetchone() == (0,)
+    effects = revisions._effects
+    monkeypatch.setattr(revisions, "_effects", lambda *a, **kw: effects(*a, **kw)[-1:])
+    _dated_reclassification(conn, bound)
+    with pytest.raises(AssertionError):
+        assert conn.execute("SELECT sum(amount) FROM sentinel_cash_flows").fetchone() == (Decimal("-2.25"),)
+
+
+@pytest.mark.parametrize("damage", [dict(account_id="foreign"), dict(qty="2"),
+    dict(details={"asset_id": "different"}), dict(net_amount=None), dict(activity_type="SPLIT")])
+def test_extended_correction_still_requires_cash_only_identity_and_unchanged_quantity(damage):
+    before = _event(1, "100")
+    after = _event(2, "99", predecessor=before, settle_date="2026-08-20")
+    with pytest.raises(revisions.CashRevisionRefused):
+        revisions.decode(before, dict(after, **damage), native_account_uuid=ACCOUNT, version=2)
+
+
+@pytest.mark.parametrize("scope", ["alpaca-live"], indirect=True)
+def test_extended_policy_does_not_enable_live(scope):
+    conn, bound = scope
+    before = _event(1, "1", kind="WH")
+    after = _event(2, "0", kind="WH", predecessor=before)
+    pair = revisions.decode(before, after, native_account_uuid=ACCOUNT, version=2)
+    with pytest.raises(revisions.CashRevisionRefused, match="PAPER only"):
+        revisions.stage(conn, (pair,), **bound, native_account_uuid=ACCOUNT,
+            replacement_contract=revisions.FULL_REPLACEMENT)
+
+
+@pytest.mark.parametrize("kind,subtype", [("WH", "FWH"), ("CGD", "STCG"), ("CIL", None)])
+@pytest.mark.parametrize("scope", ["alpaca"], indirect=True)
+def test_selected_paper_adapter_replays_extended_native_cash_to_the_durable_cursor(scope, kind, subtype):
+    conn, bound = scope
+    start = datetime.fromisoformat("2026-08-19T16:00:00+00:00")
+    conn.execute("UPDATE sentinel_account_binding SET established_at=%s WHERE id=1", (start,))
+    ordinary = _event(1, "3", kind=kind, activity_subtype=subtype, at=start.isoformat(), executed_at=start.isoformat())
+    replacement = _event(2, "2", kind=kind, activity_subtype=subtype, predecessor=ordinary,
+        settle_date="2026-08-20", at=start.isoformat(), executed_at=start.isoformat())
+    http = Httpx(routes={"/v2/account": {"id":ACCOUNT,"account_number":bound["account_id"],"created_at":"2026-08-01T00:00:00Z"},
+        "/v2beta1/events/activities":Response(text=sse(ordinary,replacement))})
+    adapter = AssetIdAlpacaExecutionBroker(api_key="fixture",secret_key="fixture",base_url=PAPER,http_provider=lambda:http)
+    state = asyncio.run(broker_cash.ingest_account_cash(conn, **bound, broker_adapter=adapter, through=start+timedelta(days=1)))
+    conn.commit()
+    assert state.balance_total == 2 and state.last_event_id == replacement["event_id"]
+    assert broker_cash.load_activity_state(conn, **bound) == state
+    assert len(broker_cash.capture_activity_membership(conn, activity_state=state)) == 3
+    revisions.verify_restored(conn, **bound, expected_commitment=state.cash_revision_commitment)
+
+
+@pytest.mark.parametrize("scope", ["alpaca-live"], indirect=True)
+def test_restored_extended_receipt_cannot_enable_live(scope):
+    import json
+    conn, bound = scope
+    before = _event(1, "1", kind="WH")
+    after = _event(2, "0", kind="WH", predecessor=before)
+    revision = revisions.decode(before, after, native_account_uuid=ACCOUNT, version=2)
+    namespace = revisions._namespace(**bound)
+    receipt = revisions._record(revision, native_account_uuid=ACCOUNT)
+    for key, payload in (("native:" + after["ref_id"], receipt),
+                         ("consumed:" + before["ref_id"], {"successor":after["ref_id"]})):
+        conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) VALUES(%s,%s,%s::jsonb)",
+            (namespace + key, DAY, json.dumps(payload)))
+    with pytest.raises(revisions.CashRevisionRefused, match="PAPER only"):
+        revisions.verify_restored(conn, **bound, expected_commitment=revisions.commitment(conn, **bound))

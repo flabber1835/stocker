@@ -2202,7 +2202,7 @@ class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
                                 continue
                         if cash_revision_candidates is not None and self.financial_activity_sse:
                             from sentinel.execution.alpaca_cash_amendments import is_revision_candidate
-                            if is_revision_candidate(event):
+                            if is_revision_candidate(event, version=2 if self.broker_namespace == "alpaca" else 1):
                                 cash_revision_candidates.append(event)
                                 continue
                         identity = contract.BrokerAccountIdentity(account.broker, account.account_id, {"id": account_uuid})
@@ -2254,7 +2254,8 @@ class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
                 if by_ref.get(event["ref_id"]) != event or event["previous_id"] not in by_ref:
                     raise cash_amendments.CashRevisionRefused("bounded replay lacks the exact native cash predecessor")
                 revisions.append(cash_amendments.decode(
-                    by_ref[event["previous_id"]], event, native_account_uuid=account.raw["id"]))
+                    by_ref[event["previous_id"]], event, native_account_uuid=account.raw["id"],
+                    version=2 if self.broker_namespace == "alpaca" else 1))
             except cash_amendments.CashRevisionRefused as exc:
                 raise ActivityCorrectionRequiresRecovery(
                     f"Activity SSE cash correction/bust requires native recovery: {exc}",
@@ -2329,12 +2330,12 @@ class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
                     "unrecognized Activity SSE cash/economic type "
                     f"{activity_type!r}")
             leg_type = (activity_type, activity_subtype)
-            if leg_type in _CONSIDERATION_LEGS:
-                amount = _consideration_cash_amount(
-                    event, cash_allowed=_CONSIDERATION_LEGS[leg_type])
-            elif event.get("net_amount") is None:
+            if event.get("net_amount") is None:
+                from sentinel.execution.alpaca_custody import candidate as custody_candidate
                 cash_amount_required = (
-                    activity_type in (
+                    leg_type in _CONSIDERATION_LEGS
+                    or (self.financial_activity_sse and self.broker_namespace == "alpaca" and custody_candidate(event))
+                    or activity_type in (
                         broker_cash.EXTERNAL_ACTIVITY_TYPES
                         | frozenset({
                             "FEE", "CFEE", "INT", "INTNRA", "INTTW",
@@ -2347,11 +2348,17 @@ class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
                         and (activity_subtype.endswith("CMA")
                              or activity_subtype == "DIV.CDIV")))
                 if cash_amount_required:
+                    if self.financial_activity_sse and self.broker_namespace == "alpaca":
+                        from sentinel.execution.evidence import BrokerEvidencePending
+                        raise BrokerEvidencePending("CASH_AMOUNT_PENDING", reference=event["ref_id"])
                     raise MalformedBrokerPayload(
                         "Activity SSE cash event "
                         f"{event.get('event_id')} ({activity_type}) "
                         "omitted net_amount")
                 continue
+            elif leg_type in _CONSIDERATION_LEGS:
+                amount = _consideration_cash_amount(
+                    event, cash_allowed=_CONSIDERATION_LEGS[leg_type])
             else:
                 amount = _required_dec(
                     event["net_amount"],

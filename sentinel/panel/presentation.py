@@ -1667,7 +1667,8 @@ def dashboard_health(panel) -> dict:
     if activation_wait is not None:
         boundaries.append(activation_wait.valid_until)
         if status == 'warn' and review is not None:
-            label = 'Installed · Waiting for the Alpaca fee to post'
+            from sentinel.paper_fee_wait_protocol import WAIT_LABELS
+            label = 'Installed · ' + WAIT_LABELS.get(activation_wait.reason, 'Waiting for Alpaca evidence')
             plan_readiness = 'pending'
     if (cycle is not None and cycle.recovery is not None
             and cycle.recovery.phase == 'NATIVE_FEE_POSTING' and cycle.recovery.active(panel.now)):

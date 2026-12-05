@@ -590,7 +590,10 @@ def load_activity_state(conn, *, broker: str,
                     or commitment(conn, broker=broker, account_id=account_id) != cash_revision_commitment):
                 raise BrokerCashAuthorityRefused('cash revision evidence disagrees with the activity cursor')
         if stock_merger_proof is not None and (not isinstance(stock_merger_proof, dict)
-                or set(stock_merger_proof) != {'native_account_id', 'sha256'}
+                or not (set(stock_merger_proof) == {'native_account_id', 'sha256'}
+                    or set(stock_merger_proof) == {'native_account_id', 'sha256', 'version'}
+                    and type(stock_merger_proof.get('version')) is int
+                    and stock_merger_proof['version'] == 2 and broker == 'alpaca')
                 or not _valid_digest(stock_merger_proof['sha256'])):
             raise BrokerCashAuthorityRefused('invalid native stock-merger proof')
         state['kind'] = 'broker-cash-activity/v4' if 'posting_kinds' in state else 'broker-cash-activity/v3'
@@ -842,7 +845,8 @@ async def _ingest_account_cash(
         activity_kwargs["since_event_id"] = prior.last_event_id
     batch = await broker_adapter.account_cash_activities(**activity_kwargs)
     if (isinstance(batch, BrokerCashActivityBatch) and batch.native_account is not None
-            and financial_sse and prior is not None and prior.stock_merger_proof is None
+            and financial_sse and prior is not None and (prior.stock_merger_proof is None
+                or broker == 'alpaca' and prior.stock_merger_proof.get('version') != 2)
             and 'since_event_id' in activity_kwargs):
         # A prior cash-only cursor did not retain security legs. Reuse the
         # complete owned-account read once and verify its old cash coverage.

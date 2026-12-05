@@ -25,7 +25,8 @@ def test_idle_repairs_preserve_installed_source_and_every_prior_history():
     assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
     retained = {key:value for key,value in profile['retained_predecessors'].items()
-                if key not in {BASE, IDLE_RELEASE, 'e4ce75c6ea405d54bec7baf9171a5399c5bc0959'}}
+                if key not in {BASE, IDLE_RELEASE, 'e4ce75c6ea405d54bec7baf9171a5399c5bc0959',
+                               basis.ALPACA_EVIDENCE_PREDECESSOR_REVISION}}
     assert len(retained) == 135 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == '1735430038d68c27dcff58901e57ab5d55414b8feee1c4018a29b9d2ecc80b77'
@@ -56,10 +57,12 @@ def test_complete_close_repairs_keep_every_previous_inventory_and_economic_ident
     profile = basis._profile()
     previous = profile['retained_predecessors'][CLOSE_BASE]['files']
     current = admission._source_files(basis.PROFILE.parent)
-    assert len(previous) == len(current) == 542
-    assert {name for name in current if current[name] != previous[name]} == CLOSE_CHANGED
+    released = profile['retained_predecessors'][basis.ALPACA_EVIDENCE_PREDECESSOR_REVISION]['files']
+    assert basis.predecessor_view(current, previous=released) == released
+    assert len(previous) == len(released) == 542
+    assert {name for name in released if released[name] != previous[name]} == CLOSE_CHANGED
     assert basis.predecessor_view(current,previous=previous) == previous
-    retained = {key:value for key,value in profile['retained_predecessors'].items() if key != CLOSE_BASE}
+    retained = {key:value for key,value in profile['retained_predecessors'].items() if key not in {CLOSE_BASE, basis.ALPACA_EVIDENCE_PREDECESSOR_REVISION}}
     assert len(retained) == 137 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained,sort_keys=True,separators=(',',':')).encode()
     assert hashlib.sha256(raw).hexdigest() == '981952496c267ce82603b455026136b302f41c9382830139009cda80148a3a0d'

@@ -995,6 +995,13 @@ that stability alone does not supply missing provider authority.
 
 ### 5.4 Activity SSE has separate economic and replay identities
 
+The selected asset-ID PAPER adapter's accepted current-account scope is defined
+in [current PAPER cash](paper-current-cash-transition.md). The candidate-only
+claims below describe older/unqualified adapter profiles, not permission to
+disable the selected stream's ordinary guards. [The evidence lifecycle](alpaca-evidence-lifecycle.md)
+extends bounded PAPER source waits and explicitly versioned recovery without
+promoting historical cash finality, LIVE permissions or strategy state.
+
 The current Alpaca Trading/Paper adapter does **not** advertise account-cash
 activity authority. Alpaca's [Trading SSE reference](https://docs.alpaca.markets/us/reference/subscribetoactivitiessse)
 documents the paper endpoint. Endpoint existence does not establish accepted
@@ -1085,7 +1092,10 @@ Cash journals (`JNLC`, including the legacy `JNL` spelling) cross the owned
 account boundary and are external capital, never strategy income. Securities
 journals/transfers (`JNLS`/`ACATS`/`FOPT`) are refused until an in-kind-flow valuation
 and time-weighting contract exists. A known cash-impact event without
-`net_amount` is malformed financial evidence rather than an ignorable event.
+`net_amount` is never ignorable or zero. Unqualified adapters retain malformed
+evidence refusal. The qualified owned PAPER stream may report a typed, finite
+source-field wait under the original activation/execution deadline; the whole
+unaccepted batch and cursor remain unpublished.
 
 Terminal fill recovery does not yet own an independent durable event cursor.
 Consequently its bounded recovery read traverses the complete available

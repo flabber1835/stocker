@@ -164,10 +164,11 @@ def _import_fingerprint(order):
     result = subprocess.run(
         [sys.executable, "-c", script],
         cwd=TEST_ROOT,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
+    assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 

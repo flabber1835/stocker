@@ -5,6 +5,8 @@ import json
 import sqlite3
 from contextlib import closing, ExitStack
 
+from sentinel.execution.evidence import BrokerEvidencePending
+
 
 class UniqueReferences:
     """Retain small histories in memory, spill a larger stream to a private temporary DB."""
@@ -38,15 +40,22 @@ class UniqueReferences:
         return self._spill.execute("INSERT OR IGNORE INTO refs VALUES (?)", (ref,)).rowcount == 1
 
 
+MAX_FRAME_CHARS = 256 * 1024
+
+
 async def events(lines, *, malformed):
     """Yield a single validated JSON envelope per SSE frame, including the final frame."""
     data = []
+    characters = 0
     async for raw in lines:
         line = raw.rstrip("\r")
         if line.startswith(":"):
             if "dropped" in line.lower() or "internal server error" in line.lower():
-                raise malformed("Activity SSE reported message loss/server failure; history is not complete")
+                raise BrokerEvidencePending("ACTIVITY_STREAM_INTERRUPTED")
         elif line.startswith("data:"):
+            characters += len(line) - 5
+            if characters > MAX_FRAME_CHARS:
+                raise malformed("Activity SSE data frame exceeds its bound")
             data.append(line[5:].lstrip())
         elif line.startswith(("event:", "id:", "retry:")):
             continue
@@ -55,6 +64,7 @@ async def events(lines, *, malformed):
         elif data:
             yield _decode(data, malformed)
             data.clear()
+            characters = 0
     if data:
         yield _decode(data, malformed)
 
