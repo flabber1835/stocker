@@ -84,6 +84,45 @@ incident under the existing continuity policy.
 
 ## Qualification and release
 
+### Compose the authenticated wait before classifying work (2026-12-05)
+
+The deployed worker now publishes a valid scheduler observation. The complete
+display path exposed two additional integration requirements. Attach that
+authenticated observation before deriving pending-adoption recovery, including
+publication, HTTP resampling and the exact-view acknowledgment guard. Use the
+same order at every boundary; a later attachment cannot repair a recovery
+projection already computed without its prerequisite. Keep the original
+financial row statuses and all original clocks.
+
+A clean current broker observation may carry the exact same native cash retry
+metadata as its planless cycle. Recognize it only for the fresh authenticated cash
+wait, identical cycle recovery, current complete RUNNING broker evidence, zero
+working orders and uncertain commands, and the independently healthy account, leader,
+authority, input, backup and notification checks. Do not remove the raw broker
+recovery metadata or generalize the ordinary reconciliation predicate. Preserve
+the all-plan journal's nonterminal count: an explicitly unsent PLANNED record
+is distinct from working or indeterminate transport, and the existing native
+reconciliation and retained-plan negative-command proof remain authoritative.
+
+While the existing scheduler executes that retry, observe its original finite
+read-only preflight callback through the current control/account binding, live
+leader fence and service callback deadline. An adopted older planless cycle
+also needs its current-generation adoption event; its originating certificate
+and generation remain immutable. Require the authenticated current cash wait
+and exact typed pending diagnostic. This display-only reader must not loosen
+the shared execution callback authority query. Present the running invocation
+through the existing bounded preflight-work classification; its callback
+deadline can only tighten the original next-open ceiling. Preserve the saved
+retry wake and require its preceding failure time to predate that wake.
+
+Qualify the actual producer shapes through composition, current HTTP display
+and the supported acknowledgment guard, including the interval inside a real
+owned callback and subsequent native retries. Missing or stale cash proof,
+unmatched recovery metadata, foreign/adoption-free control, lost fences,
+expired callbacks, uncertain commands and independent faults must still refuse
+the healthy-work classification. Execute falsifiers for observation ordering,
+exact broker recovery and current callback ownership.
+
 ### Deployed proof storage and authority renewal (2026-12-05)
 
 The first qualified deployment exposed an I/O boundary: the normal automation

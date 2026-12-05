@@ -211,6 +211,31 @@ def _current_reconciliation_usable(panel) -> bool:
             and _row_boundary(row) is not None)
 
 
+def _native_cash_reconciliation_usable(panel) -> bool:
+    """A fresh clean broker read can carry its exact planless cash retry."""
+    broker, cycle = panel.row('broker'), panel.row('automation_cycle')
+    wait = current_scheduler_cash_wait(panel)
+    return (wait is not None and cycle is not None and cycle.recovery is not None
+            and cycle.recovery.phase in {'NATIVE_CASH_AMOUNT', 'AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY'}
+            and broker is not None and _current_health_fact(panel, 'broker')
+            and broker.required_current is True and broker.recovery == cycle.recovery
+            and _row_boundary(broker) is not None
+            and broker.broker_working_orders == 0
+            and type(broker.broker_active_commands) is int and broker.broker_active_commands >= 0
+            and broker.broker_uncertain_commands == 0
+            and _aware(cycle.as_of) and broker.as_of <= panel.now and cycle.as_of <= panel.now
+            and (cycle.recovery.phase == 'NATIVE_CASH_AMOUNT' or _cash_callback_step(panel, cycle)))
+
+
+def _cash_callback_step(panel, cycle) -> bool:
+    from sentinel.panel.delivery import row_current
+    step = panel.row('automation_step_data')
+    return (step is not None and step.status == step.effective_status(panel.now) == 'warn'
+            and step.required_current and row_current(panel, step)
+            and step.recovery == cycle.recovery and step.operational_fact == cycle.operational_fact
+            and step.as_of == cycle.as_of)
+
+
 def _paper_check_normal(panel, row: Row | None) -> bool:
     from sentinel.panel.model import checking_paper_row
     return checking_paper_row(row,now=panel.now)
@@ -629,6 +654,10 @@ def _unadopted_preparation_fact(panel, *, phase='AUTOMATION_PREPARING', session=
     if (phase == 'AUTOMATION_PREPARING' and cycle is not None and cycle.recovery is not None
             and cycle.recovery.phase == 'NATIVE_CASH_AMOUNT'):
         phase = 'NATIVE_CASH_AMOUNT'
+    elif (phase == 'AUTOMATION_PREPARING' and cycle is not None and cycle.recovery is not None
+            and cycle.recovery.phase == 'AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY'
+            and _native_cash_reconciliation_usable(panel)):
+        phase = cycle.recovery.phase
     fact = row.operational_fact if row is not None else None
     return (row is not None and row.status == 'warn' and row.required_current
             and (row.recovery is None or row.recovery.phase == 'PLANLESS_EXPOSURE_ADOPTION'
@@ -677,7 +706,9 @@ def _deferred_adoption_boundary(panel, row: Row | None, *, prepare_witness=None)
                         'NATIVE_CASH_AMOUNT'}
             or not _workflow(cycle, 'RETRY_WAIT') or type(recovery.attempt) is not int
             or recovery.attempt < 1 or not _aware(recovery.next_attempt_at)
-            or not cycle.as_of < recovery.next_attempt_at <= recovery.deadline
+            or not (cycle.as_of < recovery.next_attempt_at <= recovery.deadline
+                    or preflight and _native_cash_reconciliation_usable(panel)
+                    and recovery.next_attempt_at <= cycle.as_of < recovery.deadline)
             or not preflight and panel.now >= recovery.next_attempt_at):
         return None
     from sentinel.feed import calendar
@@ -831,7 +862,8 @@ def _preparing_work_normal(panel) -> bool:
     if cycle.as_of < closed:
         return False
     preflight = cycle.recovery.phase in _PREFLIGHT_STEPS
-    if preflight and not _preflight_refresh_owned(panel, cycle, session, opened):
+    if preflight and not (_native_cash_reconciliation_usable(panel)
+                          or _preflight_refresh_owned(panel, cycle, session, opened)):
         return False
     if (cycle.recovery.phase in {'AUTOMATION_REFRESHING_DATA', 'AUTOMATION_PREPARING'}
             and cycle.recovery.deadline != opened):
@@ -860,7 +892,8 @@ def _preparing_work_normal(panel) -> bool:
     notifications = panel.row('automation_alerts')
     return (_enabled_policy(panel.row('automation'))
             and panel.row('alpaca_account').can_show_paper_account(panel.now)
-            and (preflight or _current_reconciliation_usable(panel))
+            and (preflight or _current_reconciliation_usable(panel)
+                 or _native_cash_reconciliation_usable(panel))
             and notifications is not None and notifications.effective_status(panel.now) in {'ok', 'warn'}
             and not notifications.is_future(panel.now) and not notifications.is_stale(panel.now))
 
@@ -1017,6 +1050,10 @@ def preparation_stage(panel) -> str | None:
     if _post_activation_completion_normal(panel):
         return 'Waiting for next decision · today’s run recorded'
     cycle = panel.row('automation_cycle')
+    if (cycle is not None and cycle.recovery is not None
+            and cycle.recovery.phase in _PREFLIGHT_STEPS
+            and current_scheduler_cash_wait(panel) is not None and _preparing_work_normal(panel)):
+        return 'Checking paper account · Alpaca cash amount pending · affected trading blocked'
     if (cycle is not None and cycle.recovery is not None
             and cycle.recovery.phase == 'NATIVE_CASH_AMOUNT'
             and _preparing_work_normal(panel)):

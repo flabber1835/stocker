@@ -161,10 +161,14 @@ def _with_activation_fee_wait(conn, panel, *, now, state_dir=None):
     if not panel.local_paper_mode:
         return panel
     wait = activation_fee_wait.read_owned(conn, now=now, state_dir=state_dir)
-    return replace(panel, activation_fee_wait=(ActivationFeeWaitDisplay(
+    current = replace(panel, activation_fee_wait=(ActivationFeeWaitDisplay(
         wait.decision_session, wait.observed_at, wait.valid_until,
         getattr(wait, 'reason', 'FEE_POSTING_PENDING'),
         getattr(wait, 'scheduler_owned', False)) if wait is not None else None))
+    if wait is not None and getattr(wait, 'scheduler_owned', False):
+        from sentinel.panel.presentation import project_planless_exposure
+        return project_planless_exposure(current)
+    return current
 
 
 def _replace_financial_source_errors(panel, refreshed):

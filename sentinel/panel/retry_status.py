@@ -117,18 +117,37 @@ def _native_cash_amount_retry(cycle: Mapping) -> RecoveryEvidence:
     refused = RecoveryEvidence(phase='NATIVE_CASH_AMOUNT', automatic=False, operator_required=True)
     kind = NativeCashAmountWait
     phase = cycle.get('retry_phase')
+    callback = cycle.get('observation_callback')
+    native_pending = (cycle.get('failure_code') == kind.__name__
+                      and cycle.get('failure_detail') == 'CASH_AMOUNT_PENDING')
+    callback_running = (callback is not None and cycle.get('failure_code') is None
+                        and cycle.get('failure_detail') is None)
     stamps = tuple(cycle.get(key) for key in (
         'prepare_at', 'updated_at', 'next_wake_at', 'execution_open_at', 'execution_close_at'))
     attempt = _availability_attempt(cycle)
     if (cycle.get('state') != 'RETRY_WAIT' or phase not in {'PREFLIGHT_RECOVER', 'PREPARE'}
-            or cycle.get('failure_code') != kind.__name__
+            or not (callback_running if callback is not None else native_pending)
             or cycle.get('exception_type') != f'{kind.__module__}.{kind.__qualname__}'
             or cycle.get('availability_retry_unbounded') is not True
-            or cycle.get('failure_detail') != 'CASH_AMOUNT_PENDING'
             or cycle.get('plan_id') is not None or attempt is None
             or not all(_aware(stamp) for stamp in stamps)):
         return refused
     prepared, updated, wake, opened, closed = stamps
+    if callback is not None:
+        try:
+            failed = cycle.get('latest_failure_at') or cycle.get('diagnostic', {}).get('latest_failure_at')
+            failed = datetime.fromisoformat(failed) if isinstance(failed, str) else failed
+            started, deadline = callback['started_at'], callback['deadline']
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return refused
+        if (phase != 'PREFLIGHT_RECOVER' or not all(_aware(stamp) for stamp in (failed, started, deadline))
+                or not prepared <= failed < wake <= started < deadline
+                or not failed <= updated <= started < opened
+                or _retry_session_window(cycle) != (opened, closed)):
+            return refused
+        return RecoveryEvidence(phase='AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY', automatic=True,
+            attempt=attempt, next_attempt_at=wake,
+            deadline=min(deadline, opened-timedelta(microseconds=1)))
     if (not prepared <= updated < wake < opened
             or _retry_session_window(cycle) != (opened, closed)):
         return refused
@@ -253,7 +272,10 @@ def _native_fee_posting_retry(cycle: Mapping, diagnostic: Mapping) -> RecoveryEv
 
 
 def availability_label(cycle: Mapping, recovery: RecoveryEvidence) -> str:
-    if recovery.phase == 'NATIVE_CASH_AMOUNT':
+    if (recovery.phase == 'AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY'
+            and cycle.get('exception_type') == f'{NativeCashAmountWait.__module__}.{NativeCashAmountWait.__qualname__}'):
+        state = 'CHECKING PAPER ACCOUNT · ALPACA CASH AMOUNT PENDING · AFFECTED TRADING BLOCKED'
+    elif recovery.phase == 'NATIVE_CASH_AMOUNT':
         state = 'WAITING FOR ALPACA CASH AMOUNT · AFFECTED TRADING BLOCKED'
     elif recovery.phase == 'NATIVE_FEE_POSTING':
         state = 'WAITING FOR FEE TO POST'

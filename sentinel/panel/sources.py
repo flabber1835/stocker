@@ -1455,6 +1455,12 @@ def _latest_automation_cycle(conn, *, generation: int | None = None) -> dict | N
                 failure_code == "PreflightPublicationPinUnavailable"
                 or plan_id and not failure_code and not failure_detail and value["retry_phase"] == "RECOVER"))):
         value["observation_callback"] = _broker_callback(conn, str(cycle_id), str(state))
+    if (str(state) == 'RETRY_WAIT' and plan_id is None
+            and failure_code is None and failure_detail is None
+            and value['exception_type'] == 'sentinel.automation.model.NativeCashAmountWait'
+            and value['retry_phase'] == 'PREFLIGHT_RECOVER'):
+        from sentinel.panel.cash_retry_callback import read_owned
+        value['observation_callback'] = read_owned(conn, str(cycle_id))
     if str(state) == "DISCOVERED":
         callback = _observation_recovery(value)
         if callback is not None:
@@ -1641,7 +1647,8 @@ def _observation_recovery(
     retry = _cycle_recovery(
         cycle, phases=("PREFLIGHT_RECOVER", "RECOVER", "EXECUTE"))
     if retry is not None:
-        if retry.phase == 'AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY':
+        if (retry.phase == 'AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY'
+                and (cycle or {}).get('exception_type') != 'sentinel.automation.model.NativeCashAmountWait'):
             return replace(retry, phase='BROKER_PREFLIGHT_REFRESH')
         return retry
     callback = (cycle or {}).get("observation_callback")
