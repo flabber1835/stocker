@@ -17,7 +17,7 @@ import time
 import uuid
 
 from sentinel import supervisor_io
-from sentinel.panel import operational_schema as schema, projection_worker, presentation
+from sentinel.panel import operational_schema as schema, projection_worker
 from sentinel.panel.verification_health import OPERATIONAL_HEARTBEAT
 
 DEADLINE_SECONDS = 20
@@ -163,8 +163,7 @@ def _with_activation_fee_wait(conn, panel, *, now, state_dir=None):
     wait = activation_fee_wait.read_owned(conn, now=now, state_dir=state_dir)
     return replace(panel, activation_fee_wait=(ActivationFeeWaitDisplay(
         wait.decision_session, wait.observed_at, wait.valid_until,
-        getattr(wait, 'reason', 'FEE_POSTING_PENDING'),
-        getattr(wait, 'scheduler_owned', False)) if wait is not None else None))
+        getattr(wait, 'reason', 'FEE_POSTING_PENDING')) if wait is not None else None))
 
 
 def _replace_financial_source_errors(panel, refreshed):
@@ -692,7 +691,7 @@ def read(database_url, *, display=False):
             ack_view = postclose_feed_wait.project_panel(value.panel, now=now,
                 subject=current_basis.get('native', {}).get('SHADOW'))
             ack_view = _with_activation_fee_wait(conn, ack_view, now=now)
-            if presentation.current_activation_fee_wait(ack_view) is None:
+            if ack_view.activation_fee_wait is None:
                 acknowledged = review.acknowledged_view_owned(conn, ack_view, now)
                 if acknowledged is not None:
                     current_review = acknowledged
@@ -840,13 +839,12 @@ def guard_acknowledgement(conn, panel, database_url):
     lock_inputs(conn)
     conn.execute('SELECT id FROM sentinel_automation_lease WHERE id=1 FOR SHARE').fetchone()
     now = review.store.database_now(conn)
-    if presentation.current_activation_fee_wait(_with_activation_fee_wait(conn, panel, now=now)) is not None:
+    if _with_activation_fee_wait(conn, panel, now=now).activation_fee_wait is not None:
         raise review.store.ReviewRefused('PAPER activation is still waiting for Alpaca')
     latest = snapshots.read_owned(conn, context_sha256=snapshots.context(conn, database_url),
                                   now=now, lock=True)
     latest_view = postclose_feed_wait.project_panel(latest.panel, now=latest.generated_at,
         subject=latest.panel.display_basis.get('native', {}).get('SHADOW'))
-    latest_view = _with_activation_fee_wait(conn, latest_view, now=now)
     if (latest.subjects != snapshots.subjects(conn, database_url)
             or latest.panel.operator_review != panel.operator_review
             or review.view_subject(latest_view) != review.view_subject(panel)):

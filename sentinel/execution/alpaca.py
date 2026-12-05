@@ -2298,6 +2298,7 @@ class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
             revised_refs = {revision.after.reference for revision in revisions}
         activities: list[broker_cash.BrokerCashActivity] = []
         last_ref: Optional[str] = None
+        omitted_fees: list[dict] = []
         security_transfers: list[dict] = []
         for event in events:
             if event["ref_id"] in revised_refs:
@@ -2349,6 +2350,9 @@ class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
                              or activity_subtype == "DIV.CDIV")))
                 if cash_amount_required:
                     if self.financial_activity_sse and self.broker_namespace == "alpaca":
+                        if activity_type == "FEE" and "net_amount" not in event:
+                            omitted_fees.append(event)
+                            continue
                         from sentinel.execution.evidence import BrokerEvidencePending
                         raise BrokerEvidencePending("CASH_AMOUNT_PENDING", reference=event["ref_id"])
                     raise MalformedBrokerPayload(
@@ -2417,6 +2421,10 @@ class FinancialGradeAlpacaExecutionBroker(OriginalAlpaca):
         )
         from sentinel.execution import trade_activity_window
         trade_activity_window.observe(batch=batch, after=since_event_id, events=events, decode=self._activity_execution_fill)
+        if omitted_fees:
+            from sentinel.execution.evidence import OmittedFeeAmountPending
+            raise OmittedFeeAmountPending(batch=batch, events=tuple(omitted_fees),
+                                         trades=tuple(event for event in events if event.get("activity_type") == "TRD"))
         return batch
 
     async def account_fill_interval_evidence(

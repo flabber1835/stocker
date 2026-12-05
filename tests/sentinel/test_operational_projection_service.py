@@ -21,6 +21,7 @@ from tests.support.panel_composition import compose_and_publish, isolate_storage
 @pytest.fixture
 def operational(conn, monkeypatch, tmp_path):
     isolate_storage(tmp_path, monkeypatch)
+    monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'operational-heartbeat')
     monkeypatch.setenv('SENTINEL_PUBLICATION_RECEIPT_KEY', 'private-qualification-'+'x'*40)
     monkeypatch.setenv('SENTINEL_REVIEWED_DEPLOYMENT_MODE', 'shadow')
     monkeypatch.setenv('ALPACA_BASE_URL', 'https://paper-api.alpaca.markets')

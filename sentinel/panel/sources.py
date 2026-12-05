@@ -2133,6 +2133,20 @@ def _runtime_verdict(conn) -> dict | None:
     return {"verdict": row[0], "checked_at": _utc(row[1]), "certificate_sha256": row[2]}
 
 
+def _inferred_fee_overview(conn, *, account_id):
+    if _selected_trading_endpoint().broker_namespace != 'alpaca':
+        return None
+    from sentinel.execution import broker_cash, omitted_fee_reconciliation as fees
+    proofs = fees.retained(conn, broker='alpaca', account_id=account_id)
+    if not proofs:
+        return None
+    broker_cash._native_cash_ledger(conn, broker='alpaca', account_id=account_id)
+    proof = max(proofs.values(), key=lambda item: item.accepted_at)
+    confirmation = fees._read(conn, f'{fees.CONFIRM_PREFIX}alpaca:{account_id}:{proof.native_event["ref_id"]}')
+    return model.InferredFeeOverview(debit=-proof.amount, business_day=proof.business_day,
+                                     recorded_at=proof.accepted_at, confirmed=confirmation is not None)
+
+
 def _cash_posting_overview(conn, *, account_id, now):
     from sentinel.paper.cash_postings import read_posting_status
 
@@ -2238,7 +2252,11 @@ def _operator_evidence_rows(
             cash_posting, posting_error = _read(
                 conn, lambda c: _cash_posting_overview(c, account_id=bound, now=account_observed_at),
                 STATEMENT_TIMEOUT_MS)
-        account_detail = account_error or binding_error or reservation_error or posting_error
+        inferred_fee = inference_error = None
+        if local and account is not None and bound and account.get('account_id') == bound:
+            inferred_fee, inference_error = _read(
+                conn, lambda c: _inferred_fee_overview(c, account_id=bound), STATEMENT_TIMEOUT_MS)
+        account_detail = account_error or binding_error or reservation_error or posting_error or inference_error
         account_recovery = _observation_recovery(cycle)
         if account_recovery is not None and account_recovery.phase == 'BROKER_PREFLIGHT_REFRESH':
             account_recovery = None
@@ -2271,7 +2289,7 @@ def _operator_evidence_rows(
             from sentinel.panel.overview_data import account_overview
             account_row = replace(account_row, paper_account=account_overview(
                 account, expected_account_id=bound, expected_broker=selected_broker,
-                cash_posting=cash_posting))
+                cash_posting=cash_posting, inferred_fee=inferred_fee))
 
         backup_error = base_error or restore_error or runtime_backup_error or maintenance_error
         backup_row = model.backup_restore_row(
@@ -3136,14 +3154,12 @@ def _scheduled_paper_mirror(conn, cycle, active_publication, frontier, mirror, *
         row = model.paper_reconciliation_row(state='HISTORICAL_READINESS_UNPROVED',
             cycle_state=cycle.get('state'),
             detail=history + 'current PAPER readiness is unproved')
-        if (cycle.get('state') in {'WAITING_OPEN', 'RETRY_WAIT', 'PREPARING', 'DISCOVERED'}
-                and str(cycle.get('decision_session')) == frontier):
+        if cycle.get('state') == 'WAITING_OPEN' and str(cycle.get('decision_session')) == frontier:
             from sentinel import activation_fee_wait
 
             now = datetime.now(timezone.utc)
             wait = activation_fee_wait.read_owned(conn, now=now)
             if (wait is not None and wait.decision_session.isoformat() == frontier
-                    and (cycle.get('state') == 'WAITING_OPEN' or getattr(wait, 'scheduler_owned', False))
                     and wait.observed_at <= now < wait.valid_until):
                 return replace(row, value='PAPER NOT VERIFIED · PENDING', status=model.PENDING,
                     as_of=wait.observed_at, valid_until=wait.valid_until, required_current=True,

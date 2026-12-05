@@ -79,7 +79,7 @@ def _dual_mutation_observation_or_refuse(result) -> BrokerObservation:
 async def _settled_account_evidence_bracket(
         *, conn, broker: ExecutionBroker, binding, expected_account: str,
         deployment, initial_result, actions, dual_mode: bool, clock,
-        allow_restrictions: bool = False, owned_sales=None):
+        allow_restrictions: bool = False, owned_sales=None, collect_activity: bool = True):
     """Bracket a second complete book read with stable account snapshots."""
     initial_observation = initial_result.observation
     if allow_restrictions:
@@ -122,6 +122,6 @@ async def _settled_account_evidence_bracket(
         raise PaperRetryableRefused(
             "account endpoint changed inside the order/position evidence "
             "bracket; re-observation is required")
-    activity = await _broker_cash_state_or_refuse(
-        conn, broker=broker, binding=binding, through=observed_at)
+    activity = (await _broker_cash_state_or_refuse(
+        conn, broker=broker, binding=binding, through=observed_at) if collect_activity else None)
     return confirmation, after, activity, started_at, observed_at

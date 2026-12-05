@@ -50,7 +50,6 @@ from sentinel.automation.model import (
     ExecuteResult,
     HumanInterventionRequired,
     LeaderPermit,
-    NativeCashAmountWait,
     NativeFeePostingWait,
     NonRetryableCallbackRefused,
     PermanentOperationalRefusal,
@@ -156,7 +155,6 @@ _CHILD_EXCEPTION_TYPES = {
         ClosingDataPending,
         DataIntegrityFailure,
         HumanInterventionRequired,
-        NativeCashAmountWait,
         NativeFeePostingWait,
         NonRetryableCallbackRefused,
         PermanentOperationalRefusal,
@@ -836,8 +834,6 @@ class AutomationService:
                 classified.get("publication_pin_attempt_count", classified["phase_attempt_count"]))
             retry_at = None if terminal else self._retry_at(now, retry_attempt)
             if retry_at is not None:
-                if type(exc) is NativeCashAmountWait:
-                    retry_at = min(retry_at, now+timedelta(seconds=120))
                 if type(exc) in (BackupProofBusy, ExecutionEntryBackupBusy):
                     retry_at = min(retry_at, now + timedelta(seconds=BUSY_RETRY_MAX_SECONDS))
                 retry_at = max(retry_at, now + timedelta(

@@ -148,6 +148,7 @@ from .targets import (
 from .reconciliation_evidence import _transport_observation_or_refuse as _clean_or_refuse
 
 from .finalization import _finalize_due_succeeded_cycle_or_refuse
+from .omitted_fee_reconciliation import FeeContext
 
 SIMPLIFIED_LDRC_STRATEGY_ID = "sentinel-concordance-simplified-ldrc"
 
@@ -670,7 +671,7 @@ async def prepare_paper_plan(*, conn, broker: ExecutionBroker, base_url: str,
                     informational_only=True)
                 activity_state = await _broker_cash_state_or_refuse(
                     conn, broker=broker, binding=binding,
-                    through=observation_time)
+                    through=observation_time, fee_context=FeeContext(rec, actions, dual_mode, clock))
                 posting_reserve = None
                 if fractional_cash:
                     rec, account, activity_state, posting_reserve = await cash_postings.prepare(
@@ -733,7 +734,7 @@ async def prepare_paper_plan(*, conn, broker: ExecutionBroker, base_url: str,
                     conn, binding=binding.to_dict(), through=through_date, account=account)
                 activity_state = await _broker_cash_state_or_refuse(
                     conn, broker=broker, binding=binding,
-                    through=observation_time)
+                    through=observation_time, fee_context=FeeContext(rec, actions, dual_mode, clock))
                 _cash_authority_or_refuse(
                     conn, plan=existing_plan, deployment=binding.identity,
                     account=account, observation=observation,
@@ -812,7 +813,7 @@ async def prepare_paper_plan(*, conn, broker: ExecutionBroker, base_url: str,
             _account_or_refuse(account, binding, expected_account)
             activity_state = await _broker_cash_state_or_refuse(
                 conn, broker=broker, binding=binding,
-                through=account_observed_at)
+                through=account_observed_at, fee_context=FeeContext(rec, actions, dual_mode, clock))
             carried_postings = {}
             prepared_retirement = None
             if retirement_request is not None:

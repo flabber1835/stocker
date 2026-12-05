@@ -56,7 +56,7 @@ def shadow_slots(wealth):
     return projected
 
 
-def account_overview(account, *, expected_account_id, expected_broker='alpaca', cash_posting=None):
+def account_overview(account, *, expected_account_id, expected_broker='alpaca', cash_posting=None, inferred_fee=None):
     """Typed balance only after exact account matching; no shadow substitutions."""
     if not account or account.get('broker') != expected_broker or not expected_account_id:
         return None
@@ -65,7 +65,7 @@ def account_overview(account, *, expected_account_id, expected_broker='alpaca', 
     return model.PaperAccountOverview(
         account_id=account['account_id'], equity=account['equity'], cash=account['cash'],
         buying_power=account['buying_power'], observed_at=account['observed_at'],
-        cash_posting=cash_posting)
+        cash_posting=cash_posting, inferred_fee=inferred_fee)
 
 
 def order_outcomes(rows):

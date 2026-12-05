@@ -7,9 +7,7 @@ from pathlib import Path
 def predecessor(module, raw):
     # Reconstruct the verified pre-opening source for the older architecture
     # checks, including their original guard-removal tests.
-    raw = _before_reviewed_changes(module, raw, 'cash-scheduler-predecessor.json',
-        '074b6713dc99948a969589a7f814be22138aff00b60199f29a76084b7564a245',
-        '846f7b85b36ced98f5cf93c61ac91c07615fa7e0')
+    raw = cash_scheduler_predecessor(module, raw)
     raw = _before_reviewed_changes(module, raw, 'alpaca-evidence-predecessor.json',
         'cc21a4ae1f4adcfbbd5196e001e0ae95cd93741775613fca7795e180b9601279',
         '61d7b1776949ac86fa89dd49308e27a0dc870ad2')
@@ -38,6 +36,16 @@ def predecessor(module, raw):
     before = b"".join(lines)
     assert hashlib.sha256(before).hexdigest() == record["before"], "opening predecessor differs"
     return before
+
+
+def cash_scheduler_predecessor(module, raw):
+    """Keep the shadow-before-cash falsifier at its exact reviewed source."""
+    raw = _before_reviewed_changes(module, raw, 'omitted-fee-predecessor.json',
+        'ee08fb5ec6b511dbc4db75667b9a26d811600d07a494334bad0e2dc4ed0f6f26',
+        'c4f815c2ca0d4f11412b41cc84082412a323ecd6')
+    return _before_reviewed_changes(module, raw, 'cash-scheduler-predecessor.json',
+        '074b6713dc99948a969589a7f814be22138aff00b60199f29a76084b7564a245',
+        '846f7b85b36ced98f5cf93c61ac91c07615fa7e0')
 
 
 def six_area_predecessor(module, raw):

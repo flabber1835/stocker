@@ -1,7 +1,12 @@
 # Sentinel current operating contract
 
+[Executed PAPER fees with an omitted amount](paper-omitted-fee-reconciliation.md)
+replaces the missing-amount green-wait approach with a bounded, explicitly
+inferred account reconciliation policy. The replacement requires qualification
+and PR delivery before changing the installed release.
+
 [PAPER cash evidence and scheduler activation](paper-cash-evidence-scheduler.md)
-defines the shared guarded retry path for startup and ordinary operation.
+records the superseded missing-amount activation/green-wait approach.
 
 [Alpaca evidence lifecycle](alpaca-evidence-lifecycle.md) defines bounded pending
 evidence, replay, correction legs, restricted custody and scoped EOD observations.
