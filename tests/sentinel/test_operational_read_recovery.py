@@ -12,7 +12,8 @@ NOW=datetime(2031,4,21,20,tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
-def isolated_collection_stage():
+def isolated_collection_stage(monkeypatch, tmp_path):
+    monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'operational-heartbeat')
     token = producer._COLLECTION_STAGE.set('NOT_STARTED')
     try:
         yield
