@@ -197,6 +197,8 @@ async def _broker_cash_state_or_refuse(
     if not getattr(broker, "supports_account_cash_activities", False):
         return None
     from sentinel.execution.alpaca import ActivityCorrectionRequiresRecovery
+    from sentinel.execution.evidence import BrokerEvidencePending
+    from .model import NativeActivityPending
     try:
         from sentinel.execution.market_buy_policy import MarketBuyPolicy
         policy = MarketBuyPolicy.from_env()
@@ -206,6 +208,8 @@ async def _broker_cash_state_or_refuse(
             account_id=binding.broker_account_id, through=through, **options)
     except BrokerAuthorityRefused:
         raise
+    except BrokerEvidencePending as exc:
+        raise NativeActivityPending(exc.reason) from exc
     except (broker_cash.BrokerCashAuthorityRefused, MalformedBrokerEvidence,
             ActivityCorrectionRequiresRecovery) as exc:
         if (isinstance(exc, ActivityCorrectionRequiresRecovery) and exc.raw_event is not None

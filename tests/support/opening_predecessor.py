@@ -7,6 +7,9 @@ from pathlib import Path
 def predecessor(module, raw):
     # Reconstruct the verified pre-opening source for the older architecture
     # checks, including their original guard-removal tests.
+    raw = _before_reviewed_changes(module, raw, 'alpaca-evidence-predecessor.json',
+        'cc21a4ae1f4adcfbbd5196e001e0ae95cd93741775613fca7795e180b9601279',
+        '61d7b1776949ac86fa89dd49308e27a0dc870ad2')
     raw = six_area_predecessor(module, raw)
     raw = _before_reviewed_changes(module, raw, 'close-observation-predecessor.json',
         '66b74774d1cfd1c5a9ef34d795bf1c4c44d2dfba37c5cd0dee9e84e67c89a952',

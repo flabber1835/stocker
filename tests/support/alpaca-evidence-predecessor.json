@@ -1,0 +1,32 @@
+{
+  "modules": {
+    "paper/cash.py": {
+      "after": "b0622d24433de1b171f208f5907e5fefb9a11df8d66f46c5a4224754b35f6e17",
+      "before": "6b899b68ef67c2b8156bc5727b653482ba98e36e40f8baa0ef3ab00b1fd9c2a7",
+      "edits": [
+        [
+          199,
+          201,
+          ""
+        ],
+        [
+          210,
+          212,
+          ""
+        ]
+      ]
+    },
+    "paper/model.py": {
+      "after": "c84af004456a2d8f2aac8b7404d8a53f66cbb2f999b6c00b8b83249cc0e8e36f",
+      "before": "1ef950ecf2350878f3a192ff56da7319bbf0159e97fc8b72381ddd3219fc1c99",
+      "edits": [
+        [
+          51,
+          62,
+          ""
+        ]
+      ]
+    }
+  },
+  "predecessor": "61d7b1776949ac86fa89dd49308e27a0dc870ad2"
+}

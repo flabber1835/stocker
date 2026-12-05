@@ -249,7 +249,7 @@ async def _prepare_paper_plan(config: SentinelConfig, args) -> int:
     from sentinel import paper, schema
     from sentinel.automation_runtime import shadow_config_from_env
     from sentinel.feed import calendar, store as feed_store
-    from sentinel.paper.model import NativeFeePostingPending
+    from sentinel.paper.model import NativeActivityPending, NativeFeePostingPending
     from sentinel.paper_fee_wait_protocol import EXIT_NATIVE_FEE_WAIT, native_fee_wait_record
 
     if not config.database_url:
@@ -323,6 +323,31 @@ async def _prepare_paper_plan(config: SentinelConfig, args) -> int:
             conn=conn, broker=broker, base_url=config.base_url,
             through=args.through, expected_account=args.expect_account,
             warmup_sessions=args.warmup_sessions, activation_backup_retry=True, **dual_kwargs)
+    except NativeActivityPending as exc:
+        from sentinel.execution.guarded import BrokerAuthorityRefused
+        from sentinel.paper_fee_wait_protocol import preparation_wait_record
+        # Optional diagnostics run after releasing the failed writer transaction.
+        conn.rollback()
+        advisory = getattr(broker, "advisory_system_readiness", None)
+        if callable(advisory):
+            from datetime import date, datetime, timezone
+            try:
+                observed = await advisory(system_date=date.fromisoformat(str(args.through)),
+                    through=datetime.now(timezone.utc))
+            except BrokerAuthorityRefused as refusal:
+                return _paper_refused(refusal, activation_command="prepare-paper-plan")
+            except ValueError:
+                print("SENTINEL_READINESS_ADVISORY_UNAVAILABLE=SOURCE_CONFIGURATION_INVALID", file=sys.stderr)
+                observed = None
+            except RuntimeError:
+                print("SENTINEL_READINESS_ADVISORY_UNAVAILABLE=SOURCE_UNAVAILABLE", file=sys.stderr)
+                observed = None
+            if observed is not None:
+                print("SENTINEL_READINESS_ADVISORY=" + json.dumps(observed, sort_keys=True), file=sys.stderr)
+        if type(exc) is not NativeActivityPending:
+            return _paper_refused(exc)
+        print(preparation_wait_record(args.through, exc.reason))
+        return EXIT_NATIVE_FEE_WAIT
     except NativeFeePostingPending as exc:
         if type(exc) is not NativeFeePostingPending:
             return _paper_refused(exc)

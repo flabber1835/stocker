@@ -2318,7 +2318,7 @@ class AutonomousDeploy:
     def _require_native_fee_wait_authority(
             self, certificate_sha256: Optional[str], *, timeout: float,
             decision_session: Optional[str] = None, deadline: Optional[datetime] = None,
-            clear: bool = False, enabled: bool = False,
+            clear: bool = False, enabled: bool = False, refresh_display: bool = True,
     ) -> Optional[Mapping]:
         from sentinel_go_process import owned_command
 
@@ -2327,7 +2327,7 @@ from datetime import datetime
 import json, os, sys
 from sentinel import activation_fee_wait
 from sentinel.feed import store
-certificate, decision_session, deadline, operation = sys.argv[1:]
+certificate, decision_session, deadline, operation, wait_reason = sys.argv[1:]
 with store.connect(os.environ['SENTINEL_DATABASE_URL'],
         connect_timeout=3, statement_timeout_ms=5000) as conn:
     with conn.cursor() as cursor:
@@ -2343,10 +2343,10 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
         row = cursor.fetchone()
     if row is None:
         raise RuntimeError('fenced activation control or authority is missing')
-    if decision_session and row[:3] == (False, True, certificate):
+    if operation == 'observe' and decision_session and row[:3] == (False, True, certificate):
         try:
             activation_fee_wait.publish_owned(conn, decision_session=decision_session,
-                deadline=datetime.fromisoformat(deadline), certificate_sha256=certificate)
+                deadline=datetime.fromisoformat(deadline), certificate_sha256=certificate, reason=wait_reason)
         except (OSError, ValueError):
             print('Fee wait dashboard observation unavailable', file=sys.stderr)
     print(json.dumps(dict(enabled=row[0], killed=row[1], certificate_sha256=row[2],
@@ -2356,7 +2356,8 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
             "--profile", "authorized-cli", "run", "--rm", "-T", "--no-deps",
             "--entrypoint", "python", "sentinel-authorized-cli", "-c", code,
             certificate_sha256 or "", decision_session or "", deadline.isoformat() if deadline else "",
-            "clear" if clear else "observe"]
+            "clear" if clear else "observe" if refresh_display else "check",
+            getattr(self, "_preparation_wait_reason", "FEE_POSTING_PENDING")]
         with owned_command(command) as owner:
             result = self.runner.run(owner["command"], capture=True, timeout=timeout)
         if clear:
@@ -2476,10 +2477,11 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
                     if deadline:
                         self._native_fee_wait_seconds(deadline)
                     return _json_output(result, label="prepared paper plan"), deadline
-                if (stdout.splitlines() != [protocol.native_fee_wait_record(decision_session)]
-                        or protocol.NATIVE_FEE_WAIT_MARKER in stderr
-                        or any(line.lstrip().startswith("REFUSED:") for line in stderr.splitlines())):
-                    raise DeployRefused("native fee posting wait result is malformed")
+                try:
+                    self._preparation_wait_reason = protocol.parse_wait_record(
+                        stdout, stderr, decision_session=decision_session)
+                except ValueError as exc:
+                    raise DeployRefused("native fee posting wait result is malformed") from exc
                 if deadline is None:
                     reviewed = self.reviewed_validation
                     validation = getattr(reviewed, "validation", None)
@@ -2496,8 +2498,24 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
                         raise DeployRefused("native fee posting wait opening time is malformed") from exc
                     cutoff = min(exchange_open, _parse_validation_time(
                         validation.get("valid_until"), field="valid_until"))
+                    request_path = getattr(self, "activation_request_path", None)
+                    if request_path is not None:
+                        from sentinel_preparation_wait import retain_deadline
+                        try:
+                            cutoff = retain_deadline(request_path,
+                                installation_sha256=self.activation_request_installation_sha256,
+                                source_commit=self.commit, decision_session=decision_session, cutoff=cutoff)
+                        except (OSError, ValueError) as exc:
+                            raise DeployRefused("preparation wait lost its original durable cutoff") from exc
                     deadline = (cutoff, time.monotonic() + (cutoff - _utcnow()).total_seconds())
-                    self.phase("plan: waiting for Alpaca to post a native debit fee to account cash")
+                    self._native_fee_wait_seconds(deadline)
+                    self.phase("plan: " + protocol.WAIT_LABELS[self._preparation_wait_reason])
+                remaining = self._native_fee_wait_seconds(deadline)
+                self._require_activation_writers_stopped(timeout=min(15, remaining / 2))
+                witness_attempted = True
+                self._require_native_fee_wait_authority(
+                    certificate_sha256, timeout=min(30, remaining), decision_session=decision_session,
+                    deadline=min(deadline[0], _utcnow() + timedelta(seconds=remaining)))
                 time.sleep(min(60, self._native_fee_wait_seconds(deadline)))
                 remaining = self._native_fee_wait_seconds(deadline)
                 try:
@@ -2511,10 +2529,9 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
                 self._require_activation_writers_stopped(timeout=min(
                     15, self._native_fee_wait_seconds(deadline) / 2))
                 remaining = self._native_fee_wait_seconds(deadline)
-                witness_attempted = True
                 self._require_native_fee_wait_authority(
                     certificate_sha256, timeout=min(30, remaining), decision_session=decision_session,
-                    deadline=min(deadline[0], _utcnow() + timedelta(seconds=remaining)))
+                    deadline=min(deadline[0], _utcnow() + timedelta(seconds=remaining)), refresh_display=False)
         finally:
             if witness_attempted:
                 try:

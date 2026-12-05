@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[Alpaca evidence lifecycle](alpaca-evidence-lifecycle.md) defines bounded pending
+evidence, replay, correction legs, restricted custody and scoped EOD observations.
+The candidate requires PR review and separate installation/activation.
+
 [December 4 closing trace repairs](dec04-close-root-repairs.md) records queued
 publisher ownership proof, pre-snapshot metadata serialization, common read-only
 entry and bounded deferred subject rollover. Delivery is PR-only; installation

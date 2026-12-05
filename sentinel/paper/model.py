@@ -50,6 +50,17 @@ class PaperActivationRefused(BrokerAuthorityRefused):
 class PaperRetryableRefused(PaperActivationRefused):
     """Temporary readiness or settlement evidence is not yet usable."""
 
+class NativeActivityPending(PaperRetryableRefused):
+    """A typed read wait; no cash batch or activity cursor has been accepted."""
+
+    def __init__(self, reason):
+        from sentinel.execution.evidence import REASONS
+        if reason not in REASONS:
+            raise ValueError("unsupported native activity wait")
+        self.reason = reason
+        super().__init__(reason)
+
+
 class PaperDataIntegrityRefused(PaperActivationRefused):
     """Retained native fill evidence contradicts the execution contract."""
 

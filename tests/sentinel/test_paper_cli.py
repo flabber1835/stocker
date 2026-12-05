@@ -309,6 +309,53 @@ def test_prepare_reports_only_exact_native_fee_posting_wait(monkeypatch, capsys,
     assert conn.closed
 
 
+
+@pytest.mark.parametrize("reason", ["CASH_AMOUNT_PENDING", "ACTIVITY_STREAM_INTERRUPTED"])
+@pytest.mark.parametrize("advisory_case", ["absent", "pending", "invalid-config", "unavailable", "wrong-account"])
+def test_pending_source_releases_transaction_before_optional_diagnostics(monkeypatch, capsys, reason, advisory_case):
+    from sentinel.execution.guarded import BrokerAuthorityRefused
+    from sentinel.paper.model import NativeActivityPending
+    from sentinel.paper_fee_wait_protocol import EXIT_NATIVE_FEE_WAIT, preparation_wait_record
+
+    calls = []
+    conn = _wire_database(monkeypatch, calls)
+    conn.rollback = lambda: calls.append("rollback")
+    monkeypatch.setattr(paper, "build_security_resolver", lambda *_: object())
+    async def advisory(**kwargs):
+        assert calls[-1] == "rollback" and not conn.closed
+        calls.append("advisory")
+        assert kwargs["system_date"].isoformat() == "2026-08-12"
+        if advisory_case == "invalid-config":
+            raise ValueError("private configuration content")
+        if advisory_case == "unavailable":
+            raise RuntimeError("private transport details")
+        if advisory_case == "wrong-account":
+            raise BrokerAuthorityRefused("system event source differs from the owned PAPER account")
+        return {"authority":"ADVISORY_ONLY", "financial_ready":False, "status":"PENDING"}
+    broker = SimpleNamespace() if advisory_case == "absent" else SimpleNamespace(advisory_system_readiness=advisory)
+    monkeypatch.setattr(paper_cli, "build_execution_broker", lambda *_, **__: broker)
+    async def prepare(**_):
+        raise NativeActivityPending(reason)
+    monkeypatch.setattr(paper, "prepare_paper_plan", prepare)
+    args = SimpleNamespace(through="2026-08-12", warmup_sessions=252, expect_account="paper-123")
+    code = asyncio.run(paper_cli._prepare_paper_plan(_config(), args))
+    captured = capsys.readouterr()
+    assert conn.closed and "rollback" in calls
+    if advisory_case == "wrong-account":
+        assert code == cli.EXIT_NOT_ESTABLISHED and not captured.out
+        assert "REFUSED:" in captured.err
+    else:
+        assert code == EXIT_NATIVE_FEE_WAIT
+        assert captured.out == preparation_wait_record(args.through, reason) + "\n"
+        if advisory_case == "pending": assert "ADVISORY_ONLY" in captured.err
+        if advisory_case == "invalid-config":
+            assert "SOURCE_CONFIGURATION_INVALID" in captured.err
+            assert "private configuration content" not in captured.err
+        if advisory_case == "unavailable":
+            assert "SOURCE_UNAVAILABLE" in captured.err and "SOURCE_CONFIGURATION_INVALID" not in captured.err
+            assert "private transport details" not in captured.err
+
+
 def _cash_retirement_args():
     return cli.build_parser().parse_args([
         'prepare-paper-plan', '--through', '2026-11-06', '--expect-account', 'paper-123',

@@ -17,9 +17,11 @@ import psycopg
 from sentinel import local_paper, receipt_authentication
 from sentinel.feed import calendar
 from sentinel.trading_environment import TradingEndpoint, TradingEnvironment
+from sentinel.paper_fee_wait_protocol import FEE_POSTING_REASON, WAIT_LABELS
 
 
 SCHEMA = 'sentinel.activation-native-fee-wait/1'
+EVIDENCE_SCHEMA = 'sentinel.activation-evidence-wait/1'
 FILENAME = 'activation-native-fee-wait.json'
 FRESHNESS = timedelta(seconds=360)
 MAX_BYTES = 4096
@@ -42,6 +44,7 @@ class ActivationFeeWait:
     valid_until: datetime
     certificate_sha256: str
     control_generation: int
+    reason: str = FEE_POSTING_REASON
 
 
 def _target(state_dir):
@@ -54,7 +57,7 @@ def _canonical(value):
 
 
 def _sign(value):
-    return receipt_authentication.sign({'purpose': SCHEMA, 'activation_fee_wait': value})
+    return receipt_authentication.sign({'purpose': value['schema'], 'activation_fee_wait': value})
 
 
 def _utc(value):
@@ -135,8 +138,12 @@ def _read(target):
         raise ValueError('activation fee wait record exceeds its bound')
     envelope = json.loads(raw)
     if (not isinstance(envelope, dict) or set(envelope) != {'value', 'signature'}
-            or not isinstance(envelope['value'], dict) or set(envelope['value']) != _FIELDS
-            or envelope['value']['schema'] != SCHEMA or not isinstance(envelope['signature'], str)
+            or not isinstance(envelope['value'], dict)
+            or not (set(envelope['value']) == _FIELDS and envelope['value'].get('schema') == SCHEMA
+                    or set(envelope['value']) == _FIELDS | {'reason'}
+                    and envelope['value'].get('schema') == EVIDENCE_SCHEMA
+                    and isinstance(envelope['value'].get('reason'), str)
+                    and envelope['value']['reason'] in WAIT_LABELS) or not isinstance(envelope['signature'], str)
             or not _DIGEST.fullmatch(envelope['signature'])
             or raw != _canonical(envelope) or not hmac.compare_digest(envelope['signature'], _sign(envelope['value']))):
         raise ValueError('activation fee wait record is not authenticated')
@@ -149,22 +156,27 @@ def _read(target):
             or not isinstance(subject, str) or not _DIGEST.fullmatch(subject)):
         raise ValueError('activation fee wait identity is malformed')
     return ActivationFeeWait(_session(value['decision_session']), _utc(value['observed_at']),
-                             _utc(value['deadline']), _utc(value['valid_until']), certificate, generation), subject
+                             _utc(value['deadline']), _utc(value['valid_until']), certificate, generation,
+                             value.get('reason', FEE_POSTING_REASON)), subject
 
 
-def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=None, state_dir=None):
-    """Observe an exact typed fee wait from the existing activation owner."""
+def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=None, state_dir=None, reason=FEE_POSTING_REASON):
+    """Observe an exact typed preparation wait from the existing activation owner."""
     try:
         instant = _utc(now if now is not None else datetime.now(timezone.utc))
+        if not isinstance(reason, str) or reason not in WAIT_LABELS:
+            raise ValueError('unsupported activation evidence wait')
         session, cutoff = _session(decision_session), _utc(deadline)
         generation, subject = _subject(conn, session, certificate_sha256)
         wait = ActivationFeeWait(session, instant, cutoff, min(cutoff, instant + FRESHNESS),
-                                 certificate_sha256, generation)
+                                 certificate_sha256, generation, reason)
         if not _eligible(wait, instant):
             return None
         value = dict(schema=SCHEMA, decision_session=session.isoformat(), observed_at=instant.isoformat(),
                      deadline=cutoff.isoformat(), valid_until=wait.valid_until.isoformat(),
                      certificate_sha256=certificate_sha256, control_generation=generation, subject_sha256=subject)
+        if reason != FEE_POSTING_REASON:
+            value.update(schema=EVIDENCE_SCHEMA, reason=reason)
         raw = _canonical(dict(value=value, signature=_sign(value)))
         target = _target(state_dir)
         descriptor, name = tempfile.mkstemp(dir=target.parent, prefix='.activation-native-fee-')

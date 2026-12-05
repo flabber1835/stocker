@@ -362,7 +362,8 @@ def test_activity_sse_loss_comment_is_not_complete_history():
         "/v2beta1/events/activities": Response(
             text=": you are reading too slowly, dropped 12 messages\n"),
     })
-    with pytest.raises(MalformedBrokerPayload, match="message loss"):
+    from sentinel.execution.evidence import BrokerEvidencePending
+    with pytest.raises(BrokerEvidencePending, match="ACTIVITY_STREAM_INTERRUPTED"):
         run(broker.account_cash_activities(
             after=datetime(2026, 8, 19, 16, tzinfo=UTC),
             through=datetime(2026, 8, 19, 18, tzinfo=UTC)))

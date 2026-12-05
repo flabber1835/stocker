@@ -162,7 +162,8 @@ def _with_activation_fee_wait(conn, panel, *, now, state_dir=None):
         return panel
     wait = activation_fee_wait.read_owned(conn, now=now, state_dir=state_dir)
     return replace(panel, activation_fee_wait=(ActivationFeeWaitDisplay(
-        wait.decision_session, wait.observed_at, wait.valid_until) if wait is not None else None))
+        wait.decision_session, wait.observed_at, wait.valid_until,
+        getattr(wait, 'reason', 'FEE_POSTING_PENDING')) if wait is not None else None))
 
 
 def _replace_financial_source_errors(panel, refreshed):
