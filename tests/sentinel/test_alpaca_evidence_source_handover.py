@@ -18,7 +18,11 @@ def test_exact_installed_boundary_and_economic_identity_are_preserved():
     assert basis.ALPACA_EVIDENCE_PREDECESSOR_REVISION == BASE
     assert basis.RETAINED_PREDECESSORS[BASE] == (542, CLOSURE)
     assert len(old) == 542 and admission.source_closure(old) == CLOSURE
-    assert len(actual) == 545 and set(actual) - set(old) == ADDED
+    released = profile["retained_predecessors"][basis.CASH_SCHEDULER_PREDECESSOR_REVISION]["files"]
+    assert len(released) == 545 and set(released) - set(old) == ADDED
+    assert admission.source_closure(released) == basis.RETAINED_PREDECESSORS[
+        basis.CASH_SCHEDULER_PREDECESSOR_REVISION][1]
+    assert len(actual) == 546 and set(actual) - set(released) == {"panel/cash_retry_callback.py"}
     assert set(old) <= set(actual)
     assert actual == {**profile["candidate_files"], basis._SELF: hashlib.sha256(Path(basis.__file__).read_bytes()).hexdigest()}
     assert basis.predecessor_view(actual, previous=old) == old
@@ -26,7 +30,8 @@ def test_exact_installed_boundary_and_economic_identity_are_preserved():
     assert economic_manifest.identity(schema="sentinel.alpaca-evidence-proof/1")["sha256"] == ECONOMICS
 
 
-@pytest.mark.parametrize("name", sorted(ADDED | {"execution/alpaca_cash_amendments.py", "paper/cash.py"}))
+@pytest.mark.parametrize("name", sorted(ADDED | {"execution/alpaca_cash_amendments.py", "paper/cash.py",
+                                             "panel/cash_retry_callback.py"}))
 @pytest.mark.parametrize("damage", ["changed", "missing"])
 def test_new_or_adjacent_unsealed_source_cannot_borrow_installed_identity(name, damage):
     previous = basis._profile()["retained_predecessors"][BASE]["files"]
