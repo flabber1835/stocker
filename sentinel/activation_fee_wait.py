@@ -49,9 +49,18 @@ class ActivationFeeWait:
     scheduler_owned: bool = False
 
 
-def _target(state_dir):
-    return Path(state_dir if state_dir is not None else
-                os.environ.get('SENTINEL_STATE_DIR', '/var/lib/sentinel')) / FILENAME
+def _target(state_dir, *, scheduler_owned=False):
+    key, default = (('SENTINEL_CASH_WAIT_STATE_DIR', '/var/lib/sentinel-cash-wait')
+                    if scheduler_owned else ('SENTINEL_STATE_DIR', '/var/lib/sentinel'))
+    return Path(state_dir if state_dir is not None else os.environ.get(key, default)) / FILENAME
+
+
+def _targets(state_dir, scheduler_state_dir):
+    scheduler = _target(scheduler_state_dir, scheduler_owned=True)
+    fenced = _target(state_dir)
+    if scheduler == fenced:
+        raise ValueError('scheduler display evidence must have its own namespace')
+    return ((scheduler, True), (fenced, False))
 
 
 def _canonical(value):
@@ -214,7 +223,7 @@ def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=N
         if scheduler_owned:
             value.update(schema=SCHEDULER_SCHEMA, owner='SCHEDULER')
         raw = _canonical(dict(value=value, signature=_sign(value)))
-        target = _target(state_dir)
+        target = _target(state_dir, scheduler_owned=scheduler_owned)
         descriptor, name = tempfile.mkstemp(dir=target.parent, prefix='.activation-native-fee-')
         temporary = Path(name)
         try:
@@ -230,27 +239,38 @@ def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=N
         return None
 
 
-def read_owned(conn, *, now, state_dir=None) -> ActivationFeeWait | None:
+def read_owned(conn, *, now, state_dir=None, scheduler_state_dir=None) -> ActivationFeeWait | None:
     """Consume the same-subject display observation without awarding readiness."""
     try:
-        wait, subject = _read(_target(state_dir))
-        if (_eligible(wait, _utc(now)) and
-                _subject(conn, wait.decision_session, wait.certificate_sha256,
-                    scheduler_owned=wait.scheduler_owned) == (wait.control_generation, subject)):
-            return wait
-    except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
-        pass
+        targets = _targets(state_dir, scheduler_state_dir)
+    except ValueError:
+        return None
+    for target, scheduler_owned in targets:
+        try:
+            wait, subject = _read(target)
+            if (wait.scheduler_owned is scheduler_owned and _eligible(wait, _utc(now)) and
+                    _subject(conn, wait.decision_session, wait.certificate_sha256,
+                        scheduler_owned=scheduler_owned) == (wait.control_generation, subject)):
+                return wait
+        except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
+            pass
     return None
 
 
-def clear_owned(conn, *, decision_session, certificate_sha256, state_dir=None) -> None:
+def clear_owned(conn, *, decision_session, certificate_sha256, state_dir=None, scheduler_state_dir=None) -> None:
     """Withdraw this owner's marker after convergence or a terminal refusal."""
     try:
-        target = _target(state_dir)
-        wait, subject = _read(target)
-        if (wait.decision_session == _session(decision_session) and wait.certificate_sha256 == certificate_sha256
-                and _subject(conn, wait.decision_session, wait.certificate_sha256,
-                    scheduler_owned=wait.scheduler_owned) == (wait.control_generation, subject)):
-            target.unlink(missing_ok=True)
-    except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
-        pass
+        targets = _targets(state_dir, scheduler_state_dir)
+    except ValueError:
+        return
+    for target, scheduler_owned in targets:
+        try:
+            wait, subject = _read(target)
+            if (wait.scheduler_owned is scheduler_owned
+                    and wait.decision_session == _session(decision_session)
+                    and wait.certificate_sha256 == certificate_sha256
+                    and _subject(conn, wait.decision_session, wait.certificate_sha256,
+                        scheduler_owned=scheduler_owned) == (wait.control_generation, subject)):
+                target.unlink(missing_ok=True)
+        except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
+            pass

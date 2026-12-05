@@ -163,10 +163,12 @@ def test_pending_amount_runtime_publication_is_bound_to_the_actual_cycle(monkeyp
     connection = object()
     permit = SimpleNamespace(control_generation=8, holder_id='worker', fence_token=9)
     result = runtime._native_activity_wait(NativeActivityPending('CASH_AMOUNT_PENDING'),
-        conn=connection, cycle=cycle, permit=permit)
+        conn=connection, cycle=cycle, permit=permit, certificate_sha256='b'*64)
     assert type(result) is NativeCashAmountWait
+    assert published[0][1]['certificate_sha256'] == 'b'*64, 'current authority must own the new observation'
+    assert cycle.certificate_sha256 == 'a'*64
     assert published == [(connection, dict(decision_session=cycle.decision_session, deadline=OPEN,
-        certificate_sha256=cycle.certificate_sha256, reason='CASH_AMOUNT_PENDING', scheduler_owned=True,
+        certificate_sha256='b'*64, reason='CASH_AMOUNT_PENDING', scheduler_owned=True,
         scheduler_owner=(8, 'worker', 9)))]
 
 
@@ -181,7 +183,7 @@ def test_already_active_plan_bound_cash_wait_preserves_regular_retry(monkeypatch
         execution_open_at=OPEN, certificate_sha256='a'*64)
     permit = SimpleNamespace(control_generation=8, holder_id='worker', fence_token=9)
     result = runtime._native_activity_wait(NativeActivityPending('CASH_AMOUNT_PENDING'),
-        conn=object(), cycle=cycle, permit=permit)
+        conn=object(), cycle=cycle, permit=permit, certificate_sha256='b'*64)
     assert type(result) is TransientInfrastructureFailure
 
 
@@ -197,6 +199,20 @@ def test_plan_bound_cash_type_guard_falsifier(monkeypatch):
     monkeypatch.setattr(ProductionAutomation, '_native_activity_wait', namespace['_native_activity_wait'])
     with pytest.raises(pytest.fail.Exception, match='plan-bound retry acquired'):
         test_already_active_plan_bound_cash_wait_preserves_regular_retry(monkeypatch)
+
+
+def test_originating_certificate_cannot_replace_current_observation_authority(monkeypatch):
+    import inspect, textwrap
+    from sentinel import automation_runtime
+    source = textwrap.dedent(inspect.getsource(ProductionAutomation._native_activity_wait))
+    mutant = source.replace('certificate_sha256=certificate_sha256,',
+                            'certificate_sha256=cycle.certificate_sha256,')
+    assert mutant != source
+    namespace = {}
+    exec(compile(mutant, '<wrong-cash-observation-authority>', 'exec'), automation_runtime.__dict__, namespace)
+    monkeypatch.setattr(ProductionAutomation, '_native_activity_wait', namespace['_native_activity_wait'])
+    with pytest.raises(AssertionError, match='current authority'):
+        test_pending_amount_runtime_publication_is_bound_to_the_actual_cycle(monkeypatch)
 
 
 def test_removed_current_source_guard_is_detected(monkeypatch):

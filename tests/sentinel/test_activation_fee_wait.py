@@ -176,12 +176,12 @@ def test_running_scheduler_wait_requires_its_exact_distinct_owner(connection, tm
     scheduler_control(connection)
     wait = publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING', scheduler_owned=True)
     assert wait is not None and wait.scheduler_owned and wait.valid_until == NOW+timedelta(seconds=360)
-    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) == wait
+    assert fee_wait.read_owned(connection, now=NOW, scheduler_state_dir=tmp_path) == wait
     assert publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING') is None
     envelope = json.loads((tmp_path/fee_wait.FILENAME).read_bytes())
     assert envelope['value']['schema'] == fee_wait.SCHEDULER_SCHEMA
     assert envelope['value']['owner'] == 'SCHEDULER'
-    fee_wait.clear_owned(connection, decision_session=SESSION, certificate_sha256=CERTIFICATE, state_dir=tmp_path)
+    fee_wait.clear_owned(connection, decision_session=SESSION, certificate_sha256=CERTIFICATE, scheduler_state_dir=tmp_path)
     assert not (tmp_path/fee_wait.FILENAME).exists()
 
 
@@ -200,9 +200,11 @@ def test_running_scheduler_wait_requires_its_exact_distinct_owner(connection, tm
 ])
 def test_running_wait_is_withdrawn_on_changed_control_or_account(connection, tmp_path, change):
     scheduler_control(connection)
-    assert publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING', scheduler_owned=True) is not None
+    wait = publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING', scheduler_owned=True)
+    assert wait is not None
+    assert fee_wait.read_owned(connection, now=NOW, scheduler_state_dir=tmp_path) == wait
     connection.execute(change)
-    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path) is None
+    assert fee_wait.read_owned(connection, now=NOW, scheduler_state_dir=tmp_path) is None
 
 
 @pytest.mark.parametrize('reason,owned', [('FEE_POSTING_PENDING', True),
@@ -230,3 +232,70 @@ def test_removed_original_callback_owner_guard_is_detected(connection, tmp_path,
     monkeypatch.setattr(fee_wait, '_subject', namespace['_subject'])
     with pytest.raises(AssertionError):
         test_stale_callback_cannot_publish_for_a_new_owner(connection, tmp_path, (9, 'old-worker', 7))
+
+
+def test_scheduler_default_path_leaves_legacy_state_untouched(connection, tmp_path, monkeypatch):
+    legacy, scheduler = tmp_path/'legacy', tmp_path/'scheduler'
+    legacy.mkdir(); scheduler.mkdir()
+    monkeypatch.setenv('SENTINEL_STATE_DIR', str(legacy))
+    monkeypatch.setenv('SENTINEL_CASH_WAIT_STATE_DIR', str(scheduler))
+    scheduler_control(connection)
+    legacy.chmod(0o555)
+    try:
+        wait = fee_wait.publish_owned(connection, decision_session=SESSION, deadline=DEADLINE,
+            certificate_sha256=CERTIFICATE, now=NOW, reason='CASH_AMOUNT_PENDING',
+            scheduler_owned=True, scheduler_owner=(9,'fixture-worker',7))
+        assert wait is not None, 'dedicated writer could not publish'
+        assert (scheduler/fee_wait.FILENAME).exists(), 'dedicated writer used the wrong namespace'
+        assert not (legacy/fee_wait.FILENAME).exists()
+        assert fee_wait.read_owned(connection, now=NOW) == wait
+        fee_wait.clear_owned(connection, decision_session=SESSION, certificate_sha256=CERTIFICATE)
+        assert not (scheduler/fee_wait.FILENAME).exists()
+    finally:
+        legacy.chmod(0o700)
+
+
+def test_legacy_writer_path_falsifier(connection, tmp_path, monkeypatch):
+    original = fee_wait._target
+    monkeypatch.setattr(fee_wait, '_target',
+        lambda state_dir, **_kw: original(state_dir, scheduler_owned=False))
+    with pytest.raises(AssertionError, match='dedicated writer'):
+        test_scheduler_default_path_leaves_legacy_state_untouched(connection, tmp_path, monkeypatch)
+
+
+def test_scheduler_record_in_legacy_namespace_is_not_consumed(connection, tmp_path):
+    scheduler_control(connection)
+    assert publish(connection, tmp_path, reason='CASH_AMOUNT_PENDING', scheduler_owned=True) is not None
+    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path,
+        scheduler_state_dir=tmp_path/'separate') is None
+
+
+def test_removed_namespace_binding_is_detected(connection, tmp_path, monkeypatch):
+    import inspect
+    source = inspect.getsource(fee_wait.read_owned)
+    mutant = source.replace('wait.scheduler_owned is scheduler_owned and ', '').replace(
+        'scheduler_owned=scheduler_owned)', 'scheduler_owned=wait.scheduler_owned)')
+    assert mutant != source
+    namespace = {}
+    exec(compile(mutant, '<removed-wait-namespace-binding>', 'exec'), fee_wait.__dict__, namespace)
+    monkeypatch.setattr(fee_wait, 'read_owned', namespace['read_owned'])
+    with pytest.raises(AssertionError):
+        test_scheduler_record_in_legacy_namespace_is_not_consumed(connection, tmp_path)
+
+
+def test_aliased_namespaces_are_refused(connection, tmp_path):
+    assert publish(connection, tmp_path) is not None
+    assert fee_wait.read_owned(connection, now=NOW, state_dir=tmp_path,
+        scheduler_state_dir=tmp_path) is None
+
+
+def test_removed_namespace_separation_is_detected(connection, tmp_path, monkeypatch):
+    import inspect
+    source = inspect.getsource(fee_wait._targets)
+    mutant = source.replace('if scheduler == fenced:', 'if False:')
+    assert mutant != source
+    namespace = {}
+    exec(compile(mutant, '<removed-wait-namespace-separation>', 'exec'), fee_wait.__dict__, namespace)
+    monkeypatch.setattr(fee_wait, '_targets', namespace['_targets'])
+    with pytest.raises(AssertionError):
+        test_aliased_namespaces_are_refused(connection, tmp_path)

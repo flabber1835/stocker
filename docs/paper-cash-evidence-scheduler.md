@@ -84,6 +84,44 @@ incident under the existing continuity policy.
 
 ## Qualification and release
 
+### Deployed proof storage and authority renewal (2026-12-05)
+
+The first qualified deployment exposed an I/O boundary: the normal automation
+service correctly mounts the legacy ownership/audit state volume read-only.
+It therefore cannot atomically publish a scheduler observation in that volume.
+Keep that mount and the signed financial-authority mount read-only. Give the
+scheduler a separate `sentinel_cash_wait` volume at
+`/var/lib/sentinel-cash-wait`, containing only bounded display observations.
+The immutable runtime image creates that directory for uid/gid 10001, so a
+new named volume inherits the same ownership on first use. The automation
+service alone mounts it writable; the panel, verifier and authorized CLI mount
+it read-only. No broker credentials, certificates, ownership journal, command
+journal or canonical book move into this volume.
+
+Keep the fenced activation observation in its existing legacy location. Write
+the scheduler-owned schema in the dedicated volume and read both locations
+through the existing authentication, exact current control/account/publication
+subject, live leader fence and original time bounds. A legacy observation
+cannot substitute for scheduler ownership after control is released. Only a
+real native missing-amount callback may publish the scheduler observation;
+deployment and permission checks must never manufacture one.
+
+When current authority adopts an older planless cycle for read-only recovery,
+bind its new display observation to the verified current control certificate
+returned by the callback authority gate. Preserve the cycle's immutable
+originating certificate, decision and deadline. The observation explains work
+owned by the current leader; it neither renews old financial authority nor
+permits execution of the old cycle. Existing plan-bound retry classification
+and all adoption, UNKNOWN-outcome and command-history guards remain mandatory.
+
+Qualify the actual container mount boundary at uid/gid 10001: atomic writes in
+the dedicated proof volume, read-only consumption by observers, and refused
+writes to legacy state and financial authority. Execute a falsifier that
+removes the writable proof mount and one that widens a protected mount. Cover
+current-authority observation of an adopted planless cash wait without changing
+its origin. After signed installation, require a real scheduler retry to
+produce consumable evidence before dashboard acknowledgment.
+
 Cover both startup and already-active missing-amount paths, restart, missing to
 complete evidence, unchanged cash/cursor, original opening/purchase cutoffs,
 real PostgreSQL control/lease/review transactions, and no broker mutation while
