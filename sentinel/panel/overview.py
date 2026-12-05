@@ -364,6 +364,12 @@ def _account_html(panel: Panel) -> str:
                 f'<h2 id="account-overview-title">{label}</h2>'
                 '<p class="overview-unavailable">Account totals unavailable.</p></section>')
     posting = account.cash_posting
+    inference = account.inferred_fee
+    inferred_note = '' if inference is None else (
+        '<p class="overview-note">A $'+f'{inference.debit:,.2f}'
+        +' fee for '+_esc(inference.business_day.isoformat())
+        +' was inferred from reconciled account cash because Alpaca omitted its amount.'
+        +(' Alpaca later confirmed the amount.' if inference.confirmed else '')+'</p>')
     posting_note = '' if posting is None else (
         '<p class="overview-note">At the last cash reconciliation, unconfirmed credits were '
         f'${posting.credit:,.2f} and reserved debits were ${posting.reserved_debit:,.2f}. '
@@ -380,7 +386,7 @@ def _account_html(panel: Panel) -> str:
         '<div class="account-stats"><div><span>Account value</span><strong>$'+f'{account.equity:,.2f}'
         +'</strong></div><div><span>Cash · '+f'{account.cash/account.equity*100:.1f}'
         +'%</span><strong>$'+f'{account.cash:,.2f}'+'</strong></div>'
-        +market_buying_power+'</div>'+posting_note
+        +market_buying_power+'</div>'+posting_note+inferred_note
         +_stamp(account.observed_at, label='Account snapshot:')+'</section>')
 
 

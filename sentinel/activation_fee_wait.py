@@ -1,4 +1,4 @@
-"""Bounded display evidence from the owning PAPER preparation callback."""
+"""Bounded display evidence from the owning fenced PAPER activation."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,7 +22,6 @@ from sentinel.paper_fee_wait_protocol import FEE_POSTING_REASON, WAIT_LABELS
 
 SCHEMA = 'sentinel.activation-native-fee-wait/1'
 EVIDENCE_SCHEMA = 'sentinel.activation-evidence-wait/1'
-SCHEDULER_SCHEMA = 'sentinel.scheduler-cash-evidence-wait/1'
 FILENAME = 'activation-native-fee-wait.json'
 FRESHNESS = timedelta(seconds=360)
 MAX_BYTES = 4096
@@ -46,21 +45,11 @@ class ActivationFeeWait:
     certificate_sha256: str
     control_generation: int
     reason: str = FEE_POSTING_REASON
-    scheduler_owned: bool = False
 
 
-def _target(state_dir, *, scheduler_owned=False):
-    key, default = (('SENTINEL_CASH_WAIT_STATE_DIR', '/var/lib/sentinel-cash-wait')
-                    if scheduler_owned else ('SENTINEL_STATE_DIR', '/var/lib/sentinel'))
-    return Path(state_dir if state_dir is not None else os.environ.get(key, default)) / FILENAME
-
-
-def _targets(state_dir, scheduler_state_dir):
-    scheduler = _target(scheduler_state_dir, scheduler_owned=True)
-    fenced = _target(state_dir)
-    if scheduler == fenced:
-        raise ValueError('scheduler display evidence must have its own namespace')
-    return ((scheduler, True), (fenced, False))
+def _target(state_dir):
+    return Path(state_dir if state_dir is not None else
+                os.environ.get('SENTINEL_STATE_DIR', '/var/lib/sentinel')) / FILENAME
 
 
 def _canonical(value):
@@ -87,7 +76,7 @@ def _session(value):
     return session
 
 
-def _subject(conn, session, certificate, *, scheduler_owned=False, scheduler_owner=None):
+def _subject(conn, session, certificate):
     """Read the fence and latest publication in a single database snapshot."""
     mode = os.environ.get('SENTINEL_REVIEWED_DEPLOYMENT_MODE', '')
     commit = os.environ.get('SENTINEL_GIT_COMMIT', '')
@@ -121,31 +110,11 @@ def _subject(conn, session, certificate, *, scheduler_owned=False, scheduler_own
         raise ValueError('activation fee wait has no bound fence or publication')
     enabled, killed, generation, active_certificate, deployment, account, takeover_epoch, *scope = row
     system, database, postmaster_start, version, frontier, table, xmin, ctid = scope
-    if (enabled is not scheduler_owned or killed is not (not scheduler_owned)
-            or type(generation) is not int or generation < 1
+    if (enabled is not False or killed is not True or type(generation) is not int or generation < 1
             or active_certificate != certificate or account != expected_account or frontier != session):
         raise ValueError('activation fee wait fence or publication changed')
-    if scheduler_owned:
-        with conn.transaction():
-            matched = conn.execute(
-                'SELECT c.certificate_sha256=%s AND c.deployment_id=b.deployment_id '
-                'AND c.broker=b.broker AND c.broker_account_id=b.broker_account_id '
-                'AND c.takeover_epoch=b.takeover_epoch, l.holder_id,l.fence_token '
-                'FROM sentinel_automation_control c CROSS JOIN sentinel_account_binding b '
-                'JOIN sentinel_automation_lease l ON l.id=1 '
-                'WHERE c.id=1 AND b.id=1 AND c.generation=%s '
-                'AND l.control_generation=c.generation AND l.expires_at>clock_timestamp()',
-                (certificate, generation)).fetchone()
-        if (matched is None or matched[0] is not True or not isinstance(matched[1], str)
-                or not matched[1] or type(matched[2]) is not int or matched[2] < 1):
-            raise ValueError('cash wait scheduler does not own the exact account authority')
-        owner = (generation, matched[1], matched[2])
-        if scheduler_owner is not None and owner != scheduler_owner:
-            raise ValueError('cash wait callback lost its original scheduler lease')
     material = [mode, commit, image, inputs, deployment, account, takeover_epoch, system, database,
                 _utc(postmaster_start.astimezone(timezone.utc)).isoformat(), version, frontier.isoformat(), table, xmin, ctid]
-    if scheduler_owned:
-        material.extend(('SCHEDULER', owner))
     return generation, hashlib.sha256(_canonical(material)).hexdigest()
 
 
@@ -174,11 +143,7 @@ def _read(target):
                     or set(envelope['value']) == _FIELDS | {'reason'}
                     and envelope['value'].get('schema') == EVIDENCE_SCHEMA
                     and isinstance(envelope['value'].get('reason'), str)
-                    and envelope['value']['reason'] in WAIT_LABELS
-                    or set(envelope['value']) == _FIELDS | {'reason', 'owner'}
-                    and envelope['value'].get('schema') == SCHEDULER_SCHEMA
-                    and envelope['value'].get('reason') == 'CASH_AMOUNT_PENDING'
-                    and envelope['value'].get('owner') == 'SCHEDULER') or not isinstance(envelope['signature'], str)
+                    and envelope['value']['reason'] in WAIT_LABELS) or not isinstance(envelope['signature'], str)
             or not _DIGEST.fullmatch(envelope['signature'])
             or raw != _canonical(envelope) or not hmac.compare_digest(envelope['signature'], _sign(envelope['value']))):
         raise ValueError('activation fee wait record is not authenticated')
@@ -192,27 +157,19 @@ def _read(target):
         raise ValueError('activation fee wait identity is malformed')
     return ActivationFeeWait(_session(value['decision_session']), _utc(value['observed_at']),
                              _utc(value['deadline']), _utc(value['valid_until']), certificate, generation,
-                             value.get('reason', FEE_POSTING_REASON), value.get('owner') == 'SCHEDULER'), subject
+                             value.get('reason', FEE_POSTING_REASON)), subject
 
 
-def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=None, state_dir=None,
-                  reason=FEE_POSTING_REASON, scheduler_owned=False, scheduler_owner=None):
+def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=None, state_dir=None, reason=FEE_POSTING_REASON):
     """Observe an exact typed preparation wait from the existing activation owner."""
     try:
         instant = _utc(now if now is not None else datetime.now(timezone.utc))
-        if (not isinstance(reason, str) or reason not in WAIT_LABELS
-                or type(scheduler_owned) is not bool
-                or scheduler_owned and (reason != 'CASH_AMOUNT_PENDING'
-                    or not isinstance(scheduler_owner, tuple) or len(scheduler_owner) != 3
-                    or type(scheduler_owner[0]) is not int or scheduler_owner[0] < 1
-                    or not isinstance(scheduler_owner[1], str) or not scheduler_owner[1]
-                    or type(scheduler_owner[2]) is not int or scheduler_owner[2] < 1)):
+        if not isinstance(reason, str) or reason not in WAIT_LABELS:
             raise ValueError('unsupported activation evidence wait')
         session, cutoff = _session(decision_session), _utc(deadline)
-        generation, subject = _subject(conn, session, certificate_sha256,
-            scheduler_owned=scheduler_owned, scheduler_owner=scheduler_owner)
+        generation, subject = _subject(conn, session, certificate_sha256)
         wait = ActivationFeeWait(session, instant, cutoff, min(cutoff, instant + FRESHNESS),
-                                 certificate_sha256, generation, reason, scheduler_owned)
+                                 certificate_sha256, generation, reason)
         if not _eligible(wait, instant):
             return None
         value = dict(schema=SCHEMA, decision_session=session.isoformat(), observed_at=instant.isoformat(),
@@ -220,10 +177,8 @@ def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=N
                      certificate_sha256=certificate_sha256, control_generation=generation, subject_sha256=subject)
         if reason != FEE_POSTING_REASON:
             value.update(schema=EVIDENCE_SCHEMA, reason=reason)
-        if scheduler_owned:
-            value.update(schema=SCHEDULER_SCHEMA, owner='SCHEDULER')
         raw = _canonical(dict(value=value, signature=_sign(value)))
-        target = _target(state_dir, scheduler_owned=scheduler_owned)
+        target = _target(state_dir)
         descriptor, name = tempfile.mkstemp(dir=target.parent, prefix='.activation-native-fee-')
         temporary = Path(name)
         try:
@@ -239,38 +194,25 @@ def publish_owned(conn, *, decision_session, deadline, certificate_sha256, now=N
         return None
 
 
-def read_owned(conn, *, now, state_dir=None, scheduler_state_dir=None) -> ActivationFeeWait | None:
+def read_owned(conn, *, now, state_dir=None) -> ActivationFeeWait | None:
     """Consume the same-subject display observation without awarding readiness."""
     try:
-        targets = _targets(state_dir, scheduler_state_dir)
-    except ValueError:
-        return None
-    for target, scheduler_owned in targets:
-        try:
-            wait, subject = _read(target)
-            if (wait.scheduler_owned is scheduler_owned and _eligible(wait, _utc(now)) and
-                    _subject(conn, wait.decision_session, wait.certificate_sha256,
-                        scheduler_owned=scheduler_owned) == (wait.control_generation, subject)):
-                return wait
-        except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
-            pass
+        wait, subject = _read(_target(state_dir))
+        if (_eligible(wait, _utc(now)) and
+                _subject(conn, wait.decision_session, wait.certificate_sha256) == (wait.control_generation, subject)):
+            return wait
+    except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
+        pass
     return None
 
 
-def clear_owned(conn, *, decision_session, certificate_sha256, state_dir=None, scheduler_state_dir=None) -> None:
+def clear_owned(conn, *, decision_session, certificate_sha256, state_dir=None) -> None:
     """Withdraw this owner's marker after convergence or a terminal refusal."""
     try:
-        targets = _targets(state_dir, scheduler_state_dir)
-    except ValueError:
-        return
-    for target, scheduler_owned in targets:
-        try:
-            wait, subject = _read(target)
-            if (wait.scheduler_owned is scheduler_owned
-                    and wait.decision_session == _session(decision_session)
-                    and wait.certificate_sha256 == certificate_sha256
-                    and _subject(conn, wait.decision_session, wait.certificate_sha256,
-                        scheduler_owned=scheduler_owned) == (wait.control_generation, subject)):
-                target.unlink(missing_ok=True)
-        except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
-            pass
+        target = _target(state_dir)
+        wait, subject = _read(target)
+        if (wait.decision_session == _session(decision_session) and wait.certificate_sha256 == certificate_sha256
+                and _subject(conn, wait.decision_session, wait.certificate_sha256) == (wait.control_generation, subject)):
+            target.unlink(missing_ok=True)
+    except (OSError, ValueError, psycopg.Error, calendar.CalendarUnavailable):
+        pass

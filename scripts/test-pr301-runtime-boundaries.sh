@@ -161,8 +161,4 @@ python3 scripts/test_go_probe_runtime_integration.py sentinel:latest
 # initializer has no write authority inside either directory.
 bash scripts/test-backup-marker-container-authority.sh
 
-# Use the exact built image and actual Compose mount modes. This never mounts
-# production data or publishes a native cash-wait observation.
-python3 scripts/test_cash_wait_volume_capabilities.py "$RUNTIME_IMAGE"
-
 printf '%s\n' 'PR301_RUNTIME_BOUNDARY_PASS'

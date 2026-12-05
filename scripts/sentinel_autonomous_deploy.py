@@ -2516,12 +2516,6 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
                 self._require_native_fee_wait_authority(
                     certificate_sha256, timeout=min(30, remaining), decision_session=decision_session,
                     deadline=min(deadline[0], _utcnow() + timedelta(seconds=remaining)))
-                if self._cash_amount_scheduler_handoff_allowed():
-                    pending = dict(schema='sentinel.scheduler-cash-preparation/1',
-                        decision_session=decision_session, reason='CASH_AMOUNT_PENDING',
-                        deadline=_utc_text(deadline[0]), financial_readiness='PENDING')
-                    self._cash_amount_scheduler_handoff = pending
-                    return pending, deadline
                 time.sleep(min(60, self._native_fee_wait_seconds(deadline)))
                 remaining = self._native_fee_wait_seconds(deadline)
                 try:
@@ -2547,19 +2541,6 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
                     # The witness also expires independently of cleanup.
                     pass
 
-    def _cash_amount_scheduler_handoff_allowed(self):
-        """Only the reviewed operational PAPER scheduler may own this wait."""
-        return (getattr(self, '_preparation_wait_reason', None) == 'CASH_AMOUNT_PENDING'
-                and self.reviewed_validation is not None and self.reviewed_validation.mode == 'dual'
-                and getattr(self, '_operational_source_only', False) is True
-                and self.env.get('SENTINEL_LOCAL_PAPER_MODE') == 'OWNER_AUTHORIZED_FUNCTION_FIRST_V1'
-                and self.env.get('SENTINEL_LOCAL_PAPER_BACKUP_POLICY') == 'REQUIRED_V1'
-                and self.env.get('ALPACA_BASE_URL', 'https://paper-api.alpaca.markets').rstrip('/')
-                    == 'https://paper-api.alpaca.markets'
-                and all(getattr(self, name, None) is None for name in (
-                    'requested_policy_replacement', 'requested_initial_paper_recovery',
-                    'requested_unsent_recovery')))
-
     def _initial_paper_recovery_args(self):
         requested = getattr(self, 'requested_initial_paper_recovery', None)
         if requested is None:
@@ -2574,13 +2555,6 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
                 '--confirm-initial-paper-recovery', '--confirm-retain-current-paper-credentials']
 
     def _check_prepared_activation_plan(self, prepared, decision_session):
-        pending = getattr(self, '_cash_amount_scheduler_handoff', None)
-        if pending is not None and prepared is pending:
-            if (not self._cash_amount_scheduler_handoff_allowed()
-                    or pending['decision_session'] != decision_session):
-                raise DeployRefused('pending cash scheduler handoff lost its reviewed scope')
-            self.assert_activation_timing(decision_session)
-            return pending
         dual = self.reviewed_validation is not None and self.reviewed_validation.mode == "dual"
         args = ["current-paper-plan"]
         if dual:
@@ -2718,10 +2692,7 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
                 raise ActivationPending("resumed shadow advanced beyond the prepared decision; re-earn the current plan")
             if attested.get("session") != decision_session:
                 raise DeployRefused("resumed shadow changed the prepared decision session")
-            if getattr(self, '_cash_amount_scheduler_handoff', None) is None:
-                self._verify_dual_plan_shadow_reconciliation()
-            else:
-                self.phase('activation: current shadow verified; PAPER cash preparation belongs to automation')
+            self._verify_dual_plan_shadow_reconciliation()
             self.wait_shadow_process()
         self.assert_activation_timing(decision_session)
         self._require_released_activation_control(certificate_sha256)
@@ -2890,8 +2861,6 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
         health_heartbeat_proof(
             first, second, cfg=self.cfg,
             certificate_sha256=certificate_sha256)
-        if getattr(self, '_cash_amount_scheduler_handoff', None) is not None:
-            second = self._verify_cash_amount_scheduler(second)
         status = self._status()
         validate_owned_status(status, self.cfg)
         authority = status.get("paper_execution_authority") or {}
@@ -2908,40 +2877,6 @@ with store.connect(os.environ['SENTINEL_DATABASE_URL'],
             roles.append("sentinel-alert-dispatcher")
         self._verify_role_images(roles)
         return second
-
-    def _verify_cash_amount_scheduler(self, health):
-        """Observe the real scheduler owning the wait, or a genuinely prepared plan."""
-        pending = self._cash_amount_scheduler_handoff
-        remaining = (_parse_validation_time(pending['deadline'], field='deadline') - _utcnow()).total_seconds()
-        deadline = time.monotonic() + min(self.cfg.health_timeout, remaining)
-        identity = {key: health.get(key) for key in (
-            'control_generation', 'leader_holder', 'fencing_token', 'certificate_sha256',
-            'deployment_id', 'broker_account_id')}
-        while time.monotonic() < deadline:
-            if (health.get('operational_ready') is not True
-                    or health.get('policy_state') != 'LEADER_ACTIVE'
-                    or health.get('broker_outcome_unresolved') != 0
-                    or health.get('authority_verdict') != 'PASS'
-                    or health.get('authority_lifecycle_current') is not True
-                    or any(health.get(key) != value for key, value in identity.items())):
-                raise DeployRefused('pending cash scheduler lacks a healthy, certain account owner')
-            state = health.get('latest_cycle_state')
-            if (state == 'RETRY_WAIT' and health.get('latest_failure_code') == 'NativeCashAmountWait'
-                    and health.get('latest_failure_detail') == 'CASH_AMOUNT_PENDING'
-                    and health.get('next_wake_at') and not health.get('terminal_reason')):
-                wake = _backup_opening_time(health['next_wake_at'])
-                if not _utcnow() < wake <= _parse_validation_time(pending['deadline'], field='deadline'):
-                    raise DeployRefused('pending cash scheduler wake is outside its original handoff boundary')
-                return health
-            if state in {'PLAN_READY', 'WAITING_OPEN'} and not health.get('latest_failure_code'):
-                self._verify_dual_plan_shadow_reconciliation()
-                self._cash_amount_scheduler_handoff = None
-                return health
-            if state in {'BLOCKED', 'SUPERSEDED', 'MISSED_STATE_ONLY'}:
-                raise DeployRefused('pending cash scheduler did not retain its eligible preparation')
-            time.sleep(min(3, max(0, deadline-time.monotonic())))
-            health = self._automation_status(timeout=max(0.1, deadline-time.monotonic()))
-        raise ActivationPending('automation has not yet independently observed its cash preparation state')
 
     def start_fenced_runtime(self) -> Mapping:
         """Start the exact promoted runtime while durable trading fences stay on."""

@@ -419,6 +419,20 @@ class CashPostingOverview(BaseModel):
         return self
 
 
+class InferredFeeOverview(BaseModel):
+    model_config = ConfigDict(extra='forbid', frozen=True)
+    debit: Decimal = Field(gt=0, le=Decimal('0.02'), allow_inf_nan=False)
+    business_day: date
+    recorded_at: datetime
+    confirmed: bool = False
+
+    @model_validator(mode='after')
+    def dated(self):
+        if self.recorded_at.utcoffset() is None or self.debit not in {Decimal('0.01'), Decimal('0.02')}:
+            raise ValueError('inferred fee display needs exact dated policy amount')
+        return self
+
+
 class PaperAccountOverview(BaseModel):
     """Recorded native paper balance, with its producer's original clock."""
     model_config = ConfigDict(extra='forbid', frozen=True)
@@ -428,6 +442,7 @@ class PaperAccountOverview(BaseModel):
     buying_power: Decimal = Field(ge=0, allow_inf_nan=False)
     observed_at: datetime
     cash_posting: CashPostingOverview | None = None
+    inferred_fee: InferredFeeOverview | None = None
     _number_bound = field_validator('equity', 'cash', 'buying_power')(_bounded_display_decimal)
 
     @model_validator(mode='after')
@@ -1088,7 +1103,6 @@ class ActivationFeeWaitDisplay:
     observed_at: datetime
     valid_until: datetime
     reason: str = "FEE_POSTING_PENDING"
-    scheduler_owned: bool = False
 
 
 @dataclass(frozen=True)

@@ -181,7 +181,7 @@ def _opening_predecessor(module, raw):
     return predecessor(f"paper/{module}.py", raw)
 
 
-@pytest.mark.parametrize("module", ["cash", "cash_postings", "execution", "reconciliation_evidence", "validation", "recovery"])
+@pytest.mark.parametrize("module", ["cash", "cash_postings", "execution", "reconciliation_evidence", "validation"])
 def test_opening_source_refuses_unreviewed_owner(module):
     raw = (PACKAGE / f"{module}.py").read_bytes()
     assert _opening_predecessor(module, raw) != raw
@@ -637,9 +637,6 @@ def _check_and_remove_backup_gate_delta(node):
 
 
 def _restore_recovery_observation_order(owner):
-    if any(isinstance(item, ast.Assign) and any(isinstance(target, ast.Name)
-            and target.id == 'native_pending' for target in item.targets) for item in owner.body):
-        _restore_cash_pending_observation(owner)
     condition = ast.parse('if dual_mode and plan is not None:\n    pass').body[0].test
     proofs = [(index, statement) for index, statement in enumerate(owner.body)
         if isinstance(statement, ast.If) and ast.dump(statement.test) == ast.dump(condition)]
@@ -661,47 +658,10 @@ def _restore_recovery_observation_order(owner):
     owner.body[guard[0]+1:guard[0]+1] = observations
 
 
-def _restore_cash_pending_observation(owner):
-    """Remove only the documented planless typed cash-observation handoff."""
-    expected = ast.parse("native_pending = None\n"
-        "try:\n"
-        "    activity_state = await _broker_cash_state_or_refuse(conn, broker=broker, binding=binding, through=clock())\n"
-        "except NativeActivityPending as exc:\n"
-        "    if not (dual_mode and plan is None and exc.reason == 'CASH_AMOUNT_PENDING'):\n"
-        "        raise\n"
-        "    native_pending, activity_state = exc, None\n").body
-    positions = [i for i, item in enumerate(owner.body) if ast.dump(item) == ast.dump(expected[0])]
-    assert len(positions) == 1
-    at = positions[0]
-    assert [ast.dump(item) for item in owner.body[at:at+2]] == [ast.dump(item) for item in expected]
-    end = ast.parse('if native_pending is not None:\n    raise native_pending').body[0]
-    endings = [i for i, item in enumerate(owner.body) if ast.dump(item) == ast.dump(end)]
-    assert len(endings) == 1
-    last = endings[0]
-    guard = ast.parse('if dual_mode:\n    _dual_mutation_observation_or_refuse(result)').body[0]
-    assert last > at and ast.dump(owner.body[last-1]) == ast.dump(guard)
-    del owner.body[last]
-    owner.body[at:at+2] = expected[1].body
-
-
-@pytest.mark.parametrize('before,after', [
-    ("dual_mode and plan is None and exc.reason == 'CASH_AMOUNT_PENDING'", 'True'),
-    ('except NativeActivityPending as exc:', 'except PaperRetryableRefused as exc:'),
-    ('native_pending, activity_state = exc, None', 'native_pending, activity_state = None, None'),
-    ('raise native_pending', 'return result'),
-    ('_dual_mutation_observation_or_refuse(result)', 'pass'),
-])
-def test_cash_pending_observation_witness_refuses_unreviewed_delta(before, after):
-    source = (PACKAGE / 'recovery.py').read_text()
-    assert source.count(before) == 1
-    node = next(item for item in ast.parse(source.replace(before, after)).body
-        if isinstance(item, ast.AsyncFunctionDef) and item.name == 'recover_automated_paper_cycle')
-    with pytest.raises((AssertionError, ValueError)):
-        _check_and_remove_backup_gate_delta(node)
-
-
 def test_recovery_observation_witness_refuses_cash_ingestion_before_shadow_proof():
-    node = next(item for item in ast.parse((PACKAGE / 'recovery.py').read_bytes()).body
+    from tests.support.opening_predecessor import cash_scheduler_predecessor
+    raw = cash_scheduler_predecessor('paper/recovery.py', (PACKAGE / 'recovery.py').read_bytes())
+    node = next(item for item in ast.parse(raw).body
         if isinstance(item, ast.AsyncFunctionDef) and item.name == 'recover_automated_paper_cycle')
     owner = next(item for item in node.body if isinstance(item, ast.With))
     _restore_recovery_observation_order(owner)

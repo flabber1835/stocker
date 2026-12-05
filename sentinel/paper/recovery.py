@@ -118,6 +118,7 @@ from .reconciliation_evidence import (
 )
 
 from .preparation import _default_paper_strategy
+from .omitted_fee_reconciliation import FeeContext
 
 async def recover_automated_paper_cycle(
         *, conn, broker: ExecutionBroker, base_url: str,
@@ -241,16 +242,17 @@ async def recover_automated_paper_cycle(
         account = await broker.account_snapshot()
         _recovery_account_identity_or_refuse(
             account, binding, grant.broker_account_id)
-        native_pending = None
+        fee_pending = False
         try:
             activity_state = await _broker_cash_state_or_refuse(
                 conn, broker=broker, binding=binding, through=clock())
         except NativeActivityPending as exc:
-            if not (dual_mode and plan is None and exc.reason == 'CASH_AMOUNT_PENDING'):
+            if exc.reason != "CASH_AMOUNT_PENDING":
                 raise
-            # Cash is still unavailable. Finish the existing GET-only book
-            # observation before returning that wait; never skip its faults.
-            native_pending, activity_state = exc, None
+            # Learn broker facts first; only a subsequently clean, settled
+            # account may earn the bounded omitted-FEE inference.
+            fee_pending = True
+            activity_state = None
 
         if dual_mode and plan is not None:
             try:
@@ -322,6 +324,10 @@ async def recover_automated_paper_cycle(
             actions, "cash_correction_classifications", [])
         _native_fill_integrity_or_refuse(
             result, purpose="PAPER recovery")
+        if fee_pending:
+            activity_state = await _broker_cash_state_or_refuse(
+                conn, broker=broker, binding=binding, through=clock(),
+                fee_context=FeeContext(result, actions, dual_mode, clock))
 
         if plan is not None:
             current_commands = journal.load_commands(conn, binding.identity)
@@ -365,9 +371,6 @@ async def recover_automated_paper_cycle(
 
         if dual_mode:
             _dual_mutation_observation_or_refuse(result)
-
-        if native_pending is not None:
-            raise native_pending
 
         if plan is not None and target_projection is not None:
             from sentinel.execution import protected_funding, protected_limits

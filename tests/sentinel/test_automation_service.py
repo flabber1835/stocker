@@ -1853,39 +1853,3 @@ async def test_data_wait_survives_retry_count_and_restart_then_executes_once(con
     await worker.tick(conn, now=THURSDAY_AFTER_OPEN)
     assert len(calls) == 1
     assert worker._retry_at(now, 10**9) == now + timedelta(seconds=cfg.retry_max_seconds)
-
-
-@pytest.mark.asyncio
-async def test_native_cash_wait_caps_retry_without_changing_the_opening(conn):
-    from sentinel.automation.model import NativeCashAmountWait
-    cfg = config().model_copy(update={'retry_base_seconds': 300, 'retry_max_seconds': 900})
-    enable(conn, cfg)
-    def pending(context):
-        raise NativeCashAmountWait('CASH_AMOUNT_PENDING')
-    worker = service_for(cfg, prepare=pending)
-    now = AFTER_WEDNESDAY_CLOSE
-    await worker.tick(conn, now=now)
-    refreshed = await worker.tick(conn, now=now)
-    result = await worker.tick(conn, now=now)
-    assert result.action is TickAction.RETRY_SCHEDULED
-    assert result.cycle.failure_code == 'NativeCashAmountWait'
-    assert result.cycle.next_wake_at == now + timedelta(seconds=120)
-    assert result.cycle.execution_open_at == refreshed.cycle.execution_open_at
-    assert result.cycle.plan_id is None
-    control = store.load_control(conn)
-    assert control.enabled and not control.kill_switch_engaged
-
-
-@pytest.mark.asyncio
-async def test_native_cash_retry_cap_has_an_executed_falsifier(conn, monkeypatch):
-    import inspect
-    import textwrap
-    original = textwrap.dedent(inspect.getsource(AutomationService._record_retry))
-    guard = 'retry_at = min(retry_at, now+timedelta(seconds=120))'
-    assert original.count(guard) == 1
-    namespace = {}
-    exec(compile(original.replace(guard, 'retry_at = retry_at'),
-        '<removed-native-cash-retry-cap>', 'exec'), service_module.__dict__, namespace)
-    monkeypatch.setattr(AutomationService, '_record_retry', namespace['_record_retry'])
-    with pytest.raises(AssertionError):
-        await test_native_cash_wait_caps_retry_without_changing_the_opening(conn)

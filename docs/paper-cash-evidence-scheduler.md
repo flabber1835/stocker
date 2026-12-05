@@ -1,5 +1,10 @@
 # PAPER automation while a native cash amount is pending
 
+Superseded on 2026-12-05 by the owner-selected
+[omitted-fee reconciliation policy](paper-omitted-fee-reconciliation.md).
+This document records the previous activation and display decision; it does
+not select that behavior for the replacement release.
+
 Owner decision, 2026-12-05, before implementation. The owner authorizes PR
 delivery, required CI, merge, signed installation, activation and explicit
 dashboard acknowledgement. An otherwise valid Alpaca PAPER cash event without

@@ -31,12 +31,11 @@ RUN pip install --no-cache-dir --no-build-isolation --no-deps /shared/
 
 # Stable runtime filesystem identity also sits below mutable source.
 ENV SENTINEL_STATE_DIR=/var/lib/sentinel
-ENV SENTINEL_CASH_WAIT_STATE_DIR=/var/lib/sentinel-cash-wait
 RUN groupadd --system --gid 10001 sentinel \
     && useradd --system --uid 10001 --gid 10001 \
          --home-dir /var/lib/sentinel --shell /usr/sbin/nologin sentinel \
-    && mkdir -p /var/lib/sentinel /var/lib/sentinel-cash-wait \
-    && chown -R 10001:10001 /var/lib/sentinel /var/lib/sentinel-cash-wait
+    && mkdir -p /var/lib/sentinel \
+    && chown -R 10001:10001 /var/lib/sentinel
 
 # Consume source identity only after the stable dependency/shared/user layers.
 # The final immutable image still binds the exact commit through both the OCI

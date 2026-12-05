@@ -1,7 +1,7 @@
 """Callback wiring retains one real-verifier scope through its postcondition."""
 import asyncio
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +14,7 @@ from sentinel.execution.states import RuntimeState
 
 @pytest.mark.parametrize('operation',['prepare','recover'])
 @pytest.mark.parametrize('fail',[False,True])
-def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch,operation,fail,*,cash_pending=False):
+def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch,operation,fail):
     active = []
     closed = []
     publication = object()
@@ -29,16 +29,14 @@ def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch
             active.pop()
     cycle = SimpleNamespace(decision_session=date(2026,10,15),effective_session=date(2026,10,16),
         deployment_id='test',broker='alpaca',broker_account_id='paper',takeover_epoch=1,
-        state=CycleState.DISCOVERED,plan_id=None,certificate_sha256='d'*64,
-        execution_open_at=datetime(2026,10,16,13,30,tzinfo=timezone.utc))
+        state=CycleState.DISCOVERED,plan_id=None)
     owner = object.__new__(module.ProductionAutomation)
     owner.connect = lambda:conn
     owner._operational_source_only = owner._dual_run_enabled = True
     owner._shadow_observation_id, owner._shadow_starting_cash = 'shadow', '50000'
     owner.sentinel_config = SimpleNamespace(base_url='https://paper-api.alpaca.markets')
     owner.automation_config = SimpleNamespace(fingerprint='f'*64)
-    owner._assert_cycle_authority = lambda *a,**k:(cycle,SimpleNamespace(binding=SimpleNamespace(
-        certificate_sha256='b'*64 if cash_pending else cycle.certificate_sha256)))
+    owner._assert_cycle_authority = lambda *a,**k:(cycle,SimpleNamespace(binding=object()))
     def require_inputs(c, *, current):
         assert c is conn and current is publication and active
 
@@ -62,22 +60,6 @@ def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch
     monkeypatch.setattr(module,'_grant',lambda *a,**k:object())
     monkeypatch.setattr(module,'resolved_capability_graph',lambda broker:{})
     monkeypatch.setattr(module.journal,'in_flight_commands',lambda *a:[])
-    from sentinel import activation_fee_wait
-    cleared = []
-    def clear_wait(c, *, decision_session, certificate_sha256):
-        assert c is conn and active, 'cash-wait cleanup escaped callback publication pin'
-        assert decision_session == cycle.decision_session
-        assert certificate_sha256 == cycle.certificate_sha256
-        cleared.append(True)
-    monkeypatch.setattr(activation_fee_wait,'clear_owned',clear_wait)
-    published = []
-    def publish_wait(c, **kwargs):
-        assert c is conn and active
-        assert kwargs['certificate_sha256'] == 'b'*64, 'current authority must own adopted recovery evidence'
-        assert kwargs['scheduler_owner'] == (8,'worker',9)
-        assert cycle.certificate_sha256 == 'd'*64
-        published.append(kwargs)
-    monkeypatch.setattr(activation_fee_wait,'publish_owned',publish_wait)
     plan = SimpleNamespace(plan_id='plan',data_version=1,publication_fingerprint='a'*64,
         fingerprint=lambda:'b'*64)
     reconciliation = ReconciliationResult(runtime_state=RuntimeState.RUNNING)
@@ -90,18 +72,12 @@ def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch
             reconciliation=reconciliation)
     async def recover(**kwargs):
         assert active, 'paper recovery escaped callback publication pin'
-        if cash_pending:
-            raise module.NativeActivityPending('CASH_AMOUNT_PENDING')
         return SimpleNamespace(runtime_state=RuntimeState.BROKER_DEGRADED,observation=None,to_dict=lambda:{})
     monkeypatch.setattr(module.paper,'prepare_paper_plan',prepare)
     monkeypatch.setattr(module.paper,'recover_automated_paper_cycle',recover)
-    context = SimpleNamespace(cycle=cycle, require_active=lambda:None,
-        permit=SimpleNamespace(control_generation=8,holder_id='worker',fence_token=9))
+    context = SimpleNamespace(cycle=cycle, require_active=lambda:None)
     call = getattr(owner,operation)(context)
-    if cash_pending:
-        with pytest.raises(module.NativeCashAmountWait, match='CASH_AMOUNT_PENDING'):
-            asyncio.run(call)
-    elif fail:
+    if fail:
         with pytest.raises(RuntimeError,match='fixture factory failure'):
             asyncio.run(call)
     else:
@@ -110,26 +86,6 @@ def test_operational_callback_pins_factory_gateway_and_postcondition(monkeypatch
             assert result.diagnostic['preparation_reconciliation'] == reconciliation.to_dict()
             assert result.diagnostic['cash_correction_classifications'] == []
     assert not active and closed == [True]
-    assert cleared == ([True] if operation == 'prepare' and not fail else [])
-    assert len(published) == int(cash_pending)
-
-
-def test_adopted_planless_recovery_observation_uses_current_authority(monkeypatch):
-    test_operational_callback_pins_factory_gateway_and_postcondition(
-        monkeypatch,'recover',False,cash_pending=True)
-
-
-def test_adopted_recovery_observation_authority_falsifier(monkeypatch):
-    import inspect, textwrap
-    source=textwrap.dedent(inspect.getsource(module.ProductionAutomation.recover))
-    needle='certificate_sha256=control.binding.certificate_sha256'
-    assert source.count(needle) == 1
-    broken=source.replace(needle,'certificate_sha256=cycle.certificate_sha256')
-    namespace={}
-    exec(compile(broken,'adopted-cash-observation-authority','exec'),vars(module),namespace)
-    monkeypatch.setattr(module.ProductionAutomation,'recover',namespace['recover'])
-    with pytest.raises(AssertionError,match='current authority'):
-        test_adopted_planless_recovery_observation_uses_current_authority(monkeypatch)
 
 
 @pytest.mark.parametrize('operation',['prepare','recover'])

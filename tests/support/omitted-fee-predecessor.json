@@ -1,0 +1,105 @@
+{
+  "design": "docs/paper-omitted-fee-reconciliation.md",
+  "modules": {
+    "paper/cash.py": {
+      "after": "26b8558eb422a907e9346cc48f684f65ebbaf3eef73953a1d8b829ca1f85bb7c",
+      "before": "b0622d24433de1b171f208f5907e5fefb9a11df8d66f46c5a4224754b35f6e17",
+      "edits": [
+        [
+          194,
+          195,
+          "        through: datetime) -> broker_cash.CashActivityState | None:\n"
+        ],
+        [
+          199,
+          200,
+          "    from sentinel.execution.evidence import BrokerEvidencePending\n"
+        ],
+        [
+          205,
+          220,
+          "        state = await broker_cash.ingest_account_cash(\n            conn, broker_adapter=broker, broker=binding.broker,\n            account_id=binding.broker_account_id, through=through, **options)\n"
+        ]
+      ]
+    },
+    "paper/preparation.py": {
+      "after": "f8bc3aef253a8dafb6bfa0c6b50cade8fd0c0f49b8a9cafab4c23258b3e01c17",
+      "before": "20263e5ea3c97b304f70ddc5ced1034adfcd9a73a7d686ae4a9513320f6c866b",
+      "edits": [
+        [
+          150,
+          151,
+          ""
+        ],
+        [
+          673,
+          674,
+          "                    through=observation_time)\n"
+        ],
+        [
+          736,
+          737,
+          "                    through=observation_time)\n"
+        ],
+        [
+          815,
+          816,
+          "                through=account_observed_at)\n"
+        ]
+      ]
+    },
+    "paper/reconciliation_evidence.py": {
+      "after": "0c86f374273136814282780c9c8e32242f922d198853fa39a0974740ad1dcd99",
+      "before": "da842170a296c5357bfed8b4719bbeb06d98a46e1b75915ccc4386ba5908ada2",
+      "edits": [
+        [
+          81,
+          82,
+          "        allow_restrictions: bool = False, owned_sales=None):\n"
+        ],
+        [
+          124,
+          126,
+          "    activity = await _broker_cash_state_or_refuse(\n        conn, broker=broker, binding=binding, through=observed_at)\n"
+        ]
+      ]
+    },
+    "paper/recovery.py": {
+      "after": "c1c519b7cb62674d3fe0e9df422cf9b66e08d6f84a96ab19d3c84a5de4b4a84e",
+      "before": "341fdf34e450e6a0dc5e473284246332d6cd164aa54023ca5631cdf2187204c3",
+      "edits": [
+        [
+          120,
+          121,
+          ""
+        ],
+        [
+          244,
+          245,
+          "        native_pending = None\n"
+        ],
+        [
+          249,
+          250,
+          "            if not (dual_mode and plan is None and exc.reason == 'CASH_AMOUNT_PENDING'):\n"
+        ],
+        [
+          251,
+          255,
+          "            # Cash is still unavailable. Finish the existing GET-only book\n            # observation before returning that wait; never skip its faults.\n            native_pending, activity_state = exc, None\n"
+        ],
+        [
+          326,
+          330,
+          ""
+        ],
+        [
+          373,
+          373,
+          "\n        if native_pending is not None:\n            raise native_pending\n"
+        ]
+      ]
+    }
+  },
+  "predecessor": "c4f815c2ca0d4f11412b41cc84082412a323ecd6"
+}

@@ -217,7 +217,8 @@ def completed_account_row(conn, panel, *, now):
         # posting observation and its original reconciliation time.
         overview = overview_data.account_overview(account, expected_account_id=bound,
             expected_broker=broker,
-            cash_posting=prior.paper_account.cash_posting if prior.paper_account else None)
+            cash_posting=prior.paper_account.cash_posting if prior.paper_account else None,
+            inferred_fee=prior.paper_account.inferred_fee if prior.paper_account else None)
         return replace(row, paper_account=overview) if overview is not None else None
     except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError):
         return None

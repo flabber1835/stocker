@@ -626,9 +626,6 @@ def _unadopted_preparation_fact(panel, *, phase='AUTOMATION_PREPARING', session=
         from sentinel.feed import calendar
         session = calendar.latest_closed_session(panel.now)
     row, cycle, plan = (panel.row(key) for key in ('exposure', 'automation_cycle', 'paper_plan'))
-    if (phase == 'AUTOMATION_PREPARING' and cycle is not None and cycle.recovery is not None
-            and cycle.recovery.phase == 'NATIVE_CASH_AMOUNT'):
-        phase = 'NATIVE_CASH_AMOUNT'
     fact = row.operational_fact if row is not None else None
     return (row is not None and row.status == 'warn' and row.required_current
             and (row.recovery is None or row.recovery.phase == 'PLANLESS_EXPOSURE_ADOPTION'
@@ -661,9 +658,6 @@ def _deferred_adoption_boundary(panel, row: Row | None, *, prepare_witness=None)
             or not _aware(cycle.as_of) or cycle.is_future(panel.now) or cycle.is_stale(panel.now)):
         return None
     phase = recovery.phase
-    cash_wait = current_scheduler_cash_wait(panel) if phase == 'NATIVE_CASH_AMOUNT' else None
-    if phase == 'NATIVE_CASH_AMOUNT' and cash_wait is None:
-        return None
     direct = {'AUTOMATION_PREFLIGHT_RECOVER': 'DISCOVERED',
               'AUTOMATION_REFRESHING_DATA': 'REFRESHING_DATA',
               'AUTOMATION_PREPARING': 'PREPARING'}
@@ -673,8 +667,7 @@ def _deferred_adoption_boundary(panel, row: Row | None, *, prepare_witness=None)
                 or phase != 'AUTOMATION_PREPARING' and recovery.next_attempt_at is not None):
             return None
     elif (phase not in {'AUTOMATION_PREFLIGHT_RECOVER_AVAILABILITY',
-                        'AUTOMATION_REFRESH_AVAILABILITY', 'AUTOMATION_PREPARE_AVAILABILITY',
-                        'NATIVE_CASH_AMOUNT'}
+                        'AUTOMATION_REFRESH_AVAILABILITY', 'AUTOMATION_PREPARE_AVAILABILITY'}
             or not _workflow(cycle, 'RETRY_WAIT') or type(recovery.attempt) is not int
             or recovery.attempt < 1 or not _aware(recovery.next_attempt_at)
             or not cycle.as_of < recovery.next_attempt_at <= recovery.deadline
@@ -712,8 +705,6 @@ def _deferred_adoption_boundary(panel, row: Row | None, *, prepare_witness=None)
         return None
     bounds = [_row_boundary(panel.row(key)) for key in (*inputs, *owners, 'exposure', 'automation_cycle')]
     bounds.append(recovery.deadline if preflight or phase in direct else recovery.next_attempt_at)
-    if cash_wait is not None:
-        bounds.append(cash_wait.valid_until)
     if prepare_witness is not None:
         bounds.append(native_deadline)
     return min(bound for bound in bounds if bound is not None)
@@ -792,8 +783,7 @@ def _preparing_work_normal(panel) -> bool:
     # WAITING_OPEN is common; it cannot earn this preparation exception.
     if (cycle is None or cycle.recovery is None or cycle.recovery.phase not in {
             *_PREFLIGHT_STEPS, 'AUTOMATION_CLOSING_DATA', 'AUTOMATION_SHADOW_ATTESTATION',
-            'AUTOMATION_REFRESHING_DATA', 'AUTOMATION_PREPARING', 'AUTOMATION_PLAN_READY',
-            'NATIVE_CASH_AMOUNT'}
+            'AUTOMATION_REFRESHING_DATA', 'AUTOMATION_PREPARING', 'AUTOMATION_PLAN_READY'}
             or cycle.effective_status(panel.now) != 'warn' or not cycle.required_current
             or not _aware(cycle.as_of) or cycle.is_future(panel.now)
             or not cycle.recovery.automatic or cycle.recovery.operator_required
@@ -810,14 +800,6 @@ def _preparing_work_normal(panel) -> bool:
     closed = calendar.session_window(session)[1]
     if not closed <= panel.now < opened:
         return False
-    if (cycle.recovery.phase == 'NATIVE_CASH_AMOUNT'
-            and (not _workflow(cycle, 'RETRY_WAIT')
-                 or current_scheduler_cash_wait(panel) is None
-                 or cycle.recovery.deadline != opened-timedelta(microseconds=1)
-                 or not _aware(cycle.recovery.next_attempt_at)
-                 or not cycle.as_of < cycle.recovery.next_attempt_at <= cycle.recovery.deadline
-                 or not _preparation_inputs_current(panel))):
-        return False
     pending = (paper is not None and paper.status == 'warn'
         and _paper_verification(paper, 'PENDING')
         and paper.paper_alignment is None and paper.recovery is None
@@ -825,8 +807,7 @@ def _preparing_work_normal(panel) -> bool:
         and (paper.valid_until is None or _aware(paper.valid_until))
         and _row_boundary(paper) is not None and panel.now < _row_boundary(paper)
         and paper.effective_status(panel.now) == 'warn')
-    if not (pending or _scheduler_cash_paper_pending(panel, paper)
-            or _paper_check_normal(panel, paper)) or plan is None:
+    if not (pending or _paper_check_normal(panel, paper)) or plan is None:
         return False
     if cycle.as_of < closed:
         return False
@@ -1017,10 +998,6 @@ def preparation_stage(panel) -> str | None:
     if _post_activation_completion_normal(panel):
         return 'Waiting for next decision · today’s run recorded'
     cycle = panel.row('automation_cycle')
-    if (cycle is not None and cycle.recovery is not None
-            and cycle.recovery.phase == 'NATIVE_CASH_AMOUNT'
-            and _preparing_work_normal(panel)):
-        return 'Waiting for Alpaca cash amount · affected trading blocked'
     if (cycle is not None and cycle.effective_status(panel.now) == 'warn'
             and cycle.recovery is not None and cycle.recovery.phase == 'NATIVE_FEE_POSTING'
             and cycle.recovery.active(panel.now)):
@@ -1207,9 +1184,6 @@ def _classify_health_rows(panel, *, include_inactive_warnings=False, checking=()
             continue
         status = row.effective_status(panel.now)
         current = row_current(panel, row)
-        if _scheduler_cash_paper_pending(panel, row):
-            yield row, 'warn', current, _preparing_work_normal(panel)
-            continue
         if activation_wait_withdraws(panel, row) or activation_wait_history(panel, row):
             yield row, 'pending', current, False
             continue
@@ -1222,30 +1196,11 @@ def _classify_health_rows(panel, *, include_inactive_warnings=False, checking=()
 
 def current_activation_fee_wait(panel):
     wait = panel.activation_fee_wait
-    if (panel.local_paper_mode and wait is not None and not wait.scheduler_owned
+    if (panel.local_paper_mode and wait is not None
             and _aware(wait.observed_at) and _aware(wait.valid_until)
             and wait.observed_at <= panel.now < wait.valid_until):
         return wait
     return None
-
-
-def current_scheduler_cash_wait(panel):
-    wait = panel.activation_fee_wait
-    if (panel.local_paper_mode and wait is not None and wait.scheduler_owned is True
-            and wait.reason == 'CASH_AMOUNT_PENDING' and _aware(wait.observed_at)
-            and _aware(wait.valid_until) and wait.observed_at <= panel.now < wait.valid_until):
-        from sentinel.feed import calendar
-        if wait.decision_session.isoformat() == calendar.latest_closed_session(panel.now):
-            return wait
-    return None
-
-
-def _scheduler_cash_paper_pending(panel, row):
-    from sentinel.panel.model import activation_fee_paper_pending
-    wait = current_scheduler_cash_wait(panel)
-    return (wait is not None and row is not None and activation_fee_paper_pending(row)
-            and row.operational_fact.session == wait.decision_session
-            and row.as_of <= panel.now < min(row.valid_until, wait.valid_until))
 
 
 _ACTIVATION_WITHDRAWALS = {
@@ -1715,9 +1670,6 @@ def dashboard_health(panel) -> dict:
             from sentinel.paper_fee_wait_protocol import WAIT_LABELS
             label = 'Installed · ' + WAIT_LABELS.get(activation_wait.reason, 'Waiting for Alpaca evidence')
             plan_readiness = 'pending'
-    cash_wait = current_scheduler_cash_wait(panel)
-    if cash_wait is not None:
-        boundaries.append(cash_wait.valid_until)
     if (cycle is not None and cycle.recovery is not None
             and cycle.recovery.phase == 'NATIVE_FEE_POSTING' and cycle.recovery.active(panel.now)):
         boundaries.append(cycle.recovery.deadline)

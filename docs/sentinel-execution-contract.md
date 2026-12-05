@@ -1092,10 +1092,14 @@ Cash journals (`JNLC`, including the legacy `JNL` spelling) cross the owned
 account boundary and are external capital, never strategy income. Securities
 journals/transfers (`JNLS`/`ACATS`/`FOPT`) are refused until an in-kind-flow valuation
 and time-weighting contract exists. A known cash-impact event without
-`net_amount` is never ignorable or zero. Unqualified adapters retain malformed
-evidence refusal. The qualified owned PAPER stream may report a typed, finite
-source-field wait under the original activation/execution deadline; the whole
-unaccepted batch and cursor remain unpublished.
+`net_amount` is never ignorable or implicitly zero. The separately owner-selected
+[omitted-fee PAPER policy](paper-omitted-fee-reconciliation.md) permits only an
+entirely absent field on one otherwise valid executed USD fee to acquire an
+explicit, durable inferred debit of exactly one or two cents after complete
+account reconciliation. Its original payload remains amount-less. Explicit
+amounts, nulls, other missing cash events and unqualified differences keep their
+existing behavior. An unaccepted batch and cursor remain unpublished. This
+policy grants no LIVE authority or historical close finality.
 
 Terminal fill recovery does not yet own an independent durable event cursor.
 Consequently its bounded recovery read traverses the complete available

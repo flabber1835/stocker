@@ -43,7 +43,6 @@ from sentinel.automation.model import (
     ExecuteDisposition,
     ExecuteResult,
     HumanInterventionRequired,
-    NativeCashAmountWait,
     NativeFeePostingWait,
     PrepareResult,
     ProtectedDayWait,
@@ -87,8 +86,7 @@ from sentinel.feed.runtime_schema import require_execution_schemas
 from sentinel.feed.source_authority import SeedIdentityCollision
 from sentinel.feed.source_wait import SourceCoveragePending
 from sentinel.paper.model import (
-    NativeActivityPending, NativeFeePostingPending, PaperDataIntegrityRefused,
-    PaperExecutionEntryBackupBusy)
+    NativeFeePostingPending, PaperDataIntegrityRefused, PaperExecutionEntryBackupBusy)
 
 
 PREOPEN_SHARE_UNIT_AUTHORITY_UNAVAILABLE = \
@@ -1493,27 +1491,6 @@ class ProductionAutomation:
 
             scope.enter_context(metadata_material())
 
-    def _native_activity_wait(self, exc, *, conn=None, cycle=None, permit=None, certificate_sha256=None):
-        if (exc.reason == 'CASH_AMOUNT_PENDING'
-                and getattr(self, '_dual_run_enabled', False)
-                and getattr(self, '_operational_source_only', False)
-                and not getattr(self, '_live_run_enabled', False)
-                and (cycle is None or cycle.plan_id is None)):
-            if conn is not None and cycle is not None and permit is not None:
-                from sentinel import activation_fee_wait
-                activation_fee_wait.publish_owned(conn, decision_session=cycle.decision_session,
-                    deadline=cycle.execution_open_at, certificate_sha256=certificate_sha256,
-                    reason=exc.reason, scheduler_owned=True,
-                    scheduler_owner=(permit.control_generation, permit.holder_id, permit.fence_token))
-            return NativeCashAmountWait(exc.reason)
-        return TransientInfrastructureFailure(str(exc))
-
-    @staticmethod
-    def _clear_native_activity_wait(conn, cycle):
-        from sentinel import activation_fee_wait
-        activation_fee_wait.clear_owned(conn, decision_session=cycle.decision_session,
-            certificate_sha256=cycle.certificate_sha256)
-
     def _require_dual_plan_shadow_match(
             self, conn, plan, *, pending_is_retryable: bool) -> Mapping:
         """Read-only bridge; PAPER may transport only certified shadow intent."""
@@ -1853,9 +1830,6 @@ class ProductionAutomation:
                 raise NativeFeePostingWait(str(exc)) from exc
             except PaperDataIntegrityRefused as exc:
                 raise DataIntegrityFailure(str(exc)) from exc
-            except NativeActivityPending as exc:
-                raise self._native_activity_wait(exc, conn=conn, cycle=cycle, permit=context.permit,
-                    certificate_sha256=control.binding.certificate_sha256) from exc
             except paper.PaperRetryableRefused as exc:
                 raise TransientInfrastructureFailure(str(exc)) from exc
             except (AuthorityRefused, BrokerAuthorityRefused,
@@ -1865,7 +1839,6 @@ class ProductionAutomation:
                     raise mapped from exc
                 raise NonRetryableCallbackRefused(
                     f"automation preparation refused: {exc}") from exc
-            self._clear_native_activity_wait(conn, cycle)
             dual_reconciliation = self._require_dual_plan_shadow_match(
                 conn, result.plan, pending_is_retryable=True)
             return PrepareResult(
@@ -1968,9 +1941,6 @@ class ProductionAutomation:
                 fee_pending = exc
             except PaperDataIntegrityRefused as exc:
                 raise DataIntegrityFailure(str(exc)) from exc
-            except NativeActivityPending as exc:
-                raise self._native_activity_wait(exc, conn=conn, cycle=cycle, permit=context.permit,
-                    certificate_sha256=control.binding.certificate_sha256) from exc
             except paper.PaperRetryableRefused as exc:
                 raise TransientInfrastructureFailure(str(exc)) from exc
             except (AuthorityRefused, BrokerAuthorityRefused,
@@ -2390,8 +2360,6 @@ class ProductionAutomation:
                 raise NativeFeePostingWait(str(exc)) from exc
             except PaperDataIntegrityRefused as exc:
                 raise DataIntegrityFailure(str(exc)) from exc
-            except NativeActivityPending as exc:
-                raise self._native_activity_wait(exc, conn=conn, cycle=cycle, permit=context.permit) from exc
             except paper.PaperRetryableRefused as exc:
                 if type(exc) is PaperExecutionEntryBackupBusy:
                     mapped = classify_dependency_failure(exc.__cause__)

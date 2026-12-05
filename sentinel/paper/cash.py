@@ -192,20 +192,32 @@ def _account_endpoint_lag_is_live(
 
 async def _broker_cash_state_or_refuse(
         conn, *, broker: ExecutionBroker, binding,
-        through: datetime) -> broker_cash.CashActivityState | None:
+        through: datetime, fee_context=None) -> broker_cash.CashActivityState | None:
     """Ingest one complete broker-cash interval under the caller's writer lock."""
     if not getattr(broker, "supports_account_cash_activities", False):
         return None
     from sentinel.execution.alpaca import ActivityCorrectionRequiresRecovery
-    from sentinel.execution.evidence import BrokerEvidencePending
+    from sentinel.execution.evidence import BrokerEvidencePending, OmittedFeeAmountPending
     from .model import NativeActivityPending
     try:
         from sentinel.execution.market_buy_policy import MarketBuyPolicy
         policy = MarketBuyPolicy.from_env()
         options = {"qualify_postings": True} if policy and policy.fractional else {}
-        state = await broker_cash.ingest_account_cash(
-            conn, broker_adapter=broker, broker=binding.broker,
-            account_id=binding.broker_account_id, through=through, **options)
+        try:
+            state = await broker_cash.ingest_account_cash(
+                conn, broker_adapter=broker, broker=binding.broker,
+                account_id=binding.broker_account_id, through=through, **options)
+        except OmittedFeeAmountPending:
+            if fee_context is None:
+                raise
+            from .omitted_fee_reconciliation import qualify
+            # The ingestion savepoint has unwound. Reconciliation may commit
+            # here, then a second atomic ingestion earns the final read bracket.
+            basis = await qualify(conn, broker=broker, binding=binding, context=fee_context)
+            state = await broker_cash.ingest_account_cash(
+                conn, broker_adapter=broker, broker=binding.broker,
+                account_id=binding.broker_account_id, through=fee_context.clock(),
+                fee_basis=basis, **options)
     except BrokerAuthorityRefused:
         raise
     except BrokerEvidencePending as exc:

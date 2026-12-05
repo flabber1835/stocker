@@ -83,6 +83,7 @@ class BrokerCashActivity:
     activity_date: date
     net_amount: Decimal
     raw: Mapping
+    amount_inference: str | None = None
 
     def __post_init__(self) -> None:
         if not self.activity_id.strip():
@@ -221,7 +222,8 @@ def broker_flow_is_external(flow_id: str, detail: str) -> bool:
 def _detail(activity: BrokerCashActivity) -> str:
     return (
         f"{DETAIL_PREFIX}class={activity.classification};"
-        f"type={activity.activity_type};id={activity.activity_id}")
+        f"type={activity.activity_type};id={activity.activity_id}"
+        + (f";inferred={activity.amount_inference}" if activity.amount_inference else ""))
 
 
 MEMBERSHIP_PREFIX = ACTIVITY_CURSOR_PREFIX + "membership:v1:"
@@ -401,6 +403,9 @@ def _native_cash_ledger(conn, *, broker: str, account_id: str):
     if revised_refs:
         from sentinel.execution.alpaca_cash_amendments import retained_differences
         revisions = retained_differences(conn, revised_refs, broker=broker, account_id=account_id)
+    from sentinel.execution import omitted_fee_reconciliation as inferred_fees
+    proofs = inferred_fees.retained(conn, broker=broker, account_id=account_id)
+    witnessed = set()
     result = {}
     for flow_id, session, amount, detail in rows:
         native_id = str(flow_id)[len(prefix):]
@@ -419,12 +424,21 @@ def _native_cash_ledger(conn, *, broker: str, account_id: str):
         if (not native_id.strip() or activity_type not in RECOGNIZED_ACTIVITY_TYPES
                 or value == 0):
             raise BrokerCashAuthorityRefused("native cash ledger row is malformed")
-        activity = BrokerCashActivity(native_id, activity_type, session, value, {})
+        proof = proofs.get(native_id)
+        inference = None
+        if proof is not None:
+            if (activity_type, session, value) != ("FEE", proof.settlement_day, proof.amount):
+                raise BrokerCashAuthorityRefused("inferred fee ledger economics changed")
+            inference = inferred_fees.proof_hash(proof)
+            witnessed.add(native_id)
+        activity = BrokerCashActivity(native_id, activity_type, session, value, {}, inference)
         if str(detail) != _detail(activity):
             raise BrokerCashAuthorityRefused("native cash ledger classification changed")
         exact = Fraction(value)
         commitment = _member_commitment(str(flow_id), session, exact, str(detail))
         result[str(flow_id)] = (commitment, exact, str(detail))
+    if witnessed != proofs.keys():
+        raise BrokerCashAuthorityRefused("retained inferred fee is missing its exact cash row")
     return result
 
 
@@ -676,6 +690,8 @@ def _binding_established_at(conn, *, broker: str, account_id: str) -> datetime:
 def _insert_activity(conn, *, broker: str, account_id: str,
                      activity: BrokerCashActivity) -> bool:
     """Insert once; a replay under the native id must be byte-economic equal."""
+    from sentinel.execution.omitted_fee_reconciliation import normalize_activity
+    activity = normalize_activity(conn, broker=broker, account_id=account_id, activity=activity)
     flow_id = broker_flow_id(
         broker=broker, account_id=account_id,
         activity_id=activity.activity_id)
@@ -738,7 +754,8 @@ def _insert_activity(conn, *, broker: str, account_id: str,
 
 async def ingest_account_cash(
         conn, *, broker_adapter, broker: str, account_id: str,
-        through: Optional[datetime] = None, qualify_postings: bool = False) -> CashActivityState:
+        through: Optional[datetime] = None, qualify_postings: bool = False,
+        fee_basis=None) -> CashActivityState:
     """Fetch one complete bounded interval and advance its cursor atomically.
 
     The caller owns the writer lock and outer transaction. A refusal can be
@@ -753,12 +770,13 @@ async def ingest_account_cash(
     with conn.transaction():
         return await _ingest_account_cash(
             conn, prior=prior, broker_adapter=broker_adapter, broker=broker,
-            account_id=account_id, through=through, qualify_postings=qualify_postings)
+            account_id=account_id, through=through, qualify_postings=qualify_postings,
+            fee_basis=fee_basis)
 
 
 async def _ingest_account_cash(
         conn, *, prior, broker_adapter, broker: str, account_id: str,
-        through: Optional[datetime], qualify_postings: bool) -> CashActivityState:
+        through: Optional[datetime], qualify_postings: bool, fee_basis=None) -> CashActivityState:
     upper = through or datetime.now(timezone.utc)
     if upper.tzinfo is None:
         raise BrokerCashAuthorityRefused(
@@ -843,7 +861,28 @@ async def _ingest_account_cash(
     if (prior is not None and prior.last_event_id is not None and financial_sse
             and not missing_last_flow and not replay_kinds):
         activity_kwargs["since_event_id"] = prior.last_event_id
-    batch = await broker_adapter.account_cash_activities(**activity_kwargs)
+    legacy_stock_replay = (financial_sse and prior is not None
+        and (prior.stock_merger_proof is None
+             or broker == 'alpaca' and prior.stock_merger_proof.get('version') != 2))
+    retained_before = (_native_cash_ledger(conn, broker=broker, account_id=account_id)
+                       if replay_kinds or legacy_stock_replay else None)
+    from sentinel.execution.omitted_fee_reconciliation import retained as retained_fees
+    inferred = retained_fees(conn, broker=broker, account_id=account_id)
+    if inferred:
+        # An amount may be added to the original native publication. Verify
+        # every inferred reference in the existing complete bounded replay.
+        _native_cash_ledger(conn, broker=broker, account_id=account_id)
+        activity_kwargs.pop("since_event_id", None)
+    async def read_batch():
+        from sentinel.execution.evidence import OmittedFeeAmountPending
+        from sentinel.execution.omitted_fee_reconciliation import resolve
+        try:
+            return await broker_adapter.account_cash_activities(**activity_kwargs)
+        except OmittedFeeAmountPending as exc:
+            return await resolve(conn, pending=exc, prior=prior, broker=broker,
+                                 account_id=account_id, basis=fee_basis, upper=upper)
+
+    batch = await read_batch()
     if (isinstance(batch, BrokerCashActivityBatch) and batch.native_account is not None
             and financial_sse and prior is not None and (prior.stock_merger_proof is None
                 or broker == 'alpaca' and prior.stock_merger_proof.get('version') != 2)
@@ -851,7 +890,7 @@ async def _ingest_account_cash(
         # A prior cash-only cursor did not retain security legs. Reuse the
         # complete owned-account read once and verify its old cash coverage.
         activity_kwargs.pop('since_event_id')
-        batch = await broker_adapter.account_cash_activities(**activity_kwargs)
+        batch = await read_batch()
         replay_stock_mergers = True
     else:
         replay_stock_mergers = False
@@ -865,6 +904,8 @@ async def _ingest_account_cash(
     if batch.processed_through.astimezone(timezone.utc) != upper:
         raise BrokerCashAuthorityRefused(
             "broker cash activity batch changed its requested upper boundary")
+    if inferred and not inferred.keys() <= {item.activity_id for item in batch.activities}:
+        raise BrokerCashAuthorityRefused("complete replay omitted a retained inferred fee")
     if batch.trade_amendments and (not financial_sse or batch.last_event_id is None
             or batch.trade_amendments[-1].event_id > batch.last_event_id
             or any(row["event_id"] > batch.last_event_id for row in batch.trade_publications)):
@@ -893,7 +934,10 @@ async def _ingest_account_cash(
     cash_revision_commitment = prior.cash_revision_commitment if prior else None
     from sentinel.execution import alpaca_cash_amendments
     if replay_kinds or replay_stock_mergers:
-        retained = _native_cash_ledger(conn, broker=broker, account_id=account_id)
+        # New proof rows are staged already, before their expense rows. The
+        # legacy replay checks only previously committed cash coverage here.
+        assert retained_before is not None
+        retained = retained_before
         prefix = f"{FLOW_PREFIX}{broker}:{account_id}:"
         replayed = {prefix + item.activity_id for item in batch.activities if item.net_amount}
         replayed |= alpaca_cash_amendments.replayed_flow_ids(batch.cash_revisions, broker=broker, account_id=account_id)
@@ -908,6 +952,8 @@ async def _ingest_account_cash(
                (prior.last_activity_id if prior else None))
     additions = {}
     for activity in batch.activities:
+        from sentinel.execution.omitted_fee_reconciliation import normalize_activity
+        activity = normalize_activity(conn, broker=broker, account_id=account_id, activity=activity)
         if activity.activity_id in seen:
             raise BrokerCashAuthorityRefused(
                 f"broker cash batch repeats native id {activity.activity_id}")
