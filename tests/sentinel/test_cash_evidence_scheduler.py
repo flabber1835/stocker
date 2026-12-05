@@ -177,8 +177,11 @@ def test_already_active_plan_bound_cash_wait_preserves_regular_retry(monkeypatch
     runtime._live_run_enabled = False
     monkeypatch.setattr(activation_fee_wait, 'publish_owned',
         lambda *_a, **_kw: pytest.fail('plan-bound retry acquired a preparation witness'))
+    cycle = SimpleNamespace(plan_id='existing-plan', decision_session=datetime(2026, 10, 22).date(),
+        execution_open_at=OPEN, certificate_sha256='a'*64)
+    permit = SimpleNamespace(control_generation=8, holder_id='worker', fence_token=9)
     result = runtime._native_activity_wait(NativeActivityPending('CASH_AMOUNT_PENDING'),
-        conn=object(), cycle=SimpleNamespace(plan_id='existing-plan'), permit=object())
+        conn=object(), cycle=cycle, permit=permit)
     assert type(result) is TransientInfrastructureFailure
 
 
