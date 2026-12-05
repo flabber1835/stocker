@@ -424,6 +424,12 @@ class MemoryCursor:
         if q.startswith("select session,state from sentinel_processed_sessions"):
             self.one = self.conn.cursors.get(params[0])
             return
+        if q.startswith("select cursor_name,session,state from sentinel_processed_sessions"):
+            prefix, same_prefix = params
+            assert prefix == same_prefix
+            self.all = [(name, *row) for name, row in self.conn.cursors.items()
+                        if name.startswith(prefix)]
+            return
         if q.startswith("select broker,broker_account_id,established_at"):
             self.one = self.conn.binding
             return

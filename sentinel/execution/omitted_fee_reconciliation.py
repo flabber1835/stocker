@@ -136,14 +136,17 @@ def _name(broker, account_id, reference):
 
 
 def _read(conn, name):
-    row = conn.execute("SELECT session,state FROM sentinel_processed_sessions WHERE cursor_name=%s", (name,)).fetchone()
-    return row
+    with conn.cursor() as cur:
+        cur.execute("SELECT session,state FROM sentinel_processed_sessions WHERE cursor_name=%s", (name,))
+        return cur.fetchone()
 
 
 def _write(conn, name, day, payload):
-    row = conn.execute("INSERT INTO sentinel_processed_sessions (cursor_name,session,state)"
-                       " VALUES (%s,%s,%s::jsonb) ON CONFLICT (cursor_name) DO NOTHING RETURNING 1",
-                       (name, day, json.dumps(payload, sort_keys=True))).fetchone()
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO sentinel_processed_sessions (cursor_name,session,state)"
+                    " VALUES (%s,%s,%s::jsonb) ON CONFLICT (cursor_name) DO NOTHING RETURNING 1",
+                    (name, day, json.dumps(payload, sort_keys=True)))
+        row = cur.fetchone()
     if row is None and _read(conn, name) != (day, payload):
         _refuse("immutable inference/confirmation changed")
 
@@ -174,8 +177,10 @@ def _decode(conn, name, row, *, broker, account_id):
 
 def retained(conn, *, broker, account_id):
     prefix = f"{PREFIX}{broker}:{account_id}:"
-    rows = conn.execute("SELECT cursor_name,session,state FROM sentinel_processed_sessions"
-                        " WHERE LEFT(cursor_name,LENGTH(%s))=%s", (prefix, prefix)).fetchall()
+    with conn.cursor() as cur:
+        cur.execute("SELECT cursor_name,session,state FROM sentinel_processed_sessions"
+                    " WHERE LEFT(cursor_name,LENGTH(%s))=%s", (prefix, prefix))
+        rows = cur.fetchall()
     result = {name[len(prefix):]: _decode(conn, name, (day, body), broker=broker, account_id=account_id)
               for name, day, body in rows}
     totals = {}
