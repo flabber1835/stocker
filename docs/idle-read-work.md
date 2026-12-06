@@ -143,3 +143,16 @@ passed. The full suite and Wealth Core test suite were not run.
 These are reductions in repeated work, not a measured whole-VM CPU percentage.
 Compare normal idle CPU after reviewed installation and after restart scrubs
 finish; keep the same input/proof phase when comparing observations.
+
+## CI source-seal follow-up
+
+The initial PR omitted the complete-release source seal. CI's existing early
+release gate correctly rejected that package before the parallel safety lanes.
+Regenerate the seal with the canonical `scripts/sentinel_source_history.py seal`
+serializer, using installed main `777b52872f78e8846b000e7bd66805ed353fdbff`
+and reviewed source candidate `75bad642a3903ed16b5dfdd8bb0a124060fde22f`.
+Retain the installed inventory and every earlier independently pinned map; admit
+only this complete candidate, including `automation/history_material.py`.
+The existing missing/extra/changed-file and retained-closure falsifiers remain
+required. This restores the documented seal contract and grants no financial
+authority or installation permission.
