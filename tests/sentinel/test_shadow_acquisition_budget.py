@@ -47,8 +47,8 @@ def test_daily_service_uses_its_two_hour_budget(conn, published, operational_sou
         disposed.append((connection, backend, primary, connection.closed))
         return result
 
-    def service_connection(_url):
-        connection = connect(conn.info.dsn)
+    def service_connection(_url, **kwargs):
+        connection = connect(conn.info.dsn, **kwargs)
         connection.cursor_factory = ClockCursor
         return connection
 

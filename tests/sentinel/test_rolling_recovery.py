@@ -18,6 +18,7 @@ from tests.sentinel.test_operational_snapshot import operational_source  # noqa:
 from tests.sentinel.test_rolling_snapshot_publisher import conn, pg, source  # noqa: F401
 from tests.sentinel.test_rolling_initialization import OBS
 from tests.sentinel.test_rolling_daily import refresh
+from tests.support.connection_routing import route_fixture_connection
 
 
 @pytest.fixture
@@ -179,7 +180,7 @@ def test_service_waits_for_exact_missing_input_preserving_identity(conn, publish
             return getattr(conn, name)
         def close(self):
             pass
-    monkeypatch.setattr(store, 'connect', lambda _: Borrowed())
+    route_fixture_connection(monkeypatch, 'fixture', lambda _, **kwargs: Borrowed())
     monkeypatch.setattr(inputs, '_prepare', lambda *a, **k: pytest.fail('current inputs backdated'))
     config = shadow_service.ShadowServiceConfig('fixture', OBS, Decimal('100000'),
         shadow_runtime.SHADOW_PUBLICATION_TIMING_POLICY, 300)

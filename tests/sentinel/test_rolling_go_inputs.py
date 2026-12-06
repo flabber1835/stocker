@@ -16,6 +16,7 @@ from tests.sentinel.test_rolling_initialization import ready, OBS  # noqa: F401
 from tests.sentinel.test_operational_snapshot import operational_source  # noqa: F401
 from tests.sentinel.test_alpaca_operational_snapshot import alpaca_path  # noqa: F401
 from tests.sentinel.test_rolling_snapshot_publisher import conn, pg, source  # noqa: F401
+from tests.support.connection_routing import route_fixture_connection
 
 TARGET = "2026-09-14"
 ROOT = Path(os.environ.get("SENTINEL_REPO_ROOT") or Path(__file__).resolve().parents[2])
@@ -451,7 +452,7 @@ def test_supported_go_preparation_and_readiness_payloads_use_rolling(conn, alpac
             return getattr(conn, name)
         def close(self):
             pass
-    monkeypatch.setattr(store, "connect", lambda dsn: Borrowed())
+    route_fixture_connection(monkeypatch, 'test-connection', lambda _, **kwargs: Borrowed())
     monkeypatch.setenv("SENTINEL_DATABASE_URL", "test-connection")
     from datetime import timedelta
     monkeypatch.setenv("SENTINEL_GO_PREPARATION_DEADLINE", (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())

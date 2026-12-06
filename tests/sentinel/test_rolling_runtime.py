@@ -18,6 +18,7 @@ from tests.sentinel.test_rolling_snapshot_publisher import conn, pg, source  # n
 from tests.sentinel.test_rolling_initialization import OBS, NOW
 from tests.sentinel.test_rolling_daily import refresh
 from tests.sentinel.test_alpaca_operational_snapshot import alpaca_path  # noqa: F401
+from tests.support.connection_routing import route_fixture_connection
 
 
 def advance(conn, session="2026-09-14"):
@@ -691,7 +692,8 @@ def test_actual_shadow_service_initializes_and_acquires_next_snapshot(
             return getattr(conn, name)
         def close(self):
             pass
-    monkeypatch.setattr(store, "connect", connection_factory or (lambda _: Borrowed()))
+    route_fixture_connection(monkeypatch, 'fixture',
+                             connection_factory or (lambda _, **kwargs: Borrowed()))
     monkeypatch.setattr(shadow_service.ingest, "daily", lambda *_a, **_k: pytest.fail("legacy ingest"))
     config = shadow_service.ShadowServiceConfig("fixture", OBS, Decimal("100000"),
         shadow_runtime.SHADOW_PUBLICATION_TIMING_POLICY, 300)
@@ -727,7 +729,7 @@ def test_production_worker_gap_waits_without_legacy_catchup(conn, published, mon
             return getattr(conn, name)
         def close(self):
             pass
-    monkeypatch.setattr(store, "connect", lambda _: Borrowed())
+    route_fixture_connection(monkeypatch, 'fixture', lambda _, **kwargs: Borrowed())
     attempts = []
     monkeypatch.setattr(shadow_recovery, "_roll_and_advance",
         lambda *_a, **_k: attempts.append("legacy recovery"))
@@ -770,7 +772,7 @@ def operational_dispatch(conn, alpaca_path, monkeypatch):
     class Borrowed:
         def __getattr__(self, name): return getattr(conn, name)
         def close(self): pass
-    monkeypatch.setattr(store, 'connect', lambda _: Borrowed())
+    route_fixture_connection(monkeypatch, 'private-existing-connection', lambda _, **kwargs: Borrowed())
     config = shadow_service.ShadowServiceConfig('private-existing-connection', OBS,
         Decimal('100000'), shadow_runtime.SHADOW_PUBLICATION_TIMING_POLICY, 300,
         operational_source_only=True)
@@ -913,7 +915,7 @@ def test_operational_source_guard_falsifier_preserves_legacy_provider_refusal(
     class Borrowed:
         def __getattr__(self, name): return getattr(conn, name)
         def close(self): pass
-    monkeypatch.setattr(store, 'connect', lambda _: Borrowed())
+    route_fixture_connection(monkeypatch, 'fixture', lambda _, **kwargs: Borrowed())
     def refusal():
         with pytest.raises(shadow_service.ShadowServiceRefused, match='ALPACA_OPENFIGI_SOURCE_REQUIRED'):
             shadow_recovery.advance_once(config, now=NOW)
