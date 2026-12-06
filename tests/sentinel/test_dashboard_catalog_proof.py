@@ -60,7 +60,10 @@ def test_optional_absence_is_never_cached_and_installation_is_seen(conn,monkeypa
     assert calls==[component,component]
     assert component not in catalog_proof._verified
     conn.rollback()
-    operational_schema.install_quiescent(conn)
+    # This intentionally isolated native witness is not a complete operational
+    # installation. Exercise the component's explicit caller-owned migration.
+    from sentinel.execution import evidence_schema
+    evidence_schema.install(conn)
     conn.commit();begin(conn)
     assert operational_catalog.require_extension(conn,component,allow_absent=True)
 
