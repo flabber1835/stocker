@@ -4896,9 +4896,9 @@ def build_panel(*, state_dir: Path, database_url: str,
     # Reviewed dual mode changes performance authority, not visibility into
     # the execution membrane. Durable runtime rows are always projected.
     if coherent_display and database_url:
-        from sentinel.panel.display_read_frame import own
-        with own(_display_connect(database_url), timeout_ms=STATEMENT_TIMEOUT_MS,
-                 error_text=_short) as frame:
+        from sentinel.panel.display_read_frame import own as own_read_frame
+        with own_read_frame(_display_connect(database_url), timeout_ms=STATEMENT_TIMEOUT_MS,
+                            error_text=_short) as frame:
             runtime, automation, operator = _display_database_rows(
                 database_url, now=now, fixed_now=fixed_now, frame=frame)
     else:

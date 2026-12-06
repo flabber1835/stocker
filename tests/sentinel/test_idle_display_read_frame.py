@@ -59,24 +59,28 @@ def test_production_composition_database_readers_use_one_connection(conn, monkey
 
     sampled = []
 
-    def facts(database_url, *, frame, **_):
-        assert database_url == conn.info.dsn
-        c = frame.connection
-        sampled.append(frame.read(c, lambda c: c.execute('SELECT transaction_timestamp()').fetchone(),
-                                  sources.STATEMENT_TIMEOUT_MS))
-        return [model.Row('test', 'Fixture', 'READ', model.OK)], []
+    def facts(*keys):
+        def read(database_url, *, frame, **_):
+            assert database_url == conn.info.dsn
+            c = frame.connection
+            sampled.append(frame.read(c, lambda c: c.execute('SELECT transaction_timestamp()').fetchone(),
+                                      sources.STATEMENT_TIMEOUT_MS))
+            return [model.Row(key, 'Fixture', 'READ', model.OK) for key in keys], []
+        return read
 
     monkeypatch.delenv('SENTINEL_REVIEWED_DEPLOYMENT_MODE', raising=False)
     monkeypatch.setattr(sources, '_display_connect', connect)
     monkeypatch.setattr(sources, '_trial_rows', lambda *_, **__: ([], {}, [], []))
-    monkeypatch.setattr(sources, '_ownership', lambda *_: model.ownership_row(state='SENTINEL_OWNED', at=None))
+    monkeypatch.setattr(sources, '_ownership', lambda *_: model.ownership_row(state='OWNED', at=None))
     monkeypatch.setattr(sources, '_feed_rows', lambda *_: ([], []))
-    for name in ('_runtime_rows', '_operator_evidence_rows'):
-        monkeypatch.setattr(sources, name, facts)
-    monkeypatch.setattr(sources, '_automation_rows', lambda *a, **kw: (facts(*a, **kw)[0] * 2, []))
-    sources.build_panel(state_dir=Path('/private'), database_url=conn.info.dsn, coherent_display=True)
+    monkeypatch.setattr(sources, '_runtime_rows', facts('broker'))
+    monkeypatch.setattr(sources, '_operator_evidence_rows', facts('alpaca_account'))
+    monkeypatch.setattr(sources, '_automation_rows', facts('authority', 'automation'))
+    display = sources.build_panel(state_dir=Path('/private'), database_url=conn.info.dsn, coherent_display=True)
     assert len(connections) == 1 and connections[0].closed
     assert len(sampled) == 3 and len(set(sampled)) == 1
+    assert {row.key for row in display.rows} == {
+        'trading_environment', 'ownership', 'authority', 'alpaca_account', 'automation', 'broker'}
 
 
 @pytest.mark.parametrize('change', ['cycle', 'near_open', 'uncertain', 'active_shadow', 'error'])

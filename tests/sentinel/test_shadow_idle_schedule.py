@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -63,3 +64,15 @@ def test_idle_heartbeat_does_not_delay_backup_probe_or_due_work(monkeypatch):
     assert clock == [7.5]
     assert pulses == [0, 3, 6]
     assert probes == [2, 4, 6]
+
+
+def test_unchanged_shadow_witness_guard_has_an_executed_falsifier(monkeypatch):
+    original = inspect.getsource(supervisor._wait_for_next_attempt)
+    guard = 'refreshed != hint.observation or '
+    assert original.count(guard) == 1
+    altered = {}
+    exec(original.replace(guard, ''), vars(supervisor), altered)
+    monkeypatch.setattr(supervisor, '_wait_for_next_attempt', altered['_wait_for_next_attempt'])
+    with pytest.raises(AssertionError):
+        test_quiet_deferral_checks_same_subject_and_keeps_original_cap(
+            monkeypatch, changed_on=900, opening_seconds=7200, expected=900)
