@@ -1118,11 +1118,18 @@ def test_owner_original_expiry_caps_the_operational_snapshot(operational):
 
 
 def test_expired_owner_cannot_create_review_history_or_a_snapshot(operational):
+    from sentinel.panel import composition
+
     conn, _, _ = operational
+    instance = 'expired-verifier'
     conn.execute(f'UPDATE {snapshots.schema.OWNER} SET expires_at=clock_timestamp()-interval \'1 second\'')
     conn.commit()
-    with pytest.raises(snapshots.SnapshotUnavailable): publish(operational)
+    with pytest.raises(composition.Pending, match='owner changed before replacement'):
+        publish(operational, instance=instance)
+    assert not composition.path(instance).exists()
     assert state(conn) is None
+    assert conn.execute(f'SELECT scope FROM {snapshots.schema.RECEIPTS} WHERE scope=ANY(%s)',
+                        ([composition.HEAD_SCOPE, snapshots.SCOPE],)).fetchall() == []
 
 
 def test_incarnation_history_distinguishes_projector_and_panel_without_gets(operational):
