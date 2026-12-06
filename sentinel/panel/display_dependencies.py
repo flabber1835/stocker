@@ -83,22 +83,28 @@ def automation_progress(conn):
     """Keep released scheduler progress distinct from a current active lease."""
     from sentinel.automation import parked_wait
 
-    row = conn.execute(f"""
+    row = conn.execute("""
         SELECT l.holder_id,l.fence_token,l.control_generation,l.expires_at,
-            CASE WHEN l.expires_at<=n.now AND ({parked_wait.CURRENT_PROGRESS_SQL})
-                 THEN ARRAY[i.heartbeat_at,i.next_wake_at] END,
-            l.expires_at>n.now
+            l.expires_at>clock_timestamp()
         FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id
-        LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
-        CROSS JOIN (SELECT clock_timestamp() AS now) n
         WHERE l.id=1 AND c.enabled AND NOT c.kill_switch_engaged
           AND l.control_generation=c.generation AND l.holder_id IS NOT NULL
         """).fetchone()
     if row is None:
         return None, None
-    holder, fence, generation, expiry, released, active = row
+    holder, fence, generation, expiry, active = row
     if active:
         return [holder, fence, generation, expiry.isoformat()], None
+    if expiry != parked_wait.RELEASED_AT:
+        return None, None
+    released = conn.execute(f"""
+        SELECT i.heartbeat_at,i.next_wake_at
+        FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id
+        JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+        CROSS JOIN (SELECT clock_timestamp() AS now) n
+        WHERE l.id=1 AND (l.holder_id,l.fence_token,l.control_generation)=(%s,%s,%s)
+          AND ({parked_wait.CURRENT_PROGRESS_SQL})
+        """, (holder, fence, generation)).fetchone()
     if released is None:
         return None, None
     heartbeat, due = released
