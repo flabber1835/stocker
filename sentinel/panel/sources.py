@@ -2195,6 +2195,7 @@ def _cash_posting_overview(conn, *, account_id, now):
 def _operator_evidence_rows(
         database_url: str, *, now: datetime,
         observation_clock: Callable[[], datetime] | None = None,
+        frame=None,
         ) -> tuple[list[model.Row], list[str]]:
     """Account, backup and runtime identity from append-only durable evidence."""
     if not database_url:
@@ -2212,10 +2213,11 @@ def _operator_evidence_rows(
 
     conn = None
     try:
-        conn = _display_connect(database_url)
-        account, account_error = _read(
+        conn = frame.connection if frame is not None else _display_connect(database_url)
+        read = frame.read if frame is not None else _read
+        account, account_error = read(
             conn, _latest_account_evidence, STATEMENT_TIMEOUT_MS, default=None)
-        bound, binding_error = _read(
+        bound, binding_error = read(
             conn, _bound_account_id, STATEMENT_TIMEOUT_MS, default=None)
         from sentinel import local_paper
         local = local_paper.require_bound_account(conn)
@@ -2223,20 +2225,20 @@ def _operator_evidence_rows(
         base = restore = runtime_backup = maintenance = None
         base_error = restore_error = runtime_backup_error = maintenance_error = None
         if not backups_suspended:
-            evidence, base_error = _read(
+            evidence, base_error = read(
                 conn, _backup_evidence_snapshot, STATEMENT_TIMEOUT_MS, default={})
             base, restore, runtime_backup, maintenance = (
                 evidence.get(kind) for kind in ('BASE_BACKUP', 'RESTORE_DRILL',
                     'RUNTIME_CHAIN', 'MAINTENANCE_PROGRESS'))
-        lifecycle, lifecycle_error = _read(
+        lifecycle, lifecycle_error = read(
             conn, _authority_lifecycle, STATEMENT_TIMEOUT_MS, default=None)
-        verdict, verdict_error = _read(
+        verdict, verdict_error = read(
             conn, _runtime_verdict, STATEMENT_TIMEOUT_MS, default=None)
-        cycle, _cycle_error = _read(
+        cycle, _cycle_error = read(
             conn, _latest_automation_cycle,
             STATEMENT_TIMEOUT_MS, default=None)
         account_observed_at = observation_clock() if observation_clock is not None else now
-        reservation, reservation_error = _read(
+        reservation, reservation_error = read(
             conn, lambda c: _matched_resting_reservation(
                 c, account=account, cycle=cycle, now=account_observed_at),
             STATEMENT_TIMEOUT_MS, default=None)
@@ -2247,29 +2249,29 @@ def _operator_evidence_rows(
             proof = ((account or {}).get("flags") or {}).get(account_status.RESERVATION_FLAG)
             if isinstance(proof, Mapping) and proof.get("schema") == observed_dollar_hold.SCHEMA:
                 if proof.get("plan_id") == (cycle or {}).get("plan_id") and account.get("account_id") == bound:
-                    operator_reservation, reservation_error = _read(
+                    operator_reservation, reservation_error = read(
                         conn, lambda c: observed_dollar_hold.verify(c, account_status._bound(c), proof,
                             account["cash"], account["buying_power"], account["observed_at"], account_observed_at),
                         STATEMENT_TIMEOUT_MS, default=None)
             elif isinstance(proof, Mapping) and proof.get("schema") == account_status.MARKET_WORKING_SCHEMA:
-                market_working, reservation_error = _read(
+                market_working, reservation_error = read(
                     conn, lambda c: _matched_market_order_wait(
                         c, account=account, cycle=cycle, now=account_observed_at),
                     STATEMENT_TIMEOUT_MS, default=None)
             else:
-                operator_reservation, reservation_error = _read(
+                operator_reservation, reservation_error = read(
                     conn, lambda c: account_status.recorded_reservation(
                         c, account=account, now=account_observed_at),
                     STATEMENT_TIMEOUT_MS, default=None)
 
         cash_posting = posting_error = None
         if local and account is not None and bound and account.get('account_id') == bound:
-            cash_posting, posting_error = _read(
+            cash_posting, posting_error = read(
                 conn, lambda c: _cash_posting_overview(c, account_id=bound, now=account_observed_at),
                 STATEMENT_TIMEOUT_MS)
         inferred_fee = inference_error = None
         if local and account is not None and bound and account.get('account_id') == bound:
-            inferred_fee, inference_error = _read(
+            inferred_fee, inference_error = read(
                 conn, lambda c: _inferred_fee_overview(c, account_id=bound), STATEMENT_TIMEOUT_MS)
         account_detail = account_error or binding_error or reservation_error or posting_error or inference_error
         account_recovery = _observation_recovery(cycle)
@@ -2373,7 +2375,7 @@ def _operator_evidence_rows(
             def issuer_fact(c):
                 owner = local_paper.bound_account(c)
                 return issuer_refresh.diagnostic(c, binding=owner.identity, now=now)
-            issuer, issuer_error = _read(conn, issuer_fact, STATEMENT_TIMEOUT_MS, default=None)
+            issuer, issuer_error = read(conn, issuer_fact, STATEMENT_TIMEOUT_MS, default=None)
             if issuer_error:
                 issuer_rows.append(model.Row('issuer_reference', 'SEC issuer reference', 'UNREADABLE',
                     model.UNKNOWN, issuer_error, now, required_current=True))
@@ -2402,14 +2404,14 @@ def _operator_evidence_rows(
                 checked_at=None, error=detail),
         ], [f"operator database: {detail}"])
     finally:
-        if conn is not None:
+        if conn is not None and frame is None:
             try:
                 conn.close()
             except Exception:                                 # noqa: BLE001
                 pass
 
 
-def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
+def _automation_rows(database_url: str, *, frame=None) -> tuple[list[model.Row], list[str]]:
     """SELECT-only automation, lease, cycle, alert, and authority projection."""
     if not database_url:
         detail = "SENTINEL_DATABASE_URL is unset"
@@ -2425,8 +2427,9 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
 
     conn = None
     try:
-        conn = _display_connect(database_url)
-        found, schema_error = _read(
+        conn = frame.connection if frame is not None else _display_connect(database_url)
+        read = frame.read if frame is not None else _read
+        found, schema_error = read(
             conn, _automation_schema, STATEMENT_TIMEOUT_MS, default={})
         if schema_error:
             detail = f"automation schema: {schema_error}"
@@ -2481,7 +2484,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                 ]
                 control = None
             else:
-                control, control_error = _read(
+                control, control_error = read(
                     conn, lambda c: _automation_control(c, found),
                     STATEMENT_TIMEOUT_MS, default=None)
                 if control_error or control is None:
@@ -2500,30 +2503,30 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                             installed=True, error=detail),
                     ]
                 else:
-                    lease, lease_error = _read(
+                    lease, lease_error = read(
                         conn,
                         lambda c: _automation_lease(c, control["generation"]),
                         STATEMENT_TIMEOUT_MS, default=None)
-                    cycle, cycle_error = _read(
+                    cycle, cycle_error = read(
                         conn, lambda c: _latest_automation_cycle(
                             c, generation=control["generation"]),
                         STATEMENT_TIMEOUT_MS, default=None)
                     cycle_events = []
                     cycle_events_error = None
                     if cycle is not None:
-                        cycle_events, cycle_events_error = _read(
+                        cycle_events, cycle_events_error = read(
                             conn,
                             lambda c: _automation_cycle_events(
                                 c, str(cycle["cycle_id"])),
                             STATEMENT_TIMEOUT_MS, default=[])
-                    instance, instance_error = _read(
+                    instance, instance_error = read(
                         conn, lambda c: _latest_automation_instance(
                             c, holder=(lease or {}).get("holder")),
                         STATEMENT_TIMEOUT_MS, default=None)
-                    alerts, alerts_error = _read(
+                    alerts, alerts_error = read(
                         conn, _automation_alert_counts,
                         STATEMENT_TIMEOUT_MS, default=None)
-                    dispatchers, dispatchers_error = _read(
+                    dispatchers, dispatchers_error = read(
                         conn, _alert_dispatchers,
                         STATEMENT_TIMEOUT_MS, default=None)
                     push_required = bool(os.environ.get(
@@ -2543,7 +2546,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                                 "sentinel_web_push_subscriptions("
                                 + ", ".join(sorted(missing_push)) + ")")
                         else:
-                            value, push_error = _read(
+                            value, push_error = read(
                                 conn, _push_subscription_counts,
                                 STATEMENT_TIMEOUT_MS, default=None)
                             push_counts = dict(value or {})
@@ -2607,7 +2610,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
             runtime_detail = control.get("authority_detail")
             checked_at = control.get("authority_checked_at")
         if runtime_verdict is None and automation_present:
-            service_verdict, verdict_error = _read(
+            service_verdict, verdict_error = read(
                 conn, lambda c: _service_authority_verdict(c, found),
                 STATEMENT_TIMEOUT_MS, default=None)
             if verdict_error:
@@ -2632,7 +2635,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                 authority = model.execution_authority_row(
                     installed=None, error="; ".join(authority_schema_errors))
             else:
-                lifecycle, lifecycle_error = _read(
+                lifecycle, lifecycle_error = read(
                     conn, _authority_lifecycle,
                     STATEMENT_TIMEOUT_MS, default=None)
                 if lifecycle_error:
@@ -2667,7 +2670,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
             model.alert_dispatcher_row(installed=None, error=detail),
         ], [f"automation database: {detail}"])
     finally:
-        if conn is not None:
+        if conn is not None and frame is None:
             try:
                 conn.close()
             except Exception:                                 # noqa: BLE001
@@ -4321,15 +4324,16 @@ def _trial_rows(database_url: str, *, now: datetime
                 pass
 
 
-def _runtime_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
+def _runtime_rows(database_url: str, *, frame=None) -> tuple[list[model.Row], list[str]]:
     reviewed_shadow = os.environ.get('SENTINEL_REVIEWED_DEPLOYMENT_MODE') in {'shadow', 'dual'}
-    rows, errors = _runtime_projection(database_url, include_book=not reviewed_shadow)
+    rows, errors = _runtime_projection(database_url, include_book=not reviewed_shadow,
+        **({'frame': frame} if frame is not None else {}))
     return ([row for row in rows if row.key in {
         'broker','paper_plan','trading_run','completed_trading_run'}] if reviewed_shadow else rows), errors
 
 
 def _runtime_projection(database_url: str, *, include_book=True,
-                        now: datetime | None = None) -> tuple[list[model.Row], list[str]]:
+                        now: datetime | None = None, frame=None) -> tuple[list[model.Row], list[str]]:
     """Canonical state, current plan and durable broker evidence.
 
     This is a PostgreSQL projection only. The newest journal observation is
@@ -4348,8 +4352,9 @@ def _runtime_projection(database_url: str, *, include_book=True,
 
     conn = None
     try:
-        conn = _display_connect(database_url)
-        found, schema_read_error = _read(
+        conn = frame.connection if frame is not None else _display_connect(database_url)
+        read = frame.read if frame is not None else _read
+        found, schema_read_error = read(
             conn, _runtime_schema, STATEMENT_TIMEOUT_MS, default={})
         if schema_read_error:
             detail = f"runtime schema: {schema_read_error}"
@@ -4369,34 +4374,34 @@ def _runtime_projection(database_url: str, *, include_book=True,
 
         state_snapshot = None
         if include_book and state_error is None:
-            state_snapshot, state_error = _read(
+            state_snapshot, state_error = read(
                 conn, _canonical_state, STATEMENT_TIMEOUT_MS, default=None)
         plan = None
         if include_book and plan_error is None:
-            plan, plan_error = _read(
+            plan, plan_error = read(
                 conn, _current_plan, STATEMENT_TIMEOUT_MS, default=None)
         rollout = None
         if include_book and rollout_error is None:
-            rollout, rollout_error = _read(
+            rollout, rollout_error = read(
                 conn, _rollout_state, STATEMENT_TIMEOUT_MS, default=None)
         observation = None
         if observation_error is None:
-            observation, observation_error = _read(
+            observation, observation_error = read(
                 conn, _latest_observation, STATEMENT_TIMEOUT_MS, default=None)
         commands = None
         if command_error is None:
-            commands, command_error = _read(
+            commands, command_error = read(
                 conn, _active_commands, STATEMENT_TIMEOUT_MS, default=None)
-        recovery_cycle, _recovery_cycle_error = _read(
+        recovery_cycle, _recovery_cycle_error = read(
             conn, _latest_automation_cycle,
             STATEMENT_TIMEOUT_MS, default=None)
         trading_row, trading_error = (None, None)
         completed_row, completed_error = (None, None)
         if os.environ.get('SENTINEL_REVIEWED_DEPLOYMENT_MODE') in {'dual','paper'}:
-            trading_row, trading_error = _read(
+            trading_row, trading_error = read(
                 conn, _current_trading_run, STATEMENT_TIMEOUT_MS, default=None)
             if trading_row is None and trading_error is None:
-                completed_row, completed_error = _read(
+                completed_row, completed_error = read(
                     conn, _completed_trading_run, STATEMENT_TIMEOUT_MS, default=None)
 
         state_view = None
@@ -4495,7 +4500,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                 if observed_at is None:
                     raise ValueError('broker observation clock is missing')
                 if active and not working_orders and not uncertain:
-                    clear, _ = _read(conn, lambda c: _only_retired_unsent_buys(
+                    clear, _ = read(conn, lambda c: _only_retired_unsent_buys(
                         c, recovery_cycle, observation, counts,
                         now=now or datetime.now(timezone.utc)),
                         STATEMENT_TIMEOUT_MS, default=False)
@@ -4508,7 +4513,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                         and observation['completeness'] == 'COMPLETE'
                         and observation['runtime_state'] == 'RUNNING'):
                     from sentinel.execution import opening_display
-                    confirmed, _ = _read(conn,
+                    confirmed, _ = read(conn,
                         lambda c: opening_display.observed_at(
                             c, cycle_id=recovery_cycle['cycle_id'], plan_id=recovery_cycle['plan_id'],
                             broker=_selected_trading_endpoint().broker_namespace,
@@ -4540,7 +4545,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                         and recovery_cycle and recovery_cycle.get('observation_callback')
                         and recovery_cycle.get('cycle_id') == trading_row.trading_run.intent.cycle_id
                         and not uncertain):
-                    first, first_error = _read(conn,
+                    first, first_error = read(conn,
                         lambda c: _first_inconsistent_observation(c, cycle_id=recovery_cycle['cycle_id']),
                         STATEMENT_TIMEOUT_MS, default=None)
                     if first_error:
@@ -4591,14 +4596,14 @@ def _runtime_projection(database_url: str, *, include_book=True,
             return [exposure, book, terminals, broker], errors
         from sentinel import paper_plan_preview
         from sentinel.panel.intent_memo import read as dated_intent
-        preview, preview_error = _read(conn, lambda c: paper_plan_preview.read(
+        preview, preview_error = read(conn, lambda c: paper_plan_preview.read(
             c, authority_loader=dated_intent, expected_broker=broker_namespace),
             STATEMENT_TIMEOUT_MS, default=None)
         adopting = None
         if (preview is None and not preview_error and recovery_cycle
                 and recovery_cycle.get('state') in {'DISCOVERED', 'REFRESHING_DATA', 'PREPARING'}
                 and not recovery_cycle.get('plan_id')):
-            adopting, preview_error = _read(conn, lambda c: _saved_plan_adoption(c, recovery_cycle['cycle_id']),
+            adopting, preview_error = read(conn, lambda c: _saved_plan_adoption(c, recovery_cycle['cycle_id']),
                 STATEMENT_TIMEOUT_MS, default=None)
         if preview_error:
             plan_row = model.Row('paper_plan','Next paper plan','UNAVAILABLE',model.UNKNOWN,detail=preview_error)
@@ -4618,7 +4623,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                        'Fresh account, funding, corporate-action and execution checks can restrict saved targets. '
                        'No orders are submitted by this view.',
                 as_of=_utc(preview.created_at),valid_until=_utc(preview.execute_at),paper_plan=preview)
-            outcomes, outcome_error = _read(conn,
+            outcomes, outcome_error = read(conn,
                 lambda c: _previous_buy_outcomes(c, preview=preview),
                 STATEMENT_TIMEOUT_MS, default=[])
             if outcome_error:
@@ -4645,7 +4650,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
             model.broker_row(available=None, error=detail),
         ], [f"runtime database: {detail}"])
     finally:
-        if conn is not None:
+        if conn is not None and frame is None:
             try:
                 conn.close()
             except Exception:                                # noqa: BLE001
@@ -4833,8 +4838,18 @@ def _project_missed_open_idle(
     return [replacements.get(row.key, row) for row in rows]
 
 
+def _display_database_rows(database_url, *, now, fixed_now, frame=None):
+    opts = {'frame': frame} if frame is not None else {}
+    runtime = _runtime_rows(database_url, **opts)
+    automation = _automation_rows(database_url, **opts)
+    operator = _operator_evidence_rows(database_url, now=now, **opts,
+        **({'observation_clock': lambda: datetime.now(timezone.utc)} if fixed_now is None else {}))
+    return runtime, automation, operator
+
+
 def build_panel(*, state_dir: Path, database_url: str,
-                now: Optional[datetime] = None, shadow_observer=None) -> model.Panel:
+                now: Optional[datetime] = None, shadow_observer=None,
+                coherent_display=False) -> model.Panel:
     """Assemble the whole page.
 
     Runtime rows project only durable PostgreSQL facts. Their absence is named;
@@ -4880,18 +4895,25 @@ def build_panel(*, state_dir: Path, database_url: str,
     errors.extend(feed_errs)
     # Reviewed dual mode changes performance authority, not visibility into
     # the execution membrane. Durable runtime rows are always projected.
-    runtime_rows, runtime_errs = _runtime_rows(database_url)
+    if coherent_display and database_url:
+        from sentinel.panel.display_read_frame import own
+        with own(_display_connect(database_url), timeout_ms=STATEMENT_TIMEOUT_MS,
+                 error_text=_short) as frame:
+            runtime, automation, operator = _display_database_rows(
+                database_url, now=now, fixed_now=fixed_now, frame=frame)
+    else:
+        runtime, automation, operator = _display_database_rows(
+            database_url, now=now, fixed_now=fixed_now)
+    runtime_rows, runtime_errs = runtime
     errors.extend(runtime_errs)
-    automation_rows, automation_errs = _automation_rows(database_url)
+    automation_rows, automation_errs = automation
     errors.extend(automation_errs)
     if (local_mode and not mode and any(row.key == 'authority' and row.operational_fact is not None
             and row.operational_fact.state == 'ACTIVATION_VERDICT_WITHDRAWN' for row in automation_rows)):
         financial_rows = [replace(financial_rows[0], value='DISABLED · KILL ENGAGED',
             detail='The installed PAPER runtime has withdrawn its financial verdict. '
                    'Automation is disabled with the kill switch engaged.')]
-    operator_rows, operator_errs = _operator_evidence_rows(
-        database_url, now=now, **({'observation_clock': lambda: datetime.now(timezone.utc)}
-                                if fixed_now is None else {}))
+    operator_rows, operator_errs = operator
     errors.extend(operator_errs)
 
     rows = [

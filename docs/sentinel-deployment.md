@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[Idle scheduling redesign](sentinel-idle-redesign.md) records the decision to
+schedule heavier work on changed dependencies and actual deadlines, with a
+backed local PAPER qualification and measurement before PR delivery.
+
 [Local reclamation repair](idle-reclamation-local-patch-20261206.md) records the
 owner-authorized health, issuer-status and collector work reductions and the
 required local installation and measurement before PR delivery.

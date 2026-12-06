@@ -28,7 +28,7 @@ from typing import Any, Awaitable, Callable, Mapping, TypeAlias
 from pydantic import ValidationError
 
 from sentinel import opening_stage_log
-from sentinel.automation import integrity, schedule, store
+from sentinel.automation import integrity, parked_wait, schedule, store
 from sentinel.automation.source_completion import SourceCompletionHint, progressed
 from sentinel.backup_guard import BUSY_RETRY_MAX_SECONDS
 from sentinel.execution.identity import ALPACA_LIVE_BROKER, ALPACA_PAPER_BROKER, DeploymentIdentity
@@ -2243,11 +2243,19 @@ class AutomationService:
                                  | datetime | None] | None = None,
             control_wake: Callable[[Any], Awaitable[datetime | None]
                                    | datetime | None] | None = None,
-            max_ticks: int | None = None) -> int:
+            max_ticks: int | None = None,
+            park_verified_waits: bool = False) -> int:
         """Persistent bounded-loop primitive with restart-safe wake recompute."""
         ticks = 0
         idle_permit: LeaderPermit | None = None
         idle_until: datetime | None = None
+        park_until: datetime | None = None
+        parked: parked_wait.ParkedWait | None = None
+        interval = min(self.config.heartbeat_seconds, self.config.control_poll_seconds)
+        use_park = (
+            park_verified_waits and self.config.paper_debug_window is None
+            and alert_wake is None
+        )
         handled_terminal = None
         while not stop.is_set() and (max_ticks is None or ticks < max_ticks):
             try:
@@ -2257,23 +2265,62 @@ class AutomationService:
                 if not database_unavailable(exc):
                     raise
                 idle_permit = None
-                await sleep(min(self.config.heartbeat_seconds,
-                                self.config.control_poll_seconds))
+                parked = None
+                park_until = None
+                await sleep(interval)
                 continue
             try:
                 now = _utc(clock())
                 try:
                     progress_started = time.monotonic()
+                    progress_wake = now + timedelta(seconds=interval)
+                    if parked is not None:
+                        progress_wake = min(progress_wake, parked.due)
                     idle_permit = self._record_main_progress(
                         conn, permit=idle_permit, state=TickAction.WAITING.value,
-                        next_wake_at=now + timedelta(seconds=min(
-                            self.config.heartbeat_seconds,
-                            self.config.control_poll_seconds)))
+                        next_wake_at=progress_wake)
                     idle_pulse = ((idle_permit, idle_until, progress_started)
                         if idle_permit is not None and idle_until is not None else None)
-                    result = await self.tick(
-                        conn, now=now, heartbeat_conn_factory=conn_factory,
-                        clock=clock, _idle_pulse=idle_pulse)
+                    head = None
+                    obligation = None
+                    if (use_park and idle_permit is not None
+                            and park_until is not None and now < park_until):
+                        head = parked_wait.observe(conn, idle_permit, now=now,
+                            maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                        if head is not None:
+                            obligation = self._schedule(now)
+                    in_park = parked is not None and parked.current(
+                        head=head, now=_utc(clock()), monotonic=time.monotonic(),
+                        obligation=obligation,
+                        maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                    if in_park:
+                        result = TickResult(action=TickAction.WAITING, permit=idle_permit)
+                    else:
+                        parked = None
+                        if head is not None:
+                            # Enroll from the ordinary lineage path bracketed
+                            # by this scheduler observation's own snapshots.
+                            self._idle_cycle_proof = None
+                        result = await self.tick(
+                            conn, now=now, heartbeat_conn_factory=conn_factory,
+                            clock=clock, _idle_pulse=idle_pulse)
+                        if use_park:
+                            observed_at = _utc(clock())
+                            park_until = parked_wait.eligible_until(result, now=observed_at)
+                            if (head is not None and park_until is not None
+                                    and result.cycle is not None and result.permit is not None
+                                    and result.cycle.cycle_id == head.cycle_id
+                                    and observed_at >= now
+                                    and obligation is not None
+                                    and obligation == self._schedule(observed_at)):
+                                after = parked_wait.observe(conn, result.permit, now=observed_at,
+                                    maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                                candidate = parked_wait.ParkedWait(
+                                    head, now, progress_started, park_until, obligation)
+                                if candidate.current(head=after, now=_utc(clock()),
+                                        monotonic=time.monotonic(), obligation=obligation,
+                                        maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds):
+                                    parked = candidate
                 except BaseException as exc:                    # noqa: BLE001
                     if self.notify is not None:
                         await _resolve(self.notify(conn, exc))
@@ -2284,12 +2331,13 @@ class AutomationService:
                     raise
                 if result.permit is not None:
                     idle_permit = result.permit
-                idle_until = None
-                if result.action is TickAction.WAITING and result.cycle is not None:
-                    if result.cycle.state is CycleState.WAITING_OPEN:
-                        idle_until = result.cycle.execute_at
-                    elif result.cycle.state.terminal:
-                        idle_until = result.cycle.execution_close_at
+                if not in_park:
+                    idle_until = None
+                    if result.action is TickAction.WAITING and result.cycle is not None:
+                        if result.cycle.state is CycleState.WAITING_OPEN:
+                            idle_until = result.cycle.execute_at
+                        elif result.cycle.state.terminal:
+                            idle_until = result.cycle.execution_close_at
                 ticks += 1
                 if (self.terminal is not None and result.cycle is not None
                         and result.cycle.state in {
@@ -2326,6 +2374,8 @@ class AutomationService:
                     now + timedelta(seconds=self.config.heartbeat_seconds),
                     now + timedelta(seconds=self.config.control_poll_seconds),
                 ]
+                if in_park:
+                    wake_candidates.append(progress_wake)
                 if result.cycle is not None:
                     for instant in (
                             result.cycle.next_wake_at,
@@ -2338,21 +2388,24 @@ class AutomationService:
                 for hook in (alert_wake, control_wake):
                     if hook is None:
                         continue
-                    idle_permit = self._record_main_progress(
-                        conn, permit=idle_permit, state=result.action.value,
-                        next_wake_at=min(wake_candidates),
-                        last_error=result.reason if result.action in {
-                            TickAction.BLOCKED, TickAction.RETRY_SCHEDULED} else None)
+                    if not in_park or time.monotonic() - progress_started >= interval:
+                        idle_permit = self._record_main_progress(
+                            conn, permit=idle_permit, state=result.action.value,
+                            next_wake_at=min(wake_candidates),
+                            last_error=result.reason if result.action in {
+                                TickAction.BLOCKED, TickAction.RETRY_SCHEDULED} else None)
                     candidate = await _resolve(hook(conn))
                     if candidate is not None:
                         wake_candidates.append(_utc(candidate))
                 wake = min(wake_candidates)
-                idle_permit = self._record_main_progress(
-                    conn, permit=idle_permit,
-                    state=result.action.value, next_wake_at=wake,
-                    last_error=result.reason
-                    if result.action in {
-                        TickAction.BLOCKED, TickAction.RETRY_SCHEDULED} else None)
+                if (not in_park or wake != progress_wake
+                        or time.monotonic() - progress_started >= interval):
+                    idle_permit = self._record_main_progress(
+                        conn, permit=idle_permit,
+                        state=result.action.value, next_wake_at=wake,
+                        last_error=result.reason
+                        if result.action in {
+                            TickAction.BLOCKED, TickAction.RETRY_SCHEDULED} else None)
             finally:
                 conn.close()
             if stop.is_set() or (max_ticks is not None and ticks >= max_ticks):

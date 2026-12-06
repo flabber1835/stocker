@@ -26,6 +26,8 @@ POLL_SECONDS = 5
 SUPERSEDED_RETRY_SECONDS = 1
 MAX_REFRESH_SECONDS = 30
 REFRESH_MARGIN_SECONDS = 2
+WAITING_COMPOSITION_LEAD_SECONDS = 7
+WAITING_COMPOSITION_SAMPLE_SECONDS = 4
 HEARTBEAT = OPERATIONAL_HEARTBEAT
 _COLLECTION_STAGE = ContextVar('operational_collection_stage', default='NOT_STARTED')
 _READ_STAGES = frozenset({'COORDINATES','COLLECT','CONNECT','OWNER','INPUT_FENCE','FINAL_CONTEXT','LIVENESS','HANDOFF'})
@@ -47,6 +49,15 @@ def refresh_delay(expiry, *, now, elapsed):
         raise TimeoutError('operational publication has no remaining delivery budget')
     budget = max(FAST_DEADLINE_SECONDS, elapsed)
     return max(.25, min(MAX_REFRESH_SECONDS, remaining-budget-REFRESH_MARGIN_SECONDS))
+
+
+def composition_delay(expiry, *, now, elapsed, scheduled_wait=False):
+    """A quiet timer may start later without changing the collection deadline."""
+    lead = DEADLINE_SECONDS
+    if scheduled_wait is True and 0 <= elapsed <= WAITING_COMPOSITION_SAMPLE_SECONDS:
+        lead = WAITING_COMPOSITION_LEAD_SECONDS
+    return max(1, min(MAX_REFRESH_SECONDS,
+        (expiry-now).total_seconds()-lead-REFRESH_MARGIN_SECONDS))
 
 
 def _report_parent_deadline(publisher, error, expiry):
@@ -487,7 +498,7 @@ class CompositionCollector(Collector):
             self.candidate_memo = CandidateMemo()
         try:
             return composition.collect(database_url,owner_id,state_dir,instance,shadow_observer=observer,
-                candidate_memo=self.candidate_memo)
+                candidate_memo=self.candidate_memo, coherent_display=True)
         except CollectionSuperseded:
             return {'outcome':'SUPERSEDED'}
         except Exception as exc:
@@ -614,11 +625,12 @@ class Publisher:
                 self.composition_worker.start(timeout=DEADLINE_SECONDS)
                 if self.stopped.is_set():
                     break
+                started = time.monotonic()
                 result=self.composition_worker.call(False,timeout=DEADLINE_SECONDS)
                 if result.get('outcome')=='PUBLISHED':
                     published_expiry = datetime.fromisoformat(result['valid_until'])
-                    remaining=(published_expiry-datetime.now(timezone.utc)).total_seconds()
-                    delay=max(1,min(MAX_REFRESH_SECONDS,remaining-DEADLINE_SECONDS-REFRESH_MARGIN_SECONDS))
+                    delay = composition_delay(published_expiry, now=datetime.now(timezone.utc),
+                        elapsed=time.monotonic()-started, scheduled_wait=result.get('scheduled_wait'))
                     # A fresh composition can replace an invalidated view
                     # before the fast publisher has noticed that invalidation.
                     # Wake on the committed replacement, not on a prior miss.

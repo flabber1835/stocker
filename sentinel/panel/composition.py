@@ -56,6 +56,27 @@ def stable_boundary(panel, *, started_at=None):
     return boundary
 
 
+def scheduled_wait(panel):
+    """Allow a later renewal only for the proved, quiet waiting view."""
+    from sentinel.panel import model, presentation
+
+    if not panel.local_paper_mode or panel.is_live_trading or panel.source_errors:
+        return False
+    plan, broker, worker = (panel.row(key) for key in ('paper_plan', 'broker', 'shadow_worker'))
+    if (plan is None or plan.paper_plan is None or plan.paper_plan.execution_open_at is None
+            or min(plan.paper_plan.execution_open_at, plan.paper_plan.execute_at)
+                <= panel.now + timedelta(minutes=2)
+            or broker is None or broker.recovery is not None
+            or (broker.broker_working_orders, broker.broker_active_commands,
+                broker.broker_uncertain_commands) != (0, 0, 0)
+            or worker is None or worker.operational_fact is not None
+            or worker.effective_status(panel.now) != model.OK
+            or not presentation._scheduled_work_normal(panel)):
+        return False
+    health = presentation.health_facts(panel)
+    return not health['active'] and not health['warnings']
+
+
 def native_services(conn, rows, *, worker=None):
     from sentinel.panel import model, sources
     replacements={}
@@ -97,13 +118,15 @@ def failure(owner_id, instance, exc):
         diagnostic=observer_failure.classify(exc).model_dump(mode='json',by_alias=True)))
 
 
-def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None):
+def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None,
+            coherent_display=False):
     from sentinel.panel import delivery, projection_service as producer, readiness_handoff, segment_disclosure, sources
     from sentinel.panel.serialization import preflight
     started_at = datetime.now(timezone.utc)
     context,subjects,basis = producer._display_coordinates(database_url)
     panel = segment_disclosure.disclose(sources.build_panel(state_dir=Path(state_dir),
-        database_url=database_url,shadow_observer=shadow_observer),database_url)
+        database_url=database_url,shadow_observer=shadow_observer,
+        **({'coherent_display': True} if coherent_display else {})),database_url)
     panel = replace(panel, display_basis=basis)
     witness = readiness_handoff.compose_candidate(database_url, owner_id, panel,
         memo=candidate_memo if candidate_memo is not None else readiness_handoff.CandidateMemo())
@@ -119,9 +142,11 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
     boundary = stable_boundary(panel, started_at=started_at)
     if datetime.now(timezone.utc) >= boundary:
         raise producer.CollectionSuperseded('composition expired before completion')
+    wait = coherent_display and scheduled_wait(panel)
     _write(instance,dict(schema=PURPOSE,owner=owner_id,instance=instance,outcome='PUBLISHED',
         context=context,subjects=subjects,panel=raw,valid_until=boundary.isoformat()))
-    return dict(outcome='PUBLISHED',valid_until=boundary.isoformat())
+    return dict(outcome='PUBLISHED',valid_until=boundary.isoformat(),
+                **({'scheduled_wait': wait} if coherent_display else {}))
 
 
 def read(owner_id, instance, *, now):

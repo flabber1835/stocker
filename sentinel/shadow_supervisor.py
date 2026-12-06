@@ -62,6 +62,8 @@ RETENTION_CHILD_SECONDS = 7.0
 RETENTION_REAP_SECONDS = 2.0
 RETENTION_SPACING_SECONDS = 30.0
 _UNCHANGED_PROOF_SECONDS = 600
+_QUIET_MAINTENANCE_SECONDS = 3600
+_IDLE_HEARTBEAT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -154,11 +156,15 @@ def _poll_after_worker(*, deadline, close_at, stopping, heartbeat, backup_comple
         return budget
 
     probe_at = time.monotonic() + BUSY_PROBE_SECONDS
+    heartbeat_at = time.monotonic()
     while not stopping():
         budget = remaining()
         if budget <= 0:
             return
-        heartbeat()
+        tick = time.monotonic()
+        if tick >= heartbeat_at:
+            heartbeat_at = tick + _IDLE_HEARTBEAT_SECONDS
+            heartbeat()
         if stopping():
             return
         if backup_completed is not None and time.monotonic() >= probe_at:
@@ -186,30 +192,52 @@ def _wait_for_next_attempt(poll, hint, config):
     checked_at, checked_tick = shadow_budget.now(), time.monotonic()
     limit = hint.deadline
     interval = config.poll_seconds
-    reserved = False
+    deferred = False
     while True:
         _poll_after_worker(**poll)
         observed_at, observed_tick = shadow_budget.now(), time.monotonic()
         if poll['stopping']() or observed_at < checked_at or observed_tick < checked_tick:
             return
         if observed_at >= cutoff or observed_tick >= limit:
-            if reserved or cutoff != due:
+            if deferred or cutoff != due:
                 return
-            cutoff = _opening_refresh_cutoff(hint, due, acquisition_at, observed_at, observed_tick)
+            cutoff = None
+            if getattr(config, 'operational_source_only', False):
+                cutoff = _quiet_maintenance_cutoff(hint, acquisition_at, observed_at, observed_tick)
             if cutoff is None:
-                return
+                cutoff = _opening_refresh_cutoff(hint, due, acquisition_at, observed_at, observed_tick)
+                if cutoff is None:
+                    return
+                # The original short opening deferral excludes optional cleanup.
+                interval = min(interval, 30)
+                poll['idle_work'] = None
             limit = hint.started + (cutoff - hint.started_at).total_seconds()
-            # A full proof has expired. Only an independently reobserved
-            # unchanged publication can postpone its optional maintenance.
-            reserved = True
-            interval = min(interval, 30)
-            poll.update(close_at=cutoff, idle_work=None)
+            # Proceed only after the complete witness below matches again.
+            deferred = True
+            poll['close_at'] = cutoff
         refreshed = _observe_schedule(config, poll['stopping'])
         checked_at, checked_tick = shadow_budget.now(), time.monotonic()
         if (refreshed != hint.observation or not observed_at <= checked_at < cutoff
                 or not observed_tick <= checked_tick < limit):
             return
         poll['deadline'] = min(checked_tick + interval, limit)
+
+
+def _quiet_maintenance_cutoff(hint, acquisition_at, observed_at, observed_tick):
+    elapsed_at = hint.started_at + timedelta(seconds=observed_tick - hint.started)
+    try:
+        session = calendar.next_session(calendar.latest_closed_session(observed_at))
+        opened, _ = calendar.session_window(session)
+        # Keep the original policy through the opening interval. A worker
+        # starting inside that interval cannot earn the longer deferral.
+        if hint.started_at >= opened + timedelta(minutes=10):
+            next_session = calendar.next_session(session)
+            opened, _ = calendar.session_window(next_session)
+    except (calendar.CalendarUnavailable, calendar.NonSessionDate):
+        return None
+    cutoff = min(hint.started_at + timedelta(seconds=_QUIET_MAINTENANCE_SECONDS),
+                 opened - timedelta(minutes=10), hint.observation[2], acquisition_at)
+    return cutoff if max(observed_at, elapsed_at) < cutoff else None
 
 
 def _opening_refresh_cutoff(hint, due, acquisition_at, observed_at, observed_tick):

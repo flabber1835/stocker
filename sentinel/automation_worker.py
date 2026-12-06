@@ -103,7 +103,8 @@ async def _run() -> int:
             runtime.connect, stop=stop,
             clock=lambda: datetime.now(ZoneInfo("UTC")),
             sleep=asyncio.sleep, alert_wake=None,
-            control_wake=runtime.bounded_control_wake)
+            control_wake=runtime.bounded_control_wake,
+            park_verified_waits=True)
     finally:
         try:
             runtime._stop_idle_authority_observer()
