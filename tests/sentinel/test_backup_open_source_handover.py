@@ -30,7 +30,9 @@ def test_backup_open_repairs_preserve_every_installed_and_historical_source():
                                basis.CASH_SCHEDULER_PREDECESSOR_REVISION,
                                basis.CASH_PROOF_STORAGE_PREDECESSOR_REVISION,
                                basis.OMITTED_FEE_PREDECESSOR_REVISION,
-                               '777b52872f78e8846b000e7bd66805ed353fdbff'}}
+                               '777b52872f78e8846b000e7bd66805ed353fdbff',
+                               'dc029c3b915e6c5ba8691c833881b7f2b92529ae',
+                               'b7f3f1f137a01933ef84231c9c09e67b648bfed0'}}
     assert len(retained) == 136 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == (

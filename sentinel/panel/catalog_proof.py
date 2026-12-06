@@ -126,7 +126,7 @@ def _identity(conn, module_name):
 
 
 def require(conn, module_name, *, allow_absent=False):
-    if allow_absent or module_name not in _COMPONENTS or not isinstance(conn, psycopg.Connection):
+    if module_name not in _COMPONENTS or not isinstance(conn, psycopg.Connection):
         return catalog._require_extension(conn, module_name, allow_absent=allow_absent)
     started, wall_start = time.monotonic(), time.time()
     identity = _identity(conn, module_name)
@@ -135,9 +135,9 @@ def require(conn, module_name, *, allow_absent=False):
             previous = _verified.get(module_name)
         if previous and previous.identity == identity and previous.current():
             return True
-    result = catalog._require_extension(conn, module_name)
+    result = catalog._require_extension(conn, module_name, allow_absent=allow_absent)
     proof = Proof(started, wall_start, identity)
-    if identity is not None and proof.current():
+    if result and identity is not None and proof.current():
         with _LOCK:
             _verified[module_name] = proof
     return result

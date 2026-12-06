@@ -176,6 +176,45 @@ def test_native_refresh_persists_restart_backoff_and_avoids_unchanged_full_versi
     finally:other.close()
 
 
+def test_native_diagnostic_without_refresh_does_not_load_unused_bundle(conn,monkeypatch):
+    setup(conn,monkeypatch)
+    monkeypatch.setattr(reference,'load_snapshot',lambda:pytest.fail('unused bundled reference loaded'))
+    assert worker.diagnostic(conn,binding=BINDING,now=NOW) is None
+
+
+def test_native_repeated_diagnostic_and_backoff_use_current_source_without_bundle(conn,monkeypatch):
+    previous=setup(conn,monkeypatch)
+    calls=[]
+    monkeypatch.setattr(reference,'load_snapshot',lambda:calls.append('bootstrap') or previous)
+    client=Opener()
+    assert worker.collect(conn,email=EMAIL,now=NOW,opener=client)['status']=='REFRESHED'
+    assert calls==['bootstrap']
+    monkeypatch.setattr(reference,'load_snapshot',lambda:pytest.fail('unused bundled reference loaded'))
+    client.calls.clear()
+    for _ in range(10):
+        diagnostic=worker.diagnostic(conn,binding=BINDING,now=NOW+timedelta(seconds=1))
+        assert diagnostic['valid'] and diagnostic['last_success_at']==NOW
+        assert worker.collect(conn,email=EMAIL,now=NOW+timedelta(seconds=1),opener=client)['status']=='CACHED'
+    assert not client.calls
+    assert not worker.diagnostic(conn,binding=BINDING,now=NOW+timedelta(days=31))['valid']
+    with pytest.raises(ValueError,match='future'):
+        worker.diagnostic(conn,binding=BINDING,now=NOW-timedelta(seconds=1))
+
+
+def test_native_partial_refresh_refuses_without_trying_bundle(conn,monkeypatch):
+    setup(conn,monkeypatch)
+    worker.collect(conn,email=EMAIL,now=NOW,opener=Opener())
+    conn.execute('DELETE FROM sentinel_processed_sessions WHERE cursor_name=%s',
+                 (worker._key('anchors',BINDING),))
+    conn.commit()
+    monkeypatch.setattr(reference,'load_snapshot',lambda:pytest.fail('corrupt evidence fell back to bundle'))
+    with pytest.raises(ValueError,match='incomplete'):
+        worker.diagnostic(conn,binding=BINDING,now=NOW)
+    conn.rollback()
+    with pytest.raises(ValueError,match='incomplete'):
+        worker.collect(conn,email=EMAIL,now=NOW,opener=Opener())
+
+
 @pytest.mark.parametrize('http_status',[403,429,503])
 def test_native_failure_never_renews_valid_cache_or_retries_before_durable_deadline(conn,monkeypatch,http_status):
     previous=setup(conn,monkeypatch);client=Opener(status=http_status)

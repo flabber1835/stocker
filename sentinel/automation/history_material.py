@@ -7,6 +7,8 @@ import os
 import sys
 from threading import Lock
 import time
+from typing import NamedTuple
+import zlib
 
 try:
     import psycopg
@@ -17,6 +19,7 @@ SECONDS = 60
 MAX_EVENTS = 1024
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ENTRIES = 32
+MAX_DECODE_BYTES = 4 * 1024 * 1024
 _lock = Lock()
 _entries = OrderedDict()
 _SOURCES = {
@@ -24,6 +27,69 @@ _SOURCES = {
     'cycle': ('sentinel_automation_cycle_events',
               'seq,from_state,to_state,control_generation,fence_token,detail', 'seq'),
 }
+
+
+class PackedRows(NamedTuple):
+    data: bytes
+    raw_size: int
+    count: int
+
+
+def _pack(rows):
+    """Bound retained bytes without retaining the much larger decoded graph."""
+    compressor = zlib.compressobj(level=1)
+    data = bytearray()
+    total = 0
+    encoder = json.JSONEncoder(allow_nan=False, sort_keys=True, separators=(',', ':'))
+    def append(chunk):
+        nonlocal total
+        if len(chunk) > MAX_DECODE_BYTES-total:
+            return False
+        encoded = chunk.encode('ascii')  # JSONEncoder's default ensure_ascii.
+        total += len(encoded)
+        data.extend(compressor.compress(encoded))
+        return len(data) <= MAX_BYTES
+    if len(rows) > MAX_EVENTS or not append('['):
+        return None
+    for index, row in enumerate(rows):
+        if index and not append(','):
+            return None
+        begin = total
+        for chunk in encoder.iterencode(row):
+            if total-begin+len(chunk) > MAX_BYTES or not append(chunk):
+                return None  # A single oversized event retains the full-read path.
+    if not append(']'):
+        return None
+    data.extend(compressor.flush())
+    if len(data) > MAX_BYTES:
+        return None
+    return PackedRows(bytes(data), total, len(rows))
+
+
+def _unpack(value):
+    if (not 0 <= value.raw_size <= MAX_DECODE_BYTES
+            or not 0 <= value.count <= MAX_EVENTS or len(value.data) > MAX_BYTES):
+        raise ValueError('event material encoding exceeds bounds')
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(value.data, MAX_DECODE_BYTES+1)
+    if (len(raw) != value.raw_size or not decoder.eof
+            or decoder.unused_data or decoder.unconsumed_tail):
+        raise ValueError('event material encoding is incomplete or oversized')
+    rows = json.loads(raw)
+    if (not isinstance(rows, list) or len(rows) != value.count
+            or any(not isinstance(row, list) or len(row) != 6 for row in rows)):
+        raise ValueError('event material encoding has changed shape')
+    return [tuple(row) for row in rows]
+
+
+def _retain(slot, candidate):
+    if candidate.size <= MAX_BYTES and candidate.current():
+        with _lock:
+            _entries[slot] = candidate
+            _entries.move_to_end(slot)
+            while (len(_entries) > MAX_ENTRIES
+                   or sum(entry.size for entry in _entries.values()) > MAX_BYTES):
+                _entries.popitem(last=False)
 
 
 @dataclass(frozen=True)
@@ -89,8 +155,11 @@ def read(conn, kind, *, cycle_id=None, project=None):
           FROM witness
         UNION ALL
         SELECT NULL,jsonb_build_array({columns}),1,{first_order},seq
-          FROM public.{table} payload_events CROSS JOIN witness
-          WHERE {payload_where}identity IS NOT NULL AND identity IS DISTINCT FROM %(prior)s::jsonb
+          FROM witness CROSS JOIN LATERAL (
+            SELECT {columns} FROM public.{table} payload_events
+            WHERE {payload_where}identity IS NOT NULL AND identity IS DISTINCT FROM %(prior)s::jsonb
+            OFFSET 0
+          ) payload_events
         ORDER BY header,ordering,sequence
         """
     result = conn.execute(query, dict(cycle=cycle_id, limit=MAX_EVENTS + 1,
@@ -104,8 +173,27 @@ def read(conn, kind, *, cycle_id=None, project=None):
                             dict(cycle=cycle_id) if kind == 'cycle' else None).fetchall()
         return True, project(rows) if project is not None else rows
     if prior is not None and identity == json.loads(prior.identity):
+        if isinstance(prior.value, PackedRows):
+            try:
+                return True, _unpack(prior.value)
+            except (ValueError, TypeError, RecursionError, zlib.error):
+                with _lock:
+                    if _entries.get(slot) is prior:
+                        _entries.pop(slot)
+                # Optional cache damage cannot supply event/financial evidence.
+                return True, conn.execute(f'SELECT {columns} FROM {table}{where} ORDER BY {order}',
+                                         dict(cycle=cycle_id)).fetchall()
         return True, deepcopy(prior.value)
     value = project(rows) if project is not None else [tuple(item) for item in rows]
+    if kind == 'cycle' and project is None:
+        packed = _pack(rows)
+        if packed is not None:
+            encoded_identity = json.dumps(identity, separators=(',', ':'))
+            size = sum(map(sys.getsizeof, (packed, packed.data, packed.raw_size,
+                                          packed.count, encoded_identity, started, wall)))
+            candidate = Entry(encoded_identity, packed, started, wall, size)
+            _retain(slot, candidate)
+        return True, value
     # JSON size bounds retained memory, including large detail objects. The
     # decoded representation has a fixed event count bound as well.
     # Refuse retention before serializing/copying an oversized decoded graph.
@@ -127,11 +215,6 @@ def read(conn, kind, *, cycle_id=None, project=None):
     encoded = json.dumps([identity, rows], separators=(',', ':'))
     candidate = Entry(json.dumps(identity, separators=(',', ':')), deepcopy(value),
                       started, wall, max(size, len(encoded.encode())))
-    if identity is not None and candidate.size <= MAX_BYTES and candidate.current():
-        with _lock:
-            _entries[slot] = candidate
-            _entries.move_to_end(slot)
-            while (len(_entries) > MAX_ENTRIES
-                   or sum(entry.size for entry in _entries.values()) > MAX_BYTES):
-                _entries.popitem(last=False)
+    if identity is not None:
+        _retain(slot, candidate)
     return True, value

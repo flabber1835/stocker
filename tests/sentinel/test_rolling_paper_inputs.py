@@ -789,8 +789,8 @@ def test_host_dual_plan_readback_joins_actual_cli_and_read_only_book(
     obj.test_digest = "sha256:" + "9" * 64
     obj.base_compose = ["EXPLICIT-OFFLINE-COMPOSE-FIXTURE"]
     real_connect = store.connect
-    def read_only_connect(url):
-        reader = real_connect(url)
+    def read_only_connect(url, **kwargs):
+        reader = real_connect(url, **kwargs)
         reader.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         reader.commit()
         return reader
