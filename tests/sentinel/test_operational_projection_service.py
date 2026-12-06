@@ -979,6 +979,68 @@ def test_removed_acknowledgement_owner_lock_is_detected(operational, monkeypatch
         test_acknowledgement_guard_freezes_owner_replacement_until_transaction_ends(operational)
 
 
+def test_publication_catalog_reads_remain_unassigned_and_reuse_native_definitions(operational,monkeypatch):
+    from sentinel import operational_catalog
+    from sentinel.panel import read_projection
+    conn,owner,_=operational
+    save_financial(conn,'SHADOW')
+    context,subjects,_=producer._display_coordinates(conn.info.dsn)
+    versions=producer._receipt_versions(conn,include_attempts=True)
+    conn.rollback()
+    comparisons=[]
+    original_catalog=operational_catalog._require_extension
+    def compared(c,module_name,**kwargs):
+        comparisons.append(module_name)
+        return original_catalog(c,module_name,**kwargs)
+    monkeypatch.setattr(operational_catalog,'_require_extension',compared)
+    original_facts=read_projection._subject_facts
+    def facts(c):
+        assert c.execute('SELECT pg_current_xact_id_if_assigned()').fetchone()==(None,)
+        return original_facts(c)
+    monkeypatch.setattr(read_projection,'_subject_facts',facts)
+    producer._publication_fence(conn,conn.info.dsn,owner,context=context,subjects=subjects,
+                                receipt_versions=versions,include_attempts=True)
+    assert comparisons==[], 'unchanged publication must not repeat full catalog definitions'
+    held=set(conn.execute("SELECT relation::regclass::text,mode FROM pg_locks "
+        "WHERE pid=pg_backend_pid() AND locktype='relation'").fetchall())
+    assert (snapshots.schema.OWNER,'ExclusiveLock') in held
+    assert (snapshots.schema.REVISION,'ShareLock') in held
+    assert (snapshots.schema.RECEIPTS,'ShareLock') in held
+    conn.rollback()
+
+
+@pytest.mark.parametrize('input_table',['owner','revision','receipt'])
+def test_publication_fence_excludes_concurrent_operational_writers_until_rollback(operational,input_table):
+    conn,owner,_=operational
+    save_financial(conn,'SHADOW')
+    context,subjects,_=producer._display_coordinates(conn.info.dsn)
+    versions=producer._receipt_versions(conn,include_attempts=True)
+    conn.rollback()
+    producer._publication_fence(conn,conn.info.dsn,owner,context=context,subjects=subjects,
+                                receipt_versions=versions,include_attempts=True)
+    mutation={
+        'owner':f"UPDATE {snapshots.schema.OWNER} SET expires_at=expires_at-interval '1 second' WHERE id=1",
+        # Advance the protected revision through its real dependency trigger.
+        'revision':"INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
+                   "VALUES ('private-publication-fence-source','2031-04-21','{}')",
+        'receipt':f"UPDATE {snapshots.schema.RECEIPTS} SET valid_until=valid_until-interval '1 second' WHERE scope='SHADOW'",
+    }[input_table]
+    with psycopg.connect(conn.info.dsn) as writer:
+        def mutate():
+            count=writer.execute(mutation).rowcount
+            if input_table=='revision':
+                # Source invalidation is deferred until the actual commit edge.
+                writer.execute('SET CONSTRAINTS ALL IMMEDIATE')
+            return count
+        writer.execute("SET LOCAL lock_timeout='50ms'")
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            mutate()
+        writer.rollback()
+        conn.rollback()
+        assert mutate()==1
+        writer.rollback()
+
+
 def test_new_negative_row_absent_from_retained_snapshot_is_appended(operational):
     from sentinel.panel import presentation
     conn, _, _ = operational

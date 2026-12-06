@@ -8,6 +8,7 @@ from typing import Any, Mapping
 
 import psycopg
 
+from sentinel.automation.cycle_material import read as _read_cycle_rows
 from sentinel.automation.model import (
     AutomationControl,
     AutomationRefused,
@@ -592,11 +593,10 @@ def release_lease(conn, *, permit: LeaderPermit) -> None:
 
 def load_cycle(conn, cycle_id: str, *, for_update: bool = False) -> CycleRecord:
     suffix = " FOR UPDATE" if for_update else ""
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
-            f" WHERE cycle_id=%s{suffix}", (cycle_id,))
-        row = cur.fetchone()
+    rows = _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
+        f" WHERE cycle_id=%s{suffix}", (cycle_id,), one=True)
+    row = rows[0] if rows else None
     if row is None:
         raise AutomationRefused(f"automation cycle {cycle_id!r} is missing")
     return _cycle(row)
@@ -604,10 +604,9 @@ def load_cycle(conn, cycle_id: str, *, for_update: bool = False) -> CycleRecord:
 
 def load_cycle_batch(conn, cycle_ids: list[str]) -> list[CycleRecord]:
     """Decode an exact bounded inventory in the caller's original order."""
-    with conn.cursor() as cur:
-        cur.execute(f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
-                    " WHERE cycle_id=ANY(%s)", (cycle_ids,))
-        rows = {str(row[0]): row for row in cur.fetchall()}
+    rows = {str(row[0]): row for row in _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
+        " WHERE cycle_id=ANY(%s)", (cycle_ids,))}
     cycles = []
     for cycle_id in cycle_ids:
         if cycle_id not in rows:
@@ -618,12 +617,10 @@ def load_cycle_batch(conn, cycle_ids: list[str]) -> list[CycleRecord]:
 
 def latest_cycle(conn, *, include_historical: bool = False) -> CycleRecord | None:
     predicate = "" if include_historical else " WHERE NOT historical_state_only"
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
-            + predicate
-            + " ORDER BY decision_session DESC,created_at DESC LIMIT 1")
-        row = cur.fetchone()
+    rows = _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles" + predicate
+        + " ORDER BY decision_session DESC,created_at DESC LIMIT 1", one=True)
+    row = rows[0] if rows else None
     return _cycle(row) if row is not None else None
 
 
@@ -694,59 +691,55 @@ def idle_cycle_witness(conn, spec: CycleSpec):
 
 def oldest_nonterminal_cycle(conn) -> CycleRecord | None:
     """Next live obligation, including a historical audit not yet finalized."""
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
-            " WHERE state NOT IN ('SUCCEEDED','MISSED_STATE_ONLY',"
-            " 'SUPERSEDED','BLOCKED')"
-            " ORDER BY decision_session,created_at LIMIT 1")
-        row = cur.fetchone()
+    rows = _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
+        " WHERE state NOT IN ('SUCCEEDED','MISSED_STATE_ONLY',"
+        " 'SUPERSEDED','BLOCKED')"
+        " ORDER BY decision_session,created_at LIMIT 1", one=True)
+    row = rows[0] if rows else None
     return _cycle(row) if row is not None else None
 
 
 def oldest_unresolved_transport_cycle(
         conn, *, before_session) -> CycleRecord | None:
     """Oldest cycle whose durable command outcome can require re-observation."""
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
-            " WHERE NOT historical_state_only"
-            " AND state IN ('EXECUTING','RECONCILING','RETRY_WAIT')"
-            " AND decision_session < %s"
-            " ORDER BY decision_session LIMIT 1", (before_session,))
-        row = cur.fetchone()
+    rows = _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
+        " WHERE NOT historical_state_only"
+        " AND state IN ('EXECUTING','RECONCILING','RETRY_WAIT')"
+        " AND decision_session < %s"
+        " ORDER BY decision_session LIMIT 1", (before_session,), one=True)
+    row = rows[0] if rows else None
     return _cycle(row) if row is not None else None
 
 
 def oldest_nonterminal_other_generation_cycle(
         conn, *, control_generation: int) -> CycleRecord | None:
     """Return the next durable obligation fenced by an older generation."""
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
-            " WHERE control_generation<>%s"
-            " AND state NOT IN ('SUCCEEDED','MISSED_STATE_ONLY',"
-            " 'SUPERSEDED','BLOCKED')"
-            " ORDER BY decision_session,created_at LIMIT 1",
-            (control_generation,))
-        row = cur.fetchone()
+    rows = _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
+        " WHERE control_generation<>%s"
+        " AND state NOT IN ('SUCCEEDED','MISSED_STATE_ONLY',"
+        " 'SUPERSEDED','BLOCKED')"
+        " ORDER BY decision_session,created_at LIMIT 1",
+        (control_generation,), one=True)
+    row = rows[0] if rows else None
     return _cycle(row) if row is not None else None
 
 
 def blocked_cycle_for_generation(
         conn, *, control_generation: int) -> CycleRecord | None:
     """Find a block latched by this generation, including adopted cycles."""
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_CYCLE_COLUMNS_ALIASED}"
-            " FROM sentinel_automation_cycles c"
-            " WHERE c.state='BLOCKED' AND EXISTS ("
-            " SELECT 1 FROM sentinel_automation_cycle_events e"
-            " WHERE e.cycle_id=c.cycle_id AND e.to_state='BLOCKED'"
-            " AND e.control_generation=%s)"
-            " ORDER BY c.decision_session DESC,c.created_at DESC LIMIT 1",
-            (control_generation,))
-        row = cur.fetchone()
+    rows = _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS_ALIASED}"
+        " FROM sentinel_automation_cycles c"
+        " WHERE c.state='BLOCKED' AND EXISTS ("
+        " SELECT 1 FROM sentinel_automation_cycle_events e"
+        " WHERE e.cycle_id=c.cycle_id AND e.to_state='BLOCKED'"
+        " AND e.control_generation=%s)"
+        " ORDER BY c.decision_session DESC,c.created_at DESC LIMIT 1",
+        (control_generation,), one=True)
+    row = rows[0] if rows else None
     return _cycle(row) if row is not None else None
 
 
@@ -896,13 +889,11 @@ def _cycles_in_scope(conn, spec: CycleSpec, *, current_generation=False, predece
            spec.takeover_epoch, spec.decision_session)
     if generation:
         key += (spec.control_generation,)
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles WHERE "
-            "deployment_id=%s AND broker=%s AND broker_account_id=%s "
-            "AND takeover_epoch=%s AND decision_session=%s" + generation
-            + " ORDER BY control_generation,cycle_id", key)
-        return [_cycle(row) for row in cur.fetchall()]
+    return [_cycle(row) for row in _read_cycle_rows(conn,
+        f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles WHERE "
+        "deployment_id=%s AND broker=%s AND broker_account_id=%s "
+        "AND takeover_epoch=%s AND decision_session=%s" + generation
+        + " ORDER BY control_generation,cycle_id", key)]
 
 
 def _prospective_deadline(spec, config):
@@ -1450,11 +1441,10 @@ def ensure_historical_cycles(
         if not spec.historical_state_only:
             raise ValueError("historical cycle specs must be state-only")
         require_leader(conn, permit)
-        with conn.cursor() as cur:
-            cur.execute(
-                f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
-                " WHERE cycle_id=%s", (spec.cycle_id,))
-            row = cur.fetchone()
+        rows = _read_cycle_rows(conn,
+            f"SELECT {_CYCLE_COLUMNS} FROM sentinel_automation_cycles"
+            " WHERE cycle_id=%s", (spec.cycle_id,), one=True)
+        row = rows[0] if rows else None
         conn.rollback()
         if row is None:
             records.append(create_cycle(conn, permit=permit, spec=spec))

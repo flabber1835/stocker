@@ -366,8 +366,9 @@ class TestTheRowsThatMatter:
         monkeypatch.setattr(publication, "current", lambda _c: None)
         monkeypatch.setattr(
             feed_store, "latest_visible_session", lambda _c: "2026-08-25")
+        from sentinel.panel import cycle_status
         monkeypatch.setattr(
-            automation_store, "latest_cycle", lambda _c: failed_cycle)
+            cycle_status, "latest", lambda _c: failed_cycle)
         monkeypatch.setattr(
             automation_store, "load_control",
             lambda _c: SimpleNamespace(

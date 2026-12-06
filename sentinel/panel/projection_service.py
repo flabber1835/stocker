@@ -96,10 +96,11 @@ def _coordinate_read(database_url, *, display=False):
 
 
 def _lock_owner(conn, owner_id):
+    """Read after the publication fence owns the owner table's EXCLUSIVE lock."""
     from sentinel.panel.operational_snapshot import SnapshotUnavailable
 
     owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} '
-        'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp() FOR UPDATE',
+        'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp()',
         (owner_id,)).fetchone()
     if owner is None:
         raise SnapshotUnavailable('operational projection owner changed')
@@ -133,15 +134,17 @@ def _publication_fence(conn, database_url, owner_id, *, context, subjects,
     conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
     conn.execute("SET LOCAL lock_timeout='1000ms'")
     _stage('OWNER')
-    # LOCK does not freeze the repeatable-read snapshot. Wait for owner/receipt
-    # writers before the first row SELECT; their row locks alone freeze it early.
+    # Wait for operational writers before the first snapshot read. These short
+    # table locks stabilize all input rows without assigning an XID; the existing
+    # catalog cache can then use its ordinary fresh native witnesses. ACK retains
+    # its separate row-lock protocol. No collection or broker I/O runs here.
     conn.execute(f'LOCK TABLE {schema.OWNER} IN EXCLUSIVE MODE')
+    _stage('INPUT_FENCE')
+    conn.execute(f'LOCK TABLE {schema.REVISION}, {schema.RECEIPTS} IN SHARE MODE')
     try:
         expiry = _lock_owner(conn, owner_id)
     except snapshots.SnapshotUnavailable as exc:
         raise CollectionSuperseded('operational projection owner changed before publication') from exc
-    _stage('INPUT_FENCE')
-    lock_inputs(conn, include_attempts=include_attempts)
     _stage('FINAL_CONTEXT')
     facts = read_projection._subject_facts(conn)
     basis = display_dependencies.capture(conn, database_url, facts=facts)

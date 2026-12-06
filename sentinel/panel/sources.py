@@ -1408,7 +1408,8 @@ def _latest_automation_cycle(conn, *, generation: int | None = None) -> dict | N
             " plan_id,plan_fingerprint,next_wake_at,"
             " last_clean_reconciliation_id,"
             " failure_code,"
-            " failure_detail,attempt_count,diagnostic,updated_at"
+            " failure_detail,attempt_count,"
+            "(diagnostic - 'cash_correction_classifications') AS diagnostic,updated_at"
             ",prepare_at,execution_open_at,execute_at,execution_close_at"
             ",created_at,completed_at"
             " FROM sentinel_automation_cycles c" + where +
@@ -4164,8 +4165,9 @@ def _trial_rows(database_url: str, *, now: datetime
         frontier, frontier_error = _read(
             conn, feed_store.latest_visible_session,
             STATEMENT_TIMEOUT_MS, default=None)
+        from sentinel.panel import cycle_status
         cycle, cycle_error = _read(
-            conn, automation_store.latest_cycle,
+            conn, cycle_status.latest,
             STATEMENT_TIMEOUT_MS, default=None)
         control, control_error = _read(
             conn, automation_store.load_control,
