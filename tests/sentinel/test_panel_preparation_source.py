@@ -59,6 +59,9 @@ class Connection:
         self.latest = latest or ('ACQUIRING', None, NOW, 1720712, None, job_id)
         self.queries = []
 
+    def rollback(self):
+        pass
+
     def execute(self, sql, params=None):
         self.queries.append((sql, params))
         return self

@@ -24,11 +24,13 @@ def test_backup_open_repairs_preserve_every_installed_and_historical_source():
     assert {name for name in released if released[name] != previous[name]} == CHANGED
     assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
+    # Later release entries are outside this historically pinned inventory.
     retained = {key: value for key, value in profile['retained_predecessors'].items()
                 if key not in {BASE, RELEASE, basis.ALPACA_EVIDENCE_PREDECESSOR_REVISION,
                                basis.CASH_SCHEDULER_PREDECESSOR_REVISION,
                                basis.CASH_PROOF_STORAGE_PREDECESSOR_REVISION,
-                               basis.OMITTED_FEE_PREDECESSOR_REVISION}}
+                               basis.OMITTED_FEE_PREDECESSOR_REVISION,
+                               '777b52872f78e8846b000e7bd66805ed353fdbff'}}
     assert len(retained) == 136 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == (

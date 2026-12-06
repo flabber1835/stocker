@@ -7,6 +7,7 @@ from pathlib import Path
 def predecessor(module, raw):
     # Reconstruct the verified pre-opening source for the older architecture
     # checks, including their original guard-removal tests.
+    raw = idle_read_catalog_predecessor(module, raw)
     raw = cash_scheduler_predecessor(module, raw)
     raw = _before_reviewed_changes(module, raw, 'alpaca-evidence-predecessor.json',
         'cc21a4ae1f4adcfbbd5196e001e0ae95cd93741775613fca7795e180b9601279',
@@ -36,6 +37,53 @@ def predecessor(module, raw):
     before = b"".join(lines)
     assert hashlib.sha256(before).hexdigest() == record["before"], "opening predecessor differs"
     return before
+
+
+def idle_read_catalog_predecessor(module, raw):
+    """Undo only the reviewed wrapper; all historical catalog pins stay fixed."""
+    if (module != 'operational_catalog.py' or hashlib.sha256(raw).hexdigest()
+            != 'd2253323ea0965cfb9066244038fa10ff589f716bd61cca6e6e77398cc81143f'):
+        return raw
+    public = b'def require_extension(conn, module_name, *, allow_absent=False):\n'
+    private = b'def _require_extension(conn, module_name, *, allow_absent=False):\n'
+    assert raw.count(public) == raw.count(private) == 1
+    start, end = raw.index(public), raw.index(private)
+    before = raw[:start] + raw[end:].replace(private, public, 1)
+    assert hashlib.sha256(before).hexdigest() == (
+        '1e02dd79168fca719d2df73e4ebea2efe702d923095160e0c41d9dcbde85ede4')
+    return before
+
+
+def idle_read_physical_predecessor(path, raw):
+    """Reverse the exact idle adapter witness before older witness overlays."""
+    if (path != 'sentinel/physical_read_source_basis.py' or hashlib.sha256(raw).hexdigest()
+            != '841d1a633461de8ace9af35396c07365e3f4ced14469afa70496707182d6912c'):
+        return raw
+    for name in (b'PORTAL_STORE_SUCCESSOR_SHA256', b'PORTAL_STORE_MODULE',
+                 b'PORTAL_STORE_BASELINE_SHA256'):
+        lines = [line for line in raw.splitlines(keepends=True) if line.startswith(name+b' = ')]
+        assert len(lines) == 1
+        raw = raw.replace(lines[0], b'', 1)
+    pins = [line for line in raw.splitlines(keepends=True) if line.startswith(b'PROFILE_SHA256 = ')]
+    assert len(pins) == 1
+    raw = raw.replace(pins[0],
+        b"PROFILE_SHA256 = '48b1b6ab41f43715104ad1da280c6f97ffc478070773f658c8a91fb822df7568'\n", 1)
+    start, end = raw.index(b'def _read_matches('), raw.index(b'def contribution(')
+    raw = raw[:start]+raw[end:]
+    changes = (
+        (b'if module not in BASELINES and module not in (ALPACA_PAGE_COMPILER, PORTAL_STORE_MODULE):',
+         b'if module not in BASELINES and module != ALPACA_PAGE_COMPILER:'),
+        (b'    if module == PORTAL_STORE_MODULE:\n'
+         b'        return (PORTAL_STORE_BASELINE_SHA256\n'
+         b'                if value is not None and actual == PORTAL_STORE_SUCCESSOR_SHA256 else actual)\n', b''),
+        (b'all(_read_matches(root, name, digest)', b'all(_sha((root/name).read_bytes()) == digest'),
+    )
+    for current, previous in changes:
+        assert raw.count(current) == 1
+        raw = raw.replace(current, previous, 1)
+    assert hashlib.sha256(raw).hexdigest() == (
+        'ab6e899b5f9ddb5ba24b73a0057bec3ae1adb2256fffef1b9a48ec82df61f27a')
+    return raw
 
 
 def cash_scheduler_predecessor(module, raw):

@@ -156,3 +156,18 @@ only this complete candidate, including `automation/history_material.py`.
 The existing missing/extra/changed-file and retained-closure falsifiers remain
 required. This restores the documented seal contract and grants no financial
 authority or installation permission.
+
+The complete suites also exercise older byte-reconstruction fixtures. Reverse
+only the exact reviewed catalog wrapper and physical-read witness before their
+existing historical overlays; assert the original predecessor byte hashes and
+refuse unknown bytes. Keep the older handover inventory counts and aggregate
+hashes unchanged by excluding the newly retained installed release from those
+historical windows. Compare the fee-era file additions at its immutable release,
+while the complete seal independently checks current HEAD. None of these
+test-only adapters changes production source admission or financial identity.
+
+Panel test connections must implement rollback, and session setup must commit
+before the panel assigns its read-only repeatable-read transaction policy. The
+bounded read test now requires both the opening and closing rollback. These
+fixture corrections preserve the transaction boundaries used to prevent stale
+history witnesses across display reads.
