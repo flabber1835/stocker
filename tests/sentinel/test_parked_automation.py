@@ -151,7 +151,10 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             return
         assert len(tick_outcomes) == 2, 'third wake did not park'
         assert hooks[2] - hooks[1] == 2, 'parked iteration performed an extra pre-hook pulse'
-        assert recent_history == ['control'], 'park repeated a native history query'
+        wake_updates = 1 if change in {'hook', 'hook_clock'} else 0
+        assert len(progress) - hooks[2] == wake_updates
+        assert recent_history == ['control'] * (1 + wake_updates), (
+            'park performed history reads outside its lease pulses')
         if change == 'cycle':
             conn.execute('UPDATE sentinel_automation_cycles SET updated_at=updated_at '
                          'WHERE cycle_id=%s', (cycle_id,))
