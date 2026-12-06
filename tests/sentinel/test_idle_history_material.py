@@ -237,7 +237,7 @@ def test_packed_history_requires_current_native_versions(conn,cluster,damage):
     if damage!='delete':assert rows[0][-1]=={}
 
 
-@pytest.mark.parametrize('damage',['truncated','trailing','shape'])
+@pytest.mark.parametrize('damage',['truncated','trailing','shape','depth'])
 def test_damaged_packed_material_falls_back_to_complete_read(conn,damage):
     large_history(conn)
     expected=cycle(conn)
@@ -246,7 +246,7 @@ def test_damaged_packed_material_falls_back_to_complete_read(conn,damage):
     if damage=='truncated':packed=packed._replace(data=packed.data[:-2])
     elif damage=='trailing':packed=packed._replace(data=packed.data+b'trailing')
     else:
-        raw=b'[[1]]'
+        raw=b'[[1]]' if damage=='shape' else b'['*1100+b'0'+b']'*1100
         packed=material.PackedRows(zlib.compress(raw),len(raw),1)
     material._entries[slot]=replace(entry,value=packed)
     assert cycle(conn)==expected

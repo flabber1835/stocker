@@ -176,7 +176,7 @@ def read(conn, kind, *, cycle_id=None, project=None):
         if isinstance(prior.value, PackedRows):
             try:
                 return True, _unpack(prior.value)
-            except (ValueError, TypeError, zlib.error):
+            except (ValueError, TypeError, RecursionError, zlib.error):
                 with _lock:
                     if _entries.get(slot) is prior:
                         _entries.pop(slot)
