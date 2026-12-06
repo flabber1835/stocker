@@ -2319,7 +2319,8 @@ class AutomationService:
                                     and observed_at >= sampled_at
                                     and obligation is not None
                                     and obligation == self._schedule(observed_at)):
-                                after = parked_wait.observe(conn, result.permit, now=observed_at,
+                                after = parked_wait.observe_after_tick(conn_factory, conn,
+                                    result.permit, now=observed_at,
                                     maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
                                 finished_at = _utc(clock())
                                 if finished_at >= observed_at:

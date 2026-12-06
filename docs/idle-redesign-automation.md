@@ -22,6 +22,13 @@ It declines beyond 64 cycle headers or 2,048 event headers, a bounded
 admission separate from the existing proof shortcut. The existing 256-event
 ordinary-lineage proof and its special-genesis/recovery exclusions stay intact.
 
+Sample the starting witness after the committed heartbeat. Open a separate
+short-lived connection for the post-tick witness so it always samples committed
+state. The ordinary tick may leave a read transaction on its own connection
+after loading a durable transition or recovered lineage. The scheduler
+observation leaves that transaction to its existing owner. A failed or reused
+observer connection declines parking.
+
 Pending or unknown commands, any other nonterminal cycle, a changed owner,
 generation, calendar obligation, source revision or database context,
 unsupported catalog shapes, lost connection, clock regression, and an

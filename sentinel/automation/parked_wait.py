@@ -1,6 +1,7 @@
 """Observe whether a previously verified PAPER waiting interval still exists."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -126,6 +127,21 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
     if row is None or abs((row[1] - now).total_seconds()) > maximum_clock_skew_seconds:
         return None
     return Observation(row[0], row[1], row[2:])
+
+
+def observe_after_tick(connect, foreground, permit: LeaderPermit, *, now: datetime,
+                       maximum_clock_skew_seconds: int) -> Observation | None:
+    """Witness committed state without ending the ordinary tick's transaction."""
+    try:
+        reader = connect()
+        if reader is foreground:
+            return None
+        with closing(reader):
+            reader.read_only = True
+            return observe(reader, permit, now=now,
+                           maximum_clock_skew_seconds=maximum_clock_skew_seconds)
+    except psycopg.Error:
+        return None
 
 
 @dataclass(frozen=True)

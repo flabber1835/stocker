@@ -6,6 +6,7 @@ import inspect
 import textwrap
 
 import psycopg
+from psycopg.pq import TransactionStatus
 import pytest
 
 from sentinel import operational_schema
@@ -28,7 +29,8 @@ def parked_database(conn):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['stable', 'cycle', 'history', 'unknown', 'kill',
-                                    'due', 'clock', 'expiry', 'hook', 'hook_clock', 'connection'])
+                                    'due', 'clock', 'expiry', 'hook', 'hook_clock',
+                                    'connection', 'retained_read'])
 async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         parked_database, monkeypatch, change):
     conn = parked_database
@@ -49,13 +51,20 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     assert prepared.cycle.state is CycleState.WAITING_OPEN
     cycle_id = prepared.cycle.cycle_id
     real_observe = parked_wait.observe
+    conn.rollback()  # Drop the committed transition's fixture-only reload.
     actual = real_observe(conn, prepared.permit, now=datetime.now(timezone.utc),
                           maximum_clock_skew_seconds=5)
     assert actual is not None and actual.cycle_id == cycle_id
+    retained_reads = []
+    independent_reads = []
 
     def sample(connection, permit, *, now, maximum_clock_skew_seconds):
         # The canonical schedule fixture has a historical host time. The SQL
         # still exercises its real live lease and MVCC witnesses.
+        if retained_reads and not independent_reads:
+            assert connection is not retained_reads[0] and connection.read_only
+            assert retained_reads[0].info.transaction_status == TransactionStatus.INTRANS
+            independent_reads.append(connection)
         value = real_observe(connection, permit, now=datetime.now(timezone.utc),
                              maximum_clock_skew_seconds=5)
         return None if value is None else replace(value, database_at=now)
@@ -71,6 +80,11 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     async def tick(connection, **kwargs):
         result = await real_tick(connection, **kwargs)
         tick_outcomes.append(result.action)
+        if change == 'retained_read' and len(tick_outcomes) == 2:
+            # Recovered lineage can return from its last ordinary read with
+            # this same transaction state. The next witness must own its read.
+            connection.execute('SELECT 1')
+            retained_reads.append(connection)
         return result
 
     real_heartbeat = store.heartbeat_lease
@@ -138,11 +152,13 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             clock=lambda: now, sleep=sleep, control_wake=control_wake,
             park_verified_waits=True, max_ticks=4) == 4
     assert len(hooks) == 4
-    assert len(tick_outcomes) == (2 if change in {'stable', 'hook'} else 3)
+    assert len(tick_outcomes) == (2 if change in {'stable', 'hook', 'retained_read'} else 3)
     if change == 'kill':
         assert tick_outcomes[-1] is TickAction.INERT
     if change == 'connection':
         assert lost_connection
+    if change == 'retained_read':
+        assert len(independent_reads) == 1 and independent_reads[0].closed
     assert transported == ([cycle_id] if change == 'due' else [])
     assert set(progress) == {prepared.permit.fence_token}
 
@@ -208,6 +224,7 @@ async def test_exact_fence_change_cannot_reuse_bracketed_scheduler_proof(
     for _ in range(4):
         prepared = await runtime.tick(conn, now=THURSDAY_BEFORE_OPEN)
     assert prepared.cycle.state is CycleState.WAITING_OPEN
+    conn.rollback()  # Drop the committed transition's fixture-only reload.
     if remove_fence_identity:
         source = textwrap.dedent(inspect.getsource(parked_wait.observe))
         guard = 'l.holder_id,l.fence_token,l.control_generation,l.acquired_at'
