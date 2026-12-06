@@ -94,10 +94,12 @@ def test_renewed_owner_never_extends_the_candidates_original_owner_expiry(operat
     connection, owner, _ = operational
     instance = 'private-original-owner-clock'
     publish(operational, instance=instance)
+    # The FULL generation retains its own owner bound. Shorten the owner
+    # only for the fast candidate so this exercises the fast receipt cap.
+    composition.collect(connection.info.dsn, owner, '/private', instance)
     original_expiry = connection.execute('UPDATE sentinel_operational_verification_owner '
         "SET expires_at=clock_timestamp()+interval '8 seconds' WHERE id=1 RETURNING expires_at").fetchone()[0]
     connection.commit()
-    composition.collect(connection.info.dsn, owner, '/private', instance)
 
     def renew(*_args, **_kwargs):
         connection.execute('UPDATE sentinel_operational_verification_owner '

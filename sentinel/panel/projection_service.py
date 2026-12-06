@@ -246,14 +246,16 @@ def _read_financial_scopes(conn, database_url, panel, *, now, changed, frame, fa
 
 
 def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False,
-                 *, shadow_observer=None):
+                 *, shadow_observer=None, composition_attempt=None):
     from sentinel.feed import store
     from sentinel.panel import attempt_store, composition, operational_snapshot as snapshots, review, sources
     from sentinel.panel import display_dependencies, read_projection, delivery, postclose_feed_wait
 
     _stage('COORDINATES')
     worker_row = None
-    panel,context,subjects,stable_expiry = composition.read(owner_id,instance,now=datetime.now(timezone.utc))
+    attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
+    panel,context,subjects,stable_expiry = composition.read(owner_id,instance,
+        now=datetime.now(timezone.utc), attempt=attempt)
     if panel.row('shadow_worker') is not None:
         _stage('WORKER_OBSERVATION')
         worker_row=sources._shadow_worker_row(state_dir,database_url,observer=shadow_observer)
@@ -342,6 +344,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             context=context, subjects=subjects, receipt_versions=receipt_versions,
             include_attempts=True)
         now = review.store.database_now(conn)
+        generation_expiry = composition.require_current_generation(conn, owner_id, instance, attempt, now=now)
+        stable_expiry = min(stable_expiry, generation_expiry)
         if now >= stable_expiry:
             raise CollectionSuperseded('composition expired before publication')
         _stage('REVIEW')
@@ -369,11 +373,14 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         conn.close()
 
 
-def publish_failure(database_url, owner_id, instance, diagnostic, *, context=None):
+def publish_failure(database_url, owner_id, instance, diagnostic, *, context=None,
+                    composition_attempt=None):
     """Publish an explicit negative collector fact, never retained positive rows."""
     from sentinel.feed import store
-    from sentinel.panel import model, observer_failure, operational_snapshot as snapshots, review
+    from sentinel.panel import composition, model, observer_failure, operational_snapshot as snapshots, review
     failure = observer_failure.Failure.model_validate(diagnostic)
+    attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
+    attempt.observe(instance)
     conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
@@ -384,6 +391,7 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
             context=context_sha256, subjects=subjects, receipt_versions=receipt_versions,
             include_attempts=False)
         now = review.store.database_now(conn)
+        generation_expiry = composition.require_current_generation(conn, owner_id, instance, attempt, now=now)
         detail = 'Operational collection failed · '+failure.safe_detail()
         panel = model.Panel(now=now, rows=[model.Row('operational_projection',
             'Operational observation', 'OBSERVATION UNAVAILABLE', model.UNKNOWN,
@@ -394,7 +402,7 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
         recorder = review.Recorder(component='verifier', instance=instance)
         panel = replace(panel, operator_review=recorder.observe_owned(conn, panel, database_url))
         value, signature = snapshots.encode(panel, context_sha256=context_sha256, subjects=subjects,
-            valid_until=min(snapshots.original_boundary(panel), owner_expiry))
+            valid_until=min(snapshots.original_boundary(panel), owner_expiry, generation_expiry or owner_expiry))
         snapshots.publish_owned(conn, owner_id=owner_id, value=value, signature=signature,
             context_sha256=context_sha256, subjects=subjects, now=now)
         if review.store.database_now(conn) >= datetime.fromisoformat(value['valid_until']):
@@ -416,6 +424,7 @@ def collect_result(database_url, owner_id, state_dir, instance, prior_failed=Fal
     started = time.monotonic()
     deadline = started + FAST_DEADLINE_SECONDS
     attempts = 0
+    attempt = composition.Attempt()
     token = _COLLECTION_STAGE.set('NOT_STARTED')
     try:
         # Actual child execution is liveness; only publication creates readiness.
@@ -423,10 +432,11 @@ def collect_result(database_url, owner_id, state_dir, instance, prior_failed=Fal
         HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(), encoding='ascii')
         while True:
             attempts += 1
+            attempt = composition.Attempt()
             try:
                 return {'outcome':'PUBLISHED', **publish_once(
                     database_url, owner_id, state_dir, instance, prior_failed,
-                    shadow_observer=shadow_observer)}
+                    shadow_observer=shadow_observer, composition_attempt=attempt)}
             except (QueryCanceled, LockNotAvailable):
                 # One fresh read attempt, never a new transport/call allowance.
                 # COMMIT/REVIEW failures and unknown outcomes are not replayed.
@@ -448,7 +458,9 @@ def collect_result(database_url, owner_id, state_dir, instance, prior_failed=Fal
                 elapsed_ms=max(0,int((time.monotonic()-started)*1000)))
             projection_worker.mark_stage('FAILURE_PUBLICATION')
             return {'outcome':'PUBLISHED', **publish_failure(database_url, owner_id, instance,
-                diagnostic, context=context)}
+                diagnostic, context=context, composition_attempt=attempt)}
+        except (CollectionSuperseded, composition.Pending, SerializationFailure):
+            return {'outcome':'SUPERSEDED'}
         except Exception:
             return {'outcome':'FAILED', 'type':type(exc).__name__}
     finally:
@@ -499,10 +511,13 @@ class CompositionCollector(Collector):
         try:
             return composition.collect(database_url,owner_id,state_dir,instance,shadow_observer=observer,
                 candidate_memo=self.candidate_memo, coherent_display=True)
-        except CollectionSuperseded:
+        except (CollectionSuperseded, composition.Pending):
             return {'outcome':'SUPERSEDED'}
         except Exception as exc:
-            composition.failure(owner_id,instance,exc)
+            try:
+                composition.failure(database_url,owner_id,instance,exc)
+            except composition.Pending:
+                return {'outcome':'SUPERSEDED'}
             return {'outcome':'FAILED','type':type(exc).__name__}
 
 
@@ -645,7 +660,7 @@ class Publisher:
             except Exception as exc:
                 _report_parent_deadline('COMPOSITION', exc, published_expiry)
                 try:
-                    composition.failure(self.owner_id,self.instance,exc)
+                    composition.failure(self.database_url,self.owner_id,self.instance,exc)
                 except Exception as recording_error:
                     supervisor_io.report('operational composition failure could not be recorded: '
                                          + type(recording_error).__name__)

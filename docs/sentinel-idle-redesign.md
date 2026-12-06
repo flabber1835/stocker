@@ -18,6 +18,12 @@ Test changes between observation and use, lease replacement, database failure an
 
 The concrete implementation and limits for this candidate are documented in [automation waits](idle-redesign-automation.md), [display composition](idle-display-composition.md) and [alert dispatch](idle-alert-dispatch.md).
 
+## Execution collector timing
+
+The existing collector owns all three GET-only job schedules. Keep one due time per job and the existing priority when two jobs become due together. Wait for the earliest enabled job or the next process heartbeat, whichever comes first. Keep a two-second pause between sweeps when a bounded job has already overrun its next due time. This prevents immediate repeat on a slow dependency and gives other due jobs a chance to run. The heartbeat wait is capped at five seconds. None of these timers answers whether an order filled or authorizes any broker operation. The observed job results, separate worker deadlines, account brackets, and receipt ownership keep their current roles.
+
+Test the dispatcher loop with a fixed clock. An upcoming job should wake the collector earlier than its liveness deadline, a long idle interval should take the liveness wake, and an overrun should use the retry pause. Keep the existing active collection and diagnostic isolation tests.
+
 ## Shadow publisher
 
 When a bounded worker succeeds with a new positive readiness result over the same complete scheduling witness, the supervisor may defer another full worker. It currently replays after ten minutes. In operational source mode, allow at most one hour from the original worker start outside the opening boundary. Use the existing read-only witness, including signed projection, full native row identity and DDL/database binding. Use the configured fallback polling interval throughout. Pin both the wall and monotonic bounds to the original attempt. No observation can restart either clock.

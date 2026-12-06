@@ -196,7 +196,7 @@ def test_split_composition_reuses_heavy_rows_with_native_publication_and_subject
     with pytest.raises(producer.CollectionSuperseded,match='inputs changed'):
         producer.publish_once(conn.info.dsn,owner,'/private',instance)
     monkeypatch.setattr(snapshots,'context',original_context)
-    composition.failure(owner,instance,TimeoutError())
+    composition.failure(conn.info.dsn,owner,instance,TimeoutError())
     result=producer.collect_result(conn.info.dsn,owner,'/private',instance)
     assert result['outcome']=='PUBLISHED'
     assert producer.read(conn.info.dsn).row('operational_projection').status==model.UNKNOWN

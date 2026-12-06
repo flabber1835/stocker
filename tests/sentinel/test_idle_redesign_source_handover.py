@@ -6,10 +6,15 @@ from sentinel import url_selected_source_basis as basis
 
 
 PREDECESSOR = '9dfd52d1422b10e4a197a237bf6fd30b1853cd9d'
-ADDED = {'alert_wake.py', 'automation/parked_wait.py', 'panel/display_read_frame.py'}
+ADDED = {
+    'alert_wake.py', 'automation/boundary_reservation.py', 'automation/idle_authority_material.py',
+    'automation/parked_wait.py', 'panel/display_read_frame.py',
+}
 CHANGED = ADDED | {
-    'alert_service.py', 'automation/outbox.py', 'automation/service.py', 'automation_worker.py',
+    'alert_service.py', 'automation/outbox.py', 'automation/service.py', 'automation_runtime.py',
+    'automation_worker.py', 'execution_collector.py', 'feed/retention.py',
     'panel/composition.py', 'panel/projection_service.py', 'panel/projection_worker.py', 'panel/sources.py',
+    'panel/verification_service.py',
     'shadow_supervisor.py', 'url_selected_source_basis.py',
 }
 

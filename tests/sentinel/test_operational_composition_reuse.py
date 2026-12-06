@@ -15,6 +15,7 @@ from sentinel.panel import composition, model, projection_service as producer
 def component(monkeypatch,tmp_path):
     monkeypatch.setenv('SENTINEL_PUBLICATION_RECEIPT_KEY','qualification-only-'+'x'*40)
     monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
+    monkeypatch.setattr(composition, '_commit_prepared', lambda *args: composition.os.replace(*args[-2:]))
     now=datetime.now(timezone.utc)
     panel=model.Panel(now=now,rows=[
         model.Row('book','book','VERIFIED',model.OK,as_of=now,valid_until=now+timedelta(seconds=300)),
@@ -56,7 +57,7 @@ def test_component_refuses_stale_cross_owner_or_failed_reuse(component,fault):
     if fault=='tampered':
         path=composition.path(instance);value=json.loads(path.read_text())
         value['value']['panel']['rows'][0]['value']='FORGED';path.write_text(json.dumps(value))
-    elif fault=='negative':composition.failure('owner',instance,TimeoutError())
+    elif fault=='negative':composition.failure('private-db','owner',instance,TimeoutError())
     instant=now+timedelta(seconds=30) if fault=='expired' else now-timedelta(seconds=1) if fault=='future' else now
     expected=composition.Pending if fault in {'expired','future'} else composition.Failed if fault=='negative' else ValueError
     with pytest.raises(expected):

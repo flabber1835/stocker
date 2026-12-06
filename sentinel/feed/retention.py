@@ -999,24 +999,9 @@ def maintain(conn, *, batch_rows=BATCH_ROWS, checkpoint_proof=None):
 
 
 def _closing_plan_pending(conn):
-    """An owned plan still preparing can use the corpus before disposal."""
-    if conn.execute("SELECT to_regclass('sentinel_automation_cycles')").fetchone()[0] is None:
-        return False
-    return conn.execute("""
-        SELECT EXISTS (
-            SELECT 1 FROM sentinel_automation_cycles c
-            JOIN sentinel_automation_control a ON a.id=1 AND a.generation=c.control_generation
-              AND a.config_sha256=c.config_sha256 AND a.certificate_sha256=c.certificate_sha256
-            JOIN sentinel_account_binding b ON b.id=1 AND b.deployment_id=c.deployment_id
-              AND b.broker=c.broker AND b.broker_account_id=c.broker_account_id
-              AND b.takeover_epoch=c.takeover_epoch
-            WHERE a.enabled AND NOT a.kill_switch_engaged
-              AND c.prepare_at<=statement_timestamp() AND statement_timestamp()<c.execution_open_at
-              AND (c.state IN ('DISCOVERED','REFRESHING_DATA','PREPARING','PLAN_READY')
-                   OR c.state='RETRY_WAIT' AND c.diagnostic->>'retry_phase' IN
-                      ('PREFLIGHT_RECOVER','REFRESH','PREPARE'))
-        )
-        """).fetchone()[0] is True
+    from sentinel.automation import boundary_reservation
+
+    return boundary_reservation.retention_preparation_pending(conn)
 
 
 def idle_pass(database_url, *, checkpoint_proof=None):

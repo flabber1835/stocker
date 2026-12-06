@@ -21,6 +21,8 @@ from sentinel.collector_health import HEARTBEAT
 
 DEADLINE_SECONDS = 30
 ACCOUNT_SETUP_AND_RECOVERY_SECONDS = 12
+IDLE_HEARTBEAT_SECONDS = 5.0
+OVERRUN_PAUSE_SECONDS = 2.0
 CollectionKind = Literal['ACCOUNT', 'FILL', 'ISSUER']
 DiagnosticStage = Literal['COLLECT_JOB', 'FAILURE_RECORD']
 
@@ -145,6 +147,14 @@ def _due_collection(jobs, due, now, completed):
     return min(ready, key=lambda job: (due[job[0]], priority[job[0]]), default=None)
 
 
+def _collection_delay(jobs, due, now):
+    next_due = min((due[kind] for kind, enabled, *_ in jobs if enabled), default=math.inf)
+    remaining = next_due - now
+    if remaining <= 0:
+        return OVERRUN_PAUSE_SECONDS
+    return min(IDLE_HEARTBEAT_SECONDS, remaining)
+
+
 def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
     from sentinel import local_paper
     from sentinel.execution import account_status, fill_notifications, issuer_refresh, opening_display
@@ -211,7 +221,7 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
                             supervisor_io.report('execution collection failure receipt unavailable')
                 HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(),encoding='ascii')
             HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(),encoding='ascii')
-            stopped.wait(2)
+            stopped.wait(_collection_delay(jobs, due, clock()))
     finally:
         HEARTBEAT.unlink(missing_ok=True)
     return 0
