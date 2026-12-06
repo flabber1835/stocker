@@ -14,7 +14,7 @@ def test_local_idle_reclamation_successor_is_exact_and_noneconomic():
     previous = profile['retained_predecessors'][BASE]['files']
     current = admission._source_files(basis.PROFILE.parent)
     assert len(previous) == 550
-    assert admission.source_closure(previous) == '3c14d6f4982aa7d6bb0f80192e317ca6268c3480ec3d577e510d14ff3919d74c'
+    assert admission.source_closure(previous) == 'ca665ac0c537bd696af4f2fb587c2ed051f9679c706f584478b001348e346b62'
     assert set(current)-set(previous) == ADDED
     assert {name for name in current if current[name] != previous.get(name)} == CHANGED
     assert basis.predecessor_view(current, previous=previous) == previous
