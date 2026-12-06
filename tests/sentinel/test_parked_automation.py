@@ -38,14 +38,15 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     expected = binding(cfg).model_copy(update={'broker': 'alpaca'})
     store.activate(conn, binding=expected, actor='operator', reason='park test')
     store.release_kill(conn, expected_binding=expected, actor='operator', reason='park test')
-    transported = []
-
-    def execute(context):
-        transported.append(context.cycle.cycle_id)
-        return execution_success(context)
+    async def execute(context):
+        result = execution_success(context)
+        result['diagnostic'] = {'private_callback_cycle': context.cycle.cycle_id}
+        return result
 
     runtime = service_for(cfg, execute=execute)
-    now = THURSDAY_BEFORE_OPEN
+    future = datetime.now(timezone.utc) + timedelta(days=7)
+    obligation = schedule.for_clock(future, cfg)
+    now = obligation.prepare_at + timedelta(seconds=1)
     for _ in range(4):
         prepared = await runtime.tick(conn, now=now)
     assert prepared.cycle.state is CycleState.WAITING_OPEN
@@ -59,7 +60,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     independent_reads = []
 
     def sample(connection, permit, *, now, maximum_clock_skew_seconds):
-        # The canonical schedule fixture has a historical host time. The SQL
+        # The canonical schedule fixture has a synthetic host time. The SQL
         # still exercises its real live lease and MVCC witnesses.
         if retained_reads and not independent_reads:
             assert connection is not retained_reads[0] and connection.read_only
@@ -159,7 +160,13 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         assert lost_connection
     if change == 'retained_read':
         assert len(independent_reads) == 1 and independent_reads[0].closed
-    assert transported == ([cycle_id] if change == 'due' else [])
+    durable = store.load_cycle(conn, cycle_id)
+    if change == 'due':
+        assert (tick_outcomes[-1], durable.state) == (TickAction.EXECUTED, CycleState.SUCCEEDED), (
+            durable.failure_code, durable.failure_detail)
+        assert durable.diagnostic['private_callback_cycle'] == cycle_id
+    else:
+        assert 'private_callback_cycle' not in durable.diagnostic
     assert set(progress) == {prepared.permit.fence_token}
 
 
