@@ -329,11 +329,13 @@ def test_bounded_subject_never_decodes_the_lifetime_journal():
 
 @pytest.mark.parametrize('name', ['unknown:"quote"\\slash / ~', 'unknown:café', 'unknown:\u007f'])
 def test_compact_shadow_subject_matches_existing_receipt_bytes(conn, monkeypatch, name):
+    from sentinel.feed import publication
+
     install_projection(conn)
     conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
                  "VALUES (%s,'2026-09-01','{}'::jsonb)", (name,))
-    conn.execute('INSERT INTO sentinel_corpus_publications DEFAULT VALUES')
     conn.commit()
+    publication.publish(conn, evidence={'fixture': 'projection subject'})
     conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     facts = projection._subject_facts(conn)
     revision = conn.execute(f'SELECT incarnation::text,revision,xmin::text FROM {projection.schema.REVISION} '
