@@ -63,3 +63,6 @@ holder, fence, generation and due time to the dashboard PAPER subject. A
 completed, abandoned or expired park withdraws that display proof. Read the
 active lease through the separate existing authority field, so the parked term
 cannot establish current opening transport or a fresh financial receipt.
+Read parked progress only after observing an expressly released lease. This
+keeps ordinary active coordinates independent of the service-instance table.
+Verify the same holder, fence and generation when reading the parked row.
