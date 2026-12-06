@@ -83,6 +83,45 @@ def test_planned_restart_is_amber_until_explicit_acknowledgement(conn):
     assert successor.status == 'REVIEW' and successor.token
 
 
+def test_same_review_observation_retains_the_durable_tuple(conn):
+    owner = review.Recorder()
+    original = panel()
+    first = owner.observe(original, conn.info.dsn)
+
+    def persisted():
+        row = conn.execute(f'SELECT xmin::text,ctid::text,updated_at,payload FROM {review_schema.STATE} '
+                           'WHERE scope_sha256=%s', (first.scope,)).fetchone()
+        conn.rollback()
+        return row
+
+    before = persisted()
+    again = owner.observe(original, conn.info.dsn)
+    assert again.head == first.head and again.observed_at > first.observed_at
+    assert review.decode_token(again.token, again.observed_at)['head'] == first.head
+    assert persisted() == before
+
+    # A changed view without a new review condition invalidates the old token.
+    changed = replace(original, rows=[
+        replace(row, value='changed-runtime-view') if row.key == 'runtime_identity' else row
+        for row in original.rows])
+    later = owner.observe(changed, conn.info.dsn)
+    assert later.head == first.head and persisted()[3]['view_sha256'] != before[3]['view_sha256']
+    with pytest.raises(store.ReviewRefused, match='scope or current state'):
+        owner.acknowledge(changed, conn.info.dsn, again.token, actor='operator')
+
+
+def test_unconditional_review_update_falsifies_idle_tuple_reuse(conn, monkeypatch):
+    source = inspect.getsource(review.Recorder.observe_owned)
+    guard = 'if state != persisted:'
+    assert source.count(guard) == 1
+    namespace = {}
+    exec(compile(textwrap.dedent(source).replace(guard, 'if True:'),
+                 '<unconditional-review-update>', 'exec'), vars(review), namespace)
+    monkeypatch.setattr(review.Recorder, 'observe_owned', namespace['observe_owned'])
+    with pytest.raises(AssertionError):
+        test_same_review_observation_retains_the_durable_tuple(conn)
+
+
 def test_partial_buy_review_latches_once_and_ack_is_durable(conn):
     owner = review.Recorder()
     clean(owner, conn)

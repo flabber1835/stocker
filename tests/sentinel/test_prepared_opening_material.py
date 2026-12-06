@@ -303,6 +303,26 @@ def test_deferred_prewarm_retries_after_cooldown_without_overlapping_or_repeatin
     assert len(calls) == 4
 
 
+def test_prewarm_uses_canonical_wait_after_recovery_without_legacy_cache(monkeypatch):
+    import json
+    now = datetime.now(timezone.utc)
+    cycle = SimpleNamespace(state=SimpleNamespace(value='WAITING_OPEN'), historical_state_only=False,
+        plan_id='plan', cycle_id='recovered-cycle', control_generation=2, plan_fingerprint='fingerprint',
+        execute_at=now+timedelta(minutes=20))
+    service = SimpleNamespace(_released_wait_enabled=True, _idle_cycle_proof=None,
+                              _canonical_waiting_cycle=cycle)
+    runtime = SimpleNamespace(_operational_source_only=True, _dual_run_enabled=True, service=service)
+    calls = []
+    process = SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(opening_prewarm.subprocess, 'Popen', lambda argv, **_: calls.append(argv) or process)
+    opening_prewarm.start(runtime, now)
+    assert calls == []
+    opening_prewarm.start(runtime, now+timedelta(minutes=10))
+    assert len(calls) == 1
+    assert json.loads(calls[0][-2]) == ['plan', 2, 'fingerprint']
+    assert calls[0][-1] == 'recovered-cycle'
+
+
 @pytest.mark.parametrize('code', [opening_prewarm.RESOURCE_DEFERRED, 1, 0])
 def test_prewarm_child_distinguishes_resource_deferral_from_substantive_failure(monkeypatch, code):
     from contextlib import nullcontext

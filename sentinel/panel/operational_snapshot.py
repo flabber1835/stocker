@@ -104,8 +104,8 @@ def subjects(conn, database_url, *, facts=None):
         native = read_projection._subject(conn, database_url, scope, facts=facts)
         receipt = conn.execute(f'SELECT signature,xmin::text,ctid::text FROM {schema.RECEIPTS} '
                                'WHERE scope=%s', (scope,)).fetchone()
-        lease = display_dependencies.automation_lease(conn) if scope == 'PAPER' else None
-        result[scope] = display_dependencies.dashboard_subject(scope, native, receipt, lease)
+        lease, parked = display_dependencies.automation_progress(conn) if scope == 'PAPER' else (None, None)
+        result[scope] = display_dependencies.dashboard_subject(scope, native, receipt, lease, parked=parked)
     return result
 
 
@@ -319,5 +319,9 @@ def publish_owned(conn, *, owner_id, value, signature, context_sha256, subjects,
         '(scope,subject_sha256,observed_at,valid_until,envelope,signature) VALUES (%s,%s,%s,%s,%s,%s) '
         'ON CONFLICT (scope) DO UPDATE SET subject_sha256=EXCLUDED.subject_sha256,'
         'observed_at=EXCLUDED.observed_at,valid_until=EXCLUDED.valid_until,'
-        'envelope=EXCLUDED.envelope,signature=EXCLUDED.signature',
+        'envelope=EXCLUDED.envelope,signature=EXCLUDED.signature '
+        f'WHERE ({schema.RECEIPTS}.subject_sha256,{schema.RECEIPTS}.observed_at,'
+        f'{schema.RECEIPTS}.valid_until,{schema.RECEIPTS}.envelope,{schema.RECEIPTS}.signature) '
+        'IS DISTINCT FROM (EXCLUDED.subject_sha256,EXCLUDED.observed_at,'
+        'EXCLUDED.valid_until,EXCLUDED.envelope,EXCLUDED.signature)',
         (SCOPE, context_sha256, current.generated_at, current.valid_until, Jsonb(value), signature))

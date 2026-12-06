@@ -1843,6 +1843,8 @@ def automation_leader_row(*, installed: Optional[bool],
                           heartbeat_at: Optional[datetime] = None,
                           expires_at: Optional[datetime] = None,
                           active: Optional[bool] = None,
+                          parked_heartbeat: Optional[datetime] = None,
+                          parked_due: Optional[datetime] = None,
                           recovery_deadline: Optional[datetime] = None,
                           error: Optional[str] = None) -> Row:
     """Current database-fenced leader lease, evaluated by database time."""
@@ -1862,6 +1864,12 @@ def automation_leader_row(*, installed: Optional[bool],
     if not enabled or killed:
         return Row("automation_leader", "Automation leader",
                    "INACTIVE BY POLICY", PENDING, lease, heartbeat_at)
+    if not active and parked_heartbeat is not None and parked_due is not None:
+        from sentinel.automation.parked_wait import progress_expiry
+        return Row("automation_leader", "Automation leader", "PARKED", OK,
+                   f"scheduler {holder} · next wake {parked_due.isoformat()}",
+                   parked_heartbeat, required_current=True,
+                   valid_until=progress_expiry(parked_heartbeat, parked_due))
     if not active:
         return Row("automation_leader", "Automation leader", "NO LIVE LEADER",
                    WARN, lease, heartbeat_at, required_current=bool(enabled),

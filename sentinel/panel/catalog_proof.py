@@ -1,4 +1,6 @@
 """Reuse only previously compared operational definitions under native DDL witnesses."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import importlib
@@ -36,6 +38,31 @@ class Proof:
 
 # At most one recent comparison per component per process.
 _verified: dict[str, Proof] = {}
+_frame = ContextVar('read_only_catalog_frame', default=None)
+
+
+@contextmanager
+def read_frame(conn):
+    """Share a positive proof while a single read-only snapshot is owned."""
+    token = _frame.set((conn, {}))
+    try:
+        yield
+    finally:
+        _frame.reset(token)
+
+
+def _frame_marker(conn):
+    if conn.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
+        return None
+    return conn.execute("""
+        SELECT transaction_timestamp(), pg_current_snapshot()::text, current_user, session_user,
+               current_schemas(true), current_setting('session_replication_role'),
+               current_setting('quote_all_identifiers'), current_setting('standard_conforming_strings'),
+               current_setting('client_encoding')
+        WHERE current_setting('transaction_isolation') IN ('repeatable read', 'serializable')
+          AND current_setting('transaction_read_only') = 'on'
+          AND pg_current_xact_id_if_assigned() IS NULL
+        """).fetchone()
 
 
 def _identity(conn, module_name):
@@ -129,15 +156,28 @@ def require(conn, module_name, *, allow_absent=False):
     if module_name not in _COMPONENTS or not isinstance(conn, psycopg.Connection):
         return catalog._require_extension(conn, module_name, allow_absent=allow_absent)
     started, wall_start = time.monotonic(), time.time()
+    frame = _frame.get()
+    local = frame[1] if frame is not None and frame[0] is conn else None
+    marker = _frame_marker(conn) if local is not None else None
+    if marker is not None:
+        entry = local.get(module_name)
+        if (entry is not None and entry[0] == marker and entry[1].current()
+                and entry[1].identity[-2:] == (
+                    hashlib.sha256(catalog.CATALOG_PATH.read_bytes()).hexdigest(), catalog.CATALOG_SHA256)):
+            return True
     identity = _identity(conn, module_name)
     if identity is not None:
         with _LOCK:
             previous = _verified.get(module_name)
         if previous and previous.identity == identity and previous.current():
+            if marker is not None:
+                local[module_name] = marker, previous
             return True
     result = catalog._require_extension(conn, module_name, allow_absent=allow_absent)
     proof = Proof(started, wall_start, identity)
     if result and identity is not None and proof.current():
         with _LOCK:
             _verified[module_name] = proof
+        if marker is not None:
+            local[module_name] = marker, proof
     return result

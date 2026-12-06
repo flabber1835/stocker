@@ -327,6 +327,33 @@ def test_bounded_subject_never_decodes_the_lifetime_journal():
     assert 'SELECT cursor_name,session::text,tableoid::text,xmin::text,ctid::text' in inventory
 
 
+@pytest.mark.parametrize('name', ['unknown:"quote"\\slash / ~', 'unknown:café', 'unknown:\u007f'])
+def test_compact_shadow_subject_matches_existing_receipt_bytes(conn, monkeypatch, name):
+    install_projection(conn)
+    conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
+                 "VALUES (%s,'2026-09-01','{}'::jsonb)", (name,))
+    conn.execute('INSERT INTO sentinel_corpus_publications DEFAULT VALUES')
+    conn.commit()
+    conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    facts = projection._subject_facts(conn)
+    revision = conn.execute(f'SELECT incarnation::text,revision,xmin::text FROM {projection.schema.REVISION} '
+                            "WHERE scope='SHADOW'").fetchone()
+    original = projection._shadow_inventory(conn)
+    expected = projection._shadow_subject(conn.info.dsn, revision, facts, original)
+    fallback = []
+    legacy = projection._shadow_inventory
+    def track(connection):
+        fallback.append(True)
+        return legacy(connection)
+    monkeypatch.setattr(projection, '_shadow_inventory', track)
+    assert projection._subject(conn, conn.info.dsn, 'SHADOW', facts=facts) == expected
+    assert bool(fallback) is (not all(' ' <= character <= '~' for character in name))
+    conn.rollback()
+    conn.execute("UPDATE sentinel_processed_sessions SET session='2026-09-02' WHERE cursor_name=%s", (name,))
+    conn.commit()
+    assert projection.subject(conn, conn.info.dsn, 'SHADOW') != expected
+
+
 def assert_physical_subject_bound(conn,scope='SHADOW'):
     install_projection(conn)
     original=projection.subject(conn,conn.info.dsn,scope)

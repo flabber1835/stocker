@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 import httpx
 
 from sentinel import alert_health, alert_wake, supervisor_io
-from sentinel.automation import outbox
+from sentinel.automation import outbox, parked_wait
 from sentinel.automation.health import (
     ObservationDiagnostic, SchedulerDiagnostic, read_health,
 )
@@ -269,7 +269,7 @@ def _retain_leadership_episode(conn, *, episode, occurrence):
 def _clear_current_leadership_episode(conn, health) -> bool:
     # The cursor is already locked. Read current leadership through MVCC in
     # the closing statement, without taking automation writer row locks.
-    cursor = conn.execute("""
+    cursor = conn.execute(f"""
         WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now)
         UPDATE sentinel_alert_health_cursor SET active_identity=NULL WHERE id=1
         AND EXISTS (
@@ -279,13 +279,17 @@ def _clear_current_leadership_episode(conn, health) -> bool:
             JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
             WHERE c.enabled AND NOT c.kill_switch_engaged AND c.authority_verdict='PASS'
                 AND c.generation=%s AND l.holder_id=%s AND l.fence_token=%s
-                AND n.now>=%s AND n.now<%s AND n.now<l.expires_at
-                AND i.heartbeat_at BETWEEN n.now-GREATEST(interval '1 second',
-                    l.expires_at-l.heartbeat_at) AND n.now
-                AND (right(i.state,9)<>'_CALLBACK'
-                     OR (i.callback_started_at<=n.now AND n.now<i.callback_deadline_at)))
+                AND n.now>=%s AND n.now<%s
+                AND (CASE WHEN %s THEN ({parked_wait.CURRENT_PROGRESS_SQL})
+                    ELSE n.now<l.expires_at
+                      AND i.heartbeat_at BETWEEN n.now-GREATEST(interval '1 second',
+                          l.expires_at-l.heartbeat_at) AND n.now
+                      AND (right(i.state,9)<>'_CALLBACK'
+                           OR (i.callback_started_at<=n.now AND n.now<i.callback_deadline_at))
+                    END))
         """, (health.control_generation, health.leader_holder, health.fencing_token,
-              health.database_now, health.leader_expires_at))
+              health.database_now, health.parked_until if health.policy_state == 'PARKED'
+              else health.leader_expires_at, health.policy_state == 'PARKED'))
     return cursor.rowcount == 1
 
 
@@ -302,11 +306,12 @@ def _observe_health_recovery(conn, *, health, maximum_observation_gap_seconds,
             conn.rollback()
         return
     now = health.database_now
-    expires = health.leader_expires_at
+    parked = health.policy_state == 'PARKED'
+    expires = health.parked_until if parked else health.leader_expires_at
     ready = bool(
         not reset_only and not observation_interrupted
         and health.healthy and health.operational_ready
-        and health.policy_state == "LEADER_ACTIVE" and health.leader_active
+        and (parked or (health.policy_state == "LEADER_ACTIVE" and health.leader_active))
         and health.service_heartbeat_fresh and health.leader_holder
         and health.fencing_token is not None
         and isinstance(now, datetime) and now.tzinfo is not None

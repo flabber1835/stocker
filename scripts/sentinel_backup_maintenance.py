@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 import uuid
 
 from sentinel_backup_lock import lock_is_held, _lock_path
@@ -89,7 +90,12 @@ def sql(query, runner=run):
                             "-d", "sentinel", "-v", "ON_ERROR_STOP=1", "-Atc", query])
 
 
-def runtime_image(runner=run, *, release_image=None):
+class RuntimeBinding(NamedTuple):
+    image: str
+    head: str
+
+
+def runtime_binding(runner=run, *, release_image=None):
     pointer = ROOT / "artifacts/sentinel/deployment/validated-runtime.env"
     value = os.environ.get("SENTINEL_RUNTIME_IMAGE_REF", "")
     if release_image is not None:
@@ -109,7 +115,11 @@ def runtime_image(runner=run, *, release_image=None):
                        '{{index .Config.Labels "org.opencontainers.image.revision"}}', value])
     if not re.fullmatch(r"[0-9a-f]{40}", head) or revision != head:
         raise Refused("runtime image does not match the maintenance checkout")
-    return value
+    return RuntimeBinding(value, head)
+
+
+def runtime_image(runner=run, *, release_image=None):
+    return runtime_binding(runner, release_image=release_image).image
 
 
 def observe_primary(runner=run, *, with_byte_timing=False):
@@ -122,6 +132,7 @@ def observe_primary(runner=run, *, with_byte_timing=False):
         ORDER BY observed_at DESC,seq DESC LIMIT 1)""" if with_byte_timing else ''
     value = json.loads(sql("""SELECT json_build_object(
         'system_id',system_identifier::text,
+        'postmaster_start_us',floor(extract(epoch FROM pg_postmaster_start_time())*1000000)::bigint,
         'now',floor(extract(epoch FROM clock_timestamp()))::bigint,
         'lsn',pg_current_wal_lsn()::text,
         'timeline',substring(pg_walfile_name(pg_current_wal_lsn()) from 1 for 8),
@@ -235,7 +246,8 @@ def heavy_work_allowed(observation, market_reserved, runner):
         return False
 
 
-def worker(action, image, root, observation, runner=run, request=None, *, on_wait=None, market=False):
+def worker(action, image, root, observation, runner=run, request=None, *, on_wait=None,
+           market=False, retention_schedule=False):
     mount_mode = ':ro' if action == 'observe-current' else ''
     command = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only",
                "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE",
@@ -247,6 +259,8 @@ def worker(action, image, root, observation, runner=run, request=None, *, on_wai
     if market:
         command[2:2] = ['--env', 'OPENBLAS_NUM_THREADS=1']
         command.extend(['--market-at', str(observation['now'])])
+    if retention_schedule:
+        command.extend(['--retention-segment-bytes', str(observation['segment_size'])])
     options = dict(timeout=600,stdin=json.dumps(request) if request is not None else None)
     if on_wait is not None: options['on_wait'] = on_wait
     if action != 'observe-current': return json.loads(runner(command,**options))
@@ -616,13 +630,17 @@ def _chain(root,image,selected,observation,runner,state,*,shared_mode):
     state['phase'] = 'VERIFY_CHAIN'
     path = root+'/base/'+selected['name']
     command = ['bash','scripts/sentinel-backup-status.sh']
-    if shared_mode: command.append('--shared-integrity')
+    if shared_mode:
+        command.extend(['--shared-integrity', '--expect-runtime-image', image])
     started = time.monotonic()
     status = runner(command+['--backup',path],timeout=600)
     checked_at = time.monotonic()
     if shared_mode and not any(line.startswith('shared_integrity_proof:') for line in status.splitlines()):
         raise Refused('selected common integrity returned no common proof')
-    observation = observe_primary(runner)
+    current = observe_primary(runner)
+    if current.get('postmaster_start_us') != observation.get('postmaster_start_us'):
+        raise Refused('primary restarted during runtime-chain verification')
+    observation = current
     chain = runtime_chain_proof(status,selected,observation,root)
     receipt = verified_base_chain_receipt(selected,observation,chain,runner)
     if receipt is None:
@@ -693,19 +711,22 @@ def _tick(root, runner, progress, started,state):
     if shared_mode not in ('', 'REQUIRED_V1'):
         raise Refused('unsupported maintenance shared integrity policy')
     admit_media(root, runner)
-    image = runtime_image(runner)
+    runtime = runtime_binding(runner)
+    image = runtime.image
     state['phase'] = 'OBSERVE'
     observation = observe_primary(runner, with_byte_timing=True) if shared_mode else observe_primary(runner)
     if observation.get('publication_at') is not None: state['schedule'].accept(observation['publication_at'])
     on_wait = FreshnessReader(state['schedule']) if shared_mode else None
     action = 'observe-current' if shared_mode else 'observe'
-    view = worker(action, image, root, observation, runner, market=True)
+    reservation_at = observation['now']
+    view = worker(action, image, root, observation, runner, market=True,
+                  retention_schedule=bool(shared_mode))
     selected = view['selected']
-    deferred = not heavy_work_allowed(observation, view['market_reserved'], runner)
-    if not deferred:
-        reap_restore_resources(observation["now"], runner)
     reason = renewal_reason(selected, observation)
     renewed = reason is not None
+    housekeeping_due = renewed or view.get('retention_due') is not False
+    deferred = housekeeping_due and not heavy_work_allowed(
+        observation, view['market_reserved'], runner)
     if renewed and (not deferred or reason != 'routine'):
         if shared_mode:
             _prime_bulk_byte_renewal(state['schedule'], observation, selected)
@@ -720,21 +741,36 @@ def _tick(root, runner, progress, started,state):
     chain,receipt,observation = _chain(root,image,selected,observation,runner,state,shared_mode=bool(shared_mode))
     state['phase'] = 'CHECKPOINT'
     from sentinel_backup_capacity import checkpoint
-    continuity_ready = checkpoint(chain, runner)
+    continuity_ready = checkpoint(chain, runtime, observation, runner)
+    if housekeeping_due and not deferred:
+        # Proof verification can overlap a new close callback or publisher.
+        boundary = view.get('market_observation_until')
+        calendar_current = (not shared_mode or type(boundary) is int
+                            and reservation_at <= observation['now'] < boundary)
+        deferred = not calendar_current or not heavy_work_allowed(
+            observation, view['market_reserved'], runner)
     if deferred:
         result = {'maintenance_deferred': True, 'reason': 'exchange reservation or active close work',
                   'base': selected['name'], 'renewal_due': renewed, 'runtime_chain_current': True}
-        if renewed and reason != 'routine':
+        if progress:
             result['base_renewed_for'] = reason
             _progress(progress, runner, phase='COMPLETE')
         if continuity_ready is not None:
             result['continuity_ready'] = continuity_ready
         print(json.dumps(result, sort_keys=True))
         return result
+    if not housekeeping_due:
+        result = {'maintenance_ready': True, 'runtime_chain_current': True,
+                  'base': selected['name'], 'retention_due': False}
+        if continuity_ready is not None:
+            result['continuity_ready'] = continuity_ready
+        print(json.dumps(result, sort_keys=True))
+        return result
     state['phase'] = 'RETENTION'
+    reap_restore_resources(observation["now"], runner)
     result = worker("retain", image, root, observation, runner, {
         "receipt": receipt, "image": receipt.get('runtime_image',image), "now": observation["now"],
-        "segment_size": observation["segment_size"],
+        "segment_size": observation["segment_size"], "record_schedule": bool(shared_mode),
     },on_wait=on_wait)
     if progress:
         _progress(progress, runner, phase='COMPLETE')

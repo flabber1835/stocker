@@ -21,7 +21,9 @@ from sentinel.collector_health import HEARTBEAT
 
 DEADLINE_SECONDS = 30
 ACCOUNT_SETUP_AND_RECOVERY_SECONDS = 12
-IDLE_HEARTBEAT_SECONDS = 5.0
+IDLE_HEARTBEAT_SECONDS = 15.0
+PARKED_ACCOUNT_SECONDS = 180
+PARKED_ACCOUNT_RECHECK_SECONDS = 30
 OVERRUN_PAUSE_SECONDS = 2.0
 CollectionKind = Literal['ACCOUNT', 'FILL', 'ISSUER']
 DiagnosticStage = Literal['COLLECT_JOB', 'FAILURE_RECORD']
@@ -68,6 +70,72 @@ class _FailureDiagnostics:
         if positive:
             for stage in ('COLLECT_JOB', 'FAILURE_RECORD'):
                 self._last.pop((kind, stage), None)
+
+
+class _PaperAdmission:
+    """One bounded read-only session, with no authority to perform a collection."""
+
+    def __init__(self, database_url):
+        self.database_url = database_url
+        self.conn = None
+
+    def observe(self, read, *, default):
+        from sentinel.feed import store
+        try:
+            if self.conn is None:
+                self.conn = store.connect(self.database_url, connect_timeout=2,
+                                          statement_timeout_ms=1000)
+                self.conn.read_only = True
+            with self.conn.transaction(force_rollback=True):
+                self.conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                return read(self.conn, now=datetime.now(timezone.utc))
+        except Exception:
+            self.close()
+            return default
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+
+def _account_may_park(conn, *, now):
+    from sentinel import local_paper
+    from sentinel.feed import calendar
+
+    last_session = calendar.latest_closed_session(now)
+    session = calendar.next_session(last_session)
+    opened, closed = calendar.session_window(session)
+    last_closed = calendar.session_window(last_session)[1]
+    margin = timedelta(minutes=15)
+    if last_closed <= now <= last_closed + margin or opened - margin <= now <= closed:
+        return False
+    owner = local_paper.bound_account(conn)
+    if owner is None:
+        return False
+    row = conn.execute("""
+        SELECT c.state,c.prepare_at,c.execute_at,c.next_wake_at,
+               NOT EXISTS (SELECT FROM sentinel_commands
+                   WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','PARTIALLY_FILLED',
+                                   'CANCEL_PENDING','UNKNOWN'))
+               AND NOT EXISTS (SELECT FROM sentinel_automation_cycles other
+                   WHERE NOT other.historical_state_only AND other.cycle_id<>c.cycle_id
+                     AND other.state IN ('DISCOVERED','REFRESHING_DATA','PREPARING','PLAN_READY',
+                                         'WAITING_OPEN','EXECUTING','RECONCILING','RETRY_WAIT','BLOCKED'))
+        FROM sentinel_automation_cycles c
+        WHERE NOT c.historical_state_only AND (c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch)
+            = (%s,%s,%s,%s)
+        ORDER BY c.decision_session DESC,c.created_at DESC,c.cycle_id DESC LIMIT 1
+        """, (owner.deployment_id, owner.broker, owner.broker_account_id,
+              owner.takeover_epoch)).fetchone()
+    if row is None or not row[4]:
+        return False
+    state, prepare, execute, wake, _ = row
+    # Completed obligations need no timing estimate. A waiting obligation
+    # needs a future opening and may carry an earlier wake.
+    return state == 'SUCCEEDED' or (
+        state == 'WAITING_OPEN' and execute is not None and execute > now + margin
+        and all(value is None or not now <= value <= now + margin for value in (prepare, wake)))
 
 
 def record_stall(kind, reason):
@@ -170,18 +238,28 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
     diagnostics = _FailureDiagnostics()
     reservation_retry = False
     fill_rotation = 0
+    parked_recheck_at = float('-inf')
+    last_account_success = None
+    database_url = os.environ.get('SENTINEL_DATABASE_URL', '')
+    paper = local_paper.enabled()
+    admission = _PaperAdmission(database_url) if paper and database_url else None
     paper_account_deadline = (ACCOUNT_SETUP_AND_RECOVERY_SECONDS + opening_display.TIMEOUT_SECONDS
                               + account_status.DEADLINE_SECONDS + account_status.PUBLICATION_SECONDS)
     try:
         while not stopped.is_set():
             live = trading_endpoint(os.environ.get('ALPACA_BASE_URL', DEFAULT_BASE_URL)).environment is TradingEnvironment.LIVE
             jobs = (
-                    ('ACCOUNT',live or local_paper.enabled(),account_status.POLL_SECONDS,
+                    ('ACCOUNT',live or paper,account_status.POLL_SECONDS,
                      DEADLINE_SECONDS if live else paper_account_deadline),
                     ('FILL',bool(os.environ.get(fill_notifications.SINCE_ENV)),fill_notifications.POLL_SECONDS,
                      DEADLINE_SECONDS),
-                    ('ISSUER',(live or local_paper.enabled()) and bool(os.environ.get(CONTACT_ENV)),3600,
+                    ('ISSUER',(live or paper) and bool(os.environ.get(CONTACT_ENV)),3600,
                      issuer_refresh.DEADLINE_SECONDS))
+            if admission is not None and last_account_success is not None and clock() >= parked_recheck_at:
+                quiet = admission.observe(_account_may_park, default=False)
+                interval = PARKED_ACCOUNT_SECONDS if quiet else account_status.POLL_SECONDS
+                due['ACCOUNT'] = last_account_success + interval
+                parked_recheck_at = clock() + PARKED_ACCOUNT_RECHECK_SECONDS
             completed = set()
             while not stopped.is_set():
                 selected = _due_collection(jobs, due, clock(), completed)
@@ -189,14 +267,20 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
                     break
                 kind, _, interval, timeout = selected
                 completed.add(kind)
-                due[kind] = clock()+interval
+                job_started = clock()
+                due[kind] = job_started + interval
                 args = (kind,)
                 if kind == 'FILL':
+                    if admission is not None and not admission.observe(
+                            fill_notifications.paper_work_pending, default=True):
+                        continue
                     args += (fill_rotation,)
                     fill_rotation += 1
                 try:
                     result = runner(collect_once,*args,timeout=timeout,start_method='spawn')
                     if kind == 'ACCOUNT':
+                        last_account_success = job_started if result == 'COLLECTED' else None
+                        parked_recheck_at = clock()
                         recheck = result == account_status.RESERVATION_RECHECK
                         if recheck and not reservation_retry:
                             due[kind] = min(due[kind], clock() + account_status.RESERVATION_RECHECK_SECONDS)
@@ -209,6 +293,8 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
                         if type(retry) is int and 60 <= retry <= 86400:
                             due[kind] = clock()+retry
                 except Exception as exc:
+                    if kind == 'ACCOUNT':
+                        last_account_success = None
                     # No dependency response or credential is emitted. Existing
                     # account freshness expires; no invented observation replaces it.
                     diagnostics.failure(kind, 'COLLECT_JOB', exc)
@@ -221,8 +307,13 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
                             supervisor_io.report('execution collection failure receipt unavailable')
                 HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(),encoding='ascii')
             HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(),encoding='ascii')
-            stopped.wait(_collection_delay(jobs, due, clock()))
+            delay = _collection_delay(jobs, due, clock())
+            if admission is not None and last_account_success is not None:
+                delay = min(delay, max(0, parked_recheck_at - clock()))
+            stopped.wait(delay)
     finally:
+        if admission is not None:
+            admission.close()
         HEARTBEAT.unlink(missing_ok=True)
     return 0
 

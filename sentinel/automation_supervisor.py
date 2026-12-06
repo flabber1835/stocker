@@ -24,6 +24,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import NamedTuple
 
+from sentinel.automation.parked_wait import MAX_PROGRESS_AGE_SECONDS
 from sentinel.automation_runtime import config_from_env
 from sentinel.config import SentinelConfig
 from sentinel.feed import store as feed_store
@@ -146,6 +147,8 @@ def _instance_stalled(*, heartbeat_age_seconds: float | None,
         return False
     if heartbeat_age_seconds is None:
         return True
+    if state == 'PARKED':
+        return not 0 <= heartbeat_age_seconds < MAX_PROGRESS_AGE_SECONDS
     return heartbeat_age_seconds > lease_seconds
 
 

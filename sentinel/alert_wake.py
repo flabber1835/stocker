@@ -6,6 +6,7 @@ from datetime import datetime
 
 import psycopg
 
+from sentinel.automation.parked_wait import CURRENT_PROGRESS_SQL
 
 _CLOCK = "WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now)"
 _DELIVERY_DUE = """
@@ -20,8 +21,9 @@ _PULSE_SQL = f"""
 SELECT n.now,{_DELIVERY_DUE},
     c.generation,l.holder_id,l.fence_token,x.state,
     COALESCE(c.enabled AND NOT c.kill_switch_engaged AND c.authority_verdict='PASS'
-      AND l.control_generation=c.generation AND l.expires_at>n.now
-      AND i.heartbeat_at BETWEEN n.now-w.duration AND n.now
+      AND ((l.control_generation=c.generation AND l.expires_at>n.now
+            AND i.heartbeat_at BETWEEN n.now-w.duration AND n.now)
+           OR ({CURRENT_PROGRESS_SQL}))
       AND right(i.state,9)<>'_CALLBACK' AND i.callback_deadline_at IS NULL
       AND h.id IS NOT NULL AND h.active_identity IS NULL
       AND (requested.cycle_id IS NULL OR (
@@ -120,7 +122,7 @@ def quiet_observation(before: Pulse | None, after: Pulse | None, *, health,
     """Use two matching wake hints around an actual canonical observation."""
     if (before is None or after is None or before.key is None or before.key != after.key
             or not after.quiet or not health.operational_ready
-            or health.policy_state != 'LEADER_ACTIVE' or health.broker_outcome_unresolved
+            or health.policy_state not in {'LEADER_ACTIVE', 'PARKED'} or health.broker_outcome_unresolved
             or health.control_generation != after.control_generation
             or health.leader_holder != after.holder or health.fencing_token != after.fence
             or health.latest_cycle_state != after.cycle_state or health.database_now is None

@@ -1,0 +1,15 @@
+[Unit]
+Description=Sentinel local qualification and diagnostic work
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+CPUWeight=25
+MemoryAccounting=yes
+MemoryHigh=384M
+MemoryMax=768M
+IOAccounting=yes
+IOWeight=25
+
+[Install]
+WantedBy=slices.target

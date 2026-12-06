@@ -1,9 +1,10 @@
 """Observe whether a previously verified PAPER waiting interval still exists."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import psycopg
 from psycopg.pq import TransactionStatus
@@ -15,17 +16,103 @@ from sentinel.automation.model import (
 
 
 SECONDS = 30
+OBSERVATION_SECONDS = 6
+PROGRESS_SECONDS = 30
+MAX_PROGRESS_AGE_SECONDS = 38
+MAX_RELEASED_SECONDS = 300
+STARTUP_ACTIVE_SECONDS = 120
+PREWARM_LEAD = timedelta(minutes=10)
+RELEASED_AT = datetime(1970, 1, 1, tzinfo=timezone.utc)
+WAKE_CHANNEL = 'sentinel_automation_wake'
+CURRENT_PROGRESS_SQL = f"""
+    c.enabled AND NOT c.kill_switch_engaged AND c.broker='alpaca'
+    AND l.control_generation=c.generation AND l.expires_at=TIMESTAMPTZ '1970-01-01 00:00:00+00'
+    AND i.state='PARKED' AND i.callback_deadline_at IS NULL AND i.heartbeat_at<=n.now
+    AND n.now<LEAST(i.next_wake_at,i.heartbeat_at+INTERVAL '{MAX_PROGRESS_AGE_SECONDS} seconds')
+    AND i.next_wake_at IS NOT NULL
+    AND NOT EXISTS (SELECT FROM public.sentinel_commands
+        WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','UNKNOWN','PARTIALLY_FILLED','CANCEL_PENDING'))
+"""
 MAX_CYCLES = 64
 MAX_EVENTS = 2048
+MAX_CONTROL_EVENTS = 1024
 _TERMINAL_STATES = frozenset({
     CycleState.SUCCEEDED, CycleState.MISSED_STATE_ONLY, CycleState.SUPERSEDED,
 })
 _TABLES = [
     "sentinel_automation_control", "sentinel_automation_lease",
+    "sentinel_automation_events",
     "sentinel_automation_cycles", "sentinel_automation_cycle_events",
     "sentinel_commands", "sentinel_operational_read_revisions",
     "sentinel_operational_ddl_epoch",
 ]
+
+
+@dataclass(frozen=True)
+class ReleasedWait:
+    """The identity of an expressly surrendered lease, with no execution permit."""
+
+    holder_id: str
+    fence_token: int
+    control_generation: int
+    acquired_at: datetime
+    due: datetime
+
+
+def progress_expiry(heartbeat: datetime, due: datetime) -> datetime:
+    return min(heartbeat + timedelta(seconds=MAX_PROGRESS_AGE_SECONDS), due)
+
+
+def listen(conn) -> bool:
+    try:
+        with conn.transaction():
+            conn.execute(f"LISTEN {WAKE_CHANNEL}")
+    except psycopg.Error:
+        return False
+    return True
+
+
+def notify_committed_change(conn) -> None:
+    """Optional wake after the authority change has independently committed."""
+    if not isinstance(conn, psycopg.Connection) or conn.info.transaction_status != TransactionStatus.IDLE:
+        return
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL statement_timeout='500ms'")
+            conn.execute("SELECT pg_notify(%s,'')", (WAKE_CHANNEL,))
+    except psycopg.Error:
+        pass
+
+
+async def wait_for_change(conn, stop, delay: float, *, listening: bool) -> None:
+    if listening:
+        loop = asyncio.get_running_loop()
+        ready = loop.create_future()
+        fd = conn.fileno()
+
+        def readable():
+            loop.remove_reader(fd)
+            if not ready.done():
+                ready.set_result(None)
+
+        try:
+            loop.add_reader(fd, readable)
+        except (NotImplementedError, OSError):
+            pass
+        else:
+            stopped = asyncio.create_task(stop.wait())
+            try:
+                await asyncio.wait((ready, stopped), timeout=delay,
+                                   return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                loop.remove_reader(fd)
+                stopped.cancel()
+                await asyncio.gather(stopped, return_exceptions=True)
+            return
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=delay)
+    except TimeoutError:
+        pass
 
 
 @dataclass(frozen=True)
@@ -35,7 +122,7 @@ class Observation:
     versions: tuple
 
 
-def observe(conn, permit: LeaderPermit, *, now: datetime,
+def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
             maximum_clock_skew_seconds: int) -> Observation | None:
     """One bounded read transaction. Unsupported evidence takes the normal path."""
     if (not isinstance(conn, psycopg.Connection) or conn.autocommit
@@ -45,6 +132,7 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
     try:
         with conn.transaction(force_rollback=True):
             conn.execute("SET LOCAL statement_timeout='750ms'")
+            released = isinstance(permit, ReleasedWait)
             row = conn.execute("""
                 WITH relations AS MATERIALIZED (
                     SELECT c.oid,c.xmin,c.ctid,pg_relation_filenode(c.oid) AS file
@@ -74,6 +162,9 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
                         FROM public.sentinel_automation_cycle_events e
                         WHERE e.cycle_id=c.cycle_id ORDER BY e.seq LIMIT %s
                     ) e LIMIT %s
+                ), control_events AS MATERIALIZED (
+                    SELECT seq,tableoid,xmin,ctid FROM public.sentinel_automation_events
+                    ORDER BY seq LIMIT %s
                 ), sample_clock AS MATERIALIZED (
                     SELECT clock_timestamp() AS at
                 )
@@ -90,12 +181,15 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
                            FROM cycles ORDER BY cycle_id)::text,'UTF8')),
                        sha256(convert_to(ARRAY(SELECT ROW(seq,tableoid,xmin,ctid)::text
                            FROM events ORDER BY seq)::text,'UTF8')),
+                       sha256(convert_to(ARRAY(SELECT ROW(seq,tableoid,xmin,ctid)::text
+                           FROM control_events ORDER BY seq)::text,'UTF8')),
                        l.holder_id,l.fence_token,l.control_generation,l.acquired_at
                 FROM newest w CROSS JOIN sample_clock
                 CROSS JOIN pg_catalog.pg_control_system() s
                 JOIN pg_catalog.pg_database d ON d.datname=current_database()
                 JOIN public.sentinel_automation_control c ON c.id=1
                 JOIN public.sentinel_automation_lease l ON l.id=c.id
+                LEFT JOIN public.sentinel_automation_service_instances i ON i.instance_id=l.holder_id
                 JOIN public.sentinel_operational_ddl_epoch e ON e.id=1
                 JOIN public.sentinel_operational_read_revisions r ON r.scope='PAPER'
                 JOIN pg_catalog.pg_event_trigger t
@@ -110,12 +204,21 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
                   AND (SELECT count(*) FROM relations)=%s
                   AND (SELECT count(*) FROM cycles)<=%s
                   AND (SELECT count(*) FROM events)<=%s
+                  AND (SELECT count(*) FROM control_events)<=%s
                   AND c.enabled AND NOT c.kill_switch_engaged AND c.broker='alpaca'
                   AND l.holder_id=%s AND l.fence_token=%s
                   AND l.control_generation=%s
                   AND c.generation=l.control_generation AND w.control_generation=c.generation
-                  AND l.acquired_at=%s AND l.expires_at>sample_clock.at
-                  AND w.state IN ('WAITING_OPEN','SUCCEEDED','MISSED_STATE_ONLY','SUPERSEDED')
+                  AND l.acquired_at=%s
+                  AND CASE WHEN %s THEN l.expires_at=%s
+                         AND i.state='PARKED' AND i.next_wake_at=%s
+                         AND i.callback_deadline_at IS NULL
+                         AND i.heartbeat_at<=sample_clock.at
+                         AND sample_clock.at < LEAST(i.next_wake_at,
+                             i.heartbeat_at+(%s * INTERVAL '1 second'))
+                    ELSE l.expires_at>sample_clock.at END
+                  AND w.state IN ('WAITING_OPEN','SUCCEEDED','MISSED_STATE_ONLY',
+                                  'SUPERSEDED','DISCOVERED','RETRY_WAIT')
                   AND NOT EXISTS (SELECT FROM public.sentinel_automation_cycles other
                     WHERE other.cycle_id<>w.cycle_id
                     AND (other.state NOT IN ('SUCCEEDED','MISSED_STATE_ONLY','SUPERSEDED','BLOCKED')
@@ -130,9 +233,11 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
                   AND NOT EXISTS (SELECT FROM public.sentinel_commands
                     WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','UNKNOWN',
                                     'PARTIALLY_FILLED','CANCEL_PENDING'))
-                """, (_TABLES, MAX_CYCLES + 1, MAX_EVENTS + 1, MAX_EVENTS + 1, len(_TABLES),
-                      MAX_CYCLES, MAX_EVENTS, permit.holder_id, permit.fence_token,
-                      permit.control_generation, permit.acquired_at)).fetchone()
+                """, (_TABLES, MAX_CYCLES + 1, MAX_EVENTS + 1, MAX_EVENTS + 1,
+                      MAX_CONTROL_EVENTS + 1, len(_TABLES), MAX_CYCLES, MAX_EVENTS,
+                      MAX_CONTROL_EVENTS, permit.holder_id, permit.fence_token,
+                      permit.control_generation, permit.acquired_at, released, RELEASED_AT,
+                      permit.due if released else None, MAX_PROGRESS_AGE_SECONDS)).fetchone()
     except psycopg.Error:
         return None
     if row is None or abs((row[1] - now).total_seconds()) > maximum_clock_skew_seconds:
@@ -174,7 +279,7 @@ class ParkedWait:
 
     def advance(self, *, head: Observation | None, now: datetime, monotonic: float,
                 obligation: SessionSchedule | None,
-                maximum_clock_skew_seconds: int) -> ParkedWait | None:
+                maximum_clock_skew_seconds: int, lifetime: float = SECONDS) -> ParkedWait | None:
         wall_age = (now - self.wall_started).total_seconds()
         monotonic_age = monotonic - self.monotonic_started
         if not (
@@ -184,7 +289,7 @@ class ParkedWait:
             and self.last_database <= head.database_at < self.due
             and now >= self.last_wall
             and monotonic >= self.last_monotonic
-            and 0 <= wall_age < SECONDS and 0 <= monotonic_age < SECONDS
+            and 0 <= wall_age < lifetime and 0 <= monotonic_age < lifetime
             and abs(wall_age - monotonic_age) <= maximum_clock_skew_seconds
             and now < self.due
             and obligation == self.obligation
@@ -194,7 +299,8 @@ class ParkedWait:
                        last_database=head.database_at)
 
 
-def eligible_until(result: TickResult, *, now: datetime) -> datetime | None:
+def eligible_until(result: TickResult, *, now: datetime,
+                   allow_planless: bool = False) -> datetime | None:
     cycle, permit = result.cycle, result.permit
     if (result.action is not TickAction.WAITING or cycle is None or permit is None
             or cycle.broker != 'alpaca' or cycle.control_generation != permit.control_generation):
@@ -203,8 +309,22 @@ def eligible_until(result: TickResult, *, now: datetime) -> datetime | None:
         due = cycle.execute_at
     elif cycle.state in _TERMINAL_STATES:
         due = cycle.execution_close_at
+    elif allow_planless and cycle.plan_id is None and cycle.state is CycleState.DISCOVERED:
+        due = cycle.prepare_at
+    elif allow_planless and cycle.plan_id is None and close_retry(cycle):
+        due = min(cycle.next_wake_at, cycle.execution_open_at)
     else:
         return None
     if cycle.next_wake_at is not None and now < cycle.next_wake_at:
         due = min(due, cycle.next_wake_at)
     return due if now < due else None
+
+
+def close_retry(cycle) -> bool:
+    diagnostic = cycle.diagnostic
+    return (cycle.state is CycleState.RETRY_WAIT and cycle.next_wake_at is not None
+            and ((diagnostic.get('retry_phase') == 'REFRESH'
+                  and diagnostic.get('callback_failure') == 'SOURCE_DATA_PENDING'
+                  and diagnostic.get('source_completion_hint') is not None)
+                 or (diagnostic.get('retry_phase') in {'REFRESH', 'PREPARE'}
+                     and cycle.failure_code == 'BackupProofBusy')))

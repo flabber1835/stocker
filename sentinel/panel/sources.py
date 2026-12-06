@@ -27,6 +27,7 @@ from typing import Optional
 
 from psycopg.errors import LockNotAvailable, QueryCanceled
 
+from sentinel.automation import parked_wait
 from sentinel.execution.retired_unsent import (
     no_planned_buy_native_match, only_retired_for_display as _only_retired_unsent_buys,
 )
@@ -1317,19 +1318,24 @@ def _late_authority_display(conn, old, *, now):
 def _automation_lease(conn, generation: int) -> dict:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT holder_id,fence_token,heartbeat_at,expires_at,"
-            " (holder_id IS NOT NULL AND control_generation=%s"
-            "  AND expires_at > clock_timestamp())"
-            " FROM sentinel_automation_lease WHERE id=1",
-            (generation,))
+            "SELECT l.holder_id,l.fence_token,l.heartbeat_at,l.expires_at,"
+            " (l.holder_id IS NOT NULL AND l.control_generation=%s AND l.expires_at>n.now),"
+            f" CASE WHEN c.generation=%s AND ({parked_wait.CURRENT_PROGRESS_SQL})"
+            " THEN ARRAY[i.heartbeat_at,i.next_wake_at] END"
+            " FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id"
+            " LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id"
+            " CROSS JOIN (SELECT clock_timestamp() AS now) n WHERE l.id=1",
+            (generation, generation))
         rows = cur.fetchall()
     if len(rows) != 1:
         raise ValueError("durable automation lease singleton is missing")
-    holder, fence, heartbeat, expires, active = rows[0]
+    holder, fence, heartbeat, expires, active, parked = rows[0]
+    parked_heartbeat, parked_due = parked if parked is not None else (None, None)
     return {
         "holder": holder, "fence": int(fence),
         "heartbeat_at": _utc(heartbeat), "expires_at": _utc(expires),
         "active": bool(active),
+        "parked_heartbeat": _utc(parked_heartbeat), "parked_due": _utc(parked_due),
         "recovery_deadline": (
             _utc(heartbeat) + timedelta(seconds=30)
             if _utc(heartbeat) is not None else None),
@@ -1347,20 +1353,21 @@ def _late_automation_rows(conn, rows):
         "WITH sampled AS (SELECT clock_timestamp() AS now) "
         "SELECT c.enabled,c.kill_switch_engaged,c.generation,l.control_generation,"
         "l.holder_id,l.fence_token,l.heartbeat_at,l.expires_at,n.now,"
-        "s.instance_id,s.state,s.heartbeat_at,s.next_wake_at,s.last_error,"
+        "i.instance_id,i.state,i.heartbeat_at,i.next_wake_at,i.last_error,"
         "EXISTS (SELECT 1 FROM sentinel_automation_cycles x "
         " WHERE x.control_generation=c.generation OR EXISTS ("
         " SELECT 1 FROM sentinel_automation_cycle_events e "
-        " WHERE e.cycle_id=x.cycle_id AND e.control_generation=c.generation)) "
+        " WHERE e.cycle_id=x.cycle_id AND e.control_generation=c.generation)),"
+        f" COALESCE(({parked_wait.CURRENT_PROGRESS_SQL}),FALSE) "
         "FROM sampled n LEFT JOIN sentinel_automation_control c ON c.id=1 "
         "LEFT JOIN sentinel_automation_lease l ON l.id=1 "
-        "LEFT JOIN sentinel_automation_service_instances s ON s.instance_id=l.holder_id"
+        "LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id"
     ).fetchone()
     if record is None:
         raise ValueError('late automation observation is missing')
     (enabled, killed, generation, lease_generation, holder, fence, heartbeat,
      expires, sampled, instance_id, instance_state, instance_heartbeat,
-     wake, last_error, has_cycle) = record
+     wake, last_error, has_cycle, parked) = record
     if (type(enabled) is not bool or type(killed) is not bool
             or type(generation) is not int or generation < 1
             or type(fence) is not int or fence < 0
@@ -1374,6 +1381,8 @@ def _late_automation_rows(conn, rows):
                   and expires is not None and sampled < expires)
     lease = dict(holder=holder, fence=fence, heartbeat_at=heartbeat,
         expires_at=expires, active=active,
+        parked_heartbeat=instance_heartbeat if parked else None,
+        parked_due=wake if parked else None,
         recovery_deadline=heartbeat+timedelta(seconds=30) if heartbeat else None)
     replacements = {'automation_leader': model.automation_leader_row(
         installed=True, enabled=enabled, killed=killed, **lease)}
@@ -2908,7 +2917,7 @@ def _scheduled_preopen_mirror(conn, cycle, active_publication, frontier, *, now=
     health = read_health(conn)
     if (not health.healthy or not health.operational_ready
             or health.enabled is not True or health.kill_switch_engaged is not False
-            or health.policy_state != "LEADER_ACTIVE"
+            or health.policy_state not in {"LEADER_ACTIVE", "PARKED"}
             or health.authority_verdict != "PASS"
             or health.authority_lifecycle_current is not True
             or health.broker_outcome_unresolved != 0
@@ -2966,7 +2975,7 @@ def _completed_postopen_mirror(conn, cycle, active_publication, frontier, *, now
     health = read_health(conn)
     if (not health.healthy or not health.operational_ready
             or health.enabled is not True or health.kill_switch_engaged is not False
-            or health.policy_state != 'LEADER_ACTIVE'
+            or health.policy_state not in {'LEADER_ACTIVE', 'PARKED'}
             or health.authority_verdict != 'PASS'
             or health.authority_lifecycle_current is not True
             or health.broker_outcome_unresolved != 0):

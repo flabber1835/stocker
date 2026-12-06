@@ -5,7 +5,7 @@ The parent retains the sole verifier session lock and its original owner clock.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import os
@@ -91,16 +91,17 @@ def _display_coordinates(database_url):
 
 def _coordinate_read(database_url, *, display=False):
     from sentinel.feed import store
-    from sentinel.panel import operational_snapshot as snapshots, read_projection, display_dependencies
+    from sentinel.panel import catalog_proof, operational_snapshot as snapshots, read_projection, display_dependencies
     conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-        context = snapshots.context(conn, database_url)
-        facts = read_projection._subject_facts(conn)
-        if display:
-            basis = display_dependencies.capture(conn, database_url, facts=facts)
-            return context, display_dependencies.combined_subjects(basis), basis
-        return context, snapshots.subjects(conn, database_url, facts=facts)
+        with catalog_proof.read_frame(conn):
+            context = snapshots.context(conn, database_url)
+            facts = read_projection._subject_facts(conn)
+            if display:
+                basis = display_dependencies.capture(conn, database_url, facts=facts)
+                return context, display_dependencies.combined_subjects(basis), basis
+            return context, snapshots.subjects(conn, database_url, facts=facts)
     finally:
         conn.rollback()
         conn.close()
@@ -245,11 +246,44 @@ def _read_financial_scopes(conn, database_url, panel, *, now, changed, frame, fa
     return replacements, scoped
 
 
+@dataclass(frozen=True)
+class PriorPublication:
+    material: tuple
+    version: tuple
+    expires: datetime
+
+
+def _publication_material(envelope):
+    panel = envelope['panel']
+    review = panel['operator_review']
+    body = {key: value for key, value in panel.items() if key not in {'now', 'operator_review'}}
+    details = body['trial_details']
+    diagnostic = details.get('readiness_handoff_diagnostic') or {}
+    if not details.get('readiness_handoff') and diagnostic.get('stage') == 'CHECK':
+        body['trial_details'] = {**details, 'readiness_handoff_diagnostic': {
+            key: value for key, value in diagnostic.items() if key != 'observed_at'}}
+    return (envelope['context_sha256'], envelope['subjects'],
+            body,
+            {key: value for key, value in review.items() if key not in {'observed_at', 'token'}})
+
+
+def _dashboard_version(conn):
+    return conn.execute(f'SELECT signature,xmin::text,ctid::text FROM {schema.RECEIPTS} '
+                        "WHERE scope='DASHBOARD'").fetchone()
+
+
+def _retain_publication(conn, previous, material, *, now, expiry):
+    # Keep the independent next retry budget and every inherited clock.
+    return (previous is not None and previous.version is not None and previous.material == material
+            and now + timedelta(seconds=FAST_DEADLINE_SECONDS+REFRESH_MARGIN_SECONDS) < previous.expires <= expiry
+            and _dashboard_version(conn) == previous.version)
+
+
 def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False,
-                 *, shadow_observer=None, composition_attempt=None):
+                 *, shadow_observer=None, composition_attempt=None, connect=None, publication=None):
     from sentinel.feed import store
     from sentinel.panel import attempt_store, composition, operational_snapshot as snapshots, review, sources
-    from sentinel.panel import display_dependencies, read_projection, delivery, postclose_feed_wait
+    from sentinel.panel import catalog_proof, display_dependencies, read_projection, delivery, postclose_feed_wait
 
     _stage('COORDINATES')
     worker_row = None
@@ -263,9 +297,10 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
     if prior_failed:
         recorder.read_failed()
     _stage('CONNECT')
-    conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+    conn = (store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+            if connect is None else connect(database_url))
     try:
-        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
         _stage('OWNER')
         owner = conn.execute(f'SELECT owner_id,expires_at FROM {schema.OWNER} '
@@ -274,11 +309,12 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         if owner is None:
             raise snapshots.SnapshotUnavailable('operational projection owner changed')
         _stage('FINAL_CONTEXT')
-        facts = read_projection._subject_facts(conn)
-        current_basis = display_dependencies.capture(conn, database_url, facts=facts)
-        current_subjects = display_dependencies.combined_subjects(current_basis)
-        if snapshots.context(conn, database_url) != context:
-            raise CollectionSuperseded('operational projection inputs changed')
+        with catalog_proof.read_frame(conn):
+            facts = read_projection._subject_facts(conn)
+            current_basis = display_dependencies.capture(conn, database_url, facts=facts)
+            current_subjects = display_dependencies.combined_subjects(current_basis)
+            if snapshots.context(conn, database_url) != context:
+                raise CollectionSuperseded('operational projection inputs changed')
         changed = tuple(scope for scope in ('SHADOW','PAPER')
                         if current_subjects[scope] != subjects[scope])
         if changed:
@@ -357,20 +393,33 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         preflight(view)
         envelope, signature = snapshots.encode(panel, context_sha256=context, subjects=subjects,
             valid_until=min(snapshots.original_boundary(view), owner[1], fenced_expiry, stable_expiry))
+        expiry = datetime.fromisoformat(envelope['valid_until'])
+        material = (_publication_material(envelope) if publication is not None and not prior_failed
+                    and composition.scheduled_wait(view) else None)
+        if material is not None and _retain_publication(
+                conn, publication.previous, material, now=review.store.database_now(conn), expiry=expiry):
+            _stage('COMMIT')
+            conn.commit()
+            recorder.committed()
+            return {'valid_until': publication.previous.expires.isoformat()}
         _stage('PUBLISH')
         snapshots.publish_owned(conn, owner_id=owner_id, value=envelope,
             signature=signature, context_sha256=context, subjects=subjects, now=now)
-        if review.store.database_now(conn) >= datetime.fromisoformat(envelope['valid_until']):
+        saved = (PriorPublication(material, _dashboard_version(conn), expiry) if material is not None else None)
+        if review.store.database_now(conn) >= expiry:
             raise CollectionSuperseded('operational collection expired before commit')
         _stage('COMMIT')
         conn.commit()
         recorder.committed()
+        if publication is not None:
+            publication.previous = saved
         return {'valid_until': envelope['valid_until']}
     except BaseException:
         conn.rollback()
         raise
     finally:
-        conn.close()
+        if connect is None:
+            conn.close()
 
 
 def publish_failure(database_url, owner_id, instance, diagnostic, *, context=None,
@@ -417,7 +466,7 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
 
 
 def collect_result(database_url, owner_id, state_dir, instance, prior_failed=False,
-                   *, shadow_observer=None):
+                   *, shadow_observer=None, connect=None, publication=None):
     """Classify child refusals before the generic process wrapper loses type."""
     from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
     from sentinel.panel import composition
@@ -434,9 +483,14 @@ def collect_result(database_url, owner_id, state_dir, instance, prior_failed=Fal
             attempts += 1
             attempt = composition.Attempt()
             try:
+                options = {}
+                if connect is not None:
+                    options['connect'] = connect
+                if publication is not None:
+                    options['publication'] = publication
                 return {'outcome':'PUBLISHED', **publish_once(
                     database_url, owner_id, state_dir, instance, prior_failed,
-                    shadow_observer=shadow_observer, composition_attempt=attempt)}
+                    shadow_observer=shadow_observer, composition_attempt=attempt, **options)}
             except (QueryCanceled, LockNotAvailable):
                 # One fresh read attempt, never a new transport/call allowance.
                 # COMMIT/REVIEW failures and unknown outcomes are not replayed.
@@ -522,10 +576,37 @@ class CompositionCollector(Collector):
 
 
 class FastCollector(Collector):
+    def __init__(self):
+        super().__init__()
+        self.connection = None
+        self.database_url = None
+        self.previous = None
+
+    def connect(self, database_url):
+        from sentinel.feed import store
+
+        if self.database_url is not None and database_url != self.database_url:
+            raise ValueError('collector database identity changed')
+        if self.connection is None or self.connection.closed or self.connection.broken:
+            if self.connection is not None:
+                self.connection.close()
+            self.connection = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+            self.database_url = database_url
+        return self.connection
+
+    def close(self):
+        try:
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
+        finally:
+            self.previous = None
+            super().close()
+
     def __call__(self,database_url,owner_id,state_dir,instance,prior_failed=False):
         observer = self.observer_for(state_dir)
         return collect_result(database_url,owner_id,state_dir,instance,prior_failed,
-            shadow_observer=observer)
+            shadow_observer=observer, connect=self.connect, publication=self)
 
 
 class Publisher:
@@ -819,7 +900,9 @@ def read(database_url, *, display=False):
             subject=shadow_subject, prepare_witness=prepare_witness)
         finished = review.store.database_now(conn)
         lease = current_basis.get('automation_lease')
-        lease_expiry = datetime.fromisoformat(lease[3]) if lease else None
+        parked = current_basis.get('automation_parked')
+        lease_expiry = (datetime.fromisoformat(lease[3]) if lease else
+                        datetime.fromisoformat(parked[4]) if parked else None)
         if lease_expiry is not None and finished >= lease_expiry:
             if not display:
                 raise snapshots.SnapshotUnavailable('automation lease expired during read')

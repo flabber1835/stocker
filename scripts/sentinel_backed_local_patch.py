@@ -54,6 +54,8 @@ _VERIFIER_CONFIG_CANDIDATE_SHA256 = '768bfbf7a4beb4ee37ccc21cc750aa9fec8945ef932
 _LIVE_OBSERVER_COMPOSE_SHA256 = '2a432cce312c0e59cff9953da77a0b727a546bf0e47ddef9b4a91629fe952058'
 _VERIFIER_THREADS_CANDIDATE_SHA256 = '9ba729db9934e033be7ecce2e5628f61bb1b5320d2a4a745ef99d4b9ccfa0328'
 _NUMERIC_ROLES_CANDIDATE_SHA256 = 'a2c77bb085f05e4320c97715b9acffd7e8147ff0b51330745d427342bc4970f8'
+_IDLE_PROBE_PREDECESSOR_SHA256 = 'b604f3fa21c8efb6395b90acbd484b938705653458f89a0e828dd5bd268e3be6'
+_IDLE_PROBE_CANDIDATE_SHA256 = '6b4dd36ea366febff867a32720f87a14cde2235e7e0df5a3f4ebcf2c6e594933'
 _AUTOMATION_THREADS_ENV = (
     b'      OPENBLAS_NUM_THREADS: "1"\n'
     b'      OMP_NUM_THREADS: "1"\n'
@@ -117,6 +119,9 @@ def _allowed_compose_change(name, previous, candidate):
     """Admit the documented byte-for-byte automation Compose changes."""
     if name != 'docker-compose.sentinel-automation.yml':
         return False
+    if (hashlib.sha256(previous).hexdigest() == _IDLE_PROBE_PREDECESSOR_SHA256
+            and hashlib.sha256(candidate).hexdigest() == _IDLE_PROBE_CANDIDATE_SHA256):
+        return True
     if (hashlib.sha256(candidate).hexdigest() == _NUMERIC_ROLES_CANDIDATE_SHA256
             and hashlib.sha256(previous).hexdigest() in {
                 _LIVE_OBSERVER_COMPOSE_SHA256, _VERIFIER_THREADS_CANDIDATE_SHA256}):

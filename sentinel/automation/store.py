@@ -8,6 +8,7 @@ from typing import Any, Mapping
 
 import psycopg
 
+from sentinel.automation import parked_wait
 from sentinel.automation.cycle_material import read as _read_cycle_rows
 from sentinel.automation.model import (
     AutomationControl,
@@ -28,6 +29,10 @@ from sentinel.execution.journal import WriterLockUnavailable, writer_lock
 
 class CycleCreationBusy(WriterLockUnavailable):
     """Only the scheduling writer's initial ownership attempt was busy."""
+
+
+class SchedulerAlreadyOwned(AutomationRefused):
+    """A different worker currently owns scheduling."""
 
 
 _CONTROL_COLUMNS = (
@@ -130,6 +135,12 @@ def _invalidate_lease(cur, *, require_live: bool = False) -> None:
             "durable automation lease singleton is missing")
 
 
+def _finish_control_change(conn) -> AutomationControl:
+    conn.commit()
+    parked_wait.notify_committed_change(conn)
+    return load_control(conn)
+
+
 def activate(
         conn, *, binding: ControlBinding, actor: str,
         reason: str) -> AutomationControl:
@@ -160,8 +171,7 @@ def activate(
             _insert_control_event(
                 cur, generation=generation, action="ACTIVATED", actor=actor,
                 reason=reason, detail=binding.model_dump(mode="json"))
-        conn.commit()
-        return load_control(conn)
+        return _finish_control_change(conn)
     except BaseException:
         conn.rollback()
         raise
@@ -189,8 +199,7 @@ def deactivate(
             _insert_control_event(
                 cur, generation=generation, action="DEACTIVATED", actor=actor,
                 reason=reason)
-        conn.commit()
-        return load_control(conn)
+        return _finish_control_change(conn)
     except BaseException:
         conn.rollback()
         raise
@@ -248,8 +257,7 @@ def _engage_kill(
             _insert_control_event(
                 cur, generation=generation, action="KILL_ENGAGED", actor=actor,
                 reason=reason)
-        conn.commit()
-        return load_control(conn)
+        return _finish_control_change(conn)
     except BaseException:
         conn.rollback()
         raise
@@ -306,8 +314,7 @@ def engage_config_mismatch_kill(
             _insert_control_event(
                 cur, generation=generation, action="KILL_ENGAGED",
                 actor="sentinel-automation", reason=reason, detail=detail)
-        conn.commit()
-        return load_control(conn)
+        return _finish_control_change(conn)
     except BaseException:
         conn.rollback()
         raise
@@ -342,8 +349,7 @@ def release_kill(
             _insert_control_event(
                 cur, generation=generation, action="KILL_RELEASED", actor=actor,
                 reason=reason, detail=expected_binding.model_dump(mode="json"))
-        conn.commit()
-        return load_control(conn)
+        return _finish_control_change(conn)
     except BaseException:
         conn.rollback()
         raise
@@ -353,7 +359,8 @@ def acquire_lease(
         conn, *, holder_id: str, lease_seconds: int,
         instance_state: str | None = None,
         next_wake_at: datetime | None = None,
-        last_error: str | None = None) -> LeaderPermit:
+        last_error: str | None = None,
+        respect_parked_owner: bool = False) -> LeaderPermit:
     """Acquire or renew leadership using only PostgreSQL's clock.
 
     The existing execution writer lock serializes takeover with manual command
@@ -429,9 +436,21 @@ def acquire_lease(
                 and expires_at is not None
                 and expires_at > database_now
             )
-            if live and current_holder != holder_id:
-                raise AutomationRefused(
-                    f"automation leader lease is held by {current_holder!r}")
+            if current_holder is not None and current_holder != holder_id:
+                if live:
+                    raise SchedulerAlreadyOwned(
+                        f"automation leader lease is held by {current_holder!r}")
+                if respect_parked_owner and expires_at == parked_wait.RELEASED_AT:
+                    cur.execute(f"""
+                        SELECT COALESCE(({parked_wait.CURRENT_PROGRESS_SQL}),FALSE)
+                        FROM sentinel_automation_lease l
+                        JOIN sentinel_automation_control c ON c.id=l.id
+                        LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+                        CROSS JOIN (SELECT %s::timestamptz AS now) n WHERE l.id=1
+                        """, (database_now,))
+                    if cur.fetchone()[0]:
+                        raise SchedulerAlreadyOwned(
+                            f"parked automation scheduler is {current_holder!r}")
             if live:
                 token = current_token
                 acquired = acquired_at
@@ -589,6 +608,65 @@ def release_lease(conn, *, permit: LeaderPermit) -> None:
     except BaseException:
         conn.rollback()
         raise
+
+
+def park_lease(conn, *, permit: LeaderPermit, due: datetime):
+    """Commit scheduler progress and invalidate the active permit together."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM sentinel_automation_lease WHERE id=1 FOR UPDATE")
+            _lock_instance(cur, permit.holder_id)
+            cur.execute("""
+                WITH pulse AS MATERIALIZED (SELECT clock_timestamp() AS at)
+                UPDATE sentinel_automation_lease l
+                SET expires_at=%s,fence_token=l.fence_token+1,updated_at=pulse.at
+                FROM sentinel_automation_control c,sentinel_automation_service_instances i,pulse
+                WHERE l.id=1 AND c.id=1 AND i.instance_id=l.holder_id
+                  AND c.enabled AND NOT c.kill_switch_engaged AND c.broker='alpaca'
+                  AND c.authority_verdict='PASS' AND c.generation=l.control_generation
+                  AND l.holder_id=%s AND l.control_generation=%s AND l.fence_token=%s
+                  AND l.acquired_at=%s AND l.expires_at>pulse.at
+                  AND i.state='WAITING' AND i.callback_deadline_at IS NULL AND %s>pulse.at
+                RETURNING l.fence_token,pulse.at
+                """, (parked_wait.RELEASED_AT, permit.holder_id, permit.control_generation,
+                      permit.fence_token, permit.acquired_at, due))
+            row = cur.fetchone()
+            if row is None:
+                conn.rollback()
+                return None
+            token, at = row
+            _write_instance(cur, instance_id=permit.holder_id, state='PARKED',
+                            next_wake_at=due, pulse=at)
+        conn.commit()
+        return parked_wait.ReleasedWait(permit.holder_id, token, permit.control_generation,
+                                        permit.acquired_at, due)
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def record_parked_progress(conn, *, wait, stopping: bool = False) -> bool:
+    """Extend or withdraw progress for the exact surrendered lease."""
+    with conn.transaction():
+        cur = conn.execute("""
+            WITH marker AS MATERIALIZED (
+                SELECT l.holder_id FROM sentinel_automation_lease l
+                JOIN sentinel_automation_control c ON c.id=l.id
+                WHERE l.id=1 AND l.holder_id=%s AND l.fence_token=%s
+                  AND l.control_generation=%s AND l.acquired_at=%s AND l.expires_at=%s
+                  AND c.generation=l.control_generation AND c.enabled
+                  AND NOT c.kill_switch_engaged FOR SHARE OF l
+            ), pulse AS MATERIALIZED (SELECT clock_timestamp() AS at FROM marker)
+            UPDATE sentinel_automation_service_instances i
+            SET heartbeat_at=pulse.at,updated_at=pulse.at,
+                state=CASE WHEN %s THEN 'STOPPED' ELSE i.state END
+            FROM marker,pulse WHERE i.instance_id=marker.holder_id AND i.state='PARKED'
+              AND i.next_wake_at=%s AND i.callback_deadline_at IS NULL
+              AND i.heartbeat_at<=pulse.at AND pulse.at < LEAST(i.next_wake_at,
+                         i.heartbeat_at+(%s * INTERVAL '1 second'))
+            """, (wait.holder_id, wait.fence_token, wait.control_generation, wait.acquired_at,
+                  parked_wait.RELEASED_AT, stopping, wait.due, parked_wait.MAX_PROGRESS_AGE_SECONDS))
+        return cur.rowcount == 1
 
 
 def load_cycle(conn, cycle_id: str, *, for_update: bool = False) -> CycleRecord:

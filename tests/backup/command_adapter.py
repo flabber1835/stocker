@@ -63,6 +63,8 @@ def sql():
         if "clock_timestamp()" in query:
             row += f"|{'t' if max(last_ok, last_fail) > now else 'f'}|{epoch(now)}"
             row += f"|{'t' if last_fail > last_ok else 'f'}"
+        if "pg_size_bytes(current_setting('wal_segment_size'))" in query:
+            row += f"|{16 * 1024 * 1024}"
         print(row)
     elif "pg_snapshot_xmax" in query:
         print("1000|00000001")

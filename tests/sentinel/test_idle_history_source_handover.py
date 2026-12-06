@@ -6,6 +6,7 @@ from sentinel import url_selected_source_basis as basis
 
 
 PREDECESSOR = '86c41cb978477ae6c74070bcd85f90ce9bc15714'
+INSTALLED_HISTORY_RELEASE = '9af3c93f7f7868cb870636ebce17a310b5749f53'
 CHANGED = {
     'automation/idle_authority_material.py', 'automation/parked_wait.py',
     'automation_runtime.py', 'url_selected_source_basis.py',
@@ -15,9 +16,11 @@ CHANGED = {
 def test_history_work_successor_has_only_the_reviewed_delta():
     profile = basis._profile()
     previous = profile['retained_predecessors'][PREDECESSOR]['files']
+    released = profile['retained_predecessors'][INSTALLED_HISTORY_RELEASE]['files']
     current = admission._source_files(basis.PROFILE.parent)
-    assert set(previous) == set(current)
-    assert {name for name in current if current[name] != previous[name]} == CHANGED
+    assert set(previous) == set(released)
+    assert {name for name in released if released[name] != previous[name]} == CHANGED
+    assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
     assert profile['authority_effect'] == 'NONE'
     assert economic_manifest.identity(schema='sentinel.six-area-operational-proof/1')['sha256'] == (

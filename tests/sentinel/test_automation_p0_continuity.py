@@ -70,7 +70,7 @@ def test_compose_uses_strict_liveness_and_bounded_failover_budget():
     assert "SENTINEL_AUTOMATION_HEARTBEAT_SECONDS:-3" in text
     assert "SENTINEL_AUTOMATION_CONTROL_POLL_SECONDS:-3" in text
     assert "SENTINEL_AUTOMATION_RETRY_BASE_SECONDS:-5" in text
-    assert "interval: 5s" in text
+    assert "interval: 30s\n      start_interval: 5s" in text
     assert "retries: 2" in text
 
 

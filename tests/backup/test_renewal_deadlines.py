@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_recurring_maintenance import Boundary, IMAGE, SYSTEM, media, retention
+from test_recurring_maintenance import Boundary, IMAGE, NOW, SYSTEM, media, retention
 from test_maintenance_integrity_bridge import proof, status
 from sentinel.panel import model
 from sentinel.panel.sources import _backup_valid_until
@@ -311,6 +311,46 @@ def test_retention_failure_preserves_already_published_fact(monkeypatch,tmp_path
     result = renewal.parse(capsys.readouterr().out)
     assert result['phase'] == 'RETENTION' and result['publication_at'] is not None
     assert result['outcome'] == 'BLOCKED'
+
+
+@pytest.mark.parametrize('due, boundary_ended, close_work', [
+    (False, False, False), (True, False, False), (True, True, False), (True, False, True),
+])
+def test_runtime_chain_renews_on_its_own_deadline(
+        monkeypatch, tmp_path, due, boundary_ended, close_work):
+    prepare_tick(monkeypatch, tmp_path)
+    boundary = FreshBoundary()
+    observations = []
+
+    def runner(command, **kwargs):
+        result = boundary(command, **kwargs)
+        if '--retention-segment-bytes' in command:
+            view = json.loads(result)
+            return json.dumps(dict(view, market_reserved=False, retention_due=due,
+                                   market_observation_until=NOW if boundary_ended else NOW + 60))
+        if command[-1].startswith('SELECT EXISTS (SELECT FROM sentinel_automation_lease'):
+            observations.append(result)
+            return 't' if close_work and len(observations) == 2 else result
+        return result
+
+    coordinator.tick('/media', runner)
+    assert sum("SELECT 'RUNTIME_CHAIN'" in cmd[-1] for cmd in boundary.calls) == 1
+    should_retain = due and not boundary_ended and not close_work
+    assert any('retain' in cmd for cmd in boundary.calls) is should_retain
+    assert any(cmd[:3] == ['docker', 'volume', 'ls'] for cmd in boundary.calls) is should_retain
+    assert sum(cmd[:3] == ['docker', 'image', 'inspect'] for cmd in boundary.calls) == 1
+
+
+def test_late_housekeeping_reservation_keeps_completed_base_progress(monkeypatch, tmp_path):
+    prepare_tick(monkeypatch, tmp_path)
+    boundary = FreshBoundary()
+    boundary.old = True
+    samples = iter([True, False])
+    monkeypatch.setattr(coordinator, 'heavy_work_allowed', lambda *_: next(samples))
+    outcome = coordinator.tick('/media', boundary)
+    assert outcome['maintenance_deferred'] and outcome['base_renewed_for'] == 'routine'
+    assert any(event.get('phase') == 'COMPLETE' for event in boundary.published)
+    assert not any('retain' in cmd for cmd in boundary.calls)
 
 
 @pytest.mark.parametrize('market', [False, True])

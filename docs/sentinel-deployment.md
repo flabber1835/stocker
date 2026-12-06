@@ -1,5 +1,8 @@
 # Sentinel current operating contract
 
+[Local PAPER idle resource budget](idle-resource-budget.md) defines the
+collector, liveness, and Windows headroom policies under local qualification.
+
 [Idle scheduling redesign](sentinel-idle-redesign.md) records the decision to
 schedule heavier work on changed dependencies and actual deadlines, with a
 backed local PAPER qualification and measurement before PR delivery.

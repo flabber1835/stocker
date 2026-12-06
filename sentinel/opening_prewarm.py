@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import json
 import os
 import signal
 import subprocess
@@ -25,10 +26,17 @@ def start(runtime, now):
     if (not getattr(runtime, '_operational_source_only', False)
             or not (runtime._dual_run_enabled or getattr(runtime, '_live_run_enabled', False))):
         return
-    parked = getattr(getattr(runtime, 'service', None), '_idle_cycle_proof', None)
-    if not parked:
+    service = getattr(runtime, 'service', None)
+    canonical = getattr(service, '_released_wait_enabled', False)
+    proof = getattr(service, '_idle_cycle_proof', None)
+    cycle = (getattr(service, '_canonical_waiting_cycle', None) if canonical
+             else proof[1] if proof else None)
+    if cycle is None:
         return
-    cycle = parked[1]
+    if canonical:
+        from sentinel.automation.parked_wait import PREWARM_LEAD
+        if cycle.execute_at - now > PREWARM_LEAD:
+            return
     identity = (cycle.cycle_id, cycle.plan_id, cycle.control_generation, cycle.plan_fingerprint)
     if (cycle.state.value != 'WAITING_OPEN' or cycle.historical_state_only or not cycle.plan_id
             or cycle.execute_at - now <= timedelta(minutes=3)
@@ -37,8 +45,9 @@ def start(runtime, now):
         return
     runtime._opening_warm_attempted = identity
     try:
+        expected = [json.dumps(identity[1:])] if canonical else []
         runtime._opening_warm_process = subprocess.Popen(
-            [sys.executable, '-m', __name__, str(os.getpid()), cycle.cycle_id],
+            [sys.executable, '-m', __name__, str(os.getpid()), *expected, cycle.cycle_id],
             stdin=subprocess.DEVNULL, close_fds=True)
     except OSError as exc:
         runtime._opening_warm_attempted = None
@@ -57,7 +66,7 @@ def stop(runtime):
             runtime._opening_warm_process = None
 
 
-def verify_waiting(conn, *, cycle_id, observation_id, starting_cash):
+def verify_waiting(conn, *, cycle_id, observation_id, starting_cash, expected=None):
     from sentinel import dual_reconciliation, prepared_opening_material, snapshot_scan_admission
     from sentinel.automation import store
     from sentinel.execution import feed_inputs, journal
@@ -66,6 +75,12 @@ def verify_waiting(conn, *, cycle_id, observation_id, starting_cash):
     if (cycle.state.value != 'WAITING_OPEN' or cycle.historical_state_only or not cycle.plan_id
             or cycle.execute_at - now <= timedelta(minutes=2)):
         return
+    if expected is not None:
+        control = store.load_control(conn)
+        if ([cycle.plan_id, cycle.control_generation, cycle.plan_fingerprint] != expected
+                or not control.enabled or control.kill_switch_engaged
+                or control.generation != cycle.control_generation):
+            return
     signal.alarm(min(240, int((cycle.execute_at - now).total_seconds()) - 60))
     with snapshot_scan_admission.discretionary(), prepared_opening_material.cycle(cycle), feed_inputs.pinned(conn, commit=False):
         plan = journal.latest_plan(conn)
@@ -86,9 +101,10 @@ def main():
     try:
         with store.connect(config.database_url, connect_timeout=2, statement_timeout_ms=45000) as conn:
             conn.read_only = True
-            verify_waiting(conn, cycle_id=sys.argv[2],
+            verify_waiting(conn, cycle_id=sys.argv[-1],
                 observation_id=os.environ.get('SENTINEL_SHADOW_OBSERVATION_ID', 'primary'),
-                starting_cash=os.environ.get('SENTINEL_SHADOW_STARTING_CASH', '50000'))
+                starting_cash=os.environ.get('SENTINEL_SHADOW_STARTING_CASH', '50000'),
+                expected=json.loads(sys.argv[2]) if len(sys.argv) == 4 else None)
     except DiscretionaryScanDeferred:
         print('opening prewarm deferred: scan resource is occupied', file=sys.stderr, flush=True)
         return RESOURCE_DEFERRED

@@ -1408,8 +1408,12 @@ class AutomationService:
                     conn, holder_id=self.holder_id,
                     lease_seconds=self.config.lease_seconds,
                     instance_state=TickAction.WAITING.value,
+                    respect_parked_owner=getattr(self, '_released_wait_enabled', False),
                     next_wake_at=now + timedelta(seconds=min(
                         self.config.heartbeat_seconds,self.config.control_poll_seconds)))
+        except store.SchedulerAlreadyOwned as exc:
+            conn.rollback()
+            return TickResult(action=TickAction.WAITING, reason=str(exc))
         except WriterLockUnavailable:
             # This acquisition failed before leadership or financial mutation.
             # Keep the same worker and its bounded scheduler wake; never steal
@@ -2236,6 +2240,91 @@ class AutomationService:
                 next_wake_at=next_wake_at, last_error=last_error)
             return None
 
+    async def _wait_without_lease(self, conn, *, active, waiting_cycle, permit, stop, clock):
+        now = _utc(clock())
+        if waiting_cycle.state is CycleState.SUPERSEDED:
+            return False
+        business_due = active.due
+        if waiting_cycle.state is CycleState.WAITING_OPEN:
+            business_due = min(business_due, waiting_cycle.execute_at - parked_wait.PREWARM_LEAD)
+        if (now < active.last_wall or now + timedelta(seconds=parked_wait.OBSERVATION_SECONDS)
+                >= business_due or self._schedule(now) != active.obligation):
+            return False
+        if self.before_callback is not None:
+            try:
+                self.before_callback()
+            except TransientInfrastructureFailure:
+                # Keep the original live scheduler path when a read helper
+                # cannot be stopped promptly.
+                return False
+        due = min(business_due, now + timedelta(seconds=parked_wait.MAX_RELEASED_SECONDS))
+        released = store.park_lease(conn, permit=permit, due=due)
+        if released is None:
+            return False
+
+        from sentinel.dependency_availability import database_unavailable
+        try:
+            listening = parked_wait.listen(conn)
+            # The final four fields identify the surrendered lease and must change.
+            started = time.monotonic()
+            head = parked_wait.observe(conn, released, now=now,
+                maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+            if (head is None or head.cycle_id != active.head.cycle_id
+                    or head.versions[:-4] != active.head.versions[:-4]
+                    or head.database_at < active.last_database):
+                return True
+            observation = parked_wait.ParkedWait.begin(head, now=now, monotonic=started,
+                due=due, obligation=active.obligation)
+            next_progress = started + parked_wait.PROGRESS_SECONDS
+            watching_backup = (waiting_cycle.state is CycleState.RETRY_WAIT
+                               and waiting_cycle.failure_code == BackupProofBusy.__name__
+                               and self.backup_proof_completed is not None)
+            if watching_backup:
+                from sentinel.backup_retry import completion_material
+                backup_material = completion_material(conn)
+                if self._advanced_backup_proof(waiting_cycle, now=now):
+                    return True
+                backup_recheck_at = time.monotonic() + parked_wait.PROGRESS_SECONDS
+            while not stop.is_set():
+                delay = min(parked_wait.OBSERVATION_SECONDS, (due-_utc(clock())).total_seconds())
+                if delay <= 0:
+                    break
+                await parked_wait.wait_for_change(conn, stop, delay, listening=listening)
+                if stop.is_set():
+                    break
+                observed = _utc(clock())
+                updated = parked_wait.observe(conn, released, now=observed,
+                    maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                monotonic_now = time.monotonic()
+                observation = observation.advance(head=updated, now=observed,
+                    monotonic=monotonic_now, obligation=self._schedule(observed),
+                    maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds,
+                    lifetime=parked_wait.MAX_RELEASED_SECONDS)
+                if observation is None:
+                    break
+                if watching_backup:
+                    latest = completion_material(conn)
+                    if latest is None or backup_material != latest or monotonic_now >= backup_recheck_at:
+                        backup_material = latest
+                        if self._advanced_backup_proof(waiting_cycle, now=observed):
+                            break
+                        backup_recheck_at = time.monotonic() + parked_wait.PROGRESS_SECONDS
+                if monotonic_now >= next_progress:
+                    if not store.record_parked_progress(conn, wait=released):
+                        break
+                    next_progress = monotonic_now + parked_wait.PROGRESS_SECONDS
+        except Exception as exc:
+            if not database_unavailable(exc):
+                raise
+        finally:
+            if stop.is_set():
+                try:
+                    store.record_parked_progress(conn, wait=released, stopping=True)
+                except Exception as exc:
+                    if not database_unavailable(exc):
+                        raise
+        return True
+
     async def run(
             self, conn_factory, *, stop, clock,
             sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -2244,19 +2333,24 @@ class AutomationService:
             control_wake: Callable[[Any], Awaitable[datetime | None]
                                    | datetime | None] | None = None,
             max_ticks: int | None = None,
-            park_verified_waits: bool = False) -> int:
+            park_verified_waits: bool = False,
+            release_verified_lease: bool = False) -> int:
         """Persistent bounded-loop primitive with restart-safe wake recompute."""
         ticks = 0
         idle_permit: LeaderPermit | None = None
         idle_until: datetime | None = None
         park_until: datetime | None = None
         parked: parked_wait.ParkedWait | None = None
+        proved_cycle: CycleRecord | None = None
         interval = min(self.config.heartbeat_seconds, self.config.control_poll_seconds)
         use_park = (
             park_verified_waits and self.config.paper_debug_window is None
             and alert_wake is None
         )
+        self._released_wait_enabled = release_verified_lease and use_park
         handled_terminal = None
+        active_generation: int | None = None
+        release_after = math.inf
         while not stop.is_set() and (max_ticks is None or ticks < max_ticks):
             try:
                 conn = conn_factory()
@@ -2303,6 +2397,7 @@ class AutomationService:
                         result = TickResult(action=TickAction.WAITING, permit=idle_permit)
                     else:
                         parked = None
+                        proved_cycle = self._canonical_waiting_cycle = None
                         if head is not None:
                             # Enroll from the ordinary lineage path bracketed
                             # by this scheduler observation's own snapshots.
@@ -2312,7 +2407,8 @@ class AutomationService:
                             clock=clock, _idle_pulse=idle_pulse)
                         if use_park:
                             observed_at = _utc(clock())
-                            park_until = parked_wait.eligible_until(result, now=observed_at)
+                            park_until = parked_wait.eligible_until(result, now=observed_at,
+                                allow_planless=release_verified_lease)
                             if (head is not None and park_until is not None
                                     and result.cycle is not None and result.permit is not None
                                     and result.cycle.cycle_id == head.cycle_id
@@ -2330,6 +2426,8 @@ class AutomationService:
                                     parked = candidate.advance(head=after, now=finished_at,
                                         monotonic=time.monotonic(), obligation=self._schedule(finished_at),
                                         maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                                    if parked is not None:
+                                        proved_cycle = self._canonical_waiting_cycle = result.cycle
                 except BaseException as exc:                    # noqa: BLE001
                     if self.notify is not None:
                         await _resolve(self.notify(conn, exc))
@@ -2340,6 +2438,9 @@ class AutomationService:
                     raise
                 if result.permit is not None:
                     idle_permit = result.permit
+                    if idle_permit.control_generation != active_generation:
+                        active_generation = idle_permit.control_generation
+                        release_after = time.monotonic() + parked_wait.STARTUP_ACTIVE_SECONDS
                 if not in_park:
                     idle_until = None
                     if result.action is TickAction.WAITING and result.cycle is not None:
@@ -2415,6 +2516,16 @@ class AutomationService:
                         last_error=result.reason
                         if result.action in {
                             TickAction.BLOCKED, TickAction.RETRY_SCHEDULED} else None)
+                if (release_verified_lease and progress_started >= release_after
+                        and parked is not None and proved_cycle is not None
+                        and idle_permit is not None and not stop.is_set()
+                        and (max_ticks is None or ticks < max_ticks)
+                        and await self._wait_without_lease(conn, active=parked,
+                            waiting_cycle=proved_cycle, permit=idle_permit, stop=stop, clock=clock)):
+                    idle_permit = parked = park_until = idle_until = None
+                    proved_cycle = self._canonical_waiting_cycle = None
+                    self._idle_cycle_proof = None
+                    wake = _utc(clock())
             finally:
                 conn.close()
             if stop.is_set() or (max_ticks is not None and ticks >= max_ticks):

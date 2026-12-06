@@ -296,6 +296,42 @@ def test_removing_native_lease_match_reuses_released_automation(operational,monk
         test_display_and_ack_follow_native_automation_term(operational,monkeypatch,'release')
 
 
+def test_expired_parked_progress_withdraws_only_the_paper_display_term(operational):
+    from tests.sentinel.test_automation_store import identity
+    from sentinel.automation import store
+
+    c, _, _ = operational
+    binding = replace(identity(), broker='alpaca')
+    store.activate(c, binding=binding, actor='operator', reason='test activation')
+    store.release_kill(c, expected_binding=binding, actor='operator', reason='test authority')
+    store.acquire_lease(c, holder_id='waiting', lease_seconds=120)
+    c.execute("UPDATE sentinel_automation_lease SET expires_at=TIMESTAMPTZ '1970-01-01 00:00:00+00'")
+    c.execute('INSERT INTO sentinel_automation_service_instances(instance_id,state,next_wake_at) '
+              "VALUES('waiting','PARKED',clock_timestamp()+interval '120 seconds') "
+              "ON CONFLICT (instance_id) DO UPDATE SET state='PARKED',next_wake_at=EXCLUDED.next_wake_at")
+    c.commit()
+    parked = basis(c)
+    assert parked['automation_lease'] is None
+    term = parked['automation_parked']
+    assert term[0] == 'waiting'
+    assert datetime.fromisoformat(term[4]) < datetime.fromisoformat(term[3])
+    c.execute("UPDATE sentinel_automation_service_instances SET heartbeat_at=clock_timestamp() "
+              "WHERE instance_id='waiting'")
+    c.commit()
+    refreshed = basis(c)
+    assert deps.same_automation_term(parked, refreshed)
+    assert deps.combined_subjects(parked) == deps.combined_subjects(refreshed)
+    c.execute("UPDATE sentinel_automation_service_instances SET heartbeat_at=clock_timestamp()-interval '1 minute' "
+              "WHERE instance_id='waiting'")
+    c.commit()
+    expired = basis(c)
+    assert expired['automation_lease'] is None and 'automation_parked' not in expired
+    assert expired['native'] == parked['native']
+    assert deps.combined_subjects(parked)['SHADOW'] == deps.combined_subjects(expired)['SHADOW']
+    assert deps.combined_subjects(parked)['PAPER'] != deps.combined_subjects(expired)['PAPER']
+    assert not deps.same_automation_term(parked, expired)
+
+
 def test_shortened_automation_lease_bounds_response_and_expires_during_read(operational,monkeypatch):
     from sentinel.automation import store
     from tests.sentinel.test_automation_store import enable

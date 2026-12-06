@@ -37,6 +37,7 @@ MAX_AGE_HOURS="$((10#$MAX_AGE_HOURS))"
 EXPECTED=""
 SHARED_INTEGRITY=0
 RELEASE_ARGS=()
+EXPECTED_IMAGE_ARGS=()
 if [ "${1:-}" = "--shared-integrity" ] || [ "${1:-}" = "--release-integrity" ]; then
   if [ "$1" = "--release-integrity" ]; then RELEASE_ARGS=(--release-check); fi
   SHARED_INTEGRITY=1
@@ -45,6 +46,11 @@ fi
 if [ "${#RELEASE_ARGS[@]}" -eq 1 ] && [ "${1:-}" = "--release-image" ]; then
   [ "$#" -ge 2 ] || refuse "USAGE_INVALID" 2 "release image is missing"
   RELEASE_ARGS+=(--release-image "$2")
+  shift 2
+fi
+if [ "$SHARED_INTEGRITY" -eq 1 ] && [ "${1:-}" = "--expect-runtime-image" ]; then
+  [ "$#" -ge 2 ] || refuse "USAGE_INVALID" 2 "expected runtime image is missing"
+  EXPECTED_IMAGE_ARGS=(--expect-runtime-image "$2")
   shift 2
 fi
 if [ "$SHARED_INTEGRITY" -eq 1 ] && [ "${1:-}" = "--timeout-seconds" ]; then
@@ -58,7 +64,7 @@ fi
 if [ "$#" -gt 0 ]; then
   [ "$#" -eq 2 ] && [ "$1" = "--backup" ] ||
     refuse "USAGE_INVALID" 2 \
-      "usage: sentinel-backup-status.sh [--shared-integrity|--release-integrity [--release-image REF]] [--timeout-seconds N] [--backup PATH]"
+      "usage: sentinel-backup-status.sh [--shared-integrity|--release-integrity [--release-image REF]] [--expect-runtime-image REF] [--timeout-seconds N] [--backup PATH]"
   EXPECTED="$2"
 fi
 
@@ -67,10 +73,6 @@ COMPOSE=(docker compose -f docker-compose.sentinel.yml \
 . scripts/sentinel-backup-archive-identity.sh
 sentinel_backup_archive_identity || refuse "WAL_ARCHIVE_SCRIPT_DRIFT" 4 \
   "running WAL archive script differs from checkout or is unreadable; recreate sentinel-postgres using sentinel-compose.sh, then create and verify a fresh base"
-WAL_BYTES="$(${COMPOSE[@]} exec -T sentinel-postgres psql -U sentinel -d sentinel -Atc \
-  "SELECT pg_size_bytes(current_setting('wal_segment_size'))")"
-[[ "$WAL_BYTES" =~ ^[0-9]+$ ]] && [ "$WAL_BYTES" -gt 0 ] ||
-  refuse "CONFIGURATION_INVALID" 4 "WAL segment size is unavailable"
 # pg_stat_archiver also reports normal .backup/.history metadata. Never
 # truncate it to a segment or reuse an older observation as write authority.
 for attempt in {0..30}; do
@@ -82,14 +84,17 @@ if ! ARCHIVER="$(${COMPOSE[@]} exec -T sentinel-postgres psql -U sentinel -d sen
           (coalesce(last_archived_time > clock_timestamp(),false) OR
            coalesce(last_failed_time > clock_timestamp(),false)),
           floor(extract(epoch from clock_timestamp()))::bigint,
-          coalesce(last_failed_time > last_archived_time,false)
+          coalesce(last_failed_time > last_archived_time,false),
+          pg_size_bytes(current_setting('wal_segment_size'))
      FROM pg_stat_archiver, pg_control_system()")"; then
   refuse "ARCHIVER_STATUS_UNAVAILABLE" 4 \
     "PostgreSQL archive status could not be read"
 fi
-IFS='|' read -r MODE LAST_WAL LAST_OK LAST_FAIL FAILED_COUNT SYSTEM_ID ARCHIVE_FUTURE ARCHIVE_NOW UNRESOLVED <<EOF
+IFS='|' read -r MODE LAST_WAL LAST_OK LAST_FAIL FAILED_COUNT SYSTEM_ID ARCHIVE_FUTURE ARCHIVE_NOW UNRESOLVED WAL_BYTES <<EOF
 $ARCHIVER
 EOF
+[[ "$WAL_BYTES" =~ ^[0-9]+$ ]] && [ "$WAL_BYTES" -gt 0 ] ||
+  refuse "CONFIGURATION_INVALID" 4 "WAL segment size is unavailable"
 [ "$MODE" = "on" ] ||
   refuse "ARCHIVE_MODE_DISABLED" 4 "archive_mode=$MODE"
 [[ "$SYSTEM_ID" =~ ^[0-9]+$ ]] ||
@@ -214,7 +219,7 @@ if [ "$SHARED_INTEGRITY" -eq 1 ]; then
   if CHAIN="$("$PYTHON" scripts/sentinel_backup_shared_integrity.py \
       --base-backup "$NAME" --system-identifier "$SYSTEM_ID" \
       --wal-segment-bytes "$WAL_BYTES" --observed-frontier "$LAST_WAL" \
-      --timeout-seconds "$SHARED_REMAINING" "${RELEASE_ARGS[@]}")"; then
+      --timeout-seconds "$SHARED_REMAINING" "${RELEASE_ARGS[@]}" "${EXPECTED_IMAGE_ARGS[@]}")"; then
     :
   else
     shared_rc=$?

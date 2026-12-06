@@ -63,7 +63,8 @@ RETENTION_REAP_SECONDS = 2.0
 RETENTION_SPACING_SECONDS = 30.0
 _UNCHANGED_PROOF_SECONDS = 600
 _QUIET_MAINTENANCE_SECONDS = 3600
-_IDLE_HEARTBEAT_SECONDS = 3.0
+_IDLE_HEARTBEAT_SECONDS = 12.0
+_BACKUP_WAIT_HEARTBEAT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,9 @@ def _poll_after_worker(*, deadline, close_at, stopping, heartbeat, backup_comple
             return
         tick = time.monotonic()
         if tick >= heartbeat_at:
-            heartbeat_at = tick + _IDLE_HEARTBEAT_SECONDS
+            cadence = (_IDLE_HEARTBEAT_SECONDS if backup_completed is None
+                       else _BACKUP_WAIT_HEARTBEAT_SECONDS)
+            heartbeat_at = tick + cadence
             heartbeat()
         if stopping():
             return

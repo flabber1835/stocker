@@ -914,6 +914,20 @@ def test_backed_compose_admits_only_the_dispatcher_preview_policy():
         name, original, changed.replace(b'image: verified', b'image: unverified'))
 
 
+def test_backed_compose_health_cadence_accepts_only_the_qualified_edge():
+    name = 'docker-compose.sentinel-automation.yml'
+    candidate = (Path(__file__).resolve().parents[2] / name).read_bytes()
+    updated = b'      interval: 30s\n      start_interval: 5s\n'
+    assert candidate.count(updated) == 5
+    predecessor = candidate.replace(updated, b'      interval: 5s\n', 1)
+    predecessor = predecessor.replace(updated, b'      interval: 10s\n')
+    assert patch._allowed_compose_change(name, predecessor, candidate)
+    unrelated = candidate.replace(b'      timeout: 5s\n', b'      timeout: 6s\n', 1)
+    assert not patch._allowed_compose_change(name, predecessor, unrelated)
+    assert not patch._allowed_compose_change(
+        name, predecessor.replace(b'      retries: 2\n', b'      retries: 3\n', 1), candidate)
+
+
 def test_backed_compose_adds_image_overlay_without_changing_backing(tmp_path):
     host=object.__new__(patch.BackedHost)
     host.source=tmp_path;host.operation_dir=tmp_path

@@ -73,6 +73,30 @@ def display_checks(conn):
     return read_projection._subject_facts(conn)
 
 
+def test_read_frame_reuses_native_catalog_proof_only_in_the_same_snapshot(conn, monkeypatch):
+    operational_schema.install_quiescent(conn)
+    conn.commit()
+    original = catalog_proof._identity
+    calls = []
+    def observed(connection, name):
+        calls.append(name)
+        return original(connection, name)
+    monkeypatch.setattr(catalog_proof, '_identity', observed)
+    component = panel_schema.__name__
+    begin(conn)
+    with catalog_proof.read_frame(conn):
+        assert catalog_proof.require(conn, component)
+        assert catalog_proof.require(conn, component)
+        assert calls.count(component) == 1
+        conn.rollback()
+        conn.execute('DROP TRIGGER op_read_commands ON sentinel_commands')
+        conn.commit()
+        begin(conn)
+        with pytest.raises(operational_catalog.OperationalCatalogRefused, match='CATALOG_CHANGED'):
+            catalog_proof.require(conn, component)
+        assert calls.count(component) == 2
+
+
 def test_warm_projection_reduces_native_catalog_work_across_writes(conn, monkeypatch):
     operational_schema.install_quiescent(conn)
     conn.execute('CREATE TABLE private_unrelated_progress(id int)')

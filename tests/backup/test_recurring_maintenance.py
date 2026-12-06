@@ -196,6 +196,32 @@ def test_restart_after_partial_quarantine_deletion(media, monkeypatch):
     assert not (media.base / retention.JOURNAL).exists()
 
 
+def test_retention_deadline_survives_restart_and_responds_to_changed_admission(media, monkeypatch):
+    high_space = type('Space', (), {'f_bavail': 9 * 1024**3, 'f_frsize': 1})()
+    monkeypatch.setattr(retention.os, 'statvfs', lambda _: high_space)
+    selected = media.selected()
+    assert retention.retention_due(media, selected, SEGMENT, NOW)
+    with retention.media_lock(media.base):
+        retention.retain(media, receipt(selected), IMAGE, NOW, SEGMENT, record_schedule=True)
+
+    reopened = retention.Media(media.base.parent, SYSTEM)
+    deadline = NOW + retention.RETENTION_INTERVAL_SECONDS
+    assert not retention.retention_due(reopened, selected, SEGMENT, deadline - 1)
+    assert retention.retention_due(reopened, selected, SEGMENT, deadline)
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW - 1)
+    assert retention.retention_due(reopened, selected, SEGMENT * 2, NOW + 1)
+    assert retention.retention_due(reopened, dict(selected, metadata_sha256='b' * 64), SEGMENT, NOW + 1)
+    journal = reopened.base / retention.JOURNAL
+    journal.write_text('partial record')
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW + 1)
+    journal.unlink()
+    high_space.f_bavail = 0
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW + 1)
+    high_space.f_bavail = 9 * 1024**3
+    (reopened.base / retention.LAST_RETENTION).write_text('{"schema": "wrong"}')
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW + 1)
+
+
 def test_restart_revalidates_every_protected_identity(media, monkeypatch):
     real = retention.os.rename
     monkeypatch.setattr(retention.os, "rename", lambda *_: (_ for _ in ()).throw(OSError("crash")))
@@ -316,6 +342,10 @@ class Boundary:
             if "observe" in command or 'observe-current' in command:
                 if '--market-at' in command:
                     now = int(command[command.index('--market-at') + 1])
+                    if '--retention-segment-bytes' in command:
+                        reserved, boundary = retention.market_reservation_observation(now)
+                        return json.dumps(dict(selected=self.selected(), market_reserved=reserved,
+                                               market_observation_until=boundary, retention_due=True))
                     return json.dumps(dict(selected=self.selected(), market_reserved=retention.market_reservation(now)))
                 return json.dumps(self.selected())
             request = json.loads(kwargs["stdin"])

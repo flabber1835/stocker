@@ -15,6 +15,7 @@ try:
     import sentinel_backup_lock as locks
     import sentinel_backup_capacity as capacity
     import sentinel_backup_transport as transport
+    from sentinel_backup_maintenance import RuntimeBinding
 finally:
     sys.path[:] = _import_path
 
@@ -106,3 +107,52 @@ def test_windows_backing_free_space_is_not_replaced_by_virtual_free(monkeypatch)
     # permission to continue. It separately checks the real database filesystem.
     with pytest.raises(continuity.BackupUnavailable):
         continuity.validate_capacity(captured[0][1],dict(system_identifier='42',postmaster_start_us=123,now=100))
+
+
+@pytest.mark.parametrize('changed', ['none', 'primary', 'archive', 'capacity'])
+def test_continuity_checkpoint_combines_capacity_read_and_reuses_pass_image(monkeypatch, changed):
+    monkeypatch.setattr(continuity, 'selected', lambda: True)
+    monkeypatch.setenv(continuity.KEY_ENV, 'private-host-capacity-fixture-' * 3)
+    monkeypatch.setenv('SENTINEL_LOCAL_PAPER_ACCOUNT_ID', 'PAfixture')
+    sha = 'a' * 64
+    runtime = RuntimeBinding('registry/repo@sha256:' + sha, 'b' * 40)
+    archive = '000000010000000000000009'
+    primary = dict(postmaster_start_us=123)
+    capacity_value = dict(system_identifier='42', postmaster_start_us=123,
+                          observed_at=100, engine_id='db-engine-id',
+                          physical_free_bytes=continuity.RESERVE_BYTES)
+    proof = dict(ownership_state='SENTINEL_OWNED', broker='alpaca', broker_account_id='PAfixture',
+                 takeover_epoch=1, system_identifier='42', postmaster_start_us=123,
+                 deployment_id='test-deployment', last_archive_at=99, now=101,
+                 last_archived_wal=archive,
+                 capacity=json.dumps(continuity.seal('CAPACITY', capacity_value)))
+    if changed == 'primary':
+        proof['postmaster_start_us'] += 1
+    elif changed == 'archive':
+        proof['last_archived_wal'] = '00000001000000000000000A'
+    elif changed == 'capacity':
+        proof['now'] = 100 + continuity.CAPACITY_MAX_AGE
+    chain = dict(enabled=True, system_identifier='42', recoverable_through_wal=archive)
+    statements = []
+    records = []
+
+    def query(statement, runner):
+        statements.append(statement)
+        return json.dumps(proof) if len(statements) == 1 else ''
+
+    def publish(name, record):
+        records.append((name, record))
+        return 'publish'
+
+    monkeypatch.setattr(capacity, 'sql', query)
+    monkeypatch.setattr(continuity, 'publication_sql', publish)
+    def no_spawn(command):
+        pytest.fail('pass binding unexpectedly rechecked by ' + repr(command))
+    assert capacity.checkpoint(chain, runtime, primary, no_spawn) is (changed == 'none')
+    assert 'pg_stat_archiver' in statements[0] and 'pg_read_file' in statements[0]
+    assert len(statements) == (2 if changed == 'none' else 1)
+    if changed == 'none':
+        [(name, record)] = records
+        assert name == continuity.CHECKPOINT
+        assert record['proof']['context']['git_commit'] == runtime.head
+        assert record['proof']['context']['runtime_image_digest'] == 'sha256:' + sha

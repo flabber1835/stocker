@@ -12,6 +12,7 @@ from sentinel.panel import model, read_projection, review_store
 
 SCHEMA = 'sentinel.dashboard-display-dependencies/2'
 _LEGACY = 'sentinel.dashboard-display-dependencies/1'
+_PARKED = 'sentinel.dashboard-display-dependencies/3'
 _DIGEST = re.compile('[a-f0-9]{64}')
 _VERSION = re.compile(r'\d+')
 _TID = re.compile(r'\(\d+,\d+\)')
@@ -29,10 +30,13 @@ def validate_basis(value):
     if value == {}:
         return
     fields = {'schema', 'native', 'receipts', 'paper_revision', 'account_table', 'account_anchor'}
-    if isinstance(value, dict) and value.get('schema') == SCHEMA:
+    schema = value.get('schema') if isinstance(value, dict) else None
+    if schema in (SCHEMA, _PARKED):
         fields.update(('observation_anchor', 'automation_lease'))
+    if schema == _PARKED:
+        fields.add('automation_parked')
     if (not isinstance(value, dict) or set(value) != fields
-            or value['schema'] not in (SCHEMA, _LEGACY)
+            or schema not in (SCHEMA, _LEGACY, _PARKED)
             or not isinstance(value['native'], dict) or set(value['native']) != {'SHADOW', 'PAPER'}
             or not all(isinstance(v, str) and _DIGEST.fullmatch(v) for v in value['native'].values())
             or not isinstance(value['receipts'], dict) or set(value['receipts']) != {'SHADOW', 'PAPER'}):
@@ -64,28 +68,58 @@ def validate_basis(value):
             or any(type(v) is not int or v < 1 for v in lease[1:3])
             or not isinstance(lease[3], str) or datetime.fromisoformat(lease[3]).utcoffset() != timedelta(0)):
         raise ValueError('display automation lease malformed')
+    if schema == _PARKED:
+        parked = value['automation_parked']
+        if (lease is not None or not isinstance(parked, list) or len(parked) != 5
+                or not isinstance(parked[0], str) or not parked[0]
+                or any(type(item) is not int or item < 1 for item in parked[1:3])
+                or not all(isinstance(item, str) and datetime.fromisoformat(item).utcoffset() == timedelta(0)
+                           for item in parked[3:])
+                or datetime.fromisoformat(parked[4]) > datetime.fromisoformat(parked[3])):
+            raise ValueError('display automation parked term malformed')
 
 
-def automation_lease(conn):
-    """Active native automation term in the caller's snapshot, independent of the verifier."""
-    row = conn.execute('SELECT l.holder_id,l.fence_token,l.control_generation,l.expires_at '
-        'FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id '
-        'WHERE l.id=1 AND c.enabled AND NOT c.kill_switch_engaged AND l.control_generation=c.generation '
-        'AND l.holder_id IS NOT NULL AND l.expires_at>clock_timestamp()').fetchone()
-    return [*row[:3],row[3].isoformat()] if row else None
+def automation_progress(conn):
+    """Keep released scheduler progress distinct from a current active lease."""
+    from sentinel.automation import parked_wait
+
+    row = conn.execute(f"""
+        SELECT l.holder_id,l.fence_token,l.control_generation,l.expires_at,
+            CASE WHEN l.expires_at<=n.now AND ({parked_wait.CURRENT_PROGRESS_SQL})
+                 THEN ARRAY[i.heartbeat_at,i.next_wake_at] END,
+            l.expires_at>n.now
+        FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id
+        LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+        CROSS JOIN (SELECT clock_timestamp() AS now) n
+        WHERE l.id=1 AND c.enabled AND NOT c.kill_switch_engaged
+          AND l.control_generation=c.generation AND l.holder_id IS NOT NULL
+        """).fetchone()
+    if row is None:
+        return None, None
+    holder, fence, generation, expiry, released, active = row
+    if active:
+        return [holder, fence, generation, expiry.isoformat()], None
+    if released is None:
+        return None, None
+    heartbeat, due = released
+    return None, [holder, fence, generation, due.isoformat(),
+                  parked_wait.progress_expiry(heartbeat, due).isoformat()]
 
 
-def dashboard_subject(scope, native, receipt, lease, *, legacy=False):
+def dashboard_subject(scope, native, receipt, lease, *, legacy=False, parked=None):
     values = [native, receipt]
     if scope == 'PAPER' and not legacy:
         values.append(lease[:3] if lease else None)
+        if parked is not None:
+            values.append(parked[:4])
     return hashlib.sha256(review_store.canonical(values)).hexdigest()
 
 
 def combined_subjects(basis):
     validate_basis(basis)
     return {scope: dashboard_subject(scope, basis['native'][scope], basis['receipts'][scope],
-        basis.get('automation_lease'), legacy=basis['schema'] == _LEGACY)
+        basis.get('automation_lease'), legacy=basis['schema'] == _LEGACY,
+        parked=basis.get('automation_parked'))
         for scope in ('SHADOW', 'PAPER')}
 
 
@@ -115,14 +149,18 @@ def capture(conn, database_url, *, facts=None, dashboard=True):
         paper_revision=revisions['PAPER'], account_table=list(table[:2]),
         account_anchor=list(anchor) if anchor is not None and maximum == (anchor[0],) else None)
     if dashboard:
-        basis.update(schema=SCHEMA, observation_anchor=table[2], automation_lease=automation_lease(conn))
+        lease, parked = automation_progress(conn)
+        basis.update(schema=SCHEMA, observation_anchor=table[2], automation_lease=lease)
+        if parked is not None:
+            basis.update(schema=_PARKED, automation_parked=parked)
     validate_basis(basis)
     return basis
 
 
 def valuation_basis(basis):
     """Keep dashboard liveness and broker delivery coordinates out of financial receipts."""
-    return {**{key: value for key, value in basis.items() if key not in {'observation_anchor','automation_lease'}},
+    return {**{key: value for key, value in basis.items()
+               if key not in {'observation_anchor','automation_lease','automation_parked'}},
             'schema': _LEGACY}
 
 
@@ -237,7 +275,8 @@ def native_reuse(conn, database_url, before, after, *, facts=None):
 
 def same_automation_term(before, after):
     return ('automation_lease' in before and 'automation_lease' in after and
-            (before['automation_lease'] or [])[:3] == (after['automation_lease'] or [])[:3])
+            (before['automation_lease'] or [])[:3] == (after['automation_lease'] or [])[:3]
+            and (before.get('automation_parked') or [])[:4] == (after.get('automation_parked') or [])[:4])
 
 
 def preopen_observation_deadline(conn, database_url, before, after, panel, *, facts, now):

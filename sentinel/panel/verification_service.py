@@ -29,6 +29,7 @@ HEARTBEAT = VERIFIER_HEARTBEAT
 OWNER_LOCK = (1_397_050_964, 1_448_748_626)
 OWNER_SECONDS = 610
 OWNER_POLL_SECONDS = 15
+OWNER_RENEWAL_SECONDS = 60
 CLOSE_RESERVATION_LEAD_SECONDS = 90 + OWNER_POLL_SECONDS
 RETRY_SECONDS = 20
 RETRY_POLL_SECONDS = .5
@@ -80,6 +81,15 @@ def _queued_subject(database_url, include_paper, owner_id):
         return read_projection.subject(conn, database_url, 'PAPER' if include_paper else 'SHADOW')
     finally:
         conn.rollback(); conn.close()
+
+
+def _poll_subject(conn, database_url, include_paper):
+    from sentinel.panel import catalog_proof
+
+    with conn.transaction(force_rollback=True):
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        with catalog_proof.read_frame(conn):
+            return read_projection.subject(conn, database_url, 'PAPER' if include_paper else 'SHADOW')
 
 
 def _observe_shadow(database_url):
@@ -300,16 +310,26 @@ def _renew_owner(conn, owner_id, deadline):
     started = time.monotonic()
     if not started < deadline:
         raise ValueError('verifier ownership expired')
-    row = conn.execute(
-        f'UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL \'610 seconds\' '
-        'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp() '
-        'RETURNING expires_at,clock_timestamp()', (owner_id,)).fetchone()
+    row = conn.execute(f'SELECT expires_at,clock_timestamp() FROM {schema.OWNER} '
+        'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp()', (owner_id,)).fetchone()
     if row is None:
         raise ValueError('verifier ownership lost')
+    write_due = row[0]-row[1] <= timedelta(seconds=OWNER_SECONDS-OWNER_RENEWAL_SECONDS)
+    if write_due:
+        row = conn.execute(
+            f"UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL '{OWNER_SECONDS} seconds' "
+            'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp() '
+            'RETURNING expires_at,clock_timestamp()', (owner_id,)).fetchone()
+        if row is None:
+            raise ValueError('verifier ownership lost')
     if not time.monotonic() < deadline:
         conn.rollback()
         raise ValueError('verifier ownership expired during renewal')
     renewed = _owner_deadline(started, row)
+    if not write_due:
+        # An unchanged database expiry may shorten our local deadline. A
+        # repeated observation cannot extend it after a wall-clock correction.
+        renewed = min(renewed, deadline)
     conn.commit()
     if not time.monotonic() < deadline:
         raise ValueError('verifier ownership expired during commit')
@@ -631,7 +651,7 @@ def run(*, stopped=None):
         observer_slot = _ObserverSlot()
         supervise = partial(supervisor_io.run, cancelled=stopped.is_set, unreaped=[],
                             memory_events='/sys/fs/cgroup/memory.events.local')
-        readers = {scope:financial.Reader(evidence_reader=read_projection.subject_for,
+        readers = {scope:financial.Reader(evidence_reader=partial(_poll_subject, conn),
             runner=supervise,
             observer=paper_observer if scope == 'PAPER' else shadow_observer,
             expected_keys=read_projection.PAPER_KEYS if scope == 'PAPER' else read_projection.SHADOW_KEYS,
