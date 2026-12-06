@@ -35,7 +35,8 @@ def test_backup_open_repairs_preserve_every_installed_and_historical_source():
                                'b7f3f1f137a01933ef84231c9c09e67b648bfed0',
                                '5fcde6074c6838f96bd277217a3f1d97eb8ef084',
                                '74017e27b0a3663e4c59051a7c2ba60f1197f3a4',
-                               '9dfd52d1422b10e4a197a237bf6fd30b1853cd9d'}}
+                               '9dfd52d1422b10e4a197a237bf6fd30b1853cd9d',
+                               '86c41cb978477ae6c74070bcd85f90ce9bc15714'}}
     assert len(retained) == 136 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == (
