@@ -8,39 +8,29 @@ import textwrap
 import psycopg
 import pytest
 
-from sentinel import operational_ddl_epoch
+from sentinel import operational_schema
 from sentinel.automation import parked_wait, schedule, store
 from sentinel.automation.model import CycleState, TickAction
 from sentinel.feed import store as feed_store
-from sentinel.panel import operational_schema
 from tests.sentinel.test_automation_service import (
-    THURSDAY_BEFORE_OPEN, binding, config, conn, execution_success, pg, service_for,
+    THURSDAY_BEFORE_OPEN, binding, config, execution_success, service_for,
 )
+from tests.sentinel.test_operational_catalog_integration import cluster, conn
 
 
 @pytest.fixture
 def parked_database(conn):
-    operational_schema.install(conn)
-    operational_ddl_epoch.install(conn)
-    conn.commit()
-    try:
-        yield conn
-    finally:
-        conn.rollback()
-        conn.execute('DROP EVENT TRIGGER IF EXISTS sentinel_operational_evidence_ddl_changed')
-        conn.execute('DROP FUNCTION sentinel_operational_evidence_ddl_changed()')
-        conn.execute('DROP TABLE sentinel_operational_ddl_epoch')
-        conn.execute('DROP FUNCTION sentinel_operational_ddl_epoch_guard()')
-        for name in operational_schema.extension_functions:
-            conn.execute(f'DROP FUNCTION public.{name}() CASCADE')
-        conn.commit()
+    # The catalog fixture creates a disposable database with both canonical
+    # base schemas. Install the same qualified extensions as the runtime.
+    operational_schema.install_quiescent(conn)
+    return conn
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['stable', 'cycle', 'history', 'unknown', 'kill',
                                     'due', 'clock', 'expiry', 'hook', 'hook_clock', 'connection'])
 async def test_parked_worker_keeps_control_and_resumes_for_real_work(
-        parked_database, pg, monkeypatch, change):
+        parked_database, monkeypatch, change):
     conn = parked_database
     cfg = config()
     expected = binding(cfg).model_copy(update={'broker': 'alpaca'})
@@ -142,7 +132,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         if change == 'connection' and len(hooks) == 3 and not lost_connection:
             lost_connection = True
             raise psycopg.OperationalError('connection refused')
-        return feed_store.connect(pg.sync_dsn)
+        return feed_store.connect(conn.info.dsn)
 
     assert await runtime.run(connect, stop=asyncio.Event(),
             clock=lambda: now, sleep=sleep, control_wake=control_wake,
@@ -158,7 +148,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
 
 
 @pytest.mark.asyncio
-async def test_native_cycle_version_guard_has_executed_falsifier(parked_database, pg, monkeypatch):
+async def test_native_cycle_version_guard_has_executed_falsifier(parked_database, monkeypatch):
     source = textwrap.dedent(inspect.getsource(parked_wait.ParkedWait.advance))
     guard = 'and head.versions == self.head.versions'
     assert source.count(guard) == 1
@@ -167,7 +157,7 @@ async def test_native_cycle_version_guard_has_executed_falsifier(parked_database
     monkeypatch.setattr(parked_wait.ParkedWait, 'advance', definitions['advance'])
     with pytest.raises(AssertionError):
         await test_parked_worker_keeps_control_and_resumes_for_real_work(
-            parked_database, pg, monkeypatch, 'cycle')
+            parked_database, monkeypatch, 'cycle')
 
 
 def _assert_parked_clock_cannot_regress_above_the_initial_anchor(clock):
