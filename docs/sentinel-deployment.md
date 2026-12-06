@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[December 5 local idle CPU experiment](idle-cpu-local-patch-20261205.md) records
+the owner's local-install-before-PR exception, the unused issuer fallback fix,
+and the required backed PAPER handoff and repeated resource capture.
+
 [Executed PAPER fees with an omitted amount](paper-omitted-fee-reconciliation.md)
 replaces the missing-amount green-wait approach with a bounded, explicitly
 inferred account reconciliation policy. The replacement requires qualification

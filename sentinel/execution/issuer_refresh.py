@@ -171,7 +171,9 @@ def collect(conn, *, email, now=None, opener=None):
             return {'status': 'DEFERRED', 'retry_after_seconds': 60}
         with _writer(conn):
             owner = _owner(conn)
-            state, catalog, source = _load(conn, owner, reference.load_snapshot())
+            state, catalog, source = _load(conn, owner, None)
+            if state is None:
+                source = reference.load_snapshot()
             if state is not None and now < state.attempted_at:
                 raise ValueError('issuer refresh clock reversed')
             if state is not None and now < state.next_attempt_at:
@@ -256,7 +258,7 @@ def eligibility(conn, *, binding, original, now):
 
 
 def diagnostic(conn, *, binding, now):
-    state, catalog, source = _load(conn, binding, reference.load_snapshot())
+    state, catalog, source = _load(conn, binding, None)
     if state is None:
         return None
     if now < state.attempted_at:
