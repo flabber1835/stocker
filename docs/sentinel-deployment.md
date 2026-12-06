@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[Repeated idle database reads](idle-database-reads-20261205.md) records bounded
+event-material representation, optional-present catalog reuse and the continued
+owner-authorized local installation and trace comparison before PR delivery.
+
 [December 5 local idle CPU experiment](idle-cpu-local-patch-20261205.md) records
 the owner's local-install-before-PR exception, the unused issuer fallback fix,
 and the required backed PAPER handoff and repeated resource capture.

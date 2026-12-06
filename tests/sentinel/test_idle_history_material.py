@@ -3,6 +3,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 import json
 import time
+from dataclasses import replace
+import zlib
 
 import psycopg
 import pytest
@@ -177,6 +179,124 @@ def test_large_detail_is_read_but_never_retained(conn):
     conn.commit()
     assert len(cycle(conn)[0][-1]['large']) == 2097153
     assert not material._entries
+
+
+def large_history(conn):
+    conn.execute("UPDATE sentinel_automation_cycle_events SET detail="
+                 "jsonb_build_object('diagnostic',repeat('x',1170000))")
+    conn.execute("INSERT INTO sentinel_automation_cycle_events VALUES "
+                 "(2,'cycle','DISCOVERED','PREPARING',1,1,"
+                 "jsonb_build_object('diagnostic',repeat('y',1170000)))")
+    conn.commit()
+
+
+def test_recorded_size_history_reuses_bounded_bytes_and_skips_server_payload(conn, monkeypatch):
+    large_history(conn)
+    first=cycle(conn)
+    entry=next(iter(material._entries.values()))
+    assert isinstance(entry.value,material.PackedRows)
+    assert entry.value.raw_size>material.MAX_BYTES
+    assert entry.size<material.MAX_BYTES
+    statements=[]
+    execute=psycopg.Connection.execute
+    def record(c,query,params=None,**kwargs):
+        if c is conn and 'WITH versions AS MATERIALIZED' in str(query):
+            statements.append((query,params))
+        return execute(c,query,params,**kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg.Connection,'execute',record)
+        for _ in range(4):
+            assert cycle(conn)==first
+    assert next(iter(material._entries.values())) is entry
+    query,params=statements[-1]
+    plan=conn.execute('EXPLAIN (ANALYZE, FORMAT JSON) '+query,params).fetchone()[0]
+    def nodes(value):
+        if isinstance(value,dict):
+            yield value
+            for item in value.values():yield from nodes(item)
+        elif isinstance(value,list):
+            for item in value:yield from nodes(item)
+    payload=[n for n in nodes(plan) if n.get('Alias')=='payload_events']
+    assert payload and all(n['Actual Loops']==0 for n in payload)
+    first[0][-1]['diagnostic']='caller mutation'
+    assert len(cycle(conn)[0][-1]['diagnostic'])==1170000
+
+
+@pytest.mark.parametrize('damage',['update','delete','replace'])
+def test_packed_history_requires_current_native_versions(conn,cluster,damage):
+    large_history(conn)
+    cycle(conn)
+    with closing(psycopg.connect(cluster.sync_dsn)) as writer:
+        if damage=='update':writer.execute("UPDATE sentinel_automation_cycle_events SET detail='{}' WHERE seq=1")
+        else:
+            writer.execute('DELETE FROM sentinel_automation_cycle_events WHERE seq=1')
+            if damage=='replace':writer.execute("INSERT INTO sentinel_automation_cycle_events VALUES (1,'cycle',NULL,'DISCOVERED',1,1,'{}')")
+        writer.commit()
+    rows=cycle(conn)
+    assert len(rows)==(1 if damage=='delete' else 2)
+    if damage!='delete':assert rows[0][-1]=={}
+
+
+@pytest.mark.parametrize('damage',['truncated','trailing','shape'])
+def test_damaged_packed_material_falls_back_to_complete_read(conn,damage):
+    large_history(conn)
+    expected=cycle(conn)
+    slot,entry=next(iter(material._entries.items()))
+    packed=entry.value
+    if damage=='truncated':packed=packed._replace(data=packed.data[:-2])
+    elif damage=='trailing':packed=packed._replace(data=packed.data+b'trailing')
+    else:
+        raw=b'[[1]]'
+        packed=material.PackedRows(zlib.compress(raw),len(raw),1)
+    material._entries[slot]=replace(entry,value=packed)
+    assert cycle(conn)==expected
+    assert slot not in material._entries
+
+
+def test_packed_input_and_single_event_have_independent_bounds(monkeypatch):
+    row=[1,None,'DISCOVERED',1,1,{'body':'x'*(material.MAX_BYTES+1)}]
+    assert material._pack([row]) is None
+    small=[1,None,'DISCOVERED',1,1,{'body':'x'*100}]
+    monkeypatch.setattr(material,'MAX_DECODE_BYTES',200)
+    assert material._pack([small,small]) is None
+
+
+def test_small_indexed_warm_history_never_opens_payload_scan(conn,monkeypatch):
+    conn.execute("INSERT INTO sentinel_automation_cycle_events SELECT n,"
+                 "CASE WHEN n<=5 THEN 'cycle' ELSE 'other'||(n%98)::text END,"
+                 "'DISCOVERED','PREPARING',1,1,'{}'::jsonb FROM generate_series(2,2462) n")
+    conn.execute('CREATE INDEX private_cycle_events ON sentinel_automation_cycle_events(cycle_id,seq)')
+    conn.execute('ANALYZE sentinel_automation_cycle_events')
+    conn.commit()
+    cycle(conn)
+    statements=[]
+    execute=psycopg.Connection.execute
+    def record(c,query,params=None,**kw):
+        if c is conn and 'WITH versions AS MATERIALIZED' in str(query):statements.append((query,params))
+        return execute(c,query,params,**kw)
+    with monkeypatch.context() as patch:
+        patch.setattr(psycopg.Connection,'execute',record)
+        cycle(conn)
+    query,params=statements[-1]
+    plan=conn.execute('EXPLAIN (ANALYZE, FORMAT JSON) '+query,params).fetchone()[0]
+    def payload_loops(v):
+        if isinstance(v,dict):
+            if v.get('Alias')=='payload_events':yield v['Actual Loops']
+            for item in v.values():yield from payload_loops(item)
+        elif isinstance(v,list):
+            for item in v:yield from payload_loops(item)
+    loops=list(payload_loops(plan))
+    assert loops and not any(loops)
+
+
+def test_removing_packed_decode_bound_has_a_falsifier(monkeypatch):
+    raw=b'['+b' '*material.MAX_DECODE_BYTES+b']'
+    packed=material.PackedRows(zlib.compress(raw),len(raw),0)
+    def rejects():
+        with pytest.raises(ValueError):material._unpack(packed)
+    rejects()
+    monkeypatch.setattr(material,'MAX_DECODE_BYTES',len(raw))
+    with pytest.raises(pytest.fail.Exception,match='DID NOT RAISE'):rejects()
 
 
 def test_recorded_size_control_history_has_one_replay_per_proof(conn, monkeypatch):

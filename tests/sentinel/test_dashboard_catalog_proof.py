@@ -13,6 +13,58 @@ def begin(conn):
     conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
 
 
+def test_optional_present_component_reuses_only_positive_native_proof(conn,monkeypatch):
+    component='sentinel.execution.evidence_schema'
+    operational_schema.install_quiescent(conn)
+    conn.commit()
+    calls=[]
+    original=operational_catalog._require_extension
+    def counted(c,name,**kwargs):
+        calls.append((name,kwargs.get('allow_absent')))
+        return original(c,name,**kwargs)
+    monkeypatch.setattr(operational_catalog,'_require_extension',counted)
+    begin(conn)
+    assert operational_catalog.require_extension(conn,component,allow_absent=True)
+    proof=catalog_proof._verified[component]
+    conn.rollback();begin(conn)
+    assert operational_catalog.require_extension(conn,component,allow_absent=True)
+    assert calls==[(component,True)]
+    assert catalog_proof._verified[component] is proof
+    conn.rollback()
+    conn.execute('ALTER EVENT TRIGGER sentinel_operational_evidence_ddl_changed DISABLE')
+    from sentinel.execution import evidence_schema
+    table,trigger=sorted(operational_catalog._pairs(evidence_schema))[0]
+    conn.execute(psycopg.sql.SQL('DROP TRIGGER {} ON {}').format(
+        psycopg.sql.Identifier(trigger),psycopg.sql.Identifier(table)))
+    conn.execute('ALTER EVENT TRIGGER sentinel_operational_evidence_ddl_changed ENABLE')
+    conn.commit();begin(conn)
+    with pytest.raises(operational_catalog.OperationalCatalogRefused):
+        operational_catalog.require_extension(conn,component,allow_absent=True)
+
+
+def test_optional_absence_is_never_cached_and_installation_is_seen(conn,monkeypatch):
+    from sentinel import operational_ddl_epoch
+    component='sentinel.execution.evidence_schema'
+    operational_ddl_epoch.install(conn)
+    conn.commit()
+    monkeypatch.setattr(catalog_proof,'_verified',{})
+    calls=[]
+    original=operational_catalog._require_extension
+    def counted(c,name,**kwargs):
+        calls.append(name)
+        return original(c,name,**kwargs)
+    monkeypatch.setattr(operational_catalog,'_require_extension',counted)
+    for _ in range(2):
+        conn.rollback();begin(conn)
+        assert operational_catalog.require_extension(conn,component,allow_absent=True) is False
+    assert calls==[component,component]
+    assert component not in catalog_proof._verified
+    conn.rollback()
+    operational_schema.install_quiescent(conn)
+    conn.commit();begin(conn)
+    assert operational_catalog.require_extension(conn,component,allow_absent=True)
+
+
 def display_checks(conn):
     read_projection._require_display_schema(conn)
     return read_projection._subject_facts(conn)
