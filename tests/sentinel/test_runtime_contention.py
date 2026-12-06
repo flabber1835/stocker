@@ -160,7 +160,12 @@ def test_real_rolling_worker_recovers_without_reset_or_duplicate_state(
             return getattr(conn, name)
         def close(self):
             pass
-    monkeypatch.setattr(store, 'connect', lambda _: Borrowed())
+    original_connect = store.connect
+    def connect(dsn, **kwargs):
+        if dsn == 'fixture':
+            return Borrowed()
+        return original_connect(dsn, **kwargs)
+    monkeypatch.setattr(store, 'connect', connect)
     config = shadow_service.ShadowServiceConfig('fixture', OBS, Decimal('100000'),
         shadow_runtime.SHADOW_PUBLICATION_TIMING_POLICY, 300)
     monkeypatch.setattr(shadow_worker.ShadowServiceConfig, 'from_env', lambda: config)
