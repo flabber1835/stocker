@@ -526,12 +526,8 @@ def fresh_connection_factory(conn):
                 "reconstructed") from exc
 
     def connect():
-        try:
-            import psycopg
-            return psycopg.connect(dsn, autocommit=False, connect_timeout=5)
-        except ModuleNotFoundError:                           # pragma: no cover
-            import psycopg2
-            return psycopg2.connect(dsn, connect_timeout=5)
+        from sentinel.feed import store
+        return store.connect(dsn, connect_timeout=5)
     return connect
 
 

@@ -59,6 +59,16 @@ invalidate the positive witness and refuse as before.
 
 ## Qualification and trace audit
 
+The trace also contains 603 randomly named streaming cursors (1,809 utility
+query shapes). `committed_read` obtains its independent proof connection through
+`guarded_administration.fresh_connection_factory`, which directly opens the
+driver and bypasses the existing bounded portal adapter. Route that factory
+through `feed.store.connect` with the same reconstructed target/password,
+autocommit=False and five-second connection timeout. Preserve fresh connection
+ownership for each proof, psycopg 2 fallback, streaming/HOLD semantics, explicit
+caller names, reservation ownership and all administrative authority checks.
+Do not reset statistics, disable utility tracking or increase its allocation.
+
 Use realistic large event details in private PostgreSQL tests. Prove a warm
 payload scan executes zero times; test native changes, budgets, oversized and
 damaged compressed input, caller mutation and expiry. Execute removals of the

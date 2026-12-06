@@ -110,6 +110,24 @@ def test_rollback_error_and_generator_close_release_slots(conn):
         assert cursor.name == 'sentinel_read_0'
 
 
+def test_independent_committed_proof_connection_keeps_the_same_bounded_portals(conn):
+    from sentinel import committed_read
+    conn.execute('SELECT 1')
+    with committed_read.proof_connection(conn) as proof:
+        assert proof is not conn
+        assert proof.info.dbname==conn.info.dbname
+        names=set()
+        for _ in range(10):
+            with proof.cursor(name='snapshot_'+uuid.uuid4().hex) as cursor:
+                cursor.execute('SELECT generate_series(1,5)')
+                assert cursor.fetchone()==(1,)
+                names.add(cursor.name)
+        assert names=={'sentinel_read_0'}
+        assert proof.execute('SHOW transaction_read_only').fetchone()==('on',)
+    assert proof.closed
+    assert conn.execute('SELECT 2').fetchone()==(2,)
+
+
 def test_real_query_statistics_have_bounded_utility_cardinality(cluster):
     # This is this test module's private cluster, never the installed PAPER DB.
     from tests.support.postgres import _run, _as_pg_user, _find_pg_bin
