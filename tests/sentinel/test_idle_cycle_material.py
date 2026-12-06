@@ -102,9 +102,11 @@ def test_native_changes_with_same_cycle_id_cannot_reuse_old_diagnostic(conn,clus
 def test_assigned_writer_and_locking_read_keep_the_complete_path(conn,monkeypatch,locking):
     wire=record_wire(monkeypatch,conn)
     material.read(conn,QUERY);conn.rollback()
+    prior=next(iter(material._entries.values()))
     conn.execute("UPDATE sentinel_automation_cycles SET diagnostic='{"+'"own":true'+"}'")
     assert material.read(conn,QUERY)[0][2]=={'own':True}
     assert wire[-1]['payload_bytes']>0
+    assert next(iter(material._entries.values())) is prior, 'assigned writers cannot seed reusable bytes'
     conn.rollback()
     before=len(wire)
     assert material.read(conn,QUERY+' '+locking)[0][2]['retry_phase']=='PREPARE'
