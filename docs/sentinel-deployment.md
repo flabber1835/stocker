@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+[Local reclamation repair](idle-reclamation-local-patch-20261206.md) records the
+owner-authorized health, issuer-status and collector work reductions and the
+required local installation and measurement before PR delivery.
+
 [Local proof-material experiment](idle-proof-material-local-patch-20261206.md)
 records the owner-authorized next local patch and monitoring scope. Its design
 does not change the installed release until qualified backed delivery completes.

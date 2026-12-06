@@ -10,13 +10,17 @@ until its durable checkpoints converge.
 """
 from __future__ import annotations
 
+import sys
+if __name__ == '__main__' and sys.argv[1:] == ['--health']:
+    from sentinel.supervisor_health import probe
+    raise SystemExit(probe('/tmp/sentinel-shadow-health.sock'))
+
 import argparse
 import hashlib
 import json
 import os
 import signal
 import subprocess
-import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -246,12 +250,15 @@ def _touch() -> None:
 class _Heartbeat:
     """A bounded liveness projection cannot acknowledge a financial outcome."""
 
-    def __init__(self):
+    def __init__(self, reader=None):
         self.unavailable = False
+        self.reader = reader
 
     def __call__(self):
         try:
             _touch()
+            if self.reader is not None:
+                self.reader.tick()
         except (OSError, RuntimeError, TimeoutError) as exc:
             if not self.unavailable:
                 _diagnostic('HEARTBEAT', 'FAILED', error=exc)
@@ -599,6 +606,15 @@ def _health(max_age_seconds: float, *, config=None) -> int:
         return _health_failure('DEPENDENCY', f"REFUSED: shadow health dependency unavailable: {type(exc).__name__}", exc)
 
 
+def _observe_health(max_age_seconds):
+    status = _health(max_age_seconds)
+    return status, {'healthy': status == 0}
+
+
+def _health_max_age():
+    return max(10.0, min(30.0, float(os.environ.get('SENTINEL_SHADOW_POLL_SECONDS', '300'))))
+
+
 def _health_snapshot(max_age_seconds, config, *, financial=True, renewal_retry=True):
     # Child exit precedes the supervisor's durable acknowledgement. Resolve
     # that handoff inside the existing helper budget; never call it healthy
@@ -750,6 +766,7 @@ def _run_owned(owner_fd) -> int:
               file=sys.stderr)
         return EXIT_REFUSED
 
+    reader = None
     heartbeat = _Heartbeat()
     stopping = False
     active: subprocess.Popen | None = None
@@ -785,6 +802,16 @@ def _run_owned(owner_fd) -> int:
                 _report_retained_interruption()
                 return _latched_wait(lambda: stopping)
         while not stopping:
+            if reader is None:
+                # Retain imports, never verdicts. Do not bootstrap a reader
+                # before recovery or after a startup cancellation.
+                from functools import partial
+                from sentinel import shadow_health_projection  # noqa: F401 - warm before fork
+                from sentinel.supervisor_health import WarmHealthReader
+                reader = WarmHealthReader(partial(_observe_health, _health_max_age()),
+                    path=Path('/tmp/sentinel-shadow-health.sock'), max_pulse_age=30, read_seconds=3.0)
+                heartbeat.reader = reader
+                heartbeat()
             operational = getattr(config, 'operational_source_only', False)
             before = _observe_schedule(config, lambda: stopping) if operational else None
             if stopping:
@@ -924,6 +951,8 @@ def _run_owned(owner_fd) -> int:
         # Dispose of the active worker before any best-effort filesystem cleanup.
         if active is not None:
             _terminate(active)
+        if reader is not None:
+            reader.close()
         try:
             supervisor_io.run(shadow_worker_liveness.clear)
             supervisor_io.run(_remove_heartbeat)
@@ -941,6 +970,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     health = parser.add_mutually_exclusive_group()
     health.add_argument("--health", action="store_true")
+    health.add_argument("--direct-health", action="store_true")
     health.add_argument("--service-health", action="store_true")
     args = parser.parse_args(argv)
     if args.service_health:
@@ -950,8 +980,10 @@ def main(argv=None) -> int:
             supervisor_io.report('REFUSED: shadow process health unavailable: ' + type(exc).__name__)
             return 1
     if args.health:
-        poll = float(os.environ.get("SENTINEL_SHADOW_POLL_SECONDS", "300"))
-        return _health(max(10.0, min(30.0, poll)))
+        from sentinel.supervisor_health import probe
+        return probe('/tmp/sentinel-shadow-health.sock')
+    if args.direct_health:
+        return _health(_health_max_age())
     return run()
 
 

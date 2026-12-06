@@ -1,20 +1,24 @@
 """Separately bounded GET-only account/fill collection; no push credentials."""
 from __future__ import annotations
 
+import sys
+if __name__ == '__main__' and sys.argv[1:] == ['--health']:
+    from sentinel.collector_health import health
+    raise SystemExit(health())
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
-from pathlib import Path
 import signal
 from threading import Event
 import time
 from typing import Literal
 
 from sentinel import supervisor_io
+from sentinel.collector_health import HEARTBEAT
 
-HEARTBEAT = Path('/tmp/sentinel-execution-collector-heartbeat')
 DEADLINE_SECONDS = 30
 ACCOUNT_SETUP_AND_RECOVERY_SECONDS = 12
 CollectionKind = Literal['ACCOUNT', 'FILL', 'ISSUER']
@@ -81,11 +85,8 @@ def record_stall(kind, reason):
 
 def collect_once(kind, fill_rotation=0, *, reader=None, config=None, connection_factory=None):
     """Existing execution collectors keep their binding and native receipt rules."""
-    from sentinel import account_collection_incidents
     from sentinel.config import SentinelConfig
     from sentinel.feed import store
-    from sentinel.automation import outbox
-    from sentinel.execution import account_status, fill_notifications
     config = config or SentinelConfig.from_env()
     config.trading_endpoint  # Refuse unknown origins before any collector I/O.
     factory = connection_factory or store.connect
@@ -95,22 +96,29 @@ def collect_once(kind, fill_rotation=0, *, reader=None, config=None, connection_
             from sentinel.execution import issuer_refresh
             from sentinel.feed.issuer_refresh import CONTACT_ENV
             return issuer_refresh.collect(conn, email=os.environ.get(CONTACT_ENV, ''))
-        module = {'ACCOUNT':account_status,'FILL':fill_notifications}[kind]
+        if kind == 'ACCOUNT':
+            from sentinel import account_collection_incidents
+            from sentinel.execution import account_status as module
+        elif kind == 'FILL':
+            from sentinel.automation import outbox
+            from sentinel.execution import fill_notifications as module
+        else:
+            raise KeyError(kind)
         try:
             options = ({'report_reservation_recheck': True} if kind == 'ACCOUNT'
                        else {'rotation': fill_rotation})
             result = asyncio.run(module.collect(conn,config=config,reader=reader, **options))
             if kind == 'ACCOUNT' and result is False:
                 return 'NOT_BOUND'
-            if kind == 'ACCOUNT' and result == account_status.SAMPLE_SUPERSEDED:
+            if kind == 'ACCOUNT' and result == module.SAMPLE_SUPERSEDED:
                 return result
-            return (account_status.RESERVATION_RECHECK
-                    if kind == 'ACCOUNT' and result == account_status.RESERVATION_RECHECK
+            return (module.RESERVATION_RECHECK
+                    if kind == 'ACCOUNT' and result == module.RESERVATION_RECHECK
                     else 'COLLECTED')
         except Exception as exc:
             conn.rollback()
             if kind == 'ACCOUNT':
-                if isinstance(exc, account_status.AccountEvidenceBusy):
+                if isinstance(exc, module.AccountEvidenceBusy):
                     reason = ('ACCOUNT_EVIDENCE_LOCK_TIMEOUT' if str(exc) == 'ACCOUNT_EVIDENCE_LOCK_TIMEOUT'
                               else 'ACCOUNT_EVIDENCE_PUBLICATION_EXPIRED')
                     account_collection_incidents.record_failure(conn, reason=reason, stage='PERSIST_ACCOUNT',
@@ -120,7 +128,7 @@ def collect_once(kind, fill_rotation=0, *, reader=None, config=None, connection_
                     account_collection_incidents.record_failure(conn, reason=type(exc).__name__, stage='COLLECT_ACCOUNT',
                         sqlstate=supervisor_io.error_diagnostic(exc)['sqlstate'])
                 return 'REFUSED'
-            typed = isinstance(exc,fill_notifications.FillNotificationRefused)
+            typed = isinstance(exc,module.FillNotificationRefused)
             reason = str(exc) if typed else type(exc).__name__
             outbox.enqueue(conn,idempotency_key='fill-notification-collection:'+reason,
                 event_type='FILL_NOTIFICATION_COLLECTION_FAILED',
@@ -210,11 +218,8 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
 
 
 def health():
-    try:
-        stamp = datetime.fromisoformat(HEARTBEAT.read_text(encoding='ascii'))
-        return 0 if timedelta(0) <= datetime.now(timezone.utc)-stamp <= timedelta(seconds=75) else 1
-    except (OSError,ValueError):
-        return 1
+    from sentinel.collector_health import health as probe
+    return probe(target=HEARTBEAT)
 
 
 if __name__ == '__main__':

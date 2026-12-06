@@ -53,7 +53,7 @@ def _cli(tmp_path,*,env=None,restore_eager=False,service_only=False):
     if restore_eager:values['HEALTH_TEST_RESTORE_EAGER']='1'
     else:values.pop('HEALTH_TEST_RESTORE_EAGER',None)
     return subprocess.run([sys.executable,'-B','-m','sentinel.shadow_supervisor',
-        '--service-health' if service_only else '--health'],env=values,
+        '--service-health' if service_only else '--direct-health'],env=values,
         capture_output=True,text=True,timeout=10)
 
 

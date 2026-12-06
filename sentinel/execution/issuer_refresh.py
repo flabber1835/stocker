@@ -257,15 +257,27 @@ def eligibility(conn, *, binding, original, now):
     return Eligibility(original, current, catalog.quarantined_symbols if catalog else ())
 
 
-def diagnostic(conn, *, binding, now):
+def _diagnostic_projection(conn, binding):
     state, catalog, source = _load(conn, binding, None)
     if state is None:
         return None
-    if now < state.attempted_at:
-        raise ValueError('issuer refresh cache is from the future')
     expires = min([source.provenance.expires_at_utc] + [p.expires_at_utc for p in source.corroborations])
-    return {'valid': source.valid_at(now) and now < expires, 'expires_at': expires,
+    return {'attempted_at': state.attempted_at, 'expires_at': expires,
             'source_observed_at': source.provenance.observed_at_utc,
             'last_success_at': state.last_success_at, 'next_attempt_at': state.next_attempt_at,
             'reason': state.reason, 'quarantined': len(catalog.quarantined_symbols),
             'coverage': source.provenance.coverage, 'source_sha256': source.snapshot_digest}
+
+
+def diagnostic(conn, *, binding, now):
+    from sentinel.panel import issuer_status_material as material
+    owner = admission._binding(binding)
+    value = material.measure(conn, current_key=_key('current', owner),
+        anchors_key=_key('anchors', owner), source_prefix=admission.SOURCE_PREFIX,
+        load=lambda: _diagnostic_projection(conn, owner))
+    if value is None:
+        return None
+    if now < value.pop('attempted_at'):
+        raise ValueError('issuer refresh cache is from the future')
+    current = reference._now(now)
+    return {'valid': value['source_observed_at'] <= current < value['expires_at'], **value}

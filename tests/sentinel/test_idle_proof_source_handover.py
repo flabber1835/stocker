@@ -12,8 +12,10 @@ def test_proof_material_repair_is_closed_and_preserves_financial_identity():
     profile = basis._profile()
     previous = profile['retained_predecessors'][BASE]['files']
     current = admission._source_files(basis.PROFILE.parent)
-    assert set(current) - set(previous) == {'automation/cycle_material.py', 'panel/cycle_status.py'}
-    assert {name for name in current if current[name] != previous.get(name)} == CHANGED
+    released = profile['retained_predecessors']['74017e27b0a3663e4c59051a7c2ba60f1197f3a4']['files']
+    assert set(released) - set(previous) == {'automation/cycle_material.py', 'panel/cycle_status.py'}
+    assert {name for name in released if released[name] != previous.get(name)} == CHANGED
+    assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
     assert profile['authority_effect'] == 'NONE'
     assert economic_manifest.identity(schema='sentinel.six-area-operational-proof/1')['sha256'] == (
