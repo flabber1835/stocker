@@ -336,6 +336,7 @@ def test_compact_shadow_subject_matches_existing_receipt_bytes(conn, monkeypatch
                  "VALUES (%s,'2026-09-01','{}'::jsonb)", (name,))
     conn.commit()
     publication.publish(conn, evidence={'fixture': 'projection subject'})
+    conn.rollback()  # The publisher reads back its committed receipt in a new transaction.
     conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
     facts = projection._subject_facts(conn)
     revision = conn.execute(f'SELECT incarnation::text,revision,xmin::text FROM {projection.schema.REVISION} '
