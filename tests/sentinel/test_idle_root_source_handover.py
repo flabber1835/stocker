@@ -38,7 +38,8 @@ def test_idle_repairs_preserve_installed_source_and_every_prior_history():
                                '74017e27b0a3663e4c59051a7c2ba60f1197f3a4',
                                '9dfd52d1422b10e4a197a237bf6fd30b1853cd9d',
                                '86c41cb978477ae6c74070bcd85f90ce9bc15714',
-                               '9af3c93f7f7868cb870636ebce17a310b5749f53'}}
+                               '9af3c93f7f7868cb870636ebce17a310b5749f53',
+                               '64d530cc869d5760fbbbe2a1e94c866670cf4db8'}}
     assert len(retained) == 135 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained, sort_keys=True, separators=(',', ':')).encode()
     assert hashlib.sha256(raw).hexdigest() == '1735430038d68c27dcff58901e57ab5d55414b8feee1c4018a29b9d2ecc80b77'
@@ -87,7 +88,8 @@ def test_complete_close_repairs_keep_every_previous_inventory_and_economic_ident
                                '74017e27b0a3663e4c59051a7c2ba60f1197f3a4',
                                '9dfd52d1422b10e4a197a237bf6fd30b1853cd9d',
                                '86c41cb978477ae6c74070bcd85f90ce9bc15714',
-                               '9af3c93f7f7868cb870636ebce17a310b5749f53'}}
+                               '9af3c93f7f7868cb870636ebce17a310b5749f53',
+                               '64d530cc869d5760fbbbe2a1e94c866670cf4db8'}}
     assert len(retained) == 137 and profile['authority_effect'] == 'NONE'
     raw = json.dumps(retained,sort_keys=True,separators=(',',':')).encode()
     assert hashlib.sha256(raw).hexdigest() == '981952496c267ce82603b455026136b302f41c9382830139009cda80148a3a0d'

@@ -4,13 +4,14 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import inspect
 import textwrap
+from types import SimpleNamespace
 
 import psycopg
 from psycopg.pq import TransactionStatus
 import pytest
 
 from sentinel import operational_schema
-from sentinel.automation import parked_wait, schedule, store
+from sentinel.automation import parked_wait, schedule, service, store
 from sentinel.automation.model import CycleState, TickAction, StaleLeaderRefused
 from sentinel.feed import store as feed_store
 from tests.sentinel.test_automation_service import (
@@ -54,7 +55,37 @@ async def test_committed_kill_wakes_registered_socket_before_poll_timeout(parked
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('change', ['control_event', 'takeover', 'due', 'stop'])
+async def test_changed_preflight_guard_has_executable_falsifier(monkeypatch):
+    runtime = service_for(config())
+    now = datetime.now(timezone.utc)
+    due = now + timedelta(days=1)
+    obligation = runtime._schedule(now)
+    prior = parked_wait.Observation('cycle', now, ('prior-control-version',))
+    changed = replace(prior, versions=('committed-control-version',))
+    idle = parked_wait.ParkedWait.begin(prior, now=now, monotonic=0,
+                                       due=due, obligation=obligation)
+    cycle = SimpleNamespace(state=CycleState.WAITING_OPEN, execute_at=due)
+    args = dict(active=idle, waiting_cycle=cycle, permit=object(),
+                stop=asyncio.Event(), clock=lambda: now)
+    monkeypatch.setattr(parked_wait, 'observe', lambda *_, **__: changed)
+
+    def refuse_surrender(*_, **__):
+        pytest.fail('surrendered the live fence against a stale proof')
+
+    monkeypatch.setattr(store, 'park_lease', refuse_surrender)
+    assert not await runtime._wait_without_lease(object(), **args)
+
+    source = textwrap.dedent(inspect.getsource(service.AutomationService._wait_without_lease))
+    guard = 'or before.versions != active.head.versions'
+    assert source.count(guard) == 1
+    definitions = dict(vars(service))
+    exec(source.replace(guard, ''), definitions)
+    with pytest.raises(pytest.fail.Exception, match='surrendered the live fence'):
+        await definitions['_wait_without_lease'](runtime, object(), **args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['control_event', 'takeover', 'due', 'stop', 'authority_refresh'])
 async def test_released_wait_requires_new_fence_before_acting(parked_database, monkeypatch, change):
     conn = parked_database
     cfg = config()
@@ -91,6 +122,21 @@ async def test_released_wait_requires_new_fence_before_acting(parked_database, m
     released = []
     stop = asyncio.Event()
 
+    if change == 'authority_refresh':
+        # The live control hook persists an unchanged PASS after the outer
+        # scheduler bracket. Its physical version still changes.
+        store.record_authority_verdict(conn, verdict='PASS', detail='private qualified control',
+            holder_id=permit.holder_id, fence_token=permit.fence_token,
+            control_generation=permit.control_generation)
+        assert not await scheduler._wait_without_lease(conn, active=active,
+            waiting_cycle=prepared.cycle, permit=permit, clock=lambda: now, stop=stop)
+        same_permit, _ = store.require_leader_with_control(conn, permit)
+        assert same_permit.fence_token == permit.fence_token
+        refreshed = sample(conn, same_permit, now=now, maximum_clock_skew_seconds=5)
+        assert refreshed is not None and refreshed.versions != head.versions
+        active = parked_wait.ParkedWait.begin(refreshed, now=now, monotonic=0,
+            due=prepared.cycle.execute_at, obligation=scheduler._schedule(now))
+
     async def wake(awaitable, **_):
         nonlocal now
         awaitable.close()
@@ -122,7 +168,7 @@ async def test_released_wait_requires_new_fence_before_acting(parked_database, m
     assert await scheduler._wait_without_lease(conn, active=active, waiting_cycle=prepared.cycle,
         permit=permit, clock=lambda: now, stop=stop)
     assert len(released) == 1
-    if change == 'stop':
+    if change in {'stop', 'authority_refresh'}:
         row = conn.execute('SELECT state FROM sentinel_automation_service_instances WHERE instance_id=%s',
                            (permit.holder_id,)).fetchone()
         assert row == ('STOPPED',)

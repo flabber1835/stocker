@@ -2250,6 +2250,14 @@ class AutomationService:
         if (now < active.last_wall or now + timedelta(seconds=parked_wait.OBSERVATION_SECONDS)
                 >= business_due or self._schedule(now) != active.obligation):
             return False
+        # A successful authority hook may have rewritten the control row after
+        # the canonical tick. Keep this permit until a new tick proves the wait.
+        before = parked_wait.observe(conn, permit, now=now,
+            maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+        if (before is None or before.cycle_id != active.head.cycle_id
+                or before.versions != active.head.versions
+                or before.database_at < active.last_database):
+            return False
         if self.before_callback is not None:
             try:
                 self.before_callback()
@@ -2269,9 +2277,9 @@ class AutomationService:
             started = time.monotonic()
             head = parked_wait.observe(conn, released, now=now,
                 maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
-            if (head is None or head.cycle_id != active.head.cycle_id
-                    or head.versions[:-4] != active.head.versions[:-4]
-                    or head.database_at < active.last_database):
+            if (head is None or head.cycle_id != before.cycle_id
+                    or head.versions[:-4] != before.versions[:-4]
+                    or head.database_at < before.database_at):
                 return True
             observation = parked_wait.ParkedWait.begin(head, now=now, monotonic=started,
                 due=due, obligation=active.obligation)

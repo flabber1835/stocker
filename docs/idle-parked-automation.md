@@ -32,6 +32,13 @@ permit for each control generation, including on restart. Backed activation
 continues to observe a current leader and advancing heartbeat under its
 existing qualification gates, even when the process started before kill release.
 
+After the control and authority hooks finish, the worker re-observes the exact
+canonical scheduler proof under its current live fence before surrendering it.
+Even a repeated PASS can update the physical control row. A missing or changed
+witness keeps the live fence and lets the bounded active loop run a fresh tick.
+The independent post-release check compares against the immediate pre-release
+read so a concurrent commit at the handoff can still wake the worker.
+
 The initial implementation uses a bounded database observation every six
 seconds while parked. It samples control, full bounded control event versions,
 the exact current cycle lineage, global conflicting cycles and in-flight
