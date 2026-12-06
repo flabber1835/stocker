@@ -301,15 +301,17 @@ def test_expired_parked_progress_withdraws_only_the_paper_display_term(operation
     from sentinel.automation import store
 
     c, _, _ = operational
-    binding = replace(identity(), broker='alpaca')
+    binding = identity().model_copy(update={'broker': 'alpaca'})
     store.activate(c, binding=binding, actor='operator', reason='test activation')
     store.release_kill(c, expected_binding=binding, actor='operator', reason='test authority')
-    store.acquire_lease(c, holder_id='waiting', lease_seconds=120)
-    c.execute("UPDATE sentinel_automation_lease SET expires_at=TIMESTAMPTZ '1970-01-01 00:00:00+00'")
-    c.execute('INSERT INTO sentinel_automation_service_instances(instance_id,state,next_wake_at) '
-              "VALUES('waiting','PARKED',clock_timestamp()+interval '120 seconds') "
-              "ON CONFLICT (instance_id) DO UPDATE SET state='PARKED',next_wake_at=EXCLUDED.next_wake_at")
-    c.commit()
+    permit = store.acquire_lease(c, holder_id='waiting', lease_seconds=120)
+    store.record_authority_verdict(c, verdict='PASS', detail='private qualified control',
+        holder_id=permit.holder_id, fence_token=permit.fence_token,
+        control_generation=permit.control_generation)
+    store.register_instance(c, instance_id=permit.holder_id, state='WAITING')
+    due = c.execute("SELECT clock_timestamp()+interval '120 seconds'").fetchone()[0]
+    c.rollback()
+    assert store.park_lease(c, permit=permit, due=due) is not None
     parked = basis(c)
     assert parked['automation_lease'] is None
     term = parked['automation_parked']
