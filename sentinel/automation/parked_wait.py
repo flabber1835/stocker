@@ -1,7 +1,7 @@
 """Observe whether a previously verified PAPER waiting interval still exists."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 import psycopg
@@ -84,7 +84,7 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
                            FROM cycles ORDER BY cycle_id)::text,'UTF8')),
                        sha256(convert_to(ARRAY(SELECT ROW(seq,tableoid,xmin,ctid)::text
                            FROM events ORDER BY seq)::text,'UTF8')),
-                       l.acquired_at
+                       l.holder_id,l.fence_token,l.control_generation,l.acquired_at
                 FROM newest w CROSS JOIN sample_clock
                 CROSS JOIN pg_catalog.pg_control_system() s
                 JOIN pg_catalog.pg_database d ON d.datname=current_database()
@@ -136,21 +136,35 @@ class ParkedWait:
     monotonic_started: float
     due: datetime
     obligation: SessionSchedule
+    last_wall: datetime
+    last_monotonic: float
+    last_database: datetime
 
-    def current(self, *, head: Observation | None, now: datetime, monotonic: float,
-                obligation: SessionSchedule | None, maximum_clock_skew_seconds: int) -> bool:
+    @classmethod
+    def begin(cls, head: Observation, *, now: datetime, monotonic: float,
+              due: datetime, obligation: SessionSchedule) -> ParkedWait:
+        return cls(head, now, monotonic, due, obligation, now, monotonic, head.database_at)
+
+    def advance(self, *, head: Observation | None, now: datetime, monotonic: float,
+                obligation: SessionSchedule | None,
+                maximum_clock_skew_seconds: int) -> ParkedWait | None:
         wall_age = (now - self.wall_started).total_seconds()
         monotonic_age = monotonic - self.monotonic_started
-        return (
+        if not (
             head is not None
             and head.cycle_id == self.head.cycle_id
             and head.versions == self.head.versions
-            and self.head.database_at <= head.database_at < self.due
+            and self.last_database <= head.database_at < self.due
+            and now >= self.last_wall
+            and monotonic >= self.last_monotonic
             and 0 <= wall_age < SECONDS and 0 <= monotonic_age < SECONDS
             and abs(wall_age - monotonic_age) <= maximum_clock_skew_seconds
             and now < self.due
             and obligation == self.obligation
-        )
+        ):
+            return None
+        return replace(self, last_wall=now, last_monotonic=monotonic,
+                       last_database=head.database_at)
 
 
 def eligible_until(result: TickResult, *, now: datetime) -> datetime | None:

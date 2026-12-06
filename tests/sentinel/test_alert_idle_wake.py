@@ -186,6 +186,7 @@ async def test_dispatcher_wakes_for_a_committed_alert_without_rebuilding_quiet_h
     # supplies deterministic wake samples and clocks for retry/cadence checks.
     monkeypatch.setattr(alert_wake, 'sample', lambda *_args, **_kwargs:
                         _pulse(db_now, delivery_due=outbox_due[0]))
+    monkeypatch.setattr(alert_wake, 'delivery_due', lambda *_: outbox_due[0])
     monkeypatch.setattr(alert_service, 'time', SimpleNamespace(
         monotonic=lambda: ticks[0], time=time.time))
     monkeypatch.setattr(alert_service.SentinelConfig, 'from_env',
@@ -216,3 +217,58 @@ async def test_dispatcher_wakes_for_a_committed_alert_without_rebuilding_quiet_h
     assert observed == connects*2  # startup and the original eight-second check
     assert claims == connects     # only the newly committed outbox work
     assert sleeps == [2.0]*5
+
+
+@pytest.mark.parametrize('remove_due_resample', [False, True])
+@pytest.mark.asyncio
+async def test_commit_between_empty_probe_and_claim_is_deliverable_before_sleep(
+        installed_wake_schema, pg, monkeypatch, remove_due_resample):
+    writer = installed_wake_schema
+    committed = []
+    delivered = []
+    connect = store.connect
+
+    class Adapter:
+        def deliver(self, alert, _idempotency_key):
+            delivered.append(alert.alert_id)
+
+        def deliver_dispatcher_probe(self, *_args):
+            pass
+
+    def observe(reader, **_kwargs):
+        assert reader.info.backend_pid != writer.info.backend_pid
+        if not committed:
+            # The sender already sampled the empty outbox. The producer
+            # commits on its own connection before health observation returns.
+            committed.append(outbox.enqueue(writer, idempotency_key='during-health',
+                event_type='TEST', severity='CRITICAL', payload={}).alert_id)
+        return AutomationHealth(healthy=True, installed=True, operational_ready=False,
+                                enabled=False, policy_state='DISABLED')
+
+    async def stop_at_first_sleep(stop, _seconds):
+        stop.set()
+        assert committed and delivered == committed, 'durable critical alert waited through another sleep'
+
+    monkeypatch.setattr(alert_service.SentinelConfig, 'from_env',
+                        lambda: SimpleNamespace(database_url=pg.sync_dsn))
+    monkeypatch.setattr(alert_service, 'config_from_env', lambda: SimpleNamespace(
+        alert_max_attempts=8, alert_claim_seconds=30,
+        retry_base_seconds=1, retry_max_seconds=60))
+    monkeypatch.setattr(alert_service, 'WebhookAlertAdapter', lambda *_args, **_kwargs: Adapter())
+    monkeypatch.setattr(alert_service.feed_store, 'connect',
+                        lambda *_args, **_kwargs: connect(pg.sync_dsn))
+    monkeypatch.setattr(alert_service, 'read_health', observe)
+    monkeypatch.setattr(alert_service, '_sleep_or_stop', stop_at_first_sleep)
+    monkeypatch.setattr(outbox.NotificationHistoryRepair, 'run_if_due', lambda *_: None)
+    for key in ('ALPACA_API_KEY','ALPACA_SECRET_KEY','SENTINEL_ALERT_PROGRESS_FD',
+                'SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY','SENTINEL_WEB_PUSH_VAPID_PUBLIC_KEY',
+                'SENTINEL_WEB_PUSH_VAPID_SUBJECT'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('SENTINEL_AUTOMATION_ALERT_WEBHOOK_URL', 'https://alerts.example.test/wake')
+
+    if remove_due_resample:
+        monkeypatch.setattr(alert_wake, 'delivery_due', lambda *_: False)
+        with pytest.raises(AssertionError, match='durable critical alert waited'):
+            await alert_service.run()
+    else:
+        assert await alert_service.run() == 0

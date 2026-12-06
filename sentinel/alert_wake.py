@@ -7,13 +7,17 @@ from datetime import datetime
 import psycopg
 
 
-_PULSE_SQL = """
-WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now)
-SELECT n.now,
+_CLOCK = "WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now)"
+_DELIVERY_DUE = """
     EXISTS (SELECT 1 FROM sentinel_alert_outbox a
             WHERE a.state='PENDING' AND a.next_attempt_at<=n.now)
     OR EXISTS (SELECT 1 FROM sentinel_alert_outbox a
-               WHERE a.state='DELIVERING' AND a.delivery_expires_at<=n.now),
+               WHERE a.state='DELIVERING' AND a.delivery_expires_at<=n.now)
+"""
+_DUE_SQL = f"{_CLOCK} SELECT {_DELIVERY_DUE} FROM sampled n"
+_PULSE_SQL = f"""
+{_CLOCK}
+SELECT n.now,{_DELIVERY_DUE},
     c.generation,l.holder_id,l.fence_token,x.state,
     COALESCE(c.enabled AND NOT c.kill_switch_engaged AND c.authority_verdict='PASS'
       AND l.control_generation=c.generation AND l.expires_at>n.now
@@ -66,20 +70,32 @@ class Pulse:
     key: tuple[str | None, ...] | None
 
 
-def sample(conn, *, cycle_id: str | None) -> Pulse | None:
-    """One snapshot and no transaction retained. Failure restores full polling."""
+def _read_hint(conn, sql, params):
     if not isinstance(conn, psycopg.Connection):
         return None
     conn.autocommit = True
     try:
-        row = conn.execute(_PULSE_SQL, (cycle_id,)).fetchone()
+        return conn.execute(sql, params).fetchone()
     except psycopg.Error:
         # Optional wake hints must not block the independent delivery path.
         return None
     finally:
         if not conn.closed:
             conn.autocommit = False
+
+
+def sample(conn, *, cycle_id: str | None) -> Pulse | None:
+    """One snapshot and no transaction retained. Failure restores full polling."""
+    row = _read_hint(conn, _PULSE_SQL, (cycle_id,))
+    if row is None:
+        return None
     return Pulse(*row[:-1], tuple(row[-1]) if row[-1] is not None else None)
+
+
+def delivery_due(conn) -> bool | None:
+    """Recheck committed delivery work after an independent observation."""
+    row = _read_hint(conn, _DUE_SQL, ())
+    return None if row is None else row[0]
 
 
 @dataclass(frozen=True)

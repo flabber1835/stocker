@@ -638,12 +638,20 @@ class Publisher:
                     self.request_refresh()
                 elif result.get('outcome')=='SUPERSEDED':
                     delay=1
+                elif result.get('outcome')=='FAILED':
+                    self.request_refresh()
                 if result.get('outcome') in {'PUBLISHED','FAILED'}:
                     self.component_attempted.set()
             except Exception as exc:
                 _report_parent_deadline('COMPOSITION', exc, published_expiry)
-                composition.failure(self.owner_id,self.instance,exc)
-                self.component_attempted.set()
+                try:
+                    composition.failure(self.owner_id,self.instance,exc)
+                except Exception as recording_error:
+                    supervisor_io.report('operational composition failure could not be recorded: '
+                                         + type(recording_error).__name__)
+                finally:
+                    self.component_attempted.set()
+                    self.request_refresh()
             finally:
                 self.composition_busy.clear()
             self.composition_wake.wait(delay)

@@ -214,6 +214,47 @@ def test_waiting_for_a_prior_miss_loses_the_replacement_wake(monkeypatch, tmp_pa
         test_full_composition_wakes_fast_publication_even_before_a_miss(monkeypatch, tmp_path, 'PUBLISHED')
 
 
+@pytest.mark.parametrize('failure_path', ['child', 'parent_recorded', 'parent_recording_failed'])
+def test_composition_failure_wakes_fast_and_retries_after_ordinary_delay(monkeypatch, failure_path):
+    from sentinel.panel import composition
+
+    publisher = producer.Publisher('private', 'owner', runner=object(), wake_on_publication=True)
+    calls, waits, recorded, reports = [], [], [], []
+
+    def call(*_args, **_kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            if failure_path == 'child':
+                return {'outcome': 'FAILED', 'type': 'QueryCanceled'}
+            raise TimeoutError('private query')
+        return {'outcome': 'PUBLISHED', 'valid_until':
+                (datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat()}
+
+    def record(*_args):
+        recorded.append(True)
+        if failure_path == 'parent_recording_failed':
+            raise OSError('private filename')
+
+    def wait(delay):
+        waits.append((delay, publisher.publication_wake.is_set(),
+                      publisher.component_attempted.is_set()))
+        publisher.publication_wake.clear()
+        if len(waits) == 2:
+            publisher.stopped.set()
+
+    publisher.composition_worker = SimpleNamespace(start=lambda **_: None, call=call)
+    publisher.composition_wake = SimpleNamespace(clear=lambda: None, wait=wait)
+    monkeypatch.setattr(composition, 'failure', record)
+    monkeypatch.setattr(producer.supervisor_io, 'report', reports.append)
+    publisher.run_composition()
+    assert len(calls) == 2, 'composition did not retry after failure'
+    assert waits[0] == (producer.POLL_SECONDS, True, True)
+    assert waits[1][1:] == (True, True)
+    assert len(recorded) == int(failure_path != 'child')
+    assert reports == (['operational composition failure could not be recorded: OSError']
+                       if failure_path == 'parent_recording_failed' else [])
+
+
 @pytest.mark.parametrize('alive', [False, True])
 def test_shutdown_retains_existing_bounded_join(monkeypatch, tmp_path, alive):
     heartbeat = tmp_path/'heartbeat'

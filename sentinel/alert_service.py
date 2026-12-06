@@ -620,7 +620,12 @@ async def run() -> int:
 
                 # Only the existing fenced claim authorizes delivery. A
                 # missing wake hint retains the ordinary claim path.
-                if pulse is None or pulse.delivery_due or health_read_error is not None:
+                claim_due = pulse is None or pulse.delivery_due or health_read_error is not None
+                if not claim_due and health is not None:
+                    # A producer may have committed (or a claim may have
+                    # expired) since the sample that preceded health work.
+                    claim_due = alert_wake.delivery_due(conn) is not False
+                if claim_due:
                     result = await outbox.dispatch_once(
                         conn, adapter=adapter, holder_id=holder,
                         claim_seconds=automation.alert_claim_seconds,

@@ -2274,7 +2274,7 @@ class AutomationService:
                 try:
                     progress_started = time.monotonic()
                     progress_wake = now + timedelta(seconds=interval)
-                    if parked is not None:
+                    if parked is not None and now < parked.due:
                         progress_wake = min(progress_wake, parked.due)
                     idle_permit = self._record_main_progress(
                         conn, permit=idle_permit, state=TickAction.WAITING.value,
@@ -2283,16 +2283,22 @@ class AutomationService:
                         if idle_permit is not None and idle_until is not None else None)
                     head = None
                     obligation = None
+                    sampled_at = now
                     if (use_park and idle_permit is not None
                             and park_until is not None and now < park_until):
                         head = parked_wait.observe(conn, idle_permit, now=now,
                             maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
-                        if head is not None:
-                            obligation = self._schedule(now)
-                    in_park = parked is not None and parked.current(
-                        head=head, now=_utc(clock()), monotonic=time.monotonic(),
-                        obligation=obligation,
-                        maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                        sampled_at = _utc(clock())
+                        if sampled_at < now:
+                            head = None
+                        elif head is not None:
+                            obligation = self._schedule(sampled_at)
+                    if parked is not None:
+                        parked = parked.advance(
+                            head=head, now=sampled_at, monotonic=time.monotonic(),
+                            obligation=obligation,
+                            maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                    in_park = parked is not None
                     if in_park:
                         result = TickResult(action=TickAction.WAITING, permit=idle_permit)
                     else:
@@ -2310,17 +2316,19 @@ class AutomationService:
                             if (head is not None and park_until is not None
                                     and result.cycle is not None and result.permit is not None
                                     and result.cycle.cycle_id == head.cycle_id
-                                    and observed_at >= now
+                                    and observed_at >= sampled_at
                                     and obligation is not None
                                     and obligation == self._schedule(observed_at)):
                                 after = parked_wait.observe(conn, result.permit, now=observed_at,
                                     maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
-                                candidate = parked_wait.ParkedWait(
-                                    head, now, progress_started, park_until, obligation)
-                                if candidate.current(head=after, now=_utc(clock()),
-                                        monotonic=time.monotonic(), obligation=obligation,
-                                        maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds):
-                                    parked = candidate
+                                finished_at = _utc(clock())
+                                if finished_at >= observed_at:
+                                    candidate = parked_wait.ParkedWait.begin(head, now=now,
+                                        monotonic=progress_started, due=park_until,
+                                        obligation=obligation)
+                                    parked = candidate.advance(head=after, now=finished_at,
+                                        monotonic=time.monotonic(), obligation=self._schedule(finished_at),
+                                        maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
                 except BaseException as exc:                    # noqa: BLE001
                     if self.notify is not None:
                         await _resolve(self.notify(conn, exc))
@@ -2410,7 +2418,16 @@ class AutomationService:
                 conn.close()
             if stop.is_set() or (max_ticks is not None and ticks >= max_ticks):
                 break
-            await sleep(max(0.0, (wake - _utc(clock())).total_seconds()))
+            sleep_at = _utc(clock())
+            delay = max(0.0, (wake - sleep_at).total_seconds())
+            if use_park:
+                if sleep_at < now:
+                    parked = None
+                    park_until = idle_until = None
+                    delay = 0
+                else:
+                    delay = min(delay, interval)
+            await sleep(delay)
         return ticks
 
 

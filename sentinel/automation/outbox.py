@@ -847,17 +847,34 @@ def claim_next(
                 " delivery_expires_at=clock_timestamp()"
                 "   +(%s * INTERVAL '1 second'),"
                 " updated_at=clock_timestamp()"
-                " WHERE alert_id=%s RETURNING attempt_count",
+                f" WHERE alert_id=%s RETURNING {_ALERT_COLUMNS}",
                 (holder_id, claim_seconds, alert_id))
-            attempt = cur.fetchone()[0]
+            claimed = _record(cur.fetchone())
             _append_event(
-                cur, alert_id=alert_id, attempt=attempt, action="CLAIMED",
+                cur, alert_id=alert_id, attempt=claimed.attempt_count, action="CLAIMED",
                 holder_id=holder_id)
         conn.commit()
-        return load_alert(conn, alert_id)
+        # An ID-only read after commit could accidentally return a replacement
+        # owner's attempt if this worker outlived its original lease.
+        return claimed
     except BaseException:
         conn.rollback()
         raise
+
+
+def _require_live_attempt(conn, alert: AlertRecord, *, holder_id: str) -> None:
+    """Refuse stale transport regardless of the adapter's renewal strategy."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM sentinel_alert_outbox WHERE alert_id=%s"
+                " AND state='DELIVERING' AND delivery_holder=%s AND attempt_count=%s"
+                " AND delivery_expires_at>clock_timestamp()",
+                (alert.alert_id, holder_id, alert.attempt_count))
+            if cur.fetchone() is None:
+                raise AutomationRefused('alert delivery does not own the active claim')
+    finally:
+        conn.rollback()
 
 
 def renew_claim(conn, *, alert: AlertRecord, claim_seconds: int):
@@ -1000,6 +1017,7 @@ async def dispatch_once(
         conn, holder_id=holder_id, claim_seconds=claim_seconds)
     if alert is None:
         return DispatchResult(alert=None)
+    _require_live_attempt(conn, alert, holder_id=holder_id)
     try:
         fenced = getattr(adapter, 'deliver_fenced', None)
         result = (fenced(alert, alert.idempotency_key, claim_seconds=claim_seconds)

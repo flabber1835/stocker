@@ -27,6 +27,13 @@ generation, calendar obligation, source revision or database context,
 unsupported catalog shapes, lost connection, clock regression, and an
 expired or due observation return to the ordinary tick. A thirty-second
 absolute limit forces a new ordinary observation even when data is unchanged.
+Compare every accepted wall, database and monotonic sample to the previous
+accepted sample as well as to the initial observation. The initial clocks
+stay fixed for expiry. A backwards step between the final wake calculation
+and sleep cancels the park and starts another ordinary loop immediately.
+Retain the exact owner, fence token, generation and acquisition clock across
+both sides of the initiating tick. The next control-hook wake is still part
+of the scheduler's earliest-deadline calculation.
 The ordinary path handles every retry, adoption, transport, recovery,
 disabled or killed state, and fresh guarded callback. The parked path uses
 the same main-loop lease and instance pulse and retains the bounded control

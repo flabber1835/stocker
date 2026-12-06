@@ -5,10 +5,11 @@ from datetime import datetime, timedelta, timezone
 import inspect
 import textwrap
 
+import psycopg
 import pytest
 
 from sentinel import operational_ddl_epoch
-from sentinel.automation import parked_wait, store
+from sentinel.automation import parked_wait, schedule, store
 from sentinel.automation.model import CycleState, TickAction
 from sentinel.feed import store as feed_store
 from sentinel.panel import operational_schema
@@ -37,7 +38,7 @@ def parked_database(conn):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['stable', 'cycle', 'history', 'unknown', 'kill',
-                                    'due', 'clock', 'expiry'])
+                                    'due', 'clock', 'expiry', 'hook', 'hook_clock', 'connection'])
 async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         parked_database, pg, monkeypatch, change):
     conn = parked_database
@@ -75,6 +76,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     tick_outcomes = []
     progress = []
     hooks = []
+    lost_connection = False
 
     async def tick(connection, **kwargs):
         result = await real_tick(connection, **kwargs)
@@ -89,12 +91,21 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         return result
 
     async def control_wake(connection):
+        nonlocal now
         hooks.append(len(progress))
+        if len(hooks) == 3 and change in {'hook', 'hook_clock'}:
+            due = now + timedelta(seconds=.25)
+            if change == 'hook_clock':
+                now -= timedelta(seconds=1)
+            return due
 
     async def sleep(seconds):
         nonlocal now
         assert seconds >= 0
         if len(hooks) != 3:
+            return
+        if change == 'connection' and lost_connection:
+            assert seconds == min(cfg.heartbeat_seconds, cfg.control_poll_seconds)
             return
         assert len(tick_outcomes) == 2, 'third wake did not park'
         assert hooks[2] - hooks[1] == 2, 'parked iteration performed an extra pre-hook pulse'
@@ -117,29 +128,120 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             now -= timedelta(seconds=1)
         elif change == 'expiry':
             now += timedelta(seconds=parked_wait.SECONDS)
+        elif change == 'hook':
+            assert seconds == .25
+        elif change == 'hook_clock':
+            assert seconds == 0
         conn.commit()
 
     monkeypatch.setattr(runtime, 'tick', tick)
     monkeypatch.setattr(store, 'heartbeat_lease', pulse)
-    assert await runtime.run(lambda: feed_store.connect(pg.sync_dsn), stop=asyncio.Event(),
+
+    def connect():
+        nonlocal lost_connection
+        if change == 'connection' and len(hooks) == 3 and not lost_connection:
+            lost_connection = True
+            raise psycopg.OperationalError('connection refused')
+        return feed_store.connect(pg.sync_dsn)
+
+    assert await runtime.run(connect, stop=asyncio.Event(),
             clock=lambda: now, sleep=sleep, control_wake=control_wake,
             park_verified_waits=True, max_ticks=4) == 4
     assert len(hooks) == 4
-    assert len(tick_outcomes) == (2 if change == 'stable' else 3)
+    assert len(tick_outcomes) == (2 if change in {'stable', 'hook'} else 3)
     if change == 'kill':
         assert tick_outcomes[-1] is TickAction.INERT
+    if change == 'connection':
+        assert lost_connection
     assert transported == ([cycle_id] if change == 'due' else [])
     assert set(progress) == {prepared.permit.fence_token}
 
 
 @pytest.mark.asyncio
 async def test_native_cycle_version_guard_has_executed_falsifier(parked_database, pg, monkeypatch):
-    source = textwrap.dedent(inspect.getsource(parked_wait.ParkedWait.current))
+    source = textwrap.dedent(inspect.getsource(parked_wait.ParkedWait.advance))
     guard = 'and head.versions == self.head.versions'
     assert source.count(guard) == 1
     definitions = dict(vars(parked_wait))
     exec(source.replace(guard, ''), definitions)
-    monkeypatch.setattr(parked_wait.ParkedWait, 'current', definitions['current'])
+    monkeypatch.setattr(parked_wait.ParkedWait, 'advance', definitions['advance'])
     with pytest.raises(AssertionError):
         await test_parked_worker_keeps_control_and_resumes_for_real_work(
             parked_database, pg, monkeypatch, 'cycle')
+
+
+def _assert_parked_clock_cannot_regress_above_the_initial_anchor(clock):
+    start = THURSDAY_BEFORE_OPEN
+    obligation = schedule.for_clock(start, config())
+    head = parked_wait.Observation('private-cycle', start, ())
+    parked = parked_wait.ParkedWait.begin(head, now=start, monotonic=100,
+        due=obligation.execute_at, obligation=obligation)
+    accepted_at = start + timedelta(seconds=6)
+    parked = parked.advance(head=replace(head, database_at=accepted_at),
+        now=accepted_at, monotonic=106, obligation=obligation, maximum_clock_skew_seconds=5)
+    assert parked is not None
+    later = start + timedelta(seconds=7)
+    regression = start + timedelta(seconds=4)
+    assert parked.advance(
+        head=replace(head, database_at=regression if clock == 'database' else later),
+        now=regression if clock == 'host' else later,
+        monotonic=104 if clock == 'monotonic' else 107,
+        obligation=obligation, maximum_clock_skew_seconds=5) is None
+
+
+@pytest.mark.parametrize(('clock', 'guard'), [
+    ('host', 'and now >= self.last_wall'),
+    ('database', 'self.last_database <= '),
+    ('monotonic', 'and monotonic >= self.last_monotonic'),
+])
+def test_each_parked_clock_rejects_regression_and_has_its_own_falsifier(monkeypatch, clock, guard):
+    _assert_parked_clock_cannot_regress_above_the_initial_anchor(clock)
+    source = textwrap.dedent(inspect.getsource(parked_wait.ParkedWait.advance))
+    assert source.count(guard) == 1
+    definitions = dict(vars(parked_wait))
+    exec(source.replace(guard, ''), definitions)
+    monkeypatch.setattr(parked_wait.ParkedWait, 'advance', definitions['advance'])
+    with pytest.raises(AssertionError):
+        _assert_parked_clock_cannot_regress_above_the_initial_anchor(clock)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('remove_fence_identity', [False, True])
+async def test_exact_fence_change_cannot_reuse_bracketed_scheduler_proof(
+        parked_database, monkeypatch, remove_fence_identity):
+    conn = parked_database
+    cfg = config()
+    expected = binding(cfg).model_copy(update={'broker': 'alpaca'})
+    store.activate(conn, binding=expected, actor='operator', reason='park test')
+    store.release_kill(conn, expected_binding=expected, actor='operator', reason='park test')
+    runtime = service_for(cfg)
+    for _ in range(4):
+        prepared = await runtime.tick(conn, now=THURSDAY_BEFORE_OPEN)
+    assert prepared.cycle.state is CycleState.WAITING_OPEN
+    if remove_fence_identity:
+        source = textwrap.dedent(inspect.getsource(parked_wait.observe))
+        guard = 'l.holder_id,l.fence_token,l.control_generation,l.acquired_at'
+        assert source.count(guard) == 1
+        definitions = dict(vars(parked_wait))
+        exec(source.replace(guard, 'l.acquired_at'), definitions)
+        monkeypatch.setattr(parked_wait, 'observe', definitions['observe'])
+    now = datetime.now(timezone.utc)
+    permit = prepared.permit
+    before = parked_wait.observe(conn, permit, now=now, maximum_clock_skew_seconds=5)
+    # A changed fence with the same holder, generation and acquired_at must
+    # invalidate the retained scheduler observation independently of those fields.
+    conn.execute('UPDATE sentinel_automation_lease SET fence_token=fence_token+1 WHERE id=1')
+    conn.commit()
+    changed = permit.model_copy(update={'fence_token': permit.fence_token+1})
+    assert parked_wait.observe(conn, permit, now=now, maximum_clock_skew_seconds=5) is None
+    after = parked_wait.observe(conn, changed, now=now, maximum_clock_skew_seconds=5)
+    assert before is not None and after is not None
+    obligation = schedule.for_clock(THURSDAY_BEFORE_OPEN, cfg)
+    candidate = parked_wait.ParkedWait.begin(before, now=now, monotonic=100,
+        due=now+timedelta(minutes=1), obligation=obligation)
+    result = candidate.advance(head=after, now=now, monotonic=100,
+        obligation=obligation, maximum_clock_skew_seconds=5)
+    if remove_fence_identity:
+        assert result is not None, 'the missing guard did not expose permit turnover'
+    else:
+        assert result is None

@@ -18,6 +18,27 @@ bounded batch and independent interval. Check for previously removed test
 devices at that maintenance interval. Direct device cancellation and delivery
 fencing retain their current paths.
 
+A full health observation may take long enough for another connection to
+commit urgent work or for a claim to expire. Its earlier empty outbox sample
+cannot authorize skipping the post-observation claim. Read the due predicate
+again after a full observation that began with an empty sample. An unavailable
+due read still calls the original claim. The quiet path, with no intervening
+full observation, needs one sample. Qualify the interleaving with two database
+connections, enqueueing a critical alert from the producer inside the sender's
+health observation, and require delivery before its next sleep.
+
+The delivery claimant takes its complete attempt identity from the claiming
+update and returns it only after commit. Reading the alert again by ID after
+that commit could return a successor's attempt if the old claimant slept
+through expiry. Immediately before invoking an adapter, read the exact holder,
+attempt and live deadline in PostgreSQL and end that short transaction. A
+refused or ambiguous claim produces no transport call and no result write.
+This check leaves the retry horizon and recipient fencing intact. Network
+acceptance without a durable result still uses the same provider idempotency
+key and the existing expired-claim recovery. Qualify reclaim between commit
+and return, including the same holder with a higher attempt, and commit with
+a lost response followed by expiry and recovery.
+
 While a canonical observation shows a healthy, resolved, inactive scheduler,
 use a small current witness to decide whether the next poll needs the full
 notification health observer. Bracket the canonical observation with the same
