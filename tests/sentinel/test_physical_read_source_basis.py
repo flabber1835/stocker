@@ -293,6 +293,45 @@ def test_other_modules_never_gain_physical_mapping():
     assert basis.contribution('sentinel.core.input_domains',raw)==hashlib.sha256(raw).hexdigest()
 
 
+def test_portal_adapter_preserves_only_exact_historical_read_dependency(monkeypatch):
+    root = Path(basis.__file__).parent
+    old = 'a9e400c4ab304a8a2597c547e34b7b9e88e5862588fd7eeabe4d387e60523980'
+    assert basis._read_matches(root, 'feed/store.py', old)
+    assert not basis._read_matches(root, 'feed/store.py', '0'*64)
+    read = Path.read_bytes
+    target = root/'feed/store.py'
+    monkeypatch.setattr(Path, 'read_bytes', lambda path:
+        read(path)+b'\n# unknown adapter edit\n' if path == target else read(path))
+    assert not basis._read_matches(root, 'feed/store.py', old)
+
+
+def test_portal_adapter_preserves_every_existing_store_byte_and_contribution():
+    from sentinel.feed import store
+    raw = Path(store.__file__).read_bytes()
+    start = raw.index(b'class PortalCapacityExceeded(RuntimeError):\n')
+    end = raw.index(b'@contextmanager\ndef streaming_cursor(', start)
+    before = raw[:start]+raw[end:]
+    current = b'return _bounded_portals(psycopg.connect(dsn, **kwargs))'
+    previous = b'return psycopg.connect(dsn, **kwargs)'
+    capacity = b'    except PortalCapacityExceeded:\n        raise\n'
+    assert before.count(current) == before.count(capacity) == 1
+    before = before.replace(current, previous, 1).replace(capacity, b'', 1)
+    assert hashlib.sha256(before).hexdigest() == basis.PORTAL_STORE_BASELINE_SHA256
+    assert basis.contribution(basis.PORTAL_STORE_MODULE, raw) == basis.PORTAL_STORE_BASELINE_SHA256
+    unknown = raw.replace(b'cur.itersize = batch', b'cur.itersize = batch * 2', 1)
+    assert unknown != raw
+    assert basis.contribution(basis.PORTAL_STORE_MODULE, unknown) == hashlib.sha256(unknown).hexdigest()
+
+
+def test_removing_portal_store_byte_guard_has_a_falsifier(monkeypatch):
+    original = basis.contribution
+    monkeypatch.setattr(basis, 'contribution', lambda module, raw:
+        basis.PORTAL_STORE_BASELINE_SHA256 if module == basis.PORTAL_STORE_MODULE
+        else original(module, raw))
+    with pytest.raises(AssertionError):
+        test_portal_adapter_preserves_every_existing_store_byte_and_contribution()
+
+
 def test_unsealed_mapping_cannot_retain_the_current_strategy(monkeypatch):
     current_strategy = digest(production_strategy()[1])
     assert current_strategy != CURRENT_STRATEGY

@@ -20,7 +20,7 @@
       "before": "a88e70b2e84cd763813114a7f25d35d966ac0d1a3c1c3c27f3afc5d46a81104a"
     }
   },
-  "module_sha256": "a85e92092f21b9f7df5ae95e2b1d437d5c85464e813fab318dd3ba96e0af8332",
+  "module_sha256": "202ce198e6240bc40d3d0c7c27a61771c078d24b5e348c179c356b26bbf3ec2f",
   "read_contract_sha256": "ac6a4c2b407f9f437b837c394fa1e25fdc3b5dd0849edaed9c2c4ed460567c01",
   "schema": "sentinel.physical-read-source-transition/2"
 }

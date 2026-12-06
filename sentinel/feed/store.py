@@ -145,7 +145,7 @@ def connect(dsn: str, *, connect_timeout: int | None = None,
         if statement_timeout_ms is not None:
             kwargs["options"] = (
                 f"-c statement_timeout={int(statement_timeout_ms)}")
-        return psycopg.connect(dsn, **kwargs)
+        return _bounded_portals(psycopg.connect(dsn, **kwargs))
     except ModuleNotFoundError:
         import psycopg2                  # noqa: PLC0415
         kwargs = {}
@@ -271,6 +271,71 @@ def _assert_corpus_locked(conn) -> None:
             "session's data_version describes.")
 
 
+class PortalCapacityExceeded(RuntimeError):
+    pass
+
+
+def _bounded_portals(conn):
+    """Bound automatically generated portal names across all feed readers.
+
+    Names live in one connection, so closed slots can be reused without a
+    process-global connection registry. Preserve explicitly named caller portals
+    and custom cursor factories. In particular, preserve server-side streaming.
+    """
+    import re
+    from threading import Lock
+    import psycopg
+
+    if (not isinstance(conn, psycopg.Connection)
+            or conn.server_cursor_factory is not psycopg.ServerCursor):
+        return conn
+    active, lock = {}, Lock()
+    generated = re.compile(r'(?:sentinel_stream_|snapshot_|shadow_status_)[a-f0-9]{32}\Z')
+
+    class Portal(psycopg.ServerCursor):
+        def __init__(self, *args, _sentinel_token, **kwargs):
+            self._sentinel_token = _sentinel_token
+            self._sentinel_quarantined = False
+            super().__init__(*args, **kwargs)
+
+        def close(self):
+            safe = (psycopg.pq.TransactionStatus.IDLE, psycopg.pq.TransactionStatus.INTRANS)
+            if self.withhold and self.connection.info.transaction_status not in safe:
+                self._sentinel_quarantined = True
+            try:
+                super().close()
+            finally:
+                # A local close in an aborted transaction can leave a HOLD
+                # portal alive. Retain that reservation until connection close.
+                if self.withhold and self.connection.info.transaction_status not in safe:
+                    self._sentinel_quarantined = True
+                if self.closed and not self._sentinel_quarantined:
+                    with lock:
+                        if active.get(self.name) is self._sentinel_token:
+                            del active[self.name]
+
+    def factory(connection, name, *args, **kwargs):
+        if not generated.fullmatch(name):
+            return psycopg.ServerCursor(connection, name, *args, **kwargs)
+        with lock:
+            slot = next((f'sentinel_read_{index}' for index in range(32)
+                         if f'sentinel_read_{index}' not in active), None)
+            if slot is None:
+                raise PortalCapacityExceeded('server-side read portal capacity exhausted')
+            token = object()
+            active[slot] = token
+        try:
+            return Portal(connection, slot, *args, _sentinel_token=token, **kwargs)
+        except BaseException:
+            with lock:
+                if active.get(slot) is token:
+                    del active[slot]
+            raise
+
+    conn.server_cursor_factory = factory
+    return conn
+
+
 @contextmanager
 def streaming_cursor(conn, sql: str, params=(), *, batch: int = 5000,
                      withhold: bool = False):
@@ -306,6 +371,8 @@ def streaming_cursor(conn, sql: str, params=(), *, batch: int = 5000,
     try:
         cur = conn.cursor(name=name, withhold=withhold)
         cur.itersize = batch
+    except PortalCapacityExceeded:
+        raise
     except Exception:                                         # noqa: BLE001
         cur = conn.cursor()
     try:

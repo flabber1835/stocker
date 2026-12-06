@@ -334,6 +334,9 @@ class TestTheRowsThatMatter:
         class Connection:
             closed = False
 
+            def rollback(self):
+                pass
+
             def close(self):
                 self.closed = True
 
@@ -1619,6 +1622,9 @@ class TestReviewedDualAuthority:
             def close(self):
                 self.closed = True
 
+            def rollback(self):
+                pass
+
         conn = Conn()
         monkeypatch.setenv("SENTINEL_SHADOW_OBSERVATION_ID", "primary")
         monkeypatch.setenv("SENTINEL_SHADOW_STARTING_CASH", "100000")
@@ -1899,6 +1905,9 @@ class TestReviewedDualAuthority:
         class Conn:
             def close(self):
                 self.closed = True
+
+            def rollback(self):
+                pass
 
         conn = Conn()
         monkeypatch.setenv("SENTINEL_SHADOW_OBSERVATION_ID", "primary")

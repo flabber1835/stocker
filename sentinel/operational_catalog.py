@@ -131,6 +131,17 @@ def _catalog():
 
 
 def require_extension(conn, module_name, *, allow_absent=False):
+    try:
+        from sentinel.panel import catalog_proof
+    except ModuleNotFoundError as exc:
+        if exc.name != 'psycopg':
+            raise
+        return _require_extension(conn, module_name, allow_absent=allow_absent)
+
+    return catalog_proof.require(conn, module_name, allow_absent=allow_absent)
+
+
+def _require_extension(conn, module_name, *, allow_absent=False):
     """Reject any missing, additional, disabled or semantically changed object."""
     module = importlib.import_module(module_name)
     tables = sorted(set(module.extension_tables) | set(getattr(module, 'extension_views', ())))

@@ -33,7 +33,7 @@ def test_warm_projection_reduces_native_catalog_work_across_writes(conn, monkeyp
     monkeypatch.setattr(psycopg.Connection, 'execute', record)
     begin(conn)
     with monkeypatch.context() as m:
-        m.setattr(catalog_proof, 'require', operational_catalog.require_extension)
+        m.setattr(catalog_proof, 'require', operational_catalog._require_extension)
         cold = display_checks(conn)
     baseline = queries.copy()
     conn.rollback()
@@ -61,6 +61,77 @@ def test_warm_projection_reduces_native_catalog_work_across_writes(conn, monkeyp
     print(f'catalog baseline={len(baseline)} statements/{previous} buffers '
           f'warm={len(warm)} statements/{current} buffers')
     assert current < previous
+
+
+@pytest.mark.parametrize('component', [
+    'sentinel.mirror_schema', 'sentinel.execution.evidence_schema',
+    'sentinel.feed.generation_admission', 'sentinel.panel.review_schema',
+    'sentinel.automation.notification_completion', 'sentinel.checkpoint_lineage_access',
+    'sentinel.panel.revision_commit',
+])
+def test_other_pinned_readers_reuse_only_complete_native_witnesses(conn, monkeypatch, component):
+    operational_schema.install_quiescent(conn)
+    if component == 'sentinel.panel.review_schema':
+        from sentinel.panel import review_schema
+        review_schema.install_quiescent(conn)
+    conn.commit()
+    full = operational_catalog._require_extension
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return full(*args, **kwargs)
+    monkeypatch.setattr(operational_catalog, '_require_extension', counted)
+    for _ in range(3):
+        begin(conn)
+        assert operational_catalog.require_extension(conn, component)
+        conn.rollback()
+    assert calls == [component]
+    # A changed native trigger must force full comparison, even with no epoch
+    # bump from DROP. Index-only components are covered by their index witness.
+    import importlib
+    module = importlib.import_module(component)
+    table, trigger = sorted(operational_catalog._pairs(module))[0]
+    conn.execute(psycopg.sql.SQL('DROP TRIGGER {} ON {}').format(
+        psycopg.sql.Identifier(trigger), psycopg.sql.Identifier(table)))
+    conn.commit()
+    begin(conn)
+    with pytest.raises(operational_catalog.OperationalCatalogRefused, match='CATALOG_CHANGED'):
+        operational_catalog.require_extension(conn, component)
+    assert calls == [component, component]
+
+
+def test_checkpoint_index_change_without_audit_epoch_invalidates_proof(conn):
+    from sentinel import checkpoint_lineage_access as access
+    operational_schema.install_quiescent(conn)
+    conn.commit()
+    begin(conn)
+    operational_catalog.require_extension(conn, access.__name__)
+    conn.rollback()
+    conn.execute('ALTER EVENT TRIGGER sentinel_operational_evidence_ddl_changed DISABLE')
+    conn.execute(psycopg.sql.SQL('DROP INDEX {}').format(psycopg.sql.Identifier(access.INDEX)))
+    conn.execute('ALTER EVENT TRIGGER sentinel_operational_evidence_ddl_changed ENABLE')
+    conn.commit()
+    begin(conn)
+    with pytest.raises(operational_catalog.OperationalCatalogRefused):
+        operational_catalog.require_extension(conn, access.__name__)
+
+
+def test_display_reads_end_snapshots_and_remain_read_only(conn, monkeypatch):
+    from sentinel.feed import store
+    conn.commit()
+    with monkeypatch.context() as patch:
+        patch.setattr(store, 'connect', lambda *_: conn)
+        display = sources._display_connect(conn.info.dsn)
+    def observe(current):
+        return current.execute("SELECT current_setting('transaction_isolation'),"
+            "current_setting('transaction_read_only')").fetchone()
+    assert sources._read(display, observe, 2000) == (('repeatable read', 'on'), None)
+    assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    def write(current):
+        current.execute('CREATE TABLE display_must_not_write(id int)')
+    value, error = sources._read(display, write, 2000)
+    assert value is None and 'ReadOnlySqlTransaction' in error
+    assert sources._read(display, lambda c: c.execute('SELECT 1').fetchone(), 2000) == ((1,), None)
 
 
 def test_disabled_audit_and_dropped_source_guard_never_reuse_proof(conn):
@@ -105,7 +176,7 @@ def test_absolute_lifetime_and_mutable_priority_remain_independent(conn, monkeyp
     wall = time.time()
     monkeypatch.setattr(catalog_proof.time, 'monotonic', lambda: now)
     monkeypatch.setattr(catalog_proof.time, 'time', lambda: wall)
-    full = operational_catalog.require_extension
+    full = operational_catalog._require_extension
     calls = []
 
     def count(*args, **kwargs):
@@ -113,7 +184,7 @@ def test_absolute_lifetime_and_mutable_priority_remain_independent(conn, monkeyp
             calls.append(1)
         return full(*args, **kwargs)
 
-    monkeypatch.setattr(operational_catalog, 'require_extension', count)
+    monkeypatch.setattr(operational_catalog, '_require_extension', count)
     begin(conn)
     read_projection._require_display_schema(conn)
     now += catalog_proof._SECONDS - 1
@@ -174,12 +245,12 @@ def test_structural_comparison_remains_available_to_restricted_reader(conn, monk
             with pytest.raises(operational_catalog.OperationalCatalogRefused, match='CATALOG_CHANGED'):
                 read_projection._require_display_schema(conn)
         refuses()
-        full = operational_catalog.require_extension
+        full = operational_catalog._require_extension
         def omitted(current, name, **kwargs):
             if name == 'sentinel.panel.revision_commit':
                 return True
             return full(current, name, **kwargs)
-        monkeypatch.setattr(operational_catalog, 'require_extension', omitted)
+        monkeypatch.setattr(operational_catalog, '_require_extension', omitted)
         with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
             refuses()
 
