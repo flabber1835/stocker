@@ -39,6 +39,21 @@ key and the existing expired-claim recovery. Qualify reclaim between commit
 and return, including the same holder with a higher attempt, and commit with
 a lost response followed by expiry and recovery.
 
+A leadership episode is cleared only if the final recovery sample still
+belongs to the current generation, lease holder and fence. Evaluate that
+condition and the original sample expiry inside the cursor's closing UPDATE,
+using one PostgreSQL snapshot and one current clock sample. The cursor is
+already locked. The check acquires no control, lease or instance row locks and
+calls no writer. A mismatched or expired sample breaks continuity without
+clearing the durable incident. Qualify an intervening generation change on a
+separate connection while the original healthy sample is still within expiry.
+
+The existing process supervisor still bounds a stalled dispatcher. A remote
+half-open TCP session can wait for the supervisor because server statement
+timeout begins when PostgreSQL receives the query. Ordinary closed sessions
+are discarded and retried on the configured poll interval. The local release
+keeps the current transport and watchdog configuration.
+
 While a canonical observation shows a healthy, resolved, inactive scheduler,
 use a small current witness to decide whether the next poll needs the full
 notification health observer. Bracket the canonical observation with the same

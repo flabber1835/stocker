@@ -66,6 +66,23 @@ def _recover_for(connection, clock, seconds, health=None, **kwargs):
         _observe(connection, health, **kwargs)
 
 
+def _current_leader(connection):
+    connection.execute("UPDATE sentinel_automation_control SET enabled=TRUE,"
+                       " kill_switch_engaged=FALSE,generation=7,authority_verdict='PASS',"
+                       " deployment_id='local',broker='paper',broker_account_id='local',"
+                       " takeover_epoch=1,certificate_sha256=repeat('a',64),"
+                       " rollout_mode='LOCAL',rollout_version=1,config_sha256=repeat('b',64)")
+    expiry = connection.execute("UPDATE sentinel_automation_lease SET holder_id='current-worker',"
+                                " fence_token=13,control_generation=7,acquired_at=clock_timestamp(),"
+                                " heartbeat_at=clock_timestamp(),"
+                                " expires_at=clock_timestamp()+interval '10 minutes'"
+                                " RETURNING expires_at").fetchone()[0]
+    connection.execute("INSERT INTO sentinel_automation_service_instances(instance_id,state)"
+                       " VALUES('current-worker','WAITING')")
+    connection.commit()
+    return expiry
+
+
 def test_healthy_idle_polls_do_not_rewrite_empty_cursor(conn):
     statement = 'SELECT xmin::text,ctid::text FROM sentinel_alert_health_cursor WHERE id=1'
     before = conn.execute(statement).fetchone()
@@ -110,6 +127,7 @@ def test_brief_recovery_and_unknown_observation_do_not_rearm(
 
 def test_sixty_seconds_of_same_fresh_leader_rearms_without_acknowledgement(
         conn, pg, observed_clock):
+    expires = _current_leader(conn)
     first = _observe(conn, _red())
     _recover_for(conn, observed_clock, 50)
     observed_clock[0] += timedelta(seconds=9, microseconds=999999)
@@ -117,7 +135,7 @@ def test_sixty_seconds_of_same_fresh_leader_rearms_without_acknowledgement(
     assert _cursor(conn)[0] is not None  # 59.999999 seconds is still recovering.
     with store.connect(pg.sync_dsn) as restarted:
         observed_clock[0] += timedelta(microseconds=1)
-        _observe(restarted, _green())
+        _observe(restarted, _green(database_now=observed_clock[0], leader_expires_at=expires))
         assert _cursor(restarted)[0] is None
         recurrence = _observe(restarted, _red(policy_state="WAITING_FOR_LEADER"))
     assert recurrence.alert_id != first.alert_id
@@ -167,11 +185,47 @@ def test_recovery_requires_continuous_current_holder_evidence(
 
 
 def test_configured_slow_poll_has_bounded_recovery_gap(conn, observed_clock):
+    expires = _current_leader(conn)
     _observe(conn, _red())
     _observe(conn, _green(), maximum_observation_gap_seconds=120)
     observed_clock[0] += timedelta(seconds=60)
-    _observe(conn, _green(), maximum_observation_gap_seconds=120)
+    _observe(conn, _green(database_now=observed_clock[0], leader_expires_at=expires),
+             maximum_observation_gap_seconds=120)
     assert _cursor(conn)[0] is None
+
+
+@pytest.mark.parametrize('remove_current_owner_check', [False, True])
+def test_generation_change_before_commit_cannot_close_old_recovery(
+        conn, pg, observed_clock, monkeypatch, remove_current_owner_check):
+    expires = _current_leader(conn)
+    first = _observe(conn, _red())
+    _recover_for(conn, observed_clock, 50)
+    observed_clock[0] += timedelta(seconds=10)
+    final_sample = _green(database_now=observed_clock[0], leader_expires_at=expires)
+
+    with store.connect(pg.sync_dsn) as successor:
+        successor.execute("UPDATE sentinel_automation_control SET generation=8")
+        successor.commit()
+
+    if remove_current_owner_check:
+        def unchecked(connection, _health):
+            connection.execute("UPDATE sentinel_alert_health_cursor SET active_identity=NULL WHERE id=1")
+            return True
+
+        monkeypatch.setattr(alert_service, '_clear_current_leadership_episode', unchecked)
+
+    def assert_episode_retained():
+        _observe(conn, final_sample)
+        episode, occurrence = _cursor(conn)
+        assert episode is not None, 'stale sample closed the leadership episode'
+        assert occurrence == 1 and episode['recovery'] is None
+        assert _observe(conn, _red()).alert_id == first.alert_id
+
+    if remove_current_owner_check:
+        with pytest.raises(AssertionError, match='stale sample closed'):
+            assert_episode_retained()
+    else:
+        assert_episode_retained()
 
 
 def test_lock_delay_cannot_turn_expired_health_into_recovery(conn, observed_clock):

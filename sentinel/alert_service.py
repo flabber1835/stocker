@@ -266,6 +266,29 @@ def _retain_leadership_episode(conn, *, episode, occurrence):
     return retained
 
 
+def _clear_current_leadership_episode(conn, health) -> bool:
+    # The cursor is already locked. Read current leadership through MVCC in
+    # the closing statement, without taking automation writer row locks.
+    cursor = conn.execute("""
+        WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now)
+        UPDATE sentinel_alert_health_cursor SET active_identity=NULL WHERE id=1
+        AND EXISTS (
+            SELECT 1 FROM sampled n
+            JOIN sentinel_automation_control c ON c.id=1
+            JOIN sentinel_automation_lease l ON l.id=1 AND l.control_generation=c.generation
+            JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+            WHERE c.enabled AND NOT c.kill_switch_engaged AND c.authority_verdict='PASS'
+                AND c.generation=%s AND l.holder_id=%s AND l.fence_token=%s
+                AND n.now>=%s AND n.now<%s AND n.now<l.expires_at
+                AND i.heartbeat_at BETWEEN n.now-GREATEST(interval '1 second',
+                    l.expires_at-l.heartbeat_at) AND n.now
+                AND (right(i.state,9)<>'_CALLBACK'
+                     OR (i.callback_started_at<=n.now AND n.now<i.callback_deadline_at)))
+        """, (health.control_generation, health.leader_holder, health.fencing_token,
+              health.database_now, health.leader_expires_at))
+    return cursor.rowcount == 1
+
+
 def _observe_health_recovery(conn, *, health, maximum_observation_gap_seconds,
                              reset_only=False, observation_interrupted=False):
     raw, _occurrence, cursor_now = _health_cursor(conn)
@@ -304,14 +327,14 @@ def _observe_health_recovery(conn, *, health, maximum_observation_gap_seconds,
         else:
             continuous = False
         if continuous and (now - started).total_seconds() >= _LEADERSHIP_RECOVERY_SECONDS:
-            conn.execute(
-                "UPDATE sentinel_alert_health_cursor SET active_identity=NULL WHERE id=1")
-            conn.commit()
-            return
-        recovery = {
-            "started_at": previous["started_at"] if continuous else now.isoformat(),
-            "last_observed_at": now.isoformat(), "holder": holder, "fence": fence,
-        }
+            if _clear_current_leadership_episode(conn, health):
+                conn.commit()
+                return
+        else:
+            recovery = {
+                "started_at": previous["started_at"] if continuous else now.isoformat(),
+                "last_observed_at": now.isoformat(), "holder": holder, "fence": fence,
+            }
     episode["recovery"] = recovery
     conn.execute(
         "UPDATE sentinel_alert_health_cursor SET active_identity=%s WHERE id=1",
