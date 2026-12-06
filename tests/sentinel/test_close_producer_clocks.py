@@ -263,6 +263,7 @@ def test_real_database_offset_timestamps_enter_signed_rows_in_utc(db, monkeypatc
     def exchange_connection(*args, **kwargs):
         conn = connect(*args, **kwargs)
         conn.execute("SET TIME ZONE 'America/New_York'")
+        conn.commit()  # Finish session setup before the reader owns transactions.
         return conn
     monkeypatch.setattr(store, 'connect', exchange_connection)
     rows = list(read_facts(db))

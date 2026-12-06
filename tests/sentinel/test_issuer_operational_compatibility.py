@@ -315,6 +315,19 @@ def _predecessor_bytes(name, raw):
     return raw
 
 
+def test_idle_catalog_wrapper_reconstructs_only_exact_reviewed_bytes():
+    from tests.support.opening_predecessor import idle_read_catalog_predecessor
+    raw = Path(operational_catalog.__file__).read_bytes()
+    before = idle_read_catalog_predecessor('operational_catalog.py', raw)
+    assert hashlib.sha256(before).hexdigest() == (
+        '1e02dd79168fca719d2df73e4ebea2efe702d923095160e0c41d9dcbde85ede4')
+    changed = raw.replace(b'expected = _catalog()', b'expected = {}', 1)
+    assert changed != raw
+    assert idle_read_catalog_predecessor('operational_catalog.py', changed) is changed
+    with pytest.raises(AssertionError, match='unreviewed opening source'):
+        predecessor('operational_catalog.py', changed)
+
+
 def assert_predecessor_contracts():
     root = Path(operational_schema.__file__).resolve().parent
     for name, expected in PREDECESSOR_SOURCE_SHA256.items():

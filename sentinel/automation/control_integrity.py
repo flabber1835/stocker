@@ -30,12 +30,21 @@ def _replay(conn):
     are intentionally excluded because they are same-generation observations,
     not authority transitions.
     """
+    from sentinel.automation import history_material
+
+    supported, history = history_material.read(conn, 'control', project=_derive)
+    if supported:
+        return history
     with conn.cursor() as cur:
         cur.execute(
             "SELECT seq,generation,action,detail"
             " FROM sentinel_automation_events ORDER BY generation,seq")
         rows = list(cur.fetchall())
 
+    return _derive(rows)
+
+
+def _derive(rows):
     enabled = False
     kill_engaged = True
     binding: ControlBinding | None = None

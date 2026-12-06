@@ -240,6 +240,11 @@ qualified installation and safe reader handover establish operational delivery.
 account/receipt renewal from independent display facts, retaining strict financial
 subjects and coherent read-only consumption.
 
+[Idle operational read work](idle-read-work.md) records bounded native-witness
+reuse of unchanged histories and catalogs, shared streaming portal names, and
+the audit of adjacent polling paths. It preserves finite display/financial
+deadlines and does not establish application installation.
+
 [Dashboard boundary delivery](dashboard-boundary-delivery.md) separates bounded
 human display continuity from strict current evidence at workflow transitions.
 

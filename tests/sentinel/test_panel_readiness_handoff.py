@@ -214,6 +214,7 @@ def test_feed_composition_preserves_the_pinned_publication_for_a_missing_verdict
 
     class Connection:
         def close(self): pass
+        def rollback(self): pass
     monkeypatch.setenv('SENTINEL_REVIEWED_DEPLOYMENT_MODE', 'shadow')
     monkeypatch.setattr(store, 'connect', lambda *_: Connection())
     monkeypatch.setattr(sources, '_set_statement_timeout', lambda *_: None)

@@ -192,6 +192,13 @@ def predecessors_reached_transport(conn, cycles: list[CycleRecord], *, _events=N
 def _cycle_events(conn, cycle_id, batch):
     if batch is not None and cycle_id in batch:
         return batch[cycle_id]
+    from sentinel.automation import history_material
+
+    supported, events = history_material.read(conn, 'cycle', cycle_id=cycle_id)
+    if supported:
+        if batch is not None:
+            batch[cycle_id] = events
+        return events
     with conn.cursor() as cur:
         cur.execute("SELECT seq,from_state,to_state,control_generation,fence_token,"
                     " detail FROM sentinel_automation_cycle_events"

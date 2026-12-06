@@ -217,6 +217,21 @@ def _set_statement_timeout(conn, ms: int) -> None:
         cur.execute(f"SET statement_timeout = {int(ms)}")
 
 
+def _display_connect(dsn):
+    """Every display read owns a short, coherent, read-only snapshot."""
+    from sentinel.feed import store as feed_store
+
+    conn = feed_store.connect(_bounded_dsn(dsn))
+    try:
+        import psycopg
+    except ModuleNotFoundError:
+        return conn
+    if isinstance(conn, psycopg.Connection):
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        conn.read_only = True
+    return conn
+
+
 def _read(conn, fn, timeout_ms: int, *, default=None):
     """Run ONE read under its own timeout, and leave the connection USABLE.
 
@@ -227,14 +242,16 @@ def _read(conn, fn, timeout_ms: int, *, default=None):
     exactly what this function exists to stop.
     """
     try:
+        conn.rollback()
         _set_statement_timeout(conn, timeout_ms)
         return fn(conn), None
     except Exception as exc:                         # noqa: BLE001
+        return default, _short(exc)
+    finally:
         try:
             conn.rollback()
         except Exception:                            # noqa: BLE001
             pass
-        return default, _short(exc)
 
 
 def _short(exc: Exception) -> str:
@@ -1041,11 +1058,10 @@ def _ownership(state_dir: Path, database_url: str = "") -> model.Row:
     """
     try:
         from sentinel import ownership_view
-        from sentinel.feed import store as feed_store
         # BOUNDED, like every other read this page makes. See _bounded_dsn.
         view = ownership_view.read(
             database_url, state_dir,
-            connect=lambda dsn: feed_store.connect(_bounded_dsn(dsn)))
+            connect=_display_connect)
         return model.ownership_row(state=view.state.value, at=None,
                                    error=None if view.state.value != "UNKNOWN"
                                    else view.detail)
@@ -1102,7 +1118,7 @@ def _feed_rows(database_url: str, now: Optional[datetime] = None) -> tuple[list[
     conn = None
     try:
         from sentinel.feed import store as feed_store
-        conn = feed_store.connect(_bounded_dsn(database_url))
+        conn = _display_connect(database_url)
 
         # EACH READ SEPARATELY, and this granularity is the whole point.
         # Grouping them meant one slow query cost the page every other row: the
@@ -2193,11 +2209,9 @@ def _operator_evidence_rows(
                 checked_at=None, error=detail),
         ], [detail])
 
-    from sentinel.feed import store as feed_store
-
     conn = None
     try:
-        conn = feed_store.connect(_bounded_dsn(database_url))
+        conn = _display_connect(database_url)
         account, account_error = _read(
             conn, _latest_account_evidence, STATEMENT_TIMEOUT_MS, default=None)
         bound, binding_error = _read(
@@ -2408,11 +2422,9 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
             model.alert_dispatcher_row(installed=None, error=detail),
         ], [detail])
 
-    from sentinel.feed import store as feed_store
-
     conn = None
     try:
-        conn = feed_store.connect(_bounded_dsn(database_url))
+        conn = _display_connect(database_url)
         found, schema_error = _read(
             conn, _automation_schema, STATEMENT_TIMEOUT_MS, default={})
         if schema_error:
@@ -3927,7 +3939,7 @@ def _dual_authority_rows(
 
     conn = None
     try:
-        conn = feed_store.connect(_bounded_dsn(database_url))
+        conn = _display_connect(database_url)
         _set_statement_timeout(conn, STATEMENT_TIMEOUT_MS)
 
         result = None
@@ -4116,7 +4128,7 @@ def _trial_rows(database_url: str, *, now: datetime
         from sentinel.feed import calendar, publication
         from sentinel.feed import store as feed_store
 
-        conn = feed_store.connect(_bounded_dsn(database_url))
+        conn = _display_connect(database_url)
         history, history_error = _read(
             conn, trial.load_verifications, STATEMENT_TIMEOUT_MS, default=[])
         if history_error:
@@ -4332,11 +4344,9 @@ def _runtime_projection(database_url: str, *, include_book=True,
             model.broker_row(available=None, error=detail),
         ], [detail])
 
-    from sentinel.feed import store as feed_store
-
     conn = None
     try:
-        conn = feed_store.connect(_bounded_dsn(database_url))
+        conn = _display_connect(database_url)
         found, schema_read_error = _read(
             conn, _runtime_schema, STATEMENT_TIMEOUT_MS, default={})
         if schema_read_error:

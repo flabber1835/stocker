@@ -98,7 +98,7 @@ def test_bounded_read_exceptions_keep_their_scope(monkeypatch, error, expected):
         raise error
     monkeypatch.setattr(sources, '_set_statement_timeout', lambda *_: None)
     value, detail = sources._read(conn, fail, sources.STATEMENT_TIMEOUT_MS)
-    assert value is None and detail == expected and conn.rollbacks == 1
+    assert value is None and detail == expected and conn.rollbacks == 2
 
 
 @pytest.mark.parametrize('persistent', [False, True])

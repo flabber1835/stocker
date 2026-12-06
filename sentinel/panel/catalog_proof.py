@@ -1,4 +1,4 @@
-"""Reuse only previously compared dashboard definitions under native DDL witnesses."""
+"""Reuse only previously compared operational definitions under native DDL witnesses."""
 from dataclasses import dataclass
 import hashlib
 import importlib
@@ -14,6 +14,10 @@ from sentinel import operational_catalog as catalog
 _COMPONENTS = frozenset({
     'sentinel.operational_schema', 'sentinel.operational_ddl_epoch',
     'sentinel.panel.operational_schema',
+    'sentinel.automation.notification_completion', 'sentinel.checkpoint_lineage_access',
+    'sentinel.mirror_schema', 'sentinel.execution.evidence_schema',
+    'sentinel.feed.generation_admission',
+    'sentinel.panel.review_schema', 'sentinel.panel.revision_commit',
 })
 _SECONDS = 30
 _LOCK = Lock()
@@ -69,8 +73,14 @@ def _identity(conn, module_name):
     if guard is None:
         return None
     module = importlib.import_module(module_name)
-    tables = sorted(module.extension_tables)
-    pairs = sorted(module.extension_triggers)
+    # Components with views need pg_rewrite/dependency witnesses as well; retain
+    # full comparison until that coverage exists.
+    if getattr(module, 'extension_views', ()):
+        return None
+    tables = sorted(set(module.extension_tables)
+                    | {table for table, _ in catalog._index_pairs(module)})
+    pairs = sorted(catalog._pairs(module))
+    indexes = {name for _, name in catalog._index_pairs(module)}
     functions = set(module.extension_functions)
     if module_name == 'sentinel.panel.operational_schema':
         from sentinel.panel import revision_commit
@@ -109,7 +119,7 @@ def _identity(conn, module_name):
             FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang JOIN pg_type ty ON ty.oid=p.prorettype
             WHERE p.pronamespace='public'::regnamespace AND p.proname=ANY(%s::name[])
         ) AS objects ORDER BY kind,id
-        """, (sorted(set(tables) | {table for table, _ in pairs}), tables,
+        """, (sorted(set(tables) | indexes | {table for table, _ in pairs}), tables,
               [name for _, name in pairs], sorted(functions))).fetchall()
     return (os.getpid(),conn.info.host,conn.info.port,meta,guard,versions,
             hashlib.sha256(catalog.CATALOG_PATH.read_bytes()).hexdigest(),catalog.CATALOG_SHA256)
@@ -117,7 +127,7 @@ def _identity(conn, module_name):
 
 def require(conn, module_name, *, allow_absent=False):
     if allow_absent or module_name not in _COMPONENTS or not isinstance(conn, psycopg.Connection):
-        return catalog.require_extension(conn, module_name, allow_absent=allow_absent)
+        return catalog._require_extension(conn, module_name, allow_absent=allow_absent)
     started, wall_start = time.monotonic(), time.time()
     identity = _identity(conn, module_name)
     if identity is not None:
@@ -125,7 +135,7 @@ def require(conn, module_name, *, allow_absent=False):
             previous = _verified.get(module_name)
         if previous and previous.identity == identity and previous.current():
             return True
-    result = catalog.require_extension(conn, module_name)
+    result = catalog._require_extension(conn, module_name)
     proof = Proof(started, wall_start, identity)
     if identity is not None and proof.current():
         with _LOCK:

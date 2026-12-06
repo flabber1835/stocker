@@ -91,6 +91,8 @@ def physical_read_predecessor(path, raw):
         previous['module_sha256'] = 'd504cb6c4cb559a090de5b53c0aac489f9f77a5e898760a8f92160088c18aafb'
         return (json.dumps(previous, indent=2, sort_keys=True) + '\n').encode()
 
+    from tests.support.opening_predecessor import idle_read_physical_predecessor
+    raw = idle_read_physical_predecessor(path, raw)
     changes = (
         (
             b"PROFILE_SHA256 = '48b1b6ab41f43715104ad1da280c6f97ffc478070773f658c8a91fb822df7568'\n",
@@ -136,6 +138,19 @@ def physical_read_predecessor(path, raw):
         assert raw.count(current) == 1
         raw = raw.replace(current, previous)
     return raw
+
+
+def test_idle_physical_witness_reversal_rejects_unknown_bytes():
+    from sentinel import physical_read_source_basis as physical
+    from tests.support.opening_predecessor import idle_read_physical_predecessor
+    path = 'sentinel/physical_read_source_basis.py'
+    raw = Path(physical.__file__).read_bytes()
+    assert sha(idle_read_physical_predecessor(path, raw)) == (
+        'ab6e899b5f9ddb5ba24b73a0057bec3ae1adb2256fffef1b9a48ec82df61f27a')
+    unknown = raw+b'\n# unreviewed witness bytes\n'
+    assert idle_read_physical_predecessor(path, unknown) is unknown
+    with pytest.raises(AssertionError):
+        physical_read_predecessor(path, unknown)
 
 
 def test_manifest_reconstructs_its_exact_historical_fields_and_witnesses():
