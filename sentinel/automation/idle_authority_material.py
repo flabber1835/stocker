@@ -9,11 +9,12 @@ import psycopg
 from psycopg import pq, rows
 from psycopg.types.json import JsonbLoader
 
+from sentinel.automation.history_material import MAX_EVENTS as MAX_CONTROL_EVENTS
 from sentinel.automation.model import LeaderPermit
 
 
 _TABLES = [
-    'sentinel_automation_control', 'sentinel_automation_lease',
+    'sentinel_automation_control', 'sentinel_automation_events', 'sentinel_automation_lease',
     'sentinel_execution_authority_state', 'sentinel_signed_execution_certificates',
     'sentinel_execution_certificate_lifecycle', 'sentinel_execution_certificate_revocations',
     'sentinel_execution_key_revocations', 'sentinel_rollout_state',
@@ -29,6 +30,7 @@ class Header:
     not_before: datetime
     expires_at: datetime
     identity: tuple
+    lease_expires_at: datetime | None = None
 
     def live(self, *, observation_only: bool) -> bool:
         return self.observed_at >= self.not_before and (
@@ -40,6 +42,8 @@ class Material:
     attestation: tuple[datetime, tuple]
     header: Header
     observation_only: bool
+    permit: LeaderPermit | None = None
+    certificate_sha256: str | None = None
 
     def matches(self, header: Header) -> bool:
         return (header.identity == self.header.identity
@@ -77,8 +81,11 @@ def read(conn, permit: LeaderPermit, *, certificate_sha256: str) -> Header | Non
                 ), latest AS MATERIALIZED (
                     SELECT version,tableoid,xmin,ctid FROM public.sentinel_corpus_publications
                     ORDER BY version DESC LIMIT 1
+                ), control_events AS MATERIALIZED (
+                    SELECT seq,tableoid,xmin,ctid FROM public.sentinel_automation_events
+                    ORDER BY seq LIMIT %s
                 )
-                SELECT q.at,c.not_before,c.expires_at,
+                SELECT q.at,c.not_before,c.expires_at,h.expires_at,
                     s.system_identifier,d.oid,d.datname,pg_postmaster_start_time(),
                     current_user,session_user,current_setting('TimeZone'),current_setting('DateStyle'),
                     floor(pg_snapshot_xmax(pg_current_snapshot())::text::numeric/4294967296),
@@ -93,7 +100,9 @@ def read(conn, permit: LeaderPermit, *, certificate_sha256: str) -> Header | Non
                     ROW(p.version,p.tableoid,p.xmin,p.ctid)::text,
                     ROW(r.tableoid,r.xmin,r.ctid)::text,
                     ROW(o.tableoid,o.xmin,o.ctid)::text,
-                    ROW(j.tableoid,j.xmin,j.ctid)::text
+                    ROW(j.tableoid,j.xmin,j.ctid)::text,
+                    sha256(convert_to(ARRAY(SELECT ROW(seq,tableoid,xmin,ctid)::text
+                        FROM control_events ORDER BY seq)::text,'UTF8'))
                 FROM sampled q CROSS JOIN latest p
                 CROSS JOIN pg_catalog.pg_control_system() s
                 JOIN pg_catalog.pg_database d ON d.datname=current_database()
@@ -121,6 +130,7 @@ def read(conn, permit: LeaderPermit, *, certificate_sha256: str) -> Header | Non
                   AND t.evtenabled='O' AND t.evtevent='ddl_command_end' AND t.evttags IS NULL
                   AND f.oid=to_regprocedure('public.sentinel_operational_evidence_ddl_changed()')
                   AND (SELECT count(*) FROM relations)=%s
+                  AND (SELECT count(*) FROM control_events)<=%s
                   AND k.enabled AND NOT k.kill_switch_engaged AND k.broker='alpaca'
                   AND k.generation=h.control_generation AND k.certificate_sha256=c.certificate_sha256
                   AND h.holder_id=%s AND h.fence_token=%s AND h.control_generation=%s
@@ -130,10 +140,11 @@ def read(conn, permit: LeaderPermit, *, certificate_sha256: str) -> Header | Non
                                   WHERE x.certificate_sha256=c.certificate_sha256)
                   AND NOT EXISTS (SELECT FROM public.sentinel_execution_key_revocations x
                                   WHERE x.key_id=c.key_id)
-                """, (_TABLES, len(_TABLES), permit.holder_id, permit.fence_token,
+                """, (_TABLES, MAX_CONTROL_EVENTS + 1, len(_TABLES), MAX_CONTROL_EVENTS,
+                      permit.holder_id, permit.fence_token,
                       permit.control_generation, permit.acquired_at, certificate_sha256)).fetchone()
     except psycopg.Error:
         return None
     if row is None:
         return None
-    return Header(row[0], row[1], row[2], row[3:])
+    return Header(row[0], row[1], row[2], row[4:], lease_expires_at=row[3])

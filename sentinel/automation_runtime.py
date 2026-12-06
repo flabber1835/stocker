@@ -1044,6 +1044,33 @@ class ProductionAutomation:
             self._idle_attestation_material = None
             self._idle_authority_retry_at = None
 
+    def _idle_material_current(self, conn, now):
+        """A current combined control/history and authority witness earns one quiet poll."""
+        self._observe_idle_clock(now)
+        material = getattr(self, "_idle_attestation_material", None)
+        if (material is None or getattr(self, "_live_run_enabled", False)
+                or material.attestation is not self._idle_attestation
+                or material.permit is None or material.certificate_sha256 is None):
+            return False
+        started_at, _key = material.attestation
+        if not 0 <= (now - started_at).total_seconds() < _IDLE_ATTESTATION_SECONDS:
+            self._idle_attestation = self._idle_attestation_material = None
+            return False
+        sampled = idle_authority_material.read(conn, material.permit,
+            certificate_sha256=material.certificate_sha256)
+        self._require_idle_foreground_budget()
+        if sampled is not None and sampled.observed_at < material.header.observed_at:
+            self._idle_attestation = self._idle_attestation_material = None
+            return False
+        if sampled is None or sampled.lease_expires_at is None or not material.matches(sampled):
+            self._idle_attestation_material = None
+            return False
+        permit = material.permit.model_copy(update={"expires_at": sampled.lease_expires_at})
+        if not self._finish_idle_attestation_sample(started_at, permit, now, material):
+            return False
+        self._idle_attestation_material = replace(material, header=sampled, permit=permit)
+        return True
+
     def _idle_attestation_current(self, conn, control, permit, now):
         self._observe_idle_clock(now)
         if getattr(self, "_live_run_enabled", False):
@@ -1051,7 +1078,6 @@ class ProductionAutomation:
             return False
         previous = self._idle_attestation
         key = self._idle_attestation_key(control, permit)
-        material = getattr(self, "_idle_attestation_material", None)
         if previous is None:
             self._idle_attestation_material = None
             return False
@@ -1073,16 +1099,14 @@ class ProductionAutomation:
             before = idle_authority_material.read(conn, permit,
                 certificate_sha256=bound.certificate_sha256)
             self._require_idle_foreground_budget()
-            if material is not None and material.attestation is previous and before is not None:
-                if before.observed_at < material.header.observed_at:
-                    self._idle_attestation = self._idle_attestation_material = None
-                    return False
-                if material.matches(before):
-                    if self._finish_idle_attestation_sample(started_at, permit, now, material):
-                        self._idle_attestation_material = replace(material, header=before)
-                        return True
-                    return False
             self._idle_attestation_material = None
+            if before is not None:
+                # The earlier control check was outside this native bracket.
+                # Validate its exact current contents and history inside it
+                # once before allowing the combined witness to stand alone.
+                if store.load_control(conn) != control:
+                    self._idle_attestation = None
+                    return False
             # Compare current mutable state to the exact previously signed
             # bytes. The full proof owns trust-root and signature validation.
             # A skip retains the full check's original checked-at timestamp.
@@ -1103,7 +1127,8 @@ class ProductionAutomation:
                 after = idle_authority_material.read(conn, permit,
                     certificate_sha256=bound.certificate_sha256)
                 self._require_idle_foreground_budget()
-                candidate = idle_authority_material.Material(previous, before, observation_only)
+                candidate = idle_authority_material.Material(previous, before, observation_only,
+                    permit=permit, certificate_sha256=bound.certificate_sha256)
                 if (after is None or not before.live(observation_only=observation_only)
                         or not candidate.matches(after)):
                     self._idle_attestation = None
@@ -2800,10 +2825,15 @@ class ProductionAutomation:
 
     async def control_wake(self, conn, *, fenced_continuation_conn=None):
         """Refresh durable authority truth while no broker callback is due."""
+        from sentinel import opening_prewarm
         from sentinel.automation.model import LeaderPermit
 
         self._require_idle_foreground_budget()
         try:
+            observed_at = _now_utc()
+            if self._idle_material_current(conn, observed_at):
+                opening_prewarm.start(self, observed_at)
+                return None
             control = store.load_control(conn)
             self._require_idle_foreground_budget()
         except Exception:
@@ -2853,7 +2883,6 @@ class ProductionAutomation:
         terminal_cycle = None
         try:
             observed_at = _now_utc()
-            from sentinel import opening_prewarm
             opening_prewarm.start(self, observed_at)
             if self._idle_attestation_current(
                     conn, control, permit, observed_at):

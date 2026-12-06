@@ -56,19 +56,24 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
                                OR c.relhasrules OR c.relispartition)
                       AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i
                                       WHERE c.oid IN (i.inhparent,i.inhrelid))
+                ), newest AS MATERIALIZED (
+                    SELECT cycle_id,state,decision_session,created_at,control_generation,
+                           deployment_id,broker,broker_account_id,takeover_epoch
+                    FROM public.sentinel_automation_cycles WHERE NOT historical_state_only
+                    ORDER BY decision_session DESC,created_at DESC LIMIT 1
                 ), cycles AS MATERIALIZED (
-                    SELECT c.cycle_id,c.state,c.decision_session,c.created_at,
-                           c.control_generation,c.historical_state_only,
-                           c.tableoid,c.xmin,c.ctid
-                    FROM public.sentinel_automation_cycles c
+                    SELECT c.cycle_id,c.tableoid,c.xmin,c.ctid
+                    FROM public.sentinel_automation_cycles c JOIN newest w ON
+                        (c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch,c.decision_session)
+                        =(w.deployment_id,w.broker,w.broker_account_id,w.takeover_epoch,w.decision_session)
                     ORDER BY c.cycle_id LIMIT %s
                 ), events AS MATERIALIZED (
                     SELECT e.seq,e.tableoid,e.xmin,e.ctid
-                    FROM public.sentinel_automation_cycle_events e
-                    ORDER BY e.seq LIMIT %s
-                ), newest AS (
-                    SELECT * FROM cycles WHERE NOT historical_state_only
-                    ORDER BY decision_session DESC,created_at DESC LIMIT 1
+                    FROM cycles c CROSS JOIN LATERAL (
+                        SELECT e.seq,e.tableoid,e.xmin,e.ctid
+                        FROM public.sentinel_automation_cycle_events e
+                        WHERE e.cycle_id=c.cycle_id ORDER BY e.seq LIMIT %s
+                    ) e LIMIT %s
                 ), sample_clock AS MATERIALIZED (
                     SELECT clock_timestamp() AS at
                 )
@@ -111,15 +116,21 @@ def observe(conn, permit: LeaderPermit, *, now: datetime,
                   AND c.generation=l.control_generation AND w.control_generation=c.generation
                   AND l.acquired_at=%s AND l.expires_at>sample_clock.at
                   AND w.state IN ('WAITING_OPEN','SUCCEEDED','MISSED_STATE_ONLY','SUPERSEDED')
-                  AND NOT EXISTS (SELECT FROM cycles other WHERE other.cycle_id<>w.cycle_id
+                  AND NOT EXISTS (SELECT FROM public.sentinel_automation_cycles other
+                    WHERE other.cycle_id<>w.cycle_id
                     AND (other.state NOT IN ('SUCCEEDED','MISSED_STATE_ONLY','SUPERSEDED','BLOCKED')
                          OR (NOT other.historical_state_only
                              AND (other.decision_session,other.created_at)
                                  >= (w.decision_session,w.created_at))))
+                  AND NOT EXISTS (
+                    SELECT FROM public.sentinel_automation_cycles blocked
+                    JOIN public.sentinel_automation_cycle_events event ON event.cycle_id=blocked.cycle_id
+                    WHERE blocked.state='BLOCKED' AND event.to_state='BLOCKED'
+                      AND event.control_generation=c.generation)
                   AND NOT EXISTS (SELECT FROM public.sentinel_commands
                     WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','UNKNOWN',
                                     'PARTIALLY_FILLED','CANCEL_PENDING'))
-                """, (_TABLES, MAX_CYCLES + 1, MAX_EVENTS + 1, len(_TABLES),
+                """, (_TABLES, MAX_CYCLES + 1, MAX_EVENTS + 1, MAX_EVENTS + 1, len(_TABLES),
                       MAX_CYCLES, MAX_EVENTS, permit.holder_id, permit.fence_token,
                       permit.control_generation, permit.acquired_at)).fetchone()
     except psycopg.Error:

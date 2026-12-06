@@ -53,10 +53,18 @@ def test_native_header_proves_same_context_and_refuses_revocation(conn):
     assert conn.info.transaction_status == TransactionStatus.INTRANS
     conn.rollback()
 
+    # Mutating an older event in place changes neither row count nor the
+    # current singleton. The combined proof must still see the native edit.
+    conn.execute("UPDATE sentinel_automation_events SET reason='changed older evidence' "
+                 "WHERE seq=(SELECT min(seq) FROM sentinel_automation_events)")
+    conn.commit()
+    changed_history = sample()
+    assert changed_history is not None and not witness.matches(changed_history)
+
     publication.publish(conn, window_start='2026-08-07', window_end='2026-08-12',
                         evidence={'frontier': '2026-08-12', 'previous': first.version})
     next_publication = sample()
-    assert next_publication is not None and not witness.matches(next_publication)
+    assert next_publication is not None and next_publication.identity != changed_history.identity
 
     conn.execute('CREATE TABLE private_idle_authority_ddl (value int)')
     conn.commit()
@@ -88,6 +96,12 @@ async def test_native_idle_poll_retains_existing_signed_proof_deadline(
     runtime = item.runtime
     start = item.state['now']
     header_reads = []
+    control_reads = []
+    original_control = store.load_control
+
+    def read_control(connection):
+        control_reads.append(connection)
+        return original_control(connection)
 
     def read(_conn, _permit, *, certificate_sha256):
         assert certificate_sha256 == item.state['control'].binding.certificate_sha256
@@ -97,9 +111,11 @@ async def test_native_idle_poll_retains_existing_signed_proof_deadline(
             item.state['publication'] = revision = 2
         observed_at = item.state.get('db_now', item.state['now'])
         return material.Header(observed_at, start-timedelta(days=1), start+timedelta(seconds=8),
-                               ('private-native-publication', revision))
+                               ('private-native-publication', revision),
+                               lease_expires_at=_permit.expires_at)
 
     monkeypatch.setattr(material, 'read', read)
+    monkeypatch.setattr(store, 'load_control', read_control)
     await runtime.control_wake(item.conn)
     item.state['now'] = start + timedelta(seconds=3)
     await runtime.control_wake(item.conn)
@@ -111,10 +127,12 @@ async def test_native_idle_poll_retains_existing_signed_proof_deadline(
     assert retained is not None
     assert retained.attestation[0] == start
     canonical_count = len(item.lifecycle)
+    canonical_control_count = len(control_reads)
     item.state['now'] = start + timedelta(seconds=6)
     await runtime.control_wake(item.conn)
     assert len(header_reads) == 3
     assert len(item.lifecycle) == canonical_count and len(item.verdicts) == 1
+    assert len(control_reads) == canonical_control_count, 'warm hook replayed control history'
     assert runtime._idle_attestation_material.attestation is retained.attestation
 
     item.state['now'] = start + timedelta(seconds=7)

@@ -6,6 +6,7 @@ from sentinel import url_selected_source_basis as basis
 
 
 PREDECESSOR = '9dfd52d1422b10e4a197a237bf6fd30b1853cd9d'
+RELEASE = '86c41cb978477ae6c74070bcd85f90ce9bc15714'
 ADDED = {
     'alert_wake.py', 'automation/boundary_reservation.py', 'automation/idle_authority_material.py',
     'automation/parked_wait.py', 'panel/display_read_frame.py',
@@ -22,10 +23,12 @@ CHANGED = ADDED | {
 def test_redesign_matches_the_qualified_operational_scope():
     profile = basis._profile()
     previous = profile['retained_predecessors'][PREDECESSOR]['files']
+    released = profile['retained_predecessors'][RELEASE]['files']
     current = admission._source_files(basis.PROFILE.parent)
-    assert len(previous) == 552 and not set(previous)-set(current)
-    assert set(current)-set(previous) == ADDED
-    assert {name for name in current if current[name] != previous.get(name)} == CHANGED
+    assert len(previous) == 552 and not set(previous)-set(released)
+    assert set(released)-set(previous) == ADDED
+    assert {name for name in released if released[name] != previous.get(name)} == CHANGED
+    assert basis.predecessor_view(current, previous=released) == released
     assert basis.predecessor_view(current, previous=previous) == previous
     assert profile['authority_effect'] == 'NONE'
     assert economic_manifest.identity(schema='sentinel.six-area-operational-proof/1')['sha256'] == (

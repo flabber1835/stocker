@@ -30,7 +30,8 @@ def parked_database(conn):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['stable', 'cycle', 'history', 'unknown', 'kill',
                                     'due', 'clock', 'expiry', 'hook', 'hook_clock',
-                                    'connection', 'retained_read'])
+                                    'connection', 'retained_read', 'old_inventory',
+                                    'blocked_elsewhere'])
 async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         parked_database, monkeypatch, change):
     conn = parked_database
@@ -53,6 +54,26 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     cycle_id = prepared.cycle.cycle_id
     real_observe = parked_wait.observe
     conn.rollback()  # Drop the committed transition's fixture-only reload.
+
+    def older_cycle(state):
+        older = schedule.for_clock(future - timedelta(days=7), cfg)
+        spec = runtime._spec(store.load_control(conn), older)
+        row = store.create_cycle(conn, permit=prepared.permit, spec=spec, config=cfg)
+        return store.transition_cycle(conn, permit=prepared.permit,
+                                      cycle_id=row.cycle_id, to_state=state)
+
+    if change == 'old_inventory':
+        older = older_cycle(CycleState.SUPERSEDED)
+        # The native query is about waiting admission. This synthetic terminal
+        # archive exceeds the old global limit outside the current lineage.
+        conn.execute("""INSERT INTO sentinel_automation_cycle_events
+            (cycle_id,from_state,to_state,control_generation,fence_token,detail)
+            SELECT %s,'SUPERSEDED','SUPERSEDED',%s,%s,'{}'::jsonb
+            FROM generate_series(1,%s)""",
+            (older.cycle_id, older.control_generation, older.last_fence_token,
+             parked_wait.MAX_EVENTS + 1))
+        conn.commit()
+
     actual = real_observe(conn, prepared.permit, now=datetime.now(timezone.utc),
                           maximum_clock_skew_seconds=5)
     assert actual is not None and actual.cycle_id == cycle_id
@@ -77,6 +98,20 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     progress = []
     hooks = []
     lost_connection = False
+    history_queries = []
+    previous_history_count = 0
+
+    execute_sql = psycopg.Connection.execute
+
+    def count_history(connection, query, params=None, **options):
+        if 'WITH versions AS MATERIALIZED' in str(query):
+            if 'FROM public.sentinel_automation_cycle_events' in str(query):
+                history_queries.append('cycle')
+            elif 'FROM public.sentinel_automation_events' in str(query):
+                history_queries.append('control')
+        return execute_sql(connection, query, params, **options)
+
+    monkeypatch.setattr(psycopg.Connection, 'execute', count_history)
 
     async def tick(connection, **kwargs):
         result = await real_tick(connection, **kwargs)
@@ -105,8 +140,10 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             return due
 
     async def sleep(seconds):
-        nonlocal now
+        nonlocal now, previous_history_count
         assert seconds >= 0
+        recent_history = history_queries[previous_history_count:]
+        previous_history_count = len(history_queries)
         if len(hooks) != 3:
             return
         if change == 'connection' and lost_connection:
@@ -114,6 +151,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             return
         assert len(tick_outcomes) == 2, 'third wake did not park'
         assert hooks[2] - hooks[1] == 2, 'parked iteration performed an extra pre-hook pulse'
+        assert recent_history == ['control'], 'park repeated a native history query'
         if change == 'cycle':
             conn.execute('UPDATE sentinel_automation_cycles SET updated_at=updated_at '
                          'WHERE cycle_id=%s', (cycle_id,))
@@ -137,6 +175,8 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             assert seconds == .25
         elif change == 'hook_clock':
             assert seconds == 0
+        elif change == 'blocked_elsewhere':
+            older_cycle(CycleState.BLOCKED)
         conn.commit()
 
     monkeypatch.setattr(runtime, 'tick', tick)
@@ -153,9 +193,12 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             clock=lambda: now, sleep=sleep, control_wake=control_wake,
             park_verified_waits=True, max_ticks=4) == 4
     assert len(hooks) == 4
-    assert len(tick_outcomes) == (2 if change in {'stable', 'hook', 'retained_read'} else 3)
+    assert len(tick_outcomes) == (
+        2 if change in {'stable', 'hook', 'retained_read', 'old_inventory'} else 3)
     if change == 'kill':
         assert tick_outcomes[-1] is TickAction.INERT
+    if change == 'blocked_elsewhere':
+        assert tick_outcomes[-1] is TickAction.BLOCKED
     if change == 'connection':
         assert lost_connection
     if change == 'retained_read':
