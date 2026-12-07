@@ -214,12 +214,65 @@ def publish_once_then_hang(expiry, private_argument, _prior_failed):
 class FinitePublisherLoop:
     def __init__(self, turns):
         self.turns = turns
+        self.delays = []
 
     def is_set(self):
         return self.turns == 0
 
-    def wait(self, _delay):
+    def wait(self, delay):
+        self.delays.append(delay)
         self.turns -= 1
+
+
+@pytest.mark.parametrize('proof', ['current', 'expired', 'absent'])
+@pytest.mark.parametrize('prior_failure', [False, True])
+def test_parent_retries_an_exact_scheduled_cutoff_without_recording_a_new_failure(
+        monkeypatch, tmp_path, proof, prior_failure):
+    due = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    checked_at = due + timedelta(milliseconds=1)
+    reports = []
+
+    class PositionClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return checked_at.astimezone(tz) if tz is not None else checked_at
+
+    monkeypatch.setattr(producer, 'datetime', PositionClock)
+    monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'heartbeat')
+    monkeypatch.setattr(producer, '_report_parent_deadline',
+        lambda _, error, expiry: reports.append((error.stage, expiry)) or True)
+
+    def run(_collect, _url, _owner, _state, _instance, failed, **_options):
+        calls.append(failed)
+        if prior_failure and len(calls) == 1:
+            return {'outcome': 'FAILED', 'type': 'CommitUnknown'}
+        if len(calls) == (2 if prior_failure else 1):
+            expired = {'outcome': 'PUBLISHED', 'valid_until': due.isoformat()}
+            if proof != 'absent':
+                bound = checked_at if proof == 'expired' else due + timedelta(seconds=6)
+                expired['scheduled_cutoff_until'] = bound.isoformat()
+            return json.loads(worker._result(expired))
+        assert not producer.HEARTBEAT.exists()
+        return {'outcome': 'PUBLISHED', 'valid_until': (due + timedelta(seconds=30)).isoformat()}
+
+    calls = []
+    stopped = FinitePublisherLoop(3 if prior_failure else 2)
+    publisher = producer.Publisher(PRIVATE, 'fixture-owner', stopped=stopped, runner=run)
+    publisher.run()
+    benign = proof == 'current'
+    assert calls == ([False, True] if prior_failure else [False]) + [not benign]
+    assert reports == ([] if benign else [('PUBLICATION_EXPIRY', due)])
+    assert stopped.delays[-2] == (producer.MIN_REFRESH_SECONDS if benign else producer.POLL_SECONDS)
+    assert producer.HEARTBEAT.exists()
+    assert not publisher.composition_wake.is_set()
+
+
+@pytest.mark.parametrize('offset', [timedelta(0), timedelta(seconds=6, microseconds=1)])
+def test_worker_protocol_refuses_unbounded_scheduled_proof(offset):
+    due = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match='scheduled cutoff refused'):
+        worker._result({'outcome': 'PUBLISHED', 'valid_until': due.isoformat(),
+                        'scheduled_cutoff_until': (due + offset).isoformat()})
 
 
 def assert_parent_deadline_record(monkeypatch, tmp_path, *, preserve=True, expired=False):

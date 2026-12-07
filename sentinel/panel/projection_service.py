@@ -24,6 +24,7 @@ DEADLINE_SECONDS = 20
 FAST_DEADLINE_SECONDS = 5
 POLL_SECONDS = 5
 SUPERSEDED_RETRY_SECONDS = 1
+MIN_REFRESH_SECONDS = .25
 MAX_REFRESH_SECONDS = 30
 REFRESH_MARGIN_SECONDS = 2
 WAITING_COMPOSITION_LEAD_SECONDS = 7
@@ -48,7 +49,7 @@ def refresh_delay(expiry, *, now, elapsed):
     if remaining <= 0 or not math.isfinite(elapsed) or elapsed < 0:
         raise TimeoutError('operational publication has no remaining delivery budget')
     budget = max(FAST_DEADLINE_SECONDS, elapsed)
-    return max(.25, min(MAX_REFRESH_SECONDS, remaining-budget-REFRESH_MARGIN_SECONDS))
+    return max(MIN_REFRESH_SECONDS, min(MAX_REFRESH_SECONDS, remaining-budget-REFRESH_MARGIN_SECONDS))
 
 
 def composition_delay(expiry, *, now, elapsed, scheduled_wait=False):
@@ -427,6 +428,13 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             conn.commit()
             recorder.committed()
             return {'valid_until': publication.previous.expires.isoformat()}
+        cutoff_until = None
+        if (stable_display_until is not None and current_basis.get('automation_parked')
+                and result.status in {'CLEAN', 'REVIEW'} and not result.warnings
+                and now < expiry <= now + timedelta(seconds=FAST_DEADLINE_SECONDS)):
+            native_until = scheduler_display.park_cutoff(conn, current_basis, now=now)
+            if native_until is not None:
+                cutoff_until = min(stable_display_until, native_until)
         _stage('PUBLISH')
         snapshots.publish_owned(conn, owner_id=owner_id, value=envelope,
             signature=signature, context_sha256=context, subjects=subjects, now=now)
@@ -438,7 +446,10 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         recorder.committed()
         if publication is not None:
             publication.previous = saved
-        return {'valid_until': envelope['valid_until']}
+        published = {'valid_until': envelope['valid_until']}
+        if cutoff_until is not None:
+            published['scheduled_cutoff_until'] = cutoff_until.isoformat()
+        return published
     except BaseException:
         conn.rollback()
         raise
@@ -702,21 +713,28 @@ class Publisher:
                     result_expiry = datetime.fromisoformat(result['valid_until'])
                     checked_at = datetime.now(timezone.utc)
                     elapsed = time.monotonic()-started
-                    try:
-                        delay = refresh_delay(result_expiry, now=checked_at,
-                                              elapsed=elapsed)
-                    except TimeoutError as error:
-                        stage = ('PUBLICATION_EXPIRY' if result_expiry <= checked_at
-                                 else 'PUBLICATION_CLOCK_INVALID')
-                        deadline = WorkerDeadline(stage, started=started,
-                            timeout=FAST_DEADLINE_SECONDS, checked_at=checked_at, elapsed=elapsed)
-                        if self.worker is not None:
-                            deadline.reap_outcome = 'WORKER_RETAINED'
-                        raise deadline from error
-                    published_expiry = result_expiry
-                    self.awaiting_composition.clear()
-                    failed = False
-                    HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(), encoding='ascii')
+                    cutoff = result.get('scheduled_cutoff_until')
+                    if (cutoff is not None and result_expiry <= checked_at < datetime.fromisoformat(cutoff)
+                            and 0 <= elapsed < FAST_DEADLINE_SECONDS):
+                        # COMMIT is known, including review for any prior failure.
+                        # Re-read promptly without health credit for this expired receipt.
+                        failed = False
+                        delay = MIN_REFRESH_SECONDS
+                    else:
+                        try:
+                            delay = refresh_delay(result_expiry, now=checked_at, elapsed=elapsed)
+                        except TimeoutError as error:
+                            stage = ('PUBLICATION_EXPIRY' if result_expiry <= checked_at
+                                     else 'PUBLICATION_CLOCK_INVALID')
+                            deadline = WorkerDeadline(stage, started=started,
+                                timeout=FAST_DEADLINE_SECONDS, checked_at=checked_at, elapsed=elapsed)
+                            if self.worker is not None:
+                                deadline.reap_outcome = 'WORKER_RETAINED'
+                            raise deadline from error
+                        published_expiry = result_expiry
+                        self.awaiting_composition.clear()
+                        failed = False
+                        HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(), encoding='ascii')
                 elif result.get('outcome') == 'SUPERSEDED':
                     delay = SUPERSEDED_RETRY_SECONDS
                     self.awaiting_composition.set()

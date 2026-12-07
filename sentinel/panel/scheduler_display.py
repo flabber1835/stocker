@@ -11,6 +11,8 @@ from sentinel.panel import display_dependencies, model
 _SCHEDULER_FIELDS = frozenset({'schema', 'automation_lease', 'automation_parked'})
 _ACTIVE_PROGRESS_AGE = timedelta(seconds=30)
 _UNRESOLVED = ','.join(f"'{state.value}'" for state in sorted(IN_FLIGHT, key=lambda state: state.value))
+_WAKE_PENDING_SQL = parked_wait.scheduled_wake_sql(
+    pending_age='%(pending_age)s', parked_age='%(parked_age)s', authority_age='%(authority_age)s')
 
 
 def scheduler_deadline(basis: dict) -> datetime | None:
@@ -81,11 +83,7 @@ _READ_PROGRESS = f"""
                       WHERE r.certificate_sha256=cert.certificate_sha256)
       AND NOT EXISTS (SELECT FROM public.sentinel_execution_key_revocations r WHERE r.key_id=cert.key_id)
       AND CASE WHEN %(pending_due)s::timestamptz IS NOT NULL THEN
-          l.expires_at=%(released_at)s AND i.state='PARKED'
-          AND i.next_wake_at=%(pending_due)s AND i.heartbeat_at<i.next_wake_at
-          AND i.next_wake_at<=n.now AND n.now<i.next_wake_at+%(pending_age)s
-          AND n.now<i.heartbeat_at+%(parked_age)s
-          AND NOT EXISTS (SELECT FROM public.sentinel_commands WHERE state IN ({_UNRESOLVED}))
+          i.next_wake_at=%(pending_due)s AND ({_WAKE_PENDING_SQL})
       WHEN %(parked)s THEN ({parked_wait.CURRENT_PROGRESS_SQL}) ELSE
           i.state='WAITING' AND l.heartbeat_at=i.heartbeat_at
           AND n.now<LEAST(l.expires_at,i.heartbeat_at+%(progress_age)s)
@@ -110,7 +108,7 @@ def _read_progress(conn, term, *, parked, discovery, pending_due=None):
     holder, fence, generation = term[:3]
     return conn.execute(_READ_PROGRESS, dict(holder=holder, fence=fence, generation=generation,
         authority_age=FRESHNESS, progress_age=_ACTIVE_PROGRESS_AGE, parked=parked,
-        discovery=discovery, pending_due=pending_due, released_at=parked_wait.RELEASED_AT,
+        discovery=discovery, pending_due=pending_due,
         pending_age=timedelta(seconds=parked_wait.OBSERVATION_SECONDS),
         parked_age=timedelta(seconds=parked_wait.MAX_PROGRESS_AGE_SECONDS))).fetchone()
 
@@ -200,11 +198,7 @@ def pending(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[mo
     sampled, acquired, heartbeat, transitioned, _, pulse, _, checked, certificate_expiry = sample
     if sampled < now or not acquired <= heartbeat <= transitioned <= leader.as_of <= pulse:
         return None
-    bounds = [due + timedelta(seconds=parked_wait.OBSERVATION_SECONDS),
-              pulse + timedelta(seconds=parked_wait.MAX_PROGRESS_AGE_SECONDS), checked + FRESHNESS]
-    if certificate_expiry is not None:
-        bounds.append(certificate_expiry)
-    deadline = min(bounds)
+    deadline = parked_wait.wake_pending_expiry(pulse, due, checked, certificate_expiry)
     detail = 'Scheduled wake due. Waiting for the scheduler to acquire a new permit.'
     rows = [leader]
     if discovery:
@@ -214,3 +208,19 @@ def pending(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[mo
         detail, pulse, valid_until=deadline) for row in rows}
     refreshed = display_dependencies.overlay(panel, replacements)
     return replace(refreshed, observation_current=False), deadline
+
+
+def park_cutoff(conn, basis: dict, *, now: datetime) -> datetime | None:
+    """Prove the reader's live native bounds extend strictly past a parked due."""
+    term = basis.get('automation_parked')
+    if term is None or term[3] != term[4]:
+        return None
+    due = datetime.fromisoformat(term[3])
+    sample = _read_progress(conn, term, parked=True, discovery=False, pending_due=due if now >= due else None)
+    if sample is None:
+        return None
+    sampled, acquired, heartbeat, transitioned, _, pulse, wake, checked, certificate_expiry = sample
+    if sampled < now or wake != due or not acquired <= heartbeat <= transitioned <= pulse < due:
+        return None
+    horizon = parked_wait.wake_pending_expiry(pulse, due, checked, certificate_expiry)
+    return horizon if max(sampled, due) < horizon else None

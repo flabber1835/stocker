@@ -319,6 +319,20 @@ async def test_production_scheduler_reacquires_and_publishes_before_parking_agai
     released = []
     flights = []
     stop = asyncio.Event()
+    original_acquire = store.acquire_lease
+
+    def acquire(connection, **kwargs):
+        if released and not flights:
+            with feed_store.connect(conn.info.dsn) as probe:
+                row = probe.execute('''
+                    SELECT l.fence_token,l.expires_at,i.state,i.next_wake_at
+                    FROM sentinel_automation_lease l
+                    JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+                    ''').fetchone()
+                assert row == (released[0], parked_wait.RELEASED_AT, 'PARKED', original + age)
+        return original_acquire(connection, **kwargs)
+
+    monkeypatch.setattr(store, 'acquire_lease', acquire)
     certificate = SimpleNamespace(certificate_sha256=expected.certificate_sha256)
     monkeypatch.setattr(composition, '_idle_current_facts',
                         lambda c, _: (store.load_control(c), certificate))

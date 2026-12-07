@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from sentinel import operational_schema
+from sentinel import alert_service, operational_schema
 from sentinel.authority.verdict_timing import FRESHNESS, renewal_age
 from sentinel.automation import parked_wait, store
 from sentinel.panel import display_dependencies, model, scheduler_display, sources
@@ -84,6 +84,12 @@ def _pending(conn, panel, after):
     with conn.transaction(force_rollback=True):
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         return scheduler_display.pending(conn, panel, after, now=_clock(conn))
+
+
+def _park_cutoff(conn, basis):
+    with conn.transaction(force_rollback=True):
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        return scheduler_display.park_cutoff(conn, basis, now=_clock(conn))
 
 
 def _wait_until_due(conn, wait):
@@ -207,11 +213,22 @@ def test_due_wake_is_pending_without_renewing_the_released_lease(active_schedule
     conn, permit = active_scheduler
     wait = _park(conn, permit, seconds=2)
     before = _panel(conn)
+    scheduled_cutoff = wait.due + timedelta(seconds=parked_wait.OBSERVATION_SECONDS)
     assert _pending(conn, before, before.display_basis) is None
+    assert _park_cutoff(conn, before.display_basis) == scheduled_cutoff
+    assert alert_service._read_dispatch_health(conn).policy_state == 'PARKED'
     _wait_until_due(conn, wait)
     conn.rollback()
     after = _panel(conn).display_basis
     assert after['automation_lease'] is None and 'automation_parked' not in after
+    assert _park_cutoff(conn, before.display_basis) == scheduled_cutoff
+    health = alert_service._read_dispatch_health(conn)
+    assert (health.policy_state, health.wake_pending_until) == ('WAKING', scheduled_cutoff)
+    assert not health.operational_ready and not health.leader_active and health.parked_until is None
+    assert alert_service._observe_health(conn, health=health, max_attempts=8) is None
+    assert conn.execute("SELECT count(*) FROM sentinel_alert_outbox "
+                        "WHERE event_type='AUTOMATION_OPERATIONAL_RED'").fetchone() == (0,)
+    conn.rollback()
 
     # Either timing of the ordinary basis capture must reach the same proof.
     for captured in (before.display_basis, after):
@@ -242,6 +259,8 @@ def test_due_wake_is_pending_without_renewing_the_released_lease(active_schedule
     successor = _acquire(conn)
     assert successor.fence_token == wait.fence_token + 1
     assert _pending(conn, before, after) is None
+    assert _park_cutoff(conn, before.display_basis) is None
+    assert alert_service._read_dispatch_health(conn).policy_state == 'LEADER_ACTIVE'
 
 
 @pytest.mark.parametrize('refusal', ['late', 'withdrawn'])
@@ -259,9 +278,24 @@ def test_pending_wake_requires_the_exact_recent_parked_marker(active_scheduler, 
     after = _panel(conn).display_basis
     assert scheduler_display.wake_candidate(before.display_basis, after)
     assert _pending(conn, before, after) is None
+    health = alert_service._read_dispatch_health(conn)
+    assert health.policy_state == 'WAITING_FOR_LEADER'
+    alert = alert_service._observe_health(conn, health=health, max_attempts=8)
+    assert alert.payload['reason'] == 'WAITING_FOR_LEADER'
     if refusal == 'late':
         guard = ' AND n.now<i.next_wake_at+%(pending_age)s'
         original = scheduler_display._READ_PROGRESS
         assert original.count(guard) == 1
         monkeypatch.setattr(scheduler_display, '_READ_PROGRESS', original.replace(guard, ''))
         assert _pending(conn, before, after) is not None
+
+
+def test_park_cutoff_refuses_an_authority_deadline_tie(active_scheduler):
+    conn, permit = active_scheduler
+    wait = _park(conn, permit)
+    basis = _panel(conn).display_basis
+    assert _park_cutoff(conn, basis) is not None
+    conn.execute('UPDATE sentinel_automation_control SET authority_checked_at=%s',
+                 (wait.due - FRESHNESS,))
+    conn.commit()
+    assert _park_cutoff(conn, basis) is None

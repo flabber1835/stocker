@@ -524,7 +524,7 @@ def _activate_scheduler_for_display(conn):
     return permit, store.load_control(conn).authority_checked_at
 
 
-def _publish_live_scheduler_fixture(operational, monkeypatch, instance):
+def _publish_live_scheduler_fixture(operational, monkeypatch, instance, *, book_boundary=None):
     from sentinel.panel import composition
 
     monkeypatch.setattr(sources, '_late_automation_rows', _native_automation_rows)
@@ -535,11 +535,45 @@ def _publish_live_scheduler_fixture(operational, monkeypatch, instance):
         page = build(**kwargs)
         rows = _native_automation_rows(c, page.rows)
         c.rollback()
+        if book_boundary is not None:
+            rows = [replace(row, valid_until=book_boundary) if row.key == 'book' else row for row in rows]
         return replace(page, rows=rows)
 
     monkeypatch.setattr(sources, 'build_panel', build_with_leader)
     composition.collect(c.info.dsn, owner, '/private', instance, coherent_display=True)
     return c, owner
+
+
+@pytest.mark.parametrize('tied_book', [False, True])
+def test_known_publication_reports_only_a_sole_scheduled_park_cutoff(operational, monkeypatch, tied_book):
+    from sentinel.authority.verdict_timing import renewal_age
+    from sentinel.automation import parked_wait, store
+
+    c, owner, _ = operational
+    permit, checked_at = _activate_scheduler_for_display(c)
+    c.rollback()
+    due = datetime.now(timezone.utc) + timedelta(seconds=12)
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at, authority_renewal_age=renewal_age(3)) is not None
+    instance = str(uuid.uuid4())
+    _publish_live_scheduler_fixture(operational, monkeypatch, instance,
+        book_boundary=due if tied_book else None)
+    monkeypatch.setattr(producer, 'FAST_DEADLINE_SECONDS', 15)
+
+    result = producer.collect_result(c.info.dsn, owner, '/private', instance)
+    assert result['outcome'] == 'PUBLISHED'
+    assert datetime.fromisoformat(result['valid_until']) == due
+    signed = snapshots.read_owned(c, context_sha256=snapshots.context(c, c.info.dsn),
+        now=datetime.now(timezone.utc))
+    c.rollback()
+    assert signed.valid_until == due
+    if tied_book:
+        assert 'scheduled_cutoff_until' not in result
+        assert signed.stable_display_until is None
+    else:
+        cutoff_until = datetime.fromisoformat(result['scheduled_cutoff_until'])
+        assert due < cutoff_until <= min(signed.stable_display_until,
+            due + timedelta(seconds=parked_wait.OBSERVATION_SECONDS))
 
 
 @pytest.mark.parametrize('transition', [

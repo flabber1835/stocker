@@ -10,6 +10,7 @@ import psycopg
 from psycopg.pq import TransactionStatus
 from psycopg.rows import tuple_row
 
+from sentinel.authority.verdict_timing import FRESHNESS
 from sentinel.automation.model import (
     CycleState, LeaderPermit, SessionSchedule, TickAction, TickResult,
 )
@@ -36,6 +37,26 @@ CURRENT_PROGRESS_SQL = f"""
     AND NOT EXISTS (SELECT FROM public.sentinel_commands
         WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','UNKNOWN','PARTIALLY_FILLED','CANCEL_PENDING'))
 """
+
+
+def scheduled_wake_sql(*, pending_age: str, parked_age: str, authority_age: str) -> str:
+    """Raw released-marker predicate shared by health and dashboard readers."""
+    return f"""
+        c.enabled AND NOT c.kill_switch_engaged AND c.broker='alpaca'
+        AND l.control_generation=c.generation AND l.expires_at=TIMESTAMPTZ '1970-01-01 00:00:00+00'
+        AND i.state='PARKED' AND i.last_error IS NULL
+        AND i.callback_started_at IS NULL AND i.callback_deadline_at IS NULL
+        AND l.acquired_at<=l.heartbeat_at AND l.heartbeat_at<=l.updated_at AND l.updated_at<=i.heartbeat_at
+        AND i.heartbeat_at<i.next_wake_at AND i.next_wake_at<=n.now
+        AND n.now<i.next_wake_at+{pending_age}
+        AND n.now<i.heartbeat_at+{parked_age}
+        AND c.authority_verdict='PASS' AND c.authority_checked_at<=n.now
+        AND n.now<c.authority_checked_at+{authority_age}
+        AND NOT EXISTS (SELECT FROM public.sentinel_commands
+            WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','UNKNOWN','PARTIALLY_FILLED','CANCEL_PENDING'))
+    """
+
+
 MAX_CYCLES = 64
 MAX_EVENTS = 2048
 MAX_CONTROL_EVENTS = 1024
@@ -64,6 +85,13 @@ class ReleasedWait:
 
 def progress_expiry(heartbeat: datetime, due: datetime) -> datetime:
     return min(heartbeat + timedelta(seconds=MAX_PROGRESS_AGE_SECONDS), due)
+
+
+def wake_pending_expiry(heartbeat: datetime, due: datetime, checked: datetime,
+                        certificate_expiry: datetime | None) -> datetime:
+    expiry = min(due + timedelta(seconds=OBSERVATION_SECONDS),
+                 heartbeat + timedelta(seconds=MAX_PROGRESS_AGE_SECONDS), checked + FRESHNESS)
+    return min(expiry, certificate_expiry) if certificate_expiry is not None else expiry
 
 
 def listen(conn) -> bool:

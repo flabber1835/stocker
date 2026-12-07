@@ -55,7 +55,7 @@ class WorkerDeadline(TimeoutError):
 def _result(value):
     if (not isinstance(value, dict) or value.get('outcome') not in {
             'PUBLISHED', 'SUPERSEDED', 'FAILED'}
-            or set(value) - {'outcome', 'valid_until', 'type', 'scheduled_wait'}
+            or set(value) - {'outcome', 'valid_until', 'type', 'scheduled_wait', 'scheduled_cutoff_until'}
             or any(not isinstance(item, str) or len(item) > 128
                    for key, item in value.items() if key != 'scheduled_wait')):
         raise ValueError('operational worker protocol refused')
@@ -69,8 +69,17 @@ def _result(value):
             raise ValueError('operational worker expiry refused') from None
         if expiry.utcoffset() != timedelta(0):
             raise ValueError('operational worker expiry has no UTC scope')
+        if 'scheduled_cutoff_until' in value:
+            from sentinel.automation.parked_wait import OBSERVATION_SECONDS
+
+            cutoff_until = datetime.fromisoformat(value['scheduled_cutoff_until'])
+            if ('scheduled_wait' in value or 'type' in value or cutoff_until.utcoffset() != timedelta(0)
+                    or not timedelta(0) < cutoff_until - expiry <= timedelta(seconds=OBSERVATION_SECONDS)):
+                raise ValueError('operational worker scheduled cutoff refused')
     elif 'valid_until' in value:
         raise ValueError('unpublished operational worker result has expiry')
+    elif 'scheduled_cutoff_until' in value:
+        raise ValueError('unpublished operational worker result has a scheduled cutoff')
     raw = json.dumps(value, allow_nan=False, separators=(',', ':')).encode('ascii')
     if len(raw) > MAX_BYTES:
         raise ValueError('operational worker result exceeds bound')

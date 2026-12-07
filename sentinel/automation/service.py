@@ -2220,7 +2220,8 @@ class AutomationService:
 
     def _record_main_progress(
             self, conn, *, permit: LeaderPermit | None, state: str,
-            next_wake_at: datetime | None, last_error: str | None = None
+            next_wake_at: datetime | None, last_error: str | None = None,
+            resuming_released_wait: bool = False
             ) -> LeaderPermit | None:
         """Only a reachable main-loop boundary may preserve idle liveness.
 
@@ -2228,6 +2229,10 @@ class AutomationService:
         renewal, and an expired, killed or replaced permit is discarded.
         """
         if permit is None or permit.holder_id != self.holder_id:
+            if resuming_released_wait and state == TickAction.WAITING.value:
+                # The next acquisition publishes its WAITING instance and
+                # live lease together. Preserve the original released marker.
+                return None
             store.register_instance(
                 conn, instance_id=self.holder_id, state=state,
                 next_wake_at=next_wake_at, last_error=last_error)
@@ -2375,6 +2380,7 @@ class AutomationService:
         handled_terminal = None
         active_generation: int | None = None
         release_after = math.inf
+        resuming_released_wait = False
         while not stop.is_set() and (max_ticks is None or ticks < max_ticks):
             try:
                 conn = conn_factory()
@@ -2396,7 +2402,7 @@ class AutomationService:
                         progress_wake = min(progress_wake, parked.due)
                     idle_permit = self._record_main_progress(
                         conn, permit=idle_permit, state=TickAction.WAITING.value,
-                        next_wake_at=progress_wake)
+                        next_wake_at=progress_wake, resuming_released_wait=resuming_released_wait)
                     idle_pulse = ((idle_permit, idle_until, progress_started)
                         if idle_permit is not None and idle_until is not None else None)
                     head = None
@@ -2462,6 +2468,7 @@ class AutomationService:
                     raise
                 if result.permit is not None:
                     idle_permit = result.permit
+                    resuming_released_wait = False
                     if idle_permit.control_generation != active_generation:
                         active_generation = idle_permit.control_generation
                         release_after = time.monotonic() + parked_wait.STARTUP_ACTIVE_SECONDS
@@ -2526,6 +2533,7 @@ class AutomationService:
                         idle_permit = self._record_main_progress(
                             conn, permit=idle_permit, state=result.action.value,
                             next_wake_at=min(wake_candidates),
+                            resuming_released_wait=resuming_released_wait,
                             last_error=result.reason if result.action in {
                                 TickAction.BLOCKED, TickAction.RETRY_SCHEDULED} else None)
                     candidate = await _resolve(hook(conn))
@@ -2537,6 +2545,7 @@ class AutomationService:
                     idle_permit = self._record_main_progress(
                         conn, permit=idle_permit,
                         state=result.action.value, next_wake_at=wake,
+                        resuming_released_wait=resuming_released_wait,
                         last_error=result.reason
                         if result.action in {
                             TickAction.BLOCKED, TickAction.RETRY_SCHEDULED} else None)
@@ -2546,6 +2555,7 @@ class AutomationService:
                         and (max_ticks is None or ticks < max_ticks)
                         and await self._wait_without_lease(conn, active=parked,
                             waiting_cycle=proved_cycle, permit=idle_permit, stop=stop, clock=clock)):
+                    resuming_released_wait = True
                     idle_permit = parked = park_until = idle_until = None
                     proved_cycle = self._canonical_waiting_cycle = None
                     self._idle_cycle_proof = None
