@@ -44,6 +44,26 @@ would leave those database and delivery dependencies in place. Streaming
 can later invalidate an already loaded projection, but mobile resume still
 needs a normal bounded snapshot request.
 
+The first migration should keep the current server-rendered page as a
+fallback and switch the foreground refresh to one compact snapshot.
+Compare the two projections on the same close and test handset suspension,
+network transitions, slow bodies and interrupted replies. Track time to a
+usable view, false stale transitions, SQL work per refresh and the time
+until a negative status reaches the screen. Keep the data request
+independent of the page shell and use the existing health history endpoints
+for detailed evidence. Use conditional requests when the representation
+and the original evidence expiry are stable.
+[HTTP conditional requests](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Conditional_requests)
+
+An event stream adds connection and reconnect state across the same mobile
+and proxy path. A native client adds a distribution and maintenance path
+while retaining the dependency on server-side current evidence. Foreground
+HTTP recovery offers the shortest path to improving the observed failure
+mode. Hidden documents may have throttled timers. The visible client
+needs a bounded request on resume and elapsed-time checks.
+[Page Visibility API](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API) ·
+[EventSource](https://developer.mozilla.org/en-US/docs/Web/API/EventSource)
+
 Use the verifier's existing transaction-local catalog proof frame for the
 HTTP projection reader. Repeated schema checks may reuse a native witness
 only inside the same read-only snapshot and at its original expiry.
