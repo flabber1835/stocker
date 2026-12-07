@@ -32,6 +32,16 @@ the ordinary ten-minute display expiry and independent fresh broker
 reconciliation before any financial action. Keep the existing periodic fill
 backstop for late or externally committed receipts.
 
+The latest bound-account obligation must match enabled current automation
+control, with the kill released and a retained PASS. A terminal BLOCKED cycle
+from a prior control generation only allows quiet cadence when its recorded
+terminal event confirms the block belonged to older authority. A current or
+later blocking event still keeps normal cadence, including a block appended
+to an older cycle by a newer owner. Missing or inconsistent block history,
+concurrent nonterminal obligations and unresolved commands also keep normal
+cadence. The collector makes these observations in the existing read-only
+snapshot and sends no financial authorization to the broker child.
+
 ## Health observations
 
 Use 30-second steady Docker health probes for the five automation-profile

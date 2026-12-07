@@ -114,6 +114,15 @@ def _account_may_park(conn, *, now):
     if owner is None:
         return False
     row = conn.execute("""
+        WITH latest AS MATERIALIZED (
+            SELECT cycle_id,state,prepare_at,execute_at,next_wake_at,control_generation,
+                   deployment_id,broker,broker_account_id,takeover_epoch,
+                   certificate_sha256,rollout_mode,rollout_version,config_sha256
+            FROM sentinel_automation_cycles
+            WHERE NOT historical_state_only AND
+                  (deployment_id,broker,broker_account_id,takeover_epoch) = (%s,%s,%s,%s)
+            ORDER BY decision_session DESC,created_at DESC,cycle_id DESC LIMIT 1
+        )
         SELECT c.state,c.prepare_at,c.execute_at,c.next_wake_at,
                NOT EXISTS (SELECT FROM sentinel_commands
                    WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','PARTIALLY_FILLED',
@@ -121,11 +130,29 @@ def _account_may_park(conn, *, now):
                AND NOT EXISTS (SELECT FROM sentinel_automation_cycles other
                    WHERE NOT other.historical_state_only AND other.cycle_id<>c.cycle_id
                      AND other.state IN ('DISCOVERED','REFRESHING_DATA','PREPARING','PLAN_READY',
-                                         'WAITING_OPEN','EXECUTING','RECONCILING','RETRY_WAIT','BLOCKED'))
-        FROM sentinel_automation_cycles c
-        WHERE NOT c.historical_state_only AND (c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch)
-            = (%s,%s,%s,%s)
-        ORDER BY c.decision_session DESC,c.created_at DESC,c.cycle_id DESC LIMIT 1
+                                         'WAITING_OPEN','EXECUTING','RECONCILING','RETRY_WAIT'))
+               AND NOT EXISTS (
+                   SELECT FROM sentinel_automation_cycles blocked
+                   LEFT JOIN LATERAL (
+                       SELECT to_state,control_generation,fence_token
+                       FROM sentinel_automation_cycle_events
+                       WHERE cycle_id=blocked.cycle_id ORDER BY seq DESC LIMIT 1
+                   ) terminal ON TRUE
+                   WHERE NOT blocked.historical_state_only AND blocked.state='BLOCKED'
+                     AND (blocked.control_generation>=control.generation
+                          OR terminal.to_state IS DISTINCT FROM 'BLOCKED'
+                          OR terminal.control_generation<blocked.control_generation
+                          OR terminal.fence_token IS DISTINCT FROM blocked.last_fence_token
+                          OR EXISTS (SELECT FROM sentinel_automation_cycle_events event
+                              WHERE event.cycle_id=blocked.cycle_id AND event.to_state='BLOCKED'
+                                AND event.control_generation>=control.generation)))
+        FROM latest c JOIN sentinel_automation_control control ON control.id=1
+        WHERE control.enabled AND NOT control.kill_switch_engaged AND control.authority_verdict='PASS'
+          AND (c.control_generation,c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch,
+               c.certificate_sha256,c.rollout_mode,c.rollout_version,c.config_sha256)
+            = (control.generation,control.deployment_id,control.broker,control.broker_account_id,
+               control.takeover_epoch,control.certificate_sha256,control.rollout_mode,
+               control.rollout_version,control.config_sha256)
         """, (owner.deployment_id, owner.broker, owner.broker_account_id,
               owner.takeover_epoch)).fetchone()
     if row is None or not row[4]:
