@@ -580,7 +580,7 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
             next_wake_at=datetime.now(timezone.utc) + timedelta(seconds=3))
         assert successor.fence_token == permit.fence_token + 2
         if transition == 'renewal-before-publication':
-            store.record_authority_verdict(c, verdict='PASS', detail='verified successor',
+            store.record_authority_verdict(c, verdict='PASS', detail='verified scheduler',
                 holder_id=successor.holder_id, fence_token=successor.fence_token,
                 control_generation=successor.control_generation)
             renewed_at = store.load_control(c).authority_checked_at
