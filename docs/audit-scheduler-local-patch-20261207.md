@@ -32,6 +32,13 @@ Explicit server cursor names inside the generated namespace participate in the s
 connection-local reservation accounting. Automatic allocation never selects an
 explicitly held name. Preserve HOLD cleanup and explicit cursor names.
 
+The allocator lives in a source file included in the economic read witness.
+Authenticate both the prior allocator and the exact reservation repair against
+the existing read contribution, including the Alpaca page compiler's dependency
+check. Preserve the historical fixture bytes. A neighboring unreviewed store edit
+retains its own contribution. Compare the installed and candidate strategy
+identities before application installation.
+
 Qualify partial callback frames, late startup, wakes crossing their boundary,
 a blocked account with fills due, retention crossing its reservation, and simultaneous
 explicit and automatic cursor use. Use disposable PostgreSQL and no broker transport

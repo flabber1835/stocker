@@ -111,6 +111,20 @@ def idle_read_catalog_predecessor(module, raw):
 
 def idle_read_physical_predecessor(path, raw):
     """Reverse the exact idle adapter witness before older witness overlays."""
+    if (path == 'sentinel/physical_read_source_basis.py' and hashlib.sha256(raw).hexdigest()
+            == '1333f3d0dff110d22167e10c64737f57d4be1a3f97c0dedfa71d67a4047d91b6'):
+        new = b'PORTAL_RESERVATION_SHA256'
+        declaration, = (line for line in raw.splitlines(keepends=True) if line.startswith(new+b' = '))
+        raw = raw.replace(declaration, b'', 1)
+        raw = raw.replace(b'observed in {PORTAL_STORE_SUCCESSOR_SHA256, PORTAL_RESERVATION_SHA256}',
+                          b'observed == PORTAL_STORE_SUCCESSOR_SHA256', 1)
+        raw = raw.replace(b'actual in {\n                    PORTAL_STORE_SUCCESSOR_SHA256, PORTAL_RESERVATION_SHA256}',
+                          b'actual == PORTAL_STORE_SUCCESSOR_SHA256', 1)
+        pin, = (line for line in raw.splitlines(keepends=True) if line.startswith(b'PROFILE_SHA256 = '))
+        raw = raw.replace(pin,
+            b"PROFILE_SHA256 = '1bd1d8e9077777426cbadb5e69940c08ff0c753b12d28b9ab92b751d57bf632c'\n", 1)
+        assert hashlib.sha256(raw).hexdigest() == (
+            '841d1a633461de8ace9af35396c07365e3f4ced14469afa70496707182d6912c')
     if (path != 'sentinel/physical_read_source_basis.py' or hashlib.sha256(raw).hexdigest()
             != '841d1a633461de8ace9af35396c07365e3f4ced14469afa70496707182d6912c'):
         return raw

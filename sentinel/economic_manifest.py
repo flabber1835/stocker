@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '6c1e24c2c0ea6b2486c17baa21832819363a9fcb2888a55b6a58787e8ba13901'
+MANIFEST_SHA256 = '4c5836226b1b6f430ef79d95c2e146927255800283bab248892107539a2cd7e9'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -302,7 +302,10 @@ def page_contribution(module, raw, profile=None):
     approved = profile['page_reads']
     for path, digest in witness['alpaca_page']['read_files'].items():
         transition = approved[path]
-        observed = _sha(Path(__file__).parent.joinpath(path).read_bytes())
+        contents = Path(__file__).parent.joinpath(path).read_bytes()
+        observed = _sha(contents)
+        if path == 'feed/store.py' and observed == predecessor.PORTAL_RESERVATION_SHA256:
+            observed = predecessor.contribution(predecessor.PORTAL_STORE_MODULE, contents)
         if transition['before'] != digest or observed not in (digest, transition['after']):
             return _sha(raw)
     return (ALPACA_EXPECTED_KEY_LAYOUT_BEFORE_SHA256 if index_layout_only
