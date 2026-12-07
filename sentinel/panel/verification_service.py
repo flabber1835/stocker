@@ -23,13 +23,12 @@ from sentinel.automation import boundary_reservation
 from sentinel.panel import authority_reader as financial, model, observer_codec, observer_failure, read_projection
 from sentinel.panel import operational_schema as schema
 from sentinel.panel.verification_monitor import paper_unknown
-from sentinel.panel.verification_health import VERIFIER_HEARTBEAT
+from sentinel.panel.verification_health import (
+    OWNER_POLL_SECONDS, OWNER_RENEWAL_SECONDS, OWNER_SECONDS, VERIFIER_HEARTBEAT,
+)
 
 HEARTBEAT = VERIFIER_HEARTBEAT
 OWNER_LOCK = (1_397_050_964, 1_448_748_626)
-OWNER_SECONDS = 610
-OWNER_POLL_SECONDS = 15
-OWNER_RENEWAL_SECONDS = 60
 CLOSE_RESERVATION_LEAD_SECONDS = 90 + OWNER_POLL_SECONDS
 RETRY_SECONDS = 20
 RETRY_POLL_SECONDS = .5
@@ -625,7 +624,7 @@ def run(*, stopped=None):
         if not conn.execute('SELECT pg_try_advisory_lock(%s,%s)',OWNER_LOCK).fetchone()[0]:
             raise ValueError('another verifier owns operational projections')
         started = time.monotonic()
-        claimed = conn.execute(f'INSERT INTO {schema.OWNER} VALUES (1,%s,clock_timestamp()+INTERVAL \'610 seconds\') '
+        claimed = conn.execute(f'INSERT INTO {schema.OWNER} VALUES (1,%s,clock_timestamp()+INTERVAL \'{OWNER_SECONDS} seconds\') '
             'ON CONFLICT (id) DO UPDATE SET owner_id=EXCLUDED.owner_id,expires_at=EXCLUDED.expires_at '
             'RETURNING expires_at,clock_timestamp()', (owner_id,)).fetchone()
         conn.commit()

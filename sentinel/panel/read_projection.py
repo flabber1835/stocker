@@ -16,6 +16,7 @@ from sentinel import receipt_authentication
 from sentinel.panel import catalog_proof
 from sentinel.panel import authority_reader as financial, model, observer_codec
 from sentinel.panel import operational_schema as schema
+from sentinel.panel.verification_health import OWNER_SECONDS, OWNER_PROGRESS_AGE
 
 SCHEMA = 'sentinel.operational-verification/1'
 SCOPES = frozenset({'SHADOW', 'PAPER'})
@@ -409,7 +410,7 @@ def rebase_completed_paper(conn, database_url, stored, *, now, facts=None,
 
 def publish(conn, *, owner_id, value, signature):
     """Only the still-live finite owner can replace a scoped result."""
-    row = conn.execute(f'UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL \'610 seconds\' '
+    row = conn.execute(f'UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL \'{OWNER_SECONDS} seconds\' '
         'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp() RETURNING owner_id', (owner_id,)).fetchone()
     if row is None:
         raise ValueError('verification producer ownership expired')
@@ -436,8 +437,8 @@ def changed_subject_wait(conn, row, *, scope, now):
     owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
     if owner is None:
         return None
-    heartbeat = owner[0]-timedelta(seconds=610)
-    if not now-timedelta(seconds=45) <= heartbeat <= now+timedelta(seconds=5):
+    heartbeat = owner[0]-timedelta(seconds=OWNER_SECONDS)
+    if not now-OWNER_PROGRESS_AGE <= heartbeat <= now+timedelta(seconds=5):
         return None
     if failed_paper:
         failed = replace(rows[0], value='LAST CHECK FAILED · RECHECKING',

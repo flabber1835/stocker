@@ -258,3 +258,26 @@ refusal, and the fast retry budget. Record review coverage/findings and measured
 limits. Deliver the qualified local patch through the existing backed autonomous
 installer, trace it, and verify the real account/book/trading history and green
 dashboard after activation. GitHub publication remains deferred pending stability.
+
+## Continuous account observations and opening transitions
+
+Broker account observations can change before, during or after a regular session.
+Use the observation timestamp and the bound account identity for the balance card
+at every hour. An equity-only change can retain separately dated reconciliation
+evidence. A change to cash, account flags, buying power, commands or cycle state
+requires fresh verification of the affected facts. Keep session and execution
+deadlines in force, including requalification at the New York date rollover.
+
+Identical observations need not advance the PAPER revision. For a mixed sequence
+of identical samples and repricings, use the guarded writer-side valuation counter
+to prove that every PAPER revision in the interval was a valuation change.
+Verify the physical account chain within the existing sixteen-row limit. Older
+signed views without the counter keep the original conservative proof.
+
+The database ownership timestamp can be one renewal interval plus one scheduled
+owner poll old. Use that same policy for changed-input progress. A changed receipt
+can report a bounded check or preserve a previous failure. It cannot grant
+financial clearance. When the fast publisher detects superseded evidence during
+composition, retain one coalesced request for another pass. Never carry an expired
+waiting-open plan across its execution deadline. During that transition show a
+freshly read native balance independently of the pending trading result.

@@ -83,6 +83,39 @@ def numbered_account(c,sequence,*,equity,observed_at):
     c.commit()
 
 
+@pytest.mark.parametrize('mutation', [None, 'control', 'legacy', 'cash', 'date_rollover'])
+def test_mixed_overnight_samples_require_writer_attribution(operational, mutation):
+    c, _, _ = operational
+    # 23:30 Eastern, or 23:59:30 for the separate date-rollover case.
+    first = datetime(2026, 12, 1, 4, 30, tzinfo=timezone.utc)
+    if mutation == 'date_rollover':
+        first = first.replace(minute=59, second=30)
+    account(c, observed_at=first)
+    before = basis(c)
+    if mutation == 'legacy':
+        before.pop('valuation_revision')
+    for index, amount in enumerate(['100', '103', '103'], 1):
+        account(c, equity=amount, observed_at=first+timedelta(minutes=index),
+                buying_power='49' if mutation == 'cash' else '50')
+        if index == 1 and mutation == 'control':
+            c.execute('UPDATE sentinel_automation_control SET generation=generation+1 WHERE id=1')
+            c.commit()
+    assert deps.valuation_only_advance(c, c.info.dsn, before, basis(c),
+        completed_now=first+timedelta(minutes=4)) is (mutation is None)
+    c.rollback()
+
+
+def test_removing_writer_attribution_admits_mixed_control_change(operational, monkeypatch):
+    source = textwrap.dedent(inspect.getsource(deps._account_advance))
+    guard = 'or new_counter[1]-old_counter[1] != current[1]-prior[1]'
+    assert source.count(guard) == 1
+    namespace = dict(vars(deps))
+    exec(source.replace(guard, ''), namespace)
+    monkeypatch.setattr(deps, '_account_advance', namespace['_account_advance'])
+    with pytest.raises(AssertionError):
+        test_mixed_overnight_samples_require_writer_attribution(operational, 'control')
+
+
 @pytest.mark.parametrize('before_sequence,after_sequence',[(9,10),(99,100),(9999,10000),(9999,22862)])
 @pytest.mark.parametrize('same_clock',[False,True])
 def test_valuation_appends_keep_numeric_anchor_at_digit_boundaries(operational,before_sequence,after_sequence,same_clock):
@@ -163,8 +196,8 @@ def test_account_handoff_is_human_current_but_strict_machine_and_ack_stay_closed
     assert not current.observation_current and delivery.display_current(current)
     assert current.observation_changed_scopes==('PAPER',)
     assert delivery.row_current(current,current.row('alpaca_account'))
-    assert current.row('alpaca_account').paper_account==original.row('alpaca_account').paper_account
-    assert current.row('alpaca_account').as_of==original.row('alpaca_account').as_of
+    assert current.row('alpaca_account').paper_account.equity == 103
+    assert current.row('alpaca_account').as_of > original.row('alpaca_account').as_of
     from sentinel.panel.serialization import public_payload
     assert public_payload(current)['operator_review'] == {
         **original.operator_review.model_dump(mode='json'), 'token': None}
@@ -181,6 +214,22 @@ def test_receipt_only_renewal_does_not_withdraw_native_display_rows(operational,
     assert not current.observation_current and delivery.display_current(current)
     assert current.row('alpaca_account')==before.row('alpaca_account')
     assert 'paper_reconciliation' in current.observation_revalidated_keys
+
+
+def test_native_balance_updates_while_material_paper_inputs_are_rechecked(operational, monkeypatch):
+    c, _ = primed(operational, monkeypatch)
+    account(c, equity='107', buying_power='51', commit=False)
+    c.execute('UPDATE sentinel_broker_account_evidence SET cash=51 WHERE buying_power=51')
+    c.execute('UPDATE sentinel_automation_control SET generation=generation+1 WHERE id=1')
+    c.commit()
+    view = producer.read(c.info.dsn, display=True)
+    row = view.row('alpaca_account')
+    assert delivery.row_current(view, row)
+    assert (row.paper_account.equity, row.paper_account.cash) == (107, 51)
+    assert row.paper_account.cash_posting is None and row.paper_account.inferred_fee is None
+    assert not delivery.display_current(view) and not view.observation_current
+    with pytest.raises(review_store.ReviewRefused):
+        producer.guard_acknowledgement(c, view, c.info.dsn)
 
 
 def record_clean_observation(c, *, quantity='15', future=False, disposition='finalized'):
@@ -794,7 +843,7 @@ def test_serialization_conflict_is_superseded_without_recording_failure(monkeypa
 
 
 @pytest.mark.parametrize('guard,change',[('counter','len(appended) != current[1]-prior[1]'),
-    ('cause','and proof[4:7] == (True, True, True)')])
+    ('cause','and (neutral_allowed or proof[4])')])
 def test_executed_counter_and_cause_omission_falsifiers(operational,monkeypatch,guard,change):
     function = deps._account_advance if guard == 'counter' else deps._valid_account_edge
     source=textwrap.dedent(inspect.getsource(function));assert change in source

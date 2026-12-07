@@ -199,6 +199,43 @@ def test_full_composition_wakes_fast_publication_even_before_a_miss(monkeypatch,
     assert len(wakes) == 2 and len(fast_calls) == 3
 
 
+def test_miss_during_full_collection_requests_another_pass(monkeypatch):
+    from threading import Event, Thread
+    entered, release, reran = Event(), Event(), Event()
+    calls = []
+    def full(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(4)
+        else:
+            reran.set()
+        return {'outcome':'PUBLISHED', 'valid_until':
+            (datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()}
+    def fast(*args, **kwargs):
+        return {'outcome':'SUPERSEDED'}
+    publisher = producer.Publisher('private', 'owner', runner=fast)
+    publisher.composition_worker = SimpleNamespace(start=lambda **kwargs:None, call=full)
+    monkeypatch.setattr(producer, 'SUPERSEDED_RETRY_SECONDS', 30)
+    worker = Thread(target=publisher.run_composition)
+    reader = Thread(target=publisher.run)
+    worker.start()
+    try:
+        assert entered.wait(3)
+        reader.start()
+        assert publisher.awaiting_composition.wait(3)
+        release.set()
+        assert reran.wait(3), 'miss during composition was lost'
+        assert len(calls) == 2
+    finally:
+        publisher.stopped.set()
+        publisher.composition_wake.set()
+        release.set()
+        worker.join(5)
+        if reader.ident is not None:
+            reader.join(5)
+
+
 def test_waiting_for_a_prior_miss_loses_the_replacement_wake(monkeypatch, tmp_path):
     import textwrap
     source = textwrap.dedent(inspect.getsource(producer.Publisher.run_composition))

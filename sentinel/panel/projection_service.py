@@ -328,12 +328,12 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                 raise CollectionSuperseded('composition has unproved display dependencies')
             panel, scheduler_expiry = handoff
         elif changed:
+            now = review.store.database_now(conn)
             if not display_dependencies.native_reuse(
-                    conn, database_url, panel.display_basis, current_basis, facts=facts):
+                    conn, database_url, panel.display_basis, current_basis, facts=facts, now=now):
                 raise CollectionSuperseded('operational projection inputs changed')
             if set(delivery.display_keys(panel)) != {row.key for row in panel.rows}:
                 raise CollectionSuperseded('composition has unproved display dependencies')
-            now = review.store.database_now(conn)
             replacements, errors = _financial_receipt_overlay(
                 conn, database_url, panel, now=now, changed=changed, facts=facts,
                 basis=current_basis)
@@ -341,11 +341,11 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                 display_dependencies.overlay(panel, replacements), errors)
         if panel.display_basis.get('account_anchor') != current_basis.get('account_anchor'):
             now = review.store.database_now(conn)
-            account = display_dependencies.current_account_negative(conn, panel, now=now)
-            if account is None and 'PAPER' in changed:
-                account = display_dependencies.completed_account_row(conn, panel, now=now)
+            account = display_dependencies.recorded_account_row(conn, panel, now=now, retain_posting=True)
             if account is not None:
                 panel = display_dependencies.overlay(panel, {account.key:account})
+            elif 'PAPER' in changed:
+                raise CollectionSuperseded('changed account requires full composition')
         subjects = current_subjects
         panel = replace(panel, display_basis=current_basis)
         # Full automation composition can outlive a 12-second leader lease.
@@ -663,7 +663,6 @@ class Publisher:
         self.composition_worker = Worker(CompositionCollector(),self.database_url,self.owner_id,
             self.state_dir,self.instance) if runner is None else None
         self.composition_wake=Event()
-        self.composition_busy=Event()
         self.awaiting_composition=Event()
         self.composition_thread=Thread(target=self.run_composition,name='sentinel-full-composition',daemon=True)
         self.composition_started=False
@@ -738,8 +737,7 @@ class Publisher:
                 elif result.get('outcome') == 'SUPERSEDED':
                     delay = SUPERSEDED_RETRY_SECONDS
                     self.awaiting_composition.set()
-                    if not self.composition_busy.is_set():
-                        self.composition_wake.set()
+                    self.composition_wake.set()
                 else:
                     failed = True
             except Exception as exc:
@@ -758,7 +756,6 @@ class Publisher:
         published_expiry = None
         while not self.stopped.is_set():
             self.composition_wake.clear()
-            self.composition_busy.set()
             delay=POLL_SECONDS
             try:
                 self.composition_worker.start(timeout=DEADLINE_SECONDS)
@@ -791,8 +788,6 @@ class Publisher:
                 finally:
                     self.component_attempted.set()
                     self.request_refresh()
-            finally:
-                self.composition_busy.clear()
             self.composition_wake.wait(delay)
 
     def close(self):
@@ -884,19 +879,9 @@ def read(database_url, *, display=False):
                 display_dependencies.overlay(panel, replacements), selected_errors),
                 observation_revalidated_keys=tuple(replacements))
         account_keys = ()
-        if (display and value.panel.display_basis
-                and value.panel.display_basis.get('account_anchor') != current_basis.get('account_anchor')):
-            negative = display_dependencies.current_account_negative(conn, panel, now=now)
-            if negative is not None:
-                panel = display_dependencies.overlay(panel, {negative.key:negative})
-                account_keys = (negative.key,)
-            elif 'PAPER' in changed and not retained and not head_changed:
-                current_account = display_dependencies.completed_account_row(conn, panel, now=now)
-                if current_account is not None:
-                    panel = display_dependencies.overlay(panel, {current_account.key:current_account})
-                    account_keys = (current_account.key,)
-            if account_keys:
-                panel = replace(panel, observation_display_keys=account_keys)
+        balance = None
+        anchor_changed = bool(display and value.panel.display_basis and
+            value.panel.display_basis.get('account_anchor') != current_basis.get('account_anchor'))
         owner_expiry = None
         reusable = False
         cycle_advance = False
@@ -910,7 +895,7 @@ def read(database_url, *, display=False):
                 before = value.panel.display_basis
                 if scheduler_only and not scheduler_wake and now < stable_display_until:
                     handoff = scheduler_display.refresh(conn, panel, current_basis, now=now)
-                reusable = display_dependencies.native_reuse(conn, database_url, before, current_basis, facts=facts)
+                reusable = display_dependencies.native_reuse(conn, database_url, before, current_basis, facts=facts, now=now)
                 if not reusable and changed == ('PAPER',) and panel.local_paper_mode:
                     reusable = display_dependencies.clean_observation_advance(
                         conn, database_url, before, current_basis, facts=facts, now=now)
@@ -926,9 +911,25 @@ def read(database_url, *, display=False):
             elif (not retained and changed == ('PAPER',) and owner_expiry is not None
                     and owner_expiry > now and display_dependencies.close_cycle_advance(
                         conn, database_url, before, current_basis, panel, facts=facts, now=now)):
-                keys = tuple(dict.fromkeys((*account_keys, *delivery.close_cycle_display_keys(panel))))
+                keys = delivery.close_cycle_display_keys(panel)
                 panel = replace(panel, observation_display_keys=keys)
                 cycle_advance = True
+        if anchor_changed or (display and changed == ('PAPER',) and not reusable and not head_changed
+                              and current_basis.get('account_anchor') is not None):
+            balance = display_dependencies.recorded_account_row(conn, panel, now=now,
+                retain_posting=reusable or not changed and not retained)
+            if balance is None and anchor_changed and changed:
+                panel = replace(panel, observation_display_keys=tuple(
+                    key for key in panel.observation_display_keys if key != 'alpaca_account'))
+            elif balance is not None:
+                negative = balance.status in {model.UNKNOWN, model.FAIL}
+                owner_current = owner_expiry is not None and now < owner_expiry
+                if negative or panel.observation_current or owner_current:
+                    panel = display_dependencies.overlay(panel, {balance.key:balance})
+                    if negative:
+                        account_keys = (balance.key,)
+                    panel = replace(panel, observation_display_keys=tuple(dict.fromkeys(
+                        (*panel.observation_display_keys, balance.key))))
         from sentinel.panel import postclose_feed_wait
         shadow_subject = current_basis.get('native', {}).get('SHADOW')
         if (display and changed == ('SHADOW', 'PAPER') and not reusable and not retained
@@ -979,6 +980,10 @@ def read(database_url, *, display=False):
                 observation_valid_until=display_until if retained else value.valid_until)
             if cycle_advance and (retained or finished >= owner_expiry):
                 panel = replace(panel, observation_display_keys=account_keys)
+            if (balance is not None and not account_keys and owner_expiry is not None
+                    and finished >= owner_expiry):
+                panel = replace(panel, observation_display_keys=tuple(
+                    key for key in panel.observation_display_keys if key != balance.key))
             if reusable:
                 panel = delivery.finish_display_handoff(panel, now=finished, owner_expiry=owner_expiry,
                     snapshot_expiry=value.valid_until, account_keys=account_keys)

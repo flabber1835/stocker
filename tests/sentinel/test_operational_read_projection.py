@@ -493,7 +493,14 @@ def test_changed_subject_is_bounded_checking_and_never_current_green():
     assert receipt[3]['valid_until']==(NOW+timedelta(seconds=600)).isoformat()
 
 
-@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=46),NOW+timedelta(seconds=6)])
+@pytest.mark.parametrize('age', [45, 59, 60, 74, 75])
+def test_coalesced_owner_renewal_keeps_changed_inputs_checking(age):
+    result = projection.changed_subject_wait(owner_at(NOW-timedelta(seconds=age)),
+        waiting_receipt(), scope='PAPER', now=NOW)
+    assert result[0][0].value == 'CHECK IN PROGRESS' and not result[3]
+
+
+@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=76),NOW+timedelta(seconds=6)])
 def test_dead_missing_or_future_owner_cannot_create_a_wait(heartbeat):
     assert projection.changed_subject_wait(owner_at(heartbeat),waiting_receipt(),scope='PAPER',now=NOW) is None
 
@@ -518,7 +525,7 @@ def test_changed_subject_retains_only_bounded_negative_paper_history():
     assert model.Panel(rows=[row],now=NOW,local_paper_mode=True).operational==model.FAIL
 
 
-@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=46),NOW+timedelta(seconds=6)])
+@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=76),NOW+timedelta(seconds=6)])
 def test_failed_history_cannot_claim_rechecking_without_live_owner(heartbeat):
     assert projection.changed_subject_wait(owner_at(heartbeat),waiting_receipt(state='MISMATCH'),
         scope='PAPER',now=NOW) is None
@@ -581,12 +588,12 @@ def test_changed_subject_wait_still_authenticates_and_expires(fault):
 
 def test_changed_subject_owner_guard_has_a_falsifier(monkeypatch):
     source=inspect.getsource(projection.changed_subject_wait)
-    source=source.replace('if not now-timedelta(seconds=45) <= heartbeat <= now+timedelta(seconds=5):','if False:')
+    source=source.replace('if not now-OWNER_PROGRESS_AGE <= heartbeat <= now+timedelta(seconds=5):','if False:')
     namespace=dict(projection.__dict__)
     exec(compile(source,'removed verifier owner guard','exec'),namespace)
     monkeypatch.setattr(projection,'changed_subject_wait',namespace['changed_subject_wait'])
     with pytest.raises(AssertionError):
-        test_dead_missing_or_future_owner_cannot_create_a_wait(NOW-timedelta(seconds=46))
+        test_dead_missing_or_future_owner_cannot_create_a_wait(NOW-timedelta(seconds=76))
 
 
 @pytest.mark.parametrize('state',['CLEAN','MISMATCH'])
