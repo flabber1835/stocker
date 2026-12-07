@@ -508,10 +508,52 @@ async def test_factory_returning_after_callback_stop_cannot_renew(
 
 
 @pytest.mark.asyncio
+async def test_partial_callback_frame_cannot_hold_the_deadline(monkeypatch, harmless_heartbeat):
+    def incomplete(_callback, _context, channel, _parent, ready, _phase, _deadline):
+        os.setpgid(0, 0)
+        ready.set()
+        os.write(channel.fileno(), (512).to_bytes(4, 'big') + b'{')
+        time.sleep(4)
+
+    async def unused(_context):
+        pytest.fail('test child should send only the incomplete frame')
+
+    monkeypatch.setattr(service_module, '_callback_child', incomplete)
+    before = time.monotonic()
+    with pytest.raises(CallbackDeadlineExceeded):
+        await service(deadline=1)._invoke(unused, Context(), permit=object(),
+            phase='PREPARE', heartbeat_conn_factory=Connection)
+    assert time.monotonic() - before < 3
+
+
+@pytest.mark.asyncio
+async def test_registration_uses_original_callback_budget(monkeypatch, harmless_heartbeat):
+    def slow_registration(*args, **kwargs):
+        time.sleep(1.05)
+
+    def unexpected_fork(*args, **kwargs):
+        pytest.fail('callback process started after the original budget expired')
+
+    async def unused(_context):
+        pytest.fail('callback was admitted after its deadline')
+
+    monkeypatch.setattr(service_module.store, 'register_instance', slow_registration)
+    monkeypatch.setattr(multiprocessing, 'get_context', unexpected_fork)
+    with pytest.raises(CallbackDeadlineExceeded, match='registration'):
+        await service(deadline=1)._invoke(unused, Context(), permit=object(),
+            phase='PREPARE', heartbeat_conn_factory=Connection)
+
+
+@pytest.mark.asyncio
 async def test_unjoined_heartbeat_worker_is_terminal_supervisor_failure(
         harmless_heartbeat) -> None:
+    calls = 0
+
     def blocked_factory():
-        time.sleep(4)
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            time.sleep(4)
         return Connection()
 
     async def completes(_context):

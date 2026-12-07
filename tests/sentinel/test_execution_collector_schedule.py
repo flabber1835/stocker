@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import inspect
 import textwrap
 from types import SimpleNamespace
+from threading import Event
 
 import pytest
 
@@ -48,6 +49,31 @@ def test_collection_wait_uses_next_due_and_keeps_overrun_pause(
                         {'timeout': 30, 'start_method': 'spawn'})]
     assert waits == [expected_wait]
     assert not collector.HEARTBEAT.exists()
+
+
+def test_fill_runs_while_account_job_is_still_owned(monkeypatch, tmp_path):
+    monkeypatch.delenv('SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY', raising=False)
+    monkeypatch.delenv('SENTINEL_DATABASE_URL', raising=False)
+    monkeypatch.delenv('ALPACA_BASE_URL', raising=False)
+    monkeypatch.setenv(fill_notifications.SINCE_ENV, '2026-11-01T00:00:00Z')
+    monkeypatch.setattr(fill_notifications, 'POLL_SECONDS', .02)
+    monkeypatch.setattr(local_paper, 'enabled', lambda: True)
+    monkeypatch.setattr(collector.signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(collector, 'HEARTBEAT', tmp_path/'heartbeat')
+    stopped, account_active, observed_fill = Event(), Event(), Event()
+    caught_up = []
+
+    def run_job(_job, kind, *args, **bounds):
+        if kind == 'ACCOUNT':
+            account_active.set()
+            caught_up.append(observed_fill.wait(1))
+            stopped.set()
+        elif kind == 'FILL' and account_active.is_set():
+            observed_fill.set()
+        return 'COLLECTED'
+
+    assert collector.run(stopped=stopped, runner=run_job) == 0
+    assert caught_up == [True]
 
 
 @pytest.mark.parametrize(('minutes_to_open', 'state', 'clear', 'allowed'), [

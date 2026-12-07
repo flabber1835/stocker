@@ -42,6 +42,20 @@ def test_nested_streams_do_not_collide_and_hold_survives_commit(conn):
         assert reused.name == 'sentinel_read_0'
 
 
+def test_explicit_generated_namespace_name_is_reserved_until_close(conn):
+    with conn.cursor(name='sentinel_read_0') as explicit:
+        explicit.execute('SELECT 3')
+        with store.streaming_cursor(conn, 'SELECT 7') as automatic:
+            assert automatic.name == 'sentinel_read_1'
+            assert automatic.fetchone() == (7,)
+        assert explicit.fetchone() == (3,)
+    with store.streaming_cursor(conn, 'SELECT 9') as automatic:
+        assert automatic.name == 'sentinel_read_0'
+        with pytest.raises(store.PortalCapacityExceeded):
+            conn.cursor(name='sentinel_read_0')
+        assert automatic.fetchone() == (9,)
+
+
 def test_exhaustion_refuses_without_client_side_fallback(conn):
     with ExitStack() as stack:
         for _ in range(32):

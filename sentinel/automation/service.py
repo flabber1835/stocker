@@ -229,7 +229,7 @@ def _arm_parent_death_sigkill(expected_parent_pid: int) -> None:
 
 def _callback_child(
         callback, context, channel, expected_parent_pid: int,
-        process_group_ready, phase: str = "") -> None:
+        process_group_ready, phase: str = "", deadline: float | None = None) -> None:
     """Execute one production callback in a disposable OS process."""
     try:
         os.setpgid(0, 0)
@@ -239,7 +239,21 @@ def _callback_child(
             # ``fork`` inherits the parent's running-loop marker. The child owns no
             # parent tasks or descriptors and starts one fresh loop for its callback.
             asyncio.events._set_running_loop(None)                # noqa: SLF001
-        value = asyncio.run(callback(context))
+        async def run_callback():
+            if deadline is None:
+                return await callback(context)
+            if asyncio.get_running_loop().time() >= deadline:
+                raise CallbackDeadlineExceeded(f"{phase} callback startup exhausted its budget")
+            budget = asyncio.timeout_at(deadline)
+            try:
+                async with budget:
+                    return await callback(context)
+            except TimeoutError as exc:
+                if not budget.expired():
+                    raise
+                raise CallbackDeadlineExceeded(f"{phase} callback exceeded its original budget") from exc
+
+        value = asyncio.run(run_callback())
         if hasattr(value, "model_dump"):
             value = value.model_dump(mode="json")
         payload = {
@@ -352,6 +366,27 @@ def _decode_child_callback(payload: bytes):
     raise SoftwareDefect(
         f"unreviewed callback exception "
         f"{actual_module}.{actual_qualname}: {detail}")
+
+
+async def _receive_callback_packet(channel) -> bytes:
+    """Read one multiprocessing byte frame without blocking the scheduler."""
+    stream = asyncio.StreamReader()
+    pipe = os.fdopen(os.dup(channel.fileno()), "rb", buffering=0)
+    try:
+        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(stream), pipe)
+        try:
+            # Connection.send_bytes prefixes a signed network-order length.
+            size = int.from_bytes(await stream.readexactly(4), "big", signed=True)
+            if not 0 < size <= 16 * 1024 * 1024:
+                raise SoftwareDefect("callback result exceeds the IPC frame bound")
+            return await stream.readexactly(size)
+        finally:
+            transport.close()
+    except asyncio.IncompleteReadError as exc:
+        raise SoftwareDefect("callback child exited without canonical result") from exc
+    finally:
+        pipe.close()
 
 
 def _kill_callback_process(process, *, join_seconds: float = 1.0) -> None:
@@ -1081,7 +1116,11 @@ class AutomationService:
         heartbeat_errors: list[BaseException] = []
         authority_errors: list[BaseException] = []
         loop = asyncio.get_running_loop()
+        deadline = loop.time() + deadline_seconds
         heartbeat_failed = asyncio.Event()
+
+        def remaining():
+            return max(0.0, deadline - loop.time())
 
         def signal_heartbeat_failure(exc: BaseException) -> None:
             heartbeat_errors.append(exc)
@@ -1150,23 +1189,8 @@ class AutomationService:
             if callback_process is not None:
                 try:
                     assert parent_channel is not None
-                    while True:
-                        if parent_channel.poll():
-                            payload = parent_channel.recv_bytes()
-                            callback_process.join(timeout=0)
-                            _kill_callback_process(callback_process)
-                            return _CallbackOutcome(
-                                value=_decode_child_callback(payload))
-                        if not callback_process.is_alive():
-                            callback_process.join(timeout=0)
-                            if parent_channel.poll():
-                                return _CallbackOutcome(
-                                    value=_decode_child_callback(
-                                        parent_channel.recv_bytes()))
-                            return _CallbackOutcome(error=SoftwareDefect(
-                                "callback child exited without canonical "
-                                f"result; exitcode={callback_process.exitcode}"))
-                        await asyncio.sleep(0.02)
+                    payload = await _receive_callback_packet(parent_channel)
+                    return _CallbackOutcome(value=_decode_child_callback(payload))
                 except BaseException as exc:                  # noqa: BLE001
                     return _CallbackOutcome(error=exc)
             try:
@@ -1209,6 +1233,8 @@ class AutomationService:
                             raise StaleLeaderRefused(
                                 f"{phase} callback heartbeat failed before "
                                 f"start: {exc}") from exc
+                if not remaining():
+                    raise CallbackDeadlineExceeded(f"{phase} callback registration exhausted its budget")
                 try:
                     process_context = multiprocessing.get_context("fork")
                 except ValueError as exc:
@@ -1221,14 +1247,17 @@ class AutomationService:
                 callback_process = process_context.Process(
                     target=_callback_child,
                     args=(callback, context, child_channel, os.getpid(),
-                          process_group_ready, phase),
+                          process_group_ready, phase, deadline),
                     name=f"sentinel-callback-{phase.lower()}")
                 with opening_stage_log.callback_startup(phase, "fork"):
                     callback_process.start()
                 callback_process._sentinel_process_group_ready = (  # noqa: SLF001
                     process_group_ready)
                 with opening_stage_log.callback_startup(phase, "process_group"):
-                    if not process_group_ready.wait(timeout=1):
+                    ready = process_group_ready.wait(timeout=min(1, remaining()))
+                    if not remaining():
+                        raise CallbackDeadlineExceeded(f"{phase} callback startup exhausted its budget")
+                    if not ready:
                         _kill_callback_process(callback_process)
                         raise SoftwareDefect(
                             "callback process group did not become ready")
@@ -1245,13 +1274,13 @@ class AutomationService:
                     authority_worker.start()
 
             callback_task = asyncio.create_task(invoke_callback())
-            deadline_task = asyncio.create_task(asyncio.sleep(deadline_seconds))
+            deadline_task = asyncio.create_task(asyncio.sleep(remaining()))
             heartbeat_task = asyncio.create_task(heartbeat_failed.wait())
             done, _pending = await asyncio.wait(
                 {callback_task, deadline_task, heartbeat_task},
                 return_when=asyncio.FIRST_COMPLETED)
             if (callback_task in done and deadline_task not in done
-                    and heartbeat_task not in done and not authority_errors):
+                    and heartbeat_task not in done and not authority_errors and remaining()):
                 outcome = callback_task.result()
                 if outcome.error is not None:
                     raise outcome.error
@@ -1284,6 +1313,7 @@ class AutomationService:
             raise
         finally:
             stopped.set()
+            _kill_callback_process(callback_process)
             authority_stuck = False
             if authority_worker is not None:
                 authority_worker.join(timeout=3)
@@ -1303,7 +1333,6 @@ class AutomationService:
                     raise SupervisorIntegrityFailure(
                         f"{phase} heartbeat supervisor did not stop within "
                         "the certified boundary")
-            _kill_callback_process(callback_process)
             if child_channel is not None:
                 child_channel.close()
             if parent_channel is not None:
@@ -2395,6 +2424,7 @@ class AutomationService:
                 continue
             try:
                 now = _utc(clock())
+                tick_sample = now
                 try:
                     progress_started = time.monotonic()
                     progress_wake = now + timedelta(seconds=interval)
@@ -2524,8 +2554,10 @@ class AutomationService:
                             result.cycle.execute_at,
                             self._latest_new_execution_at(result.cycle),
                             result.cycle.execution_close_at):
-                        if instant is not None and instant > now:
-                            wake_candidates.append(instant)
+                        if instant is not None and (instant > now or (
+                                result.action in {TickAction.WAITING, TickAction.RETRY_SCHEDULED}
+                                and tick_sample < instant <= now)):
+                            wake_candidates.append(max(now, instant))
                 for hook in (alert_wake, control_wake):
                     if hook is None:
                         continue

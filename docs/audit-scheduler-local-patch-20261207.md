@@ -1,0 +1,38 @@
+# Scheduler and maintenance audit repair
+
+The December 7 local PAPER patch follows the existing backed coordinator, using the
+installed application receipt as its predecessor. It preserves immutable cycle and
+command identity, broker outcome classification, authority and backup policy.
+
+The production callback gets one monotonic budget starting before database
+registration and child startup. Process-group startup and result acceptance both use
+the remaining budget. The worker receives a bounded framed result without blocking
+its event loop, including when a child pauses partway through the result. A late or
+truncated result earns no success. The existing watchdog and process-group cleanup
+remain independent backstops.
+
+An obligation the last tick reported waiting for stays eligible when it becomes
+due during that iteration. Retry, preparation and opening boundaries retain their
+stored times. The next tick revalidates the obligation under ordinary ownership
+and time gates.
+
+The collector starts a separate fill scheduling lane when both fill and account
+collection are enabled. Each lane owns its read-only admission connection and
+supervises its own bounded child and failed-result cleanup. Account display and
+issuer work share their existing lane. The fill collector keeps its own rotation,
+authentication and idempotent publication. Both lanes stop together.
+
+Optional backup retention rechecks the database clock, exchange boundary and
+active callback/publisher reservations after chain verification and the continuity
+checkpoint. The private retention worker checks the admitted deadline after
+acquiring the media lock and before beginning housekeeping. A deferred pass keeps
+its original due state and the already-produced chain evidence.
+
+Explicit server cursor names inside the generated namespace participate in the same
+connection-local reservation accounting. Automatic allocation never selects an
+explicitly held name. Preserve HOLD cleanup and explicit cursor names.
+
+Qualify partial callback frames, late startup, wakes crossing their boundary,
+a blocked account with fills due, retention crossing its reservation, and simultaneous
+explicit and automatic cursor use. Use disposable PostgreSQL and no broker transport
+in regression tests. Preserve the candidate's existing absolute history expiry.

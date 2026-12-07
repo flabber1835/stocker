@@ -742,13 +742,16 @@ def _tick(root, runner, progress, started,state):
     state['phase'] = 'CHECKPOINT'
     from sentinel_backup_capacity import checkpoint
     continuity_ready = checkpoint(chain, runtime, observation, runner)
+    boundary = view.get('market_observation_until')
     if housekeeping_due and not deferred:
         # Proof verification can overlap a new close callback or publisher.
-        boundary = view.get('market_observation_until')
-        calendar_current = (not shared_mode or type(boundary) is int
-                            and reservation_at <= observation['now'] < boundary)
-        deferred = not calendar_current or not heavy_work_allowed(
-            observation, view['market_reserved'], runner)
+        current = observe_primary(runner)
+        deferred = (current['postmaster_start_us'] != observation['postmaster_start_us']
+                    or current['system_id'] != observation['system_id']
+                    or type(boundary) is not int
+                    or not reservation_at <= current['now'] < boundary
+                    or not heavy_work_allowed(current, view['market_reserved'], runner))
+        observation = current
     if deferred:
         result = {'maintenance_deferred': True, 'reason': 'exchange reservation or active close work',
                   'base': selected['name'], 'renewal_due': renewed, 'runtime_chain_current': True}
@@ -771,9 +774,14 @@ def _tick(root, runner, progress, started,state):
     result = worker("retain", image, root, observation, runner, {
         "receipt": receipt, "image": receipt.get('runtime_image',image), "now": observation["now"],
         "segment_size": observation["segment_size"], "record_schedule": bool(shared_mode),
+         "market_observation_until": boundary,
     },on_wait=on_wait)
     if progress:
         _progress(progress, runner, phase='COMPLETE')
+    if result.get('maintenance_deferred'):
+        result.update(base=selected['name'], renewal_due=renewed, runtime_chain_current=True)
+        print(json.dumps(result, sort_keys=True))
+        return result
     print(json.dumps({"maintenance_ready": True, "observed_at": observation["now"], "renewed": renewed,
                       "base": selected["name"], **result,
                       **({'continuity_ready': continuity_ready} if continuity_ready is not None else {})}, sort_keys=True))

@@ -430,18 +430,23 @@ def main():
                     raw = sys.stdin.buffer.read(32769)
                     require(len(raw) <= 32768, "oversized retention request")
                     request = decode(raw)
-                    result = retain(media, request["receipt"], request["image"],
-                                    request["now"], request["segment_size"],
-                                    record_schedule=request.get("record_schedule") is True)
+                    boundary = request.get("market_observation_until")
+                    if boundary is not None and (
+                            type(boundary) is not int
+                            or not request["now"] <= datetime.now(timezone.utc).timestamp() < boundary):
+                        result = {"maintenance_deferred": True, "reason": "exchange reservation"}
+                    else:
+                        result = retain(media, request["receipt"], request["image"],
+                                        request["now"], request["segment_size"],
+                                        record_schedule=request.get("record_schedule") is True)
         if args.market_at is not None:
             selected = result
-            if args.retention_segment_bytes is None:
-                result = {'selected': selected, 'market_reserved': market_reservation(args.market_at)}
-            else:
-                reserved, valid_until = market_reservation_observation(args.market_at)
-                result = {'selected': selected, 'market_reserved': reserved,
-                          'market_observation_until': valid_until, 'retention_due': retention_due(
-                              media, selected, args.retention_segment_bytes, args.market_at)}
+            reserved, valid_until = market_reservation_observation(args.market_at)
+            result = {'selected': selected, 'market_reserved': reserved,
+                      'market_observation_until': valid_until}
+            if args.retention_segment_bytes is not None:
+                result['retention_due'] = retention_due(media, selected,
+                    args.retention_segment_bytes, args.market_at)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (Refused, OSError, ValueError, KeyError, TypeError) as exc:

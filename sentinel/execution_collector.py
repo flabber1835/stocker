@@ -8,11 +8,12 @@ if __name__ == '__main__' and sys.argv[1:] == ['--health']:
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import json
 import math
 import os
 import signal
-from threading import Event
+from threading import Event, Thread
 import time
 from typing import Literal
 
@@ -252,15 +253,52 @@ def _collection_delay(jobs, due, now):
 
 def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
     from sentinel import local_paper
+    from sentinel.config import trading_endpoint, DEFAULT_BASE_URL
+    from sentinel.execution import fill_notifications
+    from sentinel.trading_environment import TradingEnvironment
+
+    if os.environ.get('SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY'):
+        raise ValueError('execution collector must not hold push signing credentials')
+    stopped = stopped or Event()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: stopped.set())
+    live = trading_endpoint(os.environ.get('ALPACA_BASE_URL', DEFAULT_BASE_URL)).environment is TradingEnvironment.LIVE
+    separate_fill = bool(os.environ.get(fill_notifications.SINCE_ENV)) and (live or local_paper.enabled())
+    if not separate_fill:
+        return _run_collections(stopped=stopped, runner=runner, clock=clock)
+
+    def lane_runner():
+        if runner is supervisor_io.run:
+            return partial(runner, unreaped=[], cancelled=stopped.is_set)
+        return runner
+
+    errors = []
+
+    def fill_lane():
+        try:
+            _run_collections(stopped=stopped, runner=lane_runner(), clock=clock, fills_only=True)
+        except BaseException as exc:
+            errors.append(exc)
+            stopped.set()
+
+    worker = Thread(target=fill_lane, name='sentinel-fill-collector')
+    worker.start()
+    try:
+        result = _run_collections(stopped=stopped, runner=lane_runner(), clock=clock, include_fill=False)
+    finally:
+        stopped.set()
+        worker.join()
+    if errors:
+        raise errors[0]
+    return result
+
+
+def _run_collections(*, stopped, runner, clock, fills_only=False, include_fill=True):
+    from sentinel import local_paper
     from sentinel.execution import account_status, fill_notifications, issuer_refresh, opening_display
     from sentinel.feed.issuer_refresh import CONTACT_ENV
     from sentinel.config import trading_endpoint, DEFAULT_BASE_URL
     from sentinel.trading_environment import TradingEnvironment
-    if os.environ.get('SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY'):
-        raise ValueError('execution collector must not hold push signing credentials')
-    stopped = stopped or Event()
-    for signum in (signal.SIGTERM,signal.SIGINT):
-        signal.signal(signum,lambda *_:stopped.set())
     due = {'ACCOUNT':float('-inf'),'FILL':float('-inf'),'ISSUER':float('-inf')}
     diagnostics = _FailureDiagnostics()
     reservation_retry = False
@@ -276,11 +314,11 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
         while not stopped.is_set():
             live = trading_endpoint(os.environ.get('ALPACA_BASE_URL', DEFAULT_BASE_URL)).environment is TradingEnvironment.LIVE
             jobs = (
-                    ('ACCOUNT',live or paper,account_status.POLL_SECONDS,
+                    ('ACCOUNT',not fills_only and (live or paper),account_status.POLL_SECONDS,
                      DEADLINE_SECONDS if live else paper_account_deadline),
-                    ('FILL',bool(os.environ.get(fill_notifications.SINCE_ENV)),fill_notifications.POLL_SECONDS,
+                    ('FILL',include_fill and bool(os.environ.get(fill_notifications.SINCE_ENV)),fill_notifications.POLL_SECONDS,
                      DEADLINE_SECONDS),
-                    ('ISSUER',(live or paper) and bool(os.environ.get(CONTACT_ENV)),3600,
+                    ('ISSUER',not fills_only and (live or paper) and bool(os.environ.get(CONTACT_ENV)),3600,
                      issuer_refresh.DEADLINE_SECONDS))
             if admission is not None and last_account_success is not None and clock() >= parked_recheck_at:
                 quiet = admission.observe(_account_may_park, default=False)
@@ -320,6 +358,8 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
                         if type(retry) is int and 60 <= retry <= 86400:
                             due[kind] = clock()+retry
                 except Exception as exc:
+                    if stopped.is_set():
+                        break
                     if kind == 'ACCOUNT':
                         last_account_success = None
                     # No dependency response or credential is emitted. Existing
@@ -332,8 +372,10 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
                         except Exception as recording_error:
                             diagnostics.failure(kind, 'FAILURE_RECORD', recording_error)
                             supervisor_io.report('execution collection failure receipt unavailable')
+                if not fills_only:
+                    HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(),encoding='ascii')
+            if not fills_only:
                 HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(),encoding='ascii')
-            HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(),encoding='ascii')
             delay = _collection_delay(jobs, due, clock())
             if admission is not None and last_account_success is not None:
                 delay = min(delay, max(0, parked_recheck_at - clock()))
@@ -341,7 +383,8 @@ def run(*, stopped=None, runner=supervisor_io.run, clock=time.monotonic):
     finally:
         if admission is not None:
             admission.close()
-        HEARTBEAT.unlink(missing_ok=True)
+        if not fills_only:
+            HEARTBEAT.unlink(missing_ok=True)
     return 0
 
 

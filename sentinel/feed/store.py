@@ -291,6 +291,7 @@ def _bounded_portals(conn):
         return conn
     active, lock = {}, Lock()
     generated = re.compile(r'(?:sentinel_stream_|snapshot_|shadow_status_)[a-f0-9]{32}\Z')
+    slots = tuple(f'sentinel_read_{index}' for index in range(32))
 
     class Portal(psycopg.ServerCursor):
         def __init__(self, *args, _sentinel_token, **kwargs):
@@ -315,12 +316,12 @@ def _bounded_portals(conn):
                             del active[self.name]
 
     def factory(connection, name, *args, **kwargs):
-        if not generated.fullmatch(name):
+        automatic = generated.fullmatch(name)
+        if not automatic and name not in slots:
             return psycopg.ServerCursor(connection, name, *args, **kwargs)
         with lock:
-            slot = next((f'sentinel_read_{index}' for index in range(32)
-                         if f'sentinel_read_{index}' not in active), None)
-            if slot is None:
+            slot = next((slot for slot in slots if slot not in active), None) if automatic else name
+            if slot is None or slot in active:
                 raise PortalCapacityExceeded('server-side read portal capacity exhausted')
             token = object()
             active[slot] = token

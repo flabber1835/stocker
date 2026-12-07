@@ -661,6 +661,31 @@ def test_loop_wakes_for_earliest_control_or_alert_without_extra_trading_tick(
     assert ticks == connections == closed and len(ticks) == 2
 
 
+@pytest.mark.parametrize('state', [module.CycleState.WAITING_OPEN, module.CycleState.RETRY_WAIT])
+def test_tick_that_crosses_its_wait_boundary_wakes_immediately(monkeypatch, state):
+    service = module.AutomationService(config=AutomationConfig(), holder_id='crossed-wake',
+        refresh=None, prepare=None, recover=None, execute=None)
+    cycle, _ = scheduled_record(service.config, state)
+    due = cycle.execute_at
+    cycle = cycle.model_copy(update={'next_wake_at': due})
+    now = due - timedelta(milliseconds=100)
+    sleeps = []
+
+    async def tick(*args, **kwargs):
+        nonlocal now
+        now = due + timedelta(milliseconds=100)
+        return module.TickResult(action=module.TickAction.WAITING, cycle=cycle)
+
+    async def sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(service, 'tick', tick)
+    monkeypatch.setattr(module.store, 'register_instance', lambda *a, **k: None)
+    asyncio.run(service.run(lambda: SimpleNamespace(close=lambda: None),
+        stop=Ready(), clock=lambda: now, sleep=sleep, max_ticks=2))
+    assert sleeps == [0.0]
+
+
 @pytest.mark.parametrize('stopped,max_ticks', [(True, None), (False, 0)])
 def test_stopped_or_zero_tick_loop_opens_no_dependencies(stopped, max_ticks):
     service = module.AutomationService(config=AutomationConfig(), holder_id='stopped-loop',
@@ -1266,6 +1291,11 @@ def test_heartbeat_failure_and_revocation_never_accept_completed_child_authority
 
     monkeypatch.setattr(module, 'threading', SimpleNamespace(Event=Stop, Thread=Worker))
     monkeypatch.setattr(module.multiprocessing, 'get_context', lambda _: process_context)
+    async def receive(channel):
+        if not channel.poll():
+            await asyncio.Future()
+        return channel.recv_bytes()
+    monkeypatch.setattr(module, '_receive_callback_packet', receive)
     monkeypatch.setattr(module.store, 'register_instance', lambda *a, **k: None)
     monkeypatch.setattr(module.store, 'heartbeat_lease', heartbeat_lease)
     monkeypatch.setattr(module.os, 'killpg', killpg)
@@ -1709,6 +1739,11 @@ def supervised_reader_double(monkeypatch, process, parent, child_channel, *, gro
 
     monkeypatch.setattr(module.threading, 'Thread', Worker)
     monkeypatch.setattr(module.multiprocessing, 'get_context', lambda _: process_context)
+    async def receive(channel):
+        if not channel.poll() and not channel.poll():
+            raise SoftwareDefect('callback child exited without canonical result')
+        return channel.recv_bytes()
+    monkeypatch.setattr(module, '_receive_callback_packet', receive)
     monkeypatch.setattr(module.store, 'register_instance', lambda *a, **k: None)
     monkeypatch.setattr(module.os, 'killpg', owned_group)
     return lambda: SimpleNamespace(close=lambda: None)
@@ -1827,7 +1862,7 @@ def test_exited_child_requires_its_actual_canonical_packet(monkeypatch, mode):
         assert asyncio.run(invocation) == observation
         assert not context.cancellation.cancelled
     elif mode == 'empty_exit':
-        with pytest.raises(SoftwareDefect, match='exited without canonical result; exitcode='):
+        with pytest.raises(SoftwareDefect, match='exited without canonical result'):
             asyncio.run(invocation)
     else:
         with pytest.raises(EOFError) as actual:

@@ -346,7 +346,9 @@ class Boundary:
                         reserved, boundary = retention.market_reservation_observation(now)
                         return json.dumps(dict(selected=self.selected(), market_reserved=reserved,
                                                market_observation_until=boundary, retention_due=True))
-                    return json.dumps(dict(selected=self.selected(), market_reserved=retention.market_reservation(now)))
+                    reserved, limit = retention.market_reservation_observation(now)
+                    return json.dumps(dict(selected=self.selected(), market_reserved=reserved,
+                                           market_observation_until=limit))
                 return json.dumps(self.selected())
             request = json.loads(kwargs["stdin"])
             retention.valid_receipt(request["receipt"], self.selected(), SYSTEM, request['image'])
@@ -554,6 +556,21 @@ def test_live_close_job_after_window_releases_discretionary_work_only_at_complet
     assert coordinator.tick('/media', boundary)['maintenance_deferred']
     boundary.close_work = False
     assert coordinator.tick('/media', boundary)['retention_ready']
+
+
+def test_checkpoint_crossing_market_boundary_defers_retention(boundary, monkeypatch):
+    import sentinel_backup_capacity
+
+    edge = int(datetime(2026, 11, 19, 13, 30, tzinfo=timezone.utc).timestamp())
+    monkeypatch.setitem(globals(), 'NOW', edge - 1)
+
+    def checkpoint(*args):
+        monkeypatch.setitem(globals(), 'NOW', edge)
+
+    monkeypatch.setattr(sentinel_backup_capacity, 'checkpoint', checkpoint)
+    result = coordinator.tick('/media', boundary)
+    assert result['maintenance_deferred'] and result['runtime_chain_current']
+    assert not any('retain' in command for command in boundary.calls)
 
 
 def test_calendar_unavailability_keeps_freshness_and_defers_discretionary_work(boundary, monkeypatch):
@@ -933,7 +950,9 @@ def test_promoted_backup_without_runtime_selection_cannot_be_healthy(
                 item = disk.selected()
             item['timestamp'] = NOW  # Control fixture age; selection bytes are real.
             if '--market-at' in command:
-                return json.dumps(dict(selected=item, market_reserved=retention.market_reservation(NOW)))
+                reserved, limit = retention.market_reservation_observation(NOW)
+                return json.dumps(dict(selected=item, market_reserved=reserved,
+                                       market_observation_until=limit))
             return json.dumps(item)
         return boundary(command, **kwargs)
     if interrupted:
