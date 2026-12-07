@@ -7,8 +7,8 @@
 
 The only writes are Web Push enrollment and explicit operator review metadata.
 Neither can express financial intent. No route
-constructs a broker: a page refreshing every 30 seconds on a desk must never
-become an unattended API client hitting Alpaca all night.
+constructs a broker. The foreground dashboard refresh only reads Sentinel's
+display state.
 
 `/health` is readiness, not mere process liveness. A panel process that can
 serve HTML but cannot read the canonical binding/feed schema is not ready to
@@ -43,7 +43,7 @@ from sentinel.panel.pwa import LAUNCH_HTML, MANIFEST, SERVICE_WORKER
 from sentinel.panel.presentation import dashboard_health
 from sentinel.panel.banner import MARQUEE_ASSETS
 from sentinel.panel.render import (
-    CONTROLLER_VERSION, REFRESH_SECONDS, STATIC_ASSETS, STYLE_ASSET,
+    CONTROLLER_VERSION, STATIC_ASSETS, STYLE_ASSET,
     deployment_progress_html, render,
 )
 from sentinel.panel.push_enrollment import router as push_enrollment_router
@@ -66,6 +66,7 @@ async def _verification_lifespan(_app):
 app = FastAPI(title="Caesar's Palace", docs_url=None, redoc_url=None,
               lifespan=_verification_lifespan)
 app.include_router(push_enrollment_router)
+FOREGROUND_REFRESH_SECONDS = 5
 _STATIC_DIR = Path(__file__).with_name("static")
 _PANEL_BUILDS = singleflight.Builds()
 
@@ -262,7 +263,7 @@ def panel(request: Request = None) -> HTMLResponse:
     p = _read_panel()
     compact = (request is not None and request.headers.get('x-sentinel-refresh') == '1'
                and request.headers.get('x-sentinel-panel-fragment') == CONTROLLER_VERSION)
-    html = render(p, refresh_seconds=REFRESH_SECONDS, compact=compact,
+    html = render(p, refresh_seconds=FOREGROUND_REFRESH_SECONDS, compact=compact,
                   server_time_ms=time_ns() // 1_000_000)
     phase = install_progress.current()
     if phase:

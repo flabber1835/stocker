@@ -90,6 +90,18 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
  }else if(input.scenario==='initial-cadence'){
   assert.deepEqual(activePoll(),[input.expectedPoll],'initial cadence must follow the actual health proof');
   assert.equal(timers.size,2,'one heartbeat owner and one refresh owner');
+ }else if(input.scenario==='foreground-cadence'){
+  assert.deepEqual(activePoll(),[5000],'foreground dashboard must poll in five seconds');
+  for(let second=5;second<=15;second+=5){
+   await advance(second*1000);
+   assert.equal(reads.length,second/5,'one owned read per foreground interval');
+   await accept(26);
+   assert(document.getElementById('dashboard-heartbeat').textContent.includes('UPDATED 0s'));
+   assert(!classes.has('checking-status')&&!classes.has('expired-status'));
+  }
+  document.visibilityState='hidden';listeners.visibilitychange();
+  await advance(30000);
+  assert.equal(reads.length,3,'the hidden dashboard must not poll');
  }else if(input.scenario==='cadence'){
   await advance(13000);assert.equal(reads.length,1);await accept(8);
   assert.deepEqual(activePoll(),[5000],'accepted short publication must replace the old cadence');

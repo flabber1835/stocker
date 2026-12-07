@@ -74,6 +74,29 @@ def assert_initial_cadence(html, milliseconds):
     assert result.returncode == 0, result.stderr
 
 
+def test_http_dashboard_keeps_five_second_foreground_refresh(monkeypatch):
+    from fastapi.testclient import TestClient
+    from sentinel.panel import app as panel_server
+
+    page = fixture(NOW, 26)
+    monkeypatch.setattr(panel_server, '_read_panel', lambda: page)
+    monkeypatch.setattr(panel_server, 'time_ns', lambda: int(NOW.timestamp()) * 10**9)
+    monkeypatch.setattr(panel_server.install_progress, 'current', lambda: None)
+    monkeypatch.setattr(panel_server.last_known, 'remember', lambda *_: None)
+    client = TestClient(panel_server.app)
+    response = client.get('/', headers={'X-Sentinel-Refresh': '1'})
+    assert response.status_code == 200
+    assert response.headers['X-Sentinel-Panel-Status'] == 'CURRENT'
+    assert float(metadata(response.text)['maxAgeSeconds']) > 10
+    result = run('foreground-cadence', html=response.text)
+    assert result.returncode == 0, result.stderr
+    monkeypatch.setattr(panel_server, 'FOREGROUND_REFRESH_SECONDS', 30)
+    uncapped = client.get('/', headers={'X-Sentinel-Refresh': '1'})
+    result = run('foreground-cadence', html=uncapped.text)
+    assert result.returncode != 0
+    assert 'foreground dashboard must poll in five seconds' in result.stderr
+
+
 @pytest.mark.parametrize('scenario', [
     'controller-handoff', 'cadence', 'late-visual', 'monotonic-visual', 'owned-heartbeat', 'resume',
     'short-boundary', 'moving-boundary'])

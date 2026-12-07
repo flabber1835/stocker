@@ -66,3 +66,20 @@ cannot establish current opening transport or a fresh financial receipt.
 Read parked progress only after observing an expressly released lease. This
 keeps ordinary active coordinates independent of the service-instance table.
 Verify the same holder, fence and generation when reading the parked row.
+
+## Foreground dashboard refresh and publication locking
+
+The operator dashboard requests fresh status every five seconds while it is
+visible and online. An earlier evidence deadline can still bring that read
+forward under the existing bounded retry rules. A longer parked proof must
+not slow the visible heartbeat. Hidden pages do not poll. The browser continues
+to show actual elapsed age and withdraws current claims at their original
+deadlines. The five-second requests only read the dashboard through its
+ordinary HTTP path. The background verifier and scheduler keep their own
+independent work deadlines.
+
+The publication fence waits for owner writers before its first snapshot and
+locks only the exact revision and receipt rows it uses. A dashboard publication
+must not block an ordinary update to a native revision value. Verify the input
+versions in the same repeatable-read snapshot before writing the dashboard
+receipt. The read-only collection phase retains its bounded catalog reuse.
