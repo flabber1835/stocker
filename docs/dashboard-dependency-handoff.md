@@ -53,12 +53,18 @@ verifier owner and unchanged row bounds, within the original 30-second delivery
 window. Authenticate both clocks. Earlier receipts retain their original
 contract. The verifier may reuse a still-valid composition across a proved
 park or wake, rebuild the bounded native scheduler rows, and sign the current
-exact subject under its existing publication fence.
+exact subject under its existing publication fence. Reread the scheduler
+witness in the final publication transaction. A callback or scheduler error can
+arrive without changing the active term hash, so matching the subject alone
+cannot authorize publication of the earlier idle proof.
 
-The display reader may follow an adjacent active/parked transition in its
-existing read-only database transaction. Require the same scheduler holder
-and control generation, the next fence token, equal financial coordinates
-and receipt versions, an unchanged review head and a current verifier owner.
+The display reader may follow a scheduler transition in its existing read-only
+database transaction. Require the same scheduler holder and control generation,
+equal financial coordinates and receipt versions, an unchanged review head and
+a current verifier owner. A change between active and parked must advance the
+fence once. If a scheduled wake and re-park both overtake signing, two fence
+advances are admissible from PARKED to PARKED when the new park carries the
+intervening acquisition and an authority PASS recorded during that tenure.
 The successor must have valid native progress, a fresh durable authority PASS,
 no active callback, no unresolved commands and no recorded scheduler error.
 For a wake, its acquisition must be at or after the recorded park deadline.

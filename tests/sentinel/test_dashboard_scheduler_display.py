@@ -41,7 +41,13 @@ def active_scheduler(conn):
         clock_timestamp()-interval '2 days',clock_timestamp()-interval '1 day')''', (digest,))
     conn.execute('''INSERT INTO sentinel_execution_certificate_lifecycle
         (certificate_sha256,status,activated_at) VALUES(%s,'ACTIVE',clock_timestamp())''', (digest,))
-    conn.execute('UPDATE sentinel_execution_authority_state SET active_certificate_sha256=%s', (digest,))
+    recorded, = conn.execute('''INSERT INTO sentinel_execution_authority_state
+        (id,generation,highest_issuer_generation,active_certificate_sha256) VALUES(1,1,1,%s)
+        ON CONFLICT(id) DO UPDATE SET generation=EXCLUDED.generation,
+            highest_issuer_generation=EXCLUDED.highest_issuer_generation,
+            active_certificate_sha256=EXCLUDED.active_certificate_sha256
+        RETURNING active_certificate_sha256''', (digest,)).fetchone()
+    assert recorded == digest
     conn.commit()
     store.activate(conn, binding=expected, actor='operator', reason='private handoff test')
     store.release_kill(conn, expected_binding=expected, actor='operator', reason='private handoff test')
@@ -74,13 +80,21 @@ def _refresh(conn, panel, after):
         return scheduler_display.refresh(conn, panel, after, now=_clock(conn))
 
 
-def test_adjacent_park_refreshes_only_scheduler_rows(active_scheduler):
+def _wait_until_due(conn, wait):
+    delay = (wait.due - _clock(conn)).total_seconds()
+    if delay > 0:
+        time.sleep(delay + .01)
+
+
+def test_successor_park_refreshes_only_scheduler_rows(active_scheduler):
     conn, permit = active_scheduler
     before = _panel(conn)
     wait = _park(conn, permit)
     after = _panel(conn).display_basis
-    assert scheduler_display.adjacent(before.display_basis, after)
-    refreshed, deadline = _refresh(conn, before, after)
+    assert scheduler_display.successor(before.display_basis, after)
+    handoff = _refresh(conn, before, after)
+    assert handoff is not None
+    refreshed, deadline = handoff
     assert deadline == wait.due == scheduler_display.scheduler_deadline(after)
     assert refreshed.row('automation_leader').value == 'PARKED'
     assert refreshed.row('automation_leader').valid_until == deadline
@@ -89,13 +103,15 @@ def test_adjacent_park_refreshes_only_scheduler_rows(active_scheduler):
 
     altered = deepcopy(after)
     altered['paper_revision'][1] += 1
-    assert not scheduler_display.adjacent(before.display_basis, altered)
+    assert not scheduler_display.successor(before.display_basis, altered)
     altered = deepcopy(after)
     altered['observation_anchor'] = ['1', '1', '(0,1)', '1', '1']
-    assert not scheduler_display.adjacent(before.display_basis, altered)
+    assert not scheduler_display.successor(before.display_basis, altered)
     altered = deepcopy(after)
     altered['automation_parked'][1] += 1
-    assert not scheduler_display.adjacent(before.display_basis, altered)
+    assert not scheduler_display.successor(before.display_basis, altered)
+    altered['automation_parked'][0] = 'foreign-worker'
+    assert not scheduler_display.successor(before.display_basis, altered)
 
 
 @pytest.mark.parametrize('fault', ['stale PASS', 'revocation', 'callback', 'error', 'unknown command'])
@@ -104,6 +120,7 @@ def test_native_proof_rejects_a_missing_safety_condition(active_scheduler, monke
     before = _panel(conn)
     _park(conn, permit)
     after = _panel(conn).display_basis
+    assert _refresh(conn, before, after) is not None
     if fault == 'stale PASS':
         conn.execute('UPDATE sentinel_automation_control SET authority_checked_at=clock_timestamp()-%s',
                      (FRESHNESS,))
@@ -132,17 +149,15 @@ def test_native_proof_rejects_a_missing_safety_condition(active_scheduler, monke
 
 
 @pytest.mark.parametrize('early', [False, True])
-def test_adjacent_wake_requires_park_proof_through_its_due_instant(active_scheduler, early):
+def test_successor_wake_requires_park_proof_through_its_due_instant(active_scheduler, early):
     conn, permit = active_scheduler
     wait = _park(conn, permit, seconds=20 if early else 2)
     before = _panel(conn)
     if not early:
-        delay = (wait.due - _clock(conn)).total_seconds()
-        if delay > 0:
-            time.sleep(delay + .01)
+        _wait_until_due(conn, wait)
     acquired = _acquire(conn)
     after = _panel(conn).display_basis
-    assert scheduler_display.adjacent(before.display_basis, after)
+    assert scheduler_display.successor(before.display_basis, after)
     result = _refresh(conn, before, after)
     if early:
         assert acquired.acquired_at < wait.due and result is None
@@ -154,3 +169,29 @@ def test_adjacent_wake_requires_park_proof_through_its_due_instant(active_schedu
         stale = deepcopy(before.display_basis)
         stale['automation_parked'][4] = (wait.due - timedelta(milliseconds=1)).isoformat()
         assert _refresh(conn, replace(before, display_basis=stale), after) is None
+
+
+@pytest.mark.parametrize('verified_after_wake', [False, True])
+def test_repark_requires_pass_on_the_intermediate_live_fence(active_scheduler, verified_after_wake):
+    conn, permit = active_scheduler
+    first = _park(conn, permit, seconds=2)
+    before = _panel(conn)
+    _wait_until_due(conn, first)
+    intermediate = _acquire(conn)
+    if verified_after_wake:
+        store.record_authority_verdict(conn, verdict='PASS', detail='private signed verdict',
+            holder_id=intermediate.holder_id, fence_token=intermediate.fence_token,
+            control_generation=intermediate.control_generation)
+    second = _park(conn, intermediate)
+    after = _panel(conn).display_basis
+    assert second.fence_token == first.fence_token + 2
+    assert scheduler_display.successor(before.display_basis, after)
+
+    handoff = _refresh(conn, before, after)
+    if verified_after_wake:
+        assert handoff is not None
+        refreshed, deadline = handoff
+        assert refreshed.row('automation_leader').value == 'PARKED'
+        assert deadline == second.due
+    else:
+        assert handoff is None

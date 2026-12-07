@@ -317,6 +317,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                 raise CollectionSuperseded('operational projection inputs changed')
         changed = tuple(scope for scope in ('SHADOW','PAPER')
                         if current_subjects[scope] != subjects[scope])
+        composed = panel
         handoff = None
         if changed == ('PAPER',):
             handoff = scheduler_display.refresh(conn, panel, current_basis,
@@ -393,6 +394,10 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         stable_expiry = min(stable_expiry, generation_expiry)
         if now >= stable_expiry:
             raise CollectionSuperseded('composition expired before publication')
+        if handoff is not None:
+            current_handoff = scheduler_display.refresh(conn, composed, current_basis, now=now)
+            if current_handoff != handoff:
+                raise CollectionSuperseded('scheduler handoff changed before publication')
         _stage('REVIEW')
         result = recorder.observe_owned(conn, view, database_url)
         panel = replace(panel, operator_review=result)
@@ -819,7 +824,7 @@ def read(database_url, *, display=False):
         changed = tuple(scope for scope in ('SHADOW', 'PAPER')
                         if value.subjects[scope] != current_subjects[scope])
         scheduler_only = (display and changed == ('PAPER',)
-                          and scheduler_display.adjacent(value.panel.display_basis, current_basis))
+                          and scheduler_display.successor(value.panel.display_basis, current_basis))
         recorded = conn.execute('SELECT payload,signature FROM sentinel_dashboard_review_state '
                                 'WHERE scope_sha256=%s', (value.panel.operator_review.scope,)).fetchone()
         if recorded is None:

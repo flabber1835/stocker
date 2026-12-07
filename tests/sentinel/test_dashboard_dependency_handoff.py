@@ -524,7 +524,10 @@ def _activate_scheduler_for_display(conn):
     return permit, store.load_control(conn).authority_checked_at
 
 
-@pytest.mark.parametrize('transition', ['park', 'wake', 'changed-account'])
+@pytest.mark.parametrize('transition', [
+    'park', 'wake', 'renewal-before-publication', 'changed-account',
+    'callback-at-publication', 'callback-falsifier',
+])
 def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
         operational, monkeypatch, transition):
     from sentinel.authority.verdict_timing import renewal_age
@@ -537,14 +540,16 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
     monkeypatch.setattr(sources, '_late_automation_rows', _native_automation_rows)
     instance = str(uuid.uuid4())
 
-    def park(delay):
+    def park(delay, active_permit=permit, authority_at=checked_at):
         due = datetime.now(timezone.utc) + timedelta(seconds=delay)
-        released = store.park_lease(c, permit=permit, due=due,
-            authority_checked_at=checked_at, authority_renewal_age=renewal_age(3))
+        released = store.park_lease(c, permit=active_permit, due=due,
+            authority_checked_at=authority_at, authority_renewal_age=renewal_age(3))
         assert released is not None
         return due
 
-    due = park(6) if transition == 'wake' else None
+    waking = transition in {'wake', 'renewal-before-publication',
+                            'callback-at-publication', 'callback-falsifier'}
+    due = park(6) if waking else None
     c, _ = primed(operational, monkeypatch)
     build = sources.build_panel
 
@@ -564,6 +569,7 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
         context = snapshots.context(c, c.info.dsn)
         signed = snapshots.read_owned(c, context_sha256=context,
             now=datetime.now(timezone.utc), display=True)
+        signed_version = producer._dashboard_version(c)
         c.rollback()
         assert signed.valid_until == due
         assert signed.stable_display_until is not None and signed.stable_display_until > due
@@ -573,6 +579,15 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
             instance_state='WAITING', respect_parked_owner=True,
             next_wake_at=datetime.now(timezone.utc) + timedelta(seconds=3))
         assert successor.fence_token == permit.fence_token + 2
+        if transition == 'renewal-before-publication':
+            store.record_authority_verdict(c, verdict='PASS', detail='verified successor',
+                holder_id=successor.holder_id, fence_token=successor.fence_token,
+                control_generation=successor.control_generation)
+            renewed_at = store.load_control(c).authority_checked_at
+            c.rollback()
+            park(120, successor, renewed_at)
+            assert producer._dashboard_version(c) == signed_version
+            c.rollback()
     else:
         park(120)
 
@@ -592,16 +607,47 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
     assert delivery.display_current(shown)
     assert not shown.observation_current
     assert shown.row('automation_leader').status == model.OK
-    assert (shown.row('automation_leader').value == 'PARKED') is (transition == 'park')
+    assert (shown.row('automation_leader').value == 'PARKED') is (
+        transition in {'park', 'renewal-before-publication'})
     public_review = serialization.public_payload(shown)['operator_review']
     assert public_review is None or public_review['token'] is None
-    refused = snapshots.SnapshotUnavailable if transition == 'wake' else review_store.ReviewRefused
+    refused = snapshots.SnapshotUnavailable if waking else review_store.ReviewRefused
     with pytest.raises(refused):
         producer.guard_acknowledgement(c, original, c.info.dsn)
     c.rollback()
 
     monkeypatch.setattr(sources, 'build_panel', lambda **_: pytest.fail(
         'a scheduler-only handoff rebuilt the entire composition'))
+    if transition in {'callback-at-publication', 'callback-falsifier'}:
+        saved_version = producer._dashboard_version(c)
+        before = basis(c)
+        fence = producer._publication_fence
+
+        def start_callback(*args, **kwargs):
+            with psycopg.connect(c.info.dsn) as writer:
+                writer.execute("""UPDATE sentinel_automation_service_instances
+                    SET state='EXECUTE_CALLBACK', callback_started_at=clock_timestamp()
+                    WHERE instance_id=%s""", (permit.holder_id,))
+                writer.commit()
+            assert deps.combined_subjects(basis(c)) == deps.combined_subjects(before)
+            return fence(*args, **kwargs)
+
+        monkeypatch.setattr(producer, '_publication_fence', start_callback)
+        if transition == 'callback-falsifier':
+            source = inspect.getsource(producer.publish_once)
+            guard = 'if current_handoff != handoff:'
+            assert source.count(guard) == 1
+            definitions = dict(vars(producer))
+            exec(source.replace(guard, 'if False:'), definitions)
+            definitions['publish_once'](c.info.dsn, owner, '/private', instance)
+            assert producer._dashboard_version(c) != saved_version
+        else:
+            with pytest.raises(producer.CollectionSuperseded, match='scheduler handoff changed'):
+                producer.publish_once(c.info.dsn, owner, '/private', instance)
+            assert producer._dashboard_version(c) == saved_version
+        c.rollback()
+        return
+
     producer.publish_once(c.info.dsn, owner, '/private', instance)
     exact = producer.read(c.info.dsn)
     assert exact.observation_current

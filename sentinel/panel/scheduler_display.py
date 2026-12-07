@@ -1,4 +1,4 @@
-"""Read-only display proof for one adjacent PAPER scheduler transition."""
+"""Read-only display proof for a PAPER scheduler handoff."""
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -20,18 +20,20 @@ def scheduler_deadline(basis: dict) -> datetime | None:
     return datetime.fromisoformat(parked[4] if parked else lease[3]) if parked or lease else None
 
 
-def adjacent(before: dict, after: dict) -> bool:
+def successor(before: dict, after: dict) -> bool:
     """Compare all captured stable inputs before considering native liveness."""
     try:
         display_dependencies.validate_basis(before)
         display_dependencies.validate_basis(after)
     except (ValueError, TypeError, OverflowError):
         return False
-    previous = before.get('automation_parked') or before.get('automation_lease')
-    current = after.get('automation_parked') or after.get('automation_lease')
-    return bool(previous and current
-        and bool(before.get('automation_parked')) != bool(after.get('automation_parked'))
-        and (current[0], current[1], current[2]) == (previous[0], previous[1] + 1, previous[2])
+    previous_parked = before.get('automation_parked')
+    current_parked = after.get('automation_parked')
+    previous = previous_parked or before.get('automation_lease')
+    current = current_parked or after.get('automation_lease')
+    fence_advance = 2 if previous_parked and current_parked else 1
+    return bool(previous and current and (previous_parked or current_parked)
+        and (current[0], current[1], current[2]) == (previous[0], previous[1] + fence_advance, previous[2])
         and {key: value for key, value in before.items() if key not in _SCHEDULER_FIELDS}
         == {key: value for key, value in after.items() if key not in _SCHEDULER_FIELDS})
 
@@ -80,7 +82,7 @@ def refresh(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[mo
     """Refresh scheduler-owned display rows from the caller's coherent read."""
     before = panel.display_basis
     old_leader = panel.row('automation_leader')
-    if (not panel.local_paper_mode or panel.is_live_trading or not adjacent(before, after)
+    if (not panel.local_paper_mode or panel.is_live_trading or not successor(before, after)
             or old_leader is None or old_leader.status != model.OK or old_leader.as_of is None):
         return None
     cycle = panel.row('automation_cycle')
@@ -97,23 +99,29 @@ def refresh(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[mo
     sampled, acquired, heartbeat, transitioned, expires, pulse, wake, checked, certificate_expiry = sample
     if sampled < now:
         return None
-    if parked:
-        previous = before['automation_lease']
-        prior_deadline = datetime.fromisoformat(previous[3])
-        deadline = parked_wait.progress_expiry(pulse, wake)
-        # A park preserves the acquisition and last active heartbeat on the
-        # lease. Its update time is fixed while the instance pulses advance.
-        if (wake != datetime.fromisoformat(parked[3])
-                or old_leader.value != f'{holder} · fence {previous[1]}'
-                or not acquired <= old_leader.as_of <= heartbeat <= transitioned < prior_deadline
-                or not transitioned <= pulse):
-            return None
-    else:
-        previous = before['automation_parked']
-        due = datetime.fromisoformat(previous[3])
-        if (old_leader.value != 'PARKED' or due != datetime.fromisoformat(previous[4])
+    previous_parked = before.get('automation_parked')
+    if previous_parked:
+        due = datetime.fromisoformat(previous_parked[3])
+        if (old_leader.value != 'PARKED' or due != datetime.fromisoformat(previous_parked[4])
                 or not old_leader.as_of <= due <= acquired):
             return None
+    if parked:
+        deadline = parked_wait.progress_expiry(pulse, wake)
+        if wake != datetime.fromisoformat(parked[3]) or not transitioned <= pulse:
+            return None
+        if previous_parked:
+            # The new park retains the acquisition and the PASS proved during
+            # the intervening tenure, after the previous scheduled wake.
+            if not (acquired <= heartbeat <= transitioned and acquired <= checked <= transitioned):
+                return None
+        else:
+            previous = before['automation_lease']
+            prior_deadline = datetime.fromisoformat(previous[3])
+            # The lease retains its last active heartbeat after the park.
+            if (old_leader.value != f'{holder} · fence {previous[1]}'
+                    or not acquired <= old_leader.as_of <= heartbeat <= transitioned < prior_deadline):
+                return None
+    else:
         deadline = expires
     if deadline != scheduler_deadline(after):
         return None
