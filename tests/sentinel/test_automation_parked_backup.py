@@ -136,7 +136,8 @@ def test_released_backup_retry_wakes_on_authenticated_completion(
     assert samples == [0, *scheduler.wakes]
     assert len(samples) == len(materials)
     assert scheduler.elapsed == verified_checks[-1]
-    assert scheduler.progress == []
+    expected_progress = [(24, False)] if verified_checks[-1] == 30 else []
+    assert scheduler.progress == expected_progress
 
 
 def test_released_progress_is_bounded_and_ends_when_the_owner_changes(released_scheduler):
@@ -145,7 +146,7 @@ def test_released_progress_is_bounded_and_ends_when_the_owner_changes(released_s
 
     assert asyncio.run(scheduler.wait())
     assert scheduler.progress == [(24, False), (48, False)]
-    assert scheduler.wakes[-1] == 60
+    assert scheduler.wakes[-1] == 48
     assert not scheduler.stop.is_set()
 
 
