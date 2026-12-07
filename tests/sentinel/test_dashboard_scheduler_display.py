@@ -152,11 +152,13 @@ def test_native_proof_rejects_a_missing_safety_condition(active_scheduler, monke
     conn.commit()
     assert _refresh(conn, before, after) is None
     if fault == 'callback':
-        # A started callback is binding even if its deadline was never recorded.
-        guard = 'i.callback_started_at IS NULL AND '
+        # Remove only the all-modes guard. The scheduled-wake mode has its own
+        # shared check, which does not participate in this pre-due park test.
+        guard = 'i.callback_started_at IS NULL AND i.callback_deadline_at IS NULL AND i.last_error IS NULL'
+        remaining = 'i.callback_deadline_at IS NULL AND i.last_error IS NULL'
         original = scheduler_display._READ_PROGRESS
         assert original.count(guard) == 1
-        monkeypatch.setattr(scheduler_display, '_READ_PROGRESS', original.replace(guard, ''))
+        monkeypatch.setattr(scheduler_display, '_READ_PROGRESS', original.replace(guard, remaining))
         assert _refresh(conn, before, after) is not None
 
 
