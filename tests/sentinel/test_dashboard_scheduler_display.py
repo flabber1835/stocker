@@ -298,6 +298,7 @@ def test_pending_wake_requires_the_exact_recent_parked_marker(verified_scheduler
     assert health.policy_state == 'WAITING_FOR_LEADER'
     alert = alert_service._observe_health(conn, health=health, max_attempts=8)
     assert alert.payload['reason'] == 'WAITING_FOR_LEADER'
+    conn.rollback()
     if refusal == 'late':
         guard = ' AND n.now<i.next_wake_at+%(pending_age)s'
         original = scheduler_display._READ_PROGRESS
