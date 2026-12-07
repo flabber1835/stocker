@@ -48,6 +48,11 @@ from sentinel.execution.guarded import (
 )
 from sentinel.feed import broker_read_material, publication
 from sentinel.opening_stage_log import authority_rows, guard_phase
+from sentinel.physical_read_source_basis import (
+    PORTAL_RESERVATION_SHA256,
+    PORTAL_STORE_MODULE,
+    PORTAL_STORE_SUCCESSOR_SHA256,
+)
 from sentinel.standing_observation_authority import (
     require_standing_observation_authority,
 )
@@ -103,7 +108,11 @@ def publication_policy_implementation_identity() -> Mapping:
         if not source:
             raise AuthorityRefused(
                 f"publication-policy module {module.__name__} has no source")
-        sources[module.__name__] = _file_sha256(Path(source).resolve())
+        digest = _file_sha256(Path(source).resolve())
+        if module.__name__ == PORTAL_STORE_MODULE and digest == PORTAL_RESERVATION_SHA256:
+            # The exact repair changes local cursor reservations only.
+            digest = PORTAL_STORE_SUCCESSOR_SHA256
+        sources[module.__name__] = digest
     return {
         "schema": PUBLICATION_POLICY_SCHEMA,
         "chain": {

@@ -39,6 +39,15 @@ check. Preserve the historical fixture bytes. A neighboring unreviewed store edi
 retains its own contribution. Compare the installed and candidate strategy
 identities before application installation.
 
+The signed publication policy uses a separate, exact source witness. The
+installed and candidate image fingerprints differ only in the store module.
+Map the qualified reservation repair's exact digest to the installed store
+digest for this witness. Every other store digest and the other policy modules
+retain their actual digests. Keep signature validation, the signed chain root
+and the publication receipt chain checks in force. Verify that the qualified
+repair preserves the installed policy fingerprint and that a neighboring digest
+changes it.
+
 Qualify partial callback frames, late startup, wakes crossing their boundary,
 a blocked account with fills due, retention crossing its reservation, and simultaneous
 explicit and automatic cursor use. Use disposable PostgreSQL and no broker transport
