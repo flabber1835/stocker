@@ -20,6 +20,9 @@ from tests.sentinel.test_operational_projection_service import operational, conn
 from tests.support.panel_composition import compose_and_publish
 
 
+_native_automation_rows = sources._late_automation_rows
+
+
 def account(c, *, equity='100', commit=True, observed_at=None, flags=None, buying_power='50'):
     c.execute('INSERT INTO sentinel_broker_account_evidence '
         '(broker,broker_account_id,status,flags,equity,cash,buying_power,multiplier,observed_at) '
@@ -487,6 +490,122 @@ def test_fast_publication_reuses_composition_for_account_and_receipt_handoffs(op
     save_financial(c,'PAPER',[model.paper_reconciliation_row(state='CLEAN')])
     renewed=producer.publish_once(c.info.dsn,owner,'/private',instance)
     assert len(calls)==1 and renewed['valid_until']<=initial['valid_until']
+
+
+def _activate_scheduler_for_display(conn):
+    from sentinel.automation import store
+    from tests.sentinel.test_automation_store import identity
+
+    selected = identity().model_copy(update={'broker': 'alpaca'})
+    digest = selected.certificate_sha256
+    conn.execute("""INSERT INTO sentinel_signed_execution_certificates
+        (certificate_sha256,certificate_id,key_id,envelope_bytes,envelope,claims,
+         issuer_generation,not_before,expires_at)
+        VALUES(%s,'scheduler-display','private-key',%s,'{}','{}',1,
+               clock_timestamp()-interval '1 day',clock_timestamp()+interval '1 day')
+        """, (digest, b'private display fixture'))
+    conn.execute("""INSERT INTO sentinel_execution_authority_state
+        (id,generation,highest_issuer_generation,active_certificate_sha256)
+        VALUES(1,1,1,%s) ON CONFLICT(id) DO UPDATE SET
+        generation=excluded.generation,highest_issuer_generation=excluded.highest_issuer_generation,
+        active_certificate_sha256=excluded.active_certificate_sha256
+        """, (digest,))
+    conn.execute("""INSERT INTO sentinel_execution_certificate_lifecycle
+        (certificate_sha256,status,activated_at) VALUES (%s,'ACTIVE',clock_timestamp())
+        """, (digest,))
+    conn.commit()
+    store.activate(conn, binding=selected, actor='fixture', reason='display scheduler')
+    store.release_kill(conn, expected_binding=selected, actor='fixture', reason='display scheduler')
+    permit = store.acquire_lease(conn, holder_id='dashboard-scheduler', lease_seconds=120,
+        instance_state='WAITING')
+    store.record_authority_verdict(conn, verdict='PASS', detail='verified scheduler',
+        holder_id=permit.holder_id, fence_token=permit.fence_token,
+        control_generation=permit.control_generation)
+    return permit, store.load_control(conn).authority_checked_at
+
+
+@pytest.mark.parametrize('transition', ['park', 'wake', 'changed-account'])
+def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
+        operational, monkeypatch, transition):
+    from sentinel.authority.verdict_timing import renewal_age
+    from sentinel.automation import store
+    from sentinel.panel import composition, serialization
+
+    c, owner, _ = operational
+    permit, checked_at = _activate_scheduler_for_display(c)
+    c.rollback()
+    monkeypatch.setattr(sources, '_late_automation_rows', _native_automation_rows)
+    instance = str(uuid.uuid4())
+
+    def park(delay):
+        due = datetime.now(timezone.utc) + timedelta(seconds=delay)
+        released = store.park_lease(c, permit=permit, due=due,
+            authority_checked_at=checked_at, authority_renewal_age=renewal_age(3))
+        assert released is not None
+        return due
+
+    due = park(6) if transition == 'wake' else None
+    c, _ = primed(operational, monkeypatch)
+    build = sources.build_panel
+
+    def build_with_leader(**kwargs):
+        page = build(**kwargs)
+        rows = _native_automation_rows(c, page.rows)
+        c.rollback()
+        return replace(page, rows=rows)
+
+    monkeypatch.setattr(sources, 'build_panel', build_with_leader)
+    composition.collect(c.info.dsn, owner, '/private', instance, coherent_display=True)
+    original = producer.read(c.info.dsn, display=True)
+    assert original.observation_current
+    c.rollback()
+
+    if due is not None:
+        context = snapshots.context(c, c.info.dsn)
+        signed = snapshots.read_owned(c, context_sha256=context,
+            now=datetime.now(timezone.utc), display=True)
+        c.rollback()
+        assert signed.valid_until == due
+        assert signed.stable_display_until is not None and signed.stable_display_until > due
+        remaining = (due - datetime.now(timezone.utc)).total_seconds()
+        time.sleep(max(0, remaining) + .05)
+        successor = store.acquire_lease(c, holder_id=permit.holder_id, lease_seconds=18,
+            instance_state='WAITING', respect_parked_owner=True,
+            next_wake_at=datetime.now(timezone.utc) + timedelta(seconds=3))
+        assert successor.fence_token == permit.fence_token + 2
+    else:
+        park(120)
+
+    if transition == 'changed-account':
+        account(c, equity='103')
+        changed = producer.read(c.info.dsn, display=True)
+        assert not delivery.display_current(changed)
+        with pytest.raises(producer.CollectionSuperseded):
+            producer.publish_once(c.info.dsn, owner, '/private', instance)
+        return
+
+    def unexpected_financial_read(*args, **kwargs):
+        pytest.fail('a scheduler-only handoff reopened financial receipts')
+
+    monkeypatch.setattr(producer, '_financial_receipt_overlay', unexpected_financial_read)
+    shown = producer.read(c.info.dsn, display=True)
+    assert delivery.display_current(shown)
+    assert not shown.observation_current
+    assert shown.row('automation_leader').status == model.OK
+    assert (shown.row('automation_leader').value == 'PARKED') is (transition == 'park')
+    public_review = serialization.public_payload(shown)['operator_review']
+    assert public_review is None or public_review['token'] is None
+    refused = snapshots.SnapshotUnavailable if transition == 'wake' else review_store.ReviewRefused
+    with pytest.raises(refused):
+        producer.guard_acknowledgement(c, original, c.info.dsn)
+    c.rollback()
+
+    monkeypatch.setattr(sources, 'build_panel', lambda **_: pytest.fail(
+        'a scheduler-only handoff rebuilt the entire composition'))
+    producer.publish_once(c.info.dsn, owner, '/private', instance)
+    exact = producer.read(c.info.dsn)
+    assert exact.observation_current
+    assert exact.row('automation_leader').value == shown.row('automation_leader').value
 
 
 def test_fast_reuse_refuses_an_unclassified_composition_dependency(operational,monkeypatch,tmp_path):

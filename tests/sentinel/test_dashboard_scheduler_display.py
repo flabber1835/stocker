@@ -1,0 +1,156 @@
+"""Read-only dashboard scheduler handoff against native PostgreSQL proof."""
+from copy import deepcopy
+from dataclasses import replace
+from datetime import timedelta
+import time
+
+import pytest
+
+from sentinel import operational_schema
+from sentinel.authority.verdict_timing import FRESHNESS, renewal_age
+from sentinel.automation import store
+from sentinel.panel import display_dependencies, model, scheduler_display, sources
+from tests.sentinel.test_automation_store import identity
+from tests.sentinel.test_operational_catalog_integration import cluster, conn
+
+
+def _clock(conn):
+    return conn.execute('SELECT clock_timestamp()').fetchone()[0]
+
+
+def _panel(conn):
+    with conn.transaction(force_rollback=True):
+        basis = display_dependencies.capture(conn, conn.info.dsn)
+        now = _clock(conn)
+        rows = sources._late_automation_rows(conn, [model.Row(
+            'automation_leader', 'Leader', 'Fixture prior', model.UNKNOWN)])
+    unrelated = model.Row('book', 'Book', 'Fixture book', model.OK, as_of=now)
+    return model.Panel(now=now, local_paper_mode=True, display_basis=basis, rows=[*rows, unrelated])
+
+
+@pytest.fixture
+def active_scheduler(conn):
+    operational_schema.install_quiescent(conn)
+    expected = identity().model_copy(update={'broker': 'alpaca'})
+    digest = expected.certificate_sha256
+    conn.execute('''INSERT INTO sentinel_signed_execution_certificates
+        (certificate_sha256,certificate_id,key_id,envelope_bytes,envelope,claims,
+         issuer_generation,not_before,expires_at)
+        VALUES(%s,'private-observation','private-key','private','{}',
+        '{"authorization_mode":"PAPER_OBSERVATION_ONLY"}',1,
+        clock_timestamp()-interval '2 days',clock_timestamp()-interval '1 day')''', (digest,))
+    conn.execute('''INSERT INTO sentinel_execution_certificate_lifecycle
+        (certificate_sha256,status,activated_at) VALUES(%s,'ACTIVE',clock_timestamp())''', (digest,))
+    conn.execute('UPDATE sentinel_execution_authority_state SET active_certificate_sha256=%s', (digest,))
+    conn.commit()
+    store.activate(conn, binding=expected, actor='operator', reason='private handoff test')
+    store.release_kill(conn, expected_binding=expected, actor='operator', reason='private handoff test')
+    permit = _acquire(conn)
+    store.record_authority_verdict(conn, verdict='PASS', detail='private signed verdict',
+        holder_id=permit.holder_id, fence_token=permit.fence_token,
+        control_generation=permit.control_generation, instance_id=permit.holder_id)
+    return conn, permit
+
+
+def _acquire(conn):
+    wake = _clock(conn) + timedelta(seconds=6)
+    return store.acquire_lease(conn, holder_id='private-waiting-worker', lease_seconds=120,
+        instance_state='WAITING', next_wake_at=wake)
+
+
+def _park(conn, permit, *, seconds=20):
+    checked_at = store.load_control(conn).authority_checked_at
+    due = _clock(conn) + timedelta(seconds=seconds)
+    conn.rollback()
+    wait = store.park_lease(conn, permit=permit, due=due, authority_checked_at=checked_at,
+                           authority_renewal_age=renewal_age(3))
+    assert wait is not None
+    return wait
+
+
+def _refresh(conn, panel, after):
+    with conn.transaction(force_rollback=True):
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        return scheduler_display.refresh(conn, panel, after, now=_clock(conn))
+
+
+def test_adjacent_park_refreshes_only_scheduler_rows(active_scheduler):
+    conn, permit = active_scheduler
+    before = _panel(conn)
+    wait = _park(conn, permit)
+    after = _panel(conn).display_basis
+    assert scheduler_display.adjacent(before.display_basis, after)
+    refreshed, deadline = _refresh(conn, before, after)
+    assert deadline == wait.due == scheduler_display.scheduler_deadline(after)
+    assert refreshed.row('automation_leader').value == 'PARKED'
+    assert refreshed.row('automation_leader').valid_until == deadline
+    assert refreshed.row('book') is before.row('book')
+    assert refreshed.display_basis == before.display_basis
+
+    altered = deepcopy(after)
+    altered['paper_revision'][1] += 1
+    assert not scheduler_display.adjacent(before.display_basis, altered)
+    altered = deepcopy(after)
+    altered['observation_anchor'] = ['1', '1', '(0,1)', '1', '1']
+    assert not scheduler_display.adjacent(before.display_basis, altered)
+    altered = deepcopy(after)
+    altered['automation_parked'][1] += 1
+    assert not scheduler_display.adjacent(before.display_basis, altered)
+
+
+@pytest.mark.parametrize('fault', ['stale PASS', 'revocation', 'callback', 'error', 'unknown command'])
+def test_native_proof_rejects_a_missing_safety_condition(active_scheduler, monkeypatch, fault):
+    conn, permit = active_scheduler
+    before = _panel(conn)
+    _park(conn, permit)
+    after = _panel(conn).display_basis
+    if fault == 'stale PASS':
+        conn.execute('UPDATE sentinel_automation_control SET authority_checked_at=clock_timestamp()-%s',
+                     (FRESHNESS,))
+    elif fault == 'revocation':
+        conn.execute('''INSERT INTO sentinel_execution_certificate_revocations (certificate_sha256,reason)
+            SELECT certificate_sha256,'private test' FROM sentinel_automation_control WHERE id=1''')
+    elif fault == 'callback':
+        conn.execute('UPDATE sentinel_automation_service_instances SET callback_started_at=clock_timestamp()')
+    elif fault == 'error':
+        conn.execute("UPDATE sentinel_automation_service_instances SET last_error='private test'")
+    else:
+        conn.execute('''INSERT INTO sentinel_commands
+            (client_key,plan_id,security_id,deployment_id,broker,broker_account_id,takeover_epoch,
+             symbol,side,quantity,state)
+            VALUES('private-command','private-plan','private-security','sentinel-a','alpaca',
+                   'paper-account-1',1,'AAA','BUY',1,'UNKNOWN')''')
+    conn.commit()
+    assert _refresh(conn, before, after) is None
+    if fault == 'callback':
+        # A started callback is binding even if its deadline was never recorded.
+        guard = 'i.callback_started_at IS NULL AND '
+        original = scheduler_display._READ_PROGRESS
+        assert original.count(guard) == 1
+        monkeypatch.setattr(scheduler_display, '_READ_PROGRESS', original.replace(guard, ''))
+        assert _refresh(conn, before, after) is not None
+
+
+@pytest.mark.parametrize('early', [False, True])
+def test_adjacent_wake_requires_park_proof_through_its_due_instant(active_scheduler, early):
+    conn, permit = active_scheduler
+    wait = _park(conn, permit, seconds=20 if early else 2)
+    before = _panel(conn)
+    if not early:
+        delay = (wait.due - _clock(conn)).total_seconds()
+        if delay > 0:
+            time.sleep(delay + .01)
+    acquired = _acquire(conn)
+    after = _panel(conn).display_basis
+    assert scheduler_display.adjacent(before.display_basis, after)
+    result = _refresh(conn, before, after)
+    if early:
+        assert acquired.acquired_at < wait.due and result is None
+    else:
+        assert acquired.acquired_at >= wait.due and result is not None
+        refreshed, deadline = result
+        assert refreshed.row('automation_leader').value == f'{acquired.holder_id} · fence {acquired.fence_token}'
+        assert deadline <= scheduler_display.scheduler_deadline(after)
+        stale = deepcopy(before.display_basis)
+        stale['automation_parked'][4] = (wait.due - timedelta(milliseconds=1)).isoformat()
+        assert _refresh(conn, replace(before, display_basis=stale), after) is None

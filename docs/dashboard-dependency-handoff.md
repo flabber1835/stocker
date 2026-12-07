@@ -39,6 +39,41 @@ holder under the same fence preserves the existing display window. Release,
 expiry or replacement withdraws the dependent rows and strict acknowledgement.
 The independent financial receipt continues to use its original subject.
 
+## December 6 scheduler handoff
+
+The scheduler's committed wake and park transitions can overtake the signed
+dashboard. In the observed PAPER renewal, the active token changed from 1117
+to parked token 1118 while authority and both financial inputs stayed current.
+The dashboard withdrew the whole page until a new signature arrived.
+
+Keep the exact scheduler term in the strict dashboard subject and sign the
+stable display deadline separately when the only earlier deadline belongs to
+the scheduler leader. This stable deadline includes the original composition,
+verifier owner and unchanged row bounds, within the original 30-second delivery
+window. Authenticate both clocks. Earlier receipts retain their original
+contract. The verifier may reuse a still-valid composition across a proved
+park or wake, rebuild the bounded native scheduler rows, and sign the current
+exact subject under its existing publication fence.
+
+The display reader may follow an adjacent active/parked transition in its
+existing read-only database transaction. Require the same scheduler holder
+and control generation, the next fence token, equal financial coordinates
+and receipt versions, an unchanged review head and a current verifier owner.
+The successor must have valid native progress, a fresh durable authority PASS,
+no active callback, no unresolved commands and no recorded scheduler error.
+For a wake, its acquisition must be at or after the recorded park deadline.
+Other changes use the conservative refresh path. Validate the new leader and
+any discovery rows from their bounded native inputs, and finish the response
+before both the original stable deadline and the new liveness deadline.
+Expired or changed financial rows, commands, generation, evidence, owner or
+review withdraw the corresponding display proof.
+
+The bounded display handoff cannot renew the underlying signed observation or
+provide a review token. Strict reads and acknowledgement still use the exact
+current signed subject and deadline. A committed transition can be observed
+before any publication notification, so the reader must prove it directly.
+The existing bounded publication cadence supplies retry and reconciliation.
+
 Decision 2026-11-09, recorded before implementation. The owner authorized a
 local PAPER patch and a second architectural review. Preserve strict financial
 subjects, canonical economics, command identity, UNKNOWN outcomes, original

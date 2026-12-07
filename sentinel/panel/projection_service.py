@@ -280,7 +280,10 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                  *, shadow_observer=None, composition_attempt=None, connect=None, publication=None):
     from sentinel.feed import store
     from sentinel.panel import attempt_store, composition, operational_snapshot as snapshots, review, sources
-    from sentinel.panel import catalog_proof, display_dependencies, read_projection, delivery, postclose_feed_wait
+    from sentinel.panel import (
+        catalog_proof, delivery, display_dependencies, postclose_feed_wait, read_projection,
+        scheduler_display,
+    )
 
     _stage('COORDINATES')
     worker_row = None
@@ -314,7 +317,15 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                 raise CollectionSuperseded('operational projection inputs changed')
         changed = tuple(scope for scope in ('SHADOW','PAPER')
                         if current_subjects[scope] != subjects[scope])
-        if changed:
+        handoff = None
+        if changed == ('PAPER',):
+            handoff = scheduler_display.refresh(conn, panel, current_basis,
+                now=review.store.database_now(conn))
+        if handoff is not None:
+            if set(delivery.display_keys(panel)) != {row.key for row in panel.rows}:
+                raise CollectionSuperseded('composition has unproved display dependencies')
+            panel, scheduler_expiry = handoff
+        elif changed:
             if not display_dependencies.native_reuse(
                     conn, database_url, panel.display_basis, current_basis, facts=facts):
                 raise CollectionSuperseded('operational projection inputs changed')
@@ -339,7 +350,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         # Sample its bounded native liveness facts without
         # repeating full alert and cycle-history composition.
         _stage('LIVENESS')
-        panel = replace(panel, rows=sources._late_automation_rows(conn, panel.rows))
+        if handoff is None:
+            panel = replace(panel, rows=sources._late_automation_rows(conn, panel.rows))
         authority = next((row for row in panel.rows if row.key == 'authority'), None)
         if authority is not None:
             current = sources._late_authority_display(conn, authority,
@@ -388,8 +400,19 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         _stage('ENCODE')
         from sentinel.panel.serialization import preflight
         preflight(view)
+        owner_limit = min(owner[1], fenced_expiry, stable_expiry)
+        expiry_limit = min(snapshots.original_boundary(view), owner_limit)
+        if handoff is not None:
+            expiry_limit = min(expiry_limit, scheduler_expiry)
+        stable_display_until = None
+        if (view.local_paper_mode and not view.is_live_trading
+                and expiry_limit == scheduler_display.scheduler_deadline(current_basis)):
+            stable_limit = min(owner_limit, snapshots.stable_display_boundary(view),
+                               snapshots.stable_display_boundary(panel))
+            if expiry_limit < stable_limit:
+                stable_display_until = stable_limit
         envelope, signature = snapshots.encode(panel, context_sha256=context, subjects=subjects,
-            valid_until=min(snapshots.original_boundary(view), owner[1], fenced_expiry, stable_expiry))
+            valid_until=expiry_limit, stable_display_until=stable_display_until)
         expiry = datetime.fromisoformat(envelope['valid_until'])
         material = (_publication_material(envelope) if publication is not None and not prior_failed
                     and composition.scheduled_wait(view) else None)
@@ -778,7 +801,7 @@ def read(database_url, *, display=False):
     """SELECT-only current snapshot; requests never discover or record incidents."""
     from sentinel.feed import store
     from sentinel.panel import model, operational_snapshot as snapshots, review, read_projection, display_dependencies, delivery
-    from sentinel.panel import postclose_feed_wait
+    from sentinel.panel import postclose_feed_wait, scheduler_display
     conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -795,6 +818,8 @@ def read(database_url, *, display=False):
                             else snapshots.subjects(conn, database_url, facts=facts))
         changed = tuple(scope for scope in ('SHADOW', 'PAPER')
                         if value.subjects[scope] != current_subjects[scope])
+        scheduler_only = (display and changed == ('PAPER',)
+                          and scheduler_display.adjacent(value.panel.display_basis, current_basis))
         recorded = conn.execute('SELECT payload,signature FROM sentinel_dashboard_review_state '
                                 'WHERE scope_sha256=%s', (value.panel.operator_review.scope,)).fetchone()
         if recorded is None:
@@ -823,7 +848,7 @@ def read(database_url, *, display=False):
         if display and head_changed and recorded[0].get('active'):
             panel = replace(panel, source_errors=[*panel.source_errors,
                 'Current signed review records active conditions; current display composition is pending.'])
-        if changed:
+        if changed and not scheduler_only:
             # Cheap receipt consumption only. A PAPER update must not discard
             # the independent SHADOW proof, and a newly negative receipt must
             # take precedence immediately even before the next full snapshot.
@@ -851,11 +876,15 @@ def read(database_url, *, display=False):
         reusable = False
         cycle_advance = False
         opening = None
+        handoff = None
+        stable_display_until = value.stable_display_until or value.valid_until
         if display and changed and value.panel.display_basis and not head_changed:
             owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
             owner_expiry = owner[0] if owner is not None else None
             if owner_expiry is not None and owner_expiry > now:
                 before = value.panel.display_basis
+                if scheduler_only and now < stable_display_until:
+                    handoff = scheduler_display.refresh(conn, panel, current_basis, now=now)
                 reusable = display_dependencies.native_reuse(conn, database_url, before, current_basis, facts=facts)
                 if not reusable and changed == ('PAPER',) and panel.local_paper_mode:
                     reusable = display_dependencies.clean_observation_advance(
@@ -907,6 +936,7 @@ def read(database_url, *, display=False):
             panel = replace(panel, observation_current=False, observation_display_current=False,
                             observation_changed_scopes=changed, observation_display_keys=account_keys)
             reusable = False
+            handoff = None
         if display:
             display_until = value.generated_at + timedelta(seconds=snapshots.MAX_SECONDS)
             if not value.generated_at <= finished < display_until:
@@ -920,6 +950,17 @@ def read(database_url, *, display=False):
             if reusable:
                 panel = delivery.finish_display_handoff(panel, now=finished, owner_expiry=owner_expiry,
                     snapshot_expiry=value.valid_until, account_keys=account_keys)
+            if handoff is not None:
+                refreshed, scheduler_until = handoff
+                deadline = min(stable_display_until, scheduler_until, owner_expiry)
+                if finished < deadline:
+                    refreshed = postclose_feed_wait.project_panel(refreshed, now=finished, subject=shadow_subject)
+                    candidate = replace(refreshed, observation_current=False, observation_retained=False,
+                        observation_valid_until=deadline, observation_display_keys=delivery.display_keys(refreshed))
+                    candidate = delivery.finish_display_handoff(candidate, now=finished,
+                        owner_expiry=owner_expiry, snapshot_expiry=deadline, account_keys=account_keys)
+                    if candidate.observation_display_current:
+                        panel = candidate
             if retained and not changed and not head_changed:
                 owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
                 if owner is not None and owner[0] is not None and owner[0] > finished:

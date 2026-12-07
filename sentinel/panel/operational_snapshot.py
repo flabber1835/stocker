@@ -5,7 +5,7 @@ These helpers never commit, roll back, migrate, collect sources or start work.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -28,6 +28,7 @@ MAX_SECONDS = 30
 _PANEL = TypeAdapter(model.Panel)
 _FIELDS = frozenset({'schema', 'scope', 'context_sha256', 'subjects',
                      'generated_at', 'valid_until', 'panel'})
+_FIELDS_WITH_STABLE_DISPLAY = _FIELDS | {'stable_display_until'}
 _DIGEST = re.compile('[a-f0-9]{64}')
 
 
@@ -42,6 +43,7 @@ class Snapshot:
     context_sha256: str
     generated_at: datetime
     valid_until: datetime
+    stable_display_until: datetime | None = None
 
 
 def _require(value, code):
@@ -111,7 +113,6 @@ def subjects(conn, database_url, *, facts=None):
 
 def source_boundaries(row, *, at):
     """Keep independently relevant clocks without renewing any source fact."""
-    from dataclasses import replace
     from sentinel.panel.presentation import _row_boundary
     stamps = [_row_boundary(row), _row_boundary(replace(row, recovery=None)),
               row.paper_plan.execute_at if row.paper_plan is not None else None]
@@ -226,13 +227,30 @@ def _validate_panel(raw):
     return panel
 
 
-def _recorded_boundary(panel):
+def _recorded_panel(panel):
     from sentinel.panel.postclose_feed_wait import project_panel
     native = panel.display_basis.get('native', {})
-    return original_boundary(project_panel(panel, now=panel.now, subject=native.get('SHADOW')))
+    return project_panel(panel, now=panel.now, subject=native.get('SHADOW'))
 
 
-def encode(panel, *, context_sha256, subjects, valid_until=None):
+def _recorded_boundary(panel):
+    return original_boundary(_recorded_panel(panel))
+
+
+def stable_display_boundary(panel):
+    """The original display deadline with independently sampled leadership removed."""
+    recorded = _recorded_panel(panel)
+    return original_boundary(replace(recorded, rows=[row for row in recorded.rows
+                                                     if row.key != 'automation_leader']))
+
+
+def _require_stable_display(panel, expiry, stable):
+    from sentinel.panel.scheduler_display import scheduler_deadline
+    _require(_utc(stable) and expiry == scheduler_deadline(panel.display_basis)
+             and expiry < stable <= stable_display_boundary(panel), 'SNAPSHOT_STABLE_DISPLAY_INVALID')
+
+
+def encode(panel, *, context_sha256, subjects, valid_until=None, stable_display_until=None):
     _require(_digest(context_sha256) and _subjects(subjects), 'SNAPSHOT_SCOPE_INVALID')
     _require(_utc(panel.now), 'SNAPSHOT_PANEL_CLOCK_INVALID')
     try:
@@ -250,13 +268,16 @@ def encode(panel, *, context_sha256, subjects, valid_until=None):
     value = dict(schema=SCHEMA, scope=SCOPE, context_sha256=context_sha256,
                  subjects=dict(subjects), generated_at=panel.now.isoformat(),
                  valid_until=expiry.isoformat(), panel=raw)
+    if stable_display_until is not None:
+        _require_stable_display(panel, expiry, stable_display_until)
+        value['stable_display_until'] = stable_display_until.isoformat()
     encoded = _canonical(value)
     return value, review_store.signature_canonical(encoded, purpose=PURPOSE)
 
 
 def decode(value, signature, *, context_sha256, now):
     encoded = _canonical(value)
-    _require(isinstance(value, dict) and set(value) == _FIELDS
+    _require(isinstance(value, dict) and set(value) in (_FIELDS, _FIELDS_WITH_STABLE_DISPLAY)
              and value['schema'] == SCHEMA and value['scope'] == SCOPE
              and _digest(context_sha256) and value['context_sha256'] == context_sha256
              and _subjects(value['subjects']), 'SNAPSHOT_SCOPE_INVALID')
@@ -278,7 +299,14 @@ def decode(value, signature, *, context_sha256, now):
                  'SNAPSHOT_DISPLAY_BASIS_CHANGED')
     _require(panel.now == generated and expiry <= _recorded_boundary(panel),
              'SNAPSHOT_ORIGINAL_BOUNDARY_CHANGED')
-    return Snapshot(panel, dict(value['subjects']), context_sha256, generated, expiry)
+    stable = None
+    if 'stable_display_until' in value:
+        try:
+            stable = datetime.fromisoformat(value['stable_display_until'])
+        except (ValueError, TypeError):
+            raise SnapshotUnavailable('SNAPSHOT_STABLE_DISPLAY_INVALID') from None
+        _require_stable_display(panel, expiry, stable)
+    return Snapshot(panel, dict(value['subjects']), context_sha256, generated, expiry, stable)
 
 
 def decode_display(value, signature, *, context_sha256, now):

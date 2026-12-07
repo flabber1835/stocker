@@ -1,0 +1,142 @@
+"""Read-only display proof for one adjacent PAPER scheduler transition."""
+from dataclasses import replace
+from datetime import datetime, timedelta
+
+from sentinel.authority.verdict_timing import FRESHNESS
+from sentinel.automation import parked_wait
+from sentinel.execution.states import IN_FLIGHT
+from sentinel.panel import display_dependencies, model
+
+
+_SCHEDULER_FIELDS = frozenset({'schema', 'automation_lease', 'automation_parked'})
+_ACTIVE_PROGRESS_AGE = timedelta(seconds=30)
+_UNRESOLVED = ','.join(f"'{state.value}'" for state in sorted(IN_FLIGHT, key=lambda state: state.value))
+
+
+def scheduler_deadline(basis: dict) -> datetime | None:
+    """Return the original deadline of an already validated scheduler term."""
+    parked = basis.get('automation_parked')
+    lease = basis.get('automation_lease')
+    return datetime.fromisoformat(parked[4] if parked else lease[3]) if parked or lease else None
+
+
+def adjacent(before: dict, after: dict) -> bool:
+    """Compare all captured stable inputs before considering native liveness."""
+    try:
+        display_dependencies.validate_basis(before)
+        display_dependencies.validate_basis(after)
+    except (ValueError, TypeError, OverflowError):
+        return False
+    previous = before.get('automation_parked') or before.get('automation_lease')
+    current = after.get('automation_parked') or after.get('automation_lease')
+    return bool(previous and current
+        and bool(before.get('automation_parked')) != bool(after.get('automation_parked'))
+        and (current[0], current[1], current[2]) == (previous[0], previous[1] + 1, previous[2])
+        and {key: value for key, value in before.items() if key not in _SCHEDULER_FIELDS}
+        == {key: value for key, value in after.items() if key not in _SCHEDULER_FIELDS})
+
+
+_READ_PROGRESS = f"""
+    WITH n AS MATERIALIZED (SELECT clock_timestamp() AS now)
+    SELECT n.now,l.acquired_at,l.heartbeat_at,l.updated_at,l.expires_at,
+           i.heartbeat_at,i.next_wake_at,c.authority_checked_at,
+           CASE WHEN cert.claims->>'authorization_mode'='PAPER_OBSERVATION_ONLY' THEN NULL
+                ELSE cert.expires_at END
+    FROM n CROSS JOIN public.sentinel_automation_control c
+    JOIN public.sentinel_automation_lease l ON l.id=c.id
+    JOIN public.sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+    JOIN public.sentinel_execution_authority_state a ON a.id=1
+    JOIN public.sentinel_signed_execution_certificates cert
+        ON cert.certificate_sha256=a.active_certificate_sha256
+        AND cert.certificate_sha256=c.certificate_sha256
+    JOIN public.sentinel_execution_certificate_lifecycle life
+        ON life.certificate_sha256=cert.certificate_sha256
+    WHERE c.id=1 AND c.enabled AND NOT c.kill_switch_engaged AND c.broker='alpaca'
+      AND (l.holder_id,l.fence_token,l.control_generation)=(%(holder)s,%(fence)s,%(generation)s)
+      AND l.control_generation=c.generation AND l.acquired_at<=l.heartbeat_at
+      AND l.heartbeat_at<=n.now AND i.heartbeat_at<=n.now
+      AND i.callback_started_at IS NULL AND i.callback_deadline_at IS NULL AND i.last_error IS NULL
+      AND c.authority_verdict='PASS' AND c.authority_checked_at<=n.now
+      AND n.now<c.authority_checked_at+%(authority_age)s
+      AND life.status='ACTIVE' AND cert.not_before<=n.now
+      AND (cert.expires_at>n.now OR cert.claims->>'authorization_mode'='PAPER_OBSERVATION_ONLY')
+      AND NOT EXISTS (SELECT FROM public.sentinel_execution_certificate_revocations r
+                      WHERE r.certificate_sha256=cert.certificate_sha256)
+      AND NOT EXISTS (SELECT FROM public.sentinel_execution_key_revocations r WHERE r.key_id=cert.key_id)
+      AND CASE WHEN %(parked)s THEN ({parked_wait.CURRENT_PROGRESS_SQL}) ELSE
+          i.state='WAITING' AND l.heartbeat_at=i.heartbeat_at
+          AND n.now<LEAST(l.expires_at,i.heartbeat_at+%(progress_age)s)
+          AND i.next_wake_at>=i.heartbeat_at-%(progress_age)s
+          AND i.next_wake_at<LEAST(l.expires_at,i.heartbeat_at+%(progress_age)s)
+          AND NOT EXISTS (SELECT FROM public.sentinel_commands WHERE state IN ({_UNRESOLVED})) END
+      AND (NOT %(discovery)s OR NOT EXISTS (SELECT FROM public.sentinel_automation_cycles x
+          WHERE x.control_generation=c.generation OR EXISTS (
+              SELECT 1 FROM public.sentinel_automation_cycle_events e
+              WHERE e.cycle_id=x.cycle_id AND e.control_generation=c.generation)))
+"""
+
+
+def refresh(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[model.Panel, datetime] | None:
+    """Refresh scheduler-owned display rows from the caller's coherent read."""
+    before = panel.display_basis
+    old_leader = panel.row('automation_leader')
+    if (not panel.local_paper_mode or panel.is_live_trading or not adjacent(before, after)
+            or old_leader is None or old_leader.status != model.OK or old_leader.as_of is None):
+        return None
+    cycle = panel.row('automation_cycle')
+    discovery = (cycle is not None and cycle.operational_fact is not None
+                 and (cycle.operational_fact.kind, cycle.operational_fact.state)
+                 == ('AUTOMATION_CYCLE', 'DISCOVERY_WAIT'))
+    parked = after.get('automation_parked')
+    holder, fence, generation = (parked or after['automation_lease'])[:3]
+    sample = conn.execute(_READ_PROGRESS, dict(holder=holder, fence=fence, generation=generation,
+        authority_age=FRESHNESS, progress_age=_ACTIVE_PROGRESS_AGE, parked=parked is not None,
+        discovery=discovery)).fetchone()
+    if sample is None:
+        return None
+    sampled, acquired, heartbeat, transitioned, expires, pulse, wake, checked, certificate_expiry = sample
+    if sampled < now:
+        return None
+    if parked:
+        previous = before['automation_lease']
+        prior_deadline = datetime.fromisoformat(previous[3])
+        deadline = parked_wait.progress_expiry(pulse, wake)
+        # A park preserves the acquisition and last active heartbeat on the
+        # lease. Its update time is fixed while the instance pulses advance.
+        if (wake != datetime.fromisoformat(parked[3])
+                or old_leader.value != f'{holder} · fence {previous[1]}'
+                or not acquired <= old_leader.as_of <= heartbeat <= transitioned < prior_deadline
+                or not transitioned <= pulse):
+            return None
+    else:
+        previous = before['automation_parked']
+        due = datetime.fromisoformat(previous[3])
+        if (old_leader.value != 'PARKED' or due != datetime.fromisoformat(previous[4])
+                or not old_leader.as_of <= due <= acquired):
+            return None
+        deadline = expires
+    if deadline != scheduler_deadline(after):
+        return None
+    bounds = [deadline, checked + FRESHNESS]
+    if not parked:
+        bounds.append(pulse + _ACTIVE_PROGRESS_AGE)
+    if certificate_expiry is not None:
+        bounds.append(certificate_expiry)
+    liveness_deadline = min(bounds)
+
+    leader = model.automation_leader_row(installed=True, enabled=True, killed=False,
+        holder=holder, fence=fence, heartbeat_at=heartbeat, expires_at=expires, active=not parked,
+        parked_heartbeat=pulse if parked else None, parked_due=wake if parked else None)
+    replacements = {leader.key: replace(leader, valid_until=liveness_deadline)}
+    if discovery:
+        from sentinel.panel.sources import _discovery_poll_recovery
+
+        recovery = _discovery_poll_recovery(None, dict(active=not parked, holder=holder, expires_at=expires),
+            dict(instance_id=holder, state='PARKED' if parked else 'WAITING',
+                 heartbeat_at=pulse, next_wake_at=wake), now=sampled)
+        replacement = model.automation_cycle_row(installed=True, enabled=True,
+            discovery_recovery=recovery, next_wake_at=wake)
+        replacements[replacement.key] = replacement
+        replacements.update((row.key, row) for row in model.automation_step_rows(
+            installed=True, enabled=True, discovery_recovery=recovery))
+    return display_dependencies.overlay(panel, replacements), liveness_deadline

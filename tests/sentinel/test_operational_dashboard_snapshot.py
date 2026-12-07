@@ -13,7 +13,7 @@ import psycopg
 from psycopg import sql
 import pytest
 
-from sentinel.panel import model, operational_snapshot as snapshot, review_store
+from sentinel.panel import display_dependencies, model, operational_snapshot as snapshot, review_store
 from sentinel.paper_plan_preview import PlanPreview, PlannedLeg
 from tests.sentinel.test_operational_read_projection import conn as projection_conn, install_projection
 from tests.support.postgres import _EphemeralPostgres
@@ -87,6 +87,8 @@ def test_roundtrip_preserves_every_nested_schema_and_original_clocks():
     assert restored.panel == original
     assert restored.generated_at == restored.panel.now == NOW
     assert restored.valid_until == NOW+timedelta(seconds=20)
+    assert 'stable_display_until' not in value
+    assert restored.stable_display_until is None
     assert restored.subjects == SUBJECTS
     assert isinstance(restored.panel.row('book').shadow_book.holdings[0].quantity, Decimal)
     assert isinstance(restored.panel.row('paper_plan').paper_plan, PlanPreview)
@@ -129,6 +131,97 @@ def test_snapshot_signs_the_single_bounded_encoding(monkeypatch):
     assert restored.panel == original
     assert restored.valid_until < retained_at
     assert encoded == [wire]
+
+
+def scheduler_panel(mode, *, independent_deadline=NOW + timedelta(seconds=20)):
+    expiry = NOW + timedelta(seconds=8)
+    native = {**SUBJECTS}
+    basis = dict(schema=display_dependencies.SCHEMA, native=native,
+                 receipts={'SHADOW': None, 'PAPER': None},
+                 paper_revision=[str(uuid.UUID(int=1)), 2, '3'], account_table=['4', '5'],
+                 account_anchor=None, observation_anchor=None, automation_lease=None)
+    term = ['scheduler', 9, 2]
+    if mode == 'active':
+        basis['automation_lease'] = [*term, expiry.isoformat()]
+    elif mode == 'parked':
+        basis.update(schema=display_dependencies._PARKED,
+                     automation_parked=[*term, expiry.isoformat(), expiry.isoformat()])
+    page = panel()
+    stable_rows = [replace(row, valid_until=independent_deadline,
+                           recovery=replace(row.recovery, deadline=independent_deadline))
+                   if row.key == 'paper_reconciliation' else row for row in page.rows]
+    return replace(page, display_basis=basis, rows=[*stable_rows, model.Row(
+        'automation_leader', 'Daily worker', 'CURRENT', model.OK, as_of=NOW,
+        valid_until=expiry, required_current=True)]), expiry
+
+
+@pytest.mark.parametrize('mode', ['active', 'parked'])
+def test_stable_display_clock_authenticates_across_strict_scheduler_expiry(mode):
+    page, expiry = scheduler_panel(mode)
+    stable = NOW + timedelta(seconds=20)
+    subjects = display_dependencies.combined_subjects(page.display_basis)
+    assert snapshot.stable_display_boundary(page) == stable
+    value, signature = snapshot.encode(page, context_sha256=CONTEXT, subjects=subjects,
+                                       valid_until=expiry, stable_display_until=stable)
+    assert value['stable_display_until'] == stable.isoformat()
+    with pytest.raises(snapshot.SnapshotUnavailable, match='EXPIRED_OR_CLOCK_INVALID'):
+        decode(value, signature, now=expiry)
+    display = snapshot.decode_display(value, signature, context_sha256=CONTEXT, now=expiry)
+    assert display.panel == page
+    assert display.valid_until == expiry and display.stable_display_until == stable
+    with pytest.raises(snapshot.SnapshotUnavailable, match='DISPLAY_WINDOW_EXHAUSTED'):
+        snapshot.decode_display(value, signature, context_sha256=CONTEXT, now=NOW+timedelta(seconds=30))
+
+
+@pytest.mark.parametrize('defect', ['simultaneous-bound', 'shorter-strict-bound', 'no-term'])
+def test_stable_display_clock_requires_scheduler_only_strict_expiry(defect):
+    simultaneous = NOW + timedelta(seconds=8)
+    page, expiry = scheduler_panel('none' if defect == 'no-term' else 'active',
+        independent_deadline=simultaneous if defect == 'simultaneous-bound' else NOW+timedelta(seconds=20))
+    if defect == 'shorter-strict-bound':
+        expiry -= timedelta(seconds=1)
+    subjects = display_dependencies.combined_subjects(page.display_basis)
+    with pytest.raises(snapshot.SnapshotUnavailable, match='STABLE_DISPLAY_INVALID'):
+        snapshot.encode(page, context_sha256=CONTEXT, subjects=subjects, valid_until=expiry,
+                        stable_display_until=NOW+timedelta(seconds=18))
+
+
+@pytest.mark.parametrize('defect', ['tamper', 'unknown-field', 'null', 'naive', 'non-UTC',
+                                    'equal', 'independent-expiry', 'maximum-age'])
+def test_stable_display_clock_rejects_malformed_or_overlong_signed_evidence(defect):
+    page, expiry = scheduler_panel('active')
+    if defect == 'maximum-age':
+        page = replace(page, rows=[page.row('automation_leader')])
+    subjects = display_dependencies.combined_subjects(page.display_basis)
+    value, signature = snapshot.encode(page, context_sha256=CONTEXT, subjects=subjects,
+                                       valid_until=expiry, stable_display_until=NOW+timedelta(seconds=19))
+    expected = 'STABLE_DISPLAY_INVALID'
+    if defect == 'unknown-field':
+        value['other_expiry'] = expiry.isoformat()
+        expected = 'SCOPE_INVALID'
+    elif defect == 'tamper':
+        value['stable_display_until'] = (NOW+timedelta(seconds=20)).isoformat()
+        expected = 'AUTHENTICATION_FAILED'
+    else:
+        value['stable_display_until'] = {
+            'null': None,
+            'naive': (NOW+timedelta(seconds=19)).replace(tzinfo=None).isoformat(),
+            'non-UTC': (NOW+timedelta(seconds=19)).astimezone(timezone(timedelta(hours=1))).isoformat(),
+            'equal': expiry.isoformat(),
+            'independent-expiry': (NOW+timedelta(seconds=21)).isoformat(),
+            'maximum-age': (NOW+timedelta(seconds=31)).isoformat(),
+        }[defect]
+    if defect != 'tamper':
+        signature = review_store.signature(value, purpose=snapshot.PURPOSE)
+    with pytest.raises(snapshot.SnapshotUnavailable, match=expected):
+        snapshot.decode_display(value, signature, context_sha256=CONTEXT, now=expiry)
+
+
+def test_removing_independent_display_deadline_is_detected(monkeypatch):
+    monkeypatch.setattr(snapshot, 'stable_display_boundary',
+                        lambda page: page.now + timedelta(seconds=snapshot.MAX_SECONDS))
+    with pytest.raises(pytest.fail.Exception):
+        test_stable_display_clock_rejects_malformed_or_overlong_signed_evidence('independent-expiry')
 
 
 def test_signed_financial_error_ownership_must_match_the_aggregate():
