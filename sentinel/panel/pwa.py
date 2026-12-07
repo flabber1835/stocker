@@ -54,7 +54,7 @@ function dashboardReadFailure(response, receivingBody) {
     try { progress = decodeURIComponent(response.headers.get('X-Sentinel-Deployment-Progress') || ''); }
     catch (_) { /* An unreadable optional header does not change connection status. */ }
   }
-  return {kind:'connected', label:'Connected · waiting for current status', progress:progress,
+  return {kind:'connected', label:'Connected Â· waiting for current status', progress:progress,
     retryable:busy || response.headers.get('X-Sentinel-Panel-Status') === 'LAST_KNOWN'};
 }
 
@@ -99,6 +99,42 @@ function dashboardRequests() {
 
 class ExpiredDashboardDocument extends Error {}
 
+function currentDocument(html, status, response, started) {
+  if (typeof html !== "string" || html.length > 2097152) {
+    throw new Error("Dashboard response exceeds its document bound");
+  }
+  var next = new DOMParser().parseFromString(html, "text/html");
+  var tick = performance.now();
+  var generation = Date.parse(next.body.dataset.generatedAt);
+  var stamp = response.headers.get("X-Sentinel-Server-Time");
+  var serverTime = /^\d{13}$/.test(stamp || "") ? Number(stamp) :
+    Date.parse(response.headers.get("Date")) + 999;
+  var roundTrip = tick - started;
+  var nextAge = serverTime + roundTrip - generation;
+  var nextBudget = Number(next.body.dataset.maxAgeSeconds) * 1000;
+  if (!next.getElementById("operational-state") ||
+      !["CURRENT", "PARTIAL"].includes(status) ||
+      next.body.dataset.observationCurrent !== (status === "CURRENT" ? "true" : "false") ||
+      next.body.dataset.refreshPending !== "false" ||
+      !Number.isFinite(nextAge) || !Number.isFinite(nextBudget) ||
+      !Number.isFinite(roundTrip) || roundTrip < 0 ||
+      nextBudget <= 0 || nextBudget > __MAX_AGE_MS__ ||
+      serverTime < generation || nextAge < 0) {
+    throw new Error("Dashboard response is incomplete");
+  }
+  if (nextAge >= nextBudget) {
+    if (serverTime - generation >= nextBudget) {
+      throw new Error("Dashboard evidence was already stale at the server");
+    }
+    throw new ExpiredDashboardDocument("Dashboard evidence expired during delivery");
+  }
+  next.sentinelClock = {generation:generation, budget:nextBudget, age:nextAge, tick:tick};
+  return next;
+}
+""".replace('__MAX_AGE_MS__', str(MAX_DOCUMENT_AGE_SECONDS * 1000)).strip()
+
+
+SNAPSHOT_SCRIPT = r"""
 async function boundedDashboardBody(response) {
   if (!response.body || !response.body.getReader) {
     throw new Error("Dashboard response stream unavailable");
@@ -146,55 +182,25 @@ function currentDashboardSnapshot(raw, status, response, started, controller) {
   if (value.metadata["controller-version"] !== controller) {
     return {replacementController:value.metadata["controller-version"]};
   }
-  var next = new DOMParser().parseFromString('<div class="wrap">' + value.heading +
-    value.errors + value.overview + value.details + '</div>', "text/html");
+  function attribute(value) {
+    return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  var metadata = keys.map(function(key) {
+    return 'data-' + key + '="' + attribute(value.metadata[key]) + '"';
+  }).join(" ");
+  var html = '<body ' + metadata + '><div class="wrap">' + value.heading +
+    value.errors + value.overview + value.details + '</div></body>';
+  var next = currentDocument(html, status, response, started);
   var wrap = next.querySelector(".wrap");
   if (!wrap || !wrap.querySelector("header #operational-state") ||
       !wrap.querySelector("#portfolio-overview") || !wrap.querySelector("#system-details")) {
     throw new Error("Dashboard snapshot regions are missing");
   }
-  keys.forEach(function(key) { next.body.setAttribute("data-" + key, value.metadata[key]); });
   next.title = document.title;
-  return validateDashboardEvidence(next, status, response, started);
-}
-
-function currentDocument(html, status, response, started) {
-  if (typeof html !== "string" || html.length > 2097152) {
-    throw new Error("Dashboard response exceeds its document bound");
-  }
-  var next = new DOMParser().parseFromString(html, "text/html");
-  return validateDashboardEvidence(next, status, response, started);
-}
-
-function validateDashboardEvidence(next, status, response, started) {
-  var tick = performance.now();
-  var generation = Date.parse(next.body.dataset.generatedAt);
-  var stamp = response.headers.get("X-Sentinel-Server-Time");
-  var serverTime = /^\d{13}$/.test(stamp || "") ? Number(stamp) :
-    Date.parse(response.headers.get("Date")) + 999;
-  var roundTrip = tick - started;
-  var nextAge = serverTime + roundTrip - generation;
-  var nextBudget = Number(next.body.dataset.maxAgeSeconds) * 1000;
-  if (!next.getElementById("operational-state") ||
-      !["CURRENT", "PARTIAL"].includes(status) ||
-      next.body.dataset.observationCurrent !== (status === "CURRENT" ? "true" : "false") ||
-      next.body.dataset.refreshPending !== "false" ||
-      !Number.isFinite(nextAge) || !Number.isFinite(nextBudget) ||
-      !Number.isFinite(roundTrip) || roundTrip < 0 ||
-      nextBudget <= 0 || nextBudget > __MAX_AGE_MS__ ||
-      serverTime < generation || nextAge < 0) {
-    throw new Error("Dashboard response is incomplete");
-  }
-  if (nextAge >= nextBudget) {
-    if (serverTime - generation >= nextBudget) {
-      throw new Error("Dashboard evidence was already stale at the server");
-    }
-    throw new ExpiredDashboardDocument("Dashboard evidence expired during delivery");
-  }
-  next.sentinelClock = {generation:generation, budget:nextBudget, age:nextAge, tick:tick, wallTick:Date.now()};
   return next;
 }
-""".replace('__MAX_AGE_MS__', str(MAX_DOCUMENT_AGE_SECONDS * 1000)).strip()
+""".strip()
 
 
 LAUNCH_HTML = r"""<!doctype html>
@@ -214,7 +220,7 @@ button,a{color:#f7d78c}button{font:inherit;padding:10px 20px;border:1px solid #7
 button:disabled{opacity:.6}
 </style></head><body data-panel-launch="true"><main>
 <h1>Caesar's Palace</h1><section aria-live="polite">
-<strong id="launch-status">Connecting to current status…</strong>
+<strong id="launch-status">Connecting to current statusâ€¦</strong>
 <p id="launch-detail">Current system health has not been checked yet.</p>
 <button id="launch-retry" type="button">Retry</button>
 <noscript><p>JavaScript is disabled. <a href="/?document=1">Open the read-only status page</a>.</p></noscript>
@@ -231,7 +237,7 @@ button:disabled{opacity:.6}
   function visible() { return !away && document.visibilityState === "visible"; }
   function offline() {
     document.body.dataset.link = 'offline';
-    status.textContent = "STATUS NOT CURRENT — OFFLINE";
+    status.textContent = "STATUS NOT CURRENT â€” OFFLINE";
     detail.textContent = "This device will check system health when it reconnects.";
   }
   async function load() {
@@ -266,7 +272,7 @@ button:disabled{opacity:.6}
           var progress = failure.progress;
           var delay = progress ? 5000 : retryDelay;
           retryDelay = progress ? 5000 : Math.min(delay * 2, 30000);
-          status.textContent = progress || (failure.kind === 'connection' ? 'STATUS NOT CURRENT — CONNECTION DELAYED' : failure.label);
+          status.textContent = progress || (failure.kind === 'connection' ? 'STATUS NOT CURRENT â€” CONNECTION DELAYED' : failure.label);
           detail.textContent = "Current health is unavailable. Checking again in " + delay / 1000 + " seconds.";
           requests.retryAfter(load, delay);
         }
@@ -276,9 +282,9 @@ button:disabled{opacity:.6}
     }
   }
   function resume() {
-    if (status.textContent === "STATUS NOT CURRENT — OFFLINE" && navigator.onLine) {
+    if (status.textContent === "STATUS NOT CURRENT â€” OFFLINE" && navigator.onLine) {
       delete document.body.dataset.link;
-      status.textContent = "Connecting to current status…";
+      status.textContent = "Connecting to current statusâ€¦";
       detail.textContent = "Current system health has not been checked yet.";
     }
     load();
@@ -354,7 +360,7 @@ self.addEventListener("fetch", function(event) {
   }
   event.respondWith(fetch(event.request, {cache: "no-store"}).catch(function() {
     return new Response(
-      "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'><meta name=color-scheme content='light dark'><title>Caesar's Palace — offline</title><style>body{margin:0;padding:max(24px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left));background:#16111f;color:#c2b7c8;font:600 18px/1.5 system-ui}main{max-width:38rem;margin:auto;border:2px solid #756b7b;border-radius:16px;padding:20px}small{display:block;margin-top:12px;font-weight:400}</style></head><body><main>STATUS NOT CURRENT — OFFLINE<small>This browser is offline. System health cannot be checked from this device; this notice does not record a system incident. Reconnect to the private Tailscale HTTPS origin.</small></main></body></html>",
+      "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'><meta name=color-scheme content='light dark'><title>Caesar's Palace â€” offline</title><style>body{margin:0;padding:max(24px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left));background:#16111f;color:#c2b7c8;font:600 18px/1.5 system-ui}main{max-width:38rem;margin:auto;border:2px solid #756b7b;border-radius:16px;padding:20px}small{display:block;margin-top:12px;font-weight:400}</style></head><body><main>STATUS NOT CURRENT â€” OFFLINE<small>This browser is offline. System health cannot be checked from this device; this notice does not record a system incident. Reconnect to the private Tailscale HTTPS origin.</small></main></body></html>",
       {status: 503, headers: {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}}
     );
   }));
@@ -362,7 +368,7 @@ self.addEventListener("fetch", function(event) {
 self.addEventListener("push", function(event) {
   var data = {};
   try { data = event.data ? event.data.json() : {}; } catch (_) {}
-  var title = data.title || "Caesar's Palace — action required";
+  var title = data.title || "Caesar's Palace â€” action required";
   var options = {
     body: data.body || "Open the operator panel for current evidence.",
     tag: data.tag || data.alert_id || "caesars-palace-unknown-alert",

@@ -93,6 +93,9 @@ unexpected structure before applying it, and uses the existing single
 foreground request owner across navigation, sleep and reconnect. Link
 failure preserves dated values and the last verified warning. Review still
 requires strict currentness and the existing signed acknowledgement token.
+Keep the snapshot transport in the loaded dashboard controller. The backed
+installer pins the installed service worker and its bundled launch page
+as well as the push control. Their emitted bytes stay outside this change.
 
 Qualify the new renderer and browser protocol on the same candidate as the
 publisher retry, watchdog recovery and idle read changes. Use the backed

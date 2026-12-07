@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 
 from sentinel.panel import app as panel_app, model
+from sentinel.panel.pwa import LAUNCH_HTML, SERVICE_WORKER, SNAPSHOT_SCRIPT
 from sentinel.panel.render import CONTROLLER_VERSION
 
 
@@ -42,3 +43,9 @@ def test_oversized_snapshot_uses_the_explicit_unavailable_response(monkeypatch):
     assert response.status_code == 503
     assert response.headers['cache-control'] == 'no-store'
     assert response.headers['retry-after'] == '5'
+
+
+def test_loaded_snapshot_transport_stays_outside_service_worker():
+    assert 'boundedDashboardBody' in SNAPSHOT_SCRIPT
+    assert 'boundedDashboardBody' not in LAUNCH_HTML
+    assert 'boundedDashboardBody' not in SERVICE_WORKER
