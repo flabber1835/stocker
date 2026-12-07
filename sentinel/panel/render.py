@@ -701,6 +701,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     sourceClock = {{age:renderedAge >= 0 ? renderedAge + navigationAge : NaN,
       tick:navigationAge, wallTick:Date.now()}};
   }}
+  if (!Number.isFinite(sourceClock.wallTick)){{ sourceClock.wallTick = Date.now(); }}
   var verifiedWarning = null;
   rememberWarning();
   var maximumBudget = {PRESENTATION_MAX_AGE_SECONDS * 1000};
@@ -884,6 +885,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
       generated = Date.parse(document.body.dataset.generatedAt);
       budget = Number(document.body.dataset.maxAgeSeconds) * 1000;
       sourceClock = next.sentinelClock;
+      sourceClock.wallTick = Date.now();
       rememberWarning();
       if (verifiedWarning && document.body.dataset.health === "blue"){{
         showLastVerifiedStatus("checking for an update", "");
