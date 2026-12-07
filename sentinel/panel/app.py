@@ -43,7 +43,7 @@ from sentinel.panel.pwa import LAUNCH_HTML, MANIFEST, SERVICE_WORKER
 from sentinel.panel.presentation import dashboard_health
 from sentinel.panel.banner import MARQUEE_ASSETS
 from sentinel.panel.render import (
-    CONTROLLER_VERSION, STATIC_ASSETS, STYLE_ASSET,
+    CONTROLLER_VERSION, FOREGROUND_REFRESH_SECONDS, STATIC_ASSETS, STYLE_ASSET,
     deployment_progress_html, render,
 )
 from sentinel.panel.push_enrollment import router as push_enrollment_router
@@ -66,7 +66,6 @@ async def _verification_lifespan(_app):
 app = FastAPI(title="Caesar's Palace", docs_url=None, redoc_url=None,
               lifespan=_verification_lifespan)
 app.include_router(push_enrollment_router)
-FOREGROUND_REFRESH_SECONDS = 5
 _STATIC_DIR = Path(__file__).with_name("static")
 _PANEL_BUILDS = singleflight.Builds()
 

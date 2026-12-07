@@ -42,9 +42,10 @@ from sentinel.panel.model import (
     FAIL, OK, PENDING, TRIAL_ROW_KEYS,
     UNKNOWN, WARN, Panel, Row)
 
-#: Refresh cadence. Long enough not to hammer the database from a phone left on
-#: a desk, short enough that a stalled ingest is visible within a coffee.
+#: Keep the generic renderer configurable. The HTTP dashboard uses the
+#: versioned foreground interval so an open tab can adopt it on refresh.
 REFRESH_SECONDS = 30
+FOREGROUND_REFRESH_SECONDS = 5
 PRESENTATION_MAX_AGE_SECONDS = MAX_DOCUMENT_AGE_SECONDS
 
 _DOT = {OK: "●", WARN: "▲", FAIL: "■", PENDING: "○", UNKNOWN: "?", 'neutral': '○'}

@@ -76,7 +76,9 @@ not slow the visible heartbeat. Hidden pages do not poll. The browser continues
 to show actual elapsed age and withdraws current claims at their original
 deadlines. The five-second requests only read the dashboard through its
 ordinary HTTP path. The background verifier and scheduler keep their own
-independent work deadlines.
+independent work deadlines. The foreground interval belongs to the versioned
+browser controller. An open dashboard adopts an interval change when it next
+accepts a current response from the new controller.
 
 The publication fence waits for owner writers before its first snapshot and
 locks only the exact revision and receipt rows it uses. A dashboard publication
