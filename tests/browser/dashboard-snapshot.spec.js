@@ -1,6 +1,7 @@
 const {test, expect} = require('@playwright/test');
 const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 
 test.use({serviceWorkers: 'block'});
 
@@ -88,4 +89,91 @@ test('snapshot recovers after suspension, rejects a torn view and keeps the shel
   } finally {
     server.close();
   }
+});
+
+test.describe('Service-worker-controlled dashboard', () => {
+  test.use({serviceWorkers: 'allow'});
+
+  test('recovery retains decoded art and accepts a usable short evidence window', async ({context, page}) => {
+    test.setTimeout(45_000);
+    const fixture = JSON.parse(fs.readFileSync(process.env.SENTINEL_DOM_FIXTURE, 'utf8')).snapshot_transport;
+    const assets = path.join(__dirname, '../../sentinel/panel/static');
+    let reads = 0;
+    let releaseAmber;
+    const waitAmber = new Promise(resolve => { releaseAmber = resolve; });
+    const server = http.createServer(async (request, response) => {
+      const pathname = new URL(request.url, 'http://localhost').pathname;
+      if (pathname === '/install') {
+        response.writeHead(200, {'Content-Type':'text/html'});
+        return response.end('<script>navigator.serviceWorker.register("/service-worker.js")</script>');
+      }
+      if (pathname === '/service-worker.js') {
+        response.writeHead(200, {'Content-Type':'text/javascript'});
+        return response.end(fixture.worker);
+      }
+      if (pathname === fixture.device_path) {
+        response.writeHead(200, {'Content-Type':'text/javascript'});
+        return response.end(fixture.device_script);
+      }
+      if (/^\/static\/caesars-status-(green|amber|red)(-still)?\.gif$/.test(pathname)) {
+        if (pathname.includes('amber')) await waitAmber;
+        response.writeHead(200, {'Content-Type':'image/gif'});
+        return response.end(fs.readFileSync(path.join(assets, path.basename(pathname))));
+      }
+      if (pathname === '/') {
+        await new Promise(resolve => setTimeout(resolve, 900));
+        const now = Date.now();
+        const document = fixture.document
+          .replace(/data-generated-at="[^"]+"/, `data-generated-at="${new Date(now).toISOString()}"`)
+          .replace(/data-server-time="[^"]+"/, `data-server-time="${now}"`)
+          .replace(/(<body\b[^>]*\bdata-health=")[^"]+"/, '$1green"');
+        response.writeHead(200, {'Content-Type':'text/html','X-Sentinel-Panel-Status':'CURRENT',
+          'X-Sentinel-Server-Time':String(now)});
+        return response.end(document);
+      }
+      if (pathname !== '/dashboard/snapshot') { response.writeHead(404); return response.end(); }
+      reads += 1;
+      const attempt = reads;
+      if (attempt === 1) {
+        response.writeHead(503, {'X-Sentinel-Panel-Status':'RETRY_EVIDENCE'});
+        return response.end();
+      }
+      if (attempt === 2) await new Promise(resolve => setTimeout(resolve, 1150));
+      const now = Date.now();
+      const value = {...fixture.snapshot, metadata:{...fixture.snapshot.metadata,
+        'generated-at':new Date(now).toISOString(), 'server-time':String(now), health:'amber',
+        'max-age-seconds':attempt === 2 ? '1.1' : '30'},
+      heading:fixture.snapshot.heading.replace(/(id="operational-state"[^>]*>)[^<]+/,
+        '$1Verified warning ' + attempt)};
+      response.writeHead(200, {'Content-Type':'application/json','X-Sentinel-Panel-Status':'CURRENT',
+        'X-Sentinel-Server-Time':String(now),'X-Sentinel-Server-Work-Ms':attempt === 2 ? '1000' : '0'});
+      return response.end(JSON.stringify(value));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + server.address().port;
+    let reopened;
+    try {
+      await page.goto(url + '/install');
+      await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+      await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+      await page.close();
+      reopened = await context.newPage();
+      await reopened.goto(url, {waitUntil:'domcontentloaded'});
+      await expect(reopened.locator('#launch-status')).toBeVisible();
+      const artwork = reopened.locator('.brand img[data-banner-src]');
+      await expect.poll(() => artwork.evaluate(img => img.naturalWidth)).toBe(1086);
+      await expect(reopened.locator('.brand-fallback')).toBeHidden();
+      await expect(reopened.locator('#operational-state')).toHaveText('Verified warning 2');
+      await expect(artwork).toBeVisible();
+      expect(await artwork.evaluate(img => img.naturalWidth)).toBe(1086);
+      await expect(reopened.locator('.brand-fallback')).toBeHidden();
+      releaseAmber();
+      await expect(artwork).toHaveAttribute('src', /amber(?:-still)?\.gif$/);
+    } finally {
+      releaseAmber();
+      if (reopened) await reopened.close();
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
 });

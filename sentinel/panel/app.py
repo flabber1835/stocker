@@ -20,7 +20,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
-from time import time_ns
+from time import monotonic_ns, time_ns
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -74,6 +74,13 @@ def _progress_headers(phase):
     return {'X-Sentinel-Deployment-Progress': quote(phase, safe='')} if phase else {}
 
 
+def _browser_navigation(request):
+    return (request is not None and request.headers.get('x-sentinel-refresh') != '1'
+            and (request.headers.get('sec-fetch-mode') == 'navigate'
+                 or request.headers.get('sec-fetch-dest') == 'document'
+                 or 'text/html' in request.headers.get('accept', '').lower()))
+
+
 def _one_panel_build(function):
     """Keep finite wait failures explicitly non-current on every route."""
     @wraps(function)
@@ -98,6 +105,9 @@ def _one_panel_build(function):
                             deployment_progress_html(phase).encode(), 1)
                     return _compress_document(request, HTMLResponse(retained, headers={**headers,
                         'X-Sentinel-Panel-Status': 'LAST_KNOWN'}))
+                if _browser_navigation(request):
+                    return HTMLResponse(LAUNCH_HTML, status_code=503, headers={**headers,
+                        'X-Sentinel-Panel-Status': 'CONNECTING'})
                 return HTMLResponse(
                     '<!doctype html><html><head><meta charset="utf-8">'
                     '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -251,13 +261,6 @@ def _config() -> tuple[Path, str]:
 @app.get("/", response_class=HTMLResponse)
 @_one_panel_build
 def panel(request: Request = None) -> HTMLResponse:
-    if (request is not None and request.query_params.get('document') != '1'
-            and request.headers.get('x-sentinel-refresh') != '1'
-            and (request.headers.get('sec-fetch-mode') == 'navigate'
-                 or request.headers.get('sec-fetch-dest') == 'document'
-                 or 'text/html' in request.headers.get('accept', '').lower())):
-        return HTMLResponse(LAUNCH_HTML, headers={'Cache-Control': 'no-store',
-                            'X-Sentinel-Panel-Status': 'CONNECTING'})
     state_dir, dsn = _config()
     p = _read_panel()
     compact = (request is not None and request.headers.get('x-sentinel-refresh') == '1'
@@ -279,6 +282,7 @@ def panel(request: Request = None) -> HTMLResponse:
 @app.get("/dashboard/snapshot")
 @_one_panel_build
 def dashboard_snapshot(request: Request) -> Response:
+    started = monotonic_ns()
     panel = _read_panel()
     server_time = time_ns() // 1_000_000
     value = render(panel, snapshot=True, server_time_ms=server_time)
@@ -289,11 +293,21 @@ def dashboard_snapshot(request: Request) -> Response:
     response = JSONResponse(value, headers={
         **_progress_headers(phase),
         'X-Sentinel-Panel-Status': 'CURRENT' if delivery.display_current(panel) else 'PARTIAL',
-        'X-Sentinel-Server-Time': str(time_ns() // 1_000_000),
     })
     if len(response.body) > 2_097_152:
         raise singleflight.BuildUnavailable('dashboard snapshot exceeds its delivery bound')
-    return _compress_document(request, response)
+    response = _compress_document(request, response)
+    work_ms = (monotonic_ns() - started) // 1_000_000
+    emitted = time_ns()
+    evidence_age = emitted / 1_000_000_000 - panel.now.timestamp()
+    if evidence_age >= float(value['metadata']['max-age-seconds']):
+        return JSONResponse({'status': 'RETRY_EVIDENCE'}, status_code=503, headers={
+            **_progress_headers(phase), 'X-Sentinel-Panel-Status': 'RETRY_EVIDENCE',
+            'Retry-After': '1',
+        })
+    response.headers['X-Sentinel-Server-Time'] = str(emitted // 1_000_000)
+    response.headers['X-Sentinel-Server-Work-Ms'] = str(work_ms)
+    return response
 
 
 @app.get("/panel.json")

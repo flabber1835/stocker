@@ -191,6 +191,12 @@ function currentDashboardSnapshot(raw, status, response, started, controller) {
   }).join(" ");
   var html = '<body ' + metadata + '><div class="wrap">' + value.heading +
     value.errors + value.overview + value.details + '</div></body>';
+  // The whole measured handler interval lies inside this request. Charging it
+  // again would count server work twice against the original evidence clock.
+  var work = response.headers.get('X-Sentinel-Server-Work-Ms');
+  if (/^\d{1,5}$/.test(work || '') && Number(work) <= performance.now() - started) {
+    started += Number(work);
+  }
   var next = currentDocument(html, status, response, started);
   var wrap = next.querySelector(".wrap");
   if (!wrap || !wrap.querySelector("header #operational-state") ||

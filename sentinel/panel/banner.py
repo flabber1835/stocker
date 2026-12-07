@@ -16,32 +16,29 @@ BANNER_SCRIPT = r"""
   var motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   var states = window.__sentinelMarqueeResources || Object.create(null);
   window.__sentinelMarqueeResources = states;
-  var asset, state;
-  function unavailable() {
-    image.hidden = true;
-    fallback.hidden = false;
+  var asset, selected, neutral;
+  function paint() {
+    var ready = image.complete && image.naturalWidth > 0;
+    image.classList.toggle('unknown-sign', neutral || !selected || image !== selected.image);
+    image.hidden = !ready;
+    fallback.hidden = ready;
   }
-  function loaded() {
-    if (state.failed) { unavailable(); return; }
-    if (image.getAttribute('src') !== state.url) { return; }
-    if (!image.complete || image.naturalWidth === 0) { return; }
-    image.hidden = false;
-    fallback.hidden = true;
-  }
-  function inspect() {
-    if (state.failed) { unavailable(); return; }
-    if (!image.complete || image.naturalWidth !== 0) { return; }
-    if (state.recovered) {
-      state.failed = true;
-      unavailable();
+  function inspect(selection) {
+    if (selection !== selected || selection.state.failed || !selection.image.complete) { return; }
+    var candidate = selection.image;
+    var state = selection.state;
+    if (candidate.naturalWidth > 0) {
+      if (image !== candidate) { image.replaceWith(candidate); image = candidate; }
+      paint();
       return;
     }
-    // document.open can retain a failed resource for the same URL. Give only
-    // that failed resource one new identity; a slow download is left alone.
+    if (state.recovered) { state.failed = true; paint(); return; }
+    // A failed URL gets one new identity. Retain a decoded marquee while the
+    // candidate loads, and ignore completion from a superseded selection.
     state.recovered = true;
     state.url = asset + '?banner-load=' + Date.now().toString(36) + '-' +
       Math.random().toString(36).slice(2,10);
-    image.src = state.url;
+    candidate.src = state.url;
   }
   function sync() {
     var color = body.dataset.health;
@@ -55,29 +52,38 @@ BANNER_SCRIPT = r"""
     var still = unknown || checking || motion.matches;
     var next = '/static/caesars-status-' + (unknown ? 'green' : color) +
       (still ? '-still' : '') + '.gif';
-    image.classList.toggle('unknown-sign', unknown);
-    if (asset === next) { return; }
+    neutral = unknown;
+    if (asset === next) { paint(); return; }
     asset = next;
-    state = states[asset];
+    var state = states[asset];
     if (!state || (state.url !== asset &&
         !(typeof state.url === 'string' && state.url.startsWith(asset + '?banner-load=') &&
           /^[a-z0-9-]+$/.test(state.url.slice(asset.length + '?banner-load='.length))))) {
       state = {url:asset, recovered:false, failed:false};
       states[asset] = state;
     }
-    if (state.failed) { unavailable(); return; }
+    if (state.failed) { selected = null; paint(); return; }
+    var candidate = image;
     if (image.getAttribute('src') !== state.url) {
-      // Do not lend the previous color to a new status while its image decodes.
-      image.hidden = true;
-      fallback.hidden = false;
-      image.src = state.url;
+      candidate = document.createElement('img');
+      candidate.width = image.width;
+      candidate.height = image.height;
+      candidate.alt = image.alt;
+      candidate.setAttribute('data-banner-src', image.getAttribute('data-banner-src'));
     }
-    loaded();
-    inspect();
+    var selection = {image:candidate, state:state};
+    selected = selection;
+    if (candidate !== image) {
+      candidate.addEventListener('load', function(){ inspect(selection); });
+      candidate.addEventListener('error', function(){ inspect(selection); });
+      candidate.src = state.url;
+    }
+    paint();
+    inspect(selection);
   }
-  image.addEventListener('error', inspect);
-  image.addEventListener('load', loaded);
-  window.addEventListener('pageshow', inspect);
+  image.addEventListener('error', function(){ if (selected && image === selected.image) { inspect(selected); } });
+  image.addEventListener('load', function(){ if (selected && image === selected.image) { inspect(selected); } else { paint(); } });
+  window.addEventListener('pageshow', function(){ if (selected) { inspect(selected); } });
   if (motion.addEventListener) { motion.addEventListener('change', sync); }
   else if (motion.addListener) { motion.addListener(sync); }
   var update = new MutationObserver(sync);

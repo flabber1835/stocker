@@ -842,6 +842,10 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
           return null;
         }}
         responseStatus = response.headers.get("X-Sentinel-Panel-Status");
+        if (snapshotRefresh && sameDashboardOrigin(response) && response.status === 503 &&
+            responseStatus === "RETRY_EVIDENCE") {{
+          throw new ExpiredDashboardDocument("Dashboard evidence expired before delivery");
+        }}
         if (!sameDashboardOrigin(response) || !response.ok || !["CURRENT", "PARTIAL"].includes(responseStatus)){{
           throw new Error("Current dashboard is not ready");
         }}
