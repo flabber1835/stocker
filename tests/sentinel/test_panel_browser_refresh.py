@@ -122,9 +122,9 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         assert script.count(guard) == 1
         script = script.replace(guard, 'if (wentToBackground || !originalCurrent())')
     elif mutation == 'body-transport':
-        guard = 'return response.text();'
+        guard = 'receivingBody = true;\n        return snapshotRefresh ? boundedDashboardBody(response) : response.text();'
         assert script.count(guard) == 1
-        script = script.replace(guard, 'receivingBody = false; return response.text();')
+        script = script.replace(guard, guard.replace('receivingBody = true;', 'receivingBody = false;'))
     elif mutation in {'hard-deadline', 'device-wall-clock'}:
         guard, replacement = {
             'hard-deadline': ('Promise.race([timeout, read])', '(timeout.catch(() => {}), read)'),
