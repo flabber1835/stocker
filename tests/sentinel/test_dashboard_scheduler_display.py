@@ -9,6 +9,7 @@ import pytest
 from sentinel import alert_service, operational_schema
 from sentinel.authority.verdict_timing import FRESHNESS, renewal_age
 from sentinel.automation import parked_wait, store
+from sentinel.execution import journal
 from sentinel.panel import display_dependencies, model, scheduler_display, sources
 from tests.sentinel.test_automation_store import identity
 from tests.sentinel.test_operational_catalog_integration import cluster, conn
@@ -56,6 +57,19 @@ def active_scheduler(conn):
         holder_id=permit.holder_id, fence_token=permit.fence_token,
         control_generation=permit.control_generation, instance_id=permit.holder_id)
     return conn, permit
+
+
+@pytest.fixture
+def verified_scheduler(active_scheduler):
+    conn, _ = active_scheduler
+    # Complete the two canonical bootstrap phases for this empty journal.
+    for _ in range(2):
+        coverage = journal.bootstrap_observation_integrity(conn)
+        conn.commit()
+    assert coverage['body']['stage'] == 'COMPLETE'
+    journal.require_observation_integrity(conn)
+    conn.rollback()
+    return active_scheduler
 
 
 def _acquire(conn):
@@ -211,9 +225,9 @@ def test_repark_requires_pass_on_the_intermediate_live_fence(active_scheduler, v
         assert handoff is None
 
 
-def test_due_wake_is_pending_without_renewing_the_released_lease(active_scheduler):
-    conn, permit = active_scheduler
-    wait = _park(conn, permit, seconds=2)
+def test_due_wake_is_pending_without_renewing_the_released_lease(verified_scheduler):
+    conn, permit = verified_scheduler
+    wait = _park(conn, permit, seconds=4)
     before = _panel(conn)
     scheduled_cutoff = wait.due + timedelta(seconds=parked_wait.OBSERVATION_SECONDS)
     assert _pending(conn, before, before.display_basis) is None
@@ -266,8 +280,8 @@ def test_due_wake_is_pending_without_renewing_the_released_lease(active_schedule
 
 
 @pytest.mark.parametrize('refusal', ['late', 'withdrawn'])
-def test_pending_wake_requires_the_exact_recent_parked_marker(active_scheduler, monkeypatch, refusal):
-    conn, permit = active_scheduler
+def test_pending_wake_requires_the_exact_recent_parked_marker(verified_scheduler, monkeypatch, refusal):
+    conn, permit = verified_scheduler
     wait = _park(conn, permit, seconds=2)
     before = _panel(conn)
     if refusal == 'withdrawn':
