@@ -524,6 +524,24 @@ def _activate_scheduler_for_display(conn):
     return permit, store.load_control(conn).authority_checked_at
 
 
+def _publish_live_scheduler_fixture(operational, monkeypatch, instance):
+    from sentinel.panel import composition
+
+    monkeypatch.setattr(sources, '_late_automation_rows', _native_automation_rows)
+    c, owner = primed(operational, monkeypatch)
+    build = sources.build_panel
+
+    def build_with_leader(**kwargs):
+        page = build(**kwargs)
+        rows = _native_automation_rows(c, page.rows)
+        c.rollback()
+        return replace(page, rows=rows)
+
+    monkeypatch.setattr(sources, 'build_panel', build_with_leader)
+    composition.collect(c.info.dsn, owner, '/private', instance, coherent_display=True)
+    return c, owner
+
+
 @pytest.mark.parametrize('transition', [
     'park', 'wake', 'renewal-before-publication', 'changed-account',
     'callback-at-publication', 'callback-falsifier',
@@ -532,12 +550,11 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
         operational, monkeypatch, transition):
     from sentinel.authority.verdict_timing import renewal_age
     from sentinel.automation import store
-    from sentinel.panel import composition, serialization
+    from sentinel.panel import serialization
 
     c, owner, _ = operational
     permit, checked_at = _activate_scheduler_for_display(c)
     c.rollback()
-    monkeypatch.setattr(sources, '_late_automation_rows', _native_automation_rows)
     instance = str(uuid.uuid4())
 
     def park(delay, active_permit=permit, authority_at=checked_at):
@@ -550,17 +567,7 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
     waking = transition in {'wake', 'renewal-before-publication',
                             'callback-at-publication', 'callback-falsifier'}
     due = park(6) if waking else None
-    c, _ = primed(operational, monkeypatch)
-    build = sources.build_panel
-
-    def build_with_leader(**kwargs):
-        page = build(**kwargs)
-        rows = _native_automation_rows(c, page.rows)
-        c.rollback()
-        return replace(page, rows=rows)
-
-    monkeypatch.setattr(sources, 'build_panel', build_with_leader)
-    composition.collect(c.info.dsn, owner, '/private', instance, coherent_display=True)
+    _publish_live_scheduler_fixture(operational, monkeypatch, instance)
     original = producer.read(c.info.dsn, display=True)
     assert original.observation_current
     c.rollback()
@@ -652,6 +659,56 @@ def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
     exact = producer.read(c.info.dsn)
     assert exact.observation_current
     assert exact.row('automation_leader').value == shown.row('automation_leader').value
+
+
+@pytest.mark.parametrize('expires_during_read', [False, True])
+def test_dashboard_stays_current_during_a_proved_scheduled_wake(
+        operational, monkeypatch, expires_during_read):
+    from sentinel.authority.verdict_timing import renewal_age
+    from sentinel.automation import store
+    from sentinel.panel import serialization
+
+    c, owner, _ = operational
+    permit, checked_at = _activate_scheduler_for_display(c)
+    c.rollback()
+    due = datetime.now(timezone.utc) + timedelta(seconds=6)
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at, authority_renewal_age=renewal_age(3)) is not None
+    instance = str(uuid.uuid4())
+    _publish_live_scheduler_fixture(operational, monkeypatch, instance)
+    context = snapshots.context(c, c.info.dsn)
+    recorded = snapshots.read_owned(c, context_sha256=context, now=datetime.now(timezone.utc))
+    version = producer._dashboard_version(c)
+    c.rollback()
+    assert recorded.valid_until == due < recorded.stable_display_until
+
+    def cross_due():
+        time.sleep(max(0, (due - datetime.now(timezone.utc)).total_seconds()) + .05)
+
+    with monkeypatch.context() as crossing:
+        if expires_during_read:
+            capture = deps.capture
+
+            def capture_before_due(*args, **kwargs):
+                coordinates = capture(*args, **kwargs)
+                assert coordinates.get('automation_parked') is not None
+                cross_due()
+                return coordinates
+
+            crossing.setattr(deps, 'capture', capture_before_due)
+        else:
+            cross_due()
+        shown = producer.read(c.info.dsn, display=True)
+    assert delivery.display_current(shown) and delivery.row_current(shown, shown.row('alpaca_account'))
+    assert not shown.observation_current and shown.row('automation_leader').status == model.PENDING
+    assert shown.row('automation_leader').value == 'WAKING'
+    assert shown.now < shown.observation_valid_until <= recorded.stable_display_until
+    review = serialization.public_payload(shown)['operator_review']
+    assert review is None or review['token'] is None
+    with pytest.raises(producer.CollectionSuperseded):
+        producer.publish_once(c.info.dsn, owner, '/private', instance)
+    assert producer._dashboard_version(c) == version
+    c.rollback()
 
 
 def test_fast_reuse_refuses_an_unclassified_composition_dependency(operational,monkeypatch,tmp_path):

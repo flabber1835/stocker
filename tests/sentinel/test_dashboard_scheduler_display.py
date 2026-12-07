@@ -8,7 +8,7 @@ import pytest
 
 from sentinel import operational_schema
 from sentinel.authority.verdict_timing import FRESHNESS, renewal_age
-from sentinel.automation import store
+from sentinel.automation import parked_wait, store
 from sentinel.panel import display_dependencies, model, scheduler_display, sources
 from tests.sentinel.test_automation_store import identity
 from tests.sentinel.test_operational_catalog_integration import cluster, conn
@@ -78,6 +78,12 @@ def _refresh(conn, panel, after):
     with conn.transaction(force_rollback=True):
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         return scheduler_display.refresh(conn, panel, after, now=_clock(conn))
+
+
+def _pending(conn, panel, after):
+    with conn.transaction(force_rollback=True):
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        return scheduler_display.pending(conn, panel, after, now=_clock(conn))
 
 
 def _wait_until_due(conn, wait):
@@ -195,3 +201,67 @@ def test_repark_requires_pass_on_the_intermediate_live_fence(active_scheduler, v
         assert deadline == second.due
     else:
         assert handoff is None
+
+
+def test_due_wake_is_pending_without_renewing_the_released_lease(active_scheduler):
+    conn, permit = active_scheduler
+    wait = _park(conn, permit, seconds=2)
+    before = _panel(conn)
+    assert _pending(conn, before, before.display_basis) is None
+    _wait_until_due(conn, wait)
+    conn.rollback()
+    after = _panel(conn).display_basis
+    assert after['automation_lease'] is None and 'automation_parked' not in after
+
+    # Either timing of the ordinary basis capture must reach the same proof.
+    for captured in (before.display_basis, after):
+        assert scheduler_display.wake_candidate(before.display_basis, captured)
+        handoff = _pending(conn, before, captured)
+        assert handoff is not None
+        refreshed, deadline = handoff
+        leader = refreshed.row('automation_leader')
+        assert deadline == wait.due + timedelta(seconds=parked_wait.OBSERVATION_SECONDS)
+        assert (leader.value, leader.status, leader.recovery) == ('WAKING', model.PENDING, None)
+        assert leader.effective_status(wait.due) == model.PENDING
+        assert leader.valid_until == deadline
+        assert not refreshed.observation_current
+        assert refreshed.row('book') is before.row('book')
+        assert refreshed.display_basis == before.display_basis
+
+    changed = deepcopy(after)
+    changed['paper_revision'][1] += 1
+    assert not scheduler_display.wake_candidate(before.display_basis, changed)
+    assert _pending(conn, before, changed) is None
+    stale = deepcopy(before.display_basis)
+    stale['automation_parked'][4] = (wait.due - timedelta(milliseconds=1)).isoformat()
+    assert _pending(conn, replace(before, display_basis=stale), after) is None
+
+    with conn.transaction(force_rollback=True):
+        lease = conn.execute('SELECT fence_token,expires_at FROM sentinel_automation_lease').fetchone()
+        assert lease == (wait.fence_token, parked_wait.RELEASED_AT)
+    successor = _acquire(conn)
+    assert successor.fence_token == wait.fence_token + 1
+    assert _pending(conn, before, after) is None
+
+
+@pytest.mark.parametrize('refusal', ['late', 'withdrawn'])
+def test_pending_wake_requires_the_exact_recent_parked_marker(active_scheduler, monkeypatch, refusal):
+    conn, permit = active_scheduler
+    wait = _park(conn, permit, seconds=2)
+    before = _panel(conn)
+    if refusal == 'withdrawn':
+        assert store.record_parked_progress(conn, wait=wait, stopping=True)
+    else:
+        # Shorten the test's window while retaining the real PostgreSQL clock.
+        monkeypatch.setattr(parked_wait, 'OBSERVATION_SECONDS', .001)
+    _wait_until_due(conn, wait)
+    conn.rollback()
+    after = _panel(conn).display_basis
+    assert scheduler_display.wake_candidate(before.display_basis, after)
+    assert _pending(conn, before, after) is None
+    if refusal == 'late':
+        guard = ' AND n.now<i.next_wake_at+%(pending_age)s'
+        original = scheduler_display._READ_PROGRESS
+        assert original.count(guard) == 1
+        monkeypatch.setattr(scheduler_display, '_READ_PROGRESS', original.replace(guard, ''))
+        assert _pending(conn, before, after) is not None

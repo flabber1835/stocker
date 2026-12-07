@@ -20,12 +20,19 @@ def scheduler_deadline(basis: dict) -> datetime | None:
     return datetime.fromisoformat(parked[4] if parked else lease[3]) if parked or lease else None
 
 
-def successor(before: dict, after: dict) -> bool:
-    """Compare all captured stable inputs before considering native liveness."""
+def _same_stable_inputs(before: dict, after: dict) -> bool:
     try:
         display_dependencies.validate_basis(before)
         display_dependencies.validate_basis(after)
     except (ValueError, TypeError, OverflowError):
+        return False
+    return ({key: value for key, value in before.items() if key not in _SCHEDULER_FIELDS}
+            == {key: value for key, value in after.items() if key not in _SCHEDULER_FIELDS})
+
+
+def successor(before: dict, after: dict) -> bool:
+    """Compare captured stable inputs before considering native liveness."""
+    if not _same_stable_inputs(before, after):
         return False
     previous_parked = before.get('automation_parked')
     current_parked = after.get('automation_parked')
@@ -33,9 +40,17 @@ def successor(before: dict, after: dict) -> bool:
     current = current_parked or after.get('automation_lease')
     fence_advance = 2 if previous_parked and current_parked else 1
     return bool(previous and current and (previous_parked or current_parked)
-        and (current[0], current[1], current[2]) == (previous[0], previous[1] + fence_advance, previous[2])
-        and {key: value for key, value in before.items() if key not in _SCHEDULER_FIELDS}
-        == {key: value for key, value in after.items() if key not in _SCHEDULER_FIELDS})
+        and (current[0], current[1], current[2]) == (previous[0], previous[1] + fence_advance, previous[2]))
+
+
+def wake_candidate(before: dict, after: dict) -> bool:
+    """The prior park reached its due time and there is no observed successor."""
+    if not _same_stable_inputs(before, after):
+        return False
+    previous = before.get('automation_parked')
+    current = after.get('automation_parked')
+    return bool(previous and previous[3] == previous[4] and not after.get('automation_lease')
+                and (current is None or current == previous))
 
 
 _READ_PROGRESS = f"""
@@ -65,7 +80,13 @@ _READ_PROGRESS = f"""
       AND NOT EXISTS (SELECT FROM public.sentinel_execution_certificate_revocations r
                       WHERE r.certificate_sha256=cert.certificate_sha256)
       AND NOT EXISTS (SELECT FROM public.sentinel_execution_key_revocations r WHERE r.key_id=cert.key_id)
-      AND CASE WHEN %(parked)s THEN ({parked_wait.CURRENT_PROGRESS_SQL}) ELSE
+      AND CASE WHEN %(pending_due)s::timestamptz IS NOT NULL THEN
+          l.expires_at=%(released_at)s AND i.state='PARKED'
+          AND i.next_wake_at=%(pending_due)s AND i.heartbeat_at<i.next_wake_at
+          AND i.next_wake_at<=n.now AND n.now<i.next_wake_at+%(pending_age)s
+          AND n.now<i.heartbeat_at+%(parked_age)s
+          AND NOT EXISTS (SELECT FROM public.sentinel_commands WHERE state IN ({_UNRESOLVED}))
+      WHEN %(parked)s THEN ({parked_wait.CURRENT_PROGRESS_SQL}) ELSE
           i.state='WAITING' AND l.heartbeat_at=i.heartbeat_at
           AND n.now<LEAST(l.expires_at,i.heartbeat_at+%(progress_age)s)
           AND i.next_wake_at>=i.heartbeat_at-%(progress_age)s
@@ -78,6 +99,22 @@ _READ_PROGRESS = f"""
 """
 
 
+def _discovery_wait(panel):
+    cycle = panel.row('automation_cycle')
+    return (cycle is not None and cycle.operational_fact is not None
+            and (cycle.operational_fact.kind, cycle.operational_fact.state)
+            == ('AUTOMATION_CYCLE', 'DISCOVERY_WAIT'))
+
+
+def _read_progress(conn, term, *, parked, discovery, pending_due=None):
+    holder, fence, generation = term[:3]
+    return conn.execute(_READ_PROGRESS, dict(holder=holder, fence=fence, generation=generation,
+        authority_age=FRESHNESS, progress_age=_ACTIVE_PROGRESS_AGE, parked=parked,
+        discovery=discovery, pending_due=pending_due, released_at=parked_wait.RELEASED_AT,
+        pending_age=timedelta(seconds=parked_wait.OBSERVATION_SECONDS),
+        parked_age=timedelta(seconds=parked_wait.MAX_PROGRESS_AGE_SECONDS))).fetchone()
+
+
 def refresh(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[model.Panel, datetime] | None:
     """Refresh scheduler-owned display rows from the caller's coherent read."""
     before = panel.display_basis
@@ -85,15 +122,11 @@ def refresh(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[mo
     if (not panel.local_paper_mode or panel.is_live_trading or not successor(before, after)
             or old_leader is None or old_leader.status != model.OK or old_leader.as_of is None):
         return None
-    cycle = panel.row('automation_cycle')
-    discovery = (cycle is not None and cycle.operational_fact is not None
-                 and (cycle.operational_fact.kind, cycle.operational_fact.state)
-                 == ('AUTOMATION_CYCLE', 'DISCOVERY_WAIT'))
+    discovery = _discovery_wait(panel)
     parked = after.get('automation_parked')
-    holder, fence, generation = (parked or after['automation_lease'])[:3]
-    sample = conn.execute(_READ_PROGRESS, dict(holder=holder, fence=fence, generation=generation,
-        authority_age=FRESHNESS, progress_age=_ACTIVE_PROGRESS_AGE, parked=parked is not None,
-        discovery=discovery)).fetchone()
+    term = parked or after['automation_lease']
+    holder, fence = term[:2]
+    sample = _read_progress(conn, term, parked=parked is not None, discovery=discovery)
     if sample is None:
         return None
     sampled, acquired, heartbeat, transitioned, expires, pulse, wake, checked, certificate_expiry = sample
@@ -148,3 +181,36 @@ def refresh(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[mo
         replacements.update((row.key, row) for row in model.automation_step_rows(
             installed=True, enabled=True, discovery_recovery=recovery))
     return display_dependencies.overlay(panel, replacements), liveness_deadline
+
+
+def pending(conn, panel: model.Panel, after: dict, *, now: datetime) -> tuple[model.Panel, datetime] | None:
+    """Report a due scheduled wake before the next permit exists, for display only."""
+    before = panel.display_basis
+    leader = panel.row('automation_leader')
+    if (not panel.local_paper_mode or panel.is_live_trading or not wake_candidate(before, after)
+            or leader is None or leader.status != model.OK or leader.value != 'PARKED'
+            or leader.as_of is None):
+        return None
+    previous = before['automation_parked']
+    due = datetime.fromisoformat(previous[3])
+    discovery = _discovery_wait(panel)
+    sample = _read_progress(conn, previous, parked=True, discovery=discovery, pending_due=due)
+    if sample is None:
+        return None
+    sampled, acquired, heartbeat, transitioned, _, pulse, _, checked, certificate_expiry = sample
+    if sampled < now or not acquired <= heartbeat <= transitioned <= leader.as_of <= pulse:
+        return None
+    bounds = [due + timedelta(seconds=parked_wait.OBSERVATION_SECONDS),
+              pulse + timedelta(seconds=parked_wait.MAX_PROGRESS_AGE_SECONDS), checked + FRESHNESS]
+    if certificate_expiry is not None:
+        bounds.append(certificate_expiry)
+    deadline = min(bounds)
+    detail = 'Scheduled wake due. Waiting for the scheduler to acquire a new permit.'
+    rows = [leader]
+    if discovery:
+        rows.extend(row for row in panel.rows
+                    if row.key == 'automation_cycle' or row.key.startswith('automation_step_'))
+    replacements = {row.key: model.Row(row.key, row.label, 'WAKING', model.PENDING,
+        detail, pulse, valid_until=deadline) for row in rows}
+    refreshed = display_dependencies.overlay(panel, replacements)
+    return replace(refreshed, observation_current=False), deadline

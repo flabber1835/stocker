@@ -823,8 +823,10 @@ def read(database_url, *, display=False):
                             else snapshots.subjects(conn, database_url, facts=facts))
         changed = tuple(scope for scope in ('SHADOW', 'PAPER')
                         if value.subjects[scope] != current_subjects[scope])
-        scheduler_only = (display and changed == ('PAPER',)
-                          and scheduler_display.successor(value.panel.display_basis, current_basis))
+        scheduler_wake = (display and value.stable_display_until is not None
+                          and scheduler_display.wake_candidate(value.panel.display_basis, current_basis))
+        scheduler_only = (display and changed == ('PAPER',) and (scheduler_wake
+                          or scheduler_display.successor(value.panel.display_basis, current_basis)))
         recorded = conn.execute('SELECT payload,signature FROM sentinel_dashboard_review_state '
                                 'WHERE scope_sha256=%s', (value.panel.operator_review.scope,)).fetchone()
         if recorded is None:
@@ -888,7 +890,7 @@ def read(database_url, *, display=False):
             owner_expiry = owner[0] if owner is not None else None
             if owner_expiry is not None and owner_expiry > now:
                 before = value.panel.display_basis
-                if scheduler_only and now < stable_display_until:
+                if scheduler_only and not scheduler_wake and now < stable_display_until:
                     handoff = scheduler_display.refresh(conn, panel, current_basis, now=now)
                 reusable = display_dependencies.native_reuse(conn, database_url, before, current_basis, facts=facts)
                 if not reusable and changed == ('PAPER',) and panel.local_paper_mode:
@@ -942,6 +944,13 @@ def read(database_url, *, display=False):
                             observation_changed_scopes=changed, observation_display_keys=account_keys)
             reusable = False
             handoff = None
+        if (scheduler_wake and not head_changed and value.valid_until <= finished < stable_display_until):
+            if owner_expiry is None:
+                owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
+                owner_expiry = owner[0] if owner is not None else None
+            if owner_expiry is not None and finished < owner_expiry:
+                handoff = scheduler_display.pending(conn, panel, current_basis, now=finished)
+                finished = review.store.database_now(conn)
         if display:
             display_until = value.generated_at + timedelta(seconds=snapshots.MAX_SECONDS)
             if not value.generated_at <= finished < display_until:

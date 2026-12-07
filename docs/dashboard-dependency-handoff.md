@@ -74,6 +74,15 @@ before both the original stable deadline and the new liveness deadline.
 Expired or changed financial rows, commands, generation, evidence, owner or
 review withdraw the corresponding display proof.
 
+If the signed park deadline arrives before the acquisition commits, the
+display may show the scheduler as waking for one normal parked observation
+interval. Require the exact expired parked marker from the signed view, the
+same raw fence and holder, a recent native heartbeat, the same due time, a
+current authority PASS and all of the stable input checks above. This proof
+describes the pending wake. It grants no active leader, scheduler success or
+new deadline for financial rows. A late, withdrawn or superseded marker uses
+the conservative refresh path. The signer only accepts completed handoffs.
+
 The bounded display handoff cannot renew the underlying signed observation or
 provide a review token. Strict reads and acknowledgement still use the exact
 current signed subject and deadline. A committed transition can be observed
