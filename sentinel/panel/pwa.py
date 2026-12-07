@@ -54,7 +54,7 @@ function dashboardReadFailure(response, receivingBody) {
     try { progress = decodeURIComponent(response.headers.get('X-Sentinel-Deployment-Progress') || ''); }
     catch (_) { /* An unreadable optional header does not change connection status. */ }
   }
-  return {kind:'connected', label:'Connected Â· waiting for current status', progress:progress,
+  return {kind:'connected', label:'Connected · waiting for current status', progress:progress,
     retryable:busy || response.headers.get('X-Sentinel-Panel-Status') === 'LAST_KNOWN'};
 }
 
@@ -220,7 +220,7 @@ button,a{color:#f7d78c}button{font:inherit;padding:10px 20px;border:1px solid #7
 button:disabled{opacity:.6}
 </style></head><body data-panel-launch="true"><main>
 <h1>Caesar's Palace</h1><section aria-live="polite">
-<strong id="launch-status">Connecting to current statusâ€¦</strong>
+<strong id="launch-status">Connecting to current status…</strong>
 <p id="launch-detail">Current system health has not been checked yet.</p>
 <button id="launch-retry" type="button">Retry</button>
 <noscript><p>JavaScript is disabled. <a href="/?document=1">Open the read-only status page</a>.</p></noscript>
@@ -237,7 +237,7 @@ button:disabled{opacity:.6}
   function visible() { return !away && document.visibilityState === "visible"; }
   function offline() {
     document.body.dataset.link = 'offline';
-    status.textContent = "STATUS NOT CURRENT â€” OFFLINE";
+    status.textContent = "STATUS NOT CURRENT — OFFLINE";
     detail.textContent = "This device will check system health when it reconnects.";
   }
   async function load() {
@@ -272,7 +272,7 @@ button:disabled{opacity:.6}
           var progress = failure.progress;
           var delay = progress ? 5000 : retryDelay;
           retryDelay = progress ? 5000 : Math.min(delay * 2, 30000);
-          status.textContent = progress || (failure.kind === 'connection' ? 'STATUS NOT CURRENT â€” CONNECTION DELAYED' : failure.label);
+          status.textContent = progress || (failure.kind === 'connection' ? 'STATUS NOT CURRENT — CONNECTION DELAYED' : failure.label);
           detail.textContent = "Current health is unavailable. Checking again in " + delay / 1000 + " seconds.";
           requests.retryAfter(load, delay);
         }
@@ -282,9 +282,9 @@ button:disabled{opacity:.6}
     }
   }
   function resume() {
-    if (status.textContent === "STATUS NOT CURRENT â€” OFFLINE" && navigator.onLine) {
+    if (status.textContent === "STATUS NOT CURRENT — OFFLINE" && navigator.onLine) {
       delete document.body.dataset.link;
-      status.textContent = "Connecting to current statusâ€¦";
+      status.textContent = "Connecting to current status…";
       detail.textContent = "Current system health has not been checked yet.";
     }
     load();
@@ -360,7 +360,7 @@ self.addEventListener("fetch", function(event) {
   }
   event.respondWith(fetch(event.request, {cache: "no-store"}).catch(function() {
     return new Response(
-      "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'><meta name=color-scheme content='light dark'><title>Caesar's Palace â€” offline</title><style>body{margin:0;padding:max(24px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left));background:#16111f;color:#c2b7c8;font:600 18px/1.5 system-ui}main{max-width:38rem;margin:auto;border:2px solid #756b7b;border-radius:16px;padding:20px}small{display:block;margin-top:12px;font-weight:400}</style></head><body><main>STATUS NOT CURRENT â€” OFFLINE<small>This browser is offline. System health cannot be checked from this device; this notice does not record a system incident. Reconnect to the private Tailscale HTTPS origin.</small></main></body></html>",
+      "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'><meta name=color-scheme content='light dark'><title>Caesar's Palace — offline</title><style>body{margin:0;padding:max(24px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left));background:#16111f;color:#c2b7c8;font:600 18px/1.5 system-ui}main{max-width:38rem;margin:auto;border:2px solid #756b7b;border-radius:16px;padding:20px}small{display:block;margin-top:12px;font-weight:400}</style></head><body><main>STATUS NOT CURRENT — OFFLINE<small>This browser is offline. System health cannot be checked from this device; this notice does not record a system incident. Reconnect to the private Tailscale HTTPS origin.</small></main></body></html>",
       {status: 503, headers: {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}}
     );
   }));
@@ -368,7 +368,7 @@ self.addEventListener("fetch", function(event) {
 self.addEventListener("push", function(event) {
   var data = {};
   try { data = event.data ? event.data.json() : {}; } catch (_) {}
-  var title = data.title || "Caesar's Palace â€” action required";
+  var title = data.title || "Caesar's Palace — action required";
   var options = {
     body: data.body || "Open the operator panel for current evidence.",
     tag: data.tag || data.alert_id || "caesars-palace-unknown-alert",
