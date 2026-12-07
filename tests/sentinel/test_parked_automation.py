@@ -237,6 +237,11 @@ async def _assert_released_wait(conn, monkeypatch, phase, change, *, omit_valuat
                 with pytest.raises(store.SchedulerAlreadyOwned):
                     store.acquire_lease(other, holder_id='unattended-secondary',
                         lease_seconds=30, respect_parked_owner=True)
+                standby = service_for(cfg, holder='unattended-secondary')
+                standby._released_wait_enabled = True
+                waiting = await standby.tick(other, now=now)
+                assert waiting.action is TickAction.WAITING and waiting.permit is None
+                assert 'park' in waiting.reason.lower()
                 replacement = store.acquire_lease(other, holder_id='independent', lease_seconds=30)
                 assert replacement.fence_token > lease[0]
             elif change == 'due':
@@ -410,7 +415,8 @@ async def test_production_scheduler_reacquires_and_publishes_before_parking_agai
 @pytest.mark.parametrize('change', ['stable', 'cycle', 'history', 'unknown', 'kill',
                                     'due', 'clock', 'expiry', 'hook', 'hook_clock',
                                     'connection', 'retained_read', 'old_inventory',
-                                    'blocked_elsewhere'])
+                                    'blocked_elsewhere', 'sampling_clock',
+                                    'completion_clock', 'changed_after_tick'])
 async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         parked_database, monkeypatch, change):
     conn = parked_database
@@ -458,8 +464,18 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     assert actual is not None and actual.cycle_id == cycle_id
     retained_reads = []
     independent_reads = []
+    next_clock = None
+    interrupted_bracket = []
+
+    def clock():
+        nonlocal next_clock
+        if next_clock is None:
+            return now
+        sample_at, next_clock = next_clock, None
+        return sample_at
 
     def sample(connection, permit, *, now, maximum_clock_skew_seconds, **kwargs):
+        nonlocal next_clock
         # The canonical schedule fixture has a synthetic host time. The SQL
         # still exercises its real live lease and MVCC witnesses.
         if retained_reads and not independent_reads:
@@ -468,9 +484,28 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             independent_reads.append(connection)
         value = real_observe(connection, permit, now=datetime.now(timezone.utc),
                              maximum_clock_skew_seconds=5, **kwargs)
+        if change == 'sampling_clock' and len(tick_outcomes) == 1 and not interrupted_bracket:
+            assert value is not None
+            next_clock = now - timedelta(seconds=1)
+            interrupted_bracket.append(change)
         return None if value is None else replace(value, database_at=now)
 
+    real_observe_after_tick = parked_wait.observe_after_tick
+
+    def observe_after_tick(*args, now, **kwargs):
+        nonlocal next_clock
+        value = real_observe_after_tick(*args, now=now, **kwargs)
+        if len(tick_outcomes) == 2 and change in {'completion_clock', 'changed_after_tick'}:
+            assert value is not None
+            interrupted_bracket.append(change)
+            if change == 'completion_clock':
+                next_clock = now - timedelta(seconds=1)
+            else:
+                value = replace(value, versions=(*value.versions, 'changed-fence'))
+        return value
+
     monkeypatch.setattr(parked_wait, 'observe', sample)
+    monkeypatch.setattr(parked_wait, 'observe_after_tick', observe_after_tick)
     monkeypatch.setattr(runtime, '_assert_clock_skew', lambda **kwargs: kwargs['now'])
     real_tick = runtime.tick
     tick_outcomes = []
@@ -525,6 +560,9 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         previous_history_count = len(history_queries)
         if len(hooks) != 3:
             return
+        if interrupted_bracket:
+            assert len(tick_outcomes) == 3, 'an invalid bracket skipped the canonical tick'
+            return
         if change == 'connection' and lost_connection:
             assert seconds == min(cfg.heartbeat_seconds, cfg.control_poll_seconds)
             return
@@ -572,11 +610,13 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
         return feed_store.connect(conn.info.dsn)
 
     assert await runtime.run(connect, stop=asyncio.Event(),
-            clock=lambda: now, sleep=sleep, control_wake=control_wake,
+            clock=clock, sleep=sleep, control_wake=control_wake,
             park_verified_waits=True, max_ticks=4) == 4
     assert len(hooks) == 4
     assert len(tick_outcomes) == (
         2 if change in {'stable', 'hook', 'retained_read', 'old_inventory'} else 3)
+    if change in {'sampling_clock', 'completion_clock', 'changed_after_tick'}:
+        assert interrupted_bracket == [change]
     if change == 'kill':
         assert tick_outcomes[-1] is TickAction.INERT
     if change == 'blocked_elsewhere':

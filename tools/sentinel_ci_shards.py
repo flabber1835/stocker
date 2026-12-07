@@ -26,6 +26,8 @@ AUTOMATION = frozenset({
     "test_execution_entry_backup.py",
     "test_idle_leader_progress.py",
     "test_parked_automation.py",
+    "test_automation_parked_backup.py",
+    "test_automation_parked_refusals.py",
     "test_automation_generation.py",
     "test_automation_composition.py",
     "test_automation_worker_source_recovery.py",
