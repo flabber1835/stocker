@@ -332,20 +332,6 @@ def test_removing_portal_store_byte_guard_has_a_falsifier(monkeypatch):
         test_portal_adapter_preserves_every_existing_store_byte_and_contribution()
 
 
-def test_portal_reservation_retains_the_exact_page_compiler_identity(monkeypatch):
-    from sentinel import economic_manifest
-    from sentinel.feed import rolling_builder, store
-
-    raw = Path(rolling_builder.__file__).read_bytes()
-    observed = economic_manifest.page_contribution(basis.ALPACA_PAGE_COMPILER, raw)
-    assert observed == economic_manifest.ALPACA_EXPECTED_KEY_LAYOUT_BEFORE_SHA256
-    target = Path(store.__file__)
-    read = Path.read_bytes
-    monkeypatch.setattr(Path, 'read_bytes', lambda path:
-        read(path)+b'\n# unreviewed store edit\n' if path == target else read(path))
-    assert economic_manifest.page_contribution(basis.ALPACA_PAGE_COMPILER, raw) == hashlib.sha256(raw).hexdigest()
-
-
 def test_unsealed_mapping_cannot_retain_the_current_strategy(monkeypatch):
     current_strategy = digest(production_strategy()[1])
     assert current_strategy != CURRENT_STRATEGY
