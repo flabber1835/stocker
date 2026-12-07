@@ -664,6 +664,8 @@ def park_lease(conn, *, permit: LeaderPermit, due: datetime,
 def record_parked_progress(conn, *, wait, stopping: bool = False) -> bool:
     """Extend or withdraw progress for the exact surrendered lease."""
     with conn.transaction():
+        conn.execute("SET LOCAL statement_timeout='750ms'")
+        conn.execute("SET LOCAL lock_timeout='500ms'")
         cur = conn.execute("""
             WITH marker AS MATERIALIZED (
                 SELECT l.holder_id FROM sentinel_automation_lease l

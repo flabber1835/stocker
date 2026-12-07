@@ -98,6 +98,42 @@ def _observe_schedule(config, stopping):
         return None
 
 
+def _source_retry_delay(database_url, session, close_at):
+    from sentinel.feed import store
+
+    with store.connect(database_url, connect_timeout=1, statement_timeout_ms=500) as conn:
+        conn.execute('SET TRANSACTION READ ONLY')
+        row = conn.execute("""
+            WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now),
+                 current_publication AS MATERIALIZED (
+                     SELECT version FROM sentinel_corpus_publications ORDER BY version DESC LIMIT 1
+                 )
+            SELECT EXTRACT(EPOCH FROM (min(j.next_retry) - sampled.now))
+            FROM sampled CROSS JOIN current_publication p
+            JOIN sentinel_snapshot_jobs j ON j.request->>'expected_publication_version'=p.version::text
+            JOIN sentinel_operational_snapshot_jobs o USING (job_id)
+            WHERE j.request #>> '{window,sessions,-1}'=%s
+              AND j.created_at>=%s AND j.created_at<=sampled.now
+              AND j.state IN ('WAIT_SOURCE','RETRY_WAIT','INTERRUPTED')
+              AND j.owner IS NULL AND j.lease_until IS NULL
+              AND j.updated_at<=j.next_retry
+              AND j.deadline>GREATEST(j.next_retry,sampled.now)
+            GROUP BY sampled.now
+        """, (session, close_at)).fetchone()
+    return max(0.0, float(row[0])) if row is not None and row[0] is not None else None
+
+
+def _source_retry_deadline(config, worker_started_at, stopping):
+    try:
+        session = observation_timing.latest_acquirable_session(worker_started_at)
+        close_at = observation_timing.acquisition_not_before(session)
+        delay = supervisor_io.run(_source_retry_delay, config.database_url, str(session), close_at,
+                                 timeout=2, cancelled=stopping)
+    except (calendar.CalendarUnavailable, calendar.NonSessionDate, OSError, RuntimeError, ValueError):
+        return None
+    return time.monotonic() + max(1.0, delay) if delay is not None else None
+
+
 def _earned_schedule(before, measured, *, started, started_at):
     if before is None or measured is None or before[0] != measured[0]:
         return None
@@ -693,6 +729,9 @@ def _health_snapshot(max_age_seconds, config, *, financial=True, renewal_retry=T
                     and after['worker_deadline'] <= owner['worker_deadline']
                     and datetime.now(timezone.utc) < min(health['valid_until'], after['worker_deadline'])):
                 return 0
+            if renewal_retry:
+                return _health_snapshot(max_age_seconds, resolved, financial=financial,
+                                        renewal_retry=False)
             return _health_failure('CLOSE_WORKER_CHANGED', 'REFUSED: shadow close publisher changed during health observation')
         if health.get("service_health") == "RECONSTRUCTION_PENDING" and not active:
             return _health_failure('RECONSTRUCTION_PENDING', "REFUSED: shadow reconstruction is pending")
@@ -973,6 +1012,10 @@ def _run_owned(owner_fd) -> int:
             elif operational and code in {
                     0, EXIT_WAITING, EXIT_AVAILABILITY, EXIT_DEPENDENCY_UNAVAILABLE}:
                 poll['idle_work'] = idle_retention
+                if code in {EXIT_WAITING, EXIT_AVAILABILITY}:
+                    retry = _source_retry_deadline(config, worker_started_at, lambda: stopping)
+                    if retry is not None:
+                        poll['deadline'] = min(poll['deadline'], retry)
             hint = None
             if code == 0 and before is not None:
                 hint = _earned_schedule(before, _observe_schedule(config, lambda: stopping),

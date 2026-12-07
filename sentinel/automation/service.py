@@ -2314,6 +2314,7 @@ class AutomationService:
                 return False
         if stop.is_set():
             return False
+        progress_started = time.monotonic()
         released = store.park_lease(conn, permit=permit, due=due,
             authority_checked_at=checked_at, authority_renewal_age=maximum_age)
         if released is None:
@@ -2332,7 +2333,7 @@ class AutomationService:
                 return True
             observation = parked_wait.ParkedWait.begin(head, now=now, monotonic=started,
                 due=due, obligation=active.obligation)
-            next_progress = started + parked_wait.PROGRESS_SECONDS
+            next_progress = progress_started + parked_wait.PROGRESS_SECONDS
             watching_backup = (waiting_cycle.state is CycleState.RETRY_WAIT
                                and waiting_cycle.failure_code == BackupProofBusy.__name__
                                and self.backup_proof_completed is not None)
@@ -2341,7 +2342,7 @@ class AutomationService:
                 backup_material = completion_material(conn)
                 if self._advanced_backup_proof(waiting_cycle, now=now):
                     return True
-                backup_recheck_at = time.monotonic() + parked_wait.PROGRESS_SECONDS
+                backup_recheck_at = time.monotonic() + parked_wait.BACKUP_RECHECK_SECONDS
             while not stop.is_set():
                 delay = min(parked_wait.OBSERVATION_SECONDS, (due-_utc(clock())).total_seconds())
                 if delay <= 0:
@@ -2350,6 +2351,8 @@ class AutomationService:
                 if stop.is_set():
                     break
                 observed = _utc(clock())
+                if observed >= due:
+                    break
                 updated = parked_wait.observe(conn, released, now=observed,
                     maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds,
                     previous=observation.head)
@@ -2366,7 +2369,7 @@ class AutomationService:
                         backup_material = latest
                         if self._advanced_backup_proof(waiting_cycle, now=observed):
                             break
-                        backup_recheck_at = time.monotonic() + parked_wait.PROGRESS_SECONDS
+                        backup_recheck_at = time.monotonic() + parked_wait.BACKUP_RECHECK_SECONDS
                 if monotonic_now >= next_progress:
                     if not store.record_parked_progress(conn, wait=released):
                         break

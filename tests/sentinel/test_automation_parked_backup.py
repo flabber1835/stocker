@@ -144,7 +144,7 @@ def test_released_progress_is_bounded_and_ends_when_the_owner_changes(released_s
     scheduler.progress_result = lambda: len(scheduler.progress) == 1
 
     assert asyncio.run(scheduler.wait())
-    assert scheduler.progress == [(30, False), (60, False)]
+    assert scheduler.progress == [(24, False), (48, False)]
     assert scheduler.wakes[-1] == 60
     assert not scheduler.stop.is_set()
 
@@ -164,6 +164,6 @@ def test_released_progress_only_suppresses_database_unavailability(released_sche
                    pytest.raises(error, match='parked progress write failed'))
     with expectation:
         assert asyncio.run(scheduler.wait())
-    assert scheduler.progress == [(0 if stopping else 30, stopping)]
+    assert scheduler.progress == [(0 if stopping else 24, stopping)]
     if stopping:
         assert scheduler.wakes == []

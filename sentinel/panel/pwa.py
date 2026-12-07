@@ -128,7 +128,7 @@ function currentDocument(html, status, response, started) {
     }
     throw new ExpiredDashboardDocument("Dashboard evidence expired during delivery");
   }
-  next.sentinelClock = {generation:generation, budget:nextBudget, age:nextAge, tick:tick};
+  next.sentinelClock = {generation:generation, budget:nextBudget, age:nextAge, tick:tick, wallTick:Date.now()};
   return next;
 }
 """.replace('__MAX_AGE_MS__', str(MAX_DOCUMENT_AGE_SECONDS * 1000)).strip()

@@ -5,6 +5,7 @@ The parent retains the sole verifier session lock and its original owner clock.
 """
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass, replace
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
@@ -819,9 +820,9 @@ def read(database_url, *, display=False):
     """SELECT-only current snapshot; requests never discover or record incidents."""
     from sentinel.feed import store
     from sentinel.panel import model, operational_snapshot as snapshots, review, read_projection, display_dependencies, delivery
-    from sentinel.panel import postclose_feed_wait, scheduler_display
-    conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
-    try:
+    from sentinel.panel import catalog_proof, postclose_feed_wait, scheduler_display
+    with closing(store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)) as conn, \
+            conn.transaction(force_rollback=True), catalog_proof.read_frame(conn):
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         context = snapshots.context(conn, database_url)
         now = review.store.database_now(conn)
@@ -1019,9 +1020,6 @@ def read(database_url, *, display=False):
             freshness_diagnostics.report(panel, generated_at=value.generated_at,
                 valid_until=value.valid_until, head_changed=head_changed)
         return _with_activation_fee_wait(conn, panel, now=finished) if display else panel
-    finally:
-        conn.rollback()
-        conn.close()
 
 
 def guard_acknowledgement(conn, panel, database_url):

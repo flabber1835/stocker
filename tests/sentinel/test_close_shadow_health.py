@@ -111,6 +111,34 @@ def test_only_container_observes_owned_close_while_financial_renewal_remains_due
     assert supervisor._health(30, config=config) == 1
 
 
+@pytest.mark.parametrize(('session', 'predecessor', 'expected'), [
+    ('2026-12-07', 24, True),
+    ('2026-12-04', 24, False),
+    ('2026-12-07', 23, False),
+])
+def test_shadow_retry_uses_only_the_wait_for_current_close(handoff, session, predecessor, expected):
+    config, conn, _ = handoff
+    conn.execute("""
+        CREATE TABLE sentinel_operational_snapshot_jobs(job_id int PRIMARY KEY);
+        ALTER TABLE sentinel_snapshot_jobs ADD COLUMN request jsonb, ADD COLUMN owner uuid,
+            ADD COLUMN lease_until timestamptz, ADD COLUMN next_retry timestamptz;
+        INSERT INTO sentinel_operational_snapshot_jobs VALUES (4);
+        """)
+    now = datetime.now(timezone.utc)
+    close = now - timedelta(minutes=1)
+    conn.execute("""
+        INSERT INTO sentinel_snapshot_jobs
+            (job_id,state,request,created_at,updated_at,next_retry,deadline)
+        VALUES (4,'RETRY_WAIT',%s::jsonb,%s,%s,%s,%s)
+        """, (json.dumps(dict(window=dict(sessions=[session]), expected_publication_version=predecessor)),
+              now, now, now + timedelta(seconds=10), now + timedelta(minutes=2)))
+    delay = supervisor._source_retry_delay(config.database_url, '2026-12-07', close)
+    if expected:
+        assert 5 < delay <= 10
+    else:
+        assert delay is None
+
+
 @pytest.mark.parametrize('damage', ['config', 'job', 'deadline', 'prior_day', 'extra', 'binding',
                                      'recovery', 'signature', 'bad_hmac', 'receipt_parent', 'wrong_schema', 'wrong_candidate',
                                      'latch', 'bad_owner', 'other_supervisor', 'missing_pending', 'successor', 'handoff'])

@@ -34,9 +34,9 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         assert script.count(guard) == 1
         script = script.replace(guard, 'if (false) { return null; }')
     if mutation == 'premature-invalidation':
-        guard='refreshTimer = setTimeout(function(){ checkAge(); refreshDocument(); }, refreshDelayMs);'
+        guard='checkAge();\n      refreshDocument();\n    }, Math.max(1, Math.ceil(ordinaryDue - performance.now())));'
         assert script.count(guard)==1
-        script = script.replace(guard,'refreshTimer = setTimeout(function(){ invalidate(true); }, refreshDelayMs);')
+        script = script.replace(guard, guard.replace('checkAge();\n      refreshDocument();', 'invalidate(true);'))
     elif mutation == 'failed-withdrawal':
         script = script.replace('invalidate(false, !transportDelay);\n        heartbeat.textContent', 'heartbeat.textContent')
     elif mutation == 'expired-red':
@@ -101,6 +101,10 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         guard = 'if (resumeStarted === null && !originalCurrent()){ invalidate(false); }'
         assert script.count(guard) == 1
         script = script.replace(guard, '')
+    elif mutation == 'early-timer':
+        guard = 'performance.now() < ordinaryDue){\n        armRefresh();'
+        assert script.count(guard) == 1
+        script = script.replace(guard, 'performance.now() < ordinaryDue){')
     elif mutation == 'ordinary-renewal':
         guard = 'if (ordinaryStarted === null){'
         assert script.count(guard) == 1
@@ -244,6 +248,13 @@ def test_ordinary_refresh_distinguishes_transport_delay_from_invalid_evidence(fa
 def test_expiry_during_transit_preserves_only_the_original_proof():
     result = run_refresh('fresh', wake='in-transit-expiry')
     assert result.returncode == 0, result.stderr
+
+
+def test_early_timer_rearms_at_the_original_due_time():
+    result = run_refresh('fresh', wake='early-timer')
+    assert result.returncode == 0, result.stderr
+    broken = run_refresh('fresh', wake='early-timer', mutation='early-timer')
+    assert broken.returncode != 0 and 'expected bounded timer' in broken.stderr
 
 
 def test_stale_server_document_cannot_be_reclassified_as_a_transport_delay():

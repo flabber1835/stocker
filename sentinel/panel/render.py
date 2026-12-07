@@ -690,7 +690,8 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     var navigationAge = performance.now();
     var renderedAge = document.body.dataset.serverTime ?
       Number(document.body.dataset.serverTime) - generated : 0;
-    sourceClock = {{age:renderedAge >= 0 ? renderedAge + navigationAge : NaN, tick:navigationAge}};
+    sourceClock = {{age:renderedAge >= 0 ? renderedAge + navigationAge : NaN,
+      tick:navigationAge, wallTick:Date.now()}};
   }}
   var verifiedWarning = null;
   rememberWarning();
@@ -754,7 +755,11 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   }}
   function evidenceAge(){{
     var elapsed = performance.now() - sourceClock.tick;
-    return Number.isFinite(generated) && elapsed >= 0 ? sourceClock.age + elapsed : NaN;
+    // A suspended device can pause the monotonic clock. The wall clock can
+    // only age the document, even when the device time is corrected.
+    var wallElapsed = Date.now() - sourceClock.wallTick;
+    return Number.isFinite(generated) && elapsed >= 0
+      ? sourceClock.age + Math.max(elapsed, wallElapsed) : NaN;
   }}
   function armHeartbeat(){{
     clearTimeout(ageTimer);
@@ -766,7 +771,15 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   }}
   function armRefresh(){{
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(function(){{ checkAge(); refreshDocument(); }}, refreshDelayMs);
+    refreshTimer = setTimeout(function(){{
+      if (ordinaryStarted === null && resumeStarted === null && !hardFailure &&
+          performance.now() < ordinaryDue){{
+        armRefresh();
+        return;
+      }}
+      checkAge();
+      refreshDocument();
+    }}, Math.max(1, Math.ceil(ordinaryDue - performance.now())));
   }}
   async function refreshDocument(){{
     if (!navigator.onLine){{ return; }}
@@ -797,6 +810,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     var response;
     var responseStatus;
     var receivingBody = false;
+    var receivedDocument = false;
     try {{
       var html = await dashboardDeadline(active, async function(){{
         response = await fetch(location.href, {{cache:"no-store", headers:{{
@@ -811,6 +825,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
         return response.text();
       }});
       receivingBody = false;
+      receivedDocument = true;
       if (!requests.owns(active) || document.visibilityState !== "visible" || pageAway){{ return; }}
       var next = currentDocument(html, responseStatus, response, started);
       clearTimeout(refreshTimer);
@@ -851,7 +866,9 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     }} catch (_error) {{
       if (!requests.owns(active)){{ return; }}
       if (document.visibilityState !== "visible" || pageAway){{ refreshDeferred = true; return; }}
-      readFailure = dashboardReadFailure(response, receivingBody);
+      readFailure = receivedDocument && !(_error instanceof ExpiredDashboardDocument)
+        ? {{kind:"unverified", label:"Dashboard response unverified", retryable:false}}
+        : dashboardReadFailure(response, receivingBody);
       document.body.dataset.link = readFailure.kind;
       var expired = _error instanceof ExpiredDashboardDocument;
       var transportDelay = readFailure.retryable || expired;
