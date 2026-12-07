@@ -13,6 +13,9 @@ from psycopg.rows import tuple_row
 from sentinel.automation.model import (
     CycleState, LeaderPermit, SessionSchedule, TickAction, TickResult,
 )
+from sentinel.operational_catalog import OperationalCatalogRefused
+from sentinel.panel import parked_valuation
+from sentinel.panel.operational_schema import OperationalReadSchemaRefused
 
 
 SECONDS = 30
@@ -120,10 +123,27 @@ class Observation:
     cycle_id: str
     database_at: datetime
     versions: tuple
+    valuation: tuple | None = None
+
+    def same_wait_authority(self, previous: Observation) -> bool:
+        if self.versions == previous.versions:
+            return True
+        if (self.valuation is None or previous.valuation is None
+                or self.versions[1:] != previous.versions[1:]):
+            return False
+        # The first tuple is the PAPER row. Both counters are sampled under
+        # one snapshot and their last updates must be from the same transaction.
+        paper, prior_paper = self.versions[0], previous.versions[0]
+        valuation, prior_valuation = self.valuation, previous.valuation
+        return (paper[0] == prior_paper[0] and paper[2] == prior_paper[2]
+                and valuation[0] == prior_valuation[0] and valuation[2] == prior_valuation[2]
+                and paper[3] == valuation[3]
+                and 0 < paper[1] - prior_paper[1] == valuation[1] - prior_valuation[1])
 
 
 def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
-            maximum_clock_skew_seconds: int) -> Observation | None:
+            maximum_clock_skew_seconds: int,
+            previous: Observation | None = None) -> Observation | None:
     """One bounded read transaction. Unsupported evidence takes the normal path."""
     if (not isinstance(conn, psycopg.Connection) or conn.autocommit
             or conn.row_factory is not tuple_row
@@ -131,8 +151,10 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
         return None
     try:
         with conn.transaction(force_rollback=True):
-            conn.execute("SET LOCAL statement_timeout='750ms'")
             released = isinstance(permit, ReleasedWait)
+            if released:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            conn.execute("SET LOCAL statement_timeout='750ms'")
             row = conn.execute("""
                 WITH relations AS MATERIALIZED (
                     SELECT c.oid,c.xmin,c.ctid,pg_relation_filenode(c.oid) AS file
@@ -169,12 +191,13 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
                     SELECT clock_timestamp() AS at
                 )
                 SELECT w.cycle_id, sample_clock.at,
+                       r.incarnation,r.revision,r.tableoid,r.xmin::text,r.ctid::text,
+                       to_regclass(%s)::oid,
                        s.system_identifier,d.oid,pg_postmaster_start_time(),
                        current_user,session_user,
                        floor(pg_snapshot_xmax(pg_current_snapshot())::text::numeric/4294967296),
                        e.incarnation,e.epoch,e.tableoid,e.xmin::text,e.ctid::text,
                        t.oid,t.xmin::text,t.ctid::text,p.oid,p.xmin::text,p.ctid::text,
-                       r.incarnation,r.revision,r.tableoid,r.xmin::text,r.ctid::text,
                        c.tableoid,c.xmin::text,c.ctid::text,
                        ARRAY(SELECT ROW(oid,xmin,ctid,file)::text FROM relations ORDER BY oid),
                        sha256(convert_to(ARRAY(SELECT ROW(cycle_id,tableoid,xmin,ctid)::text
@@ -234,15 +257,26 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
                     WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','UNKNOWN',
                                     'PARTIALLY_FILLED','CANCEL_PENDING'))
                 """, (_TABLES, MAX_CYCLES + 1, MAX_EVENTS + 1, MAX_EVENTS + 1,
-                      MAX_CONTROL_EVENTS + 1, len(_TABLES), MAX_CYCLES, MAX_EVENTS,
+                      MAX_CONTROL_EVENTS + 1, 'public.' + parked_valuation.TABLE,
+                      len(_TABLES), MAX_CYCLES, MAX_EVENTS,
                       MAX_CONTROL_EVENTS, permit.holder_id, permit.fence_token,
                       permit.control_generation, permit.acquired_at, released, RELEASED_AT,
                       permit.due if released else None, MAX_PROGRESS_AGE_SECONDS)).fetchone()
-    except psycopg.Error:
+            if row is None or abs((row[1] - now).total_seconds()) > maximum_clock_skew_seconds:
+                return None
+            paper = row[2:7]
+            versions = (paper, *row[7:])
+            valuation = None
+            if released and row[7] is not None:
+                if previous is None:
+                    parked_valuation.require_schema(conn)
+                    valuation = parked_valuation.current(conn)
+                elif previous.valuation is not None and versions[1:] == previous.versions[1:]:
+                    valuation = (previous.valuation if paper == previous.versions[0]
+                                 else parked_valuation.current(conn))
+            return Observation(row[0], row[1], versions, valuation)
+    except (psycopg.Error, OperationalCatalogRefused, OperationalReadSchemaRefused):
         return None
-    if row is None or abs((row[1] - now).total_seconds()) > maximum_clock_skew_seconds:
-        return None
-    return Observation(row[0], row[1], row[2:])
 
 
 def observe_after_tick(connect, foreground, permit: LeaderPermit, *, now: datetime,
@@ -285,7 +319,7 @@ class ParkedWait:
         if not (
             head is not None
             and head.cycle_id == self.head.cycle_id
-            and head.versions == self.head.versions
+            and head.same_wait_authority(self.head)
             and self.last_database <= head.database_at < self.due
             and now >= self.last_wall
             and monotonic >= self.last_monotonic
@@ -295,7 +329,7 @@ class ParkedWait:
             and obligation == self.obligation
         ):
             return None
-        return replace(self, last_wall=now, last_monotonic=monotonic,
+        return replace(self, head=head, last_wall=now, last_monotonic=monotonic,
                        last_database=head.database_at)
 
 

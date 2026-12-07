@@ -31,7 +31,8 @@ PRESENTATION_COMPONENTS = ('sentinel.panel.review_schema',
                            'sentinel.automation.notification_completion')
 # Access paths have independent installation witnesses; never re-sign the
 # original immutable operational contracts map to add one.
-ACCESS_PATH_COMPONENTS = ('sentinel.checkpoint_lineage_access', 'sentinel.panel.revision_commit')
+ACCESS_PATH_COMPONENTS = ('sentinel.checkpoint_lineage_access', 'sentinel.panel.revision_commit',
+                          'sentinel.panel.parked_valuation')
 _LOCK = (1397706832, 1330660145)
 _FUNCTION = 'sentinel_operational_installation_guard'
 _TRIGGER = 'sentinel_operational_installation_guard'

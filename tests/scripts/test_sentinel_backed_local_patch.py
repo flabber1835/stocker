@@ -89,9 +89,13 @@ def _backed_compose_host(tmp_path, name, original, candidate):
 @pytest.fixture
 def verifier_grace_host(tmp_path):
     name = 'docker-compose.sentinel-automation.yml'
-    candidate = (ROOT / name).read_text(encoding='utf-8').encode()
+    installed = (ROOT / name).read_text(encoding='utf-8').encode()
+    current_probe = patch._VERIFIER_PROBE.replace(
+        b'      interval: 10s\n', b'      interval: 30s\n      start_interval: 5s\n')
+    current_probe += b'      start_period: 120s\n'
     candidate_probe = patch._VERIFIER_PROBE + b'      start_period: 120s\n'
-    assert candidate.count(candidate_probe) == 1
+    assert installed.count(current_probe) == 1
+    candidate = installed.replace(current_probe, candidate_probe, 1)
     previous_probe = patch._VERIFIER_PROBE + b'      start_period: 20s\n'
     original = candidate.replace(candidate_probe, previous_probe, 1)
     return _backed_compose_host(tmp_path, name, original, candidate)

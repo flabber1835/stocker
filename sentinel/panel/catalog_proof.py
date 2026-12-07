@@ -20,6 +20,7 @@ _COMPONENTS = frozenset({
     'sentinel.mirror_schema', 'sentinel.execution.evidence_schema',
     'sentinel.feed.generation_admission',
     'sentinel.panel.review_schema', 'sentinel.panel.revision_commit',
+    'sentinel.panel.parked_valuation',
 })
 _SECONDS = 30
 _LOCK = Lock()
@@ -113,6 +114,10 @@ def _identity(conn, module_name):
         from sentinel.panel import revision_commit
         pairs = sorted(set(pairs) | revision_commit.extension_triggers)
         functions.update(revision_commit.extension_functions)
+        from sentinel.panel import parked_valuation
+        tables = sorted(set(tables) | parked_valuation.extension_tables)
+        pairs = sorted(set(pairs) | parked_valuation.extension_triggers)
+        functions.update(parked_valuation.extension_functions)
     # DROP and modifications of the audit itself can escape ddl_command_end.
     # Read native versions of the same public objects the pinned comparison
     # covers, including added columns, defaults, indexes or trigger overloads.

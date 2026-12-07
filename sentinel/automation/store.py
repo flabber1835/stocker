@@ -35,6 +35,10 @@ class SchedulerAlreadyOwned(AutomationRefused):
     """A different worker currently owns scheduling."""
 
 
+class ParkedSchedulerAlreadyOwned(SchedulerAlreadyOwned):
+    """A different scheduler has current lease-free PARKED progress."""
+
+
 _CONTROL_COLUMNS = (
     "enabled,generation,kill_switch_engaged,deployment_id,broker,"
     "broker_account_id,takeover_epoch,certificate_sha256,rollout_mode,"
@@ -449,7 +453,7 @@ def acquire_lease(
                         CROSS JOIN (SELECT %s::timestamptz AS now) n WHERE l.id=1
                         """, (database_now,))
                     if cur.fetchone()[0]:
-                        raise SchedulerAlreadyOwned(
+                        raise ParkedSchedulerAlreadyOwned(
                             f"parked automation scheduler is {current_holder!r}")
             if live:
                 token = current_token

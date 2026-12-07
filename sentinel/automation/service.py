@@ -1411,7 +1411,7 @@ class AutomationService:
                     respect_parked_owner=getattr(self, '_released_wait_enabled', False),
                     next_wake_at=now + timedelta(seconds=min(
                         self.config.heartbeat_seconds,self.config.control_poll_seconds)))
-        except store.SchedulerAlreadyOwned as exc:
+        except store.ParkedSchedulerAlreadyOwned as exc:
             conn.rollback()
             return TickResult(action=TickAction.WAITING, reason=str(exc))
         except WriterLockUnavailable:
@@ -2302,7 +2302,8 @@ class AutomationService:
                     break
                 observed = _utc(clock())
                 updated = parked_wait.observe(conn, released, now=observed,
-                    maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds)
+                    maximum_clock_skew_seconds=self.config.maximum_clock_skew_seconds,
+                    previous=observation.head)
                 monotonic_now = time.monotonic()
                 observation = observation.advance(head=updated, now=observed,
                     monotonic=monotonic_now, obligation=self._schedule(observed),

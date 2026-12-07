@@ -13,7 +13,7 @@ from pathlib import Path
 
 SCHEMA = 'sentinel.operational-catalog/1'
 CATALOG_PATH = Path(__file__).with_name('operational-catalog-v1.json')
-CATALOG_SHA256 = 'efda3017d7023cec1734725e58c38480fc1d2576c5b9744ed8337d3dba5f1255'
+CATALOG_SHA256 = '99af452be05610f585fed6797ed264c61d6a11237b20e50e6be7126e9dfd5dd3'
 
 
 class OperationalCatalogRefused(RuntimeError):
@@ -185,6 +185,8 @@ def _require_extension(conn, module_name, *, allow_absent=False):
     if module_name == 'sentinel.panel.operational_schema':
         from sentinel.panel.revision_commit import original_catalog
         actual = original_catalog(conn, actual, expected)
+        from sentinel.panel import parked_valuation
+        actual = parked_valuation.original_catalog(conn, actual, expected)
     _require(index_pairs <= {tuple(row[:2]) for row in actual['indexes']},
              'OPERATIONAL_CATALOG_CHANGED: '+module_name)
     _require(actual == expected,

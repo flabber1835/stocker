@@ -316,8 +316,9 @@ def _predecessor_bytes(name, raw):
 
 
 def test_idle_catalog_wrapper_reconstructs_only_exact_reviewed_bytes():
-    from tests.support.opening_predecessor import idle_read_catalog_predecessor
-    raw = Path(operational_catalog.__file__).read_bytes()
+    from tests.support.opening_predecessor import idle_read_catalog_predecessor, parked_valuation_predecessor
+    current = Path(operational_catalog.__file__).read_bytes()
+    raw = parked_valuation_predecessor('operational_catalog.py', current)
     before = idle_read_catalog_predecessor('operational_catalog.py', raw)
     assert hashlib.sha256(before).hexdigest() == (
         '1e02dd79168fca719d2df73e4ebea2efe702d923095160e0c41d9dcbde85ede4')
@@ -326,6 +327,15 @@ def test_idle_catalog_wrapper_reconstructs_only_exact_reviewed_bytes():
     assert idle_read_catalog_predecessor('operational_catalog.py', changed) is changed
     with pytest.raises(AssertionError, match='unreviewed opening source'):
         predecessor('operational_catalog.py', changed)
+
+
+@pytest.mark.parametrize('name', ['operational_schema.py', 'operational_catalog.py', 'operational-catalog-v1.json'])
+def test_parked_valuation_overlay_rejects_unreviewed_source(name):
+    from tests.support.opening_predecessor import parked_valuation_predecessor
+    raw = Path(operational_schema.__file__).with_name(name).read_bytes()
+    assert parked_valuation_predecessor(name, raw) != raw
+    with pytest.raises(AssertionError, match='unreviewed opening source: parked valuation'):
+        predecessor(name, raw+b'\n')
 
 
 def assert_predecessor_contracts():

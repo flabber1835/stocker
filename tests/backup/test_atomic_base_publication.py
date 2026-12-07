@@ -386,10 +386,10 @@ def test_page_builder_routes_the_live_clock_without_changing_fixed_inspection(mo
 
 def test_executed_live_clock_routing_falsifier(monkeypatch):
     import inspect,textwrap
-    code=textwrap.dedent(inspect.getsource(sources.build_panel))
+    code=textwrap.dedent(inspect.getsource(sources._display_database_rows))
     guard='if fixed_now is None else {}'
     assert code.count(guard)==1
     namespace={}
     exec(compile(code.replace(guard,'if False else {}'),'<missing-live-operator-clock>','exec'),vars(sources),namespace)
-    monkeypatch.setattr(sources,'build_panel',namespace['build_panel'])
+    monkeypatch.setattr(sources,'_display_database_rows',namespace['_display_database_rows'])
     with pytest.raises(AssertionError):live_clock_routing(monkeypatch)

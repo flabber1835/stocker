@@ -1,9 +1,12 @@
 """A quiescent real PostgreSQL worker skips only the no-action scheduler tick."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import inspect
+from queue import Queue
 import textwrap
+import time
 from types import SimpleNamespace
 
 import psycopg
@@ -12,7 +15,8 @@ import pytest
 
 from sentinel import operational_schema
 from sentinel.automation import parked_wait, schedule, service, store
-from sentinel.automation.model import CycleState, TickAction, StaleLeaderRefused
+from sentinel.automation.model import BackupProofBusy, CycleState, TickAction, StaleLeaderRefused
+from sentinel.backup_guard import BackupProofBusyReason
 from sentinel.feed import store as feed_store
 from tests.sentinel.test_automation_service import (
     THURSDAY_BEFORE_OPEN, binding, config, execution_success, service_for,
@@ -85,40 +89,140 @@ async def test_changed_preflight_guard_has_executable_falsifier(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('change', ['control_event', 'takeover', 'due', 'stop', 'authority_refresh'])
-async def test_released_wait_requires_new_fence_before_acting(parked_database, monkeypatch, change):
+@pytest.mark.parametrize(('phase', 'change'), [
+    *[('open', change) for change in ('control_event', 'takeover', 'due', 'stop', 'authority_refresh')],
+    ('open', 'equity'), ('close', 'equity'),
+    ('open', 'cash'), ('close', 'cash'),
+    ('open', 'mixed'), ('close', 'mixed'),
+])
+async def test_released_wait_requires_new_fence_before_acting(parked_database, monkeypatch, phase, change):
+    await _assert_released_wait(parked_database, monkeypatch, phase, change)
+
+
+@pytest.mark.asyncio
+async def test_released_valuation_reuse_requires_the_counter_witness(parked_database, monkeypatch):
+    with pytest.raises(AssertionError, match='equity-only append interrupted the parked wait'):
+        await _assert_released_wait(parked_database, monkeypatch, 'open', 'equity',
+                                    omit_valuation_witness=True)
+
+
+def _record_account_sample(conn, expected, *, equity, cash, observed_at):
+    conn.execute("""
+        INSERT INTO sentinel_broker_account_evidence
+            (broker,broker_account_id,status,flags,equity,cash,buying_power,multiplier,observed_at)
+        VALUES(%s,%s,'ACTIVE','{}'::jsonb,%s,%s,50,1,%s)
+        """, (expected.broker, expected.broker_account_id, equity, cash, observed_at))
+
+
+def _account_revisions(conn):
+    return conn.execute("""
+        SELECT r.revision,v.revision
+        FROM sentinel_operational_read_revisions r CROSS JOIN sentinel_paper_valuation_revision v
+        WHERE r.scope='PAPER' AND v.id=1
+        """).fetchone()
+
+
+def test_concurrent_account_append_classifies_the_committed_predecessor(parked_database):
     conn = parked_database
+    expected = binding(config()).model_copy(update={'broker': 'alpaca'})
+    observed = datetime.now(timezone.utc) - timedelta(seconds=5)
+    _record_account_sample(conn, expected, equity=100, cash=50, observed_at=observed)
+    baseline = _account_revisions(conn)
+    conn.commit()
+    _record_account_sample(conn, expected, equity=103, cash=50,
+                           observed_at=observed + timedelta(seconds=1))
+    backend = Queue()
+
+    def append_original_equity():
+        with psycopg.connect(conn.info.dsn) as other:
+            backend.put(other.info.backend_pid)
+            _record_account_sample(other, expected, equity=100, cash=50,
+                                   observed_at=observed + timedelta(seconds=2))
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        second = worker.submit(append_original_equity)
+        try:
+            pid = backend.get(timeout=10)
+            with psycopg.connect(conn.info.dsn, autocommit=True) as probe:
+                deadline = time.monotonic() + 10
+                while not second.done() and time.monotonic() < deadline:
+                    blockers, = probe.execute('SELECT pg_blocking_pids(%s)', (pid,)).fetchone()
+                    if conn.info.backend_pid in blockers:
+                        break
+                    time.sleep(.01)
+                else:
+                    pytest.fail('account classification did not wait for the first commit')
+        finally:
+            conn.commit()
+        second.result(timeout=10)
+    assert _account_revisions(conn) == (baseline[0] + 2, baseline[1] + 2)
+
+
+async def _assert_released_wait(conn, monkeypatch, phase, change, *, omit_valuation_witness=False):
     cfg = config()
+    if phase == 'close':
+        cfg = cfg.model_copy(update={'retry_base_seconds': 30})
     expected = binding(cfg).model_copy(update={'broker': 'alpaca'})
     store.activate(conn, binding=expected, actor='operator', reason='release test')
     store.release_kill(conn, expected_binding=expected, actor='operator', reason='release test')
-    scheduler = service_for(cfg)
+    if phase == 'close':
+        def refresh(_context):
+            raise BackupProofBusy('private close backup proof busy',
+                                  reason=BackupProofBusyReason.FRONTIER_CHANGED)
+
+        scheduler = service_for(cfg, refresh=refresh)
+        waiting_state = CycleState.RETRY_WAIT
+        initial_action = TickAction.RETRY_SCHEDULED
+    else:
+        scheduler = service_for(cfg)
+        waiting_state = CycleState.WAITING_OPEN
+        initial_action = TickAction.WAITING
     actual = datetime.now(timezone.utc)
     obligation = schedule.for_clock(actual + timedelta(days=7), cfg)
     now = obligation.prepare_at + timedelta(seconds=1)
     for _ in range(4):
         prepared = await scheduler.tick(conn, now=now)
-    assert prepared.cycle.state is CycleState.WAITING_OPEN
+        if prepared.action is initial_action and prepared.cycle.state is waiting_state:
+            break
+    assert prepared.action is initial_action and prepared.cycle.state is waiting_state
+    if phase == 'close':
+        assert prepared.cycle.plan_id is None and parked_wait.close_retry(prepared.cycle)
+        now += timedelta(seconds=1)
+        prepared = await scheduler.tick(conn, now=now)
+        assert prepared.action is TickAction.WAITING and prepared.cycle.state is waiting_state
     permit = prepared.permit
     conn.rollback()
     store.record_authority_verdict(conn, verdict='PASS', detail='private qualified control',
         holder_id=permit.holder_id, fence_token=permit.fence_token,
         control_generation=permit.control_generation)
     store.register_instance(conn, instance_id=permit.holder_id, state='WAITING')
+    account_change = change in {'equity', 'cash', 'mixed'}
+    if account_change:
+        _record_account_sample(conn, expected, equity=100, cash=50,
+                               observed_at=actual - timedelta(seconds=2))
+        conn.commit()
+        initial_revisions = _account_revisions(conn)
+        assert initial_revisions is not None
+        conn.rollback()
     witness = parked_wait.observe
 
-    def sample(connection, owner, *, now, maximum_clock_skew_seconds):
+    def sample(connection, owner, *, now, maximum_clock_skew_seconds, **kwargs):
         head = witness(connection, owner, now=datetime.now(timezone.utc),
-            maximum_clock_skew_seconds=maximum_clock_skew_seconds)
-        return replace(head, database_at=now) if head is not None else None
+            maximum_clock_skew_seconds=maximum_clock_skew_seconds, **kwargs)
+        if head is None:
+            return None
+        return replace(head, database_at=now,
+                       valuation=None if omit_valuation_witness else head.valuation)
 
     monkeypatch.setattr(parked_wait, 'observe', sample)
     monkeypatch.setattr(parked_wait, 'OBSERVATION_SECONDS', .01)
     monkeypatch.setattr(parked_wait, 'listen', lambda _: False)
     head = sample(conn, permit, now=now, maximum_clock_skew_seconds=5)
     assert head is not None
+    due = parked_wait.eligible_until(prepared, now=now, allow_planless=True)
+    assert due is not None
     active = parked_wait.ParkedWait.begin(head, now=now, monotonic=0,
-        due=prepared.cycle.execute_at, obligation=scheduler._schedule(now))
+        due=due, obligation=scheduler._schedule(now))
     released = []
     stop = asyncio.Event()
 
@@ -149,7 +253,16 @@ async def test_released_wait_requires_new_fence_before_acting(parked_database, m
             with pytest.raises(StaleLeaderRefused):
                 store.require_leader_with_control(other, permit)
             released.append(lease)
-            if change == 'control_event':
+            if account_change and len(released) == 1:
+                _record_account_sample(other, expected, equity=103, cash=49 if change == 'cash' else 50,
+                                       observed_at=actual - timedelta(seconds=1))
+                if change == 'mixed':
+                    other.execute('UPDATE public.sentinel_rollout_state SET version=version WHERE id=1')
+                other.commit()
+                paper, valuation = _account_revisions(other)
+                assert paper == initial_revisions[0] + (2 if change == 'mixed' else 1)
+                assert valuation == initial_revisions[1] + (0 if change == 'cash' else 1)
+            elif change == 'control_event':
                 other.execute('UPDATE sentinel_automation_events SET detail=detail')
                 other.commit()
             elif change == 'takeover':
@@ -167,8 +280,11 @@ async def test_released_wait_requires_new_fence_before_acting(parked_database, m
     monkeypatch.setattr(asyncio, 'wait_for', wake)
     assert await scheduler._wait_without_lease(conn, active=active, waiting_cycle=prepared.cycle,
         permit=permit, clock=lambda: now, stop=stop)
-    assert len(released) == 1
-    if change in {'stop', 'authority_refresh'}:
+    if change == 'equity':
+        assert len(released) == 2, 'equity-only append interrupted the parked wait'
+    else:
+        assert len(released) == 1, 'a material change kept the parked wait intact'
+    if change in {'stop', 'authority_refresh', 'equity'}:
         row = conn.execute('SELECT state FROM sentinel_automation_service_instances WHERE instance_id=%s',
                            (permit.holder_id,)).fetchone()
         assert row == ('STOPPED',)
@@ -233,7 +349,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
     retained_reads = []
     independent_reads = []
 
-    def sample(connection, permit, *, now, maximum_clock_skew_seconds):
+    def sample(connection, permit, *, now, maximum_clock_skew_seconds, **kwargs):
         # The canonical schedule fixture has a synthetic host time. The SQL
         # still exercises its real live lease and MVCC witnesses.
         if retained_reads and not independent_reads:
@@ -241,7 +357,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
             assert retained_reads[0].info.transaction_status == TransactionStatus.INTRANS
             independent_reads.append(connection)
         value = real_observe(connection, permit, now=datetime.now(timezone.utc),
-                             maximum_clock_skew_seconds=5)
+                             maximum_clock_skew_seconds=5, **kwargs)
         return None if value is None else replace(value, database_at=now)
 
     monkeypatch.setattr(parked_wait, 'observe', sample)
@@ -372,7 +488,7 @@ async def test_parked_worker_keeps_control_and_resumes_for_real_work(
 @pytest.mark.asyncio
 async def test_native_cycle_version_guard_has_executed_falsifier(parked_database, monkeypatch):
     source = textwrap.dedent(inspect.getsource(parked_wait.ParkedWait.advance))
-    guard = 'and head.versions == self.head.versions'
+    guard = 'and head.same_wait_authority(self.head)'
     assert source.count(guard) == 1
     definitions = dict(vars(parked_wait))
     exec(source.replace(guard, ''), definitions)

@@ -7,6 +7,7 @@ from pathlib import Path
 def predecessor(module, raw):
     # Reconstruct the verified pre-opening source for the older architecture
     # checks, including their original guard-removal tests.
+    raw = parked_valuation_predecessor(module, raw)
     raw = idle_read_catalog_predecessor(module, raw)
     raw = cash_scheduler_predecessor(module, raw)
     raw = _before_reviewed_changes(module, raw, 'alpaca-evidence-predecessor.json',
@@ -37,6 +38,43 @@ def predecessor(module, raw):
     before = b"".join(lines)
     assert hashlib.sha256(before).hexdigest() == record["before"], "opening predecessor differs"
     return before
+
+
+_PARKED_VALUATION_SOURCE = {
+    'operational_schema.py': (
+        '85a485f37cfa30e5e256b85329d1cfd9e46259a744b220e2608db4f1a6cec9c6',
+        'ac6e1bb2ae362fc4a312338edfedfb1e58489fe3a5a89988eb2b3123d9ea1bac',
+    ),
+    'operational_catalog.py': (
+        '349e9119c3c3dc4eb45583726043c367fcb68aa0ea4ea2027443466f1422cd2a',
+        'd2253323ea0965cfb9066244038fa10ff589f716bd61cca6e6e77398cc81143f',
+    ),
+    'operational-catalog-v1.json': (
+        '99af452be05610f585fed6797ed264c61d6a11237b20e50e6be7126e9dfd5dd3',
+        'efda3017d7023cec1734725e58c38480fc1d2576c5b9744ed8337d3dba5f1255',
+    ),
+}
+
+
+def parked_valuation_predecessor(module, raw):
+    """Recover only the exact schema and catalog before the valuation migration."""
+    if module not in _PARKED_VALUATION_SOURCE:
+        return raw
+    successor, predecessor = _PARKED_VALUATION_SOURCE[module]
+    assert hashlib.sha256(raw).hexdigest() == successor, 'unreviewed opening source: parked valuation'
+    if module == 'operational_schema.py':
+        raw = raw.replace(b",\n                          'sentinel.panel.parked_valuation')", b')', 1)
+    elif module == 'operational_catalog.py':
+        catalog_successor, catalog_predecessor = _PARKED_VALUATION_SOURCE['operational-catalog-v1.json']
+        raw = raw.replace(catalog_successor.encode('ascii'), catalog_predecessor.encode('ascii'), 1)
+        raw = raw.replace(b'        from sentinel.panel import parked_valuation\n'
+                          b'        actual = parked_valuation.original_catalog(conn, actual, expected)\n', b'', 1)
+    else:
+        catalog = json.loads(raw)
+        del catalog['components']['sentinel.panel.parked_valuation']
+        raw = (json.dumps(catalog, sort_keys=True, separators=(',', ':'))+'\n').encode('ascii')
+    assert hashlib.sha256(raw).hexdigest() == predecessor, 'parked valuation predecessor differs'
+    return raw
 
 
 def idle_read_catalog_predecessor(module, raw):

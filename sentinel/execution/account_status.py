@@ -382,7 +382,9 @@ async def _publish(conn, *, bound, config, sample, opening, report):
             # after rollback. A commit with an unknown outcome is never replayed.
             conn.rollback()
             lock_timeouts += 1
-            if 'sentinel_operational_account_insert_bump()' in (exc.diag.context or ''):
+            if any(f'{function}()' in (exc.diag.context or '') for function in (
+                    'sentinel_operational_account_insert_bump',
+                    'sentinel_operational_account_valuation_bump')):
                 dependency = 'PAPER_REVISION'
             if report and lock_timeouts == 1 and deadline-clock() > .25:
                 try:

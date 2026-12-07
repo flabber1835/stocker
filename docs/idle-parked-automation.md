@@ -71,3 +71,28 @@ authorization and lifecycle checks remain necessary. Existing active ownership
 consumers continue to see an inactive lease during PARKED. A missing instance,
 expired progress, arrived wake deadline, generation change or new unresolved
 command cannot be presented as a healthy wait.
+
+## Routine account valuation while parked
+
+The account collector and execution gate keep publishing account evidence through
+the canonical table. The PAPER read revision continues to advance so dashboard
+publication and native receipts observe the new valuation. A separate guarded
+database counter records the subset of PAPER increments caused by positive,
+finite, equity-only appends to the same account on the same New York date,
+within ten minutes of the prior observation. The account trigger classifies the
+change under the PAPER revision row lock and records both increments in the same
+transaction. Changes to cash, buying power, account status, account identity,
+or evidence flags still advance PAPER alone. Updates, deletions, truncation and
+clock or session discontinuities receive no valuation credit. Existing exact
+catalog and DDL-epoch checks cover installation and observation. Historical
+databases without the extension use exact PAPER equality.
+
+Only an already released scheduler may continue its existing wait across a
+PAPER advance fully accounted for by the valuation counter. It adopts the new
+native witness after that proof. Initial handoff and active ownership continue
+to require exact observations. This applies to the waits before market open
+and close, including eligible backed retries. Source publication, control,
+takeover, unresolved work and each original schedule and progress deadline keep
+their existing wake behavior. A startup encountering a live foreign lease
+preserves the ordinary refusal. Only proven PARKED ownership allows a bounded
+deferral.
