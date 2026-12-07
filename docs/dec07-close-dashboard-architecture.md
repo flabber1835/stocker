@@ -73,3 +73,30 @@ processed sessions and cycle events, and low Windows headroom. It cannot
 attribute every short read or certify the idle target. Measure the
 documented hour of counters-only idle and verify memory and swap during
 real close and backup activity before selecting a different WSL budget.
+
+## Combined local PAPER release
+
+Use a separate versioned foreground endpoint for loaded dashboards. It
+serves the current delivery projection with explicit metadata and named
+HTML regions for the heading, overview, errors and details. The server
+retains one renderer for these regions, and the client keeps the page shell,
+device controls and open details. The version binds the controller and
+renderer. An incompatible response triggers one ordinary navigation to
+load the new controller. Existing clients keep their previously published
+HTML protocol until they receive the new shell.
+
+The endpoint rechecks the same bounded display proof as the current panel.
+It has no collection or write authority. Its original region timestamps
+and overall deadline govern delivery. The response is private, uncacheable
+and capped at two MiB. The browser bounds the body during streaming, rejects
+unexpected structure before applying it, and uses the existing single
+foreground request owner across navigation, sleep and reconnect. Link
+failure preserves dated values and the last verified warning. Review still
+requires strict currentness and the existing signed acknowledgement token.
+
+Qualify the new renderer and browser protocol on the same candidate as the
+publisher retry, watchdog recovery and idle read changes. Use the backed
+pre-open application handoff from the running release, then switch the
+independent backup reader after the application has verified. Final checks
+include the configured HTTPS route and the published snapshot's freshness,
+original evidence and ready next-session plan.

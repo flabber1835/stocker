@@ -16,7 +16,8 @@ test.describe('Banner resource recovery', () => {
     const crypto=require('node:crypto');
     const documentResponse=await page.request.get('/');
     expect(documentResponse.status()).toBe(200);
-    const html=(await documentResponse.text()).replace(/data-health="[^"]+"/,'data-health="green"');
+    const html=(await documentResponse.text()).replace(/data-health="[^"]+"/,'data-health="green"')
+      .replace('var snapshotRefresh = true;', 'var snapshotRefresh = false;');
     const assets=await panelAssets(page.request,html);
     expect(assets.has(assetPath)).toBe(true);
     const {body:gif}=assets.get(assetPath);

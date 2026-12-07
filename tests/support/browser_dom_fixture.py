@@ -144,10 +144,15 @@ close_partial = replace(close_page, observation_current=False,
 close_documents = dict(now=close_at.isoformat(),
     partial=publication(close_partial, close_at, close_until),
     verifying=publication(close_page, close_at+timedelta(seconds=5), close_until))
+snapshot_time = int(now.timestamp() * 1000)
+snapshot_transport = dict(time=snapshot_time,
+    document=render(page, snapshot_refresh=True, refresh_seconds=5, server_time_ms=snapshot_time),
+    snapshot=render(page, snapshot=True, server_time_ms=snapshot_time))
 print(json.dumps(dict(now=now.isoformat(),
     green=render(page, refresh_seconds=5), red=render(negative, refresh_seconds=5),
     green_compact=render(page, refresh_seconds=5, compact=True),
     red_compact=render(negative, refresh_seconds=5, compact=True),
     short_receipts=short_receipts, short_partial=short_partial,
     review_documents=review_documents, history_documents=history_documents,
-    mobile_history=mobile_history, close_documents=close_documents)))
+    mobile_history=mobile_history, close_documents=close_documents,
+    snapshot_transport=snapshot_transport)))

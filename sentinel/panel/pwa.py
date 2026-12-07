@@ -99,11 +99,74 @@ function dashboardRequests() {
 
 class ExpiredDashboardDocument extends Error {}
 
+async function boundedDashboardBody(response) {
+  if (!response.body || !response.body.getReader) {
+    throw new Error("Dashboard response stream unavailable");
+  }
+  var stream = response.body.getReader();
+  var decoder = new TextDecoder("utf-8", {fatal:true});
+  var chunks = [];
+  var total = 0;
+  try {
+    while (true) {
+      var part = await stream.read();
+      if (part.done) { break; }
+      total += part.value.byteLength;
+      if (total > 2097152) {
+        throw new Error("Dashboard response exceeds its body bound");
+      }
+      chunks.push(decoder.decode(part.value, {stream:true}));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join("");
+  } catch (error) {
+    stream.cancel().catch(function() {});
+    throw error;
+  } finally {
+    stream.releaseLock();
+  }
+}
+
+function currentDashboardSnapshot(raw, status, response, started, controller) {
+  if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") || "")) {
+    throw new Error("Dashboard snapshot content type is invalid");
+  }
+  var value = JSON.parse(raw);
+  if (!value || value.schema !== "sentinel.dashboard-snapshot/1") {
+    throw new Error("Dashboard snapshot schema is invalid");
+  }
+  var keys = ["generated-at", "server-time", "health", "refresh-pending", "opening-refresh",
+    "closing-refresh", "observation-current", "strict-observation-current", "controller-version",
+    "max-age-seconds"];
+  if (!value.metadata || !keys.every(function(key) { return typeof value.metadata[key] === "string"; }) ||
+      !["heading", "errors", "overview", "details"].every(function(key) { return typeof value[key] === "string"; }) ||
+      !/^[0-9a-f]{64}$/.test(value.metadata["controller-version"])) {
+    throw new Error("Dashboard snapshot structure is invalid");
+  }
+  if (value.metadata["controller-version"] !== controller) {
+    return {replacementController:value.metadata["controller-version"]};
+  }
+  var next = new DOMParser().parseFromString('<div class="wrap">' + value.heading +
+    value.errors + value.overview + value.details + '</div>', "text/html");
+  var wrap = next.querySelector(".wrap");
+  if (!wrap || !wrap.querySelector("header #operational-state") ||
+      !wrap.querySelector("#portfolio-overview") || !wrap.querySelector("#system-details")) {
+    throw new Error("Dashboard snapshot regions are missing");
+  }
+  keys.forEach(function(key) { next.body.setAttribute("data-" + key, value.metadata[key]); });
+  next.title = document.title;
+  return validateDashboardEvidence(next, status, response, started);
+}
+
 function currentDocument(html, status, response, started) {
   if (typeof html !== "string" || html.length > 2097152) {
     throw new Error("Dashboard response exceeds its document bound");
   }
   var next = new DOMParser().parseFromString(html, "text/html");
+  return validateDashboardEvidence(next, status, response, started);
+}
+
+function validateDashboardEvidence(next, status, response, started) {
   var tick = performance.now();
   var generation = Date.parse(next.body.dataset.generatedAt);
   var stamp = response.headers.get("X-Sentinel-Server-Time");

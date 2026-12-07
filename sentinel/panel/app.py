@@ -83,7 +83,7 @@ def _one_panel_build(function):
         except singleflight.BuildUnavailable:
             headers = {"Cache-Control": "no-store", "Retry-After": "5"}
             message = "Current signed status is temporarily unavailable."
-            phase = install_progress.current() if function.__name__ in {'panel', 'panel_json'} else None
+            phase = install_progress.current() if function.__name__ in {'panel', 'panel_json', 'dashboard_snapshot'} else None
             headers.update(_progress_headers(phase))
             if function.__name__ == "panel":
                 request = kwargs.get('request') or (args[0] if args else None)
@@ -263,7 +263,7 @@ def panel(request: Request = None) -> HTMLResponse:
     compact = (request is not None and request.headers.get('x-sentinel-refresh') == '1'
                and request.headers.get('x-sentinel-panel-fragment') == CONTROLLER_VERSION)
     html = render(p, refresh_seconds=FOREGROUND_REFRESH_SECONDS, compact=compact,
-                  server_time_ms=time_ns() // 1_000_000)
+                  server_time_ms=time_ns() // 1_000_000, snapshot_refresh=True)
     phase = install_progress.current()
     if phase:
         html = html.replace(deployment_progress_html(), deployment_progress_html(phase), 1)
@@ -274,6 +274,26 @@ def panel(request: Request = None) -> HTMLResponse:
     }))
     response.headers['X-Sentinel-Server-Time'] = str(time_ns() // 1_000_000)
     return response
+
+
+@app.get("/dashboard/snapshot")
+@_one_panel_build
+def dashboard_snapshot(request: Request) -> Response:
+    panel = _read_panel()
+    server_time = time_ns() // 1_000_000
+    value = render(panel, snapshot=True, server_time_ms=server_time)
+    phase = install_progress.current()
+    if phase:
+        value['heading'] = value['heading'].replace(
+            deployment_progress_html(), deployment_progress_html(phase), 1)
+    response = JSONResponse(value, headers={
+        **_progress_headers(phase),
+        'X-Sentinel-Panel-Status': 'CURRENT' if delivery.display_current(panel) else 'PARTIAL',
+        'X-Sentinel-Server-Time': str(time_ns() // 1_000_000),
+    })
+    if len(response.body) > 2_097_152:
+        raise singleflight.BuildUnavailable('dashboard snapshot exceeds its delivery bound')
+    return _compress_document(request, response)
 
 
 @app.get("/panel.json")
