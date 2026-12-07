@@ -36,6 +36,7 @@ from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from typing import TYPE_CHECKING, Literal, Mapping, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sentinel.authority.verdict_timing import FRESHNESS as AUTHORITY_VERDICT_FRESHNESS
 from sentinel.paper_plan_preview import OpeningEstimate, PlanPreview
 from sentinel.panel.retry_status import (
     availability_label,
@@ -2882,7 +2883,7 @@ def execution_authority_row(
     digest = f" · {certificate_sha256[:12]}" if certificate_sha256 else ""
     return Row("authority", label,
                f"{verdict}{digest}", status, detail, checked_at,
-               freshness=timedelta(minutes=5), required_current=True,
+               freshness=AUTHORITY_VERDICT_FRESHNESS, required_current=True,
                valid_until=expires_at if live else None)
 
 

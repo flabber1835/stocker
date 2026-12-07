@@ -47,6 +47,19 @@ def record_account_snapshot(conn, snapshot, *, display_reservation=None,
               else Decimal(snapshot.multiplier)), collector_observed_at))
 
 
+def flush_account_revision(conn) -> None:
+    """Publish a deferred revision before upgrading the account relation lock."""
+    deferred, = conn.execute("""
+        SELECT EXISTS (
+            SELECT FROM pg_catalog.pg_trigger
+            WHERE tgrelid='public.sentinel_broker_account_evidence'::regclass
+              AND tgname='op_read_broker_account_evidence' AND tgdeferrable
+        )
+        """).fetchone()
+    if deferred:
+        conn.execute('SET CONSTRAINTS public.op_read_broker_account_evidence IMMEDIATE')
+
+
 def record_backup_proof(conn, *, kind: str, proof: Mapping[str, Any]) -> str:
     """Append one successful backup/restore observation and return its digest."""
     normalized_kind = str(kind).strip().upper()
@@ -78,4 +91,4 @@ def record_backup_proof(conn, *, kind: str, proof: Mapping[str, Any]) -> str:
     return digest
 
 
-__all__ = ["record_account_snapshot", "record_backup_proof"]
+__all__ = ["flush_account_revision", "record_account_snapshot", "record_backup_proof"]

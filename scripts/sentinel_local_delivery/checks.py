@@ -24,7 +24,7 @@ try:
     installation=operational_schema.install_quiescent(c)
     assert notification_completion.require_schema(c)
     for component in operational_schema.access_path_components():
-        assert component.require_schema(c)
+        assert getattr(component, 'require_installed', component.require_schema)(c)
     c.rollback()
     end=time.monotonic()+90
     complete=False
@@ -72,7 +72,7 @@ try:
     assert operational_schema.require_schema(c)
     notification_completion.require_schema(c, allow_absent=True)
     for component in operational_schema.access_path_components():
-        assert component.require_schema(c)
+        assert getattr(component, 'require_installed', component.require_schema)(c)
     installation=operational_schema.installation(c,required=True)
     print(json.dumps(dict(installation=installation,complete=True),sort_keys=True))
 finally:

@@ -7,6 +7,7 @@ from pathlib import Path
 def predecessor(module, raw):
     # Reconstruct the verified pre-opening source for the older architecture
     # checks, including their original guard-removal tests.
+    raw = deferred_valuation_predecessor(module, raw)
     raw = parked_valuation_predecessor(module, raw)
     raw = idle_read_catalog_predecessor(module, raw)
     raw = cash_scheduler_predecessor(module, raw)
@@ -54,6 +55,22 @@ _PARKED_VALUATION_SOURCE = {
         'efda3017d7023cec1734725e58c38480fc1d2576c5b9744ed8337d3dba5f1255',
     ),
 }
+
+
+def deferred_valuation_predecessor(module, raw):
+    """Recover the exact deployed immediate-trigger source from its successor."""
+    if module == 'operational-catalog-v1.json':
+        assert hashlib.sha256(raw).hexdigest() == (
+            '79a7f71711b16b5c03e5128d24eb9be4babc0bce32fde767b24b0320564119c1'
+        ), 'unreviewed opening source: deferred valuation catalog'
+        value = json.loads(raw)
+        del value['components']['sentinel.panel.parked_valuation/deferred']
+        before = (json.dumps(value, sort_keys=True, separators=(',', ':'))+'\n').encode('ascii')
+        assert hashlib.sha256(before).hexdigest() == _PARKED_VALUATION_SOURCE[module][0]
+        return before
+    return _before_reviewed_changes(module, raw, 'deferred-valuation-predecessor.json',
+        '3fa1fbbe6e96755c57820eecf793ae476bff5ad27feb5b051f630c57e44d1e4c',
+        '3eb0452900805ad2857f158dbe74ff10f09cf421')
 
 
 def parked_valuation_predecessor(module, raw):

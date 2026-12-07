@@ -1,7 +1,8 @@
 """Fenced upgrade preserves existing authenticated canonical evidence prefixes."""
 import pytest
 
-from sentinel import operational_schema, operational_ddl_epoch
+from sentinel import operational_catalog, operational_ddl_epoch, operational_schema, schema
+from sentinel.operational_ddl_handoff import transfer
 from sentinel.execution import evidence_projection as coverage, journal
 from sentinel.feed import store
 from sentinel.panel import operational_schema as panel_schema
@@ -103,6 +104,90 @@ def test_backed_valuation_upgrade_preserves_existing_coverage(conn, monkeypatch,
     for domain, head in heads.items():
         assert coverage.head(conn, domain) == head
     journal.require_observation_integrity(conn)
+
+
+def install_immediate_valuation_predecessor(conn):
+    """Install the pinned immediate trigger and its witness before the candidate runs."""
+    pinned = operational_catalog._catalog()[parked_valuation.__name__]
+    with operational_schema.migration_transaction(conn), operational_schema._financial_writer(conn):
+        with transfer(conn, expected_advance=3, label='private immediate valuation fixture',
+                      refusal=AssertionError):
+            for statement in parked_valuation.DDL[:2]:
+                conn.execute(statement)
+            for function in pinned['functions']:
+                conn.execute(function[-1])
+            conn.execute(f'DROP TRIGGER {parked_valuation.ACCOUNT_TRIGGER} ON {parked_valuation.ACCOUNT}')
+            for trigger in pinned['triggers']:
+                conn.execute(trigger[2])
+            assert parked_valuation.require_schema(conn)
+            assert not parked_valuation.require_installed(conn, allow_absent=True)
+
+
+@pytest.mark.parametrize('fault', [None, 'unrelated-ddl', 'tampered-predecessor'],
+                         ids=['signed-upgrade', 'unrelated-ddl', 'tampered-predecessor'])
+def test_deferred_valuation_upgrades_only_the_pinned_predecessor(conn, monkeypatch, fault):
+    with monkeypatch.context() as predecessor:
+        predecessor.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS',
+            ('sentinel.checkpoint_lineage_access', 'sentinel.panel.revision_commit'))
+        operational_schema.install_quiescent(conn)
+    install_immediate_valuation_predecessor(conn)
+    for equity, observed_at in ((100, '2026-01-15T17:00:00Z'), (101, '2026-01-15T17:00:01Z')):
+        conn.execute("""
+            INSERT INTO sentinel_broker_account_evidence
+              (broker,broker_account_id,status,flags,equity,cash,observed_at)
+            VALUES ('alpaca','PA-fixture','ACTIVE','{}',%s,50,%s)
+            """, (equity, observed_at))
+        conn.commit()
+    schema.require_runtime_schema(conn)
+    conn.rollback()
+    if fault == 'tampered-predecessor':
+        with operational_schema.migration_transaction(conn), operational_schema._financial_writer(conn):
+            with transfer(conn, expected_advance=1, label='private unauthenticated trigger change',
+                          refusal=AssertionError):
+                conn.execute(f'ALTER TABLE {parked_valuation.ACCOUNT} '
+                             f'DISABLE TRIGGER {parked_valuation.ACCOUNT_TRIGGER}')
+
+    before = prefixes(conn)
+    marker = operational_schema.installation(conn, required=True)
+    epoch = operational_ddl_epoch.current(conn)
+    counters = conn.execute('SELECT scope,incarnation,revision FROM sentinel_operational_read_revisions '
+                            'ORDER BY scope').fetchall()
+    valuation = parked_valuation.current(conn)
+    assert valuation[1] == 1
+    heads = {domain: coverage.head(conn, domain) for domain in before}
+    conn.rollback()
+
+    if fault == 'tampered-predecessor':
+        with pytest.raises(operational_catalog.OperationalCatalogRefused, match='OPERATIONAL_CATALOG_CHANGED'):
+            operational_schema.install_quiescent(conn)
+    elif fault == 'unrelated-ddl':
+        monkeypatch.setattr(parked_valuation, 'UPGRADE_DDL',
+            (*parked_valuation.UPGRADE_DDL, 'CREATE TABLE public.unexpected_account_trigger_ddl(value integer)'))
+        with pytest.raises(panel_schema.OperationalReadSchemaRefused, match='DDL advance differs'):
+            operational_schema.install_quiescent(conn)
+        assert parked_valuation.require_schema(conn)
+        assert not parked_valuation.require_installed(conn, allow_absent=True)
+        assert conn.execute("SELECT to_regclass('public.unexpected_account_trigger_ddl')").fetchone() == (None,)
+    else:
+        assert operational_schema.install_quiescent(conn) == marker
+        assert parked_valuation.require_installed(conn)
+        schema.require_runtime_schema(conn)
+        for domain in before:
+            unchanged_body(before[domain], coverage.require_current(conn, domain))
+
+    assert operational_ddl_epoch.current(conn) == (epoch[0], epoch[1] + (fault is None))
+    assert operational_schema.installation(conn, required=True) == marker
+    assert conn.execute('SELECT scope,incarnation,revision FROM sentinel_operational_read_revisions '
+                        'ORDER BY scope').fetchall() == counters
+    assert parked_valuation.current(conn) == valuation
+    assert {domain: coverage.head(conn, domain) for domain in before} == heads
+    if fault:
+        assert prefixes(conn) == before
+    else:
+        journal.require_observation_integrity(conn)
+        after = prefixes(conn)
+        assert operational_schema.install_quiescent(conn) == marker
+        assert prefixes(conn) == after
 
 
 @pytest.mark.parametrize('fault', ['stale', 'signature', 'writer', 'extra_ddl'])

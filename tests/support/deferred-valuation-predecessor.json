@@ -1,0 +1,77 @@
+{
+  "predecessor": "3eb0452900805ad2857f158dbe74ff10f09cf421",
+  "modules": {
+    "operational_catalog.py": {
+      "before": "349e9119c3c3dc4eb45583726043c367fcb68aa0ea4ea2027443466f1422cd2a",
+      "after": "3dbc1fdfe5b515e1ec57b5fe88e0483043953dcc84ecec8977f4ba8b9c625606",
+      "edits": [
+        [
+          15,
+          16,
+          "CATALOG_SHA256 = '99af452be05610f585fed6797ed264c61d6a11237b20e50e6be7126e9dfd5dd3'\n"
+        ],
+        [
+          56,
+          57,
+          ""
+        ],
+        [
+          60,
+          61,
+          ""
+        ],
+        [
+          67,
+          68,
+          "        (sorted(tables | trigger_tables | index_names),)).fetchall()\n"
+        ],
+        [
+          70,
+          71,
+          ""
+        ],
+        [
+          85,
+          87,
+          "        'ORDER BY c.relname,k.conname', (table_oids,)).fetchall()\n"
+        ],
+        [
+          185,
+          187,
+          "    expected = _catalog().get(module_name)\n"
+        ],
+        [
+          196,
+          198,
+          "    _require(actual == expected,\n"
+        ]
+      ]
+    },
+    "operational_schema.py": {
+      "before": "85a485f37cfa30e5e256b85329d1cfd9e46259a744b220e2608db4f1a6cec9c6",
+      "after": "8f776a02f21b0582b8cf13b1e0326becb6e456762519b52275b4ce90b57c5017",
+      "edits": [
+        [
+          221,
+          222,
+          "    # source tables. Hide only the four exact, already authenticated replacements.\n"
+        ],
+        [
+          226,
+          228,
+          ""
+        ],
+        [
+          287,
+          292,
+          "    pending = [module for module in access_path_components()\n               if not module.require_schema(conn, allow_absent=True)]\n"
+        ],
+        [
+          298,
+          299,
+          "        _require(module.require_schema(conn, allow_absent=False) is not False,\n"
+        ]
+      ]
+    }
+  }
+}

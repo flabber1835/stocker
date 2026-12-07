@@ -270,18 +270,61 @@ def test_bulk_changed_account_rows_cannot_compare_only_against_their_own_batch(c
 
 def test_concurrent_unchanged_append_cannot_hide_an_intervening_changed_account(conn):
     from sentinel.feed import store
-    install_projection(conn);insert_account(conn);conn.commit()
+    install_projection(conn)
+    observed = datetime.now(timezone.utc) - timedelta(minutes=1)
+    insert_account(conn, observed_at=observed)
+    conn.commit()
     before=subjects(conn)
     first=store.connect(conn.info.dsn,statement_timeout_ms=2000)
     second=store.connect(conn.info.dsn,statement_timeout_ms=2000)
     try:
-        insert_account(first,observed_at=NOW+timedelta(seconds=2))
-        insert_account(second,observed_at=NOW+timedelta(seconds=1),status='BLOCKED')
-        second.commit();first.commit()
+        insert_account(first, observed_at=observed + timedelta(seconds=2))
+        # The open append owns no revision lock before the publication edge.
+        insert_account(second, observed_at=observed + timedelta(seconds=1), status='BLOCKED')
+        second.commit()
+        between = subjects(conn)
+        assert between[0] == before[0] and between[1] != before[1]
+        first.commit()
     finally:
         first.rollback();first.close();second.rollback();second.close()
-    after=subjects(conn)
-    assert after[0]==before[0] and after[1]!=before[1]
+    after = subjects(conn)
+    assert after[0] == before[0] and after[1] != between[1]
+    assert conn.execute('SELECT revision FROM sentinel_paper_valuation_revision').fetchone() == (0,)
+
+
+def test_only_committed_head_equity_advance_earns_valuation_credit(conn):
+    install_projection(conn)
+    observed = datetime.now(timezone.utc) - timedelta(minutes=1)
+    insert_account(conn, observed_at=observed)
+    conn.commit()
+
+    def counters():
+        result = conn.execute("""
+            SELECT p.revision, v.revision
+            FROM sentinel_operational_read_revisions p
+            CROSS JOIN sentinel_paper_valuation_revision v
+            WHERE p.scope='PAPER'
+            """).fetchone()
+        conn.rollback()
+        return result
+
+    paper, valuation = counters()
+    insert_account(conn, observed_at=observed + timedelta(seconds=1))
+    conn.commit()
+    assert counters() == (paper, valuation)
+
+    insert_account(conn, observed_at=observed + timedelta(seconds=2), equity='50001')
+    conn.rollback()
+    assert counters() == (paper, valuation)
+    insert_account(conn, observed_at=observed + timedelta(seconds=2), equity='50001')
+    conn.commit()
+    assert counters() == (paper + 1, valuation + 1)
+
+    insert_account(conn, observed_at=observed + timedelta(seconds=2), equity='50002', status='BLOCKED')
+    insert_account(conn, observed_at=observed + timedelta(seconds=3), equity='50003', status='BLOCKED')
+    conn.commit()
+    after_paper, after_valuation = counters()
+    assert after_paper - paper > after_valuation - valuation
 
 
 @pytest.mark.parametrize('sql',[

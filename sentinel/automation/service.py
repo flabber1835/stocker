@@ -28,6 +28,7 @@ from typing import Any, Awaitable, Callable, Mapping, TypeAlias
 from pydantic import ValidationError
 
 from sentinel import opening_stage_log
+from sentinel.authority.verdict_timing import renewal_age
 from sentinel.automation import integrity, parked_wait, schedule, store
 from sentinel.automation.source_completion import SourceCompletionHint, progressed
 from sentinel.backup_guard import BUSY_RETRY_MAX_SECONDS
@@ -431,7 +432,8 @@ class AutomationService:
             source_completion_hint: SourceCompletionCallable | None = None,
             backup_proof_completed: Callable[[datetime], bool] | None = None,
             callback_authority: Callable | None = None,
-            before_callback: Callable[[], None] | None = None) -> None:
+            before_callback: Callable[[], None] | None = None,
+            before_park: Callable[[], bool] | None = None) -> None:
         if not holder_id:
             raise ValueError("holder_id must be non-empty")
         self.config = config
@@ -446,6 +448,7 @@ class AutomationService:
         self.backup_proof_completed = backup_proof_completed
         self.callback_authority = callback_authority
         self.before_callback = before_callback
+        self.before_park = before_park
 
     def _source_completion(self, cycle: CycleRecord) -> SourceCompletionHint | None:
         """An unavailable optional hint cannot change the existing retry."""
@@ -2258,15 +2261,27 @@ class AutomationService:
                 or before.versions != active.head.versions
                 or before.database_at < active.last_database):
             return False
-        if self.before_callback is not None:
+        checked_at = before.authority_checked_at
+        if checked_at is None or checked_at > before.database_at:
+            return False
+        scheduler_interval = min(self.config.heartbeat_seconds, self.config.control_poll_seconds)
+        maximum_age = renewal_age(scheduler_interval)
+        due = min(business_due, checked_at + maximum_age,
+                  before.database_at + timedelta(seconds=parked_wait.MAX_RELEASED_SECONDS))
+        if due <= max(now, before.database_at) + timedelta(seconds=parked_wait.OBSERVATION_SECONDS):
+            return False
+        if self.before_park is not None:
             try:
-                self.before_callback()
+                if not self.before_park():
+                    return False
             except TransientInfrastructureFailure:
                 # Keep the original live scheduler path when a read helper
                 # cannot be stopped promptly.
                 return False
-        due = min(business_due, now + timedelta(seconds=parked_wait.MAX_RELEASED_SECONDS))
-        released = store.park_lease(conn, permit=permit, due=due)
+        if stop.is_set():
+            return False
+        released = store.park_lease(conn, permit=permit, due=due,
+            authority_checked_at=checked_at, authority_renewal_age=maximum_age)
         if released is None:
             return False
 

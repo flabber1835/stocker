@@ -614,10 +614,19 @@ def release_lease(conn, *, permit: LeaderPermit) -> None:
         raise
 
 
-def park_lease(conn, *, permit: LeaderPermit, due: datetime):
+def park_lease(conn, *, permit: LeaderPermit, due: datetime,
+               authority_checked_at: datetime, authority_renewal_age: timedelta):
     """Commit scheduler progress and invalidate the active permit together."""
     try:
         with conn.cursor() as cur:
+            # Match the authority before taking lease/instance locks, in the
+            # same control-first order used by the exclusive acquisition path.
+            cur.execute("SELECT id FROM sentinel_automation_control WHERE id=1"
+                        " AND authority_verdict='PASS' AND authority_checked_at=%s"
+                        " FOR SHARE SKIP LOCKED", (authority_checked_at,))
+            if cur.fetchone() is None:
+                conn.rollback()
+                return None
             cur.execute("SELECT id FROM sentinel_automation_lease WHERE id=1 FOR UPDATE")
             _lock_instance(cur, permit.holder_id)
             cur.execute("""
@@ -628,12 +637,15 @@ def park_lease(conn, *, permit: LeaderPermit, due: datetime):
                 WHERE l.id=1 AND c.id=1 AND i.instance_id=l.holder_id
                   AND c.enabled AND NOT c.kill_switch_engaged AND c.broker='alpaca'
                   AND c.authority_verdict='PASS' AND c.generation=l.control_generation
+                  AND c.authority_checked_at<=pulse.at
+                  AND %s <= c.authority_checked_at + %s
                   AND l.holder_id=%s AND l.control_generation=%s AND l.fence_token=%s
                   AND l.acquired_at=%s AND l.expires_at>pulse.at
                   AND i.state='WAITING' AND i.callback_deadline_at IS NULL AND %s>pulse.at
                 RETURNING l.fence_token,pulse.at
-                """, (parked_wait.RELEASED_AT, permit.holder_id, permit.control_generation,
-                      permit.fence_token, permit.acquired_at, due))
+                """, (parked_wait.RELEASED_AT, due, authority_renewal_age,
+                      permit.holder_id, permit.control_generation, permit.fence_token,
+                      permit.acquired_at, due))
             row = cur.fetchone()
             if row is None:
                 conn.rollback()

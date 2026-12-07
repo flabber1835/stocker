@@ -124,6 +124,7 @@ class Observation:
     database_at: datetime
     versions: tuple
     valuation: tuple | None = None
+    authority_checked_at: datetime | None = None
 
     def same_wait_authority(self, previous: Observation) -> bool:
         if self.versions == previous.versions:
@@ -206,7 +207,8 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
                            FROM events ORDER BY seq)::text,'UTF8')),
                        sha256(convert_to(ARRAY(SELECT ROW(seq,tableoid,xmin,ctid)::text
                            FROM control_events ORDER BY seq)::text,'UTF8')),
-                       l.holder_id,l.fence_token,l.control_generation,l.acquired_at
+                       l.holder_id,l.fence_token,l.control_generation,l.acquired_at,
+                       CASE WHEN c.authority_verdict='PASS' THEN c.authority_checked_at END
                 FROM newest w CROSS JOIN sample_clock
                 CROSS JOIN pg_catalog.pg_control_system() s
                 JOIN pg_catalog.pg_database d ON d.datname=current_database()
@@ -265,7 +267,7 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
             if row is None or abs((row[1] - now).total_seconds()) > maximum_clock_skew_seconds:
                 return None
             paper = row[2:7]
-            versions = (paper, *row[7:])
+            versions = (paper, *row[7:-1])
             valuation = None
             if released and row[7] is not None:
                 if previous is None:
@@ -274,7 +276,7 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
                 elif previous.valuation is not None and versions[1:] == previous.versions[1:]:
                     valuation = (previous.valuation if paper == previous.versions[0]
                                  else parked_valuation.current(conn))
-            return Observation(row[0], row[1], versions, valuation)
+            return Observation(row[0], row[1], versions, valuation, row[-1])
     except (psycopg.Error, OperationalCatalogRefused, OperationalReadSchemaRefused):
         return None
 

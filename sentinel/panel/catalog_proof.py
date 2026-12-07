@@ -108,6 +108,7 @@ def _identity(conn, module_name):
     tables = sorted(set(module.extension_tables)
                     | {table for table, _ in catalog._index_pairs(module)})
     pairs = sorted(catalog._pairs(module))
+    constraint_pairs = set(getattr(module, 'extension_constraint_pairs', ()))
     indexes = {name for _, name in catalog._index_pairs(module)}
     functions = set(module.extension_functions)
     if module_name == 'sentinel.panel.operational_schema':
@@ -117,7 +118,9 @@ def _identity(conn, module_name):
         from sentinel.panel import parked_valuation
         tables = sorted(set(tables) | parked_valuation.extension_tables)
         pairs = sorted(set(pairs) | parked_valuation.extension_triggers)
+        constraint_pairs.update(parked_valuation.extension_constraint_pairs)
         functions.update(parked_valuation.extension_functions)
+    constraints = sorted(constraint_pairs)
     # DROP and modifications of the audit itself can escape ddl_command_end.
     # Read native versions of the same public objects the pinned comparison
     # covers, including added columns, defaults, indexes or trigger overloads.
@@ -138,7 +141,9 @@ def _identity(conn, module_name):
           UNION ALL SELECT 'default',d.oid::text,d.xmin::text||'/'||d.ctid::text
             FROM pg_attrdef d JOIN owned ON d.adrelid=owned.oid
           UNION ALL SELECT 'constraint',k.oid::text,k.xmin::text||'/'||k.ctid::text
-            FROM pg_constraint k JOIN owned ON k.conrelid=owned.oid
+            FROM pg_constraint k JOIN sources s ON k.conrelid=s.oid
+            WHERE s.oid IN (SELECT oid FROM owned) OR (s.relname,k.conname) IN (
+                SELECT * FROM unnest(%s::name[], %s::name[]))
           UNION ALL SELECT 'index',i.indexrelid::text,i.xmin::text||'/'||i.ctid::text||'/'||
                 c.xmin::text||'/'||c.ctid::text||'/'||am.xmin::text||'/'||am.ctid::text
             FROM pg_index i JOIN owned ON i.indrelid=owned.oid JOIN pg_class c ON c.oid=i.indexrelid
@@ -151,7 +156,9 @@ def _identity(conn, module_name):
             FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang JOIN pg_type ty ON ty.oid=p.prorettype
             WHERE p.pronamespace='public'::regnamespace AND p.proname=ANY(%s::name[])
         ) AS objects ORDER BY kind,id
-        """, (sorted(set(tables) | indexes | {table for table, _ in pairs}), tables,
+        """, (sorted(set(tables) | indexes | {table for table, _ in pairs} |
+                     {table for table, _ in constraints}), tables,
+              [table for table, _ in constraints], [name for _, name in constraints],
               [name for _, name in pairs], sorted(functions))).fetchall()
     return (os.getpid(),conn.info.host,conn.info.port,meta,guard,versions,
             hashlib.sha256(catalog.CATALOG_PATH.read_bytes()).hexdigest(),catalog.CATALOG_SHA256)

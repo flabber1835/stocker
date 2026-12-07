@@ -13,7 +13,7 @@ from pathlib import Path
 
 SCHEMA = 'sentinel.operational-catalog/1'
 CATALOG_PATH = Path(__file__).with_name('operational-catalog-v1.json')
-CATALOG_SHA256 = '99af452be05610f585fed6797ed264c61d6a11237b20e50e6be7126e9dfd5dd3'
+CATALOG_SHA256 = '79a7f71711b16b5c03e5128d24eb9be4babc0bce32fde767b24b0320564119c1'
 
 
 class OperationalCatalogRefused(RuntimeError):
@@ -54,18 +54,21 @@ def capture_extension(conn, module):
     """Read a deterministic exact structural witness; no data or DDL writes."""
     tables = set(module.extension_tables) | set(getattr(module, 'extension_views', ()))
     pairs = _pairs(module)
+    constraint_pairs = set(getattr(module, 'extension_constraint_pairs', ()))
     index_pairs = _index_pairs(module)
     functions = sorted(module.extension_functions)
     trigger_tables = {table for table, _ in pairs}
+    constraint_tables = {table for table, _ in constraint_pairs}
     index_names = {name for _, name in index_pairs}
     catalog_rows = conn.execute(
         'SELECT c.oid,c.relname,c.relkind,c.relpersistence,c.relispartition,c.relrowsecurity,'
         'c.relforcerowsecurity,c.relhasrules,c.reloptions '
         'FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace '
         'WHERE n.nspname=\'public\' AND c.relname=ANY(%s) ORDER BY c.relname',
-        (sorted(tables | trigger_tables | index_names),)).fetchall()
+        (sorted(tables | trigger_tables | constraint_tables | index_names),)).fetchall()
     relations = [row[1:] for row in catalog_rows if row[1] in tables]
     table_oids = [row[0] for row in catalog_rows if row[1] in tables]
+    constraint_oids = [row[0] for row in catalog_rows if row[1] in tables | constraint_tables]
     trigger_oids = [row[0] for row in catalog_rows if row[1] in tables | trigger_tables]
     index_oids = [row[0] for row in catalog_rows if row[1] in index_names]
     columns = conn.execute(
@@ -80,7 +83,8 @@ def capture_extension(conn, module):
         'k.convalidated,k.condeferrable,k.condeferred,k.connoinherit '
         'FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid '
         'WHERE k.conrelid=ANY(%s::oid[]) '
-        'ORDER BY c.relname,k.conname', (table_oids,)).fetchall()
+        'ORDER BY c.relname,k.conname', (constraint_oids,)).fetchall()
+    constraints = [row for row in constraints if row[0] in tables or tuple(row[:2]) in constraint_pairs]
     indexes = conn.execute(
         'SELECT t.relname,i.relname,pg_get_indexdef(i.oid),x.indisunique,x.indisprimary,'
         'x.indisvalid,x.indisready,x.indislive '
@@ -179,7 +183,8 @@ def _require_extension(conn, module_name, *, allow_absent=False):
         return False
     _require(found == len(tables) and found_indexes == len(index_pairs),
              'OPERATIONAL_CATALOG_PARTIAL: '+module_name)
-    expected = _catalog().get(module_name)
+    known = _catalog()
+    expected = known.get(module_name)
     _require(isinstance(expected, dict), 'OPERATIONAL_CATALOG_COMPONENT_UNQUALIFIED')
     actual = capture_extension(conn, module)
     if module_name == 'sentinel.panel.operational_schema':
@@ -189,6 +194,7 @@ def _require_extension(conn, module_name, *, allow_absent=False):
         actual = parked_valuation.original_catalog(conn, actual, expected)
     _require(index_pairs <= {tuple(row[:2]) for row in actual['indexes']},
              'OPERATIONAL_CATALOG_CHANGED: '+module_name)
-    _require(actual == expected,
+    successor = known.get(getattr(module, 'DEFERRED_CATALOG', None))
+    _require(actual == expected or actual == successor,
              'OPERATIONAL_CATALOG_CHANGED: '+module_name)
     return True

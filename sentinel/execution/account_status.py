@@ -374,6 +374,7 @@ async def _publish(conn, *, bound, config, sample, opening, report):
         try:
             operational_evidence.record_account_snapshot(conn, last, display_reservation=proof,
                 opening_observation=current_opening, collector_observed_at=observed_at)
+            operational_evidence.flush_account_revision(conn)
             # Never wait with a financial invalidation lock while upgrading
             # our relation lock. A simultaneous evidence writer can finish.
             conn.execute('LOCK TABLE sentinel_broker_account_evidence IN SHARE MODE NOWAIT')

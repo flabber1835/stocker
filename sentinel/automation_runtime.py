@@ -29,6 +29,7 @@ from sentinel import identity as system_identity, opening_stage_log, paper, sche
 from sentinel.authority import (
     AuthorityRefused, load_rollout_state)
 from sentinel.authority import repository as authority_repository
+from sentinel.authority.verdict_timing import IDLE_OBSERVER_SECONDS as _IDLE_AUTHORITY_OBSERVER_SECONDS
 from sentinel.automation import idle_authority, idle_authority_material, outbox, schedule, store
 from sentinel.automation.env_config import AUTOMATION_CONFIG_ENV_BY_FIELD, config_from_env
 from sentinel.automation.model import (
@@ -105,7 +106,6 @@ REFRESH_TRANSIENT_FAILURES = (
 BACKUP_FAILURE_DOMAIN = "BACKUP"
 _LOGGER = logging.getLogger(__name__)
 _IDLE_ATTESTATION_SECONDS = 30
-_IDLE_AUTHORITY_OBSERVER_SECONDS = 25
 _IDLE_AUTHORITY_RETRY_MAX_SECONDS = 60
 _IDLE_FOREGROUND_MAX_SECONDS = 6
 _IDLE_PARENT_STATEMENT_TIMEOUT_MS = 500
@@ -828,7 +828,8 @@ class ProductionAutomation:
             source_completion_hint=self.source_completion_hint,
             backup_proof_completed=self.backup_proof_completed,
             callback_authority=self.callback_authority,
-            before_callback=self._stop_idle_authority_observer)
+            before_callback=self._stop_idle_authority_observer,
+            before_park=self._prepare_parked_wait)
 
     def callback_authority(self, context, stopped):
         from sentinel import supervisor_io
@@ -1449,6 +1450,12 @@ class ProductionAutomation:
             "elapsed_ms=%d budget_ms=%d backend_pid=%d",
             outcome, flight.stage, round(elapsed * 1000),
             round(flight.timeout_seconds * 1000), flight.backend_pid or 0)
+
+    def _prepare_parked_wait(self) -> bool:
+        if self._idle_authority_flight is not None or self._idle_authority_retry_at is not None:
+            return False
+        self._stop_idle_authority_observer()
+        return True
 
     def _stop_idle_authority_observer(self):
         """Reap the read-only observer before a financial callback can fork."""

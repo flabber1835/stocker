@@ -1,12 +1,10 @@
 """A quiescent real PostgreSQL worker skips only the no-action scheduler tick."""
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import inspect
-from queue import Queue
 import textwrap
-import time
+from threading import Event
 from types import SimpleNamespace
 
 import psycopg
@@ -14,10 +12,12 @@ from psycopg.pq import TransactionStatus
 import pytest
 
 from sentinel import operational_schema
+from sentinel.authority.verdict_timing import FRESHNESS, renewal_age
 from sentinel.automation import parked_wait, schedule, service, store
 from sentinel.automation.model import BackupProofBusy, CycleState, TickAction, StaleLeaderRefused
 from sentinel.backup_guard import BackupProofBusyReason
 from sentinel.feed import store as feed_store
+from tests.sentinel.test_automation_runtime import production
 from tests.sentinel.test_automation_service import (
     THURSDAY_BEFORE_OPEN, binding, config, execution_success, service_for,
 )
@@ -64,7 +64,8 @@ async def test_changed_preflight_guard_has_executable_falsifier(monkeypatch):
     now = datetime.now(timezone.utc)
     due = now + timedelta(days=1)
     obligation = runtime._schedule(now)
-    prior = parked_wait.Observation('cycle', now, ('prior-control-version',))
+    prior = parked_wait.Observation('cycle', now, ('prior-control-version',),
+                                    authority_checked_at=now)
     changed = replace(prior, versions=('committed-control-version',))
     idle = parked_wait.ParkedWait.begin(prior, now=now, monotonic=0,
                                        due=due, obligation=obligation)
@@ -122,42 +123,6 @@ def _account_revisions(conn):
         """).fetchone()
 
 
-def test_concurrent_account_append_classifies_the_committed_predecessor(parked_database):
-    conn = parked_database
-    expected = binding(config()).model_copy(update={'broker': 'alpaca'})
-    observed = datetime.now(timezone.utc) - timedelta(seconds=5)
-    _record_account_sample(conn, expected, equity=100, cash=50, observed_at=observed)
-    baseline = _account_revisions(conn)
-    conn.commit()
-    _record_account_sample(conn, expected, equity=103, cash=50,
-                           observed_at=observed + timedelta(seconds=1))
-    backend = Queue()
-
-    def append_original_equity():
-        with psycopg.connect(conn.info.dsn) as other:
-            backend.put(other.info.backend_pid)
-            _record_account_sample(other, expected, equity=100, cash=50,
-                                   observed_at=observed + timedelta(seconds=2))
-
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        second = worker.submit(append_original_equity)
-        try:
-            pid = backend.get(timeout=10)
-            with psycopg.connect(conn.info.dsn, autocommit=True) as probe:
-                deadline = time.monotonic() + 10
-                while not second.done() and time.monotonic() < deadline:
-                    blockers, = probe.execute('SELECT pg_blocking_pids(%s)', (pid,)).fetchone()
-                    if conn.info.backend_pid in blockers:
-                        break
-                    time.sleep(.01)
-                else:
-                    pytest.fail('account classification did not wait for the first commit')
-        finally:
-            conn.commit()
-        second.result(timeout=10)
-    assert _account_revisions(conn) == (baseline[0] + 2, baseline[1] + 2)
-
-
 async def _assert_released_wait(conn, monkeypatch, phase, change, *, omit_valuation_witness=False):
     cfg = config()
     if phase == 'close':
@@ -196,6 +161,12 @@ async def _assert_released_wait(conn, monkeypatch, phase, change, *, omit_valuat
         holder_id=permit.holder_id, fence_token=permit.fence_token,
         control_generation=permit.control_generation)
     store.register_instance(conn, instance_id=permit.holder_id, state='WAITING')
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(scheduler, '_schedule', lambda _: obligation)
+    if change == 'due':
+        execute_at = now + parked_wait.PREWARM_LEAD + timedelta(seconds=3)
+        prepared = prepared.model_copy(update={
+            'cycle': prepared.cycle.model_copy(update={'execute_at': execute_at})})
     account_change = change in {'equity', 'cash', 'mixed'}
     if account_change:
         _record_account_sample(conn, expected, equity=100, cash=50,
@@ -207,12 +178,9 @@ async def _assert_released_wait(conn, monkeypatch, phase, change, *, omit_valuat
     witness = parked_wait.observe
 
     def sample(connection, owner, *, now, maximum_clock_skew_seconds, **kwargs):
-        head = witness(connection, owner, now=datetime.now(timezone.utc),
-            maximum_clock_skew_seconds=maximum_clock_skew_seconds, **kwargs)
-        if head is None:
-            return None
-        return replace(head, database_at=now,
-                       valuation=None if omit_valuation_witness else head.valuation)
+        head = witness(connection, owner, now=now,
+                       maximum_clock_skew_seconds=maximum_clock_skew_seconds, **kwargs)
+        return replace(head, valuation=None) if head is not None and omit_valuation_witness else head
 
     monkeypatch.setattr(parked_wait, 'observe', sample)
     monkeypatch.setattr(parked_wait, 'OBSERVATION_SECONDS', .01)
@@ -294,6 +262,148 @@ async def _assert_released_wait(conn, monkeypatch, phase, change, *, omit_valuat
     elif change != 'takeover':
         fresh = store.acquire_lease(conn, holder_id=permit.holder_id, lease_seconds=30)
         assert fresh.fence_token == permit.fence_token + 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('wake', ['deadline', 'change', 'cancel_falsifier'])
+async def test_production_scheduler_reacquires_and_publishes_before_parking_again(
+        parked_database, monkeypatch, wake):
+    conn = parked_database
+    cfg = config()
+    expected = binding(cfg).model_copy(update={'broker': 'alpaca'})
+    store.activate(conn, binding=expected, actor='operator', reason='renewal test')
+    store.release_kill(conn, expected_binding=expected, actor='operator', reason='renewal test')
+    composition = production(cfg)
+    composition.sentinel_config = replace(composition.sentinel_config, database_url=conn.info.dsn)
+    scheduler = composition.service
+    fixtures = service_for(cfg)
+    scheduler.refresh, scheduler.prepare = fixtures.refresh, fixtures.prepare
+    scheduler.recover = fixtures.recover
+    scheduler.callback_authority = scheduler.notify = scheduler.terminal = None
+
+    offset = timedelta()
+
+    def clock():
+        return datetime.now(timezone.utc) + offset
+
+    start = clock()
+    session = schedule.for_clock(start + timedelta(days=7), cfg).model_copy(update={
+        'decision_close_at': start - timedelta(hours=1),
+        'prepare_at': start - timedelta(minutes=1),
+        'execution_open_at': start + timedelta(hours=1),
+        'execute_at': start + timedelta(hours=1, minutes=1),
+        'execution_close_at': start + timedelta(hours=6),
+    })
+    monkeypatch.setattr(scheduler, '_schedule', lambda _: session)
+    monkeypatch.setattr(parked_wait, 'STARTUP_ACTIVE_SECONDS', 0)
+    monkeypatch.setattr(parked_wait, 'listen', lambda _: False)
+    for _ in range(4):
+        prepared = await scheduler.tick(conn, now=clock())
+    assert prepared.cycle.state is CycleState.WAITING_OPEN
+    conn.rollback()
+
+    # A recent PASS on the current fence is valid but already old enough that
+    # the authority renewal must precede both normal park boundaries.
+    age = renewal_age(min(cfg.heartbeat_seconds, cfg.control_poll_seconds))
+    original = conn.execute('UPDATE sentinel_automation_control '
+        "SET authority_verdict='PASS', authority_detail='private qualified control', "
+        'authority_checked_at=clock_timestamp()-%s '
+        'RETURNING authority_checked_at', (age - timedelta(seconds=30),)).fetchone()[0]
+    conn.commit()
+
+    released = []
+    flights = []
+    stop = asyncio.Event()
+    certificate = SimpleNamespace(certificate_sha256=expected.certificate_sha256)
+    monkeypatch.setattr(composition, '_idle_current_facts',
+                        lambda c, _: (store.load_control(c), certificate))
+    monkeypatch.setattr(composition, '_idle_observation_subject_current', lambda *_: True)
+    monkeypatch.setattr(composition, '_assert_cycle_authority', lambda *_, **__: None)
+    monkeypatch.setattr(composition, '_idle_attestation_current',
+                        lambda *_: not released or composition._idle_attestation is not None)
+
+    class Flight:
+        stage = 'SIGNED_AUTHORITY_PUBLICATION'
+        timeout_seconds = 25
+        backend_pid = None
+        elapsed_seconds = 0
+        error = None
+        value = {'status': 'PASS', 'certificate_sha256': expected.certificate_sha256,
+                 'publication_head': {'version': 1}}
+
+        def __init__(self, permit):
+            self.permit = permit
+            self.finished = Event()
+            self.cancelled = Event()
+
+        def stop(self):
+            pytest.fail('parking cancelled the admitted authority renewal')
+
+    def start_flight(control, permit, observed_at):
+        assert released and permit.fence_token == released[0] + 1
+        flight = Flight(permit)
+        flights.append(flight)
+        composition._idle_authority_flight = (
+            flight, composition._idle_attestation_key(control, permit), observed_at)
+        return flight
+
+    monkeypatch.setattr(composition, '_start_idle_authority_observer', start_flight)
+    pending_ticks = 0
+
+    async def sleep(_):
+        nonlocal pending_ticks
+        if len(released) == len(flights) == 1 and not flights[0].finished.is_set():
+            with feed_store.connect(conn.info.dsn) as probe:
+                store.require_leader(probe, flights[0].permit)
+                assert store.load_control(probe).authority_checked_at == original
+            pending_ticks += 1
+            if pending_ticks == 4:
+                flights[0].finished.set()
+
+    async def wait_for_change(connection, _stop, _delay, *, listening):
+        nonlocal offset
+        with connection.transaction(force_rollback=True):
+            token, due, checked = connection.execute('''
+                SELECT l.fence_token,i.next_wake_at,c.authority_checked_at
+                FROM sentinel_automation_lease l
+                JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+                JOIN sentinel_automation_control c ON c.id=l.id
+                WHERE i.state='PARKED' AND l.expires_at=%s
+                ''', (parked_wait.RELEASED_AT,)).fetchone()
+        released.append(token)
+        assert due == checked + age
+        if len(released) == 1:
+            assert checked == original and due < original + FRESHNESS
+            if wake == 'deadline':
+                offset += due - clock()
+            else:
+                conn.execute('UPDATE sentinel_automation_events SET detail=detail')
+                conn.commit()
+        else:
+            assert token == released[0] + 2
+            assert checked > original
+            stop.set()
+
+    monkeypatch.setattr(parked_wait, 'wait_for_change', wait_for_change)
+
+    async def run():
+        await scheduler.run(lambda: feed_store.connect(conn.info.dsn), stop=stop,
+            clock=clock, sleep=sleep, control_wake=composition.bounded_control_wake,
+            park_verified_waits=True, release_verified_lease=True, max_ticks=20)
+
+    if wake == 'cancel_falsifier':
+        def cancel_as_before():
+            composition._stop_idle_authority_observer()
+            return True
+
+        monkeypatch.setattr(scheduler, 'before_park', cancel_as_before)
+        with pytest.raises(pytest.fail.Exception, match='parking cancelled the admitted authority renewal'):
+            await run()
+    else:
+        await run()
+        assert len(released) == 2 and len(flights) == 1 and pending_ticks == 4
+        assert flights[0].finished.is_set() and not flights[0].cancelled.is_set()
+        assert conn.execute('SELECT count(*) FROM sentinel_commands').fetchone() == (0,)
 
 
 @pytest.mark.asyncio

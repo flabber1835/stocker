@@ -31,7 +31,8 @@ WITH waiter AS (
   FROM pg_catalog.pg_stat_activity
   WHERE pid=%s AND datname=current_database() AND usename=current_user
     AND backend_start <= %s AND wait_event_type='Lock'
-    AND query ~* '^\s*INSERT INTO sentinel_broker_account_evidence\s'
+    AND (query ~* '^\s*INSERT INTO sentinel_broker_account_evidence\s'
+      OR query = 'SET CONSTRAINTS public.op_read_broker_account_evidence IMMEDIATE')
 ), observed AS (
   SELECT DISTINCT blocker FROM waiter, unnest(blockers) AS blocker
 )
@@ -44,6 +45,7 @@ SELECT clock_timestamp(), count(*),
       WHEN a.query ~* '^\s*(INSERT INTO|UPDATE) sentinel_processed_sessions\s'
         THEN 'PROCESSED_SESSION_WRITE'
       WHEN a.query ~* '^\s*INSERT INTO sentinel_broker_account_evidence\s'
+        OR a.query = 'SET CONSTRAINTS public.op_read_broker_account_evidence IMMEDIATE'
         THEN 'ACCOUNT_EVIDENCE_INSERT' END) END
 FROM observed LEFT JOIN pg_catalog.pg_stat_activity a
   ON a.pid=observed.blocker AND a.datname=current_database() AND a.usename=current_user

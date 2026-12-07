@@ -39,6 +39,16 @@ witness keeps the live fence and lets the bounded active loop run a fresh tick.
 The independent post-release check compares against the immediate pre-release
 read so a concurrent commit at the handoff can still wake the worker.
 
+The required authority verdict has one freshness duration shared by the
+dashboard and scheduler. A released wait ends at the earliest original schedule
+boundary, parked lifetime limit, or start of authority renewal. The renewal
+start is measured from the current fenced PASS on PostgreSQL's clock. Reserve
+time for the bounded observer, the control poll that collects its result, and
+fence and publication work. A stale, missing or changed PASS cannot extend a
+park. Control verification owns any in-flight observer and scheduled retry until
+the active scheduler consumes its result. A lease release may reap quiescent
+helpers. Cancellation before a financial callback remains a separate operation.
+
 The initial implementation uses a bounded database observation every six
 seconds while parked. It samples control, full bounded control event versions,
 the exact current cycle lineage, global conflicting cycles and in-flight
@@ -79,9 +89,17 @@ the canonical table. The PAPER read revision continues to advance so dashboard
 publication and native receipts observe the new valuation. A separate guarded
 database counter records the subset of PAPER increments caused by positive,
 finite, equity-only appends to the same account on the same New York date,
-within ten minutes of the prior observation. The account trigger classifies the
-change under the PAPER revision row lock and records both increments in the same
-transaction. Changes to cash, buying power, account status, account identity,
+within ten minutes of the prior observation. A deferred account insert trigger
+classifies the publication under the PAPER revision row lock. It compares with
+the latest other observation, so a writer that overlaps an intervening status or
+balance change cannot publish a stale no-op decision. Appending evidence takes
+no PAPER revision lock. The collector flushes this trigger immediately before
+its existing final publication bracket and before upgrading its account relation
+lock, preserving the transaction's lock order. The account row and any revision
+increments commit together. Evidence from a transaction with an older snapshot
+receives no valuation exemption.
+
+Changes to cash, buying power, account status, account identity,
 or evidence flags still advance PAPER alone. Updates, deletions, truncation and
 clock or session discontinuities receive no valuation credit. Existing exact
 catalog and DDL-epoch checks cover installation and observation. Historical

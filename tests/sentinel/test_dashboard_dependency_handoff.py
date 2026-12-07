@@ -297,8 +297,9 @@ def test_removing_native_lease_match_reuses_released_automation(operational,monk
 
 
 def test_expired_parked_progress_withdraws_only_the_paper_display_term(operational):
-    from tests.sentinel.test_automation_store import identity
+    from sentinel.authority.verdict_timing import renewal_age
     from sentinel.automation import store
+    from tests.sentinel.test_automation_store import identity
 
     c, _, _ = operational
     binding = identity().model_copy(update={'broker': 'alpaca'})
@@ -310,8 +311,16 @@ def test_expired_parked_progress_withdraws_only_the_paper_display_term(operation
         control_generation=permit.control_generation)
     store.register_instance(c, instance_id=permit.holder_id, state='WAITING')
     due = c.execute("SELECT clock_timestamp()+interval '120 seconds'").fetchone()[0]
+    checked_at = store.load_control(c).authority_checked_at
     c.rollback()
-    assert store.park_lease(c, permit=permit, due=due) is not None
+    maximum_age = renewal_age(10)
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at - timedelta(microseconds=1),
+        authority_renewal_age=maximum_age) is None
+    assert store.park_lease(c, permit=permit, due=checked_at + maximum_age + timedelta(microseconds=1),
+        authority_checked_at=checked_at, authority_renewal_age=maximum_age) is None
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at, authority_renewal_age=maximum_age) is not None
     parked = basis(c)
     assert parked['automation_lease'] is None
     term = parked['automation_parked']
