@@ -101,8 +101,8 @@ class Entry:
     size: int
 
     def current(self):
-        return (0 <= time.monotonic() - self.start < SECONDS
-                and 0 <= time.time() - self.wall < SECONDS)
+        return (self.start <= time.monotonic() < self.start + SECONDS
+                and self.wall <= time.time() < self.wall + SECONDS)
 
 
 def read(conn, kind, *, cycle_id=None, project=None):

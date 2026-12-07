@@ -2,8 +2,10 @@
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+import math
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 import zlib
 
 import psycopg
@@ -120,20 +122,27 @@ def test_control_cache_still_compares_current_singleton_and_rejects_history_dama
         control_integrity.validate_control_lineage(conn, control)
 
 
-def test_expiry_clock_reversal_and_large_material_force_full_reads(conn, monkeypatch):
+@pytest.mark.parametrize('clock', ['monotonic', 'wall'])
+def test_expiry_clock_reversal_and_large_material_force_full_reads(conn, monkeypatch, clock):
+    # The rounded deadline minus this start is just under 60 seconds.
+    start = 64.0 - 3 * math.ulp(32.0)
+    clocks = {'monotonic': start, 'wall': start}
+    monkeypatch.setattr(material, 'time', SimpleNamespace(
+        monotonic=lambda: clocks['monotonic'], time=lambda: clocks['wall']))
     calls = []
     def project(rows):
         calls.append(True)
         return rows
     cycle(conn, project=project)
-    proof = next(iter(material._entries.values()))
-    with monkeypatch.context() as patch:
-        patch.setattr(material.time, 'monotonic', lambda: proof.start+material.SECONDS)
-        cycle(conn, project=project)
+    deadline = start + material.SECONDS
+    clocks[clock] = math.nextafter(deadline, -math.inf)
+    cycle(conn, project=project)
+    assert len(calls) == 1
+    clocks[clock] = deadline
+    cycle(conn, project=project)
     assert len(calls) == 2
-    with monkeypatch.context() as patch:
-        patch.setattr(material.time, 'time', lambda: proof.wall-1)
-        cycle(conn, project=project)
+    clocks[clock] = start - 1
+    cycle(conn, project=project)
     assert len(calls) == 3
     monkeypatch.setattr(material, 'MAX_BYTES', 1)
     material._entries.clear()
