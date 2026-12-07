@@ -326,6 +326,7 @@ class Boundary:
                 proof=next(value for value in reversed(self.published) if 'attempt' in value)))
         if "json_build_object" in joined and 'INSERT INTO sentinel_backup_evidence' not in joined:
             return json.dumps({"system_id": SYSTEM, "now": NOW, "timeline": "00000001",
+                               "postmaster_start_us": 1790000000000000,
                                "lsn": "0/D000000", "segment_size": SEGMENT,
                                "callback_tables": True, "publication_tables": True})
         if command[-1].startswith('SELECT EXISTS (SELECT FROM sentinel_automation_lease'):

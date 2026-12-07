@@ -363,9 +363,23 @@ def test_observe_current_succeeds_during_exclusive_writer_without_mutation(media
             *(['--market-at', str(clock)] if market else [])],
             capture_output=True,text=True,timeout=12)
     assert result.returncode == 0,result.stderr
-    expected = {'selected': before, 'market_reserved': True} if market else before
+    reserved, due = retention.market_reservation_observation(clock)
+    expected = ({'selected': before, 'market_reserved': reserved, 'market_observation_until': due}
+                if market else before)
     assert json.loads(result.stdout) == expected
     assert len(media.inventory()) == 72 and not (media.base/retention.JOURNAL).exists()
+
+
+def test_retention_worker_defers_an_expired_market_admission(media):
+    before = media.selected()
+    result = subprocess.run([sys.executable, '-B', '-m', 'sentinel.backup_retention',
+        'retain', '--root', str(media.base.parent), '--system-id', SYSTEM],
+        input=json.dumps({'now': 1, 'market_observation_until': 2}),
+        capture_output=True, text=True, timeout=12)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['maintenance_deferred']
+    assert media.selected() == before
+    assert not (media.base/retention.JOURNAL).exists()
 
 
 def test_periodic_hook_drains_bulk_pipes_and_joins_one_reader(tmp_path):
