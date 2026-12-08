@@ -44,6 +44,7 @@ test('snapshot recovers after suspension, rejects a torn view and keeps the shel
     await page.goto(url);
     await page.evaluate(() => {
       window.originalOverview = document.querySelector('#portfolio-overview');
+      window.originalBrand = document.querySelector('.brand');
       document.querySelector('#system-details').open = true;
     });
     testClock += 5000;
@@ -51,7 +52,8 @@ test('snapshot recovers after suspension, rejects a torn view and keeps the shel
     await expect(page.locator('#operational-state')).toHaveText('Current snapshot 1');
     expect(navigations).toBe(1);
     expect(await page.evaluate(() =>
-      document.querySelector('#portfolio-overview') === window.originalOverview)).toBe(true);
+      document.querySelector('#portfolio-overview') === window.originalOverview &&
+      document.querySelector('.brand') === window.originalBrand)).toBe(true);
     await expect(page.locator('#system-details')).toHaveAttribute('open', '');
 
     await page.evaluate(() => {
@@ -161,7 +163,9 @@ test.describe('Service-worker-controlled dashboard', () => {
       await reopened.goto(url, {waitUntil:'domcontentloaded'});
       await expect(reopened.locator('#launch-status')).toBeVisible();
       const artwork = reopened.locator('.brand img[data-banner-src]');
-      await expect.poll(() => artwork.evaluate(img => img.naturalWidth)).toBe(1086);
+      await expect(reopened.locator('#operational-state')).toBeVisible({timeout:15_000});
+      await expect.poll(() => reopened.evaluate(() =>
+        document.querySelector('.brand img[data-banner-src]')?.naturalWidth), {timeout:10_000}).toBe(1086);
       await expect(reopened.locator('.brand-fallback')).toBeHidden();
       await expect(reopened.locator('#operational-state')).toHaveText('Verified warning 2');
       await expect(artwork).toBeVisible();

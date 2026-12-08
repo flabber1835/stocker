@@ -15,6 +15,12 @@ requested image may replace it. If no image has decoded, keep the named
 fallback. The existing one-retry-per-resource budget applies to each candidate.
 Keep status, freshness and review in the existing text and controls.
 
+Give the header and its device-owned brand stable DOM identities. Browser
+tracing showed the original image loading correctly while a snapshot replaced
+its unkeyed header. The replacement stranded the marquee controller on the
+detached element. The persistent header must match even when the full document
+and the snapshot put different whitespace around it.
+
 The snapshot clock can subtract the whole milliseconds spent inside the current
 HTTP handler from the round trip. This interval lies inside the measured request
 and leaves an upper bound on all unmeasured transport time. Keep the original

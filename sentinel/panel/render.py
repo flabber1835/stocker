@@ -629,8 +629,8 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
         'controller-version': CONTROLLER_VERSION,
         'max-age-seconds': str(document_age),
     }
-    heading = f"""<header>
-  <div class="brand"><img data-banner-src="/static/caesars-status-green.gif" class="unknown-sign" src="/static/caesars-status-green-still.gif" width="1086" height="362" alt="{_esc(page_name)}"><span class="brand-fallback" hidden>{_esc(page_name)}</span></div>
+    heading = f"""<header id="dashboard-header">
+  <div class="brand" id="dashboard-brand"><img data-banner-src="/static/caesars-status-green.gif" class="unknown-sign" src="/static/caesars-status-green-still.gif" width="1086" height="362" alt="{_esc(page_name)}"><span class="brand-fallback" hidden>{_esc(page_name)}</span></div>
   <span id="operational-state" class="state {headline_status}" title="{_esc(operational_headline)}">{_esc(compact_headline)}</span>
   {reason_html}
   <span id="dashboard-heartbeat" class="heartbeat" role="status"
