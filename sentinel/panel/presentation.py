@@ -1559,7 +1559,7 @@ def _with_trading_continuity(panel, health: dict, *, scheduler_waking=False) -> 
             reasons.append('AUTOMATIC_RECOVERY')
         if health['color'] == 'amber' and warning:
             reasons.append('CURRENT_CHECK_DEGRADED')
-        if (panel.operator_review is None or panel.operator_review.status != 'CLEAN'):
+        if (panel.operator_review is None or panel.operator_review.status != 'CLEAN') and health['color'] != 'green':
             reasons.append('REVIEW_REQUIRED')
         if not reasons:
             reasons.append('CURRENT_PATH_READY')
@@ -1630,8 +1630,13 @@ def dashboard_health(panel) -> dict:
         status == 'ok' or status == 'warn' and normal_warning
         for _, status, _, normal_warning in classifications))
     review = panel.operator_review
+    history_only = (panel.local_paper_mode and not panel.is_live_trading
+                    and panel.observation_current and review is not None
+                    and review.status == 'REVIEW' and not review.active and not review.warnings
+                    and 0 < review.reviewed_head < review.head and review.reviewed_at is not None
+                    and _missed_open_witness(panel) is None)
     status = ('fail' if negative
-              else 'ok' if normal and review is not None and review.status == 'CLEAN'
+              else 'ok' if normal and review is not None and (review.status == 'CLEAN' or history_only)
               else 'warn')
     stage = preparation_stage(panel)
     label = ('Needs attention' if negative else 'Healthy'+(' · '+stage if stage else '')

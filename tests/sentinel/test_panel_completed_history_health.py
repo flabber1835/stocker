@@ -70,8 +70,14 @@ def test_post_activation_wait_can_offer_review_without_promoting_paper_authority
     page=post_activation_panel()
     assert presentation.health_facts(page)=={'active':[],'warnings':[]}
     before=public_payload(page)
-    assert before['dashboard_health']['color']=='amber'
-    assert before['dashboard_health']['label'].startswith('Acknowledgement required')
+    assert before['dashboard_health']['color']=='green'
+    assert before['trading_continuity']['reason_codes']==['CURRENT_PATH_READY']
+    assert before['operator_review']['status']=='REVIEW'
+    assert before['operator_review']['reviewed_head'] < before['operator_review']['head']
+    for unresolved in ({'warnings':['backup_restore']}, {'active':['backup_restore'],'status':'FAILED'},
+                       {'status':'UNAVAILABLE'}, {'reviewed_head':0,'reviewed_at':None}):
+        review=page.operator_review.model_copy(update=unresolved)
+        assert presentation.dashboard_health(replace(page,operator_review=review))['color']!='green'
     assert before['operational']=='warn'
     paper=next(row for row in before['rows'] if row['key']=='paper_reconciliation')
     assert paper['status']=='warn' and paper['paper_alignment']=='COMPLETED_WITH_HISTORY'
@@ -405,7 +411,9 @@ def test_original_capability_and_history_boundaries_are_not_retimed():
 
 def test_completed_proof_cannot_automatically_acknowledge_history():
     page=completed_panel();review=page.operator_review.model_copy(update={'head':2,'reviewed_head':1,'status':'REVIEW'})
-    assert presentation.dashboard_health(replace(page,operator_review=review))['color']=='amber'
+    observed=replace(page,operator_review=review)
+    assert presentation.dashboard_health(observed)['color']=='green'
+    assert observed.operator_review.status=='REVIEW' and observed.operator_review.reviewed_head==1
     assert presentation.health_facts(page)=={'active':[],'warnings':[]}
 
 
