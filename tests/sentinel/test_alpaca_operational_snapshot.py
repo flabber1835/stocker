@@ -156,6 +156,29 @@ def alpaca_path(monkeypatch):
     return fake
 
 
+def test_complete_snapshot_matches_across_price_storage_formats(pg, alpaca_path, monkeypatch):
+    from contextlib import contextmanager
+    from sentinel.feed import compact_prices
+
+    snapshots = []
+    for threshold in (4096, 1):
+        monkeypatch.setattr(compact_prices, 'MIN_ROWS', threshold)
+        with contextmanager(conn.__wrapped__)(pg) as db:
+            job = op.enqueue(db, strategy_sha256=digest('test-strategy'),
+                             dependencies_sha256=digest('test-deps'), budget_seconds=240)
+            db.commit()
+            result = op.prepare(db, job)
+            manifest = rolling_store.manifest(db, result['candidate_id'])
+            schemas = db.execute("SELECT DISTINCT manifest->>'schema' FROM sentinel_acquisition_parts "
+                                 "WHERE manifest->>'component' LIKE 'SEP.%'").fetchall()
+            expected = compact_prices.SCHEMA if threshold == 1 else 'sentinel.acquisition-part/2'
+            assert schemas == [(expected,)]
+            assert manifest.bar_count == 600
+            snapshots.append(manifest)
+    assert snapshots[0] == snapshots[1]
+    assert snapshots[0].snapshot_id == snapshots[1].snapshot_id
+
+
 def test_alpaca_snapshot_publishes_and_reads_only_native_endpoints(conn, alpaca_path, monkeypatch):
     from sentinel.core.rolling_inputs import readiness_inputs
     from sentinel.feed import progress, archive_tables, snapshot_export

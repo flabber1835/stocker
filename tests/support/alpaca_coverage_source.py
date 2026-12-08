@@ -111,10 +111,38 @@ def prior_parity_repair(module, raw):
     return _prior_parity_repair(module, raw, _root_cause_fixture()[module])
 
 
+def before_compact_prices(module, raw):
+    """Reconstruct only the two exact installed files used by historical proofs."""
+    name = module.removeprefix('sentinel.feed.')
+    if name not in ('rolling_builder', 'acquisition_parts'):
+        return raw
+    fixture = Path(__file__).with_name('pre-compact-price-readers.json').read_bytes()
+    assert _sha(fixture) == '46490904f1dcfa44261d880b77e35cb62da01172e741a9b81091a2d580f2c440'
+    change = json.loads(fixture)['files'][name]
+    if _sha(raw) != change['after']:
+        return raw
+    lines = raw.splitlines(keepends=True)
+    for start, end, old in reversed(change['reverse']):
+        lines[start:end] = [old.encode()]
+    prior = b''.join(lines)
+    assert _sha(prior) == change['before']
+    return prior
+
+
+def historical_price_storage(monkeypatch):
+    from sentinel.feed import acquisition_parts
+    target = Path(acquisition_parts.__file__).resolve()
+    read = Path.read_bytes
+    prior = before_compact_prices('sentinel.feed.acquisition_parts', read(target))
+    assert _sha(prior) == '77cfd5200689d7e554b4c4fc14fda37a8a9a9236fa7692d0c5d014f78e006862'
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: prior if path == target else read(path))
+
+
 def prior_root_cause(module, raw):
     """Select the exact pre-PR economic source without changing older fixtures."""
     if module not in ROOT_CAUSE_CHANGED_COMPILERS:
         return raw
+    raw = before_compact_prices(module, raw)
     record = _root_cause_fixture()[module]
     if _sha(raw) == record['before_sha256']:
         return raw
