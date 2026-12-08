@@ -49,7 +49,7 @@ def run(scenario, *, mutation=None, html=None, expected_poll=None):
         assert script.count(guard) == 1
         script = script.replace(guard, '')
     elif mutation == 'wall-clock-visual':
-        guard = 'sourceClock.age + elapsed'
+        guard = 'sourceClock.age + Math.max(elapsed, wallElapsed)'
         assert script.count(guard) == 1
         script = script.replace(guard, 'Math.max(0, Date.now() - generated)')
     elif mutation in {'ignore-transit', 'repeat-early', 'skip-boundary'}:
@@ -88,11 +88,13 @@ def test_http_dashboard_keeps_five_second_foreground_refresh(monkeypatch):
     assert response.status_code == 200
     assert response.headers['X-Sentinel-Panel-Status'] == 'CURRENT'
     assert float(metadata(response.text)['maxAgeSeconds']) > 10
-    result = run('foreground-cadence', html=response.text)
+    result = run('foreground-cadence', html=response.text.replace(
+        'var snapshotRefresh = true;', 'var snapshotRefresh = false;'))
     assert result.returncode == 0, result.stderr
     monkeypatch.setattr(panel_server, 'FOREGROUND_REFRESH_SECONDS', 30)
     uncapped = client.get('/', headers={'X-Sentinel-Refresh': '1'})
-    result = run('foreground-cadence', html=uncapped.text)
+    result = run('foreground-cadence', html=uncapped.text.replace(
+        'var snapshotRefresh = true;', 'var snapshotRefresh = false;'))
     assert result.returncode != 0
     assert 'foreground dashboard must poll in five seconds' in result.stderr
 

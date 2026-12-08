@@ -42,7 +42,7 @@ function makeDocument(meta){
  const body=new Element('body',Object.fromEntries(Object.entries(meta).map(([key,value])=>['data-'+key.replace(/[A-Z]/g,c=>'-'+c.toLowerCase()),String(value)])));
  const wrap=body.append(new Element('div',{class:'wrap'}));
  const badge=wrap.append(new Element('span',{id:'operational-state',class:'state ok'}));badge.textContent='Healthy';
- const heart=wrap.append(new Element('span',{id:'dashboard-heartbeat'}));heart.textContent='DASHBOARD HEARTBEAT · UPDATED 0s AGO';
+ const heart=wrap.append(new Element('span',{id:'dashboard-heartbeat'}));heart.textContent='DASHBOARD HEARTBEAT Â· UPDATED 0s AGO';
  wrap.append(new Element('details',{'data-detail-key':'orders'}));
  const style=new Element('style');style.textContent='stable stylesheet';
  return {body,title:'Fixture',querySelector:selector=>selector==='.wrap'?wrap:selector==='head style'?style:null,getElementById:id=>find(body,id)};
@@ -147,7 +147,7 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
  }else if(input.scenario==='monotonic-visual'){
   setClock(3000,3000);ageTick();assert(document.getElementById('dashboard-heartbeat').textContent.includes('UPDATED 3s'));
   setClock(1000,4000);ageTick();assert(document.getElementById('dashboard-heartbeat').textContent.includes('UPDATED 4s'),'visual elapsed progression must use monotonic time');
-  setClock(30000,5000);ageTick();assert(!classes.has('expired-status'),'a wall-clock jump cannot withdraw a current observation');
+  setClock(30000,5000);ageTick();assert(classes.has('expired-status'),'wall time must retire proof when a suspended monotonic clock lags');
   setClock(30001,30001);ageTick();assert(classes.has('expired-status'),'the elapsed evidence deadline still withdraws currentness');
  }else if(input.scenario==='owned-heartbeat'){
   await advance(13000);heartbeatWrites.length=0;await accept(8,1900);
