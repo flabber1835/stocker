@@ -98,3 +98,25 @@ def rows(part_id, manifest, data):
     except (KeyError, TypeError, ValueError, zlib.error, binascii.Error) as exc:
         raise PartCorrupt('invalid compact price content: ' + part_id) from exc
 
+
+def copy_expected_keys(conn, job_id, selected, retained):
+    """Read immutable provider parts independently of candidate bar production."""
+    from sentinel.feed.acquisition_parts import PartCorrupt
+
+    bindings = conn.execute(
+        "SELECT b.part_id,b.component FROM sentinel_acquisition_bindings b "
+        "JOIN sentinel_acquisition_parts a USING(part_id) WHERE b.job_id=%s "
+        "AND b.component LIKE 'SEP.%%' AND a.manifest->>'schema'=%s ORDER BY b.component",
+        (job_id, SCHEMA)).fetchall()
+    for part_id, component in bindings:
+        part = conn.execute("SELECT manifest,canonical_reference FROM sentinel_acquisition_parts "
+                            "WHERE part_id=%s", (part_id,)).fetchone()
+        if part is None or part[0].get('component') != component:
+            raise PartCorrupt('missing or mismatched expected-key source: ' + part_id)
+        manifest, encoded = part
+        data = document(part_id, manifest, encoded)
+        with conn.cursor() as cur, cur.copy("COPY alpaca_expected_keys(session,security_id) FROM STDIN") as copy:
+            for _, session, ticker, _ in rows(part_id, manifest, data):
+                if ticker in retained and session.isoformat() >= retained[ticker]:
+                    copy.write_row((session, selected[ticker]['asset_id']))
+

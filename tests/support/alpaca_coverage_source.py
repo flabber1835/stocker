@@ -117,7 +117,7 @@ def before_compact_prices(module, raw):
     if name not in ('rolling_builder', 'acquisition_parts'):
         return raw
     fixture = Path(__file__).with_name('pre-compact-price-readers.json').read_bytes()
-    assert _sha(fixture) == '46490904f1dcfa44261d880b77e35cb62da01172e741a9b81091a2d580f2c440'
+    assert _sha(fixture) == 'c832ed7041543d2742c18eee0a340d8e936ce1aaf3127bf45bcdbf1d1e02a1e0'
     change = json.loads(fixture)['files'][name]
     if _sha(raw) != change['after']:
         return raw

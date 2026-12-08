@@ -95,6 +95,12 @@ digest, private PostgreSQL round trips and ordered price commitments before
 selecting this local release. An unknown reader or dependency must fail the
 equivalence check.
 
+Generate the final independent expected-key table from retained provider
+observations for both formats. For framed months, read and authenticate each
+bound reference before opening a COPY into the temporary expected-key table.
+Apply the admitted instrument and start-date filters to its provider keys.
+The candidate bar writer and the validation pass keep separate traversals.
+
 Separate discretionary tooling from the running application and database.
 Use an independently budgeted tooling slice for bounded private test
 containers and diagnostic readers. Preserve the existing admission reserve,

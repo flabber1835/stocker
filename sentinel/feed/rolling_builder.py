@@ -345,6 +345,8 @@ def build_alpaca(conn, lease, request, source):
                     "JOIN alpaca_retained a ON a.ticker=p.ticker "
                     "WHERE b.job_id=%s AND b.component LIKE 'SEP.%%' "
                     "AND p.session>=a.first_session", (lease.job_id,))
+    from sentinel.feed import compact_prices
+    compact_prices.copy_expected_keys(conn, lease.job_id, selected, retained)
     from sentinel.feed import store
     with store.streaming_cursor(conn,
             'SELECT session,security_id FROM alpaca_expected_keys ORDER BY session,security_id COLLATE "C"',

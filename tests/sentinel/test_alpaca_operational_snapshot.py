@@ -179,6 +179,19 @@ def test_complete_snapshot_matches_across_price_storage_formats(pg, alpaca_path,
     assert snapshots[0].snapshot_id == snapshots[1].snapshot_id
 
 
+def test_compact_publication_refuses_missing_expected_keys(conn, alpaca_path, monkeypatch):
+    from sentinel.feed import compact_prices
+
+    monkeypatch.setattr(compact_prices, 'MIN_ROWS', 1)
+    monkeypatch.setattr(compact_prices, 'copy_expected_keys', lambda *args: None)
+    job = op.enqueue(conn, strategy_sha256=digest('test-strategy'),
+                     dependencies_sha256=digest('test-deps'), budget_seconds=240)
+    conn.commit()
+    with pytest.raises(rolling_store.SnapshotStorageRefused, match='independent expected key set'):
+        op.prepare(conn, job)
+    assert conn.execute("SELECT count(*) FROM sentinel_operational_snapshots").fetchone() == (0,)
+
+
 def test_alpaca_snapshot_publishes_and_reads_only_native_endpoints(conn, alpaca_path, monkeypatch):
     from sentinel.core.rolling_inputs import readiness_inputs
     from sentinel.feed import progress, archive_tables, snapshot_export
