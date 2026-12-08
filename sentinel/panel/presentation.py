@@ -1631,7 +1631,10 @@ def dashboard_health(panel) -> dict:
         for _, status, _, normal_warning in classifications))
     review = panel.operator_review
     history_only = (panel.local_paper_mode and not panel.is_live_trading
-                    and panel.observation_current and review is not None
+                    and (panel.observation_current or (display_current(panel)
+                         and not panel.observation_retained
+                         and panel.observation_changed_scopes == ('PAPER',)))
+                    and review is not None
                     and review.status == 'REVIEW' and not review.active and not review.warnings
                     and 0 < review.reviewed_head < review.head and review.reviewed_at is not None
                     and _missed_open_witness(panel) is None)

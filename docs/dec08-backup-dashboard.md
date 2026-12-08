@@ -44,3 +44,11 @@ the successor. Coalesce simultaneous waits and accept only a fully current
 strict observation. All other failures take the immediate reporting path.
 The browser routes continue serving independently. Account only once for work
 already performed inside the HTML request when checking its original deadline.
+
+Live verification also reproduced a changed PAPER valuation with a pending
+historical review and no current warnings. Use the authenticated review and
+current conditions to decide whether to await the next publication. A review
+label alone cannot distinguish this case. Under an independently revalidated
+PAPER display, historical review has the same presentation as on the strict
+snapshot. Partial displays can await publication with their existing expiry;
+only a genuinely current read can produce successful machine readiness.

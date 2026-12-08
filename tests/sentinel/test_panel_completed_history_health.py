@@ -131,21 +131,24 @@ def test_post_activation_valuation_handoff_preserves_only_proven_human_health(fa
 
 
 @pytest.mark.parametrize('recovered', [True, False])
-def test_strict_health_waits_for_a_current_paper_successor(monkeypatch, recovered):
+@pytest.mark.parametrize('review_status', ['CLEAN', 'REVIEW'])
+def test_strict_health_waits_for_a_current_paper_successor(monkeypatch, recovered, review_status):
     from sentinel.panel import app, delivery
     page = post_activation_panel()
-    clean = page.operator_review.model_copy(update={'status':'CLEAN', 'head':3, 'reviewed_head':3})
+    clean = page.operator_review.model_copy(update={'status':review_status, 'head':3,
+        'reviewed_head':3 if review_status == 'CLEAN' else 2, 'reviewed_at':NOW})
     current = replace(page, operator_review=clean)
     handoff = replace(current, observation_current=False, observation_changed_scopes=('PAPER',),
         observation_revalidated_keys=('paper_reconciliation',), observation_display_current=True,
         observation_display_keys=delivery.display_keys(current), observation_valid_until=NOW + timedelta(seconds=10))
-    reads = iter([handoff, current] if recovered else [handoff]*4)
+    assert presentation.dashboard_health(handoff)['color'] == 'green'
+    reads = iter([handoff, current] if recovered else [handoff]*5)
     waits = []
     monkeypatch.setattr(app, '_read_panel', lambda: next(reads))
     monkeypatch.setattr(app, 'sleep', waits.append)
     response = app.operational_health()
     assert response.status_code == (200 if recovered else 503)
-    assert waits == ([1] if recovered else [1, 2, 2])
+    assert waits == ([1] if recovered else [1, 2, 2, 3])
 
 
 @pytest.mark.parametrize('scopes', [('SHADOW',), ('SHADOW', 'PAPER')])

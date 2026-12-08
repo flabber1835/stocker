@@ -455,11 +455,15 @@ def health() -> dict:
 
 def _paper_handoff(p):
     review = p.operator_review
-    return (p.local_paper_mode and not p.is_live_trading and not p.observation_current
-            and p.observation_changed_scopes == ('PAPER',) and delivery.display_current(p)
-            and not p.observation_retained and not p.source_errors and review is not None
-            and not review.active and not review.warnings and p.observation_valid_until is not None
-            and dashboard_health(p)['color'] == 'green')
+    if (not p.local_paper_mode or p.is_live_trading or p.observation_current
+            or p.observation_changed_scopes != ('PAPER',) or p.observation_retained
+            or p.source_errors or review is None or review.status not in {'CLEAN','REVIEW'}
+            or review.active or review.warnings or p.observation_valid_until is None):
+        return False
+    health = dashboard_health(p)
+    return (not health['active_conditions'] and not health['review_conditions']
+            and health['color'] != 'red' and not health['trading_continuity']['blocking_keys']
+            and not health['trading_continuity']['warning_keys'])
 
 
 def _health_observation():
@@ -469,7 +473,7 @@ def _health_observation():
     configuration = _config()
     def await_publication():
         current = panel
-        for delay in (1, 2, 2):
+        for delay in (1, 2, 2, 3):
             if (current.observation_valid_until - current.now).total_seconds() <= delay:
                 break
             sleep(delay)
