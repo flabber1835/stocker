@@ -98,6 +98,13 @@ output order for both equity and benchmark callers.
 Bind the reviewed matcher module's exact bytes to the installed predecessor's
 economic contribution. Any other source bytes retain their own identity.
 
+For the backed PAPER matcher rollout, include the complete
+`tests/scripts/test_sentinel_maintenance_reader_handover.py` suite in the
+application qualification before building the image. The application receipt
+pins that report's digest. When the reader tool runs from the same commit,
+the handoff verifies the suite against that same report. Verify the reader
+receipt as well as the six application containers after activation.
+
 Preserve the installed economic identity only for the exact reviewed price
 reader and its storage dependencies. Pin those source bytes independently of
 the complete release inventory. Require the installed predecessor's economic
