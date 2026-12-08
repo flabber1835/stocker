@@ -635,7 +635,7 @@ def run(*, stopped=None):
                     and time.monotonic() < owner['deadline'])
         from functools import partial
         from sentinel import supervisor_io
-        from sentinel.feed.shadow_readiness_memo import ReadinessMemo
+        from sentinel.panel.price_scrub import VerifierReadinessMemo
         from sentinel.panel.mirror_history import ClassificationMemo
         try:
             paper_observer = partial(diagnosed_observe, history_memo=ClassificationMemo())
@@ -643,7 +643,7 @@ def run(*, stopped=None):
             paper_observer = diagnosed_observe
         try:
             from sentinel.shadow_status_material import StatusMaterialMemo
-            shadow_observer = partial(diagnosed_observe, readiness_memo=ReadinessMemo(),
+            shadow_observer = partial(diagnosed_observe, readiness_memo=VerifierReadinessMemo(),
                                       checkpoint_memo=StatusMaterialMemo())
         except (OSError, MemoryError):
             shadow_observer = diagnosed_observe
