@@ -442,8 +442,11 @@ def test_collector_keeps_account_fill_priority_and_issuer_deadline_and_failure_i
     def runner(operation,*args,**kwargs):
         calls.append((operation,args,kwargs))
         if args==('ISSUER',):
-            stop.set();raise TimeoutError('private response '+EMAIL)
-    monkeypatch.setattr(collector.supervisor_io,'report',messages.append)
+            raise TimeoutError('private response '+EMAIL)
+    def report(message):
+        messages.append(message)
+        stop.set()
+    monkeypatch.setattr(collector.supervisor_io,'report',report)
     assert collector.run(stopped=stop,runner=runner)==0
     assert [args[0] for operation,args,_ in calls]==['FILL','ACCOUNT','ISSUER']
     assert calls[-1][2]=={'timeout':15,'start_method':'spawn'}

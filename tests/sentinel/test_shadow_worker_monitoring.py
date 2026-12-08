@@ -213,7 +213,7 @@ def test_browser_document_cannot_outlive_original_worker_proof(state, monkeypatc
         # Polling remains bounded even when the original proof expires sooner.
         # The independent negative-authority timer withdraws that document.
         assert 'Math.min(maximumRefreshMs, Math.max(5000, Math.floor(value / 2000) * 1000))' in late
-        assert 'refreshTimer = setTimeout(function(){ checkAge(); refreshDocument(); }, refreshDelayMs);' in late
+        assert 'Math.ceil(ordinaryDue - performance.now())' in late
         assert 'ageTimer = setTimeout(function heartbeatTick(){ checkAge(); armHeartbeat(); }, delay);' in late
     expired = model.Panel(rows=[worker], now=NOW+timedelta(seconds=61))
     assert expired.operational == model.FAIL

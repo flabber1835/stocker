@@ -91,13 +91,19 @@ def test_collector_uses_separate_bounded_calls_and_never_needs_push_key(monkeypa
     monkeypatch.delenv(CONTACT_ENV, raising=False)
     monkeypatch.delenv('SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY',raising=False)
     stop = Event()
-    monkeypatch.setattr(stop, "wait", lambda _seconds: stop.set())
+    fill_started = Event()
     calls = []
 
     def runner(operation,*args,**kwargs):
+        if operation is collector.collect_once and args == ('ACCOUNT',):
+            assert fill_started.wait(5), 'independent fill lane did not start'
         calls.append((operation,args,kwargs))
+        if operation is collector.collect_once and args == ('FILL', 0):
+            fill_started.set()
         if operation is collector.collect_once and args == ('ACCOUNT',):
             raise TimeoutError('private stalled provider')
+        if operation is collector.record_stall:
+            stop.set()
 
     monkeypatch.setattr(collector.supervisor_io,'report',lambda *args:None)
     assert collector.run(stopped=stop,runner=runner)==0
