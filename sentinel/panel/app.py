@@ -20,7 +20,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
-from time import monotonic_ns, time_ns
+from time import monotonic_ns, sleep, time_ns
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -68,6 +68,7 @@ app = FastAPI(title="Caesar's Palace", docs_url=None, redoc_url=None,
 app.include_router(push_enrollment_router)
 _STATIC_DIR = Path(__file__).with_name("static")
 _PANEL_BUILDS = singleflight.Builds()
+_HEALTH_HANDOFFS = singleflight.Builds()
 
 
 def _progress_headers(phase):
@@ -261,6 +262,7 @@ def _config() -> tuple[Path, str]:
 @app.get("/", response_class=HTMLResponse)
 @_one_panel_build
 def panel(request: Request = None) -> HTMLResponse:
+    started = monotonic_ns()
     state_dir, dsn = _config()
     p = _read_panel()
     compact = (request is not None and request.headers.get('x-sentinel-refresh') == '1'
@@ -276,6 +278,7 @@ def panel(request: Request = None) -> HTMLResponse:
         'X-Sentinel-Panel-Status': 'CURRENT' if delivery.display_current(p) else 'PARTIAL',
     }))
     response.headers['X-Sentinel-Server-Time'] = str(time_ns() // 1_000_000)
+    response.headers['X-Sentinel-Server-Work-Ms'] = str((monotonic_ns() - started) // 1_000_000)
     return response
 
 
@@ -450,11 +453,41 @@ def health() -> dict:
     return {"status": "ready", "service": "sentinel-panel"}
 
 
+def _paper_handoff(p):
+    review = p.operator_review
+    return (p.local_paper_mode and not p.is_live_trading and not p.observation_current
+            and p.observation_changed_scopes == ('PAPER',) and delivery.display_current(p)
+            and not p.observation_retained and not p.source_errors and review is not None
+            and not review.active and not review.warnings and p.observation_valid_until is not None
+            and dashboard_health(p)['color'] == 'green')
+
+
+def _health_observation():
+    panel = _read_panel()
+    if not _paper_handoff(panel):
+        return panel
+    configuration = _config()
+    def await_publication():
+        current = panel
+        for delay in (1, 2, 2):
+            if (current.observation_valid_until - current.now).total_seconds() <= delay:
+                break
+            sleep(delay)
+            current = _read_panel()
+            if not _paper_handoff(current):
+                break
+        return current
+    result = _HEALTH_HANDOFFS.read(configuration, await_publication)
+    if _config() != configuration:
+        raise singleflight.BuildUnavailable('dashboard configuration changed during health read')
+    return result
+
+
 @app.get("/operational-health")
 @_one_panel_build
 def operational_health() -> JSONResponse:
     """The same continuity verdict shown on the panel, with strict diagnostics."""
-    p = _read_panel()
+    p = _health_observation()
     health = dashboard_health(p)
     continuity = health['trading_continuity']
     reported = (continuity if p.observation_current or continuity['color'] == 'red' else {

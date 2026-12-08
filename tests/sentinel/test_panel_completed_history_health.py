@@ -130,6 +130,24 @@ def test_post_activation_valuation_handoff_preserves_only_proven_human_health(fa
         assert payload['dashboard_health']['review_conditions'] == []
 
 
+@pytest.mark.parametrize('recovered', [True, False])
+def test_strict_health_waits_for_a_current_paper_successor(monkeypatch, recovered):
+    from sentinel.panel import app, delivery
+    page = post_activation_panel()
+    clean = page.operator_review.model_copy(update={'status':'CLEAN', 'head':3, 'reviewed_head':3})
+    current = replace(page, operator_review=clean)
+    handoff = replace(current, observation_current=False, observation_changed_scopes=('PAPER',),
+        observation_revalidated_keys=('paper_reconciliation',), observation_display_current=True,
+        observation_display_keys=delivery.display_keys(current), observation_valid_until=NOW + timedelta(seconds=10))
+    reads = iter([handoff, current] if recovered else [handoff]*4)
+    waits = []
+    monkeypatch.setattr(app, '_read_panel', lambda: next(reads))
+    monkeypatch.setattr(app, 'sleep', waits.append)
+    response = app.operational_health()
+    assert response.status_code == (200 if recovered else 503)
+    assert waits == ([1] if recovered else [1, 2, 2])
+
+
 @pytest.mark.parametrize('scopes', [('SHADOW',), ('SHADOW', 'PAPER')])
 def test_completed_run_stays_visible_during_full_shadow_receipt_renewal(scopes, monkeypatch):
     from sentinel.panel import app, delivery, serialization

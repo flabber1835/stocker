@@ -6,6 +6,71 @@ import json
 
 MAX_DOCUMENT_AGE_SECONDS = 45
 
+# Only bounded text crosses a browser restart. A saved overview has no scripts,
+# controls, health color, relative clock or reusable verification metadata.
+REOPEN_SCRIPT = r"""
+const overviewStorageKey = 'sentinel.paper.overview.v1';
+function savedOverview() {
+  try {
+    const raw = localStorage.getItem(overviewStorageKey);
+    if (!raw || raw.length > 16384) return null;
+    const value = JSON.parse(raw);
+    if (!value || typeof value.at !== 'string' || !Number.isFinite(Date.parse(value.at)) ||
+        !Array.isArray(value.cards) || !value.cards.length || value.cards.length > 4) return null;
+    return value.cards.every(card => Array.isArray(card) && card.length > 0 && card.length <= 10 &&
+      card.every(line => typeof line === 'string' && line.length <= 320)) ? value : null;
+  } catch (_) { return null; }
+}
+function rememberOverview() {
+  try {
+    const body = document.body.dataset;
+    if (body.observationCurrent !== 'true' || body.refreshPending !== 'false') return;
+    const at = body.generatedAt;
+    if (!Number.isFinite(Date.parse(at))) return;
+    const cards = [];
+    for (const section of document.querySelectorAll('#portfolio-overview .overview-card[data-current="true"]')) {
+      const heading = section.querySelector('h2');
+      if (!heading) continue;
+      const lines = [heading.textContent.trim().slice(0,320)];
+      const fields = section.querySelectorAll('.plan-schedule strong:not(#market-open-countdown), .plan-legs li, .account-stats > div, .slot-counts span, .overview-unavailable');
+      for (const field of Array.from(fields).slice(0,8)) {
+        const line = Array.from(field.childNodes, n => n.textContent.trim()).filter(Boolean).join(' ');
+        if (line) lines.push(line.slice(0,320));
+      }
+      const stamp = section.querySelector('.overview-evidence');
+      if (stamp) lines.push(stamp.textContent.trim().slice(0,320));
+      cards.push(lines);
+      if (cards.length === 4) break;
+    }
+    if (!cards.length) return;
+    const prior = savedOverview();
+    if (prior && Date.parse(prior.at) > Date.parse(at)) return;
+    localStorage.setItem(overviewStorageKey,JSON.stringify({at:at,cards:cards}));
+  } catch (_) { /* Storage is optional on a private or full device. */ }
+}
+function paintSavedOverview() {
+  const value = savedOverview();
+  if (!value) return;
+  const preview = document.getElementById('launch-overview');
+  const fragment = document.createDocumentFragment();
+  for (const [title,...lines] of value.cards) {
+    const card = document.createElement('section');
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    card.append(heading);
+    for (const line of lines) {
+      const p = document.createElement('p');
+      p.textContent = line;
+      card.append(p);
+    }
+    fragment.append(card);
+  }
+  document.getElementById('launch-stamp').textContent =
+    'Last known · Last updated ' + new Date(value.at).toLocaleString();
+  preview.replaceChildren(fragment);
+}
+""".strip()
+
 REQUEST_DEADLINE_SCRIPT = r"""
 function dashboardDeadline(controller, operation) {
   var timer;
@@ -110,6 +175,10 @@ function currentDocument(html, status, response, started) {
   var serverTime = /^\d{13}$/.test(stamp || "") ? Number(stamp) :
     Date.parse(response.headers.get("Date")) + 999;
   var roundTrip = tick - started;
+  var work = response.headers.get('X-Sentinel-Server-Work-Ms');
+  if (/^\d{1,5}$/.test(work || '') && Number(work) <= roundTrip) {
+    roundTrip -= Number(work);
+  }
   var nextAge = serverTime + roundTrip - generation;
   var nextBudget = Number(next.body.dataset.maxAgeSeconds) * 1000;
   if (!next.getElementById("operational-state") ||
@@ -193,10 +262,6 @@ function currentDashboardSnapshot(raw, status, response, started, controller) {
     value.errors + value.overview + value.details + '</div></body>';
   // The whole measured handler interval lies inside this request. Charging it
   // again would count server work twice against the original evidence clock.
-  var work = response.headers.get('X-Sentinel-Server-Work-Ms');
-  if (/^\d{1,5}$/.test(work || '') && Number(work) <= performance.now() - started) {
-    started += Number(work);
-  }
   var next = currentDocument(html, status, response, started);
   var wrap = next.querySelector(".wrap");
   if (!wrap || !wrap.querySelector("header #operational-state") ||
@@ -224,16 +289,23 @@ body[data-link="offline"] section,body[data-link="connection"] section{border-co
 body[data-link="offline"] #launch-status,body[data-link="connection"] #launch-status{color:#c2b7c8}
 button,a{color:#f7d78c}button{font:inherit;padding:10px 20px;border:1px solid #756b7b;border-radius:10px;background:transparent}
 button:disabled{opacity:.6}
+#launch-overview section{border:1px solid #756b7b;background:#282031;margin:14px 0}
+#launch-overview h2{font:1.25rem Georgia,serif;color:#ebd8ae;margin:0}
+#launch-overview p{margin:.45em 0}
 </style></head><body data-panel-launch="true"><main>
 <h1>Caesar's Palace</h1><section aria-live="polite">
 <strong id="launch-status">Connecting to current status…</strong>
 <p id="launch-detail">Current system health has not been checked yet.</p>
 <button id="launch-retry" type="button">Retry</button>
 <noscript><p>JavaScript is disabled. <a href="/?document=1">Open the read-only status page</a>.</p></noscript>
-</section></main><script>
+</section><p id="launch-stamp">Waiting for the first verified update.</p>
+<div id="launch-overview"><section><h2>Next trading plan</h2></section>
+<section><h2>Recorded paper account</h2></section></div></main><script>
 (function(){
   "use strict";
   __CURRENT_DOCUMENT_SCRIPT__
+  __REOPEN_SCRIPT__
+  paintSavedOverview();
   var requests = dashboardRequests();
   var away = false;
   var retryDelay = 5000;
@@ -317,7 +389,7 @@ button:disabled{opacity:.6}
   // Commit a painted neutral document before beginning the status round trip.
   requestAnimationFrame(function(){ requestAnimationFrame(load); });
 })();
-</script></body></html>""".replace('__CURRENT_DOCUMENT_SCRIPT__', CURRENT_DOCUMENT_SCRIPT)
+</script></body></html>""".replace('__CURRENT_DOCUMENT_SCRIPT__', CURRENT_DOCUMENT_SCRIPT).replace('__REOPEN_SCRIPT__', REOPEN_SCRIPT)
 
 
 MANIFEST = {

@@ -4,7 +4,7 @@ const http=require('node:http');
 const assert=require('node:assert/strict');
 const {panelAssets,servePanelAsset}=require('./panel-assets.cjs');
 
-async function fixture(request,{workerOnly=false,legacyWorker=false,partial=false,externalStyle=false}={}) {
+async function fixture(request,{workerOnly=false,legacyWorker=false,partial=false,externalStyle=false,preview=false}={}) {
   let source=await (await request.get('/service-worker.js')).text();
   const match=source.match(/^const LAUNCH_DOCUMENT = (.+);$/m);
   expect(match,'shipped worker must expose only its static launch document').not.toBeNull();
@@ -15,6 +15,9 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
     expect(source).not.toBe(current);
   }
   let template=await (await request.get('/?document=1')).text();
+  if(preview) {
+    template=template.replace('<div id="portfolio-overview">','<div id="portfolio-overview"><section class="overview-card" data-current="true"><h2>Recorded paper account</h2><div class="account-stats"><div><span>Cash</span><strong>$321.00</strong></div></div><p class="overview-evidence">Account snapshot: test date</p></section>');
+  }
   if(externalStyle) {
     const inline=/<style id="dashboard-stylesheet" data-source-href="([^"]+)">[\s\S]*?<\/style>/;
     expect(template).toMatch(inline);
@@ -62,6 +65,8 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
   server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   return {url:`http://127.0.0.1:${server.address().port}/`,requests,
+    hold(){held=true;},
+    interrupt(){for(const response of pending) response.destroy();pending.clear();},
     release(){held=false;for(const response of pending) current(response);pending.clear();},
     async close(){for(const response of pending)response.destroy();
       const stopped=new Promise(resolve=>server.close(resolve));
@@ -178,6 +183,35 @@ test.describe('First document before current evidence',()=>{
 test.describe('Installed worker launch',()=>{
   test.skip(({browserName})=>browserName!=='chromium');
   test.use({serviceWorkers:'allow'});
+  test('saved overview survives stalled, interrupted and offline reopen until fresh data arrives',async({context,page,request})=>{
+    const f=await fixture(request,{workerOnly:true,preview:true});
+    try {
+      await page.goto(f.url+'install');
+      await expect.poll(()=>page.evaluate(()=>Boolean(navigator.serviceWorker.controller))).toBe(true);
+      await page.goto(f.url);
+      await expect(page.locator('#launch-stamp')).toContainText('first verified update');
+      await expect(page.locator('#launch-overview h2')).toHaveCount(2);
+      f.release();
+      await expect.poll(()=>page.evaluate(()=>localStorage.getItem('sentinel.paper.overview.v1'))).toContain('$321.00');
+      f.hold();
+      await page.reload({waitUntil:'domcontentloaded'});
+      await expect(page.locator('#launch-overview')).toContainText('Cash $321.00');
+      await expect(page.locator('#launch-stamp')).toContainText('Last known · Last updated');
+      await expect(page.locator('#operational-state')).toHaveCount(0);
+      await expect.poll(()=>f.requests.filter(r=>!r.navigation).length).toBeGreaterThanOrEqual(2);
+      f.interrupt();
+      await expect(page.locator('#launch-status')).toContainText('CONNECTION DELAYED');
+      await expect(page.locator('#launch-overview')).toContainText('$321.00');
+      await context.setOffline(true);
+      await page.reload({waitUntil:'domcontentloaded'});
+      await expect(page.locator('#launch-status')).toContainText('OFFLINE');
+      await expect(page.locator('#launch-overview')).toContainText('Account snapshot: test date');
+      f.release();
+      await context.setOffline(false);
+      await expect(page.locator('#operational-state')).toBeVisible();
+      await expect(page.locator('#launch-overview')).toHaveCount(0);
+    } finally {await context.setOffline(false);f.release();await page.goto('about:blank');await f.close();}
+  });
   test('a previous network-first worker also receives the fast server launch document',async({page,request})=>{
     const f=await fixture(request,{legacyWorker:true});
     try {

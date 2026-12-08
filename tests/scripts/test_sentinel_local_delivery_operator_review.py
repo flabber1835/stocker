@@ -7,15 +7,28 @@ import json
 import sys
 import time
 import urllib.request
+import hashlib
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from sentinel.panel import model, operational_snapshot
+from sentinel.panel.pwa import SERVICE_WORKER
 from sentinel.panel.review_model import OperatorReview
 from sentinel.panel.serialization import public_payload
 from tests.scripts.test_sentinel_local_delivery_evidence import checks
 from tests.sentinel.test_panel_historical_mirror_schedule import healthy_history_panel
+
+
+def test_exact_local_launch_worker_transition_preserves_all_other_proof():
+    from sentinel_local_delivery.evidence import same_canonical_proof
+    request = {'handoff_mode':'POST_TRADE', 'predecessor':{'commit':'1b4f2a60a132cbe46063807ecf39b0a12e939e07'}}
+    old = {'service_worker_sha256':'ff65deb2935e07f0652f25013220213a213649a3616243c7aba3e7f41ef34a3a', 'policy':'pinned'}
+    new = {**old, 'service_worker_sha256':hashlib.sha256(SERVICE_WORKER.encode()).hexdigest()}
+    assert same_canonical_proof(request, old, new)
+    assert not same_canonical_proof(request, old, {**new, 'policy':'changed'})
+    assert not same_canonical_proof(request, old, {**new, 'service_worker_sha256':'unknown'})
+    assert not same_canonical_proof({**request, 'handoff_mode':'PRE_OPEN'}, old, new)
 
 
 def keyed(page, key):

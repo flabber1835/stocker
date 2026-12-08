@@ -16,3 +16,31 @@ an outstanding review of historical events alone may coexist with green
 current health. Keep all events, review status and the explicit acknowledgement
 control. Active failures, warnings, missed opening windows, missing review
 evidence and expired observations retain their current presentation rules.
+
+## Reopening the installed dashboard
+
+The service worker paints a local dashboard layout on launch. The page can
+restore one bounded, text-only overview from this browser's origin storage.
+Save the rendered plan, run, account and strategy card summaries after a
+current document or snapshot passes its normal freshness checks. Retain the
+observation time, omit relative countdowns and keep the source dates on the
+cards. The launch view labels every restored value as last known. It has no
+financial controls, acknowledgement token, or current health verdict.
+Empty or unavailable storage gives the same layout with empty placeholders.
+The existing foreground controller takes over once a fresh response arrives.
+
+For the local post-trade handoff, the only approved browser identity change is
+the exact installed worker to the qualified successor worker embedding this
+launch view. Compare both worker hashes and every other canonical proof field.
+The push event handlers, subscriptions and financial authority keep their
+existing identities.
+
+Paired reads reproduced brief strict-health failures while both dashboard
+routes returned current content. A recorded account valuation or an automation
+lease returning to its parked state can commit seconds before the verifier
+publishes the next signed snapshot. For a still-valid display with only PAPER
+changed and no active warning, the health endpoint can briefly wait and read
+the successor. Coalesce simultaneous waits and accept only a fully current
+strict observation. All other failures take the immediate reporting path.
+The browser routes continue serving independently. Account only once for work
+already performed inside the HTML request when checking its original deadline.
