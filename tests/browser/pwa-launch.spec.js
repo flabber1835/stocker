@@ -66,7 +66,13 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   return {url:`http://127.0.0.1:${server.address().port}/`,requests,
     hold(){held=true;},
-    interrupt(){for(const response of pending) response.destroy();pending.clear();},
+    waiting(){return pending.size;},
+    interrupt(){
+      for(const response of pending) {
+        response.writeHead(200,{'Content-Type':'text/html','X-Sentinel-Panel-Status':'CURRENT','Content-Length':'65536'});
+        response.write('<!doctype html>',()=>response.destroy());
+      }
+    },
     release(){held=false;for(const response of pending) current(response);pending.clear();},
     async close(){for(const response of pending)response.destroy();
       const stopped=new Promise(resolve=>server.close(resolve));
@@ -198,7 +204,7 @@ test.describe('Installed worker launch',()=>{
       await expect(page.locator('#launch-overview')).toContainText('Cash $321.00');
       await expect(page.locator('#launch-stamp')).toContainText('Last known · Last updated');
       await expect(page.locator('#operational-state')).toHaveCount(0);
-      await expect.poll(()=>f.requests.filter(r=>!r.navigation).length).toBeGreaterThanOrEqual(2);
+      await expect.poll(()=>f.waiting()).toBeGreaterThan(0);
       f.interrupt();
       await expect(page.locator('#launch-status')).toContainText('CONNECTION DELAYED');
       await expect(page.locator('#launch-overview')).toContainText('$321.00');
