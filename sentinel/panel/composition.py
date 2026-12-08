@@ -248,11 +248,12 @@ def failure(database_url, owner_id, instance, exc):
 
 
 def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None,
-            coherent_display=False):
+            coherent_display=False, connect=None):
     from sentinel.panel import delivery, projection_service as producer, readiness_handoff, segment_disclosure, sources
     from sentinel.panel.serialization import preflight
     started_at = datetime.now(timezone.utc)
-    context,subjects,basis = producer._display_coordinates(database_url)
+    coordinates = {'connect': connect} if connect is not None else {}
+    context,subjects,basis = producer._display_coordinates(database_url, **coordinates)
     panel = segment_disclosure.disclose(sources.build_panel(state_dir=Path(state_dir),
         database_url=database_url,shadow_observer=shadow_observer,
         **({'coherent_display': True} if coherent_display else {})),database_url)
@@ -261,7 +262,7 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
         memo=candidate_memo if candidate_memo is not None else readiness_handoff.CandidateMemo())
     if witness is not None:
         panel = replace(panel, trial_details={**panel.trial_details, 'composition_candidate':witness})
-    if producer._coordinates(database_url) != (context,subjects):
+    if producer._coordinates(database_url, **coordinates) != (context,subjects):
         raise producer.CollectionSuperseded('composition inputs changed')
     preflight(panel)
     raw = snapshots._PANEL.dump_python(panel,mode='json',warnings='error')

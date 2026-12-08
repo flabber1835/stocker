@@ -21,3 +21,22 @@ Serialize the two parent threads' operations on the shared registry of unreaped 
 True publication-only composition depends on explicit owners for supplemental display inputs. The SHADOW and PAPER heads already cover canonical state, plan, command and authority inputs, but they do not own backup progress, alert outbox and subscription outcomes, source acquisition progress or all issuer and runtime diagnostic rows. The existing fast publisher also deliberately samples leader, dispatcher and shadow liveness at their original clocks. Before eliminating the remaining periodic source read, assign each uncovered input a durable change marker or its own dated producer fact, verify the marker in the signed publication fence, and qualify every writer. This phase retains the bounded timer for those inputs.
 
 Qualification measures the actual read count and the property that a canceled read does not prevent later facts. Tests exercise a changed input, failure, or near deadline bypassing the parked renewal lead, and verify the ordinary succession wake remains in place. Qualification and profiling use the installed local image before a PR.
+# Database connections for composition input checks
+
+The composition worker reads its starting coordinates in a fresh read-only
+repeatable-read transaction. It can borrow the idle connection left by its
+previous final check. After building the panel it opens a new connection to
+the selected database and checks the closing coordinates in a new snapshot.
+This preserves resolution of the configured endpoint before publication.
+Both reads roll back before returning. An unsuccessful rollback discards the
+connection. The worker closes its one retained connection on exit. Direct
+one-shot calls continue to open and close their own connections.
+If the server disconnected the borrowed session while idle, the initial
+read can restart once on a new connection inside the worker's original
+deadline. A timeout on a healthy session follows the ordinary failure path.
+
+The dashboard context binds physical database identity, account binding and
+verifier owner. Sample these three inputs in one statement and use the same
+binding checks and canonical encoding as operator review. A missing owner
+keeps its existing null representation. An unbound account still refuses
+the read. This also gives callers using read committed a coherent sample.

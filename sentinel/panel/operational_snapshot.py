@@ -75,18 +75,21 @@ def _canonical(value):
 
 def context(conn, database_url):
     """Bind physical incarnation, exact runtime/configuration and bound account."""
-    physical = conn.execute('SELECT system_identifier::text,current_database(),'
-                            'pg_postmaster_start_time() FROM pg_control_system()').fetchone()
-    _require(physical is not None, 'SNAPSHOT_PHYSICAL_SCOPE_MISSING')
+    row = conn.execute(f"""
+        SELECT s.system_identifier::text,current_database(),pg_postmaster_start_time(),
+               b.deployment_id,b.broker,b.broker_account_id,b.takeover_epoch,b.ownership_state,
+               (SELECT ARRAY[owner_id::text] FROM {schema.OWNER} WHERE id=1)
+        FROM pg_control_system() s LEFT JOIN sentinel_account_binding b ON b.id=1
+        """).fetchone()
+    _require(row is not None, 'SNAPSHOT_PHYSICAL_SCOPE_MISSING')
     environment = {key: os.environ.get(key, '') for key in sorted(read_projection.SUBJECT_ENV)}
     for key in ('ALPACA_BASE_URL', 'SENTINEL_PUBLIC_ORIGIN',
                 'SENTINEL_WEB_PUSH_VAPID_PUBLIC_KEY'):
         environment[key] = os.environ.get(key, '')
     environment['SENTINEL_STATE_DIR'] = os.environ.get('SENTINEL_STATE_DIR', '/var/lib/sentinel')
-    material = {'database': database_url, 'physical': [str(item) for item in physical],
-                'account': review_store.scope(conn), 'environment': environment,
-                'producer': conn.execute(f'SELECT owner_id::text FROM {schema.OWNER} '
-                                         'WHERE id=1').fetchone()}
+    material = {'database': database_url, 'physical': [str(item) for item in row[:3]],
+                'account': review_store.scope_from_binding(row[3:8]), 'environment': environment,
+                'producer': row[8]}
     return hashlib.sha256(review_store.canonical(material)).hexdigest()
 
 

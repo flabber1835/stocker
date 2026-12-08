@@ -68,6 +68,46 @@ def publish(operational, *, instance='one-verifier', prior_failed=False):
     return compose_and_publish(conn.info.dsn, owner_id, '/var/lib/sentinel', instance, prior_failed)
 
 
+def test_composition_borrows_only_an_idle_connection_and_reopens_final_check(operational):
+    from psycopg.pq import TransactionStatus
+
+    conn, owner, condition = operational
+    collector = producer.CompositionCollector()
+    observed = []
+
+    def during_build():
+        session = collector.connection
+        assert session.info.transaction_status == TransactionStatus.IDLE
+        observed.append(session)
+    condition['collect'] = during_build
+    try:
+        for _ in range(2):
+            result = collector(conn.info.dsn, owner, '/var/lib/sentinel', 'reuse-fixture')
+            assert result['outcome'] == 'PUBLISHED', result
+            assert collector.connection is not observed[-1]
+            assert observed[-1].closed
+            assert collector.connection.info.transaction_status == TransactionStatus.IDLE
+            if len(observed) == 1:
+                first_final = collector.connection
+        assert observed[1] is first_final
+
+        disconnected = collector.connection
+        assert conn.execute('SELECT pg_terminate_backend(%s, 2000)',
+                            (disconnected.info.backend_pid,)).fetchone() == (True,)
+        conn.commit()
+        assert collector(conn.info.dsn, owner, '/var/lib/sentinel', 'reuse-fixture')['outcome'] == 'PUBLISHED'
+        assert disconnected.closed
+
+        def replace_owner():
+            conn.execute(f'UPDATE {snapshots.schema.OWNER} SET owner_id=%s', (str(uuid.uuid4()),))
+            conn.commit()
+        condition['collect'] = replace_owner
+        assert collector(conn.info.dsn, owner, '/var/lib/sentinel', 'reuse-fixture')['outcome'] == 'SUPERSEDED'
+    finally:
+        collector.close()
+    assert collector.connection is None
+
+
 def state(conn):
     key = review_store.scope(conn)
     row = conn.execute('SELECT payload,signature FROM sentinel_dashboard_review_state WHERE scope_sha256=%s',
