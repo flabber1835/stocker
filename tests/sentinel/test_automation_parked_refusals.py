@@ -44,7 +44,7 @@ def candidate(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('refusal', 'reads_control'), [
-    ('superseded', False), ('boundary', False), ('absent PASS', True), ('future PASS', True),
+    ('superseded', False), ('closing publisher', False), ('boundary', False), ('absent PASS', True), ('future PASS', True),
     ('busy helper', True), ('stop during cleanup', True), ('store rejected', True),
 ])
 async def test_unsafe_handoff_never_enters_lease_free_wait(candidate, monkeypatch, refusal, reads_control):
@@ -58,6 +58,9 @@ async def test_unsafe_handoff_never_enters_lease_free_wait(candidate, monkeypatc
 
     if refusal == 'superseded':
         case.cycle.state = CycleState.SUPERSEDED
+    elif refusal == 'closing publisher':
+        case.cycle.state = CycleState.RETRY_WAIT
+        case.cycle.diagnostic = {'retry_phase': 'REFRESH', 'callback_failure': 'SOURCE_DATA_PENDING'}
     elif refusal == 'boundary':
         case.cycle.execute_at = case.now + parked_wait.PREWARM_LEAD
     elif refusal == 'absent PASS':
@@ -88,7 +91,7 @@ async def test_unsafe_handoff_never_enters_lease_free_wait(candidate, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('wake', ['control changed after release', 'deadline before first poll'])
+@pytest.mark.parametrize('wake', ['control changed after release', 'deadline before first poll', 'writer busy'])
 async def test_early_released_wait_exit_reacquires_through_normal_tick(candidate, monkeypatch, wake):
     case = candidate
     now = case.now
@@ -101,6 +104,9 @@ async def test_early_released_wait_exit_reacquires_through_normal_tick(candidate
         nonlocal owner
         if released:
             assert owner is None and _idle_pulse is None
+            if wake == 'writer busy' and None not in ticks:
+                ticks.append(None)
+                return TickResult(action=TickAction.WAITING, reason='canonical writer lock is busy')
             owner = case.permit.model_copy(update={'fence_token': released[0].fence_token + 1})
         ticks.append(owner.fence_token)
         return TickResult.model_construct(action=TickAction.WAITING, permit=owner, cycle=case.cycle)
@@ -141,12 +147,19 @@ async def test_early_released_wait_exit_reacquires_through_normal_tick(candidate
     monkeypatch.setattr(parked_wait, 'listen', lambda _: False)
     monkeypatch.setattr(parked_wait, 'wait_for_change', wait_for_change)
     monkeypatch.setattr(store, 'park_lease', release)
-    monkeypatch.setattr(store, 'register_instance', Mock())
+    register = Mock()
+    monkeypatch.setattr(store, 'register_instance', register)
     monkeypatch.setattr(store, 'heartbeat_lease', heartbeat)
     monkeypatch.setattr(case.scheduler, 'tick', tick)
 
+    busy = wake == 'writer busy'
+    total = 4 if busy else 3
     assert await case.scheduler.run(lambda: case.conn, stop=case.stop, clock=lambda: now,
-        sleep=sleep, park_verified_waits=True, release_verified_lease=True, max_ticks=3) == 3
-    assert ticks == [case.permit.fence_token, case.permit.fence_token, case.permit.fence_token + 2]
-    assert len(released) == 1 and delays == [case.scheduler.config.heartbeat_seconds, 0]
+        sleep=sleep, park_verified_waits=True, release_verified_lease=True, max_ticks=total) == total
+    token = case.permit.fence_token
+    assert ticks == [token, token, *([None] if busy else []), token + 2]
+    interval = case.scheduler.config.heartbeat_seconds
+    assert len(released) == 1 and delays == ([interval, 0, interval] if busy else [interval, 0])
+    standby = [call for call in register.call_args_list if call.kwargs['state'] == 'STANDBY']
+    assert len(standby) == int(busy)
     wait_for_change.assert_not_awaited()
