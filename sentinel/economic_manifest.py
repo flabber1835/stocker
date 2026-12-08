@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '4c5836226b1b6f430ef79d95c2e146927255800283bab248892107539a2cd7e9'
+MANIFEST_SHA256 = 'bb002df6861dd3c58decb9220626a77b0308a43576fe8c549eb8f2b450f2770b'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -38,6 +38,16 @@ SOURCE_SUCCESSOR_PORTS = {
 }
 ALPACA_EXPECTED_KEY_LAYOUT_BEFORE_SHA256 = '783673e2d2733492c699034414295aa3e528b717eb82507ef03ef7d7fb6db0cd'
 ALPACA_EXPECTED_KEY_LAYOUT_AFTER_SHA256 = 'f65ad0ebe82921cb280b446ac792bbb3079f7fa3021ce155ae365f15b2dc524d'
+COMPACT_PRICE_READER = '78d2675dbed0307124855a245d9a99a325680f5a700a53d9121857983c64ab96'
+ROW_BACKED_PRICE_READER = '325b07f27a59946a83b53ba35eacf991945724a8e5d01fe63de5f4da3bff8d99'
+COMPACT_PRICE_STORAGE = {
+    'sentinel.feed.acquisition_part_schema': '851d4366705bc3d814012b6e21cc62225536dbeb85da3d0775dedd5ddcf1b4de',
+    'sentinel.feed.acquisition_parts': '354fcaf1008649b29f6171662e380caa063a6e32fa12b704fe7da3efb438b6c7',
+    'sentinel.feed.compact_prices': '6346470665a4c7855c7f3834b70a3aa479740a568aea434d5b5f9186dd46abdf',
+    'sentinel.feed.rolling_contract': 'afd3e3ead4b35d4d5ccb21857bb2e02cbec235a081978c0e627b6c9a398293a8',
+    'sentinel.feed.store': '5a8d79a26043416c8646887e9eef3b0d8a5917ed6c0e2efa430a00ab6262ddd8',
+    'sentinel.feed.tickers_authority': 'a28aa756af9e9a52c224e77b6d624631dbe602ffd1420995f37855c919e61d00',
+}
 CLOSE_READINESS_COMPILERS = {
     'sentinel.core.rolling_inputs': '1c8984cf51bb8b02e6861e5494b11d6a022a4e6f39e2670985710deab755ee3a',
     'sentinel.feed.operational_snapshot': 'ff56fcc3ae0e98207bb2d0347afe74a8e09d5550a67bdd99ed207df9ddbc3d93',
@@ -289,6 +299,11 @@ def page_contribution(module, raw, profile=None):
 
     if module != predecessor.ALPACA_PAGE_COMPILER:
         return predecessor.contribution(module, raw)
+    if _sha(raw) == COMPACT_PRICE_READER:
+        for name, expected in COMPACT_PRICE_STORAGE.items():
+            if _sha(_module_raw(name)) != expected:
+                raise EconomicManifestRefused('COMPACT_PRICE_STORAGE_CHANGED:' + name)
+        return ROW_BACKED_PRICE_READER
     profile = _retired_source_profile() if profile is None else profile
     transition = profile['modules'].get(module, {})
     for port in transition.get('ports', ()):
@@ -387,6 +402,8 @@ def identity(*, schema):
                or _module_raw(installed))
         dependencies = local_imports(raw, module_name=installed)
         approved_edges = transition['dependencies'] if transition else value['dependencies'][name]
+        if name == 'sentinel.feed.rolling_builder' and _sha(raw) == COMPACT_PRICE_READER:
+            approved_edges = sorted(set(approved_edges) | {'sentinel.feed.compact_prices'})
         if name == close_feed_source_basis.MODULE and _sha(raw) == close_feed_source_basis.CONTENT_PROOF_COMPILER_SHA256:
             approved_edges = sorted(set(approved_edges) | {'sentinel.feed.action_coverage_material'})
         if (name == 'sentinel.feed.operational_snapshot'

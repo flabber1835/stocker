@@ -1030,3 +1030,20 @@ def test_go_renews_after_real_retained_acquisition_without_redownload(
         assert "RETAINED_PART_REUSED" not in runner.last_preparation_output
     audit = json.loads((tmp_path / "audit.json").read_text())
     assert audit["status"] == "PASS"
+
+
+@pytest.mark.parametrize("module", [
+    "sentinel.feed.compact_prices", "sentinel.feed.acquisition_parts",
+    "sentinel.feed.acquisition_part_schema", "sentinel.feed.rolling_contract",
+    "sentinel.feed.store", "sentinel.feed.tickers_authority",
+])
+def test_compact_reader_identity_rejects_changed_storage(monkeypatch, module):
+    from sentinel import economic_manifest as economics
+
+    name = "sentinel.feed.rolling_builder"
+    read = economics._module_raw
+    raw = read(name)
+    assert economics.page_contribution(name, raw) == economics.ROW_BACKED_PRICE_READER
+    monkeypatch.setattr(economics, "_module_raw", lambda key: read(key) + (b"\n" if key == module else b""))
+    with pytest.raises(economics.EconomicManifestRefused, match="COMPACT_PRICE_STORAGE_CHANGED"):
+        economics.page_contribution(name, raw)

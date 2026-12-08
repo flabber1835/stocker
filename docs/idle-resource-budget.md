@@ -88,6 +88,13 @@ corruption, source correction, equivalent output and bounded decoding
 before enabling the writer. Check the production database and release
 identity independently at activation.
 
+Preserve the installed economic identity only for the exact reviewed price
+reader and its storage dependencies. Pin those source bytes independently of
+the complete release inventory. Require the installed predecessor's economic
+digest, private PostgreSQL round trips and ordered price commitments before
+selecting this local release. An unknown reader or dependency must fail the
+equivalence check.
+
 Separate discretionary tooling from the running application and database.
 Use an independently budgeted tooling slice for bounded private test
 containers and diagnostic readers. Preserve the existing admission reserve,
