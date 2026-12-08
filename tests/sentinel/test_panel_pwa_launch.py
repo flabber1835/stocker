@@ -112,7 +112,8 @@ def test_normal_browser_navigation_paints_the_current_document_directly(monkeypa
     assert 'data-panel-launch="true"' not in response.text
     assert 'id="operational-state"' in response.text
     assert 'data-panel-launch="true"' in pwa.LAUNCH_HTML
-    assert 'localStorage' not in pwa.LAUNCH_HTML and 'caches.put' not in pwa.SERVICE_WORKER
+    assert 'sentinel.paper.overview.v1' in pwa.LAUNCH_HTML
+    assert 'caches.put' not in pwa.SERVICE_WORKER
 
 
 @pytest.mark.parametrize('path,headers', [
