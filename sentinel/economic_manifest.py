@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '077096c3b29705000452121478248284b9b4882c7d2ac14e71ebe532cfb2523e'
+MANIFEST_SHA256 = 'b20eff9899dd956ddf26f70cfb899cccab29c625f0f49c84fdee3c42970c61b3'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -45,7 +45,7 @@ PREVIOUS_PRICE_MATCHER = 'a8d41f5f104ea864f7a090d6d9b20fb713de377e7ab9183150c70c
 COMPACT_PRICE_STORAGE = {
     'sentinel.feed.acquisition_part_schema': '851d4366705bc3d814012b6e21cc62225536dbeb85da3d0775dedd5ddcf1b4de',
     'sentinel.feed.acquisition_parts': '354fcaf1008649b29f6171662e380caa063a6e32fa12b704fe7da3efb438b6c7',
-    'sentinel.feed.compact_prices': '371f4b7ce630a858db3b66218a4a5f4153470951a071b4c7c0397d46e2ba469f',
+    'sentinel.feed.compact_prices': '52a17dc94227cf465ac56163758cb3059c06b41cbd7fe11162226876b7a8166d',
     'sentinel.feed.rolling_contract': 'afd3e3ead4b35d4d5ccb21857bb2e02cbec235a081978c0e627b6c9a398293a8',
     'sentinel.feed.store': '5a8d79a26043416c8646887e9eef3b0d8a5917ed6c0e2efa430a00ab6262ddd8',
     'sentinel.feed.tickers_authority': 'a28aa756af9e9a52c224e77b6d624631dbe602ffd1420995f37855c919e61d00',

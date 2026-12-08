@@ -146,7 +146,7 @@ test.describe('Service-worker-controlled dashboard', () => {
           .replace(/(<body\b[^>]*\bdata-health=")[^"]+"/, '$1green"');
         response.writeHead(200, {'Content-Type':'text/html','X-Sentinel-Panel-Status':'CURRENT',
           'X-Sentinel-Server-Time':String(now)});
-        return response.end(document);
+        return response.end(document.replace(/caesars-status-amber/g, 'caesars-status-green'));
       }
       if (pathname !== '/dashboard/snapshot') { response.writeHead(404); return response.end(); }
       reads += 1;

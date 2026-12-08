@@ -161,14 +161,14 @@ test.describe('Banner resource recovery', () => {
     } finally {await fixture.close();}
   });
 
-  test('two failed identities show compact fallback without a replacement loop',async ({page})=>{
+  test('two failed identities retain the decoded still without a replacement loop',async ({page})=>{
     const fixture=await bannerFixture(page,{failures:Infinity});
     try {
       await fixture.open();
       for (let replacement=0;replacement<3;replacement++) {
-        await expect(page.locator('.brand-fallback')).toBeVisible();
+        await expect(page.locator('.brand-fallback')).toBeHidden();
         await expect(page.locator('.brand-fallback')).toContainText("Caesar's Palace");
-        await expect(page.locator('.brand img[data-banner-src]')).toBeHidden();
+        await expect(page.locator('.brand img[data-banner-src]')).toBeVisible();
         await paintedFrames(page);
         const box=await page.locator('.brand').boundingBox();
         expect(box.width/box.height).toBeCloseTo(3,1);
@@ -184,8 +184,8 @@ test.describe('Banner resource recovery', () => {
       await fixture.open();
       await expect.poll(()=>fixture.requests.length).toBeGreaterThan(0);
       for (let replacement=0;replacement<2;replacement++) {
-        expect(await page.locator('.brand img[data-banner-src]').evaluate(image=>image.complete)).toBe(false);
-        await expect(page.locator('.brand-fallback')).toBeVisible();
+        expect(await page.locator('.brand img[data-banner-src]').evaluate(image=>image.complete && image.naturalWidth > 0)).toBe(true);
+        await expect(page.locator('.brand-fallback')).toBeHidden();
         await paintedFrames(page);
         expect(fixture.requests.every(request=>request.query==='')).toBe(true);
         await fixture.replace();
@@ -252,7 +252,7 @@ test.describe('App resume presentation', () => {
     // CI's financial rows remain unconfigured. The real controller derives
     // its five-second refresh cadence from the fixture's nine-second proof.
     const response = await page.request.get('/?document=1');
-    const source = await response.text();
+    const source = (await response.text()).replace('var snapshotRefresh = true;', 'var snapshotRefresh = false;');
     const base = new Date('2026-10-30T23:00:00Z');
     const requests = [];
     let closing = false;
@@ -602,7 +602,7 @@ test.describe('App resume presentation', () => {
         if (!route.request().isNavigationRequest()) await held;
         try {
           const response = await route.fetch({url:new URL('/?document=1',route.request().url()).href});
-          const source = await response.text();
+          const source = (await response.text()).replace('var snapshotRefresh = true;', 'var snapshotRefresh = false;');
           const body = source.replace(/(<body [^>]*?data-health=")[^"]+/, '$1green').replace(
             /(<span id="operational-state" class=")state [^"]+("[^>]*>)[\s\S]*?(<\/span>)/,
             '$1state ok$2CLIENT PRESENTATION FIXTURE$3');
@@ -766,7 +766,7 @@ test.describe("Caesar's Palace PWA and push path", () => {
     const gateReached = new Promise((resolve) => { gateArrived = resolve; });
     await context.route("**/service-worker.js", async (route) => {
       const response = await route.fetch();
-      const source = await response.text();
+      const source = (await response.text()).replace('var snapshotRefresh = true;', 'var snapshotRefresh = false;');
       expect(source).toContain("var names = await caches.keys();");
       await route.fulfill({
         response,

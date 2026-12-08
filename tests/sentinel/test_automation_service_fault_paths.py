@@ -58,7 +58,7 @@ class Ready:
         return self.value
 
 
-def child(monkeypatch, callback, *, channel=None):
+def child(monkeypatch, callback, *, channel=None, deadline=None):
     calls = []
     ready = Ready()
     monkeypatch.setattr(module.os, 'setpgid',
@@ -66,10 +66,47 @@ def child(monkeypatch, callback, *, channel=None):
     monkeypatch.setattr(module, '_arm_parent_death_sigkill',
                         lambda pid: calls.append(('parent', pid)))
     channel = channel or Channel()
-    module._callback_child(callback, Context(), channel, 123, ready)
+    module._callback_child(callback, Context(), channel, 123, ready, deadline=deadline)
     assert calls == [('group', 0, 0), ('parent', 123)]
     assert ready.is_set() and channel.closed
     return channel
+
+
+@pytest.mark.parametrize('mode', ['success', 'startup', 'timeout', 'callback_timeout'])
+def test_child_preserves_the_original_callback_deadline(monkeypatch, mode):
+    async def callback(_context):
+        if mode == 'startup':
+            pytest.fail('expired callback was entered')
+        if mode == 'timeout':
+            await asyncio.sleep(60)
+        if mode == 'callback_timeout':
+            raise TimeoutError('provider timeout')
+        return 'completed'
+
+    import time
+    deadline = time.monotonic() + (-1 if mode == 'startup' else .02 if mode == 'timeout' else 10)
+    channel = child(monkeypatch, callback, deadline=deadline)
+    if mode == 'success':
+        assert module._decode_child_callback(channel.payloads[0]) == 'completed'
+    else:
+        error = module.CallbackDeadlineExceeded if mode in {'startup', 'timeout'} else SoftwareDefect
+        with pytest.raises(error):
+            module._decode_child_callback(channel.payloads[0])
+
+
+@pytest.mark.parametrize('size', [0, -1, 16 * 1024 * 1024 + 1, 3])
+def test_callback_packet_framing_refuses_invalid_and_truncated_results(monkeypatch, size):
+    import os
+    reader, writer = os.pipe()
+    os.write(writer, size.to_bytes(4, 'big', signed=True) + b'ab')
+    os.close(writer)
+    async def run():
+        with pytest.raises(SoftwareDefect, match='frame bound|without canonical result'):
+            await module._receive_callback_packet(SimpleNamespace(fileno=lambda: reader))
+    try:
+        asyncio.run(run())
+    finally:
+        os.close(reader)
 
 
 class Tag(Enum):
@@ -2326,3 +2363,28 @@ def test_recorded_cutoff_uses_selected_policy_and_original_opening_buy_bound(
         'new_orders': (opened + timedelta(seconds=expected_new)).isoformat(),
         'buys': (opened + timedelta(seconds=expected_buy)).isoformat(),
     }
+
+def test_process_group_startup_spends_the_original_deadline(monkeypatch):
+    process = Process()
+    parent, child_channel = Channel(), Channel()
+    connect = supervised_reader_double(monkeypatch, process, parent, child_channel)
+    loop = asyncio.new_event_loop()
+    real_time = loop.time
+    offset = [0]
+    monkeypatch.setattr(loop, 'time', lambda: real_time() + offset[0])
+    # Group readiness arrives only after the original callback budget expired.
+    def start():
+        process._sentinel_process_group_ready.set()
+        offset[0] = 1000
+    process.start = start
+    async def callback(_context):
+        pytest.fail('expired startup entered callback')
+    service = module.AutomationService(config=AutomationConfig(), holder_id='startup-deadline',
+        refresh=callback, prepare=callback, recover=callback, execute=callback)
+    try:
+        with pytest.raises(module.CallbackDeadlineExceeded, match='startup exhausted'):
+            loop.run_until_complete(service._invoke(callback, Context(), permit=None,
+                phase='PREPARE', heartbeat_conn_factory=connect))
+    finally:
+        loop.close()
+    assert parent.closed and child_channel.closed

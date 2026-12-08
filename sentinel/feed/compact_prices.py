@@ -119,4 +119,3 @@ def copy_expected_keys(conn, job_id, selected, retained):
             for _, session, ticker, _ in rows(part_id, manifest, data):
                 if ticker in retained and session.isoformat() >= retained[ticker]:
                     copy.write_row((session, selected[ticker]['asset_id']))
-
