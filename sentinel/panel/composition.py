@@ -172,22 +172,35 @@ def stable_boundary(panel, *, started_at=None):
 
 
 def scheduled_wait(panel):
-    """Allow a later renewal only for the proved, quiet waiting view."""
+    """Use the quiet renewal timer for proved scheduled or completed work."""
+    from sentinel.feed import calendar
     from sentinel.panel import model, presentation
 
     if not panel.local_paper_mode or panel.is_live_trading or panel.source_errors:
         return False
     plan, broker, worker = (panel.row(key) for key in ('paper_plan', 'broker', 'shadow_worker'))
-    if (plan is None or plan.paper_plan is None or plan.paper_plan.execution_open_at is None
-            or min(plan.paper_plan.execution_open_at, plan.paper_plan.execute_at)
-                <= panel.now + timedelta(minutes=2)
-            or broker is None or broker.recovery is not None
+    if (plan is None or broker is None or broker.recovery is not None
             or (broker.broker_working_orders, broker.broker_active_commands,
                 broker.broker_uncertain_commands) != (0, 0, 0)
             or worker is None or worker.operational_fact is not None
-            or worker.effective_status(panel.now) != model.OK
-            or not presentation._scheduled_work_normal(panel)):
+            or worker.effective_status(panel.now) != model.OK):
         return False
+    horizon = panel.now + timedelta(minutes=2)
+    if plan.paper_plan is not None:
+        if (plan.paper_plan.execution_open_at is None
+                or min(plan.paper_plan.execution_open_at, plan.paper_plan.execute_at) <= horizon
+                or not presentation._scheduled_work_normal(panel)):
+            return False
+    else:
+        if plan.status != model.PENDING or not presentation._completed_work_normal(panel):
+            return False
+        session = panel.row('trading_run').trading_run.intent.effective_session
+        try:
+            opened, closed = calendar.session_window(session)
+        except (ValueError, OverflowError):
+            return False
+        if not (opened <= panel.now and horizon < closed):
+            return False
     health = presentation.health_facts(panel)
     return not health['active'] and not health['warnings']
 

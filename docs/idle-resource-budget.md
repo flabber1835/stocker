@@ -133,3 +133,12 @@ pressure, swap, OOM and all of those deadlines pass the trial plan. If the
 complete workload needs more memory, stagger discretionary work or move it to
 another Linux host. WSL cache release remains an independently observed
 outcome.
+
+A settled intraday PAPER run may use the existing quiet display renewal timer.
+Require the current successful run and completed cycle, the existing completed
+history health proof, an empty next plan, zero active, working or uncertain
+broker work, a healthy idle shadow worker and no active health conditions or
+warnings. Limit this case to the run's exchange session, ending two minutes
+before its calendar close. Missing evidence or a slow collection selects the
+ordinary early renewal. Both timers use the original source expiry, the same
+bounded collection and the same immediate invalidation wakeup.

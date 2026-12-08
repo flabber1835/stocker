@@ -43,6 +43,20 @@ def completed_panel():
     return replace(page,rows=rows)
 
 
+def test_composition_renews_later_only_for_settled_intraday_paper(monkeypatch):
+    from sentinel.feed import calendar
+    from sentinel.panel import composition
+
+    page = completed_panel()
+    assert composition.scheduled_wait(page)
+    assert not composition.scheduled_wait(changed_history_panel(page, 'broker', broker_working_orders=1))
+    assert not composition.scheduled_wait(changed_history_panel(page, 'paper_plan', status=model.UNKNOWN))
+    assert not composition.scheduled_wait(changed_history_panel(page, 'backup_restore', status=model.FAIL))
+    assert not composition.scheduled_wait(post_activation_panel())
+    monkeypatch.setattr(calendar, 'session_window', lambda _: (OPEN, NOW + timedelta(minutes=2)))
+    assert not composition.scheduled_wait(page)
+
+
 def post_activation_panel():
     """A new generation waits after the older generation completed today."""
     page=completed_panel()
