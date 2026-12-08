@@ -1,7 +1,7 @@
 const {test, expect} = require('@playwright/test');
 const fs = require('node:fs');
 const http = require('node:http');
-const path = require('node:path');
+const {panelAssets, servePanelAsset} = require('./panel-assets.cjs');
 
 test.use({serviceWorkers: 'block'});
 
@@ -105,7 +105,8 @@ test.describe('Service-worker-controlled dashboard', () => {
       await context.addInitScript(() => { delete window.PushManager; });
     }
     const fixture = JSON.parse(fs.readFileSync(process.env.SENTINEL_DOM_FIXTURE, 'utf8')).snapshot_transport;
-    const assets = path.join(__dirname, '../../sentinel/panel/static');
+    const assets = await panelAssets(page.request, fixture.document,
+      [180, 192, 512].map(size => `<img src="/static/caesars-palace-${size}.png">`).join(''));
     let reads = 0;
     let releaseAmber;
     const waitAmber = new Promise(resolve => { releaseAmber = resolve; });
@@ -130,12 +131,10 @@ test.describe('Service-worker-controlled dashboard', () => {
       }
       if (/^\/static\/caesars-status-(green|amber|red)(-still)?\.gif$/.test(pathname)) {
         if (pathname.includes('amber')) await waitAmber;
-        response.writeHead(200, {'Content-Type':'image/gif'});
-        return response.end(fs.readFileSync(path.join(assets, path.basename(pathname))));
+        return servePanelAsset(response, assets.get(pathname));
       }
       if (/^\/static\/caesars-palace-(180|192|512)\.png$/.test(pathname)) {
-        response.writeHead(200, {'Content-Type':'image/png'});
-        return response.end(fs.readFileSync(path.join(assets, path.basename(pathname))));
+        return servePanelAsset(response, assets.get(pathname));
       }
       if (pathname === '/') {
         await new Promise(resolve => setTimeout(resolve, 900));
