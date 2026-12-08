@@ -10,7 +10,7 @@ import json
 
 from sentinel.panel import model, review_controls
 from sentinel.panel.render import DEVICE_ASSET, STATIC_ASSETS, STYLE_ASSET, render
-from sentinel.panel.pwa import SERVICE_WORKER
+from sentinel.panel.pwa import MANIFEST, SERVICE_WORKER
 from sentinel.panel.presentation import dashboard_health
 from sentinel.panel.review_model import OperatorReview
 from sentinel.paper_plan_preview import PlanPreview
@@ -147,7 +147,7 @@ close_documents = dict(now=close_at.isoformat(),
     verifying=publication(close_page, close_at+timedelta(seconds=5), close_until))
 snapshot_time = int(now.timestamp() * 1000)
 snapshot_transport = dict(time=snapshot_time,
-    worker=SERVICE_WORKER,
+    worker=SERVICE_WORKER, manifest=MANIFEST,
     device_path='/static/'+DEVICE_ASSET, device_script=STATIC_ASSETS[DEVICE_ASSET][0],
     document=render(page, snapshot_refresh=True, refresh_seconds=5, server_time_ms=snapshot_time),
     snapshot=render(page, snapshot=True, server_time_ms=snapshot_time))

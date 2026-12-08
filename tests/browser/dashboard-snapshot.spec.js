@@ -96,8 +96,14 @@ test('snapshot recovers after suspension, rejects a torn view and keeps the shel
 test.describe('Service-worker-controlled dashboard', () => {
   test.use({serviceWorkers: 'allow'});
 
-  test('recovery retains decoded art and accepts a usable short evidence window', async ({context, page}) => {
+  test('recovery retains decoded art and accepts a usable short evidence window', async ({browserName, context, page}) => {
     test.setTimeout(45_000);
+    if (browserName === 'webkit') {
+      // The Windows WebKit loopback fixture hangs during a second registration
+      // from the rewritten launch document when its native push API is exposed.
+      // Exercise the actual worker and artwork here, without initializing push.
+      await context.addInitScript(() => { delete window.PushManager; });
+    }
     const fixture = JSON.parse(fs.readFileSync(process.env.SENTINEL_DOM_FIXTURE, 'utf8')).snapshot_transport;
     const assets = path.join(__dirname, '../../sentinel/panel/static');
     let reads = 0;
@@ -110,8 +116,13 @@ test.describe('Service-worker-controlled dashboard', () => {
         return response.end('<script>navigator.serviceWorker.register("/service-worker.js")</script>');
       }
       if (pathname === '/service-worker.js') {
-        response.writeHead(200, {'Content-Type':'text/javascript'});
+        response.writeHead(200, {'Content-Type':'text/javascript','Cache-Control':'no-store',
+          'Service-Worker-Allowed':'/'});
         return response.end(fixture.worker);
+      }
+      if (pathname === '/manifest.webmanifest') {
+        response.writeHead(200, {'Content-Type':'application/manifest+json','Cache-Control':'no-store'});
+        return response.end(JSON.stringify(fixture.manifest));
       }
       if (pathname === fixture.device_path) {
         response.writeHead(200, {'Content-Type':'text/javascript'});
@@ -120,6 +131,10 @@ test.describe('Service-worker-controlled dashboard', () => {
       if (/^\/static\/caesars-status-(green|amber|red)(-still)?\.gif$/.test(pathname)) {
         if (pathname.includes('amber')) await waitAmber;
         response.writeHead(200, {'Content-Type':'image/gif'});
+        return response.end(fs.readFileSync(path.join(assets, path.basename(pathname))));
+      }
+      if (/^\/static\/caesars-palace-(180|192|512)\.png$/.test(pathname)) {
+        response.writeHead(200, {'Content-Type':'image/png'});
         return response.end(fs.readFileSync(path.join(assets, path.basename(pathname))));
       }
       if (pathname === '/') {
