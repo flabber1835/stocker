@@ -1391,7 +1391,8 @@ class TestItCannotAct:
         assert "event.persisted" in html
         script = html.split("<script>", 1)[1].split("</script>", 1)[0]
         assert "age >= budget" in script and "elapsed >= 0" in script
-        assert "Date.now()" not in script
+        assert "var wallElapsed = Date.now() - sourceClock.wallTick;" in script
+        assert "sourceClock.age + Math.max(elapsed, wallElapsed)" in script
         assert "VERIFIED THROUGH" not in script, (
             "browser code gained authority to manufacture financial green")
 
