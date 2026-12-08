@@ -167,41 +167,58 @@ def _day(stamp: str) -> str:
         raise AlpacaTransportRefused("bar timestamp is not an aware ISO time") from None
 
 
-def bar_page_rows(page, *, symbols: set[str], sessions: set[str]):
-    """Validate one complete price page without assuming symbol order."""
+def _validated_bars(page, symbols, sessions, session_dates):
     if not isinstance(page, dict):
         raise AlpacaTransportRefused("bar page is not an object")
-    rows = {}
     for symbol, records in page.items():
         if symbol not in symbols or not isinstance(records, list):
             raise AlpacaTransportRefused("bar page contains unexpected security")
+        seen_days = set()
         for record in records:
             if not isinstance(record, dict):
                 raise AlpacaTransportRefused("bar record is not an object")
-            day = _day(record.get("t"))
-            if day not in sessions or (symbol, day) in rows:
+            stamp = record.get("t")
+            day = session_dates.get(stamp) if type(stamp) is str else None
+            if day is None:
+                day = _day(stamp)
+                if type(stamp) is str and len(session_dates) < 512:
+                    session_dates[stamp] = day
+            if day not in sessions or day in seen_days:
                 raise AlpacaTransportRefused("bar is outside axis or duplicated")
+            seen_days.add(day)
             for field in ("o", "c", "v"):
                 value = record.get(field)
                 if (not isinstance(value, (int, float)) or isinstance(value, bool)
                         or not isfinite(value) or (value <= 0 if field != "v" else value < 0)):
                     raise AlpacaTransportRefused("bar has invalid economic domains")
-            rows[(symbol, day)] = {"open": record["o"], "close": record["c"],
-                                   "volume": record["v"]}
-    return rows
+            yield (symbol, day), record
+
+
+def bar_page_rows(page, *, symbols: set[str], sessions: set[str]):
+    """Validate one complete price page without assuming symbol order."""
+    return {key: {"open": bar["o"], "close": bar["c"], "volume": bar["v"]}
+            for key, bar in _validated_bars(page, symbols, sessions, {})}
 
 
 def paired_month(raw, adjusted, *, symbols: set[str], sessions: set[str]):
     """Preserve raw prices plus independent adjustment evidence per key."""
-    left = bar_page_rows(raw, symbols=symbols, sessions=sessions)
-    right = bar_page_rows(adjusted, symbols=symbols, sessions=sessions)
-    absent = set(left) ^ set(right)
+    session_dates = {}
+    unmatched = {key: (bar["o"], bar["c"], bar["v"])
+                 for key, bar in _validated_bars(raw, symbols, sessions, session_dates)}
+    absent = set()
     rows = []
-    for symbol, day in sorted(set(left) & set(right), key=lambda key: (key[1], key[0])):
-        bar = left[(symbol, day)]
-        rows.append({"ticker": symbol, "date": day, "open": bar["open"],
-                     "close": bar["close"], "closeunadj": bar["close"],
-                     "volume": bar["volume"], "adjusted_close": right[(symbol, day)]["close"]})
+    for key, bar in _validated_bars(adjusted, symbols, sessions, session_dates):
+        original = unmatched.pop(key, None)
+        if original is None:
+            absent.add(key)
+            continue
+        symbol, day = key
+        opening, close, volume = original
+        rows.append({"ticker": symbol, "date": day, "open": opening,
+                     "close": close, "closeunadj": close, "volume": volume,
+                     "adjusted_close": bar["c"]})
+    absent.update(unmatched)
+    rows.sort(key=lambda row: (row["date"], row["ticker"]))
     return rows, absent
 
 

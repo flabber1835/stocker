@@ -13,6 +13,18 @@ import pytest
 from sentinel import economic_manifest as economic
 from tests.support import alpaca_coverage_source as alpaca_coverage
 
+
+def test_only_exact_one_table_matcher_preserves_installed_contribution(monkeypatch):
+    name = 'sentinel.feed.alpaca_observation'
+    read = economic._module_raw
+    def contribution():
+        return next(row['sha256'] for row in economic.identity(schema='audit')['files']
+                    if row['module'] == name)
+    assert contribution() == 'a8d41f5f104ea864f7a090d6d9b20fb713de377e7ab9183150c70cf31e4fd978'
+    altered = read(name) + b'\n# unreviewed pairing change\n'
+    monkeypatch.setattr(economic, '_module_raw', lambda module: altered if module == name else read(module))
+    assert contribution() == hashlib.sha256(altered).hexdigest()
+
 ROOT = Path(__file__).resolve().parents[2]
 WITNESS = ROOT / 'tests/support/architecture-b2-functions.json'
 WITNESS_SHA256 = '80b2c608ff35d7fe80c1d9eefd02a768f891ab5c3bccd277a1b2b547c48f6af2'

@@ -88,6 +88,16 @@ corruption, source correction, equivalent output and bounded decoding
 before enabling the writer. Check the production database and release
 identity independently at activation.
 
+Pair raw and adjusted Alpaca bars with one table of unmatched raw keys.
+Validate the complete raw input first, then validate every adjusted record,
+including unmatched and repeated keys. Keep duplicate detection independent
+of whether a raw key has already matched. Convert repeated provider
+timestamps once within a bounded, call-local cache. Preserve New York session
+dates, field domains, missing keys, and the original session-then-symbol
+output order for both equity and benchmark callers.
+Bind the reviewed matcher module's exact bytes to the installed predecessor's
+economic contribution. Any other source bytes retain their own identity.
+
 Preserve the installed economic identity only for the exact reviewed price
 reader and its storage dependencies. Pin those source bytes independently of
 the complete release inventory. Require the installed predecessor's economic

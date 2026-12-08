@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from functools import lru_cache
 
-MANIFEST_SHA256 = '97c7d9743007b215f3359526e82ce19fd586901cab74119dc3a06a138f1d3197'
+MANIFEST_SHA256 = '077096c3b29705000452121478248284b9b4882c7d2ac14e71ebe532cfb2523e'
 MANIFEST = Path(__file__).with_name('economic-implementation-v2.json')
 PREDECESSOR = 'b2e308bb664718da373175f1a7d988d07b159ae2'
 PREDECESSOR_DATA_SEMANTICS_SHA256 = '38c750bd9bb244bc71600aaeba8c4aad22d2095747f4199e9ac4e0bd433425cb'
@@ -40,6 +40,8 @@ ALPACA_EXPECTED_KEY_LAYOUT_BEFORE_SHA256 = '783673e2d2733492c699034414295aa3e528
 ALPACA_EXPECTED_KEY_LAYOUT_AFTER_SHA256 = 'f65ad0ebe82921cb280b446ac792bbb3079f7fa3021ce155ae365f15b2dc524d'
 COMPACT_PRICE_READER = 'a055a619ec998b53147e5f198a053f4d3060c61178d0e551d1498e74759f5d49'
 ROW_BACKED_PRICE_READER = '325b07f27a59946a83b53ba35eacf991945724a8e5d01fe63de5f4da3bff8d99'
+ONE_TABLE_PRICE_MATCHER = 'b9986bb222f49b01a3b18b87442c717ab3d0e6dbb50b5c30530a962d60aa5ab7'
+PREVIOUS_PRICE_MATCHER = 'a8d41f5f104ea864f7a090d6d9b20fb713de377e7ab9183150c70cf31e4fd978'
 COMPACT_PRICE_STORAGE = {
     'sentinel.feed.acquisition_part_schema': '851d4366705bc3d814012b6e21cc62225536dbeb85da3d0775dedd5ddcf1b4de',
     'sentinel.feed.acquisition_parts': '354fcaf1008649b29f6171662e380caa063a6e32fa12b704fe7da3efb438b6c7',
@@ -449,6 +451,8 @@ def identity(*, schema):
             actual[name] = operation_read_source_basis.contribution(name,raw)
         elif name == close_feed_source_basis.MODULE:
             actual[name] = close_feed_source_basis.contribution(raw)
+        elif name == 'sentinel.feed.alpaca_observation' and _sha(raw) == ONE_TABLE_PRICE_MATCHER:
+            actual[name] = PREVIOUS_PRICE_MATCHER
         elif name == COMPACT_WINDOW_MODULE and _sha(raw) == COMPACT_WINDOW_SHA256:
             actual[name] = expected[name]
         elif name == 'sentinel.feed.operational_snapshot' and _sha(raw) == SNAPSHOT_ADMISSION_SHA256:

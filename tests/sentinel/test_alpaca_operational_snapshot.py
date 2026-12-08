@@ -158,11 +158,14 @@ def alpaca_path(monkeypatch):
 
 def test_complete_snapshot_matches_across_price_storage_formats(pg, alpaca_path, monkeypatch):
     from contextlib import contextmanager
-    from sentinel.feed import compact_prices
+    from sentinel.feed import alpaca_source, compact_prices
+    from tests.support.legacy_alpaca_pairing import paired_month as previous_matcher
 
     snapshots = []
-    for threshold in (4096, 1):
+    current_matcher = alpaca_source.paired_month
+    for threshold, matcher in ((4096, current_matcher), (1, current_matcher), (1, previous_matcher)):
         monkeypatch.setattr(compact_prices, 'MIN_ROWS', threshold)
+        monkeypatch.setattr(alpaca_source, 'paired_month', matcher)
         with contextmanager(conn.__wrapped__)(pg) as db:
             job = op.enqueue(db, strategy_sha256=digest('test-strategy'),
                              dependencies_sha256=digest('test-deps'), budget_seconds=240)
@@ -175,8 +178,8 @@ def test_complete_snapshot_matches_across_price_storage_formats(pg, alpaca_path,
             assert schemas == [(expected,)]
             assert manifest.bar_count == 600
             snapshots.append(manifest)
-    assert snapshots[0] == snapshots[1]
-    assert snapshots[0].snapshot_id == snapshots[1].snapshot_id
+    assert snapshots[0] == snapshots[1] == snapshots[2]
+    assert snapshots[0].snapshot_id == snapshots[1].snapshot_id == snapshots[2].snapshot_id
 
 
 def test_compact_publication_refuses_missing_expected_keys(conn, alpaca_path, monkeypatch):

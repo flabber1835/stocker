@@ -143,6 +143,13 @@ def prior_root_cause(module, raw):
     if module not in ROOT_CAUSE_CHANGED_COMPILERS:
         return raw
     raw = before_compact_prices(module, raw)
+    if (module == 'sentinel.feed.alpaca_observation' and
+            _sha(raw) == 'b9986bb222f49b01a3b18b87442c717ab3d0e6dbb50b5c30530a962d60aa5ab7'):
+        legacy = Path(__file__).with_name('legacy_alpaca_pairing.py').read_bytes()
+        start = raw.index(b'def _validated_bars(')
+        end = raw.index(b'def _adjustment_interval(', start)
+        raw = raw[:start] + legacy[legacy.index(b'def bar_page_rows('):] + b'\n\n' + raw[end:]
+        assert _sha(raw) == 'a8d41f5f104ea864f7a090d6d9b20fb713de377e7ab9183150c70cf31e4fd978'
     record = _root_cause_fixture()[module]
     if _sha(raw) == record['before_sha256']:
         return raw
