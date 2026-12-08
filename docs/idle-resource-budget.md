@@ -62,6 +62,32 @@ health reader's pulse expires at 30 seconds.
 
 ## Host headroom
 
+The December 7 trace measured 1,617,813 fresh Alpaca prices and 3,235,676
+parent scans. The fourteen comparable monthly partitions in the prior and
+current publication have different row counts and content commitments.
+Refresh all source observations, including corrections. Reuse requires
+identical content. For disposal, seek one extra eligible child using the
+existing ordered and locked batch. If the extra child exists, defer parent
+disposal. With no witness, retain the conditional database delete because
+skipped locks can hide children. Keep the existing batch size, cursor and
+fairness budget. Qualify exact multiples, locked children and the final
+parent removal using real PostgreSQL.
+
+For large operational Alpaca months, store freshly acquired prices in the
+immutable part's authenticated canonical reference as bounded compressed
+frames. The existing logged table, part lock, job binding, commit, backup
+and retirement own the frames. A new manifest schema distinguishes these
+parts. Each manifest still commits to the same canonical price rows, row
+count, generation and provider evidence. Each read checks the bound
+manifest and reference and traverses the original ordered keys. Preserve
+row-backed parts, links, legacy sources and oversized input through their
+existing path. A changed provider row always enters the new commitment.
+The compact representation removes the per-price parent checks, WAL and
+later row-by-row disposal for these months. Exercise mixed-format recovery,
+corruption, source correction, equivalent output and bounded decoding
+before enabling the writer. Check the production database and release
+identity independently at activation.
+
 Separate discretionary tooling from the running application and database.
 Use an independently budgeted tooling slice for bounded private test
 containers and diagnostic readers. Preserve the existing admission reserve,

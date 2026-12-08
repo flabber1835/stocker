@@ -794,9 +794,12 @@ def _acquisition_step(conn, progress, *, batch_rows):
                 'FOR UPDATE SKIP LOCKED', (part,)).fetchone()
             if available is None:
                 continue
+            limit = min(batch_rows, ACQUISITION_BATCH_ROWS)
             rows = conn.execute('SELECT ctid FROM sentinel_acquisition_prices WHERE part_id=%s '
                 'ORDER BY session,ticker LIMIT %s FOR UPDATE SKIP LOCKED',
-                (part, min(batch_rows, ACQUISITION_BATCH_ROWS))).fetchall()
+                (part, limit + 1)).fetchall()
+            more = len(rows) > limit
+            rows = rows[:limit]
             _authorize(conn)
             deleted = 0
             if rows:
@@ -805,9 +808,11 @@ def _acquisition_step(conn, progress, *, batch_rows):
                     (part, [str(row[0]) for row in rows])).rowcount
                 if deleted != len(rows):
                     raise RetentionProgressRefused('selected acquisition rows changed')
-            removed = conn.execute('DELETE FROM sentinel_acquisition_parts WHERE part_id=%s '
-                'AND NOT EXISTS(SELECT 1 FROM sentinel_acquisition_prices WHERE part_id=%s)',
-                (part, part)).rowcount
+            removed = 0
+            if not more:
+                removed = conn.execute('DELETE FROM sentinel_acquisition_parts WHERE part_id=%s '
+                    'AND NOT EXISTS(SELECT 1 FROM sentinel_acquisition_prices WHERE part_id=%s)',
+                    (part, part)).rowcount
             if not removed and not deleted:
                 continue  # Locked prices can make a part temporarily unavailable.
             if not removed and deleted == min(batch_rows, ACQUISITION_BATCH_ROWS):
