@@ -193,7 +193,7 @@ def run_lost_reply(database,boundary,monkeypatch,*,legacy=False):
     import tests.backup.test_recurring_maintenance as harness
     monkeypatch.setattr(harness,'NOW',int(time.time()))
     # Exercise the publication path regardless of the wall-clock market window.
-    monkeypatch.setattr(harness.retention,'market_reservation',lambda _at:False)
+    monkeypatch.setattr(harness.retention,'market_reservation_observation',lambda at:(False,at+600))
     before,after=OLD,boundary.name
     boundary.name,boundary.old=before,True
     copies=[]
