@@ -50,6 +50,7 @@ def own(conn, *, timeout_ms, error_text):
         yield None
         return
     try:
+        from sentinel.panel import catalog_proof
         from sentinel.panel.read_projection import _transaction_marker
 
         if conn.info.transaction_status != TransactionStatus.IDLE:
@@ -60,7 +61,8 @@ def own(conn, *, timeout_ms, error_text):
         marker = _transaction_marker(conn)
         conn.execute('SAVEPOINT panel_display_facts')
         frame = ReadFrame(conn, timeout_ms, error_text)
-        yield frame
+        with catalog_proof.read_frame(conn):
+            yield frame
         frame.recover()
         if _transaction_marker(conn) != marker:
             raise FrameLost('display read frame transaction or context changed')

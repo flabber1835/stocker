@@ -73,6 +73,25 @@ def display_checks(conn):
     return read_projection._subject_facts(conn)
 
 
+def test_composition_read_frame_shares_catalog_work_only_until_close(conn, monkeypatch):
+    from sentinel.panel import display_read_frame
+    operational_schema.install_quiescent(conn)
+    conn.commit()
+    original = catalog_proof._identity
+    components = []
+    def record(connection, name, **kwargs):
+        components.append(name)
+        return original(connection, name, **kwargs)
+    monkeypatch.setattr(catalog_proof, '_identity', record)
+    component = panel_schema.__name__
+    for expected in (1, 2):
+        with display_read_frame.own(psycopg.connect(conn.info.dsn), timeout_ms=3000, error_text=str) as frame:
+            assert catalog_proof.require(frame.connection, component)
+            assert catalog_proof.require(frame.connection, component)
+            assert components.count(component) == expected
+        assert catalog_proof._frame.get() is None
+
+
 def test_distinct_components_share_only_the_current_read_transaction_guard(conn, monkeypatch):
     operational_schema.install_quiescent(conn)
     conn.commit()

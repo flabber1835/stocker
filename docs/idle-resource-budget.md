@@ -9,6 +9,17 @@ acceptance, with query-duration logging off and no forced cache eviction.
 
 ## December 8 follow-up on parked operation
 
+The verifier's issuer display may re-establish a 60-second projection after
+checking SHA-256 of the full stored JSONB text of each of its three inputs in
+the same native read snapshot. Capture the reference digests on a successful
+full validation. Require the exact binding including takeover epoch, all native
+row and database witnesses, and the intact projection on every reuse. Stop
+using the original validation after ten minutes on either clock. A changed
+input, reversed clock or unsupported context takes the full validation path.
+Every request still evaluates source expiry and future-attempt time. Only the
+display reader owns these facts. The shared composition read transaction may
+also use the same per-transaction catalog proof as the coordinate readers.
+
 Within one owned read-only repeatable snapshot, operational catalog checks may
 share the database identity and DDL guard across components. Recheck the
 transaction, session settings and effective role before reuse. Continue checking
