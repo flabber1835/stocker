@@ -366,7 +366,7 @@ def _run_collections(*, stopped, runner, clock, fills_only=False, include_fill=T
                         if type(retry) is int and 60 <= retry <= 86400:
                             due[kind] = clock()+retry
                 except Exception as exc:
-                    if stopped.is_set():
+                    if isinstance(exc, supervisor_io.ObservationCancelled) and stopped.is_set():
                         break
                     if kind == 'ACCOUNT':
                         last_account_success = None
@@ -374,10 +374,14 @@ def _run_collections(*, stopped, runner, clock, fills_only=False, include_fill=T
                     # account freshness expires; no invented observation replaces it.
                     diagnostics.failure(kind, 'COLLECT_JOB', exc)
                     supervisor_io.report('execution collector unavailable: '+type(exc).__name__)
+                    if stopped.is_set():
+                        break
                     if kind != 'ISSUER':
                         try:
                             runner(record_stall,kind,type(exc).__name__,timeout=5,start_method='spawn')
                         except Exception as recording_error:
+                            if isinstance(recording_error, supervisor_io.ObservationCancelled) and stopped.is_set():
+                                break
                             diagnostics.failure(kind, 'FAILURE_RECORD', recording_error)
                             supervisor_io.report('execution collection failure receipt unavailable')
                 if not fills_only:

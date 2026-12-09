@@ -21,6 +21,10 @@ collection are enabled. Each lane owns its read-only admission connection and
 supervises its own bounded child and failed-result cleanup. Account display and
 issuer work share their existing lane. The fill collector keeps its own rotation,
 authentication and idempotent publication. Both lanes stop together.
+The owner may cancel an in-flight supervisor observation during shutdown.
+That cancellation ends the lane quietly. An independently failed observation
+still reports its original bounded diagnostic if shutdown arrives concurrently.
+Once stopping, the collector skips launching a failure-recording child.
 
 Optional backup retention rechecks the database clock, exchange boundary and
 active callback/publisher reservations after chain verification and the continuity

@@ -29,6 +29,10 @@ class ErrorDiagnostic(TypedDict):
     sqlstate: str | None
 
 
+class ObservationCancelled(TimeoutError):
+    """The owner asked the supervisor to stop an in-flight observation."""
+
+
 def _validate_diagnostic(value) -> ErrorDiagnostic:
     if (not isinstance(value, dict) or set(value) != {'exception_type', 'errno', 'sqlstate'}
             or not isinstance(value['exception_type'], str)
@@ -132,7 +136,7 @@ def run(function, *args, timeout=1.0, start_method='fork', cancelled=None, unrea
         deadline = time.monotonic()+timeout
         while process.is_alive():
             if cancelled is not None and cancelled():
-                raise TimeoutError('supervisor dependency observation cancelled by owner')
+                raise ObservationCancelled('supervisor dependency observation cancelled by owner')
             remaining = deadline-time.monotonic()
             if remaining <= 0:
                 break

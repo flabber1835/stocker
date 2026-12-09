@@ -428,7 +428,9 @@ def test_executed_removed_contact_guard_is_detected_before_provider_access(monke
     with pytest.raises(pytest.fail.Exception,match='DID NOT RAISE'):assertion()
 
 
-def test_collector_keeps_account_fill_priority_and_issuer_deadline_and_failure_isolation(monkeypatch,tmp_path):
+@pytest.mark.parametrize('outcome', ['timeout', 'timeout_while_stopping', 'owner_cancelled'])
+def test_collector_keeps_account_fill_priority_and_issuer_deadline_and_failure_isolation(
+        monkeypatch, tmp_path, outcome):
     from threading import Event
     from sentinel import execution_collector as collector,local_paper
     from sentinel.execution import fill_notifications
@@ -438,14 +440,40 @@ def test_collector_keeps_account_fill_priority_and_issuer_deadline_and_failure_i
     monkeypatch.setenv(fill_notifications.SINCE_ENV,'2026-10-26T00:00:00Z')
     monkeypatch.setenv(feed.CONTACT_ENV,EMAIL)
     monkeypatch.delenv('SENTINEL_WEB_PUSH_VAPID_PRIVATE_KEY',raising=False)
-    stop=Event();calls=[];messages=[]
+    monkeypatch.delenv('SENTINEL_DATABASE_URL', raising=False)
+    stop = Event()
+    fill_ran = Event()
+    calls, messages, records = [], [], []
+
     def runner(operation,*args,**kwargs):
         calls.append((operation,args,kwargs))
-        if args==('ISSUER',):
-            stop.set();raise TimeoutError('private response '+EMAIL)
-    monkeypatch.setattr(collector.supervisor_io,'report',messages.append)
+        if args[0] == 'FILL':
+            fill_ran.set()
+        if args == ('ISSUER',):
+            fill_ran.wait(2)
+            if outcome != 'timeout':
+                stop.set()
+            if outcome == 'owner_cancelled':
+                raise collector.supervisor_io.ObservationCancelled('owner shutdown')
+            raise TimeoutError('private response '+EMAIL)
+
+    def report(message):
+        messages.append(message)
+        stop.set()
+
+    monkeypatch.setattr(collector.supervisor_io, 'report', report)
+    monkeypatch.setattr(collector.supervisor_io, '_pipe_report',
+                        lambda raw: records.append(json.loads(raw)) or True)
     assert collector.run(stopped=stop,runner=runner)==0
-    assert [args[0] for operation,args,_ in calls]==['FILL','ACCOUNT','ISSUER']
-    assert calls[-1][2]=={'timeout':15,'start_method':'spawn'}
+    # Account and issuer share a lane. Fills have an independent schedule.
+    assert [args[0] for _,args,_ in calls if args[0]!='FILL']==['ACCOUNT','ISSUER']
+    assert [args for _,args,_ in calls if args[0]=='FILL']==[('FILL',0)]
+    assert [bounds for _,args,bounds in calls if args==('ISSUER',)]==[{'timeout':15,'start_method':'spawn'}]
     assert all(operation is collector.collect_once for operation,_,_ in calls)
-    assert messages==['execution collector unavailable: TimeoutError']
+    if outcome == 'owner_cancelled':
+        assert not messages and not records
+    else:
+        assert messages == ['execution collector unavailable: TimeoutError']
+        assert [(r['kind'], r['stage'], r['error']['exception_type']) for r in records] == [
+            ('ISSUER', 'COLLECT_JOB', 'TimeoutError')]
+        assert EMAIL not in str(records)
