@@ -52,3 +52,12 @@ label alone cannot distinguish this case. Under an independently revalidated
 PAPER display, historical review has the same presentation as on the strict
 snapshot. Partial displays can await publication with their existing expiry;
 only a genuinely current read can produce successful machine readiness.
+
+The same historical-review rule applies when SHADOW alone, or SHADOW and
+PAPER together, renew before the next full snapshot. This includes a saved
+plan waiting for the open and a completed run waiting for the next decision.
+Use the existing complete-receipt-handoff proof, which requires a current
+display, every changed financial row revalidated, and an unexpired original
+deadline. When the current checks pass and the outstanding review concerns
+history after an acknowledged baseline, keep the healthy headline and show
+that review separately. Acknowledgement still requires a strict snapshot.

@@ -166,6 +166,34 @@ def test_strict_health_waits_for_a_current_paper_successor(monkeypatch, recovere
 
 
 @pytest.mark.parametrize('scopes', [('SHADOW',), ('SHADOW', 'PAPER')])
+def test_waiting_plan_history_keeps_its_headline_through_proved_receipt_renewals(scopes):
+    from sentinel.panel import delivery, serialization
+    from sentinel.panel.render import render
+
+    page = healthy_history_panel()
+    review = page.operator_review.model_copy(update={'status': 'REVIEW', 'head': 2, 'reviewed_head': 1,
+                                                    'reviewed_at': page.now, 'token': 'strict-only-token'})
+    page = replace(page, operator_review=review)
+    strict = presentation.dashboard_health(page)
+    assert strict['color'] == 'green' and strict['label'] == 'Healthy · Waiting for market open'
+    keys = {'shadow_verification', 'book', 'exposure', 'terminals'}
+    if 'PAPER' in scopes:
+        keys.add('paper_reconciliation')
+    handoff = replace(page, observation_current=False, observation_display_current=True,
+        observation_changed_scopes=scopes, observation_revalidated_keys=tuple(sorted(keys)),
+        observation_display_keys=delivery.display_keys(page), observation_valid_until=page.now+timedelta(seconds=5))
+    payload = serialization.public_payload(handoff)
+    assert payload['dashboard_health']['color'] == 'green' and payload['dashboard_health']['label'] == strict['label']
+    assert render(handoff, snapshot=True)['metadata']['health'] == 'green'
+    assert payload['operator_review'] == {**review.model_dump(mode='json'), 'token': None}
+    assert payload['operational'] == model.UNKNOWN
+    for unproved in (replace(handoff, observation_revalidated_keys=tuple(keys-{'book'})),
+                     replace(handoff, observation_display_current=False),
+                     replace(handoff, observation_retained=True), replace(handoff, now=handoff.observation_valid_until)):
+        assert presentation.dashboard_health(unproved)['color'] != 'green'
+
+
+@pytest.mark.parametrize('scopes', [('SHADOW',), ('SHADOW', 'PAPER')])
 def test_completed_run_stays_visible_during_full_shadow_receipt_renewal(scopes, monkeypatch):
     from sentinel.panel import app, delivery, serialization
     from sentinel.panel.render import render
@@ -190,6 +218,7 @@ def test_completed_run_stays_visible_during_full_shadow_receipt_renewal(scopes, 
     monkeypatch.setattr(app, '_read_panel', lambda: handoff)
     assert app.operational_health().status_code == 503
     reviewable = replace(handoff, operator_review=page.operator_review.model_copy(update={'token': 'strict-only-token'}))
+    assert presentation.dashboard_health(reviewable)['label'] == presentation.dashboard_health(page)['label']
     assert 'strict-only-token' not in render(reviewable)
     assert serialization.public_payload(reviewable)['operator_review']['token'] is None
 

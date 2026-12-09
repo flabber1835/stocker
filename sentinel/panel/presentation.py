@@ -1590,7 +1590,7 @@ def dashboard_health(panel) -> dict:
     """Human system health is separate from unchanged machine readiness."""
     activation_wait = current_activation_fee_wait(panel)
     plan = panel.row('paper_plan')
-    from sentinel.panel.delivery import display_current, row_current
+    from sentinel.panel.delivery import complete_receipt_handoff, display_current, row_current
     leader = panel.row('automation_leader')
     scheduler_waking = (panel.local_paper_mode and not panel.is_live_trading
         and display_current(panel) and not panel.observation_current and leader is not None
@@ -1633,7 +1633,8 @@ def dashboard_health(panel) -> dict:
     history_only = (panel.local_paper_mode and not panel.is_live_trading
                     and (panel.observation_current or (display_current(panel)
                          and not panel.observation_retained
-                         and panel.observation_changed_scopes == ('PAPER',)))
+                         and (panel.observation_changed_scopes == ('PAPER',)
+                              or complete_receipt_handoff(panel))))
                     and review is not None
                     and review.status == 'REVIEW' and not review.active and not review.warnings
                     and 0 < review.reviewed_head < review.head and review.reviewed_at is not None
