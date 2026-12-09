@@ -118,7 +118,7 @@ def decode(value, signature, *, scope, context_sha256, now):
     _require(isinstance(signature, str) and len(signature) == 64
         and all(character in '0123456789abcdef' for character in signature)
         and hmac.compare_digest(signature,
-        review_store.signature(value, purpose=PURPOSE)), 'DIAGNOSTIC_AUTHENTICATION_FAILED')
+        review_store.signature_canonical(raw, purpose=PURPOSE)), 'DIAGNOSTIC_AUTHENTICATION_FAILED')
     try:
         history = History.model_validate_json(raw)
     except (ValueError, TypeError, KeyError):
@@ -144,12 +144,23 @@ def _read_owned(conn, *, scope, context_sha256, now, lock=False):
     return value
 
 
-def read_owned(conn, *, scope, now):
-    history = _read_owned(conn, scope=scope, context_sha256=context(conn), now=now)
+def _observation(conn, *, scope, context_sha256, now):
+    history = _read_owned(conn, scope=scope, context_sha256=context_sha256, now=now)
     if history is None:
         return None
     return {**history.model_dump(mode='json', by_alias=True),
             'observation_fresh': now < history.valid_until, 'financial_authority': False}
+
+
+def read_owned(conn, *, scope, now):
+    return _observation(conn, scope=scope, context_sha256=context(conn), now=now)
+
+
+def read_pair_owned(conn, *, now):
+    """Read both scopes in the publisher's existing repeatable-read snapshot."""
+    bound = context(conn)
+    return {scope: _observation(conn, scope=scope, context_sha256=bound, now=now)
+            for scope in ('SHADOW', 'PAPER')}
 
 
 def publish_owned(conn, *, owner_id, scope, attempt, now):
@@ -192,8 +203,7 @@ def publish_owned(conn, *, owner_id, scope, attempt, now):
         context_sha256=bound, latest=current, open_review=episode, failures=tuple(failures[-MAX_FAILURES:]),
         recorded_at=now, valid_until=now+timedelta(seconds=OBSERVATION_SECONDS), runtime=runtime))
     encoded = value.model_dump(mode='json', by_alias=True)
-    _canonical(encoded)
-    signed = review_store.signature(encoded, purpose=PURPOSE)
+    signed = review_store.signature_canonical(_canonical(encoded), purpose=PURPOSE)
     row = conn.execute(f'INSERT INTO {schema.RECEIPTS} '
         '(scope,subject_sha256,observed_at,valid_until,envelope,signature) '
         'SELECT %s,%s,%s,%s,%s,%s WHERE EXISTS '

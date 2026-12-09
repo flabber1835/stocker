@@ -1,6 +1,6 @@
 """Small authenticated issuer input projections; never trading permission."""
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import hashlib
 import json
@@ -13,6 +13,7 @@ from psycopg import pq, rows
 from psycopg.types.json import JsonbLoader
 
 SECONDS = 60
+FULL_VALIDATION_SECONDS = 600
 MAX_ENTRIES = 4
 MAX_IDENTITY_BYTES = 16 * 1024
 MAX_PROJECTION_BYTES = 4096
@@ -27,10 +28,17 @@ class Entry:
     sha256: str
     start: float
     wall: float
+    origin: float
+    origin_wall: float
+    contents: tuple | None
+
+    def within_full_validation(self):
+        return (self.origin <= self.start <= time.monotonic() < self.origin + FULL_VALIDATION_SECONDS
+                and self.origin_wall <= self.wall <= time.time() < self.origin_wall + FULL_VALIDATION_SECONDS)
 
     def current(self):
-        return (self.start <= time.monotonic() < self.start + SECONDS
-                and self.wall <= time.time() < self.wall + SECONDS)
+        return (self.within_full_validation() and time.monotonic() < self.start + SECONDS
+                and time.time() < self.wall + SECONDS)
 
 
 def _witness(conn, current_key, anchors_key, source_prefix):
@@ -87,27 +95,54 @@ def _bounded(projection):
     return tuple(sorted(projection.items()))
 
 
-def measure(conn, *, current_key, anchors_key, source_prefix, load):
+def _contents(conn, current_key, anchors_key, source_prefix):
+    # Use server-side bytes so repeated display checks never transfer the full
+    # reference. Include its envelope and every row field stored in state.
+    try:
+        with conn.transaction():
+            result = conn.execute("""
+                SELECT cursor_name, encode(sha256(convert_to(state::text,'UTF8')), 'hex')
+                FROM public.sentinel_processed_sessions
+                WHERE cursor_name IN (%s,%s) OR cursor_name=%s || (
+                    SELECT state #>> '{body,source_sha256}' FROM public.sentinel_processed_sessions
+                    WHERE cursor_name=%s)
+                ORDER BY cursor_name
+                """, (current_key, anchors_key, source_prefix, current_key)).fetchall()
+    except psycopg.Error:
+        return None
+    return tuple(result) if len(result) == 3 else None
+
+
+def measure(conn, *, current_key, anchors_key, source_prefix, takeover_epoch, load):
     """Authenticate fully on miss; reuse only in the same freshly witnessed input state."""
     started, wall = time.monotonic(), time.time()
     identity = _witness(conn, current_key, anchors_key, source_prefix)
     if identity is None:
         return load()
-    slot = (os.getpid(), current_key)
+    slot = (os.getpid(), current_key, takeover_epoch)
     with _lock:
         prior = _entries.get(slot)
     try:
-        if type(prior) is Entry and prior.identity == identity and prior.current():
+        if type(prior) is Entry and prior.identity == identity and prior.within_full_validation():
             value = dict(prior.projection)
             if _bounded(value) == prior.projection and _seal(value) == prior.sha256:
-                return value
+                if prior.current():
+                    return value
+                if prior.contents is not None and _contents(conn, current_key, anchors_key, source_prefix) == prior.contents:
+                    renewed = replace(prior, start=started, wall=wall)
+                    if renewed.current():
+                        with _lock:
+                            if _entries.get(slot) is prior:
+                                _entries[slot] = renewed
+                        return value
     except (ValueError, TypeError, OverflowError):
         pass  # Damaged optional material always returns to complete validation.
     projection = load()
     packed = _bounded(projection)
     if packed is None:
         return projection
-    entry = Entry(identity, packed, _seal(projection), started, wall)
+    contents = _contents(conn, current_key, anchors_key, source_prefix)
+    entry = Entry(identity, packed, _seal(projection), started, wall, started, wall, contents)
     if entry.current() and _witness(conn, current_key, anchors_key, source_prefix) == identity:
         with _lock:
             _entries[slot] = entry

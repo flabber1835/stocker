@@ -2163,10 +2163,9 @@ def _inferred_fee_overview(conn, *, account_id):
     if _selected_trading_endpoint().broker_namespace != 'alpaca':
         return None
     from sentinel.execution import broker_cash, omitted_fee_reconciliation as fees
-    proofs = fees.retained(conn, broker='alpaca', account_id=account_id)
+    proofs = broker_cash.ledger_inferred_fees(conn, broker='alpaca', account_id=account_id)
     if not proofs:
         return None
-    broker_cash._native_cash_ledger(conn, broker='alpaca', account_id=account_id)
     proof = max(proofs.values(), key=lambda item: item.accepted_at)
     confirmation = fees._read(conn, f'{fees.CONFIRM_PREFIX}alpaca:{account_id}:{proof.native_event["ref_id"]}')
     return model.InferredFeeOverview(debit=-proof.amount, business_day=proof.business_day,
@@ -2226,11 +2225,16 @@ def _operator_evidence_rows(
         read = frame.read if frame is not None else _read
         account, account_error = read(
             conn, _latest_account_evidence, STATEMENT_TIMEOUT_MS, default=None)
-        bound, binding_error = read(
-            conn, _bound_account_id, STATEMENT_TIMEOUT_MS, default=None)
         from sentinel import local_paper
-        local = local_paper.require_bound_account(conn)
-        backups_suspended = local_paper.backups_suspended_for_account(conn)
+        owner = local_paper.bound_account(conn) if frame is not None else None
+        if owner is not None:
+            local = True
+            bound, binding_error = (owner.broker_account_id if owner.is_owned else None), None
+            backups_suspended = local_paper.backups_suspended()
+        else:
+            bound, binding_error = read(conn, _bound_account_id, STATEMENT_TIMEOUT_MS, default=None)
+            local = local_paper.require_bound_account(conn)
+            backups_suspended = local_paper.backups_suspended_for_account(conn)
         base = restore = runtime_backup = maintenance = None
         base_error = restore_error = runtime_backup_error = maintenance_error = None
         if not backups_suspended:
@@ -2239,10 +2243,6 @@ def _operator_evidence_rows(
             base, restore, runtime_backup, maintenance = (
                 evidence.get(kind) for kind in ('BASE_BACKUP', 'RESTORE_DRILL',
                     'RUNTIME_CHAIN', 'MAINTENANCE_PROGRESS'))
-        lifecycle, lifecycle_error = read(
-            conn, _authority_lifecycle, STATEMENT_TIMEOUT_MS, default=None)
-        verdict, verdict_error = read(
-            conn, _runtime_verdict, STATEMENT_TIMEOUT_MS, default=None)
         cycle, _cycle_error = read(
             conn, _latest_automation_cycle,
             STATEMENT_TIMEOUT_MS, default=None)
@@ -2341,29 +2341,35 @@ def _operator_evidence_rows(
                 model.OK, "Local PAPER iteration: backup creation, drills and verification are suspended.",
                 now, required_current=False)
 
-        identity_error = lifecycle_error or verdict_error
-        lifecycle = dict(lifecycle or {})
-        runtime_verdict = dict(verdict or {})
-        if (selected_broker == 'alpaca-live'
-                and lifecycle.get('certificate_sha256') != runtime_verdict.get('certificate_sha256')):
-            identity_error = identity_error or 'Runtime verdict names another LIVE certificate.'
-        identity_row = model.runtime_identity_row(
-            runtime_git=os.environ.get("SENTINEL_GIT_COMMIT", "").strip(),
-            runtime_image=os.environ.get(
-                "SENTINEL_RUNTIME_IMAGE_DIGEST", "").strip(),
-            reviewed_git=lifecycle.get("reviewed_git_commit"),
-            reviewed_image=lifecycle.get("reviewed_image_digest"),
-            certificate_sha256=lifecycle.get("certificate_sha256"),
-            lifecycle_current=lifecycle.get("lifecycle_current"),
-            authority_verdict=runtime_verdict.get("verdict"),
-            checked_at=runtime_verdict.get("checked_at"),
-            live=selected_broker == 'alpaca-live',
-            valid_until=lifecycle.get('expires_at') if selected_broker == 'alpaca-live' else None,
-            error=identity_error)
+        identity_error = None
+        if owner is None:
+            lifecycle, lifecycle_error = read(conn, _authority_lifecycle, STATEMENT_TIMEOUT_MS, default=None)
+            verdict, verdict_error = read(conn, _runtime_verdict, STATEMENT_TIMEOUT_MS, default=None)
+            identity_error = lifecycle_error or verdict_error
+            lifecycle = dict(lifecycle or {})
+            runtime_verdict = dict(verdict or {})
+            if (selected_broker == 'alpaca-live'
+                    and lifecycle.get('certificate_sha256') != runtime_verdict.get('certificate_sha256')):
+                identity_error = identity_error or 'Runtime verdict names another LIVE certificate.'
+            identity_row = model.runtime_identity_row(
+                runtime_git=os.environ.get("SENTINEL_GIT_COMMIT", "").strip(),
+                runtime_image=os.environ.get("SENTINEL_RUNTIME_IMAGE_DIGEST", "").strip(),
+                reviewed_git=lifecycle.get("reviewed_git_commit"),
+                reviewed_image=lifecycle.get("reviewed_image_digest"),
+                certificate_sha256=lifecycle.get("certificate_sha256"),
+                lifecycle_current=lifecycle.get("lifecycle_current"),
+                authority_verdict=runtime_verdict.get("verdict"),
+                checked_at=runtime_verdict.get("checked_at"),
+                live=selected_broker == 'alpaca-live',
+                valid_until=lifecycle.get('expires_at') if selected_broker == 'alpaca-live' else None,
+                error=identity_error)
         if local:
             from sentinel import identity as runtime_identity
-            local_paper.require_runtime(conn, {
-                "deployment_artifacts": runtime_identity.deployment_artifacts()})
+            artifacts = {"deployment_artifacts": runtime_identity.deployment_artifacts()}
+            if owner is None:
+                local_paper.require_runtime(conn, artifacts)
+            else:
+                local_paper.validate_runtime_identity(artifacts)
             identity_row = model.Row(
                 "runtime_identity", "Runtime identity",
                 "LOCAL PAPER " + os.environ["SENTINEL_GIT_COMMIT"][:12],
@@ -2382,8 +2388,8 @@ def _operator_evidence_rows(
         if local:
             from sentinel.execution import issuer_refresh
             def issuer_fact(c):
-                owner = local_paper.bound_account(c)
-                return issuer_refresh.diagnostic(c, binding=owner.identity, now=now)
+                observed_owner = owner if owner is not None else local_paper.bound_account(c)
+                return issuer_refresh.diagnostic(c, binding=observed_owner.identity, now=now)
             issuer, issuer_error = read(conn, issuer_fact, STATEMENT_TIMEOUT_MS, default=None)
             if issuer_error:
                 issuer_rows.append(model.Row('issuer_reference', 'SEC issuer reference', 'UNREADABLE',
@@ -2398,7 +2404,7 @@ def _operator_evidence_rows(
                     + '; last successful check ' + str(issuer['last_success_at'])
                     + '; next attempt ' + issuer['next_attempt_at'].isoformat()
                     + '; ' + issuer['reason'] + '. Individual BUY identity checks remain mandatory.',
-                    now, valid_until=issuer['expires_at'], required_current=True))
+                    issuer['source_observed_at'], valid_until=issuer['expires_at'], required_current=True))
         return [account_row, backup_row, identity_row, *issuer_rows], errors
     except Exception as exc:                                  # noqa: BLE001
         detail = _short(exc)
@@ -3851,8 +3857,16 @@ def _verified_shadow_book_rows(conn, result, *, verified: bool, now: datetime,
             model.terminals_row(error=detail),
         ], []
     try:
-        from sentinel.core.session import ENVELOPE_VERSION
-        state = result.state.to_dict()
+        from sentinel.core.session import ENVELOPE_VERSION, SessionState
+        from sentinel.shadow_observation import ShadowObservationResult, VERIFIED
+        # The current observer returns a detached, already authenticated checkpoint.
+        # Both projections below only read its fields and construct new display values.
+        if (source_wait is None and type(result) is ShadowObservationResult
+                and type(result.state) is SessionState and result.verification == VERIFIED
+                and result.sessions_lag == 0 and result.live_frontier == result.session):
+            state = vars(result.state)
+        else:
+            state = result.state.to_dict()
         view = _state_view(dict(session=result.session, state=state, updated_at=now),
                            expected_version=ENVELOPE_VERSION)
         plan, rollout = ((_current_plan(conn), _rollout_state(conn))
@@ -4603,9 +4617,9 @@ def _runtime_projection(database_url: str, *, include_book=True,
         live = broker_namespace == 'alpaca-live'
         if not live and os.environ.get('SENTINEL_REVIEWED_DEPLOYMENT_MODE') not in {'dual','paper'}:
             return [exposure, book, terminals, broker], errors
-        from sentinel import paper_plan_preview
+        from sentinel.panel import saved_plan
         from sentinel.panel.intent_memo import read as dated_intent
-        preview, preview_error = read(conn, lambda c: paper_plan_preview.read(
+        preview, preview_error = read(conn, lambda c: saved_plan.read(
             c, authority_loader=dated_intent, expected_broker=broker_namespace),
             STATEMENT_TIMEOUT_MS, default=None)
         adopting = None

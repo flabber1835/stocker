@@ -105,7 +105,7 @@ def test_unsupported_context_keeps_complete_validation(conn, prepared, monkeypat
     assert len(calls) == 2, 'unsupported context retained issuer status material'
 
 
-@pytest.mark.parametrize('clock_change', ['expiry', 'wall-reversal', 'mono-reversal'])
+@pytest.mark.parametrize('clock_change', ['hard-expiry', 'wall-reversal', 'mono-reversal'])
 def test_original_clocks_are_not_renewed_by_hits(conn, prepared, monkeypatch, clock_change):
     calls = track(monkeypatch)
     clocks = [1000., 2000.]
@@ -116,10 +116,61 @@ def test_original_clocks_are_not_renewed_by_hits(conn, prepared, monkeypatch, cl
     clocks[:] = [1059., 2059.]
     worker.diagnostic(conn, binding=BINDING, now=NOW)
     assert len(calls) == 1
-    clocks[:] = {'expiry': [1060., 2060.], 'wall-reversal': [1059., 1999.],
+    clocks[:] = {'hard-expiry': [1600., 2600.], 'wall-reversal': [1059., 1999.],
                  'mono-reversal': [999., 2059.]}[clock_change]
     worker.diagnostic(conn, binding=BINDING, now=NOW)
     assert len(calls) == 2, 'expired or reversed original clocks supplied material'
+
+def test_content_recheck_avoids_decode_without_moving_full_validation_deadline(conn, prepared, monkeypatch):
+    calls = track(monkeypatch)
+    clocks = [1000., 2000.]
+    monkeypatch.setattr(material.time, 'monotonic', lambda: clocks[0])
+    monkeypatch.setattr(material.time, 'time', lambda: clocks[1])
+    checks = []
+    original = material._contents
+    def contents(*args):
+        checks.append(clocks[0])
+        return original(*args)
+    monkeypatch.setattr(material, '_contents', contents)
+    for offset in (0, 59, 60, 61, 599, 600):
+        clocks[:] = [1000.+offset, 2000.+offset]
+        reading(conn)
+        assert worker.diagnostic(conn, binding=BINDING, now=NOW)['valid']
+        assert len(calls) == (2 if offset == 600 else 1)
+    assert checks == [1000., 1060., 1599., 1600.]
+
+
+@pytest.mark.parametrize('kind', ['current', 'anchors', 'source'])
+def test_expired_material_checks_actual_bytes_in_all_three_records(conn, prepared, monkeypatch, kind):
+    from unittest.mock import patch
+    calls = track(monkeypatch)
+    reading(conn)
+    worker.diagnostic(conn, binding=BINDING, now=NOW)
+    entry = next(iter(material._entries.values()))
+    key = worker._key(kind, BINDING) if kind != 'source' else next(
+        key for key, _ in entry.contents if key not in {worker._key(k,BINDING) for k in ('current','anchors')})
+    conn.rollback()
+    conn.execute("UPDATE sentinel_processed_sessions SET state=jsonb_set(state,'{sha256}',to_jsonb(%s::text)) "
+                 'WHERE cursor_name=%s', ('f'*64, key))
+    conn.commit()
+    reading(conn)
+    # Hold the faster native witness constant to exercise the independent byte check.
+    monkeypatch.setattr(material, '_witness', lambda *args: entry.identity)
+    with patch.object(material.time,'monotonic',return_value=entry.start+60), \
+            patch.object(material.time,'time',return_value=entry.wall+60):
+        with pytest.raises(ValueError):
+            worker.diagnostic(conn, binding=BINDING, now=NOW)
+    assert len(calls) == 2
+
+
+def test_takeover_rechecks_stored_owner_even_with_same_record_keys(conn, prepared, monkeypatch):
+    calls = track(monkeypatch)
+    reading(conn)
+    worker.diagnostic(conn, binding=BINDING, now=NOW)
+    owner = worker.admission._binding(BINDING).model_copy(update={'takeover_epoch': BINDING.takeover_epoch+1})
+    with pytest.raises(ValueError, match='binding changed'):
+        worker.diagnostic(conn, binding=owner, now=NOW)
+    assert len(calls) == 2
 
 
 def test_damaged_projection_is_not_returned(conn, prepared, monkeypatch):
@@ -164,12 +215,13 @@ def test_restricted_readonly_role_uses_full_load_without_privileged_witness(conn
 def test_projection_retention_has_a_small_independent_entry_bound(monkeypatch):
     material._entries.clear()
     monkeypatch.setattr(material, '_witness', lambda *args: 'private-native-fixture')
+    monkeypatch.setattr(material, '_contents', lambda *args: None)
     try:
         for index in range(5):
-            assert material.measure(None, current_key=str(index), anchors_key='a', source_prefix='s',
+            assert material.measure(None, current_key=str(index), anchors_key='a', source_prefix='s', takeover_epoch=1,
                                     load=lambda: {'reason':'VALIDATED'}) == {'reason':'VALIDATED'}
         assert len(material._entries) == 4, 'issuer display material exceeded four slots'
-        material.measure(None, current_key='oversized', anchors_key='a', source_prefix='s',
+        material.measure(None, current_key='oversized', anchors_key='a', source_prefix='s', takeover_epoch=1,
                          load=lambda: {'reason':'x'*5000})
         assert len(material._entries) == 4
     finally:

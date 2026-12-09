@@ -388,8 +388,7 @@ def _members_at_root(conn, state, root):
     return prefixes[root]
 
 
-def _native_cash_ledger(conn, *, broker: str, account_id: str):
-    """Return exact account-native rows; dates and insert clocks are not order."""
+def _native_cash_inputs(conn, *, broker: str, account_id: str):
     prefix = f"{FLOW_PREFIX}{broker}:{account_id}:"
     with conn.cursor() as cur:
         cur.execute(
@@ -403,8 +402,13 @@ def _native_cash_ledger(conn, *, broker: str, account_id: str):
     if revised_refs:
         from sentinel.execution.alpaca_cash_amendments import retained_differences
         revisions = retained_differences(conn, revised_refs, broker=broker, account_id=account_id)
+    return prefix, rows, revisions
+
+
+def _validate_native_cash_rows(inputs, proofs):
     from sentinel.execution import omitted_fee_reconciliation as inferred_fees
-    proofs = inferred_fees.retained(conn, broker=broker, account_id=account_id)
+
+    prefix, rows, revisions = inputs
     witnessed = set()
     result = {}
     for flow_id, session, amount, detail in rows:
@@ -440,6 +444,26 @@ def _native_cash_ledger(conn, *, broker: str, account_id: str):
     if witnessed != proofs.keys():
         raise BrokerCashAuthorityRefused("retained inferred fee is missing its exact cash row")
     return result
+
+
+def _native_cash_ledger(conn, *, broker: str, account_id: str):
+    """Return exact account-native rows; dates and insert clocks are not order."""
+    from sentinel.execution import omitted_fee_reconciliation as inferred_fees
+
+    inputs = _native_cash_inputs(conn, broker=broker, account_id=account_id)
+    proofs = inferred_fees.retained(conn, broker=broker, account_id=account_id)
+    return _validate_native_cash_rows(inputs, proofs)
+
+
+def ledger_inferred_fees(conn, *, broker: str, account_id: str):
+    """Read fee evidence once and verify its exact native ledger entries."""
+    from sentinel.execution import omitted_fee_reconciliation as inferred_fees
+
+    proofs = inferred_fees.retained(conn, broker=broker, account_id=account_id)
+    if proofs:
+        inputs = _native_cash_inputs(conn, broker=broker, account_id=account_id)
+        _validate_native_cash_rows(inputs, proofs)
+    return proofs
 
 
 def _current_cash_ledger(conn, *, activity_state: CashActivityState):

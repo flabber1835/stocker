@@ -43,6 +43,20 @@ def completed_panel():
     return replace(page,rows=rows)
 
 
+def test_composition_renews_later_only_for_settled_intraday_paper(monkeypatch):
+    from sentinel.feed import calendar
+    from sentinel.panel import composition
+
+    page = completed_panel()
+    assert composition.scheduled_wait(page)
+    assert not composition.scheduled_wait(changed_history_panel(page, 'broker', broker_working_orders=1))
+    assert not composition.scheduled_wait(changed_history_panel(page, 'paper_plan', status=model.UNKNOWN))
+    assert not composition.scheduled_wait(changed_history_panel(page, 'backup_restore', status=model.FAIL))
+    assert not composition.scheduled_wait(post_activation_panel())
+    monkeypatch.setattr(calendar, 'session_window', lambda _: (OPEN, NOW + timedelta(minutes=2)))
+    assert not composition.scheduled_wait(page)
+
+
 def post_activation_panel():
     """A new generation waits after the older generation completed today."""
     page=completed_panel()
@@ -70,8 +84,14 @@ def test_post_activation_wait_can_offer_review_without_promoting_paper_authority
     page=post_activation_panel()
     assert presentation.health_facts(page)=={'active':[],'warnings':[]}
     before=public_payload(page)
-    assert before['dashboard_health']['color']=='amber'
-    assert before['dashboard_health']['label'].startswith('Acknowledgement required')
+    assert before['dashboard_health']['color']=='green'
+    assert before['trading_continuity']['reason_codes']==['CURRENT_PATH_READY']
+    assert before['operator_review']['status']=='REVIEW'
+    assert before['operator_review']['reviewed_head'] < before['operator_review']['head']
+    for unresolved in ({'warnings':['backup_restore']}, {'active':['backup_restore'],'status':'FAILED'},
+                       {'status':'UNAVAILABLE'}, {'reviewed_head':0,'reviewed_at':None}):
+        review=page.operator_review.model_copy(update=unresolved)
+        assert presentation.dashboard_health(replace(page,operator_review=review))['color']!='green'
     assert before['operational']=='warn'
     paper=next(row for row in before['rows'] if row['key']=='paper_reconciliation')
     assert paper['status']=='warn' and paper['paper_alignment']=='COMPLETED_WITH_HISTORY'
@@ -124,6 +144,55 @@ def test_post_activation_valuation_handoff_preserves_only_proven_human_health(fa
         assert payload['dashboard_health']['review_conditions'] == []
 
 
+@pytest.mark.parametrize('recovered', [True, False])
+@pytest.mark.parametrize('review_status', ['CLEAN', 'REVIEW'])
+def test_strict_health_waits_for_a_current_paper_successor(monkeypatch, recovered, review_status):
+    from sentinel.panel import app, delivery
+    page = post_activation_panel()
+    clean = page.operator_review.model_copy(update={'status':review_status, 'head':3,
+        'reviewed_head':3 if review_status == 'CLEAN' else 2, 'reviewed_at':NOW})
+    current = replace(page, operator_review=clean)
+    handoff = replace(current, observation_current=False, observation_changed_scopes=('PAPER',),
+        observation_revalidated_keys=('paper_reconciliation',), observation_display_current=True,
+        observation_display_keys=delivery.display_keys(current), observation_valid_until=NOW + timedelta(seconds=10))
+    assert presentation.dashboard_health(handoff)['color'] == 'green'
+    reads = iter([handoff, current] if recovered else [handoff]*5)
+    waits = []
+    monkeypatch.setattr(app, '_read_panel', lambda: next(reads))
+    monkeypatch.setattr(app, 'sleep', waits.append)
+    response = app.operational_health()
+    assert response.status_code == (200 if recovered else 503)
+    assert waits == ([1] if recovered else [1, 2, 2, 3])
+
+
+@pytest.mark.parametrize('scopes', [('SHADOW',), ('SHADOW', 'PAPER')])
+def test_waiting_plan_history_keeps_its_headline_through_proved_receipt_renewals(scopes):
+    from sentinel.panel import delivery, serialization
+    from sentinel.panel.render import render
+
+    page = healthy_history_panel()
+    review = page.operator_review.model_copy(update={'status': 'REVIEW', 'head': 2, 'reviewed_head': 1,
+                                                    'reviewed_at': page.now, 'token': 'strict-only-token'})
+    page = replace(page, operator_review=review)
+    strict = presentation.dashboard_health(page)
+    assert strict['color'] == 'green' and strict['label'] == 'Healthy · Waiting for market open'
+    keys = {'shadow_verification', 'book', 'exposure', 'terminals'}
+    if 'PAPER' in scopes:
+        keys.add('paper_reconciliation')
+    handoff = replace(page, observation_current=False, observation_display_current=True,
+        observation_changed_scopes=scopes, observation_revalidated_keys=tuple(sorted(keys)),
+        observation_display_keys=delivery.display_keys(page), observation_valid_until=page.now+timedelta(seconds=5))
+    payload = serialization.public_payload(handoff)
+    assert payload['dashboard_health']['color'] == 'green' and payload['dashboard_health']['label'] == strict['label']
+    assert render(handoff, snapshot=True)['metadata']['health'] == 'green'
+    assert payload['operator_review'] == {**review.model_dump(mode='json'), 'token': None}
+    assert payload['operational'] == model.UNKNOWN
+    for unproved in (replace(handoff, observation_revalidated_keys=tuple(keys-{'book'})),
+                     replace(handoff, observation_display_current=False),
+                     replace(handoff, observation_retained=True), replace(handoff, now=handoff.observation_valid_until)):
+        assert presentation.dashboard_health(unproved)['color'] != 'green'
+
+
 @pytest.mark.parametrize('scopes', [('SHADOW',), ('SHADOW', 'PAPER')])
 def test_completed_run_stays_visible_during_full_shadow_receipt_renewal(scopes, monkeypatch):
     from sentinel.panel import app, delivery, serialization
@@ -149,6 +218,7 @@ def test_completed_run_stays_visible_during_full_shadow_receipt_renewal(scopes, 
     monkeypatch.setattr(app, '_read_panel', lambda: handoff)
     assert app.operational_health().status_code == 503
     reviewable = replace(handoff, operator_review=page.operator_review.model_copy(update={'token': 'strict-only-token'}))
+    assert presentation.dashboard_health(reviewable)['label'] == presentation.dashboard_health(page)['label']
     assert 'strict-only-token' not in render(reviewable)
     assert serialization.public_payload(reviewable)['operator_review']['token'] is None
 
@@ -405,7 +475,9 @@ def test_original_capability_and_history_boundaries_are_not_retimed():
 
 def test_completed_proof_cannot_automatically_acknowledge_history():
     page=completed_panel();review=page.operator_review.model_copy(update={'head':2,'reviewed_head':1,'status':'REVIEW'})
-    assert presentation.dashboard_health(replace(page,operator_review=review))['color']=='amber'
+    observed=replace(page,operator_review=review)
+    assert presentation.dashboard_health(observed)['color']=='green'
+    assert observed.operator_review.status=='REVIEW' and observed.operator_review.reviewed_head==1
     assert presentation.health_facts(page)=={'active':[],'warnings':[]}
 
 

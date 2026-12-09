@@ -111,6 +111,19 @@ def same_preserved_state(current, retained):
     return current == retained
 
 
+def same_canonical_proof(request, previous, candidate):
+    if previous == candidate:
+        return True
+    worker = 'service_worker_sha256'
+    # The installed launch document is embedded in the worker. This single
+    # post-trade transition qualifies an exact byte pair, including push code.
+    return (handoff_mode(request) == 'POST_TRADE'
+            and request['predecessor']['commit'] == '1b4f2a60a132cbe46063807ecf39b0a12e939e07'
+            and previous.get(worker) == 'ff65deb2935e07f0652f25013220213a213649a3616243c7aba3e7f41ef34a3a'
+            and candidate.get(worker) == 'a2a5a2b7e99b89e1e5cc316f28d60318a6a72fd8e21fdee32374ec6ceeef8a08'
+            and candidate == {**previous, worker: candidate[worker]})
+
+
 def reactivated_observed_state(preserved, current, alert_id):
     """Allow only one witnessed alert append over the immutable preflight."""
     reason = 'REACTIVATED_STARTUP_PRESERVED_STATE_CHANGED'

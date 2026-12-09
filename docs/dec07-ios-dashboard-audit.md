@@ -41,3 +41,22 @@ browser navigation. If the evidence read fails, return the painted recovery
 shell with a retry status. This removes the extra fetch and `document.write`
 transition from the uninstalled browser path. The existing controlled Home
 Screen launch can still use its pinned worker and fetch the same document.
+
+The full document and each accepted refresh identify which overview facts the
+device can keep across a restart. A saved plan carries its trading session,
+save time and original shares observation. Account totals carry the broker
+snapshot time. A market countdown, health verdict, order identifier or action
+control never enters this record. An independently verified card can update
+while another source is delayed. A successful read finding no eligible plan
+retires its device copy. A failed or expired read leaves the dated facts intact.
+The device retains the existing bounded text format so an installed Home
+Screen worker can paint this history immediately, including while offline.
+
+On an ordinary first visit after a panel restart, a readable PAPER database
+can supply two facts even when the verifier has yet to publish current health.
+Use one read-only snapshot to select the eligible committed plan preview and
+the latest matching bound account observation. Render their original dates in
+the launch shell. The normal refresh still needs a verified document before
+it can show current health or review controls. Only a failed signed snapshot
+read on a cold navigation invokes this fallback. Database outages, missing
+identity and unsupported modes retain the connection screen.

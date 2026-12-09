@@ -7,7 +7,76 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 8 follow-up on parked operation
+
+The verifier's issuer display may re-establish a 60-second projection after
+checking SHA-256 of the full stored JSONB text of each of its three inputs in
+the same native read snapshot. Capture the reference digests on a successful
+full validation. Require the exact binding including takeover epoch, all native
+row and database witnesses, and the intact projection on every reuse. Stop
+using the original validation after ten minutes on either clock. A changed
+input, reversed clock or unsupported context takes the full validation path.
+Every request still evaluates source expiry and future-attempt time. Only the
+display reader owns these facts. The shared composition read transaction may
+also use the same per-transaction catalog proof as the coordinate readers.
+
+The full local PAPER account display uses its owned read-only snapshot for
+account selection, backup policy, runtime identity and issuer attribution.
+Read the local binding once in that snapshot. The authority card owns the
+certificate lifecycle and verdict. The local image card checks the actual
+deployment artifacts against the configured image and revision. For an
+inferred fee, authenticate its plan, baseline and broker observation once
+and match that same set of proofs against the native cash ledger. Rebuild
+from the next observation. No display read changes an evidence timestamp.
+
+Backup publications, native cash flows, alert delivery and worker observations
+can change independently of the financial revision counters. Continue to
+sample these sources on full collections. A service heartbeat alone cannot
+renew a financial observation or extend a backup proof.
+
+Read the two diagnostic histories against one database and account identity
+in the publisher's repeatable-read snapshot. Verify each scope's signature,
+recorded metadata and expiry separately. Use the same bounded canonical
+bytes for signing, authentication and parsing. A row without recovery has
+only its own freshness deadline and any saved plan execution time.
+
+Within one owned read-only repeatable snapshot, operational catalog checks may
+share the database identity and DDL guard across components. Recheck the
+transaction, session settings and effective role before reuse. Continue checking
+each component's native object versions and the pinned catalog bytes.
+
+A financial observer may reuse its owner's authenticated exchange-date record.
+The first worker for a date obtains the close and previous session directly
+from the canonical XNYS calendar in the dashboard verifier and publishes them into the owner's bounded slot.
+Each child compares its own current instant with the boundary. Other dates and
+unavailable hints go through the original calendar. Keep one finite spawned
+worker per observation and load historical mirror dependencies on use.
+
+Private staged acquisition disposal may amortize its checkpoint authentication
+over a larger bounded set of rows. Keep the private pin locks, byte checks,
+rollback, class deadline and market boundary admission. Space productive
+passes in proportion to committed rows, up to four ordinary intervals.
+Container health sampling must preserve each service's liveness decision and
+startup deadline. The application-only installer preserves PostgreSQL.
+
 ## Collector admission and cadence
+
+The December 8 post-close trace identified two costs in parked operation.
+An account-status child needs the shared account snapshot validator. It should
+load PAPER planning and recovery only if another operation needs them. Keep
+the established refusal class, deadlines, fresh broker reads and child process.
+During account observation, resolve the PAPER reservation reader only when a
+candidate plan is available for the funded-basket check. Qualify the entire
+account job in a clean interpreter with two fresh account reads and a durable
+evidence row. Import timing alone misses dependencies loaded during collection.
+
+The display of a freshly verified SHADOW checkpoint may synchronously read
+its detached canonical state. Book and controller rows need the existing view
+checks, ledger, holdings and the latest exact-session marks for held names.
+They do not need a new serialization of every retained market series.
+Use this path only after the verification that produced the current result.
+Historical and other display inputs retain their existing serialization.
+No borrowed state can be published as raw data or cached by the renderer.
 
 Keep broker access in its established bounded child. A private persistent
 read-only PostgreSQL session can reject empty PAPER fill work in the parent.
@@ -42,17 +111,26 @@ concurrent nonterminal obligations and unresolved commands also keep normal
 cadence. The collector makes these observations in the existing read-only
 snapshot and sends no financial authorization to the broker child.
 
+After a successful PAPER account observation, keep the ordinary 60-second
+deadline until the first park check, due 30 seconds before it. Earlier process
+heartbeats have no account scheduling decision to make. Between the ordinary
+deadline and the 180-second parked limit, keep checking the current market,
+commands and obligations at the existing 30-second interval. At the parked
+limit collect unconditionally. A slow collection that consumes the initial
+interval must run its due check immediately. The account job still performs
+its own fresh reads, and fill work retains its independent lane.
+
 ## Health observations
 
-Use 30-second steady Docker health probes for the five automation-profile
+Use 45-second steady Docker health probes for the five automation-profile
 application roles. Keep five-second startup probes under the same health
 commands, timeouts, retry counts and startup grace. The panel already probes
 every 30 seconds. PostgreSQL retains its startup and ongoing readiness
 checks. Application watchdogs retain independent active deadlines and
 current health verdicts. A failed owner or an overdue callback cannot borrow
 freshness from a responsive helper. A longer Docker sampling interval can
-extend the time to a reported unhealthy container status; readiness and
-supervised deadlines keep their own checks.
+add up to 30 seconds to Docker's two-failure reporting time relative to the
+30-second schedule. Readiness and supervised deadlines keep their own checks.
 
 Increase the SHADOW supervisor's quiet heartbeat period from three to twelve
 seconds after a worker completes. Keep the shorter period while an upstream
@@ -133,3 +211,12 @@ pressure, swap, OOM and all of those deadlines pass the trial plan. If the
 complete workload needs more memory, stagger discretionary work or move it to
 another Linux host. WSL cache release remains an independently observed
 outcome.
+
+A settled intraday PAPER run may use the existing quiet display renewal timer.
+Require the current successful run and completed cycle, the existing completed
+history health proof, an empty next plan, zero active, working or uncertain
+broker work, a healthy idle shadow worker and no active health conditions or
+warnings. Limit this case to the run's exchange session, ending two minutes
+before its calendar close. Missing evidence or a slow collection selects the
+ordinary early renewal. Both timers use the original source expiry, the same
+bounded collection and the same immediate invalidation wakeup.

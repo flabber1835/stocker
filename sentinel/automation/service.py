@@ -2281,6 +2281,11 @@ class AutomationService:
         now = _utc(clock())
         if waiting_cycle.state is CycleState.SUPERSEDED:
             return False
+        if (waiting_cycle.state is CycleState.RETRY_WAIT
+                and waiting_cycle.diagnostic.get('callback_failure') == 'SOURCE_DATA_PENDING'):
+            # The closing publisher can hold the writer lock across our wake.
+            # Renewing the live lease does not require that lock.
+            return False
         business_due = active.due
         if waiting_cycle.state is CycleState.WAITING_OPEN:
             business_due = min(business_due, waiting_cycle.execute_at - parked_wait.PREWARM_LEAD)
@@ -2577,9 +2582,14 @@ class AutomationService:
                 wake = min(wake_candidates)
                 if (not in_park or wake != progress_wake
                         or time.monotonic() - progress_started >= interval):
+                    progress_state = result.action.value
+                    if (resuming_released_wait and result.permit is None
+                            and result.action is TickAction.WAITING):
+                        # A completed tick proves worker progress, never ownership.
+                        progress_state = "STANDBY"
                     idle_permit = self._record_main_progress(
                         conn, permit=idle_permit,
-                        state=result.action.value, next_wake_at=wake,
+                        state=progress_state, next_wake_at=wake,
                         resuming_released_wait=resuming_released_wait,
                         last_error=result.reason
                         if result.action in {

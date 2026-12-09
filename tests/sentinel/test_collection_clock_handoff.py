@@ -247,6 +247,16 @@ def test_direct_snapshot_lifetime_retains_the_same_masked_future_clock(masked):
     assert snapshots.original_boundary(page)==CLOSE
 
 
+def test_row_without_recovery_has_one_source_deadline(monkeypatch):
+    def unused_copy(*args, **kwargs):
+        pytest.fail('a row without recovery already carries its original deadline')
+
+    monkeypatch.setattr(snapshots, 'replace', unused_copy)
+    row = model.Row('broker', 'Broker', 'Checked', model.OK, as_of=CLOSE-timedelta(minutes=1),
+                    freshness=timedelta(minutes=1), required_current=True)
+    assert snapshots.source_boundaries(row, at=CLOSE) == (CLOSE,)
+
+
 @pytest.mark.parametrize('case',['already-expired','manual','exhausted','operator'])
 def test_ineligible_recovery_clock_never_defers_a_real_failure(operational,monkeypatch,case):
     db,owner,_ = operational

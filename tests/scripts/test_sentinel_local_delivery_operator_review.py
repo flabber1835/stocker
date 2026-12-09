@@ -7,15 +7,28 @@ import json
 import sys
 import time
 import urllib.request
+import hashlib
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from sentinel.panel import model, operational_snapshot
+from sentinel.panel.pwa import SERVICE_WORKER
 from sentinel.panel.review_model import OperatorReview
 from sentinel.panel.serialization import public_payload
 from tests.scripts.test_sentinel_local_delivery_evidence import checks
 from tests.sentinel.test_panel_historical_mirror_schedule import healthy_history_panel
+
+
+def test_exact_local_launch_worker_transition_preserves_all_other_proof():
+    from sentinel_local_delivery.evidence import same_canonical_proof
+    request = {'handoff_mode':'POST_TRADE', 'predecessor':{'commit':'1b4f2a60a132cbe46063807ecf39b0a12e939e07'}}
+    old = {'service_worker_sha256':'ff65deb2935e07f0652f25013220213a213649a3616243c7aba3e7f41ef34a3a', 'policy':'pinned'}
+    new = {**old, 'service_worker_sha256':hashlib.sha256(SERVICE_WORKER.encode()).hexdigest()}
+    assert same_canonical_proof(request, old, new)
+    assert not same_canonical_proof(request, old, {**new, 'policy':'changed'})
+    assert not same_canonical_proof(request, old, {**new, 'service_worker_sha256':'unknown'})
+    assert not same_canonical_proof({**request, 'handoff_mode':'PRE_OPEN'}, old, new)
 
 
 def keyed(page, key):
@@ -72,7 +85,7 @@ def scheduled_page(*, history=False, notices=False, clean=False, recovered=False
         assert 'automation_step_open' in page['dashboard_health']['review_conditions']
     else:
         assert page['dashboard_health']['review_conditions'] == []
-    assert page['dashboard_health']['color'] == ('green' if clean else 'amber')
+    assert page['dashboard_health']['color'] == ('amber' if page['dashboard_health']['review_conditions'] else 'green')
     if changed_scopes:
         page = public_payload(replace(panel, observation_current=False,
             observation_changed_scopes=tuple(changed_scopes)))
@@ -102,7 +115,7 @@ def execute_reader(monkeypatch, page, expected, *, header='CURRENT', code=None):
     (False, False, False), (False, False, True),
     (True, False, False), (True, True, True),
 ])
-def test_current_review_is_recorded_as_actual_amber_software_only_without_ack(
+def test_healthy_current_view_preserves_pending_history_without_ack(
         monkeypatch, history, notices, recovered):
     page, expected = scheduled_page(history=history, notices=notices, recovered=recovered)
     before = deepcopy(page)
@@ -110,7 +123,7 @@ def test_current_review_is_recorded_as_actual_amber_software_only_without_ack(
     assert page == before
     assert result['color'] == page['color']
     assert result['dashboard_health'] == page['dashboard_health']
-    assert result['dashboard_health']['color'] == 'amber'
+    assert result['dashboard_health']['color'] == 'green'
     assert result['operator_review']['head'] == 2
     assert result['operator_review']['reviewed_head'] == 1
     assert result['operator_review']['status'] == 'REVIEW'
@@ -323,7 +336,7 @@ def test_review_does_not_skip_the_original_typed_historical_warning_contract(mon
     elif fault == 'boundary': history['valid_until'] = keyed(page, 'paper_plan')['paper_plan']['execute_at']
     elif fault == 'recovery': history['recovery'] = {'active':True}
     elif fault == 'required': history['required_current'] = False
-    elif fault == 'color': page['color'] = 'green'
+    elif fault == 'color': page['color'] = 'red'
     with pytest.raises((AssertionError, KeyError, TypeError, ValueError)):
         execute_reader(monkeypatch, page, expected)
 

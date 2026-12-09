@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import hashlib
 from threading import Event
 import time
 import uuid
@@ -20,6 +19,12 @@ def signed_database_state(db):
                          "WHERE scope='DASHBOARD'").fetchone()
     db.rollback()
     return recorded, receipt
+
+
+def committed_input(db):
+    row = composition._head(db, document=True)
+    db.rollback()
+    return row
 
 
 def pause_before_publication_fence(monkeypatch):
@@ -65,8 +70,7 @@ def test_fast_owner_lock_bounds_full_replacement_until_database_commit(operation
     db, owner, _ = operational
     instance = 'composition-fast-first'
     publish(operational, instance=instance)
-    path = composition.path(instance)
-    full_before = path.read_bytes()
+    full_before = committed_input(db)
     before = signed_database_state(db)
     original = snapshots.publish_owned
     staged, release = Event(), Event()
@@ -86,15 +90,15 @@ def test_fast_owner_lock_bounds_full_replacement_until_database_commit(operation
             with pytest.raises(composition.Pending, match='generation fence busy'):
                 composition.failure(dsn, owner, instance, TimeoutError())
             assert time.monotonic() - started < 2
-            assert path.read_bytes() == full_before
+            assert committed_input(db) == full_before
             assert signed_database_state(db) == before
         finally:
             release.set()
         expiry = datetime.fromisoformat(fast.result(timeout=10)['valid_until'])
-    assert expiry <= composition.read(owner, instance, now=datetime.now(timezone.utc))[-1]
+    assert expiry <= composition.read(db, owner, instance, now=datetime.now(timezone.utc))[-1]
     assert signed_database_state(db)[1] != before[1]
     composition.failure(dsn, owner, instance, TimeoutError())
-    assert path.read_bytes() != full_before
+    assert committed_input(db) != full_before
 
 
 def test_positive_replacement_fences_captured_negative(operational, monkeypatch):
@@ -117,15 +121,14 @@ def test_positive_replacement_fences_captured_negative(operational, monkeypatch)
 
 
 @pytest.mark.parametrize('committed', [False, True])
-def test_full_file_replacement_without_confirmed_commit_uses_only_database_head(
+def test_lost_commit_reply_preserves_exactly_the_committed_input(
         operational, monkeypatch, committed):
     db, owner, _ = operational
     dsn = db.info.dsn
     instance = 'composition-uncertain-full-commit'
     publish(operational, instance=instance)
     before = signed_database_state(db)
-    path = composition.path(instance)
-    old_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    previous_input = committed_input(db)
     original = composition._replacement_fence
 
     class LostCommitReply:
@@ -150,17 +153,17 @@ def test_full_file_replacement_without_confirmed_commit_uses_only_database_head(
         with pytest.raises(psycopg.OperationalError, match='confirmation lost'):
             composition.failure(dsn, owner, instance, TimeoutError())
 
-    file_digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    assert file_digest != old_digest
-    assert db.execute(f'SELECT subject_sha256 FROM {snapshots.schema.RECEIPTS} WHERE scope=%s',
-                      (composition.HEAD_SCOPE,)).fetchone() == ((file_digest if committed else old_digest),)
-    db.rollback()
+    current = committed_input(db)
+    assert (current != previous_input) is committed
+    assert current[-1]['outcome'] == ('FAILED' if committed else 'PUBLISHED')
     result = producer.collect_result(dsn, owner, '/private', instance)
-    assert result['outcome'] == ('PUBLISHED' if committed else 'SUPERSEDED')
-    assert (signed_database_state(db) != before) is committed
-    if not committed:
-        composition.collect(dsn, owner, '/private', instance)
-        assert producer.collect_result(dsn, owner, '/private', instance)['outcome'] == 'PUBLISHED'
+    assert result['outcome'] == 'PUBLISHED'
+    assert signed_database_state(db)[1] != before[1]
+    page = producer.read(dsn)
+    if committed:
+        assert page.row('operational_projection').value == 'OBSERVATION UNAVAILABLE'
+    else:
+        assert page.row('broker') is not None
 
 
 def test_takeover_fences_old_full_and_fast_without_touching_the_new_owner(operational, monkeypatch):
@@ -169,8 +172,7 @@ def test_takeover_fences_old_full_and_fast_without_touching_the_new_owner(operat
     new_instance = 'composition-new-owner'
     dsn = db.info.dsn
     publish(operational, instance=old_instance)
-    path = composition.path(old_instance)
-    old_material = path.read_bytes()
+    old_material = committed_input(db)
     before = signed_database_state(db)
     new_owner = str(uuid.uuid4())
     sampled, release = pause_before_publication_fence(monkeypatch)
@@ -182,7 +184,7 @@ def test_takeover_fences_old_full_and_fast_without_touching_the_new_owner(operat
             db.commit()
             with pytest.raises(composition.Pending, match='owner changed'):
                 composition.failure(dsn, owner, old_instance, TimeoutError())
-            assert path.read_bytes() == old_material
+            assert committed_input(db) == old_material
             composition.collect(dsn, new_owner, '/private', new_instance)
         finally:
             release.set()
@@ -191,3 +193,30 @@ def test_takeover_fences_old_full_and_fast_without_touching_the_new_owner(operat
     assert signed_database_state(db) == before
     producer.publish_once(dsn, new_owner, '/private', new_instance)
     assert signed_database_state(db)[1] != before[1]
+
+def test_full_scheduler_receives_the_original_committed_owner_deadline(operational):
+    db, owner, _ = operational
+    expires = db.execute(f"UPDATE {snapshots.schema.OWNER} SET expires_at=clock_timestamp() "
+                         "+ interval '9 seconds' WHERE id=1 RETURNING expires_at").fetchone()[0]
+    db.commit()
+    result = composition.collect(db.info.dsn, owner, '/private', 'short-owner')
+    assert datetime.fromisoformat(result['valid_until']) == expires
+    assert committed_input(db)[5] == expires
+
+
+def test_native_row_replacement_invalidates_warm_fast_reader(operational):
+    db, owner, _ = operational
+    instance = 'warm-worker-replacement'
+    dsn = db.info.dsn
+    publish(operational, instance=instance)
+    memo = composition.ReadMemo()
+    composition.read(db, owner, instance, now=datetime.now(timezone.utc), memo=memo)
+    db.rollback()
+    # Keep every signed metadata field unchanged. The database row itself was
+    # replaced, so a previously decoded positive document must not survive.
+    db.execute(f"UPDATE {snapshots.schema.RECEIPTS} SET envelope=envelope || "
+               """'{"outcome":"FAILED"}'::jsonb WHERE scope=%s""", (composition.HEAD_SCOPE,))
+    db.commit()
+    with pytest.raises(ValueError, match='authentication'):
+        composition.read(db, owner, instance, now=datetime.now(timezone.utc), memo=memo)
+    db.rollback()

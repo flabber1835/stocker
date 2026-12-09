@@ -88,6 +88,54 @@ def read(conn, *, now=NOW+timedelta(seconds=2), scope='SHADOW'):
     return store.read_owned(conn, scope=scope, now=now)
 
 
+def test_publisher_pair_reads_origin_once_and_authenticates_each_history(monkeypatch):
+    observed = NOW + timedelta(seconds=2)
+    expiry = observed + timedelta(seconds=store.OBSERVATION_SECONDS)
+    signed = {}
+    bound = 'a' * 64
+    for scope in ('SHADOW', 'PAPER'):
+        key = store.scope_key(scope)
+        envelope = dict(schema=store.SCHEMA, scope=key, context_sha256=bound,
+            latest=attempt(outcome='VERIFIED'), open_review=None, failures=[],
+            recorded_at=observed.isoformat(), valid_until=expiry.isoformat(), runtime={})
+        signed[key] = (bound, observed, expiry, envelope,
+                       store.review_store.signature(envelope, purpose=store.PURPOSE))
+
+    class Connection:
+        def execute(self, statement, args):
+            assert statement.startswith('SELECT subject_sha256,observed_at,valid_until,envelope,signature')
+            return SimpleNamespace(fetchone=lambda: signed.get(args[0]))
+
+    conn = Connection()
+    contexts = []
+    encoded_scopes = []
+    original = store.review_store.canonical
+
+    def identity(c):
+        contexts.append(c)
+        return bound
+
+    def canonical(value):
+        encoded_scopes.append(value['scope'])
+        return original(value)
+
+    monkeypatch.setattr(store, 'context', identity)
+    monkeypatch.setattr(store.review_store, 'canonical', canonical)
+    for now, fresh in ((observed, True), (expiry, False)):
+        contexts.clear()
+        encoded_scopes.clear()
+        values = store.read_pair_owned(conn, now=now)
+        assert contexts == [conn] and encoded_scopes == list(signed)
+        assert {value['scope'] for value in values.values()} == set(signed)
+        assert all(value['observation_fresh'] is fresh and not value['financial_authority']
+                   for value in values.values())
+    signed['DIAGNOSTIC:PAPER'][3]['latest']['subject_sha256'] = 'd' * 64
+    with pytest.raises(store.DiagnosticsRefused, match='AUTHENTICATION_FAILED'):
+        store.read_pair_owned(conn, now=expiry)
+    del signed['DIAGNOSTIC:PAPER']
+    assert store.read_pair_owned(conn, now=expiry)['PAPER'] is None
+
+
 def test_real_postgres_history_survives_success_and_consumer_restart_without_authority(conn):
     owned = owner(conn)
     failed = attempt()

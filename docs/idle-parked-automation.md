@@ -6,9 +6,16 @@ interval. A same-generation completed or state-only terminal cycle may park
 before the next close. Superseded cycles keep their existing live
 recovery-status observation.
 A planless discovered cycle may park before preparation. A planless refresh
-or preparation retry may park only for the explicit source-pending or backed
-proof-busy causes. The original exchange schedule and persisted retry deadline
-continue to own the work. A callback, recovery cycle, protected DAY order or
+or preparation retry may release its lease for the explicit backed proof-busy
+cause. A refresh waiting for closing prices keeps its live lease and observes
+the same source-completion hint and retry deadline. The publication writer and
+the waking scheduler can overlap at this boundary. Keeping the existing fence
+lets the scheduler renew its heartbeat while the writer owns the financial
+lock. Each financial operation still takes its ordinary lock. After any other
+released wait, a completed but unsuccessful acquisition attempt records the
+worker's own standby progress independently of leadership. The original
+exchange schedule and persisted retry deadline continue to own the work.
+A callback, recovery cycle, protected DAY order or
 unresolved command never enters this state.
 
 One transaction advances the expired lease fence and records PARKED progress in

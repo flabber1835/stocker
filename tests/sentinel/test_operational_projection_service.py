@@ -15,12 +15,11 @@ from sentinel.panel import model, operational_snapshot as snapshots, projection_
 from sentinel.panel import review, review_schema, review_store
 from tests.sentinel.test_operational_read_projection import install_projection
 from tests.sentinel.test_supervisor_dependency_bounds import conn, pg  # noqa: F401
-from tests.support.panel_composition import compose_and_publish, isolate_storage
+from tests.support.panel_composition import compose_and_publish
 
 
 @pytest.fixture
 def operational(conn, monkeypatch, tmp_path):
-    isolate_storage(tmp_path, monkeypatch)
     monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'operational-heartbeat')
     monkeypatch.setenv('SENTINEL_PUBLICATION_RECEIPT_KEY', 'private-qualification-'+'x'*40)
     monkeypatch.setenv('SENTINEL_REVIEWED_DEPLOYMENT_MODE', 'shadow')
@@ -66,6 +65,46 @@ def operational(conn, monkeypatch, tmp_path):
 def publish(operational, *, instance='one-verifier', prior_failed=False):
     conn, owner_id, _ = operational
     return compose_and_publish(conn.info.dsn, owner_id, '/var/lib/sentinel', instance, prior_failed)
+
+
+def test_composition_borrows_only_an_idle_connection_and_reopens_final_check(operational):
+    from psycopg.pq import TransactionStatus
+
+    conn, owner, condition = operational
+    collector = producer.CompositionCollector()
+    observed = []
+
+    def during_build():
+        session = collector.connection
+        assert session.info.transaction_status == TransactionStatus.IDLE
+        observed.append(session)
+    condition['collect'] = during_build
+    try:
+        for _ in range(2):
+            result = collector(conn.info.dsn, owner, '/var/lib/sentinel', 'reuse-fixture')
+            assert result['outcome'] == 'PUBLISHED', result
+            assert collector.connection is not observed[-1]
+            assert observed[-1].closed
+            assert collector.connection.info.transaction_status == TransactionStatus.IDLE
+            if len(observed) == 1:
+                first_final = collector.connection
+        assert observed[1] is first_final
+
+        disconnected = collector.connection
+        assert conn.execute('SELECT pg_terminate_backend(%s, 2000)',
+                            (disconnected.info.backend_pid,)).fetchone() == (True,)
+        conn.commit()
+        assert collector(conn.info.dsn, owner, '/var/lib/sentinel', 'reuse-fixture')['outcome'] == 'PUBLISHED'
+        assert disconnected.closed
+
+        def replace_owner():
+            conn.execute(f'UPDATE {snapshots.schema.OWNER} SET owner_id=%s', (str(uuid.uuid4()),))
+            conn.commit()
+        condition['collect'] = replace_owner
+        assert collector(conn.info.dsn, owner, '/var/lib/sentinel', 'reuse-fixture')['outcome'] == 'SUPERSEDED'
+    finally:
+        collector.close()
+    assert collector.connection is None
 
 
 def state(conn):
@@ -178,13 +217,12 @@ def test_split_composition_reuses_heavy_rows_with_native_publication_and_subject
     from sentinel.panel import composition, sources
     conn,owner,condition=operational
     instance=str(uuid.uuid4())
-    monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
     native=[]
     monkeypatch.setattr(composition,'native_services',lambda c,rows,**kw:(native.append(True) or rows))
     heavy=[]
     condition['collect']=lambda:heavy.append(True)
     result=composition.collect(conn.info.dsn,owner,'/private',instance)
-    original,_,_,expiry=composition.read(owner,instance,now=datetime.now(timezone.utc))
+    original,_,_,expiry=composition.read(conn,owner,instance,now=datetime.now(timezone.utc))
     for _ in range(3):
         producer.publish_once(conn.info.dsn,owner,'/private',instance)
         page=producer.read(conn.info.dsn)
@@ -200,6 +238,34 @@ def test_split_composition_reuses_heavy_rows_with_native_publication_and_subject
     result=producer.collect_result(conn.info.dsn,owner,'/private',instance)
     assert result['outcome']=='PUBLISHED'
     assert producer.read(conn.info.dsn).row('operational_projection').status==model.UNKNOWN
+
+
+def test_only_final_publication_renders_and_failed_render_rolls_back(operational, monkeypatch):
+    from sentinel.panel import composition, serialization
+
+    db, owner, _ = operational
+    instance = 'final-render'
+    rendered = []
+    preflight = serialization.preflight
+    def record(view):
+        rendered.append(view)
+        preflight(view)
+    monkeypatch.setattr(serialization, 'preflight', record)
+    composition.collect(db.info.dsn, owner, '/private', instance)
+    assert not rendered
+    producer.publish_once(db.info.dsn, owner, '/private', instance)
+    assert len(rendered) == 1 and rendered[0].operator_review is not None
+    review_before = state(db)
+    receipt_before = producer._dashboard_version(db)
+    db.rollback()
+
+    def broken(view):
+        raise ValueError('test rendering failure')
+    monkeypatch.setattr(serialization, 'preflight', broken)
+    with pytest.raises(ValueError, match='test rendering failure'):
+        producer.publish_once(db.info.dsn, owner, '/private', instance)
+    assert state(db) == review_before and producer._dashboard_version(db) == receipt_before
+    db.rollback()
 
 
 def test_rendered_review_action_acknowledges_exact_published_view(operational, monkeypatch):
@@ -435,7 +501,7 @@ def test_slow_close_handoff_keeps_renewed_owner_but_discards_replacement(
             k:v for k,v in before.items() if k != 'observed_at'}
         assert result['outcome'] == 'PUBLISHED'
         assert datetime.fromisoformat(result['valid_until']) <= composition.read(
-            owner, instance, now=datetime.now(timezone.utc))[3]
+            conn, owner, instance, now=datetime.now(timezone.utc))[3]
     conn.rollback()
 
 
@@ -618,7 +684,7 @@ def test_collection_superseded_by_native_revision_commits_neither_half(operation
     condition['collect'] = change_generation
     with pytest.raises(producer.CollectionSuperseded, match='composition inputs changed'):
         composition.collect(conn.info.dsn, owner_id, '/var/lib/sentinel', 'one-verifier')
-    assert not composition.path('one-verifier').exists()
+    assert composition._head(conn) is None
     assert state(conn) is None
     assert conn.execute(f'SELECT count(*) FROM {snapshots.schema.RECEIPTS} WHERE scope=%s',
                         (snapshots.SCOPE,)).fetchone() == (0,)
@@ -729,7 +795,6 @@ def _publish_error_composition(operational, monkeypatch, tmp_path, *,
             financial_source_errors=owned)
 
     monkeypatch.setattr(sources, 'build_panel', build)
-    monkeypatch.setattr(composition.tempfile, 'gettempdir', lambda: str(tmp_path))
     instance = str(uuid.uuid4())
     composition.collect(conn.info.dsn, owner, '/private', instance)
     producer.publish_once(conn.info.dsn, owner, '/private', instance)
@@ -1145,7 +1210,6 @@ def test_expired_owner_cannot_create_review_history_or_a_snapshot(operational):
     conn.commit()
     with pytest.raises(composition.Pending, match='owner changed before replacement'):
         publish(operational, instance=instance)
-    assert not composition.path(instance).exists()
     assert state(conn) is None
     assert conn.execute(f'SELECT scope FROM {snapshots.schema.RECEIPTS} WHERE scope=ANY(%s)',
                         ([composition.HEAD_SCOPE, snapshots.SCOPE],)).fetchall() == []

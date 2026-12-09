@@ -187,3 +187,22 @@ def test_parent_dependency_health_deadline_stays_three_seconds(monkeypatch):
     monkeypatch.setattr(supervisor.supervisor_io,'run',run)
     assert supervisor._health(30,config='private')==1
     assert calls==[(supervisor._health_snapshot,(30,'private'),{'timeout':3})]
+
+
+@pytest.mark.parametrize('driver_available', [True, False])
+def test_supervised_health_preloads_driver_without_opening_a_connection(driver_available):
+    script = """
+import sys
+from sentinel import shadow_supervisor
+def audit(event, args):
+    if event == 'socket.connect':
+        raise AssertionError('reader setup opened a connection')
+sys.addaudithook(audit)
+if sys.argv[1] == 'absent':
+    sys.modules['psycopg'] = None
+reader = shadow_supervisor._new_health_reader()
+assert reader.process is None
+assert (sys.modules.get('psycopg') is not None) == (sys.argv[1] == 'present')
+"""
+    subprocess.run([sys.executable, '-B', '-c', script, 'present' if driver_available else 'absent'],
+                   check=True, timeout=10)

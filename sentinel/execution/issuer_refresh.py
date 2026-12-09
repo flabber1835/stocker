@@ -274,6 +274,7 @@ def diagnostic(conn, *, binding, now):
     owner = admission._binding(binding)
     value = material.measure(conn, current_key=_key('current', owner),
         anchors_key=_key('anchors', owner), source_prefix=admission.SOURCE_PREFIX,
+        takeover_epoch=owner.takeover_epoch,
         load=lambda: _diagnostic_projection(conn, owner))
     if value is None:
         return None

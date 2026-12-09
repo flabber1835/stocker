@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import hmac
+import hashlib
 import inspect
 import json
 import os
@@ -474,8 +475,26 @@ def test_context_binds_current_physical_database_runtime_and_account(conn, monke
     monkeypatch.setenv('ALPACA_BASE_URL', 'https://paper-api.alpaca.markets')
     baseline = snapshot.context(conn, conn.info.dsn)
     assert len(baseline) == 64 and snapshot.context(conn, conn.info.dsn) == baseline
+    # Existing signed snapshots bind the exact canonical representation,
+    # including a missing owner versus a one-item owner row.
+    env = {key: os.environ.get(key, '') for key in snapshot.read_projection.SUBJECT_ENV}
+    for key in ('ALPACA_BASE_URL', 'SENTINEL_PUBLIC_ORIGIN', 'SENTINEL_WEB_PUSH_VAPID_PUBLIC_KEY'):
+        env[key] = os.environ.get(key, '')
+    env['SENTINEL_STATE_DIR'] = os.environ.get('SENTINEL_STATE_DIR', '/var/lib/sentinel')
+    physical = conn.execute('SELECT system_identifier::text,current_database(),'
+                            'pg_postmaster_start_time() FROM pg_control_system()').fetchone()
+    material = dict(database=conn.info.dsn, physical=list(map(str, physical)),
+                    account=review_store.scope(conn), environment=env, producer=None)
+    assert baseline == hashlib.sha256(review_store.canonical(material)).hexdigest()
+    owner = str(uuid.uuid4())
+    conn.execute(f"INSERT INTO {snapshot.schema.OWNER} VALUES(1,%s,clock_timestamp()+interval '1 minute')", (owner,))
+    material['producer'] = (owner,)
+    assert snapshot.context(conn, conn.info.dsn) == hashlib.sha256(review_store.canonical(material)).hexdigest()
     monkeypatch.setenv('SENTINEL_GIT_COMMIT', '1'*40)
     runtime = snapshot.context(conn, conn.info.dsn)
     assert runtime != baseline
     conn.execute("UPDATE sentinel_account_binding SET broker_account_id='paper-two'")
     assert snapshot.context(conn, conn.info.dsn) != runtime
+    conn.execute('DELETE FROM sentinel_account_binding')
+    with pytest.raises(ValueError, match='bound account'):
+        snapshot.context(conn, conn.info.dsn)

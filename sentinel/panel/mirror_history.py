@@ -8,8 +8,6 @@ import os
 
 import psycopg
 
-from sentinel import informational_paper_mirror as mirror, mirror_projection
-from sentinel.execution import cash_corrections
 from sentinel.feed import calendar
 from sentinel.feed.rolling_contract import digest
 
@@ -64,6 +62,7 @@ def _cash_only(row, record, corrections, proved):
 
 
 def _classify(conn, publication, matching):
+    from sentinel.execution import cash_corrections
     dates = sorted({date.fromisoformat(row['effective_session']) for row in matching})
     originals = {str(day): payload for day, payload in conn.execute(
         'SELECT session,payload FROM sentinel_action_history WHERE session=ANY(%s)', (dates,))}
@@ -84,6 +83,7 @@ def _classify(conn, publication, matching):
 
 
 def _history_row_versions(conn, plan_ids):
+    from sentinel import informational_paper_mirror as mirror
     db = conn.execute("SELECT current_setting('transaction_isolation'),"
         "current_setting('transaction_read_only'),current_setting('session_replication_role'),"
         "pg_postmaster_start_time()::text,"
@@ -127,6 +127,7 @@ def _counts(conn, publication, summary):
             qualified = memo.read(subject, count)
             if qualified is not None:
                 return qualified, with_commands
+    from sentinel import informational_paper_mirror as mirror, mirror_projection
     plans = [mirror_projection._row(conn, plan_id) for plan_id in plan_ids]
     if any(row is None or not row['historical_mismatch'] for row in plans):
         return None

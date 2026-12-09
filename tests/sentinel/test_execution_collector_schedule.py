@@ -76,6 +76,61 @@ def test_fill_runs_while_account_job_is_still_owned(monkeypatch, tmp_path):
     assert caught_up == [True]
 
 
+@pytest.mark.parametrize(('job_elapsed', 'active_at', 'expected_reads', 'second_collection'), [
+    (0, None, [30, 60, 90, 120, 150], 180),  # quiet through the hard limit
+    (0, 5, [30, 60], 60),                   # market or work became active during skipped wakes
+    (0, 45, [30, 60], 60),                  # change after the first quiet admission
+    (0, 66, [30, 60, 90], 90),              # change during an established parked interval
+    (45, 50, [45, 60], 60),                 # a slow account check consumed the first wake
+])
+def test_account_heartbeat_skips_admission_until_a_business_deadline(
+        monkeypatch, tmp_path, job_elapsed, active_at, expected_reads, second_collection):
+    monkeypatch.setenv('SENTINEL_DATABASE_URL', 'private-observer')
+    monkeypatch.delenv('SENTINEL_SEC_CONTACT_EMAIL', raising=False)
+    monkeypatch.delenv(fill_notifications.SINCE_ENV, raising=False)
+    monkeypatch.delenv('ALPACA_BASE_URL', raising=False)
+    monkeypatch.setattr(local_paper, 'enabled', lambda: True)
+    monkeypatch.setattr(collector, 'HEARTBEAT', tmp_path/'heartbeat')
+    now, reads, jobs, wakes = 0.0, [], [], []
+
+    class Admission:
+        def __init__(self, database_url):
+            assert database_url == 'private-observer'
+
+        def observe(self, read, *, default):
+            assert read is collector._account_may_park and default is False
+            reads.append(now)
+            return active_at is None or now < active_at
+
+        def close(self):
+            pass
+
+    class Stop:
+        def is_set(self):
+            return len(jobs) >= 2
+
+        def wait(self, seconds):
+            nonlocal now
+            if not self.is_set():
+                assert collector.HEARTBEAT.is_file()
+                assert 0 <= seconds <= collector.IDLE_HEARTBEAT_SECONDS
+                wakes.append(now)
+                now += seconds
+
+    def runner(job, kind, **bounds):
+        nonlocal now
+        assert (job, kind) == (collector.collect_once, 'ACCOUNT')
+        jobs.append(now)
+        now += job_elapsed
+        return 'COLLECTED'
+
+    monkeypatch.setattr(collector, '_PaperAdmission', Admission)
+    collector._run_collections(stopped=Stop(), runner=runner, clock=lambda: now)
+    assert jobs == [0, second_collection]
+    assert reads == expected_reads
+    assert job_elapsed or 15 in wakes
+
+
 @pytest.mark.parametrize(('minutes_to_open', 'state', 'clear', 'allowed'), [
     (120, 'WAITING_OPEN', True, True),
     (10, 'WAITING_OPEN', True, False),

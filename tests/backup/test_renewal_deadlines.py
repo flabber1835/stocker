@@ -102,6 +102,19 @@ def test_daily_scrub_keeps_five_minute_publications_and_original_early_deadline(
         assert schedule.delay() == delay
 
 
+def test_december_8_cold_scrub_fits_original_publication_deadline():
+    clock = Clock()
+    schedule = clock.schedule()
+    record = dict(proof(), wal_segments=349, wal_segment_bytes=16 * 1024**2,
+                  integrity_max_reuse_seconds=86400)
+    due = renewal.byte_renewal_at(clock.publication(), record, 16729)
+    schedule.consume(renewal.result(outcome='SUCCESS', phase='COMPLETE', code='OK',
+                                  publication_at=clock.publication(), byte_due_at=due))
+    assert 0 < schedule.delay() < 300
+    assert schedule.deadline == 600
+    assert schedule.next_at() + 309 + 30 <= schedule.deadline
+
+
 def test_invalid_byte_timing_neither_advances_nor_invents_a_renewal():
     clock = Clock()
     publication = clock.publication()

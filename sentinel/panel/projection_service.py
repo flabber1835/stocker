@@ -83,18 +83,32 @@ def _report_parent_deadline(publisher, error, expiry):
     return True
 
 
-def _coordinates(database_url):
-    return _coordinate_read(database_url)[:2]
+def _coordinates(database_url, *, connect=None):
+    return _coordinate_read(database_url, connect=connect)[:2]
 
 
-def _display_coordinates(database_url):
-    return _coordinate_read(database_url, display=True)
+def _display_coordinates(database_url, *, connect=None):
+    return _coordinate_read(database_url, display=True, connect=connect)
 
 
-def _coordinate_read(database_url, *, display=False):
+def _coordinate_read(database_url, *, display=False, connect=None):
     from sentinel.feed import store
+
+    if connect is None:
+        with closing(store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)) as conn:
+            return _read_coordinates(conn, database_url, display)
+    conn = connect(database_url, fresh=not display)
+    try:
+        return _read_coordinates(conn, database_url, display)
+    except Exception:
+        if not display or not (conn.closed or conn.broken):
+            raise
+        # An idle backend may have disconnected since the preceding build.
+        return _read_coordinates(connect(database_url, fresh=True), database_url, display)
+
+
+def _read_coordinates(conn, database_url, display):
     from sentinel.panel import catalog_proof, operational_snapshot as snapshots, read_projection, display_dependencies
-    conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         with catalog_proof.read_frame(conn):
@@ -105,8 +119,11 @@ def _coordinate_read(database_url, *, display=False):
                 return context, display_dependencies.combined_subjects(basis), basis
             return context, snapshots.subjects(conn, database_url, facts=facts)
     finally:
-        conn.rollback()
-        conn.close()
+        try:
+            conn.rollback()
+        except BaseException:
+            conn.close()
+            raise
 
 
 def _lock_owner(conn, owner_id):
@@ -290,11 +307,6 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
     _stage('COORDINATES')
     worker_row = None
     attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
-    panel,context,subjects,stable_expiry = composition.read(owner_id,instance,
-        now=datetime.now(timezone.utc), attempt=attempt)
-    if panel.row('shadow_worker') is not None:
-        _stage('WORKER_OBSERVATION')
-        worker_row=sources._shadow_worker_row(state_dir,database_url,observer=shadow_observer)
     recorder = review.Recorder(component='verifier', instance=instance)
     if prior_failed:
         recorder.read_failed()
@@ -303,6 +315,14 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             if connect is None else connect(database_url))
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        panel,context,subjects,stable_expiry = composition.read(conn, owner_id, instance,
+            now=review.store.database_now(conn), attempt=attempt,
+            memo=getattr(publication, 'composition_memo', None))
+        if panel.row('shadow_worker') is not None:
+            conn.rollback()
+            _stage('WORKER_OBSERVATION')
+            worker_row=sources._shadow_worker_row(state_dir,database_url,observer=shadow_observer)
+            conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
         _stage('OWNER')
         owner = conn.execute(f'SELECT owner_id,expires_at FROM {schema.OWNER} '
@@ -366,8 +386,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         if now >= stable_expiry:
             raise CollectionSuperseded('composition expired before publication')
         receipt_versions = _receipt_versions(conn, include_attempts=True)
-        diagnostics = {scope: attempt_store.read_owned(conn, scope=scope, now=now)
-                       for scope in ('SHADOW', 'PAPER')}
+        diagnostics = attempt_store.read_pair_owned(conn, now=now)
         details = dict(panel.trial_details)
         prepared = details.pop('composition_candidate', None)
         panel = replace(panel, now=now, trial_details={**details,
@@ -405,8 +424,6 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         panel = replace(panel, operator_review=result)
         view = replace(view, operator_review=result)
         _stage('ENCODE')
-        from sentinel.panel.serialization import preflight
-        preflight(view)
         owner_limit = min(owner[1], fenced_expiry, stable_expiry)
         expiry_limit = min(snapshots.original_boundary(view), owner_limit)
         if handoff is not None:
@@ -429,6 +446,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             conn.commit()
             recorder.committed()
             return {'valid_until': publication.previous.expires.isoformat()}
+        from sentinel.panel.serialization import preflight
+        preflight(view)
         cutoff_until = None
         if (stable_display_until is not None and current_basis.get('automation_parked')
                 and result.status in {'CLEAN', 'REVIEW'} and not result.warnings
@@ -466,11 +485,11 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
     from sentinel.panel import composition, model, observer_failure, operational_snapshot as snapshots, review
     failure = observer_failure.Failure.model_validate(diagnostic)
     attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
-    attempt.observe(instance)
     conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
+        attempt.observe(conn)
         context_sha256, subjects = snapshots.context(conn, database_url), snapshots.subjects(conn, database_url)
         receipt_versions = _receipt_versions(conn, include_attempts=False)
         owner_expiry = _publication_fence(conn, database_url, owner_id,
@@ -564,6 +583,20 @@ class Collector:
     def __init__(self):
         # This object is pickled by spawn. Allocate no child or descriptor here.
         self.observer = None
+        self.connection = None
+        self.database_url = None
+
+    def connect(self, database_url, *, fresh=False):
+        from sentinel.feed import store
+
+        if self.database_url is not None and database_url != self.database_url:
+            raise ValueError('collector database identity changed')
+        if fresh or self.connection is None or self.connection.closed or self.connection.broken:
+            if self.connection is not None:
+                self.connection.close()
+            self.connection = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+            self.database_url = database_url
+        return self.connection
 
     def prepare(self):
         """Initialize immutable dependencies once, without IO or evidence."""
@@ -583,9 +616,14 @@ class Collector:
         return self.observer
 
     def close(self):
-        if self.observer is not None:
-            self.observer.close()
-            self.observer = None
+        try:
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
+        finally:
+            if self.observer is not None:
+                self.observer.close()
+                self.observer = None
 
 
 class CompositionCollector(Collector):
@@ -601,7 +639,7 @@ class CompositionCollector(Collector):
             self.candidate_memo = CandidateMemo()
         try:
             return composition.collect(database_url,owner_id,state_dir,instance,shadow_observer=observer,
-                candidate_memo=self.candidate_memo, coherent_display=True)
+                candidate_memo=self.candidate_memo, coherent_display=True, connect=self.connect)
         except (CollectionSuperseded, composition.Pending):
             return {'outcome':'SUPERSEDED'}
         except Exception as exc:
@@ -615,30 +653,14 @@ class CompositionCollector(Collector):
 class FastCollector(Collector):
     def __init__(self):
         super().__init__()
-        self.connection = None
-        self.database_url = None
+        from sentinel.panel.composition import ReadMemo
+        self.composition_memo = ReadMemo()
         self.previous = None
 
-    def connect(self, database_url):
-        from sentinel.feed import store
-
-        if self.database_url is not None and database_url != self.database_url:
-            raise ValueError('collector database identity changed')
-        if self.connection is None or self.connection.closed or self.connection.broken:
-            if self.connection is not None:
-                self.connection.close()
-            self.connection = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
-            self.database_url = database_url
-        return self.connection
-
     def close(self):
-        try:
-            if self.connection is not None:
-                self.connection.close()
-                self.connection = None
-        finally:
-            self.previous = None
-            super().close()
+        self.composition_memo = None
+        self.previous = None
+        super().close()
 
     def __call__(self,database_url,owner_id,state_dir,instance,prior_failed=False):
         observer = self.observer_for(state_dir)
@@ -811,8 +833,6 @@ class Publisher:
             self.worker.close()
         if self.composition_worker is not None:
             self.composition_worker.close()
-        from sentinel.panel.composition import path
-        path(self.instance).unlink(missing_ok=True)
         HEARTBEAT.unlink(missing_ok=True)
 
 

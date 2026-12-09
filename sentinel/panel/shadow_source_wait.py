@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING
 
 from sentinel.feed import calendar
+from sentinel.panel import observer_calendar
 
 if TYPE_CHECKING:
     from sentinel.shadow_observation import ShadowObservationResult
@@ -50,7 +51,7 @@ def attestation_source(row, *, now):
     publication, session = row.source_publication_version, row.source_session
     if publication is not None or session is not None:
         return ((publication, session) if type(publication) is int and publication > 0
-            and session == calendar.latest_closed_session(now) else None)
+            and session == observer_calendar.latest_closed_session(now) else None)
     matched = _LEGACY_ATTESTATION.fullmatch(row.detail)
     if matched is None:
         return None
@@ -61,7 +62,7 @@ def attestation_source(row, *, now):
         worker = datetime.fromisoformat(values['worker'])
         opened = calendar.session_window(calendar.next_session(session))[0]
         if (row.value != f'WAITING FOR {session} STRATEGY ATTESTATION'
-                or session != calendar.latest_closed_session(now)
+                or session != observer_calendar.latest_closed_session(now)
                 or date.fromisoformat(session).isoformat() != session
                 or calendar.next_session(values['previous']) != session
                 or int(values['prior']) >= publication
@@ -123,7 +124,7 @@ def observe_preparation(database_url, include_paper, expected_key):
         from sentinel.feed import store
         conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
         proof = prepare_shadow_wait.observe(
-            conn, decision_session=calendar.latest_closed_session(datetime.now(timezone.utc)),
+            conn, decision_session=observer_calendar.latest_closed_session(datetime.now(timezone.utc)),
             observation_id=os.environ.get('SENTINEL_SHADOW_OBSERVATION_ID', 'primary').strip(),
             starting_cash=os.environ.get('SENTINEL_SHADOW_STARTING_CASH', '50000').strip(),
             state_dir=Path(os.environ.get('SENTINEL_STATE_DIR', '/var/lib/sentinel')),

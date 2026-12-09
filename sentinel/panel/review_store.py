@@ -58,9 +58,7 @@ def authenticate(value, signed, *, purpose):
         signed, signature(value, purpose=purpose)), 'operator review authentication failed')
 
 
-def scope(conn):
-    row = conn.execute('SELECT deployment_id,broker,broker_account_id,takeover_epoch,ownership_state '
-                       'FROM sentinel_account_binding WHERE id=1').fetchone()
+def scope_from_binding(row):
     require(row and row[4] == 'SENTINEL_OWNED' and all(row[:4]),
             'operator review requires a bound account')
     endpoint = os.environ.get('ALPACA_BASE_URL', 'https://paper-api.alpaca.markets').rstrip('/')
@@ -68,6 +66,12 @@ def scope(conn):
     TradingEndpoint.parse(endpoint)
     identity = dict(deployment=row[0], broker=row[1], account=row[2], epoch=row[3], endpoint=endpoint)
     return hashlib.sha256(canonical(identity)).hexdigest()
+
+
+def scope(conn):
+    return scope_from_binding(conn.execute(
+        'SELECT deployment_id,broker,broker_account_id,takeover_epoch,ownership_state '
+        'FROM sentinel_account_binding WHERE id=1').fetchone())
 
 
 def empty(now):

@@ -124,9 +124,9 @@ def test_idle_retention_holds_drain_admission_and_yields_to_a_drain(tmp_path, mo
 
     monkeypatch.setattr(retention, 'idle_pass', retain)
     prior = ('verified-by-prior-pass',)
-    assert shadow_supervisor._idle_retention('private', prior) == (True, prior)
+    assert shadow_supervisor._idle_retention('private', prior) == (True, prior, 1)
     monkeypatch.setattr(shadow_drain, '_acknowledge_idle', lambda *_, **__: True)
-    assert shadow_supervisor._idle_retention('private', prior) == (False, None)
+    assert shadow_supervisor._idle_retention('private', prior) == (False, None, 1)
     assert calls == ['private']
 
 

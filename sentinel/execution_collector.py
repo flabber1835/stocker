@@ -320,11 +320,16 @@ def _run_collections(*, stopped, runner, clock, fills_only=False, include_fill=T
                      DEADLINE_SECONDS),
                     ('ISSUER',not fills_only and (live or paper) and bool(os.environ.get(CONTACT_ENV)),3600,
                      issuer_refresh.DEADLINE_SECONDS))
-            if admission is not None and last_account_success is not None and clock() >= parked_recheck_at:
+            now = clock()
+            if (admission is not None and last_account_success is not None
+                    and parked_recheck_at <= now < last_account_success + PARKED_ACCOUNT_SECONDS):
                 quiet = admission.observe(_account_may_park, default=False)
                 interval = PARKED_ACCOUNT_SECONDS if quiet else account_status.POLL_SECONDS
                 due['ACCOUNT'] = last_account_success + interval
                 parked_recheck_at = clock() + PARKED_ACCOUNT_RECHECK_SECONDS
+                active_due = last_account_success + account_status.POLL_SECONDS
+                if now < active_due:
+                    parked_recheck_at = min(parked_recheck_at, active_due)
             completed = set()
             while not stopped.is_set():
                 selected = _due_collection(jobs, due, clock(), completed)
@@ -345,7 +350,10 @@ def _run_collections(*, stopped, runner, clock, fills_only=False, include_fill=T
                     result = runner(collect_once,*args,timeout=timeout,start_method='spawn')
                     if kind == 'ACCOUNT':
                         last_account_success = job_started if result == 'COLLECTED' else None
-                        parked_recheck_at = clock()
+                        # Until the first active deadline approaches, the
+                        # outcome of an eligibility read cannot schedule work.
+                        parked_recheck_at = job_started + max(
+                            0, account_status.POLL_SECONDS - PARKED_ACCOUNT_RECHECK_SECONDS)
                         recheck = result == account_status.RESERVATION_RECHECK
                         if recheck and not reservation_retry:
                             due[kind] = min(due[kind], clock() + account_status.RESERVATION_RECHECK_SECONDS)
@@ -358,7 +366,7 @@ def _run_collections(*, stopped, runner, clock, fills_only=False, include_fill=T
                         if type(retry) is int and 60 <= retry <= 86400:
                             due[kind] = clock()+retry
                 except Exception as exc:
-                    if stopped.is_set():
+                    if isinstance(exc, supervisor_io.ObservationCancelled) and stopped.is_set():
                         break
                     if kind == 'ACCOUNT':
                         last_account_success = None
@@ -366,10 +374,14 @@ def _run_collections(*, stopped, runner, clock, fills_only=False, include_fill=T
                     # account freshness expires; no invented observation replaces it.
                     diagnostics.failure(kind, 'COLLECT_JOB', exc)
                     supervisor_io.report('execution collector unavailable: '+type(exc).__name__)
+                    if stopped.is_set():
+                        break
                     if kind != 'ISSUER':
                         try:
                             runner(record_stall,kind,type(exc).__name__,timeout=5,start_method='spawn')
                         except Exception as recording_error:
+                            if isinstance(recording_error, supervisor_io.ObservationCancelled) and stopped.is_set():
+                                break
                             diagnostics.failure(kind, 'FAILURE_RECORD', recording_error)
                             supervisor_io.report('execution collection failure receipt unavailable')
                 if not fills_only:

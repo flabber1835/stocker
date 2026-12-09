@@ -142,8 +142,13 @@ def test_preparation_does_not_hide_genuine_failure_or_unproved_work(defect):
 
 
 def test_existing_review_interval_is_never_automatically_acknowledged():
-    page=preparing_panel();review=page.operator_review.model_copy(update={'head':2,'reviewed_head':1,'status':'REVIEW'})
-    assert presentation.dashboard_health(replace(page,operator_review=review))['color']=='amber'
+    page = preparing_panel()
+    review = page.operator_review.model_copy(update={'head': 2, 'reviewed_head': 1, 'status': 'REVIEW'})
+    page = replace(page, operator_review=review)
+    before = deepcopy(review)
+    assert presentation.dashboard_health(page)['color'] == 'green'
+    assert page.operator_review == before
+    assert page.operator_review.reviewed_head < page.operator_review.head
 
 
 @pytest.mark.parametrize('key',['paper_plan','automation_cycle','automation_alerts'])

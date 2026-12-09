@@ -201,6 +201,36 @@ def test_secondary_recording_failure_cannot_replace_the_original_cause(monkeypat
     assert records[0]['observed_at'] <= records[1]['observed_at']
 
 
+@pytest.mark.parametrize('interrupted', ['collection', 'record'])
+def test_shutdown_preserves_a_real_failure_without_spawning_or_misreporting_cleanup(monkeypatch, interrupted):
+    from sentinel import local_paper
+    from sentinel.execution import fill_notifications
+
+    stop = Event()
+    calls, messages, records = [], [], []
+    monkeypatch.setattr(local_paper, 'enabled', lambda: False)
+    monkeypatch.setenv('ALPACA_BASE_URL', 'https://paper-api.alpaca.markets')
+    monkeypatch.setenv(fill_notifications.SINCE_ENV, '2031-04-21T00:00:00+00:00')
+    monkeypatch.setattr(supervisor_io, 'report', messages.append)
+    monkeypatch.setattr(supervisor_io, '_pipe_report', lambda value: records.append(json.loads(value)) or True)
+
+    def runner(operation, *args, **bounds):
+        calls.append(operation)
+        if operation is collector.collect_once:
+            if interrupted == 'collection':
+                stop.set()
+            raise TimeoutError(CANARY)
+        stop.set()
+        raise supervisor_io.ObservationCancelled('owner shutdown')
+
+    assert collector._run_collections(stopped=stop, runner=runner, clock=lambda: 0, fills_only=True) == 0
+    assert calls == ([collector.collect_once] if interrupted == 'collection' else
+                     [collector.collect_once, collector.record_stall])
+    assert messages == ['execution collector unavailable: TimeoutError']
+    assert [(record['stage'], record['error']['exception_type']) for record in records] == [
+        ('COLLECT_JOB', 'TimeoutError')]
+
+
 def test_repeated_failures_do_not_flood_or_clear_without_collected_recovery(monkeypatch, tmp_path):
     outcomes = [wrapped(), wrapped(), None, 'REFUSED', wrapped(), 'COLLECTED', wrapped()]
     events, received = run_fill_failures(monkeypatch, tmp_path, outcomes)

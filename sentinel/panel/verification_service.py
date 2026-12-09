@@ -92,7 +92,7 @@ def _poll_subject(conn, database_url, include_paper):
 
 
 def _observe_shadow(database_url):
-    from sentinel.feed import calendar
+    from sentinel.panel import observer_calendar
     from sentinel.panel import sources
 
     def clock():
@@ -116,8 +116,8 @@ def _observe_shadow(database_url):
                       and row.status == model.OK), None)
         if proof is None:
             return rows, errors, finished
-        start_session = calendar.latest_closed_session(started)
-        end_session = calendar.latest_closed_session(finished)
+        start_session = observer_calendar.latest_closed_session(started)
+        end_session = observer_calendar.latest_closed_session(finished)
         # Outside a crossing the canonical verifier owns the current-session
         # decision. Only a crossing (or its bounded reread) needs this fence.
         if (not repeated and start_session == end_session) or str(proof.session) == end_session:
@@ -184,7 +184,18 @@ def observe(database_url, include_paper, expected_key):
 
 
 def diagnosed_observe(database_url, include_paper, expected_key, *, history_memo=None,
-                     readiness_memo=None, checkpoint_memo=None):
+                     readiness_memo=None, checkpoint_memo=None, exchange_day=None):
+    from sentinel.panel import observer_calendar
+    token = observer_calendar.observer_day.set(exchange_day)
+    try:
+        return _diagnosed_observe(database_url, include_paper, expected_key, history_memo,
+                                 readiness_memo, checkpoint_memo)
+    finally:
+        observer_calendar.observer_day.reset(token)
+
+
+def _diagnosed_observe(database_url, include_paper, expected_key, history_memo,
+                      readiness_memo, checkpoint_memo):
     if not include_paper and (readiness_memo is not None or checkpoint_memo is not None):
         from sentinel.feed.shadow_readiness_memo import current_memo
         from sentinel.shadow_status_material import current_memo as current_checkpoint
@@ -635,18 +646,24 @@ def run(*, stopped=None):
                     and time.monotonic() < owner['deadline'])
         from functools import partial
         from sentinel import supervisor_io
-        from sentinel.feed.shadow_readiness_memo import ReadinessMemo
+        from sentinel.panel.price_scrub import VerifierReadinessMemo
         from sentinel.panel.mirror_history import ClassificationMemo
+        from sentinel.panel.observer_calendar import ObserverDay
         try:
-            paper_observer = partial(diagnosed_observe, history_memo=ClassificationMemo())
+            exchange_day = ObserverDay()
         except (OSError, MemoryError):
-            paper_observer = diagnosed_observe
+            exchange_day = None
+        finite_observer = partial(diagnosed_observe, exchange_day=exchange_day)
+        try:
+            paper_observer = partial(finite_observer, history_memo=ClassificationMemo())
+        except (OSError, MemoryError):
+            paper_observer = finite_observer
         try:
             from sentinel.shadow_status_material import StatusMaterialMemo
-            shadow_observer = partial(diagnosed_observe, readiness_memo=ReadinessMemo(),
+            shadow_observer = partial(finite_observer, readiness_memo=VerifierReadinessMemo(),
                                       checkpoint_memo=StatusMaterialMemo())
         except (OSError, MemoryError):
-            shadow_observer = diagnosed_observe
+            shadow_observer = finite_observer
         observer_slot = _ObserverSlot()
         supervise = partial(supervisor_io.run, cancelled=stopped.is_set, unreaped=[],
                             memory_events='/sys/fs/cgroup/memory.events.local')

@@ -62,3 +62,13 @@ still resolve old lookups and all isinstance/except checks. Config hashing uses
 the unchanged dataclass fields/asdict and same environment, not the defining
 module. No cross-image pickle transport or persisted financial schema changes.
 Broader automation bootstrap and publisher cadence designs remain separate work.
+
+The December 8 idle trace identified a remaining cost inside the supervised
+probe. The long-lived reader inherited the health code while the PostgreSQL
+driver first loaded in each disposable child. On the local PAPER database the
+cold checks used 152–155 ms of CPU, including 136–137 ms importing psycopg.
+Before forking the reader, the supervisor may preload the installed psycopg
+module alongside its existing projection imports. Preloading opens no connection.
+Each observation still opens its own bounded connection, checks the current
+signed projection and closes the connection in its child. A driver import
+failure leaves driver selection and failure reporting to the ordinary read.
