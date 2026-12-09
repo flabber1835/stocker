@@ -13,6 +13,10 @@ The December 8 post-close trace identified two costs in parked operation.
 An account-status child needs the shared account snapshot validator. It should
 load PAPER planning and recovery only if another operation needs them. Keep
 the established refusal class, deadlines, fresh broker reads and child process.
+During account observation, resolve the PAPER reservation reader only when a
+candidate plan is available for the funded-basket check. Qualify the entire
+account job in a clean interpreter with two fresh account reads and a durable
+evidence row. Import timing alone misses dependencies loaded during collection.
 
 The display of a freshly verified SHADOW checkpoint may synchronously read
 its detached canonical state. Book and controller rows need the existing view

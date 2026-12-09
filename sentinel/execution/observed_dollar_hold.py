@@ -9,7 +9,6 @@ from sentinel.execution.market_buy_policy import MarketBuyPolicy
 from sentinel.execution.numeric import decimal_text, exact_decimal
 from sentinel.execution.states import CommandState as S
 from sentinel.feed import calendar
-from sentinel.paper.market_reservations import load as load_reservation
 from sentinel.execution.market_reservation_record import member_matches, principal
 
 
@@ -32,6 +31,8 @@ def basket(conn, bound, plan_id=None):
     plan = journal.load_plan(conn, plan_id)
     if plan is None or plan.superseded_by:
         return None
+    from sentinel.paper.market_reservations import load as load_reservation
+
     basis = load_reservation(conn, plan)
     if not basis or basis["deployment"] != deployment.to_dict() or basis["sales"] or not basis["members"]:
         return None

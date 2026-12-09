@@ -85,6 +85,40 @@ else:
 """], check=True, timeout=30)
 
 
+def test_idle_account_job_finishes_without_loading_paper_planning(db, monkeypatch):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    f = fixture(db, monkeypatch)
+    db.commit()
+    code = """
+import json,sys
+from types import SimpleNamespace
+import httpx
+from sentinel.execution.alpaca import AlpacaExecutionBroker
+from sentinel.execution_collector import collect_once
+payload = json.load(sys.stdin)
+calls = []
+def response(request):
+    assert request.method == 'GET' and request.url.path == '/v2/account'
+    calls.append(request.url.path)
+    return httpx.Response(200, json=payload)
+provider = SimpleNamespace(AsyncClient=lambda **kw: httpx.AsyncClient(
+    transport=httpx.MockTransport(response), **kw))
+reader = AlpacaExecutionBroker(api_key='fixture', secret_key='fixture',
+    base_url='https://paper-api.alpaca.markets', http_provider=lambda: provider)
+assert collect_once('ACCOUNT', reader=reader) == 'COLLECTED'
+assert len(calls) == 2
+assert 'sentinel.paper.preparation' not in sys.modules, 'idle collection loaded PAPER planning'
+"""
+    subprocess.run([sys.executable, '-c', code], input=json.dumps(f.account),
+        text=True, env={**os.environ, 'SENTINEL_DATABASE_URL': db.info.dsn},
+        check=True, timeout=45)
+    assert sources._latest_account_evidence(db)['account_id'] == 'PAfixture'
+
+
 def test_real_gets_refresh_only_append_only_panel_evidence(db, monkeypatch):
     f = fixture(db, monkeypatch)
     assert collect(db, f) is True
