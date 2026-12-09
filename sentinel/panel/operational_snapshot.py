@@ -146,8 +146,7 @@ def original_boundary(panel):
 
 def _validate_panel(raw):
     producer_fields = {item.name for item in fields(model.Panel)} - {'activation_fee_wait', 'close_tick_refresh_until'}
-    _require(isinstance(raw, dict) and set(raw) in (producer_fields,
-             producer_fields | {'activation_fee_wait'}),
+    _require(isinstance(raw, dict) and set(raw) - {'activation_fee_wait', 'close_tick_refresh_until'} == producer_fields,
              'SNAPSHOT_PANEL_SHAPE_INVALID')
     rows = raw.get('rows')
     _require(isinstance(rows, list) and len(rows) <= 128, 'SNAPSHOT_ROWS_INVALID')
@@ -171,6 +170,7 @@ def _validate_panel(raw):
              and raw.get('observation_generated_at') is None
              and raw.get('observation_display_current') is None
              and raw.get('observation_display_keys') == []
+             and raw.get('close_tick_refresh_until') is None
              and raw.get('activation_fee_wait') is None,
              'SNAPSHOT_CONSUMER_STATE_REFUSED')
     expected = {item.name for item in fields(model.Row)}
