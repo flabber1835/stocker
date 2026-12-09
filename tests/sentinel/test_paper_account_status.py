@@ -65,6 +65,26 @@ def collect(db, f):
     return asyncio.run(module.collect(db, config=f.config, reader=f.reader))
 
 
+def test_account_worker_loads_the_shared_validator_without_paper_planning():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, '-c', """
+import sys
+from sentinel.execution.account_status import _inspection_account_or_refuse
+assert 'sentinel.paper.preparation' not in sys.modules
+from sentinel.paper import inspection
+assert inspection._inspection_account_or_refuse is _inspection_account_or_refuse
+from sentinel.paper.model import PaperActivationRefused
+try:
+    _inspection_account_or_refuse(None, '')
+except PaperActivationRefused as error:
+    assert 'exact expected account id' in str(error)
+else:
+    raise AssertionError('missing account identity accepted')
+"""], check=True, timeout=30)
+
+
 def test_real_gets_refresh_only_append_only_panel_evidence(db, monkeypatch):
     f = fixture(db, monkeypatch)
     assert collect(db, f) is True

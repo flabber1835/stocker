@@ -3851,8 +3851,16 @@ def _verified_shadow_book_rows(conn, result, *, verified: bool, now: datetime,
             model.terminals_row(error=detail),
         ], []
     try:
-        from sentinel.core.session import ENVELOPE_VERSION
-        state = result.state.to_dict()
+        from sentinel.core.session import ENVELOPE_VERSION, SessionState
+        from sentinel.shadow_observation import ShadowObservationResult, VERIFIED
+        # The current observer returns a detached, already authenticated checkpoint.
+        # Both projections below only read its fields and construct new display values.
+        if (source_wait is None and type(result) is ShadowObservationResult
+                and type(result.state) is SessionState and result.verification == VERIFIED
+                and result.sessions_lag == 0 and result.live_frontier == result.session):
+            state = vars(result.state)
+        else:
+            state = result.state.to_dict()
         view = _state_view(dict(session=result.session, state=state, updated_at=now),
                            expected_version=ENVELOPE_VERSION)
         plan, rollout = ((_current_plan(conn), _rollout_state(conn))

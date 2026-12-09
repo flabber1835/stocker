@@ -15,7 +15,7 @@ from sentinel.execution import journal, native_activity
 from sentinel.execution.contract import Side
 from sentinel.execution.numeric import decimal_text, exact_decimal
 from sentinel.execution.states import CommandState
-from sentinel.paper.inspection import _inspection_account_or_refuse
+from sentinel.account_inspection import _inspection_account_or_refuse
 
 POLL_SECONDS = 60
 DEADLINE_SECONDS = 8

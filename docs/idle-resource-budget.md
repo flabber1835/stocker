@@ -9,6 +9,19 @@ acceptance, with query-duration logging off and no forced cache eviction.
 
 ## Collector admission and cadence
 
+The December 8 post-close trace identified two costs in parked operation.
+An account-status child needs the shared account snapshot validator. It should
+load PAPER planning and recovery only if another operation needs them. Keep
+the established refusal class, deadlines, fresh broker reads and child process.
+
+The display of a freshly verified SHADOW checkpoint may synchronously read
+its detached canonical state. Book and controller rows need the existing view
+checks, ledger, holdings and the latest exact-session marks for held names.
+They do not need a new serialization of every retained market series.
+Use this path only after the verification that produced the current result.
+Historical and other display inputs retain their existing serialization.
+No borrowed state can be published as raw data or cached by the renderer.
+
 Keep broker access in its established bounded child. A private persistent
 read-only PostgreSQL session can reject empty PAPER fill work in the parent.
 The same statement used by the child selects only the bounded rotating batch
