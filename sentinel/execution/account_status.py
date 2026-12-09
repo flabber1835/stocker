@@ -15,7 +15,7 @@ from sentinel.execution import journal, native_activity
 from sentinel.execution.contract import Side
 from sentinel.execution.numeric import decimal_text, exact_decimal
 from sentinel.execution.states import CommandState
-from sentinel.paper.inspection import _inspection_account_or_refuse
+from sentinel.account_inspection import _inspection_account_or_refuse
 
 POLL_SECONDS = 60
 DEADLINE_SECONDS = 8
@@ -374,6 +374,7 @@ async def _publish(conn, *, bound, config, sample, opening, report):
         try:
             operational_evidence.record_account_snapshot(conn, last, display_reservation=proof,
                 opening_observation=current_opening, collector_observed_at=observed_at)
+            operational_evidence.flush_account_revision(conn)
             # Never wait with a financial invalidation lock while upgrading
             # our relation lock. A simultaneous evidence writer can finish.
             conn.execute('LOCK TABLE sentinel_broker_account_evidence IN SHARE MODE NOWAIT')
@@ -382,7 +383,9 @@ async def _publish(conn, *, bound, config, sample, opening, report):
             # after rollback. A commit with an unknown outcome is never replayed.
             conn.rollback()
             lock_timeouts += 1
-            if 'sentinel_operational_account_insert_bump()' in (exc.diag.context or ''):
+            if any(f'{function}()' in (exc.diag.context or '') for function in (
+                    'sentinel_operational_account_insert_bump',
+                    'sentinel_operational_account_valuation_bump')):
                 dependency = 'PAPER_REVISION'
             if report and lock_timeouts == 1 and deadline-clock() > .25:
                 try:

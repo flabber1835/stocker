@@ -20,6 +20,9 @@ from tests.sentinel.test_operational_projection_service import operational, conn
 from tests.support.panel_composition import compose_and_publish
 
 
+_native_automation_rows = sources._late_automation_rows
+
+
 def account(c, *, equity='100', commit=True, observed_at=None, flags=None, buying_power='50'):
     c.execute('INSERT INTO sentinel_broker_account_evidence '
         '(broker,broker_account_id,status,flags,equity,cash,buying_power,multiplier,observed_at) '
@@ -78,6 +81,39 @@ def numbered_account(c,sequence,*,equity,observed_at):
         "VALUES(%s,'alpaca','paper-qualified','ACTIVE','{}'::jsonb,%s,50,50,1,%s)",
         (sequence,equity,observed_at))
     c.commit()
+
+
+@pytest.mark.parametrize('mutation', [None, 'control', 'legacy', 'cash', 'date_rollover'])
+def test_mixed_overnight_samples_require_writer_attribution(operational, mutation):
+    c, _, _ = operational
+    # 23:30 Eastern, or 23:59:30 for the separate date-rollover case.
+    first = datetime(2026, 12, 1, 4, 30, tzinfo=timezone.utc)
+    if mutation == 'date_rollover':
+        first = first.replace(minute=59, second=30)
+    account(c, observed_at=first)
+    before = basis(c)
+    if mutation == 'legacy':
+        before.pop('valuation_revision')
+    for index, amount in enumerate(['100', '103', '103'], 1):
+        account(c, equity=amount, observed_at=first+timedelta(minutes=index),
+                buying_power='49' if mutation == 'cash' else '50')
+        if index == 1 and mutation == 'control':
+            c.execute('UPDATE sentinel_automation_control SET generation=generation+1 WHERE id=1')
+            c.commit()
+    assert deps.valuation_only_advance(c, c.info.dsn, before, basis(c),
+        completed_now=first+timedelta(minutes=4)) is (mutation is None)
+    c.rollback()
+
+
+def test_removing_writer_attribution_admits_mixed_control_change(operational, monkeypatch):
+    source = textwrap.dedent(inspect.getsource(deps._account_advance))
+    guard = 'or new_counter[1]-old_counter[1] != current[1]-prior[1]'
+    assert source.count(guard) == 1
+    namespace = dict(vars(deps))
+    exec(source.replace(guard, ''), namespace)
+    monkeypatch.setattr(deps, '_account_advance', namespace['_account_advance'])
+    with pytest.raises(AssertionError):
+        test_mixed_overnight_samples_require_writer_attribution(operational, 'control')
 
 
 @pytest.mark.parametrize('before_sequence,after_sequence',[(9,10),(99,100),(9999,10000),(9999,22862)])
@@ -160,8 +196,8 @@ def test_account_handoff_is_human_current_but_strict_machine_and_ack_stay_closed
     assert not current.observation_current and delivery.display_current(current)
     assert current.observation_changed_scopes==('PAPER',)
     assert delivery.row_current(current,current.row('alpaca_account'))
-    assert current.row('alpaca_account').paper_account==original.row('alpaca_account').paper_account
-    assert current.row('alpaca_account').as_of==original.row('alpaca_account').as_of
+    assert current.row('alpaca_account').paper_account.equity == 103
+    assert current.row('alpaca_account').as_of > original.row('alpaca_account').as_of
     from sentinel.panel.serialization import public_payload
     assert public_payload(current)['operator_review'] == {
         **original.operator_review.model_dump(mode='json'), 'token': None}
@@ -178,6 +214,22 @@ def test_receipt_only_renewal_does_not_withdraw_native_display_rows(operational,
     assert not current.observation_current and delivery.display_current(current)
     assert current.row('alpaca_account')==before.row('alpaca_account')
     assert 'paper_reconciliation' in current.observation_revalidated_keys
+
+
+def test_native_balance_updates_while_material_paper_inputs_are_rechecked(operational, monkeypatch):
+    c, _ = primed(operational, monkeypatch)
+    account(c, equity='107', buying_power='51', commit=False)
+    c.execute('UPDATE sentinel_broker_account_evidence SET cash=51 WHERE buying_power=51')
+    c.execute('UPDATE sentinel_automation_control SET generation=generation+1 WHERE id=1')
+    c.commit()
+    view = producer.read(c.info.dsn, display=True)
+    row = view.row('alpaca_account')
+    assert delivery.row_current(view, row)
+    assert (row.paper_account.equity, row.paper_account.cash) == (107, 51)
+    assert row.paper_account.cash_posting is None and row.paper_account.inferred_fee is None
+    assert not delivery.display_current(view) and not view.observation_current
+    with pytest.raises(review_store.ReviewRefused):
+        producer.guard_acknowledgement(c, view, c.info.dsn)
 
 
 def record_clean_observation(c, *, quantity='15', future=False, disposition='finalized'):
@@ -296,6 +348,53 @@ def test_removing_native_lease_match_reuses_released_automation(operational,monk
         test_display_and_ack_follow_native_automation_term(operational,monkeypatch,'release')
 
 
+def test_expired_parked_progress_withdraws_only_the_paper_display_term(operational):
+    from sentinel.authority.verdict_timing import renewal_age
+    from sentinel.automation import store
+    from tests.sentinel.test_automation_store import identity
+
+    c, _, _ = operational
+    binding = identity().model_copy(update={'broker': 'alpaca'})
+    store.activate(c, binding=binding, actor='operator', reason='test activation')
+    store.release_kill(c, expected_binding=binding, actor='operator', reason='test authority')
+    permit = store.acquire_lease(c, holder_id='waiting', lease_seconds=120)
+    store.record_authority_verdict(c, verdict='PASS', detail='private qualified control',
+        holder_id=permit.holder_id, fence_token=permit.fence_token,
+        control_generation=permit.control_generation)
+    store.register_instance(c, instance_id=permit.holder_id, state='WAITING')
+    due = c.execute("SELECT clock_timestamp()+interval '120 seconds'").fetchone()[0]
+    checked_at = store.load_control(c).authority_checked_at
+    c.rollback()
+    maximum_age = renewal_age(10)
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at - timedelta(microseconds=1),
+        authority_renewal_age=maximum_age) is None
+    assert store.park_lease(c, permit=permit, due=checked_at + maximum_age + timedelta(microseconds=1),
+        authority_checked_at=checked_at, authority_renewal_age=maximum_age) is None
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at, authority_renewal_age=maximum_age) is not None
+    parked = basis(c)
+    assert parked['automation_lease'] is None
+    term = parked['automation_parked']
+    assert term[0] == 'waiting'
+    assert datetime.fromisoformat(term[4]) < datetime.fromisoformat(term[3])
+    c.execute("UPDATE sentinel_automation_service_instances SET heartbeat_at=clock_timestamp() "
+              "WHERE instance_id='waiting'")
+    c.commit()
+    refreshed = basis(c)
+    assert deps.same_automation_term(parked, refreshed)
+    assert deps.combined_subjects(parked) == deps.combined_subjects(refreshed)
+    c.execute("UPDATE sentinel_automation_service_instances SET heartbeat_at=clock_timestamp()-interval '1 minute' "
+              "WHERE instance_id='waiting'")
+    c.commit()
+    expired = basis(c)
+    assert expired['automation_lease'] is None and 'automation_parked' not in expired
+    assert expired['native'] == parked['native']
+    assert deps.combined_subjects(parked)['SHADOW'] == deps.combined_subjects(expired)['SHADOW']
+    assert deps.combined_subjects(parked)['PAPER'] != deps.combined_subjects(expired)['PAPER']
+    assert not deps.same_automation_term(parked, expired)
+
+
 def test_shortened_automation_lease_bounds_response_and_expires_during_read(operational,monkeypatch):
     from sentinel.automation import store
     from tests.sentinel.test_automation_store import enable
@@ -365,7 +464,6 @@ def test_new_recorded_account_negative_is_immediate_even_when_witness_fails(oper
 def test_identical_future_append_is_negative_without_advancing_financial_revision(operational,monkeypatch,tmp_path):
     c,owner=primed(operational,monkeypatch)
     from sentinel.panel import composition
-    monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
     instance=str(uuid.uuid4())
     composition.collect(c.info.dsn,owner,'/private',instance)
     before=basis(c)
@@ -424,7 +522,6 @@ def test_finished_clock_expires_the_owner_or_only_the_due_row(operational,monkey
 def test_fast_publication_reuses_composition_for_account_and_receipt_handoffs(operational,monkeypatch,tmp_path):
     c,owner=primed(operational,monkeypatch)
     from sentinel.panel import composition
-    monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
     original=sources.build_panel;calls=[]
     def counted(**kwargs):calls.append(True);return original(**kwargs)
     monkeypatch.setattr(sources,'build_panel',counted)
@@ -442,11 +539,263 @@ def test_fast_publication_reuses_composition_for_account_and_receipt_handoffs(op
     assert len(calls)==1 and renewed['valid_until']<=initial['valid_until']
 
 
+def _activate_scheduler_for_display(conn):
+    from sentinel.automation import store
+    from tests.sentinel.test_automation_store import identity
+
+    selected = identity().model_copy(update={'broker': 'alpaca'})
+    digest = selected.certificate_sha256
+    conn.execute("""INSERT INTO sentinel_signed_execution_certificates
+        (certificate_sha256,certificate_id,key_id,envelope_bytes,envelope,claims,
+         issuer_generation,not_before,expires_at)
+        VALUES(%s,'scheduler-display','private-key',%s,'{}','{}',1,
+               clock_timestamp()-interval '1 day',clock_timestamp()+interval '1 day')
+        """, (digest, b'private display fixture'))
+    conn.execute("""INSERT INTO sentinel_execution_authority_state
+        (id,generation,highest_issuer_generation,active_certificate_sha256)
+        VALUES(1,1,1,%s) ON CONFLICT(id) DO UPDATE SET
+        generation=excluded.generation,highest_issuer_generation=excluded.highest_issuer_generation,
+        active_certificate_sha256=excluded.active_certificate_sha256
+        """, (digest,))
+    conn.execute("""INSERT INTO sentinel_execution_certificate_lifecycle
+        (certificate_sha256,status,activated_at) VALUES (%s,'ACTIVE',clock_timestamp())
+        """, (digest,))
+    conn.commit()
+    store.activate(conn, binding=selected, actor='fixture', reason='display scheduler')
+    store.release_kill(conn, expected_binding=selected, actor='fixture', reason='display scheduler')
+    permit = store.acquire_lease(conn, holder_id='dashboard-scheduler', lease_seconds=120,
+        instance_state='WAITING')
+    store.record_authority_verdict(conn, verdict='PASS', detail='verified scheduler',
+        holder_id=permit.holder_id, fence_token=permit.fence_token,
+        control_generation=permit.control_generation)
+    return permit, store.load_control(conn).authority_checked_at
+
+
+def _publish_live_scheduler_fixture(operational, monkeypatch, instance, *, book_boundary=None):
+    from sentinel.panel import composition
+
+    monkeypatch.setattr(sources, '_late_automation_rows', _native_automation_rows)
+    c, owner = primed(operational, monkeypatch)
+    build = sources.build_panel
+
+    def build_with_leader(**kwargs):
+        page = build(**kwargs)
+        rows = _native_automation_rows(c, page.rows)
+        c.rollback()
+        if book_boundary is not None:
+            rows = [replace(row, valid_until=book_boundary) if row.key == 'book' else row for row in rows]
+        return replace(page, rows=rows)
+
+    monkeypatch.setattr(sources, 'build_panel', build_with_leader)
+    composition.collect(c.info.dsn, owner, '/private', instance, coherent_display=True)
+    return c, owner
+
+
+@pytest.mark.parametrize('tied_book', [False, True])
+def test_known_publication_reports_only_a_sole_scheduled_park_cutoff(operational, monkeypatch, tied_book):
+    from sentinel.authority.verdict_timing import renewal_age
+    from sentinel.automation import parked_wait, store
+
+    c, owner, _ = operational
+    permit, checked_at = _activate_scheduler_for_display(c)
+    c.rollback()
+    due = datetime.now(timezone.utc) + timedelta(seconds=12)
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at, authority_renewal_age=renewal_age(3)) is not None
+    instance = str(uuid.uuid4())
+    _publish_live_scheduler_fixture(operational, monkeypatch, instance,
+        book_boundary=due if tied_book else None)
+    monkeypatch.setattr(producer, 'FAST_DEADLINE_SECONDS', 15)
+
+    result = producer.collect_result(c.info.dsn, owner, '/private', instance)
+    assert result['outcome'] == 'PUBLISHED'
+    assert datetime.fromisoformat(result['valid_until']) == due
+    signed = snapshots.read_owned(c, context_sha256=snapshots.context(c, c.info.dsn),
+        now=datetime.now(timezone.utc))
+    c.rollback()
+    assert signed.valid_until == due
+    if tied_book:
+        assert 'scheduled_cutoff_until' not in result
+        assert signed.stable_display_until is None
+    else:
+        cutoff_until = datetime.fromisoformat(result['scheduled_cutoff_until'])
+        assert due < cutoff_until <= min(signed.stable_display_until,
+            due + timedelta(seconds=parked_wait.OBSERVATION_SECONDS))
+
+
+@pytest.mark.parametrize('transition', [
+    'park', 'wake', 'renewal-before-publication', 'changed-account',
+    'callback-at-publication', 'callback-falsifier',
+])
+def test_dashboard_proves_the_scheduler_handoff_without_financial_recomposition(
+        operational, monkeypatch, transition):
+    from sentinel.authority.verdict_timing import renewal_age
+    from sentinel.automation import store
+    from sentinel.panel import serialization
+
+    c, owner, _ = operational
+    permit, checked_at = _activate_scheduler_for_display(c)
+    c.rollback()
+    instance = str(uuid.uuid4())
+
+    def park(delay, active_permit=permit, authority_at=checked_at):
+        due = datetime.now(timezone.utc) + timedelta(seconds=delay)
+        released = store.park_lease(c, permit=active_permit, due=due,
+            authority_checked_at=authority_at, authority_renewal_age=renewal_age(3))
+        assert released is not None
+        return due
+
+    waking = transition in {'wake', 'renewal-before-publication',
+                            'callback-at-publication', 'callback-falsifier'}
+    due = park(6) if waking else None
+    _publish_live_scheduler_fixture(operational, monkeypatch, instance)
+    original = producer.read(c.info.dsn, display=True)
+    assert original.observation_current
+    c.rollback()
+
+    if due is not None:
+        context = snapshots.context(c, c.info.dsn)
+        signed = snapshots.read_owned(c, context_sha256=context,
+            now=datetime.now(timezone.utc), display=True)
+        signed_version = producer._dashboard_version(c)
+        c.rollback()
+        assert signed.valid_until == due
+        assert signed.stable_display_until is not None and signed.stable_display_until > due
+        remaining = (due - datetime.now(timezone.utc)).total_seconds()
+        time.sleep(max(0, remaining) + .05)
+        successor = store.acquire_lease(c, holder_id=permit.holder_id, lease_seconds=18,
+            instance_state='WAITING', respect_parked_owner=True,
+            next_wake_at=datetime.now(timezone.utc) + timedelta(seconds=3))
+        assert successor.fence_token == permit.fence_token + 2
+        if transition == 'renewal-before-publication':
+            store.record_authority_verdict(c, verdict='PASS', detail='verified scheduler',
+                holder_id=successor.holder_id, fence_token=successor.fence_token,
+                control_generation=successor.control_generation)
+            renewed_at = store.load_control(c).authority_checked_at
+            c.rollback()
+            park(120, successor, renewed_at)
+            assert producer._dashboard_version(c) == signed_version
+            c.rollback()
+    else:
+        park(120)
+
+    if transition == 'changed-account':
+        account(c, equity='103')
+        changed = producer.read(c.info.dsn, display=True)
+        assert not delivery.display_current(changed)
+        with pytest.raises(producer.CollectionSuperseded):
+            producer.publish_once(c.info.dsn, owner, '/private', instance)
+        return
+
+    def unexpected_financial_read(*args, **kwargs):
+        pytest.fail('a scheduler-only handoff reopened financial receipts')
+
+    monkeypatch.setattr(producer, '_financial_receipt_overlay', unexpected_financial_read)
+    shown = producer.read(c.info.dsn, display=True)
+    assert delivery.display_current(shown)
+    assert not shown.observation_current
+    assert shown.row('automation_leader').status == model.OK
+    assert (shown.row('automation_leader').value == 'PARKED') is (
+        transition in {'park', 'renewal-before-publication'})
+    public_review = serialization.public_payload(shown)['operator_review']
+    assert public_review is None or public_review['token'] is None
+    refused = snapshots.SnapshotUnavailable if waking else review_store.ReviewRefused
+    with pytest.raises(refused):
+        producer.guard_acknowledgement(c, original, c.info.dsn)
+    c.rollback()
+
+    monkeypatch.setattr(sources, 'build_panel', lambda **_: pytest.fail(
+        'a scheduler-only handoff rebuilt the entire composition'))
+    if transition in {'callback-at-publication', 'callback-falsifier'}:
+        saved_version = producer._dashboard_version(c)
+        before = basis(c)
+        fence = producer._publication_fence
+
+        def start_callback(*args, **kwargs):
+            with psycopg.connect(c.info.dsn) as writer:
+                writer.execute("""UPDATE sentinel_automation_service_instances
+                    SET state='EXECUTE_CALLBACK', callback_started_at=clock_timestamp()
+                    WHERE instance_id=%s""", (permit.holder_id,))
+                writer.commit()
+            assert deps.combined_subjects(basis(c)) == deps.combined_subjects(before)
+            return fence(*args, **kwargs)
+
+        monkeypatch.setattr(producer, '_publication_fence', start_callback)
+        if transition == 'callback-falsifier':
+            source = inspect.getsource(producer.publish_once)
+            guard = 'if current_handoff != handoff:'
+            assert source.count(guard) == 1
+            definitions = dict(vars(producer))
+            exec(source.replace(guard, 'if False:'), definitions)
+            definitions['publish_once'](c.info.dsn, owner, '/private', instance)
+            assert producer._dashboard_version(c) != saved_version
+        else:
+            with pytest.raises(producer.CollectionSuperseded, match='scheduler handoff changed'):
+                producer.publish_once(c.info.dsn, owner, '/private', instance)
+            assert producer._dashboard_version(c) == saved_version
+        c.rollback()
+        return
+
+    producer.publish_once(c.info.dsn, owner, '/private', instance)
+    exact = producer.read(c.info.dsn)
+    assert exact.observation_current
+    assert exact.row('automation_leader').value == shown.row('automation_leader').value
+
+
+@pytest.mark.parametrize('expires_during_read', [False, True])
+def test_dashboard_stays_current_during_a_proved_scheduled_wake(
+        operational, monkeypatch, expires_during_read):
+    from sentinel.authority.verdict_timing import renewal_age
+    from sentinel.automation import store
+    from sentinel.panel import serialization
+
+    c, owner, _ = operational
+    permit, checked_at = _activate_scheduler_for_display(c)
+    c.rollback()
+    due = datetime.now(timezone.utc) + timedelta(seconds=6)
+    assert store.park_lease(c, permit=permit, due=due,
+        authority_checked_at=checked_at, authority_renewal_age=renewal_age(3)) is not None
+    instance = str(uuid.uuid4())
+    _publish_live_scheduler_fixture(operational, monkeypatch, instance)
+    context = snapshots.context(c, c.info.dsn)
+    recorded = snapshots.read_owned(c, context_sha256=context, now=datetime.now(timezone.utc))
+    version = producer._dashboard_version(c)
+    c.rollback()
+    assert recorded.valid_until == due < recorded.stable_display_until
+
+    def cross_due():
+        time.sleep(max(0, (due - datetime.now(timezone.utc)).total_seconds()) + .05)
+
+    with monkeypatch.context() as crossing:
+        if expires_during_read:
+            capture = deps.capture
+
+            def capture_before_due(*args, **kwargs):
+                coordinates = capture(*args, **kwargs)
+                assert coordinates.get('automation_parked') is not None
+                cross_due()
+                return coordinates
+
+            crossing.setattr(deps, 'capture', capture_before_due)
+        else:
+            cross_due()
+        shown = producer.read(c.info.dsn, display=True)
+    assert delivery.display_current(shown) and delivery.row_current(shown, shown.row('alpaca_account'))
+    assert not shown.observation_current and shown.row('automation_leader').status == model.PENDING
+    assert shown.row('automation_leader').value == 'WAKING'
+    assert shown.now < shown.observation_valid_until <= recorded.stable_display_until
+    review = serialization.public_payload(shown)['operator_review']
+    assert review is None or review['token'] is None
+    with pytest.raises(producer.CollectionSuperseded):
+        producer.publish_once(c.info.dsn, owner, '/private', instance)
+    assert producer._dashboard_version(c) == version
+    c.rollback()
+
+
 def test_fast_reuse_refuses_an_unclassified_composition_dependency(operational,monkeypatch,tmp_path):
     c,owner=primed(operational,monkeypatch,extra=[model.Row('unclassified_required',
         'Unknown','CURRENT',model.OK,required_current=True)])
     from sentinel.panel import composition
-    monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
     instance=str(uuid.uuid4());composition.collect(c.info.dsn,owner,'/private',instance)
     account(c,equity='103')
     with pytest.raises(producer.CollectionSuperseded,match='unproved display dependencies'):
@@ -491,7 +840,7 @@ def test_serialization_conflict_is_superseded_without_recording_failure(monkeypa
 
 
 @pytest.mark.parametrize('guard,change',[('counter','len(appended) != current[1]-prior[1]'),
-    ('cause','and proof[4:7] == (True, True, True)')])
+    ('cause','and (neutral_allowed or proof[4])')])
 def test_executed_counter_and_cause_omission_falsifiers(operational,monkeypatch,guard,change):
     function = deps._account_advance if guard == 'counter' else deps._valid_account_edge
     source=textwrap.dedent(inspect.getsource(function));assert change in source

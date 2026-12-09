@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.alpaca_coverage_source import CURRENT_STRATEGY, prior_root_cause
+from tests.support.alpaca_coverage_source import (
+    CURRENT_STRATEGY, before_compact_prices, historical_price_storage, prior_root_cause,
+)
 from tests.support.opening_predecessor import predecessor as opening_predecessor
 
 from sentinel import close_feed_source_basis as close_basis, physical_read_source_basis as basis
@@ -228,7 +230,8 @@ def test_unknown_batch_storage_or_sql_cannot_inherit_original_compiler_identity(
 @pytest.mark.parametrize('name', ['acquisition_part_schema.py', 'acquisition_parts.py', 'store.py'])
 def test_alpaca_page_mapping_requires_exact_compiler_and_read_dependencies(name, monkeypatch):
     path = Path(importlib.import_module(basis.ALPACA_PAGE_COMPILER).__file__)
-    successor = path.read_bytes()
+    successor = before_compact_prices(basis.ALPACA_PAGE_COMPILER, path.read_bytes())
+    historical_price_storage(monkeypatch)
     raw = prior_root_cause(basis.ALPACA_PAGE_COMPILER, successor)
     assert hashlib.sha256(raw).hexdigest() == 'f65ad0ebe82921cb280b446ac792bbb3079f7fa3021ce155ae365f15b2dc524d'
     assert economic_manifest.page_contribution(basis.ALPACA_PAGE_COMPILER, successor) == hashlib.sha256(successor).hexdigest()
@@ -277,6 +280,14 @@ def test_unknown_alpaca_index_layout_changes_complete_economic_identity(monkeypa
     before = economic_manifest.identity(schema='qualification-economic-boundary')
     read = economic_manifest._module_raw
     raw = read(basis.ALPACA_PAGE_COMPILER)
+    with monkeypatch.context() as current:
+        changed = raw.replace(b'security_id text COLLATE "C"', b'security_id text COLLATE "POSIX"', 1)
+        assert changed != raw
+        current.setattr(economic_manifest, '_module_raw',
+                        lambda name: changed if name == basis.ALPACA_PAGE_COMPILER else read(name))
+        with pytest.raises(economic_manifest.EconomicManifestRefused, match='ECONOMIC_DEPENDENCY_CHANGED'):
+            economic_manifest.identity(schema='qualification-economic-boundary')
+    raw = before_compact_prices(basis.ALPACA_PAGE_COMPILER, raw)
     changed = raw.replace(b'security_id text COLLATE "C"',
                           b'security_id text COLLATE "POSIX"', 1)
     assert changed != raw

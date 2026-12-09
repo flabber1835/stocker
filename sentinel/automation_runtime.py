@@ -19,7 +19,7 @@ import socket
 import time
 import uuid
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Mapping, NoReturn
@@ -29,7 +29,8 @@ from sentinel import identity as system_identity, opening_stage_log, paper, sche
 from sentinel.authority import (
     AuthorityRefused, load_rollout_state)
 from sentinel.authority import repository as authority_repository
-from sentinel.automation import idle_authority, outbox, schedule, store
+from sentinel.authority.verdict_timing import IDLE_OBSERVER_SECONDS as _IDLE_AUTHORITY_OBSERVER_SECONDS
+from sentinel.automation import idle_authority, idle_authority_material, outbox, schedule, store
 from sentinel.automation.env_config import AUTOMATION_CONFIG_ENV_BY_FIELD, config_from_env
 from sentinel.automation.model import (
     AutomationConfig,
@@ -105,7 +106,6 @@ REFRESH_TRANSIENT_FAILURES = (
 BACKUP_FAILURE_DOMAIN = "BACKUP"
 _LOGGER = logging.getLogger(__name__)
 _IDLE_ATTESTATION_SECONDS = 30
-_IDLE_AUTHORITY_OBSERVER_SECONDS = 25
 _IDLE_AUTHORITY_RETRY_MAX_SECONDS = 60
 _IDLE_FOREGROUND_MAX_SECONDS = 6
 _IDLE_PARENT_STATEMENT_TIMEOUT_MS = 500
@@ -126,6 +126,7 @@ class BackupPermanentFailure(PermanentOperationalRefusal):
 @dataclass(frozen=True)
 class _IdleCertificateIdentity:
     certificate_sha256: str
+    observation_only: bool = False
 
 
 def _fenced_recovery_deadline(decision_session: str) -> datetime:
@@ -811,6 +812,8 @@ class ProductionAutomation:
         self._idle_attestation: tuple[datetime, tuple] | None = None
         self._idle_attestation_observed_at: datetime | None = None
         self._idle_attestation_publication_head: dict | None = None
+        self._idle_attestation_material: idle_authority_material.Material | None = None
+        self._idle_attestation_monotonic: float | None = None
         self._idle_authority_flight: tuple[
             idle_authority.IdleAuthorityFlight, tuple, datetime] | None = None
         self._idle_authority_observer: idle_authority.IdleAuthorityObserver | None = None
@@ -825,7 +828,8 @@ class ProductionAutomation:
             source_completion_hint=self.source_completion_hint,
             backup_proof_completed=self.backup_proof_completed,
             callback_authority=self.callback_authority,
-            before_callback=self._stop_idle_authority_observer)
+            before_callback=self._stop_idle_authority_observer,
+            before_park=self._prepare_parked_wait)
 
     def callback_authority(self, context, stopped):
         from sentinel import supervisor_io
@@ -1038,7 +1042,35 @@ class ProductionAutomation:
         self._idle_attestation_observed_at = now
         if last_observed is not None and now < last_observed:
             self._idle_attestation = None
+            self._idle_attestation_material = None
             self._idle_authority_retry_at = None
+
+    def _idle_material_current(self, conn, now):
+        """A current combined control/history and authority witness earns one quiet poll."""
+        self._observe_idle_clock(now)
+        material = getattr(self, "_idle_attestation_material", None)
+        if (material is None or getattr(self, "_live_run_enabled", False)
+                or material.attestation is not self._idle_attestation
+                or material.permit is None or material.certificate_sha256 is None):
+            return False
+        started_at, _key = material.attestation
+        if not 0 <= (now - started_at).total_seconds() < _IDLE_ATTESTATION_SECONDS:
+            self._idle_attestation = self._idle_attestation_material = None
+            return False
+        sampled = idle_authority_material.read(conn, material.permit,
+            certificate_sha256=material.certificate_sha256)
+        self._require_idle_foreground_budget()
+        if sampled is not None and sampled.observed_at < material.header.observed_at:
+            self._idle_attestation = self._idle_attestation_material = None
+            return False
+        if sampled is None or sampled.lease_expires_at is None or not material.matches(sampled):
+            self._idle_attestation_material = None
+            return False
+        permit = material.permit.model_copy(update={"expires_at": sampled.lease_expires_at})
+        if not self._finish_idle_attestation_sample(started_at, permit, now, material):
+            return False
+        self._idle_attestation_material = replace(material, header=sampled, permit=permit)
+        return True
 
     def _idle_attestation_current(self, conn, control, permit, now):
         self._observe_idle_clock(now)
@@ -1048,37 +1080,81 @@ class ProductionAutomation:
         previous = self._idle_attestation
         key = self._idle_attestation_key(control, permit)
         if previous is None:
+            self._idle_attestation_material = None
             return False
         started_at, previous_key = previous
         age = (now - started_at).total_seconds()
+        monotonic_origin = getattr(self, "_idle_attestation_monotonic", None)
         if (previous_key != key or not 0 <= age < _IDLE_ATTESTATION_SECONDS
+                or (monotonic_origin is not None
+                    and not 0 <= time.monotonic() - monotonic_origin < _IDLE_ATTESTATION_SECONDS)
                 or now >= permit.expires_at):
             self._idle_attestation = None
+            self._idle_attestation_material = None
             return False
         try:
+            bound = control.binding
+            if bound is None:
+                self._idle_attestation = self._idle_attestation_material = None
+                return False
+            before = idle_authority_material.read(conn, permit,
+                certificate_sha256=bound.certificate_sha256)
+            self._require_idle_foreground_budget()
+            self._idle_attestation_material = None
+            if before is not None:
+                # The earlier control check was outside this native bracket.
+                # Validate its exact current contents and history inside it
+                # once before allowing the combined witness to stand alone.
+                if store.load_control(conn) != control:
+                    self._idle_attestation = None
+                    return False
             # Compare current mutable state to the exact previously signed
             # bytes. The full proof owns trust-root and signature validation.
             # A skip retains the full check's original checked-at timestamp.
             certificate = self._idle_certificate_identity(
-                conn, expected_sha256=control.binding.certificate_sha256)
+                conn, expected_sha256=bound.certificate_sha256)
             rollout = load_rollout_state(conn)
             publication_head = self._idle_publication_head(conn)
-            bound = control.binding
             current = (
-                bound is not None
-                and certificate.certificate_sha256 == bound.certificate_sha256
+                certificate.certificate_sha256 == bound.certificate_sha256
                 and rollout.mode.value == bound.rollout_mode
                 and rollout.version == bound.rollout_version
                 and rollout.certificate_sha256 == (
                     None if rollout.mode.value == "PINNED_1_00"
                     else bound.certificate_sha256)
                 and publication_head == self._idle_attestation_publication_head)
+            if current and before is not None:
+                observation_only = getattr(certificate, "observation_only", False) is True
+                after = idle_authority_material.read(conn, permit,
+                    certificate_sha256=bound.certificate_sha256)
+                self._require_idle_foreground_budget()
+                candidate = idle_authority_material.Material(previous, before, observation_only,
+                    permit=permit, certificate_sha256=bound.certificate_sha256)
+                if (after is None or not before.live(observation_only=observation_only)
+                        or not candidate.matches(after)):
+                    self._idle_attestation = None
+                    return False
+                self._idle_attestation_material = replace(candidate, header=after)
         except Exception:                                    # noqa: BLE001
             # The full gate owns classification, persisted refusal and latch.
-            self._idle_attestation = None
+            self._idle_attestation = self._idle_attestation_material = None
             return False
         if not current:
-            self._idle_attestation = None
+            self._idle_attestation = self._idle_attestation_material = None
+            return False
+        return self._finish_idle_attestation_sample(started_at, permit, now,
+            self._idle_attestation_material)
+
+    def _finish_idle_attestation_sample(self, started_at, permit, observed_at, material):
+        checked_at = _now_utc()
+        self._observe_idle_clock(checked_at)
+        origin = getattr(self, "_idle_attestation_monotonic", None)
+        current = (observed_at <= checked_at < min(
+            started_at + timedelta(seconds=_IDLE_ATTESTATION_SECONDS), permit.expires_at)
+            and (origin is None or 0 <= time.monotonic() - origin < _IDLE_ATTESTATION_SECONDS)
+            and (material is None or material.observation_only or checked_at < material.header.expires_at))
+        if not current:
+            self._idle_attestation = self._idle_attestation_material = None
         return current
 
     def _idle_current_facts(self, conn, permit):
@@ -1249,7 +1325,8 @@ class ProductionAutomation:
                 or (row[14] >= expires_at.astimezone(timezone.utc)
                     and claims.get("authorization_mode") != "PAPER_OBSERVATION_ONLY")):
             raise AuthorityRefused("idle signed certificate lifecycle changed")
-        return _IdleCertificateIdentity(expected_sha256)
+        return _IdleCertificateIdentity(expected_sha256,
+            observation_only=claims.get("authorization_mode") == "PAPER_OBSERVATION_ONLY")
 
     def _idle_observation_subject_current(
             self, conn, subject, control, certificate):
@@ -1340,6 +1417,11 @@ class ProductionAutomation:
                 opening_stage_log.info(
                     "automation_idle_authority_parent outcome=%s stage=%s elapsed_ms=%d",
                     "SLOW", "PARENT_READ", round(elapsed * 1000))
+            material = getattr(self, "_idle_attestation_material", None)
+            if (result is None and material is not None
+                    and material.attestation is self._idle_attestation):
+                due = material.attestation[0] + timedelta(seconds=_IDLE_ATTESTATION_SECONDS)
+                return due if material.observation_only else min(due, material.header.expires_at)
             return result
         except Exception as exc:  # noqa: BLE001
             mapped = classify_dependency_failure(exc)
@@ -1369,6 +1451,12 @@ class ProductionAutomation:
             outcome, flight.stage, round(elapsed * 1000),
             round(flight.timeout_seconds * 1000), flight.backend_pid or 0)
 
+    def _prepare_parked_wait(self) -> bool:
+        if self._idle_authority_flight is not None or self._idle_authority_retry_at is not None:
+            return False
+        self._stop_idle_authority_observer()
+        return True
+
     def _stop_idle_authority_observer(self):
         """Reap the read-only observer before a financial callback can fork."""
         from sentinel import opening_prewarm
@@ -1394,6 +1482,7 @@ class ProductionAutomation:
         if active is not None:
             active[0].cancelled.set()
         self._idle_attestation = None
+        self._idle_attestation_material = None
 
     def _idle_authority_retry_wake(self, now):
         retry_at = getattr(self, "_idle_authority_retry_at", None)
@@ -2743,10 +2832,15 @@ class ProductionAutomation:
 
     async def control_wake(self, conn, *, fenced_continuation_conn=None):
         """Refresh durable authority truth while no broker callback is due."""
+        from sentinel import opening_prewarm
         from sentinel.automation.model import LeaderPermit
 
         self._require_idle_foreground_budget()
         try:
+            observed_at = _now_utc()
+            if self._idle_material_current(conn, observed_at):
+                opening_prewarm.start(self, observed_at)
+                return None
             control = store.load_control(conn)
             self._require_idle_foreground_budget()
         except Exception:
@@ -2796,7 +2890,6 @@ class ProductionAutomation:
         terminal_cycle = None
         try:
             observed_at = _now_utc()
-            from sentinel import opening_prewarm
             opening_prewarm.start(self, observed_at)
             if self._idle_attestation_current(
                     conn, control, permit, observed_at):
@@ -2957,6 +3050,8 @@ class ProductionAutomation:
                 self._idle_attestation = (
                     started_at,
                     self._idle_attestation_key(verified_control[0], permit))
+                self._idle_attestation_monotonic = time.monotonic() - flight.elapsed_seconds
+                self._idle_attestation_material = None
                 self._idle_attestation_publication_head = result["publication_head"]
         except StaleLeaderRefused:
             # Idle validation has no broker callback. Do not resurrect this

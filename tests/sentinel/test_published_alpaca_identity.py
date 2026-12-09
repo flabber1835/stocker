@@ -66,6 +66,7 @@ def test_unbound_or_ambiguous_published_identity_refuses(kind):
 def test_retired_dated_legacy_aggregate_supports_next_day_recovery_and_restart(conn,provider,monkeypatch):
     from sentinel import rolling_initialization as initial,rolling_daily as daily,rolling_checkpoint
     from sentinel.feed import alpaca_source, rolling_builder
+    monkeypatch.setattr(retention, 'opening_execution_due', lambda _at: False)
     prices,publish=provider
     original=alpaca_source.AlpacaSource.reference_payload
     original_source=alpaca_source.AlpacaSource.source_payload

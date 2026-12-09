@@ -27,6 +27,7 @@ from typing import Optional
 
 from psycopg.errors import LockNotAvailable, QueryCanceled
 
+from sentinel.automation import cycle_selection, parked_wait
 from sentinel.execution.retired_unsent import (
     no_planned_buy_native_match, only_retired_for_display as _only_retired_unsent_buys,
 )
@@ -1317,19 +1318,24 @@ def _late_authority_display(conn, old, *, now):
 def _automation_lease(conn, generation: int) -> dict:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT holder_id,fence_token,heartbeat_at,expires_at,"
-            " (holder_id IS NOT NULL AND control_generation=%s"
-            "  AND expires_at > clock_timestamp())"
-            " FROM sentinel_automation_lease WHERE id=1",
-            (generation,))
+            "SELECT l.holder_id,l.fence_token,l.heartbeat_at,l.expires_at,"
+            " (l.holder_id IS NOT NULL AND l.control_generation=%s AND l.expires_at>n.now),"
+            f" CASE WHEN c.generation=%s AND ({parked_wait.CURRENT_PROGRESS_SQL})"
+            " THEN ARRAY[i.heartbeat_at,i.next_wake_at] END"
+            " FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id"
+            " LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id"
+            " CROSS JOIN (SELECT clock_timestamp() AS now) n WHERE l.id=1",
+            (generation, generation))
         rows = cur.fetchall()
     if len(rows) != 1:
         raise ValueError("durable automation lease singleton is missing")
-    holder, fence, heartbeat, expires, active = rows[0]
+    holder, fence, heartbeat, expires, active, parked = rows[0]
+    parked_heartbeat, parked_due = parked if parked is not None else (None, None)
     return {
         "holder": holder, "fence": int(fence),
         "heartbeat_at": _utc(heartbeat), "expires_at": _utc(expires),
         "active": bool(active),
+        "parked_heartbeat": _utc(parked_heartbeat), "parked_due": _utc(parked_due),
         "recovery_deadline": (
             _utc(heartbeat) + timedelta(seconds=30)
             if _utc(heartbeat) is not None else None),
@@ -1343,24 +1349,27 @@ def _late_automation_rows(conn, rows):
     It neither locks financial rows nor substitutes query time for evidence time.
     Failure escapes so publication cannot retain the old positive leader.
     """
+    discovery = any(row.key == 'automation_cycle' and row.operational_fact is not None
+        and row.operational_fact.kind == 'AUTOMATION_CYCLE'
+        and row.operational_fact.state == 'DISCOVERY_WAIT' for row in rows)
+    # Only a published discovery wait claims that this generation has no cycle.
+    cycle_presence = cycle_selection.HAS_CYCLE_SQL if discovery else "FALSE"
     record = conn.execute(
         "WITH sampled AS (SELECT clock_timestamp() AS now) "
         "SELECT c.enabled,c.kill_switch_engaged,c.generation,l.control_generation,"
         "l.holder_id,l.fence_token,l.heartbeat_at,l.expires_at,n.now,"
-        "s.instance_id,s.state,s.heartbeat_at,s.next_wake_at,s.last_error,"
-        "EXISTS (SELECT 1 FROM sentinel_automation_cycles x "
-        " WHERE x.control_generation=c.generation OR EXISTS ("
-        " SELECT 1 FROM sentinel_automation_cycle_events e "
-        " WHERE e.cycle_id=x.cycle_id AND e.control_generation=c.generation)) "
+        "i.instance_id,i.state,i.heartbeat_at,i.next_wake_at,i.last_error,"
+        f"{cycle_presence},"
+        f" COALESCE(({parked_wait.CURRENT_PROGRESS_SQL}),FALSE) "
         "FROM sampled n LEFT JOIN sentinel_automation_control c ON c.id=1 "
         "LEFT JOIN sentinel_automation_lease l ON l.id=1 "
-        "LEFT JOIN sentinel_automation_service_instances s ON s.instance_id=l.holder_id"
+        "LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id"
     ).fetchone()
     if record is None:
         raise ValueError('late automation observation is missing')
     (enabled, killed, generation, lease_generation, holder, fence, heartbeat,
      expires, sampled, instance_id, instance_state, instance_heartbeat,
-     wake, last_error, has_cycle) = record
+     wake, last_error, has_cycle, parked) = record
     if (type(enabled) is not bool or type(killed) is not bool
             or type(generation) is not int or generation < 1
             or type(fence) is not int or fence < 0
@@ -1374,12 +1383,11 @@ def _late_automation_rows(conn, rows):
                   and expires is not None and sampled < expires)
     lease = dict(holder=holder, fence=fence, heartbeat_at=heartbeat,
         expires_at=expires, active=active,
+        parked_heartbeat=instance_heartbeat if parked else None,
+        parked_due=wake if parked else None,
         recovery_deadline=heartbeat+timedelta(seconds=30) if heartbeat else None)
     replacements = {'automation_leader': model.automation_leader_row(
         installed=True, enabled=enabled, killed=killed, **lease)}
-    discovery = any(row.key == 'automation_cycle' and row.operational_fact is not None
-        and row.operational_fact.kind == 'AUTOMATION_CYCLE'
-        and row.operational_fact.state == 'DISCOVERY_WAIT' for row in rows)
     if discovery:
         if has_cycle:
             raise ValueError('late automation cycle changed during collection')
@@ -1397,10 +1405,8 @@ def _late_automation_rows(conn, rows):
 
 
 def _latest_automation_cycle(conn, *, generation: int | None = None) -> dict | None:
-    where = (" WHERE c.control_generation=%s OR EXISTS ("
-             " SELECT 1 FROM sentinel_automation_cycle_events e"
-             " WHERE e.cycle_id=c.cycle_id AND e.control_generation=%s)"
-             if generation is not None else "")
+    selection = (" WHERE c.cycle_id=(" + cycle_selection.LATEST_ID_SQL.format(generation="%s") + ")"
+                 if generation is not None else " ORDER BY decision_session DESC,created_at DESC LIMIT 1")
     parameters = (generation, generation) if generation is not None else ()
     with conn.cursor() as cur:
         cur.execute(
@@ -1408,11 +1414,11 @@ def _latest_automation_cycle(conn, *, generation: int | None = None) -> dict | N
             " plan_id,plan_fingerprint,next_wake_at,"
             " last_clean_reconciliation_id,"
             " failure_code,"
-            " failure_detail,attempt_count,diagnostic,updated_at"
+            " failure_detail,attempt_count,"
+            "(diagnostic - 'cash_correction_classifications') AS diagnostic,updated_at"
             ",prepare_at,execution_open_at,execute_at,execution_close_at"
             ",created_at,completed_at"
-            " FROM sentinel_automation_cycles c" + where +
-            " ORDER BY decision_session DESC,created_at DESC LIMIT 1",
+            " FROM sentinel_automation_cycles c" + selection,
             parameters)
         row = cur.fetchone()
     if row is None:
@@ -2153,10 +2159,9 @@ def _inferred_fee_overview(conn, *, account_id):
     if _selected_trading_endpoint().broker_namespace != 'alpaca':
         return None
     from sentinel.execution import broker_cash, omitted_fee_reconciliation as fees
-    proofs = fees.retained(conn, broker='alpaca', account_id=account_id)
+    proofs = broker_cash.ledger_inferred_fees(conn, broker='alpaca', account_id=account_id)
     if not proofs:
         return None
-    broker_cash._native_cash_ledger(conn, broker='alpaca', account_id=account_id)
     proof = max(proofs.values(), key=lambda item: item.accepted_at)
     confirmation = fees._read(conn, f'{fees.CONFIRM_PREFIX}alpaca:{account_id}:{proof.native_event["ref_id"]}')
     return model.InferredFeeOverview(debit=-proof.amount, business_day=proof.business_day,
@@ -2194,6 +2199,7 @@ def _cash_posting_overview(conn, *, account_id, now):
 def _operator_evidence_rows(
         database_url: str, *, now: datetime,
         observation_clock: Callable[[], datetime] | None = None,
+        frame=None,
         ) -> tuple[list[model.Row], list[str]]:
     """Account, backup and runtime identity from append-only durable evidence."""
     if not database_url:
@@ -2211,31 +2217,33 @@ def _operator_evidence_rows(
 
     conn = None
     try:
-        conn = _display_connect(database_url)
-        account, account_error = _read(
+        conn = frame.connection if frame is not None else _display_connect(database_url)
+        read = frame.read if frame is not None else _read
+        account, account_error = read(
             conn, _latest_account_evidence, STATEMENT_TIMEOUT_MS, default=None)
-        bound, binding_error = _read(
-            conn, _bound_account_id, STATEMENT_TIMEOUT_MS, default=None)
         from sentinel import local_paper
-        local = local_paper.require_bound_account(conn)
-        backups_suspended = local_paper.backups_suspended_for_account(conn)
+        owner = local_paper.bound_account(conn) if frame is not None else None
+        if owner is not None:
+            local = True
+            bound, binding_error = (owner.broker_account_id if owner.is_owned else None), None
+            backups_suspended = local_paper.backups_suspended()
+        else:
+            bound, binding_error = read(conn, _bound_account_id, STATEMENT_TIMEOUT_MS, default=None)
+            local = local_paper.require_bound_account(conn)
+            backups_suspended = local_paper.backups_suspended_for_account(conn)
         base = restore = runtime_backup = maintenance = None
         base_error = restore_error = runtime_backup_error = maintenance_error = None
         if not backups_suspended:
-            evidence, base_error = _read(
+            evidence, base_error = read(
                 conn, _backup_evidence_snapshot, STATEMENT_TIMEOUT_MS, default={})
             base, restore, runtime_backup, maintenance = (
                 evidence.get(kind) for kind in ('BASE_BACKUP', 'RESTORE_DRILL',
                     'RUNTIME_CHAIN', 'MAINTENANCE_PROGRESS'))
-        lifecycle, lifecycle_error = _read(
-            conn, _authority_lifecycle, STATEMENT_TIMEOUT_MS, default=None)
-        verdict, verdict_error = _read(
-            conn, _runtime_verdict, STATEMENT_TIMEOUT_MS, default=None)
-        cycle, _cycle_error = _read(
+        cycle, _cycle_error = read(
             conn, _latest_automation_cycle,
             STATEMENT_TIMEOUT_MS, default=None)
         account_observed_at = observation_clock() if observation_clock is not None else now
-        reservation, reservation_error = _read(
+        reservation, reservation_error = read(
             conn, lambda c: _matched_resting_reservation(
                 c, account=account, cycle=cycle, now=account_observed_at),
             STATEMENT_TIMEOUT_MS, default=None)
@@ -2246,29 +2254,29 @@ def _operator_evidence_rows(
             proof = ((account or {}).get("flags") or {}).get(account_status.RESERVATION_FLAG)
             if isinstance(proof, Mapping) and proof.get("schema") == observed_dollar_hold.SCHEMA:
                 if proof.get("plan_id") == (cycle or {}).get("plan_id") and account.get("account_id") == bound:
-                    operator_reservation, reservation_error = _read(
+                    operator_reservation, reservation_error = read(
                         conn, lambda c: observed_dollar_hold.verify(c, account_status._bound(c), proof,
                             account["cash"], account["buying_power"], account["observed_at"], account_observed_at),
                         STATEMENT_TIMEOUT_MS, default=None)
             elif isinstance(proof, Mapping) and proof.get("schema") == account_status.MARKET_WORKING_SCHEMA:
-                market_working, reservation_error = _read(
+                market_working, reservation_error = read(
                     conn, lambda c: _matched_market_order_wait(
                         c, account=account, cycle=cycle, now=account_observed_at),
                     STATEMENT_TIMEOUT_MS, default=None)
             else:
-                operator_reservation, reservation_error = _read(
+                operator_reservation, reservation_error = read(
                     conn, lambda c: account_status.recorded_reservation(
                         c, account=account, now=account_observed_at),
                     STATEMENT_TIMEOUT_MS, default=None)
 
         cash_posting = posting_error = None
         if local and account is not None and bound and account.get('account_id') == bound:
-            cash_posting, posting_error = _read(
+            cash_posting, posting_error = read(
                 conn, lambda c: _cash_posting_overview(c, account_id=bound, now=account_observed_at),
                 STATEMENT_TIMEOUT_MS)
         inferred_fee = inference_error = None
         if local and account is not None and bound and account.get('account_id') == bound:
-            inferred_fee, inference_error = _read(
+            inferred_fee, inference_error = read(
                 conn, lambda c: _inferred_fee_overview(c, account_id=bound), STATEMENT_TIMEOUT_MS)
         account_detail = account_error or binding_error or reservation_error or posting_error or inference_error
         account_recovery = _observation_recovery(cycle)
@@ -2329,29 +2337,35 @@ def _operator_evidence_rows(
                 model.OK, "Local PAPER iteration: backup creation, drills and verification are suspended.",
                 now, required_current=False)
 
-        identity_error = lifecycle_error or verdict_error
-        lifecycle = dict(lifecycle or {})
-        runtime_verdict = dict(verdict or {})
-        if (selected_broker == 'alpaca-live'
-                and lifecycle.get('certificate_sha256') != runtime_verdict.get('certificate_sha256')):
-            identity_error = identity_error or 'Runtime verdict names another LIVE certificate.'
-        identity_row = model.runtime_identity_row(
-            runtime_git=os.environ.get("SENTINEL_GIT_COMMIT", "").strip(),
-            runtime_image=os.environ.get(
-                "SENTINEL_RUNTIME_IMAGE_DIGEST", "").strip(),
-            reviewed_git=lifecycle.get("reviewed_git_commit"),
-            reviewed_image=lifecycle.get("reviewed_image_digest"),
-            certificate_sha256=lifecycle.get("certificate_sha256"),
-            lifecycle_current=lifecycle.get("lifecycle_current"),
-            authority_verdict=runtime_verdict.get("verdict"),
-            checked_at=runtime_verdict.get("checked_at"),
-            live=selected_broker == 'alpaca-live',
-            valid_until=lifecycle.get('expires_at') if selected_broker == 'alpaca-live' else None,
-            error=identity_error)
+        identity_error = None
+        if owner is None:
+            lifecycle, lifecycle_error = read(conn, _authority_lifecycle, STATEMENT_TIMEOUT_MS, default=None)
+            verdict, verdict_error = read(conn, _runtime_verdict, STATEMENT_TIMEOUT_MS, default=None)
+            identity_error = lifecycle_error or verdict_error
+            lifecycle = dict(lifecycle or {})
+            runtime_verdict = dict(verdict or {})
+            if (selected_broker == 'alpaca-live'
+                    and lifecycle.get('certificate_sha256') != runtime_verdict.get('certificate_sha256')):
+                identity_error = identity_error or 'Runtime verdict names another LIVE certificate.'
+            identity_row = model.runtime_identity_row(
+                runtime_git=os.environ.get("SENTINEL_GIT_COMMIT", "").strip(),
+                runtime_image=os.environ.get("SENTINEL_RUNTIME_IMAGE_DIGEST", "").strip(),
+                reviewed_git=lifecycle.get("reviewed_git_commit"),
+                reviewed_image=lifecycle.get("reviewed_image_digest"),
+                certificate_sha256=lifecycle.get("certificate_sha256"),
+                lifecycle_current=lifecycle.get("lifecycle_current"),
+                authority_verdict=runtime_verdict.get("verdict"),
+                checked_at=runtime_verdict.get("checked_at"),
+                live=selected_broker == 'alpaca-live',
+                valid_until=lifecycle.get('expires_at') if selected_broker == 'alpaca-live' else None,
+                error=identity_error)
         if local:
             from sentinel import identity as runtime_identity
-            local_paper.require_runtime(conn, {
-                "deployment_artifacts": runtime_identity.deployment_artifacts()})
+            artifacts = {"deployment_artifacts": runtime_identity.deployment_artifacts()}
+            if owner is None:
+                local_paper.require_runtime(conn, artifacts)
+            else:
+                local_paper.validate_runtime_identity(artifacts)
             identity_row = model.Row(
                 "runtime_identity", "Runtime identity",
                 "LOCAL PAPER " + os.environ["SENTINEL_GIT_COMMIT"][:12],
@@ -2370,9 +2384,9 @@ def _operator_evidence_rows(
         if local:
             from sentinel.execution import issuer_refresh
             def issuer_fact(c):
-                owner = local_paper.bound_account(c)
-                return issuer_refresh.diagnostic(c, binding=owner.identity, now=now)
-            issuer, issuer_error = _read(conn, issuer_fact, STATEMENT_TIMEOUT_MS, default=None)
+                observed_owner = owner if owner is not None else local_paper.bound_account(c)
+                return issuer_refresh.diagnostic(c, binding=observed_owner.identity, now=now)
+            issuer, issuer_error = read(conn, issuer_fact, STATEMENT_TIMEOUT_MS, default=None)
             if issuer_error:
                 issuer_rows.append(model.Row('issuer_reference', 'SEC issuer reference', 'UNREADABLE',
                     model.UNKNOWN, issuer_error, now, required_current=True))
@@ -2386,7 +2400,7 @@ def _operator_evidence_rows(
                     + '; last successful check ' + str(issuer['last_success_at'])
                     + '; next attempt ' + issuer['next_attempt_at'].isoformat()
                     + '; ' + issuer['reason'] + '. Individual BUY identity checks remain mandatory.',
-                    now, valid_until=issuer['expires_at'], required_current=True))
+                    issuer['source_observed_at'], valid_until=issuer['expires_at'], required_current=True))
         return [account_row, backup_row, identity_row, *issuer_rows], errors
     except Exception as exc:                                  # noqa: BLE001
         detail = _short(exc)
@@ -2401,14 +2415,14 @@ def _operator_evidence_rows(
                 checked_at=None, error=detail),
         ], [f"operator database: {detail}"])
     finally:
-        if conn is not None:
+        if conn is not None and frame is None:
             try:
                 conn.close()
             except Exception:                                 # noqa: BLE001
                 pass
 
 
-def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
+def _automation_rows(database_url: str, *, frame=None) -> tuple[list[model.Row], list[str]]:
     """SELECT-only automation, lease, cycle, alert, and authority projection."""
     if not database_url:
         detail = "SENTINEL_DATABASE_URL is unset"
@@ -2424,8 +2438,9 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
 
     conn = None
     try:
-        conn = _display_connect(database_url)
-        found, schema_error = _read(
+        conn = frame.connection if frame is not None else _display_connect(database_url)
+        read = frame.read if frame is not None else _read
+        found, schema_error = read(
             conn, _automation_schema, STATEMENT_TIMEOUT_MS, default={})
         if schema_error:
             detail = f"automation schema: {schema_error}"
@@ -2480,7 +2495,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                 ]
                 control = None
             else:
-                control, control_error = _read(
+                control, control_error = read(
                     conn, lambda c: _automation_control(c, found),
                     STATEMENT_TIMEOUT_MS, default=None)
                 if control_error or control is None:
@@ -2499,30 +2514,30 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                             installed=True, error=detail),
                     ]
                 else:
-                    lease, lease_error = _read(
+                    lease, lease_error = read(
                         conn,
                         lambda c: _automation_lease(c, control["generation"]),
                         STATEMENT_TIMEOUT_MS, default=None)
-                    cycle, cycle_error = _read(
+                    cycle, cycle_error = read(
                         conn, lambda c: _latest_automation_cycle(
                             c, generation=control["generation"]),
                         STATEMENT_TIMEOUT_MS, default=None)
                     cycle_events = []
                     cycle_events_error = None
                     if cycle is not None:
-                        cycle_events, cycle_events_error = _read(
+                        cycle_events, cycle_events_error = read(
                             conn,
                             lambda c: _automation_cycle_events(
                                 c, str(cycle["cycle_id"])),
                             STATEMENT_TIMEOUT_MS, default=[])
-                    instance, instance_error = _read(
+                    instance, instance_error = read(
                         conn, lambda c: _latest_automation_instance(
                             c, holder=(lease or {}).get("holder")),
                         STATEMENT_TIMEOUT_MS, default=None)
-                    alerts, alerts_error = _read(
+                    alerts, alerts_error = read(
                         conn, _automation_alert_counts,
                         STATEMENT_TIMEOUT_MS, default=None)
-                    dispatchers, dispatchers_error = _read(
+                    dispatchers, dispatchers_error = read(
                         conn, _alert_dispatchers,
                         STATEMENT_TIMEOUT_MS, default=None)
                     push_required = bool(os.environ.get(
@@ -2542,7 +2557,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                                 "sentinel_web_push_subscriptions("
                                 + ", ".join(sorted(missing_push)) + ")")
                         else:
-                            value, push_error = _read(
+                            value, push_error = read(
                                 conn, _push_subscription_counts,
                                 STATEMENT_TIMEOUT_MS, default=None)
                             push_counts = dict(value or {})
@@ -2606,7 +2621,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
             runtime_detail = control.get("authority_detail")
             checked_at = control.get("authority_checked_at")
         if runtime_verdict is None and automation_present:
-            service_verdict, verdict_error = _read(
+            service_verdict, verdict_error = read(
                 conn, lambda c: _service_authority_verdict(c, found),
                 STATEMENT_TIMEOUT_MS, default=None)
             if verdict_error:
@@ -2631,7 +2646,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
                 authority = model.execution_authority_row(
                     installed=None, error="; ".join(authority_schema_errors))
             else:
-                lifecycle, lifecycle_error = _read(
+                lifecycle, lifecycle_error = read(
                     conn, _authority_lifecycle,
                     STATEMENT_TIMEOUT_MS, default=None)
                 if lifecycle_error:
@@ -2666,7 +2681,7 @@ def _automation_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
             model.alert_dispatcher_row(installed=None, error=detail),
         ], [f"automation database: {detail}"])
     finally:
-        if conn is not None:
+        if conn is not None and frame is None:
             try:
                 conn.close()
             except Exception:                                 # noqa: BLE001
@@ -2904,7 +2919,7 @@ def _scheduled_preopen_mirror(conn, cycle, active_publication, frontier, *, now=
     health = read_health(conn)
     if (not health.healthy or not health.operational_ready
             or health.enabled is not True or health.kill_switch_engaged is not False
-            or health.policy_state != "LEADER_ACTIVE"
+            or health.policy_state not in {"LEADER_ACTIVE", "PARKED"}
             or health.authority_verdict != "PASS"
             or health.authority_lifecycle_current is not True
             or health.broker_outcome_unresolved != 0
@@ -2962,7 +2977,7 @@ def _completed_postopen_mirror(conn, cycle, active_publication, frontier, *, now
     health = read_health(conn)
     if (not health.healthy or not health.operational_ready
             or health.enabled is not True or health.kill_switch_engaged is not False
-            or health.policy_state != 'LEADER_ACTIVE'
+            or health.policy_state not in {'LEADER_ACTIVE', 'PARKED'}
             or health.authority_verdict != 'PASS'
             or health.authority_lifecycle_current is not True
             or health.broker_outcome_unresolved != 0):
@@ -3838,8 +3853,16 @@ def _verified_shadow_book_rows(conn, result, *, verified: bool, now: datetime,
             model.terminals_row(error=detail),
         ], []
     try:
-        from sentinel.core.session import ENVELOPE_VERSION
-        state = result.state.to_dict()
+        from sentinel.core.session import ENVELOPE_VERSION, SessionState
+        from sentinel.shadow_observation import ShadowObservationResult, VERIFIED
+        # The current observer returns a detached, already authenticated checkpoint.
+        # Both projections below only read its fields and construct new display values.
+        if (source_wait is None and type(result) is ShadowObservationResult
+                and type(result.state) is SessionState and result.verification == VERIFIED
+                and result.sessions_lag == 0 and result.live_frontier == result.session):
+            state = vars(result.state)
+        else:
+            state = result.state.to_dict()
         view = _state_view(dict(session=result.session, state=state, updated_at=now),
                            expected_version=ENVELOPE_VERSION)
         plan, rollout = ((_current_plan(conn), _rollout_state(conn))
@@ -4164,8 +4187,9 @@ def _trial_rows(database_url: str, *, now: datetime
         frontier, frontier_error = _read(
             conn, feed_store.latest_visible_session,
             STATEMENT_TIMEOUT_MS, default=None)
+        from sentinel.panel import cycle_status
         cycle, cycle_error = _read(
-            conn, automation_store.latest_cycle,
+            conn, cycle_status.latest,
             STATEMENT_TIMEOUT_MS, default=None)
         control, control_error = _read(
             conn, automation_store.load_control,
@@ -4319,15 +4343,16 @@ def _trial_rows(database_url: str, *, now: datetime
                 pass
 
 
-def _runtime_rows(database_url: str) -> tuple[list[model.Row], list[str]]:
+def _runtime_rows(database_url: str, *, frame=None) -> tuple[list[model.Row], list[str]]:
     reviewed_shadow = os.environ.get('SENTINEL_REVIEWED_DEPLOYMENT_MODE') in {'shadow', 'dual'}
-    rows, errors = _runtime_projection(database_url, include_book=not reviewed_shadow)
+    rows, errors = _runtime_projection(database_url, include_book=not reviewed_shadow,
+        **({'frame': frame} if frame is not None else {}))
     return ([row for row in rows if row.key in {
         'broker','paper_plan','trading_run','completed_trading_run'}] if reviewed_shadow else rows), errors
 
 
 def _runtime_projection(database_url: str, *, include_book=True,
-                        now: datetime | None = None) -> tuple[list[model.Row], list[str]]:
+                        now: datetime | None = None, frame=None) -> tuple[list[model.Row], list[str]]:
     """Canonical state, current plan and durable broker evidence.
 
     This is a PostgreSQL projection only. The newest journal observation is
@@ -4346,8 +4371,9 @@ def _runtime_projection(database_url: str, *, include_book=True,
 
     conn = None
     try:
-        conn = _display_connect(database_url)
-        found, schema_read_error = _read(
+        conn = frame.connection if frame is not None else _display_connect(database_url)
+        read = frame.read if frame is not None else _read
+        found, schema_read_error = read(
             conn, _runtime_schema, STATEMENT_TIMEOUT_MS, default={})
         if schema_read_error:
             detail = f"runtime schema: {schema_read_error}"
@@ -4367,34 +4393,34 @@ def _runtime_projection(database_url: str, *, include_book=True,
 
         state_snapshot = None
         if include_book and state_error is None:
-            state_snapshot, state_error = _read(
+            state_snapshot, state_error = read(
                 conn, _canonical_state, STATEMENT_TIMEOUT_MS, default=None)
         plan = None
         if include_book and plan_error is None:
-            plan, plan_error = _read(
+            plan, plan_error = read(
                 conn, _current_plan, STATEMENT_TIMEOUT_MS, default=None)
         rollout = None
         if include_book and rollout_error is None:
-            rollout, rollout_error = _read(
+            rollout, rollout_error = read(
                 conn, _rollout_state, STATEMENT_TIMEOUT_MS, default=None)
         observation = None
         if observation_error is None:
-            observation, observation_error = _read(
+            observation, observation_error = read(
                 conn, _latest_observation, STATEMENT_TIMEOUT_MS, default=None)
         commands = None
         if command_error is None:
-            commands, command_error = _read(
+            commands, command_error = read(
                 conn, _active_commands, STATEMENT_TIMEOUT_MS, default=None)
-        recovery_cycle, _recovery_cycle_error = _read(
+        recovery_cycle, _recovery_cycle_error = read(
             conn, _latest_automation_cycle,
             STATEMENT_TIMEOUT_MS, default=None)
         trading_row, trading_error = (None, None)
         completed_row, completed_error = (None, None)
         if os.environ.get('SENTINEL_REVIEWED_DEPLOYMENT_MODE') in {'dual','paper'}:
-            trading_row, trading_error = _read(
+            trading_row, trading_error = read(
                 conn, _current_trading_run, STATEMENT_TIMEOUT_MS, default=None)
             if trading_row is None and trading_error is None:
-                completed_row, completed_error = _read(
+                completed_row, completed_error = read(
                     conn, _completed_trading_run, STATEMENT_TIMEOUT_MS, default=None)
 
         state_view = None
@@ -4493,7 +4519,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                 if observed_at is None:
                     raise ValueError('broker observation clock is missing')
                 if active and not working_orders and not uncertain:
-                    clear, _ = _read(conn, lambda c: _only_retired_unsent_buys(
+                    clear, _ = read(conn, lambda c: _only_retired_unsent_buys(
                         c, recovery_cycle, observation, counts,
                         now=now or datetime.now(timezone.utc)),
                         STATEMENT_TIMEOUT_MS, default=False)
@@ -4506,7 +4532,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                         and observation['completeness'] == 'COMPLETE'
                         and observation['runtime_state'] == 'RUNNING'):
                     from sentinel.execution import opening_display
-                    confirmed, _ = _read(conn,
+                    confirmed, _ = read(conn,
                         lambda c: opening_display.observed_at(
                             c, cycle_id=recovery_cycle['cycle_id'], plan_id=recovery_cycle['plan_id'],
                             broker=_selected_trading_endpoint().broker_namespace,
@@ -4538,7 +4564,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                         and recovery_cycle and recovery_cycle.get('observation_callback')
                         and recovery_cycle.get('cycle_id') == trading_row.trading_run.intent.cycle_id
                         and not uncertain):
-                    first, first_error = _read(conn,
+                    first, first_error = read(conn,
                         lambda c: _first_inconsistent_observation(c, cycle_id=recovery_cycle['cycle_id']),
                         STATEMENT_TIMEOUT_MS, default=None)
                     if first_error:
@@ -4587,16 +4613,16 @@ def _runtime_projection(database_url: str, *, include_book=True,
         live = broker_namespace == 'alpaca-live'
         if not live and os.environ.get('SENTINEL_REVIEWED_DEPLOYMENT_MODE') not in {'dual','paper'}:
             return [exposure, book, terminals, broker], errors
-        from sentinel import paper_plan_preview
+        from sentinel.panel import saved_plan
         from sentinel.panel.intent_memo import read as dated_intent
-        preview, preview_error = _read(conn, lambda c: paper_plan_preview.read(
+        preview, preview_error = read(conn, lambda c: saved_plan.read(
             c, authority_loader=dated_intent, expected_broker=broker_namespace),
             STATEMENT_TIMEOUT_MS, default=None)
         adopting = None
         if (preview is None and not preview_error and recovery_cycle
                 and recovery_cycle.get('state') in {'DISCOVERED', 'REFRESHING_DATA', 'PREPARING'}
                 and not recovery_cycle.get('plan_id')):
-            adopting, preview_error = _read(conn, lambda c: _saved_plan_adoption(c, recovery_cycle['cycle_id']),
+            adopting, preview_error = read(conn, lambda c: _saved_plan_adoption(c, recovery_cycle['cycle_id']),
                 STATEMENT_TIMEOUT_MS, default=None)
         if preview_error:
             plan_row = model.Row('paper_plan','Next paper plan','UNAVAILABLE',model.UNKNOWN,detail=preview_error)
@@ -4616,7 +4642,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
                        'Fresh account, funding, corporate-action and execution checks can restrict saved targets. '
                        'No orders are submitted by this view.',
                 as_of=_utc(preview.created_at),valid_until=_utc(preview.execute_at),paper_plan=preview)
-            outcomes, outcome_error = _read(conn,
+            outcomes, outcome_error = read(conn,
                 lambda c: _previous_buy_outcomes(c, preview=preview),
                 STATEMENT_TIMEOUT_MS, default=[])
             if outcome_error:
@@ -4643,7 +4669,7 @@ def _runtime_projection(database_url: str, *, include_book=True,
             model.broker_row(available=None, error=detail),
         ], [f"runtime database: {detail}"])
     finally:
-        if conn is not None:
+        if conn is not None and frame is None:
             try:
                 conn.close()
             except Exception:                                # noqa: BLE001
@@ -4831,8 +4857,18 @@ def _project_missed_open_idle(
     return [replacements.get(row.key, row) for row in rows]
 
 
+def _display_database_rows(database_url, *, now, fixed_now, frame=None):
+    opts = {'frame': frame} if frame is not None else {}
+    runtime = _runtime_rows(database_url, **opts)
+    automation = _automation_rows(database_url, **opts)
+    operator = _operator_evidence_rows(database_url, now=now, **opts,
+        **({'observation_clock': lambda: datetime.now(timezone.utc)} if fixed_now is None else {}))
+    return runtime, automation, operator
+
+
 def build_panel(*, state_dir: Path, database_url: str,
-                now: Optional[datetime] = None, shadow_observer=None) -> model.Panel:
+                now: Optional[datetime] = None, shadow_observer=None,
+                coherent_display=False) -> model.Panel:
     """Assemble the whole page.
 
     Runtime rows project only durable PostgreSQL facts. Their absence is named;
@@ -4878,18 +4914,25 @@ def build_panel(*, state_dir: Path, database_url: str,
     errors.extend(feed_errs)
     # Reviewed dual mode changes performance authority, not visibility into
     # the execution membrane. Durable runtime rows are always projected.
-    runtime_rows, runtime_errs = _runtime_rows(database_url)
+    if coherent_display and database_url:
+        from sentinel.panel.display_read_frame import own as own_read_frame
+        with own_read_frame(_display_connect(database_url), timeout_ms=STATEMENT_TIMEOUT_MS,
+                            error_text=_short) as frame:
+            runtime, automation, operator = _display_database_rows(
+                database_url, now=now, fixed_now=fixed_now, frame=frame)
+    else:
+        runtime, automation, operator = _display_database_rows(
+            database_url, now=now, fixed_now=fixed_now)
+    runtime_rows, runtime_errs = runtime
     errors.extend(runtime_errs)
-    automation_rows, automation_errs = _automation_rows(database_url)
+    automation_rows, automation_errs = automation
     errors.extend(automation_errs)
     if (local_mode and not mode and any(row.key == 'authority' and row.operational_fact is not None
             and row.operational_fact.state == 'ACTIVATION_VERDICT_WITHDRAWN' for row in automation_rows)):
         financial_rows = [replace(financial_rows[0], value='DISABLED · KILL ENGAGED',
             detail='The installed PAPER runtime has withdrawn its financial verdict. '
                    'Automation is disabled with the kill switch engaged.')]
-    operator_rows, operator_errs = _operator_evidence_rows(
-        database_url, now=now, **({'observation_clock': lambda: datetime.now(timezone.utc)}
-                                if fixed_now is None else {}))
+    operator_rows, operator_errs = operator
     errors.extend(operator_errs)
 
     rows = [

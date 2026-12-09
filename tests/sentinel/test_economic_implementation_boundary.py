@@ -13,6 +13,18 @@ import pytest
 from sentinel import economic_manifest as economic
 from tests.support import alpaca_coverage_source as alpaca_coverage
 
+
+def test_only_exact_one_table_matcher_preserves_installed_contribution(monkeypatch):
+    name = 'sentinel.feed.alpaca_observation'
+    read = economic._module_raw
+    def contribution():
+        return next(row['sha256'] for row in economic.identity(schema='audit')['files']
+                    if row['module'] == name)
+    assert contribution() == 'a8d41f5f104ea864f7a090d6d9b20fb713de377e7ab9183150c70cf31e4fd978'
+    altered = read(name) + b'\n# unreviewed pairing change\n'
+    monkeypatch.setattr(economic, '_module_raw', lambda module: altered if module == name else read(module))
+    assert contribution() == hashlib.sha256(altered).hexdigest()
+
 ROOT = Path(__file__).resolve().parents[2]
 WITNESS = ROOT / 'tests/support/architecture-b2-functions.json'
 WITNESS_SHA256 = '80b2c608ff35d7fe80c1d9eefd02a768f891ab5c3bccd277a1b2b547c48f6af2'
@@ -301,6 +313,7 @@ def test_daily_session_reads_bind_exact_compiler_and_storage(changed, monkeypatc
 def test_opening_read_optimization_requires_one_complete_storage_version(restored, monkeypatch):
     from tests.support.opening_predecessor import predecessor
 
+    alpaca_coverage.historical_price_storage(monkeypatch)
     original = alpaca_coverage.prior_root_cause_reader(economic._module_raw)
     before_guarded_reads = economic._before_broker_reads({name: original(name) for name in economic._BROKER_READ_BASE})
     previous = {'sentinel.' + path[:-3].replace('/', '.'): path for path in restored}
@@ -348,6 +361,7 @@ def test_alpaca_coverage_strategy_advances_only_reviewed_input_contributions(mon
     prospective_files = {row['module']: row['sha256'] for row in prospective['files']}
     historical_read = alpaca_coverage.prior_root_cause_reader(economic._module_raw)
     with monkeypatch.context() as change:
+        alpaca_coverage.historical_price_storage(change)
         change.setattr(economic, '_module_raw', historical_read)
         historical = economic.identity(schema='portfolio-merger-source-qualification')
         assert digest(production_strategy()[1]) == alpaca_coverage.CURRENT_STRATEGY
@@ -418,6 +432,13 @@ def test_concrete_economic_dependencies_cannot_change_without_new_identity(monke
     raw = read(target)
     assert raw.count(old) == 1
     monkeypatch.setattr(economic,'_module_raw',lambda name:raw.replace(old,new) if name==target else read(name))
+    if target == 'sentinel.feed.tickers_authority':
+        with pytest.raises(economic.EconomicManifestRefused, match='COMPACT_PRICE_STORAGE_CHANGED'):
+            economic.identity(schema='qualification-economic-boundary')
+        reader = 'sentinel.feed.rolling_builder'
+        prior = alpaca_coverage.before_compact_prices(reader, read(reader))
+        monkeypatch.setattr(economic, '_module_raw', lambda name: raw.replace(old, new) if name == target
+                            else prior if name == reader else read(name))
     if target == 'sentinel.feed.read_contract':
         with pytest.raises(economic.EconomicManifestRefused, match='BROKER_READ_MATERIAL_SOURCE_CHANGED'):
             economic.identity(schema='qualification-economic-boundary')
@@ -506,6 +527,12 @@ def test_all_local_edges_have_explicit_economic_or_reviewed_port_ownership():
         current_edges = economic.local_imports(economic._module_raw(installed), module_name=installed)
         allowed_ports = set(ports) | set(migration['ports'])
         expected_edges = set(record.get('dependencies', edges))
+        if name == 'sentinel.feed.rolling_builder':
+            helper = 'sentinel.feed.compact_prices'
+            assert hashlib.sha256(economic._module_raw(installed)).hexdigest() == economic.COMPACT_PRICE_READER
+            assert hashlib.sha256(economic._module_raw(helper)).hexdigest() == economic.COMPACT_PRICE_STORAGE[helper]
+            expected_edges.add(helper)
+            allowed_ports.add(helper)
         if name == 'sentinel.feed.action_history':
             from sentinel import close_feed_source_basis as read_basis
             if hashlib.sha256(economic._module_raw(installed)).hexdigest() == read_basis.CONTENT_PROOF_COMPILER_SHA256:
@@ -580,6 +607,7 @@ def test_operational_sources_are_not_read_as_economic_contributors(monkeypatch):
 def test_retired_supersession_reader_preserves_only_the_reviewed_economic_identity(monkeypatch):
     from sentinel import semantic_source_basis as semantics
 
+    alpaca_coverage.historical_price_storage(monkeypatch)
     name = 'sentinel.feed.operational_snapshot'
     read = alpaca_coverage.predecessor_reader(economic._module_raw)
     source = read(name)

@@ -298,6 +298,18 @@ def test_real_retained_attestation_survives_close_wait_and_fails_tampering(
     from tests.sentinel.test_rolling_initialization import OBS
     result = runtime.advance(conn, through='2026-09-14',
                              observation_id=OBS, starting_cash=100_000)
+    from sentinel.shadow_observation import VERIFIED
+    current = replace(result, verification=VERIFIED, live_frontier=result.session, sessions_lag=0)
+    def project(observation):
+        return sources._verified_shadow_book_rows(None, observation, verified=True,
+            project_execution_context=False, now=NOW)
+    expected, errors = project(replace(current, live_frontier=None))
+    assert not errors and len(expected) == 3
+    with monkeypatch.context() as measured:
+        def forbid_serialization(self):
+            pytest.fail('current verified book copied the entire canonical state')
+        measured.setattr(type(current.state), 'to_dict', forbid_serialization)
+        assert project(current) == (expected, [])
     now = datetime(2026, 9, 15, 20, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(operational_snapshot, '_now', lambda: now)
     monkeypatch.setattr(calendar, 'latest_closed_session', lambda *a: '2026-09-15')

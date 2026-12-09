@@ -6,11 +6,13 @@ import multiprocessing
 import os
 import time
 from datetime import datetime, timedelta
+from threading import Lock
 
 from sentinel import supervisor_io
 
 MAX_BYTES = 2048
 _UNREAPED = []
+_UNREAPED_LOCK = Lock()
 _STAGES = ('NOT_STARTED', 'COORDINATES', 'WORKER_OBSERVATION', 'CONNECT', 'OWNER',
            'FINAL_CONTEXT', 'LIVENESS', 'HANDOFF', 'INPUT_FENCE', 'REVIEW', 'ENCODE',
            'PUBLISH', 'COMMIT', 'FAILURE_PUBLICATION')
@@ -53,9 +55,13 @@ class WorkerDeadline(TimeoutError):
 def _result(value):
     if (not isinstance(value, dict) or value.get('outcome') not in {
             'PUBLISHED', 'SUPERSEDED', 'FAILED'}
-            or set(value) - {'outcome', 'valid_until', 'type'}
-            or any(not isinstance(item, str) or len(item) > 128 for item in value.values())):
+            or set(value) - {'outcome', 'valid_until', 'type', 'scheduled_wait', 'scheduled_cutoff_until'}
+            or any(not isinstance(item, str) or len(item) > 128
+                   for key, item in value.items() if key != 'scheduled_wait')):
         raise ValueError('operational worker protocol refused')
+    if ('scheduled_wait' in value and (value['outcome'] != 'PUBLISHED'
+                                        or type(value['scheduled_wait']) is not bool)):
+        raise ValueError('operational worker scheduling hint refused')
     if value['outcome'] == 'PUBLISHED':
         try:
             expiry = datetime.fromisoformat(value['valid_until'])
@@ -63,8 +69,17 @@ def _result(value):
             raise ValueError('operational worker expiry refused') from None
         if expiry.utcoffset() != timedelta(0):
             raise ValueError('operational worker expiry has no UTC scope')
+        if 'scheduled_cutoff_until' in value:
+            from sentinel.automation.parked_wait import OBSERVATION_SECONDS
+
+            cutoff_until = datetime.fromisoformat(value['scheduled_cutoff_until'])
+            if ('scheduled_wait' in value or 'type' in value or cutoff_until.utcoffset() != timedelta(0)
+                    or not timedelta(0) < cutoff_until - expiry <= timedelta(seconds=OBSERVATION_SECONDS)):
+                raise ValueError('operational worker scheduled cutoff refused')
     elif 'valid_until' in value:
         raise ValueError('unpublished operational worker result has expiry')
+    elif 'scheduled_cutoff_until' in value:
+        raise ValueError('unpublished operational worker result has a scheduled cutoff')
     raw = json.dumps(value, allow_nan=False, separators=(',', ':')).encode('ascii')
     if len(raw) > MAX_BYTES:
         raise ValueError('operational worker result exceeds bound')
@@ -109,6 +124,21 @@ def _serve(channel, function, args, parent_pid, stage_slot):
             channel.close()
 
 
+def _require_reaped(*, started, timeout):
+    with _UNREAPED_LOCK:
+        for previous in tuple(_UNREAPED):
+            if previous.is_alive():
+                raise WorkerDeadline('PRIOR_REAP', started=started, timeout=timeout)
+            previous.join(timeout=0)
+            previous.close()
+            _UNREAPED.remove(previous)
+
+
+def _retain_unreaped(process):
+    with _UNREAPED_LOCK:
+        _UNREAPED.append(process)
+
+
 class Worker:
     def __init__(self, function, *args):
         self.function = function
@@ -140,12 +170,7 @@ class Worker:
             raise
 
     def _start(self, *, started, timeout):
-        for previous in list(_UNREAPED):
-            if previous.is_alive():
-                raise WorkerDeadline('PRIOR_REAP', started=started, timeout=timeout)
-            previous.join(timeout=0)
-            previous.close()
-            _UNREAPED.remove(previous)
+        _require_reaped(started=started, timeout=timeout)
         context = multiprocessing.get_context('spawn')
         parent, child = context.Pipe(duplex=True)
         self.stage_slot = context.RawValue('B', 0)
@@ -215,13 +240,13 @@ class Worker:
                 process.join(timeout=1)
                 outcome = 'KILLED'
             if process.is_alive():
-                _UNREAPED.append(process)
+                _retain_unreaped(process)
                 return 'UNREAPED'
             process.join(timeout=0)
             process.close()
             return outcome
         except BaseException:
-            _UNREAPED.append(process)
+            _retain_unreaped(process)
             raise
         finally:
             channel.close()

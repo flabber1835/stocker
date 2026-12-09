@@ -6,7 +6,7 @@ import hashlib
 from itertools import islice
 from contextlib import contextmanager
 
-from sentinel.feed import authority, progress, provider_budget, rolling_jobs as jobs, store
+from sentinel.feed import authority, compact_prices, progress, provider_budget, rolling_jobs as jobs, store
 from sentinel.feed.rolling_contract import canonical_json, digest
 from sentinel.feed.tickers_authority import _Fingerprint
 
@@ -58,12 +58,20 @@ class Parts:
         if row is None:
             return None
         manifest, payload, encoded = row
-        if digest(manifest) != part_id or manifest.get("schema") not in (LEGACY_SCHEMA, SCHEMA):
+        if digest(manifest) != part_id or manifest.get("schema") not in (LEGACY_SCHEMA, SCHEMA, compact_prices.SCHEMA):
             raise PartCorrupt("retained acquisition manifest checksum mismatch: " + part_id)
         # A mismatched generation cannot be selected. Do not replay obsolete
         # payload merely to discover that its manifest already rules out reuse.
         if expected_generation is not None and manifest["generation"] != expected_generation:
             return manifest, None
+        if manifest["schema"] == compact_prices.SCHEMA:
+            if payload is not None:
+                raise PartCorrupt('ambiguous compact price reference: ' + part_id)
+            data = compact_prices.document(part_id, manifest, encoded)
+            if not defer_prices:
+                for _ in compact_prices.rows(part_id, manifest, data):
+                    pass
+            return manifest, data['auxiliary']
         if encoded is not None:
             from sentinel.feed.acquisition_limits import check
             check('ACQUISITION_REFERENCE_BYTES', len(encoded), MAX_REFERENCE_BYTES)
@@ -145,18 +153,27 @@ class Parts:
         if encoded is not None:
             from sentinel.feed.acquisition_limits import check
             check('ACQUISITION_REFERENCE_BYTES', len(encoded), MAX_REFERENCE_BYTES)
-        content = (fingerprint(prices) if prices is not None else
+        packed = None
+        if (component.startswith('SEP.') and generation.get('provider') == 'ALPACA_OPENFIGI'
+                and isinstance(prices, list) and len(prices) == rows
+                and compact_prices.MIN_ROWS <= rows <= compact_prices.MAX_ROWS):
+            packed = compact_prices.pack(prices, payload, component)
+        content = (packed[1] if packed else fingerprint(prices) if prices is not None else
                    hashlib.sha256(encoded.encode('ascii')).hexdigest() if encoded is not None else digest(None))
         manifest = dict(schema=SCHEMA, job_id=self.lease.job_id, component=component, generation=generation,
                         content_sha256=content, reference_sha256=digest(payload) if payload is not None else None,
                         rows=rows, evidence=evidence)
+        if packed:
+            encoded, _ = packed
+            manifest.update(schema=compact_prices.SCHEMA,
+                            reference_sha256=hashlib.sha256(encoded.encode('ascii')).hexdigest())
         part_id = digest(manifest)
-        large = encoded is not None and len(encoded) > JSONB_REFERENCE_BYTES
+        large = packed is not None or (encoded is not None and len(encoded) > JSONB_REFERENCE_BYTES)
         inserted = self.conn.execute("INSERT INTO sentinel_acquisition_parts(part_id,manifest,reference_payload,canonical_reference) "
             "VALUES(%s,%s::jsonb,%s::jsonb,%s) ON CONFLICT DO NOTHING RETURNING part_id",
             (part_id, canonical_json(manifest), None if large else encoded, encoded if large else None)).fetchone()
         shared = None
-        if inserted and prices is not None:
+        if inserted and prices is not None and not packed:
             from sentinel.feed import rolling_store
             rolling_store._pin_reader(self.conn)
             # Keep the small metadata shortlist ahead of price existence. A
@@ -175,7 +192,7 @@ class Parts:
             if shared:
                 self._manifest(shared[0], commit_progress=False)
                 self.conn.execute('INSERT INTO sentinel_acquisition_price_links VALUES(%s,%s)', (part_id, shared[0]))
-        if inserted and prices is not None and not shared:
+        if inserted and prices is not None and not shared and not packed:
             iterator = iter(prices)
             with self.conn.cursor() as cur:
                 while batch := list(islice(iterator, 5000)):
@@ -217,6 +234,20 @@ class PricePartVerifier:
 def price_rows(conn, job_id, *, tickers=None, verifier=None):
     """Project only SEP equity domains in canonical global session order."""
     from sentinel.feed.staging_impl import _source_or_compat
+    packed = conn.execute("SELECT 1 FROM sentinel_acquisition_bindings b "
+        "JOIN sentinel_acquisition_parts a USING(part_id) WHERE b.job_id=%s "
+        "AND b.component LIKE 'SEP.%%' AND a.manifest->>'schema'=%s LIMIT 1",
+        (job_id, compact_prices.SCHEMA)).fetchone()
+    if packed:
+        from contextlib import closing
+        from sentinel.feed.rolling_builder import bound_price_rows
+        with closing(bound_price_rows(conn, job_id, verifier=verifier)) as stream:
+            for row in stream:
+                if tickers is None or row['ticker'] in tickers:
+                    yield {'date': row['date'], 'ticker': row['ticker'], **{
+                        field: _source_or_compat(row.get(field), row.get(field))
+                        for field in ('open', 'close', 'closeunadj', 'volume')}}
+        return
     query = ("SELECT b.part_id,p.session,p.ticker,p.payload FROM sentinel_acquisition_bindings b "
              "LEFT JOIN sentinel_acquisition_price_links l USING(part_id) "
              "JOIN sentinel_acquisition_prices p ON p.part_id=COALESCE(l.payload_part_id,b.part_id) "

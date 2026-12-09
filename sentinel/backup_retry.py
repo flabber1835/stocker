@@ -1,6 +1,8 @@
 """Read-only wake hints for contention on the unchanged physical proof owner."""
 from datetime import datetime
 
+import psycopg
+
 from sentinel import backup_integrity_reuse, backup_runtime_authority
 from sentinel.backup_guard import BackupProofBusyReason
 
@@ -50,6 +52,25 @@ def _read_completion(database_url: str, failed_at: datetime) -> bool:
     with store.connect(database_url, connect_timeout=1, statement_timeout_ms=1000) as conn:
         conn.execute("SET TRANSACTION READ ONLY")
         return _completed_since(conn, failed_at)
+
+
+def completion_material(conn) -> tuple | None:
+    """Cheap producer hint for a parked retry. Authentication remains mandatory."""
+    try:
+        if not backup_integrity_reuse.selected():
+            return None
+        with conn.transaction(force_rollback=True):
+            conn.execute("SET LOCAL statement_timeout='750ms'")
+            return conn.execute("""
+                SELECT sha256(pg_read_binary_file(%s,0,%s,true)),
+                       sha256(pg_read_binary_file(%s || s.system_identifier::text || %s,0,%s,true)),
+                       last_archived_wal,last_archived_time,last_failed_time,stats_reset
+                FROM pg_stat_archiver CROSS JOIN pg_control_system() s
+                """, (backup_integrity_reuse.NAME, backup_integrity_reuse.MAX_BYTES + 1,
+                      backup_runtime_authority.BASE_ROOT+'/.sentinel-runtime-base-',
+                      '-v1', backup_runtime_authority.RUNTIME_MAX_SELECTION_BYTES + 1)).fetchone()
+    except (psycopg.Error, ValueError):
+        return None
 
 
 def completed_since(database_url: str, failed_at: datetime) -> bool:

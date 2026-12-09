@@ -15,8 +15,7 @@ def test_warm_catalog_proof_observes_replacement_trigger_drop(conn, monkeypatch,
     conn.commit()
     if remove_guard:
         source = inspect.getsource(catalog_proof._identity)
-        guard = ("    if module_name == 'sentinel.panel.operational_schema':\n"
-                 "        from sentinel.panel import revision_commit\n"
+        guard = ("        from sentinel.panel import revision_commit\n"
                  "        pairs = sorted(set(pairs) | revision_commit.extension_triggers)\n"
                  "        functions.update(revision_commit.extension_functions)\n")
         assert source.count(guard) == 1

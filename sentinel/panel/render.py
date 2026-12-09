@@ -35,6 +35,7 @@ from sentinel.panel.banner import BANNER_SCRIPT
 from sentinel.panel.dom_refresh import SCRIPT as DOM_REFRESH_SCRIPT
 from sentinel.panel.pwa import (
     CURRENT_DOCUMENT_SCRIPT, MAX_DOCUMENT_AGE_SECONDS, REQUEST_DEADLINE_SCRIPT,
+    REOPEN_SAVE_SCRIPT, SNAPSHOT_SCRIPT,
 )
 from sentinel.panel.review_controls import render as render_review, SCRIPT as REVIEW_SCRIPT
 
@@ -42,9 +43,10 @@ from sentinel.panel.model import (
     FAIL, OK, PENDING, TRIAL_ROW_KEYS,
     UNKNOWN, WARN, Panel, Row)
 
-#: Refresh cadence. Long enough not to hammer the database from a phone left on
-#: a desk, short enough that a stalled ingest is visible within a coffee.
+#: Keep the generic renderer configurable. The HTTP dashboard uses the
+#: versioned foreground interval so an open tab can adopt it on refresh.
 REFRESH_SECONDS = 30
+FOREGROUND_REFRESH_SECONDS = 5
 PRESENTATION_MAX_AGE_SECONDS = MAX_DOCUMENT_AGE_SECONDS
 
 _DOT = {OK: "●", WARN: "▲", FAIL: "■", PENDING: "○", UNKNOWN: "?", 'neutral': '○'}
@@ -53,7 +55,8 @@ _DOT = {OK: "●", WARN: "▲", FAIL: "■", PENDING: "○", UNKNOWN: "?", 'neut
 # The inline controller is part of this source file. Imported scripts contribute
 # their actual bytes so an edit to any running handler changes the handoff ID.
 CONTROLLER_VERSION = sha256(Path(__file__).read_bytes() + b'\0' +
-    '\0'.join((CURRENT_DOCUMENT_SCRIPT, DOM_REFRESH_SCRIPT, REVIEW_SCRIPT, BANNER_SCRIPT, CSS)).encode()).hexdigest()
+    '\0'.join((CURRENT_DOCUMENT_SCRIPT, REOPEN_SAVE_SCRIPT, SNAPSHOT_SCRIPT, DOM_REFRESH_SCRIPT,
+               REVIEW_SCRIPT, BANNER_SCRIPT, CSS)).encode()).hexdigest()
 
 
 def _ago(delta) -> str:
@@ -477,7 +480,8 @@ def deployment_progress_html(phase=None):
 
 def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
            refresh_pending: bool = False, compact: bool = False,
-           server_time_ms: int | None = None) -> str:
+           server_time_ms: int | None = None, snapshot: bool = False,
+           snapshot_refresh: bool = False) -> str | dict:
     now = panel.now
     health = dashboard_health(panel)
     from sentinel.panel import delivery
@@ -613,28 +617,28 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
             'red': 'Last known trading stop · checking for an update',
             'amber': 'Last verified status amber · checking for an update',
         }.get(display_color, 'Refreshing status · last known values')
-    body = f"""<body data-generated-at="{_esc(generated)}"
-             data-server-time="{'' if server_time_ms is None else server_time_ms}"
-             data-health="{_esc(display_color)}"
-             data-refresh-pending="{'true' if refresh_pending else 'false'}"
-             data-opening-refresh="{str(opening_refresh).lower()}"
-             data-closing-refresh="{str(closing_refresh).lower()}"
-             data-observation-current="{str(delivery.display_current(panel) and not refresh_pending).lower()}"
-             data-strict-observation-current="{str(panel.observation_current and not refresh_pending).lower()}"
-             data-controller-version="{CONTROLLER_VERSION}"
-             data-max-age-seconds="{document_age}">
-<div class="wrap">
-<header>
-  <div class="brand"><img data-banner-src="/static/caesars-status-green.gif" class="unknown-sign" src="/static/caesars-status-green-still.gif" width="1086" height="362" alt="{_esc(page_name)}"><span class="brand-fallback" hidden>{_esc(page_name)}</span></div>
+    attributes = {
+        'generated-at': generated,
+        'server-time': '' if server_time_ms is None else str(server_time_ms),
+        'health': display_color,
+        'refresh-pending': str(refresh_pending).lower(),
+        'opening-refresh': str(opening_refresh).lower(),
+        'closing-refresh': str(closing_refresh).lower(),
+        'observation-current': str(delivery.display_current(panel) and not refresh_pending).lower(),
+        'strict-observation-current': str(panel.observation_current and not refresh_pending).lower(),
+        'controller-version': CONTROLLER_VERSION,
+        'max-age-seconds': str(document_age),
+    }
+    heading = f"""<header id="dashboard-header">
+  <div class="brand" id="dashboard-brand"><img data-banner-src="/static/caesars-status-green.gif" class="unknown-sign" src="/static/caesars-status-green-still.gif" width="1086" height="362" alt="{_esc(page_name)}"><span class="brand-fallback" hidden>{_esc(page_name)}</span></div>
   <span id="operational-state" class="state {headline_status}" title="{_esc(operational_headline)}">{_esc(compact_headline)}</span>
   {reason_html}
   <span id="dashboard-heartbeat" class="heartbeat" role="status"
         aria-live="polite">{'Refreshing status · last known observation ' + _esc(stamp) if refresh_pending else _esc(heartbeat_label)}</span>
   {deployment_progress_html()}
-</header>
-{errs}
-<div id="portfolio-overview">{overview}</div>
-<details id="system-details" data-detail-key="system-details"><summary>System details</summary><div class="detail-body system-detail-body">
+</header>"""
+    portfolio = f'<div id="portfolio-overview">{overview}</div>'
+    system = f"""<details id="system-details" data-detail-key="system-details"><summary>System details</summary><div class="detail-body system-detail-body">
 <section id="push-card" class="push-card" hidden aria-label="Notifications">
   <div class="label">Notifications</div>
   <div id="push-status" aria-live="polite">Checking this device…</div>
@@ -645,9 +649,12 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
 </section>
 {rows}{details}
 {review_html}
-</div></details>
-</div>
-"""
+</div></details>"""
+    if snapshot:
+        return {'schema': 'sentinel.dashboard-snapshot/1', 'metadata': attributes,
+                'heading': heading, 'errors': errs, 'overview': portfolio, 'details': system}
+    metadata = ' '.join(f'data-{key}="{_esc(value)}"' for key, value in attributes.items())
+    body = f'<body {metadata}>\n<div class="wrap">\n{heading}\n{errs}\n{portfolio}\n{system}\n</div>\n'
     if compact:
         return (f'<!doctype html><html lang="en"><head><title>{_esc(page_name)}</title>'
                 f'<link id="dashboard-stylesheet" rel="stylesheet" href="/static/{STYLE_ASSET}">'
@@ -674,8 +681,11 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   // Receiving new HTML does not execute its controller. This identifies the
   // live controller independently of the version offered by the latest body.
   window.sentinelDashboardControllerVersion = "{CONTROLLER_VERSION}";
+  var snapshotRefresh = {str(snapshot_refresh).lower()};
   var invalidated = false;
   {CURRENT_DOCUMENT_SCRIPT}
+  {REOPEN_SAVE_SCRIPT}
+  {SNAPSHOT_SCRIPT}
   {DOM_REFRESH_SCRIPT}
   var badge = document.getElementById("operational-state");
   var heartbeat = document.getElementById("dashboard-heartbeat");
@@ -689,8 +699,10 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     var navigationAge = performance.now();
     var renderedAge = document.body.dataset.serverTime ?
       Number(document.body.dataset.serverTime) - generated : 0;
-    sourceClock = {{age:renderedAge >= 0 ? renderedAge + navigationAge : NaN, tick:navigationAge}};
+    sourceClock = {{age:renderedAge >= 0 ? renderedAge + navigationAge : NaN,
+      tick:navigationAge, wallTick:Date.now()}};
   }}
+  if (!Number.isFinite(sourceClock.wallTick)){{ sourceClock.wallTick = Date.now(); }}
   var verifiedWarning = null;
   rememberWarning();
   var maximumBudget = {PRESENTATION_MAX_AGE_SECONDS * 1000};
@@ -753,7 +765,11 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   }}
   function evidenceAge(){{
     var elapsed = performance.now() - sourceClock.tick;
-    return Number.isFinite(generated) && elapsed >= 0 ? sourceClock.age + elapsed : NaN;
+    // A suspended device can pause the monotonic clock. The wall clock can
+    // only age the document, even when the device time is corrected.
+    var wallElapsed = Date.now() - sourceClock.wallTick;
+    return Number.isFinite(generated) && elapsed >= 0
+      ? sourceClock.age + Math.max(elapsed, wallElapsed) : NaN;
   }}
   function armHeartbeat(){{
     clearTimeout(ageTimer);
@@ -765,7 +781,27 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   }}
   function armRefresh(){{
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(function(){{ checkAge(); refreshDocument(); }}, refreshDelayMs);
+    refreshTimer = setTimeout(function(){{
+      if (ordinaryStarted === null && resumeStarted === null && !hardFailure &&
+          performance.now() < ordinaryDue){{
+        armRefresh();
+        return;
+      }}
+      checkAge();
+      refreshDocument();
+    }}, Math.max(1, Math.ceil(ordinaryDue - performance.now())));
+  }}
+  function replaceSnapshotShell(target){{
+    // A phone can receive the old shell again during a rollout or rollback.
+    // Bind the attempted navigation to this controller and offered successor.
+    var key = "sentinel-dashboard-shell-handoff";
+    var source = window.sentinelDashboardControllerVersion + ":";
+    try {{
+      if ((window.sessionStorage.getItem(key) || "").startsWith(source)) {{ return false; }}
+      window.sessionStorage.setItem(key, source + target);
+    }} catch (_) {{ return false; }}
+    window.location.replace("/?document=1");
+    return true;
   }}
   async function refreshDocument(){{
     if (!navigator.onLine){{ return; }}
@@ -796,22 +832,41 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     var response;
     var responseStatus;
     var receivingBody = false;
+    var receivedDocument = false;
     try {{
       var html = await dashboardDeadline(active, async function(){{
-        response = await fetch(location.href, {{cache:"no-store", headers:{{
+        response = await fetch(snapshotRefresh ? "/dashboard/snapshot" : location.href, {{cache:"no-store", headers:{{
           "X-Sentinel-Refresh":"1",
           "X-Sentinel-Panel-Fragment":window.sentinelDashboardControllerVersion
         }}, signal:active.signal}});
+        if (snapshotRefresh && response.status === 404 && sameDashboardOrigin(response)){{
+          return null;
+        }}
         responseStatus = response.headers.get("X-Sentinel-Panel-Status");
+        if (snapshotRefresh && sameDashboardOrigin(response) && response.status === 503 &&
+            responseStatus === "RETRY_EVIDENCE") {{
+          throw new ExpiredDashboardDocument("Dashboard evidence expired before delivery");
+        }}
         if (!sameDashboardOrigin(response) || !response.ok || !["CURRENT", "PARTIAL"].includes(responseStatus)){{
           throw new Error("Current dashboard is not ready");
         }}
         receivingBody = true;
-        return response.text();
+        return snapshotRefresh ? boundedDashboardBody(response) : response.text();
       }});
       receivingBody = false;
+      receivedDocument = true;
       if (!requests.owns(active) || document.visibilityState !== "visible" || pageAway){{ return; }}
-      var next = currentDocument(html, responseStatus, response, started);
+      if (snapshotRefresh && html === null){{
+        if (replaceSnapshotShell("unavailable")) {{ return; }}
+        throw new Error("Dashboard snapshot endpoint is unavailable");
+      }}
+      var next = snapshotRefresh
+        ? currentDashboardSnapshot(html, responseStatus, response, started, window.sentinelDashboardControllerVersion)
+        : currentDocument(html, responseStatus, response, started);
+      if (next.replacementController) {{
+        if (replaceSnapshotShell(next.replacementController)) {{ return; }}
+        throw new Error("Dashboard controller replacement is pending");
+      }}
       clearTimeout(refreshTimer);
       clearTimeout(resumeTimer);
       clearTimeout(ordinaryTimer);
@@ -835,12 +890,19 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
       generated = Date.parse(document.body.dataset.generatedAt);
       budget = Number(document.body.dataset.maxAgeSeconds) * 1000;
       sourceClock = next.sentinelClock;
+      sourceClock.wallTick = Date.now();
       rememberWarning();
       if (verifiedWarning && document.body.dataset.health === "blue"){{
         showLastVerifiedStatus("checking for an update", "");
       }}
       refreshDelayMs = refreshCadence(budget);
+      if (boundaryDue && responseStatus === "PARTIAL" && document.body.dataset.openingRefresh === "true"){{
+        // One follow-up for the boundary read. Repeated partials use normal cadence.
+        scheduledBoundary = null;
+        refreshDelayMs = Math.min(refreshDelayMs, 500);
+      }}
       invalidated = false; hardFailure = false; refreshDelayed = false;
+      if (originalCurrent()) {{ rememberOverview(); }}
       ordinaryStarted = null; ordinaryEligible = false; ordinaryDue = nextRefreshDue();
       resumeStarted = null; resumeExhausted = false; wentToBackground = false;
       document.documentElement.classList.remove('not-current', 'checking-status', 'expired-status');
@@ -850,7 +912,9 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     }} catch (_error) {{
       if (!requests.owns(active)){{ return; }}
       if (document.visibilityState !== "visible" || pageAway){{ refreshDeferred = true; return; }}
-      readFailure = dashboardReadFailure(response, receivingBody);
+      readFailure = receivedDocument && !(_error instanceof ExpiredDashboardDocument)
+        ? {{kind:"unverified", label:"Dashboard response unverified", retryable:false}}
+        : dashboardReadFailure(response, receivingBody);
       document.body.dataset.link = readFailure.kind;
       var expired = _error instanceof ExpiredDashboardDocument;
       var transportDelay = readFailure.retryable || expired;
@@ -907,7 +971,10 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     showLastVerifiedStatus("checking for an update", "REFRESHING STATUS — LAST KNOWN VALUES");
     // Transport progress is amber; dated rows retain their original proof clocks.
     // Unowned, offline or exhausted refreshes still use unavailable styling.
-    if (!verifiedWarning && continuityCurrent()){{ badge.className = "state warn"; }}
+    if (!verifiedWarning && continuityCurrent()){{
+      badge.className = "state warn";
+      document.body.dataset.refreshProgress = "owned";
+    }}
     heartbeat.textContent = (readFailure ? readFailure.label : "Refreshing status") + " · last known observation " +
       new Date(generated).toISOString();
   }}
@@ -934,6 +1001,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     refreshDocument();
   }}
   function invalidate(andReload, hard){{
+    delete document.body.dataset.refreshProgress;
     hardFailure = hardFailure || hard === true || clockReversed();
     var offline = !navigator.onLine;
     if (!invalidated || document.documentElement.classList.contains("not-current") !== offline){{
@@ -1067,7 +1135,10 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   armRefresh();
   if (document.body.dataset.refreshPending === "true"){{
     resumeDocument();
-  }} else {{ checkAge(); }}
+  }} else {{
+    if (!wentOffline && originalCurrent()) {{ rememberOverview(); }}
+    checkAge();
+  }}
 }})();
 </script>
 {REVIEW_SCRIPT}

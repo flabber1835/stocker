@@ -84,8 +84,9 @@ def test_archived_preflight_progress_has_no_material_incident(capture):
     assert page.row('paper_reconciliation').effective_status(page.now) == model.WARN
     assert page.now < datetime.fromisoformat(health['valid_until']) <= min(
         page.row('automation_leader').valid_until, page.row('broker').recovery.deadline)
-    amber = page.operator_review.model_copy(update={'head':2,'reviewed_head':1,'status':'REVIEW'})
-    assert presentation.dashboard_health(replace(page,operator_review=amber))['color'] == 'amber'
+    review = page.operator_review.model_copy(update={'head':2,'reviewed_head':1,'status':'REVIEW'})
+    assert presentation.dashboard_health(replace(page,operator_review=review))['color'] == 'green'
+    assert review.head > review.reviewed_head
 
 
 @pytest.mark.parametrize('fault',[{'available':None}, {'completeness':'INCOMPLETE'},

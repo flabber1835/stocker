@@ -301,6 +301,28 @@ def test_raw_adjusted_missing_key_excludes_only_affected_symbol():
     assert absent == {("B", AXIS[0])}
 
 
+@pytest.mark.parametrize("has_raw", [False, True])
+def test_adjusted_duplicate_is_refused_even_after_a_match_or_miss(has_raw):
+    first = _bar(AXIS[0])
+    second = {**first, "t": AXIS[0] + "T12:00:00Z"}
+    raw = {"A": [first]} if has_raw else {}
+    with pytest.raises(AlpacaTransportRefused, match="duplicated"):
+        paired_month(raw, {"A": [first, second]}, symbols={"A"}, sessions=set(AXIS))
+
+
+def test_pairing_preserves_domains_and_both_missing_sides():
+    raw = {"B": [_bar(AXIS[1])], "A": [_bar(AXIS[0], close=12)]}
+    adjusted = {"A": [{**_bar(AXIS[0], close=6), "o": 5, "v": 2000}],
+                "B": [_bar(AXIS[2])]}
+    rows, absent = paired_month(raw, adjusted, symbols={"A", "B"}, sessions=set(AXIS))
+    assert rows == [{"ticker": "A", "date": AXIS[0], "open": 12, "close": 12,
+                     "closeunadj": 12, "volume": 1000, "adjusted_close": 6}]
+    assert absent == {("B", AXIS[1]), ("B", AXIS[2])}
+    adjusted["B"][0]["v"] = -1
+    with pytest.raises(AlpacaTransportRefused, match="invalid economic domains"):
+        paired_month(raw, adjusted, symbols={"A", "B"}, sessions=set(AXIS))
+
+
 def test_post_event_history_resets_without_crossing_action():
     rows = [_row("A", day, adjusted=90 if day == AXIS[0] else 100)
             for day in AXIS]

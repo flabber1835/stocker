@@ -6,6 +6,134 @@ import json
 
 MAX_DOCUMENT_AGE_SECONDS = 45
 
+# Only bounded text crosses a browser restart. A saved overview has no scripts,
+# controls, health color, relative clock or reusable verification metadata.
+REOPEN_SCRIPT = r"""
+const overviewStorageKey = 'sentinel.paper.overview.v1';
+function savedOverview() {
+  try {
+    const raw = localStorage.getItem(overviewStorageKey);
+    if (!raw || raw.length > 16384) return null;
+    const value = JSON.parse(raw);
+    if (!value || typeof value.at !== 'string' || !Number.isFinite(Date.parse(value.at)) ||
+        !Array.isArray(value.cards) || !value.cards.length || value.cards.length > 4) return null;
+    return value.cards.every(card => Array.isArray(card) && card.length > 0 && card.length <= 10 &&
+      card.every(line => typeof line === 'string' && line.length <= 320)) ? value : null;
+  } catch (_) { return null; }
+}
+function rememberOverview() {
+  try {
+    const body = document.body.dataset;
+    if (body.observationCurrent !== 'true' || body.refreshPending !== 'false') return;
+    const at = body.generatedAt;
+    if (!Number.isFinite(Date.parse(at))) return;
+    const cards = [];
+    for (const section of document.querySelectorAll('#portfolio-overview .overview-card[data-current="true"]')) {
+      const heading = section.querySelector('h2');
+      if (!heading) continue;
+      const lines = [heading.textContent.trim().slice(0,320)];
+      const fields = section.querySelectorAll('.plan-schedule strong:not(#market-open-countdown), .plan-legs li, .account-stats > div, .slot-counts span, .overview-unavailable');
+      for (const field of Array.from(fields).slice(0,8)) {
+        const line = Array.from(field.childNodes, n => n.textContent.trim()).filter(Boolean).join(' ');
+        if (line) lines.push(line.slice(0,320));
+      }
+      const stamp = section.querySelector('.overview-evidence');
+      if (stamp) lines.push(stamp.textContent.trim().slice(0,320));
+      cards.push(lines);
+      if (cards.length === 4) break;
+    }
+    if (!cards.length) return;
+    const prior = savedOverview();
+    if (prior && Date.parse(prior.at) > Date.parse(at)) return;
+    localStorage.setItem(overviewStorageKey,JSON.stringify({at:at,cards:cards}));
+  } catch (_) { /* Storage is optional on a private or full device. */ }
+}
+function paintSavedOverview() {
+  const value = savedOverview();
+  if (!value) return;
+  const preview = document.getElementById('launch-overview');
+  const fragment = document.createDocumentFragment();
+  for (const [title,...lines] of value.cards) {
+    const card = document.createElement('section');
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    card.append(heading);
+    for (const line of lines) {
+      const p = document.createElement('p');
+      p.textContent = line;
+      card.append(p);
+    }
+    fragment.append(card);
+  }
+  document.getElementById('launch-stamp').textContent =
+    'Last known · Last updated ' + new Date(value.at).toLocaleString();
+  preview.replaceChildren(fragment);
+}
+""".strip()
+
+# Current foreground pages write the v1 text format read by installed workers.
+# Keep the launcher's original script above byte-stable for existing push clients.
+REOPEN_SAVE_SCRIPT = r"""
+function rememberOverview() {
+  try {
+    const page = document.body.dataset;
+    const main = document.querySelector('#portfolio-overview main');
+    if (!main || page.refreshPending !== 'false' || !Number.isFinite(Date.parse(page.generatedAt))) return;
+    const storageKey = 'sentinel.paper.overview.v1';
+    const raw = localStorage.getItem(storageKey);
+    let prior = null;
+    if (raw && raw.length <= 16384) {
+      try { prior = JSON.parse(raw); } catch (_) { /* Replace corrupt device text. */ }
+    }
+    if (prior && Date.parse(prior.checkedAt || prior.at) > Date.parse(page.generatedAt)) return;
+    const kinds = ['plan', 'run', 'account', 'book'];
+    const cards = new Map();
+    const scope = main.dataset.reopenScope;
+    const removePlan = main.dataset.reopenPlanAbsent === 'true';
+    if (!scope && prior && !removePlan) return;
+    if (prior && Array.isArray(prior.keys) && Array.isArray(prior.cards) &&
+        prior.keys.length === prior.cards.length && prior.keys.length <= kinds.length &&
+        ((scope && scope === prior.scope) || (!scope && removePlan))) {
+      prior.keys.forEach((kind, index) => {
+        const lines = prior.cards[index];
+        if (kinds.includes(kind) && Array.isArray(lines) && lines.length > 0 && lines.length <= 10 &&
+            lines.every(line => typeof line === 'string' && line.length <= 320)) cards.set(kind, lines);
+      });
+    }
+    if (removePlan) cards.delete('plan');
+    let updated = removePlan;
+    for (const section of main.querySelectorAll('[data-reopen-kind][data-current="true"]')) {
+      const heading = section.querySelector('h2');
+      const kind = section.dataset.reopenKind;
+      if (!heading || !kinds.includes(kind) || (heading.id === 'preparation-title' && !removePlan)) continue;
+      // Without a common account identity, a retirement can still remove the old
+      // plan. Never combine new data from an unidentified account with prior cards.
+      if (!scope && removePlan && prior && prior.scope) continue;
+      const lines = [(section.dataset.reopenTitle || heading.textContent).trim().slice(0,320)];
+      if (kind === 'book') lines.push('Book session '+section.dataset.reopenSession);
+      for (const date of section.querySelectorAll('[data-reopen-date]')) lines.push(date.textContent.trim().slice(0,320));
+      const selector = '.plan-schedule strong:not(#market-open-countdown), .plan-leg-main, .no-plan-changes, .account-stats > div, .slot-counts span, .run-order-counts';
+      for (const field of section.querySelectorAll(selector)) {
+        if (lines.length >= 10) break;
+        const text = Array.from(field.childNodes, node => node.textContent.trim()).filter(Boolean).join(' ');
+        if (text) lines.push(text.slice(0,320));
+      }
+      cards.set(kind,lines);
+      updated = true;
+    }
+    if (!updated) return;
+    const keys = kinds.filter(kind => cards.has(kind));
+    const record = {scope:scope || (removePlan && prior && prior.scope) || '',
+      keys:keys, cards:keys.map(kind => cards.get(kind)), checkedAt:page.generatedAt};
+    const same = prior && record.scope === prior.scope && JSON.stringify(record.keys) === JSON.stringify(prior.keys) &&
+      JSON.stringify(record.cards) === JSON.stringify(prior.cards) && Number.isFinite(Date.parse(prior.at));
+    record.at = same ? prior.at : page.generatedAt;
+    const encoded = JSON.stringify(record);
+    if (encoded.length <= 16384) localStorage.setItem(storageKey,encoded);
+  } catch (_) { /* Storage can be unavailable in a private or full browser. */ }
+}
+""".strip()
+
 REQUEST_DEADLINE_SCRIPT = r"""
 function dashboardDeadline(controller, operation) {
   var timer;
@@ -110,6 +238,10 @@ function currentDocument(html, status, response, started) {
   var serverTime = /^\d{13}$/.test(stamp || "") ? Number(stamp) :
     Date.parse(response.headers.get("Date")) + 999;
   var roundTrip = tick - started;
+  var work = response.headers.get('X-Sentinel-Server-Work-Ms');
+  if (/^\d{1,5}$/.test(work || '') && Number(work) <= roundTrip) {
+    roundTrip -= Number(work);
+  }
   var nextAge = serverTime + roundTrip - generation;
   var nextBudget = Number(next.body.dataset.maxAgeSeconds) * 1000;
   if (!next.getElementById("operational-state") ||
@@ -134,7 +266,78 @@ function currentDocument(html, status, response, started) {
 """.replace('__MAX_AGE_MS__', str(MAX_DOCUMENT_AGE_SECONDS * 1000)).strip()
 
 
-LAUNCH_HTML = r"""<!doctype html>
+SNAPSHOT_SCRIPT = r"""
+async function boundedDashboardBody(response) {
+  if (!response.body || !response.body.getReader) {
+    throw new Error("Dashboard response stream unavailable");
+  }
+  var stream = response.body.getReader();
+  var decoder = new TextDecoder("utf-8", {fatal:true});
+  var chunks = [];
+  var total = 0;
+  try {
+    while (true) {
+      var part = await stream.read();
+      if (part.done) { break; }
+      total += part.value.byteLength;
+      if (total > 2097152) {
+        throw new Error("Dashboard response exceeds its body bound");
+      }
+      chunks.push(decoder.decode(part.value, {stream:true}));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join("");
+  } catch (error) {
+    stream.cancel().catch(function() {});
+    throw error;
+  } finally {
+    stream.releaseLock();
+  }
+}
+
+function currentDashboardSnapshot(raw, status, response, started, controller) {
+  if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get("Content-Type") || "")) {
+    throw new Error("Dashboard snapshot content type is invalid");
+  }
+  var value = JSON.parse(raw);
+  if (!value || value.schema !== "sentinel.dashboard-snapshot/1") {
+    throw new Error("Dashboard snapshot schema is invalid");
+  }
+  var keys = ["generated-at", "server-time", "health", "refresh-pending", "opening-refresh",
+    "closing-refresh", "observation-current", "strict-observation-current", "controller-version",
+    "max-age-seconds"];
+  if (!value.metadata || !keys.every(function(key) { return typeof value.metadata[key] === "string"; }) ||
+      !["heading", "errors", "overview", "details"].every(function(key) { return typeof value[key] === "string"; }) ||
+      !/^[0-9a-f]{64}$/.test(value.metadata["controller-version"])) {
+    throw new Error("Dashboard snapshot structure is invalid");
+  }
+  if (value.metadata["controller-version"] !== controller) {
+    return {replacementController:value.metadata["controller-version"]};
+  }
+  function attribute(value) {
+    return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  var metadata = keys.map(function(key) {
+    return 'data-' + key + '="' + attribute(value.metadata[key]) + '"';
+  }).join(" ");
+  var html = '<body ' + metadata + '><div class="wrap">' + value.heading +
+    value.errors + value.overview + value.details + '</div></body>';
+  // The whole measured handler interval lies inside this request. Charging it
+  // again would count server work twice against the original evidence clock.
+  var next = currentDocument(html, status, response, started);
+  var wrap = next.querySelector(".wrap");
+  if (!wrap || !wrap.querySelector("header #operational-state") ||
+      !wrap.querySelector("#portfolio-overview") || !wrap.querySelector("#system-details")) {
+    throw new Error("Dashboard snapshot regions are missing");
+  }
+  next.title = document.title;
+  return next;
+}
+""".strip()
+
+
+_LAUNCH_TEMPLATE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark"><meta name="theme-color" content="#16111f">
@@ -149,16 +352,22 @@ body[data-link="offline"] section,body[data-link="connection"] section{border-co
 body[data-link="offline"] #launch-status,body[data-link="connection"] #launch-status{color:#c2b7c8}
 button,a{color:#f7d78c}button{font:inherit;padding:10px 20px;border:1px solid #756b7b;border-radius:10px;background:transparent}
 button:disabled{opacity:.6}
+#launch-overview section{border:1px solid #756b7b;background:#282031;margin:14px 0}
+#launch-overview h2{font:1.25rem Georgia,serif;color:#ebd8ae;margin:0}
+#launch-overview p{margin:.45em 0}
 </style></head><body data-panel-launch="true"><main>
 <h1>Caesar's Palace</h1><section aria-live="polite">
 <strong id="launch-status">Connecting to current status…</strong>
 <p id="launch-detail">Current system health has not been checked yet.</p>
 <button id="launch-retry" type="button">Retry</button>
 <noscript><p>JavaScript is disabled. <a href="/?document=1">Open the read-only status page</a>.</p></noscript>
-</section></main><script>
+</section><p id="launch-stamp">__LAUNCH_STAMP__</p>
+<div id="launch-overview">__LAUNCH_CARDS__</div></main><script>
 (function(){
   "use strict";
   __CURRENT_DOCUMENT_SCRIPT__
+  __REOPEN_SCRIPT__
+  __LAUNCH_PAINT__
   var requests = dashboardRequests();
   var away = false;
   var retryDelay = 5000;
@@ -242,7 +451,26 @@ button:disabled{opacity:.6}
   // Commit a painted neutral document before beginning the status round trip.
   requestAnimationFrame(function(){ requestAnimationFrame(load); });
 })();
-</script></body></html>""".replace('__CURRENT_DOCUMENT_SCRIPT__', CURRENT_DOCUMENT_SCRIPT)
+</script></body></html>""".replace('__CURRENT_DOCUMENT_SCRIPT__', CURRENT_DOCUMENT_SCRIPT).replace('__REOPEN_SCRIPT__', REOPEN_SCRIPT)
+
+
+def launch_html(cards=None):
+    from html import escape
+
+    if cards:
+        stamp = 'Last known records · checking current health.'
+        preview = ''.join('<section><h2>'+escape(title)+'</h2>'
+                          +''.join('<p>'+escape(line)+'</p>' for line in lines)+'</section>'
+                          for title, *lines in cards)
+    else:
+        stamp = 'Waiting for the first verified update.'
+        preview = ('<section><h2>Next trading plan</h2></section>\n'
+                   '<section><h2>Recorded paper account</h2></section>')
+    return (_LAUNCH_TEMPLATE.replace('__LAUNCH_PAINT__', '' if cards else 'paintSavedOverview();')
+            .replace('__LAUNCH_STAMP__', stamp).replace('__LAUNCH_CARDS__', preview))
+
+
+LAUNCH_HTML = launch_html()
 
 
 MANIFEST = {

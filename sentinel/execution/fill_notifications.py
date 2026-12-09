@@ -69,7 +69,15 @@ def _receipts_by_fill(payloads):
     return result
 
 
-def _candidates(conn, bound, since, *, rotation):
+def _command(row, covered):
+    command = dict(zip(("client_key", "broker_order_id", "broker_id", "symbol",
+        "security_id", "side", "quantity", "filled_quantity", "order_terms",
+        "notional", "state"), row, strict=True))
+    command["covered"] = Fraction(covered)
+    return command
+
+
+def _legacy_candidates(conn, bound, since, *, rotation):
     rows = conn.execute(
         "SELECT client_key,broker_order_id,broker_instrument_id,symbol,security_id,side,"
         " quantity,filled_quantity,order_terms,notional,state FROM sentinel_commands"
@@ -84,10 +92,7 @@ def _candidates(conn, bound, since, *, rotation):
     covered = _coverage(_existing(conn, client_keys={row[0] for row in rows}))
     eligible = []
     for row in rows:
-        command = dict(zip(("client_key", "broker_order_id", "broker_id", "symbol",
-            "security_id", "side", "quantity", "filled_quantity", "order_terms",
-            "notional", "state"), row, strict=True))
-        command["covered"] = covered.get(command["client_key"], Fraction(0))
+        command = _command(row, covered.get(row[0], Fraction(0)))
         if (command["covered"] < Fraction(command["filled_quantity"])
                 or command["state"] in _NATIVE_POLL_STATES):
             eligible.append(command)
@@ -95,6 +100,71 @@ def _candidates(conn, bound, since, *, rotation):
         offset = (rotation * _BATCH_SIZE) % len(eligible)
         eligible = eligible[offset:] + eligible[:offset]
     return eligible[:_BATCH_SIZE]
+
+
+def _candidates(conn, bound, since, *, rotation):
+    """Select a rotating batch in one snapshot before retrieving order fields."""
+    rows = conn.execute("""
+        WITH scoped AS MATERIALIZED (
+            SELECT client_key, filled_quantity, state, updated_at
+            FROM sentinel_commands
+            WHERE broker=%s AND broker_account_id=%s AND deployment_id=%s
+              AND takeover_epoch=%s AND created_at>=%s
+              AND (filled_quantity>0 OR state=ANY(%s))
+              AND broker_order_id IS NOT NULL
+        ), quantities AS (
+            SELECT c.client_key,
+                   CASE WHEN a.payload->>'quantity' ~ %s
+                        THEN (a.payload->>'quantity')::numeric END AS quantity
+            FROM sentinel_alert_outbox a
+            JOIN scoped c ON c.client_key=a.payload->>'client_key'
+            WHERE a.event_type='BROKER_FILL'
+        ), coverage AS MATERIALIZED (
+            SELECT client_key, sum(quantity) AS covered,
+                   bool_or(quantity IS NULL) AS legacy
+            FROM quantities GROUP BY client_key
+        ), eligible AS (
+            SELECT s.client_key, coalesce(c.covered,0) AS covered,
+                   row_number() OVER (ORDER BY s.updated_at DESC,s.client_key)-1 AS slot,
+                   count(*) OVER () AS total
+            FROM scoped s LEFT JOIN coverage c USING (client_key)
+            WHERE s.filled_quantity>coalesce(c.covered,0) OR s.state=ANY(%s)
+        ), batch AS (
+            SELECT client_key,covered, CASE WHEN total<=%s THEN slot
+                ELSE mod(slot+total-mod(%s,total),total) END AS ordinal
+            FROM eligible ORDER BY ordinal LIMIT %s
+        )
+        SELECT EXISTS (SELECT FROM coverage WHERE legacy),
+               c.client_key,c.broker_order_id,c.broker_instrument_id,c.symbol,
+               c.security_id,c.side,c.quantity,c.filled_quantity,c.order_terms,
+               c.notional,c.state,b.covered
+        FROM (SELECT 1) seed LEFT JOIN batch b ON true
+        LEFT JOIN sentinel_commands c USING (client_key)
+        ORDER BY b.ordinal
+        """, (bound[1], bound[2], bound[0], bound[3], since, list(_NATIVE_POLL_STATES),
+              r'^[+-]?[0-9]{1,80}(\.[0-9]{1,80})?$', list(_NATIVE_POLL_STATES),
+              _BATCH_SIZE, rotation * _BATCH_SIZE, _BATCH_SIZE)).fetchall()
+    if rows[0][0]:
+        return _legacy_candidates(conn, bound, since, rotation=rotation)
+    return [_command(row[1:-1], row[-1]) for row in rows if row[1] is not None]
+
+
+def _enrollment(conn, now):
+    since = native_activity.aware_time(os.environ[SINCE_ENV])
+    activated = conn.execute(
+        "SELECT web_push_activated_at FROM sentinel_notification_policy WHERE id=1").fetchone()
+    if activated is None:
+        raise FillNotificationRefused("NOTIFICATION_POLICY_MISSING")
+    since = max(since, activated[0])
+    if since > now:
+        raise FillNotificationRefused("FUTURE_NOTIFICATION_BOUNDARY")
+    return since
+
+
+def paper_work_pending(conn, *, now):
+    """Read-only admission. The child independently repeats the selected read."""
+    since = _enrollment(conn, now)
+    return bool(_candidates(conn, _binding(conn), since, rotation=0))
 
 
 def _check_order(command, order):
@@ -246,19 +316,11 @@ async def _collect(conn, *, reader, since, now, config=None, rotation=0, respons
 
 async def collect(conn, *, config, reader=None, now=None, rotation=0):
     """Collect positive native facts; never infer a fill from an order average."""
-    raw = os.environ.get(SINCE_ENV, "")
-    if not raw:
+    if not os.environ.get(SINCE_ENV):
         return 0
-    since = native_activity.aware_time(raw)
-    activated = conn.execute(
-        "SELECT web_push_activated_at FROM sentinel_notification_policy WHERE id=1").fetchone()
-    if activated is None:
-        raise FillNotificationRefused("NOTIFICATION_POLICY_MISSING")
-    since = max(since, activated[0])
     response_clock = (lambda: datetime.now(timezone.utc)) if now is None else None
     now = response_clock() if response_clock is not None else now
-    if since > now:
-        raise FillNotificationRefused("FUTURE_NOTIFICATION_BOUNDARY")
+    since = _enrollment(conn, now)
     from sentinel.trading_environment import TradingEnvironment
     live = config.environment is TradingEnvironment.LIVE
     if live:

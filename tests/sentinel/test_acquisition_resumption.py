@@ -11,6 +11,56 @@ from sentinel.feed.rolling_contract import FormationWindow, digest
 from tests.sentinel.test_rolling_snapshot_publisher import conn, pg, source, retry_now
 
 REAL_DOWNLOAD = snapshot_export.download_snapshot
+
+def test_compact_alpaca_month_preserves_mixed_rows_and_restart(conn, source, monkeypatch):
+    from sentinel.feed import compact_prices, rolling_builder
+    from sentinel.feed.acquisition_parts import Parts, PartCorrupt, PricePartVerifier, price_rows, fingerprint
+    from sentinel.feed.rolling_contract import canonical_json
+
+    job = formation_job(conn, source)
+    lease = jobs.claim(conn, job, lease_seconds=600)
+    parts = Parts(conn, lease)
+    component = 'SEP.2025-03-01.2025-03-31'
+    generation = {'provider': 'ALPACA_OPENFIGI'}
+    prices = [dict(date='2025-03-12', ticker=f'T{i:05}', open='9.01', close='10.09',
+                   closeunadj='10.09', adjusted_close='8.77', volume='12345') for i in range(4096)]
+    payload = {'pair_absent': [['OTHER', '2025-03-12']]}
+    manifest, auxiliary = parts.put(component, generation, prices=prices, rows=len(prices), payload=payload)
+    assert auxiliary == payload
+    assert manifest['schema'] == compact_prices.SCHEMA
+    assert manifest['content_sha256'] == fingerprint(prices)
+    assert conn.execute('SELECT count(*) FROM sentinel_acquisition_prices').fetchone() == (0,)
+    part = digest(manifest)
+    size, = conn.execute('SELECT octet_length(canonical_reference) FROM sentinel_acquisition_parts '
+                         'WHERE part_id=%s', (part,)).fetchone()
+    assert size < sum(len(canonical_json(row)) for row in prices) // 4
+    assert Parts(conn, lease).get(component, generation) == (manifest, payload)
+    old = [dict(prices[0], date='2025-04-01')]
+    legacy, _ = parts.put('SEP.2025-04-01.2025-04-30', {}, prices=old, rows=1)
+    check = PricePartVerifier({part: manifest, digest(legacy): legacy})
+    assert list(rolling_builder._alpaca_rows(conn, lease, verifier=check)) == prices + old
+    assert len(list(price_rows(conn, job, tickers={'T00000'}))) == 2
+    corrected = [dict(prices[0], close='99.25'), *prices[1:]]
+    assert compact_prices.pack(corrected, payload, component)[1] != manifest['content_sha256']
+    conn.execute('SET LOCAL session_replication_role=replica')
+    # Preserve the database digest check while simulating substituted storage/manifest.
+    conn.execute("UPDATE sentinel_acquisition_parts SET canonical_reference=NULL WHERE part_id=%s", (part,))
+    with pytest.raises(PartCorrupt, match='checksum'):
+        list(rolling_builder._alpaca_rows(conn, lease))
+
+
+def test_compact_frame_limit_and_truncation_refuse():
+    import base64
+    import zlib
+    from sentinel.feed import compact_prices
+    from sentinel.feed.acquisition_parts import PartCorrupt
+
+    m = {'component': 'SEP.2025-03-01.2025-03-31', 'rows': 1, 'content_sha256': '0'*64}
+    for frame in (zlib.compress(b'X' * (compact_prices.FRAME_BYTES+1)),
+                  zlib.compress(b'{}\n')[:-1], zlib.compress(b'{}\n') + b'trailing'):
+        with pytest.raises(PartCorrupt):
+            list(compact_prices.rows('part', m, {'frames':[base64.b64encode(frame).decode('ascii')]}))
+
 __all__ = ["conn", "pg", "source"]
 
 
@@ -980,3 +1030,20 @@ def test_go_renews_after_real_retained_acquisition_without_redownload(
         assert "RETAINED_PART_REUSED" not in runner.last_preparation_output
     audit = json.loads((tmp_path / "audit.json").read_text())
     assert audit["status"] == "PASS"
+
+
+@pytest.mark.parametrize("module", [
+    "sentinel.feed.compact_prices", "sentinel.feed.acquisition_parts",
+    "sentinel.feed.acquisition_part_schema", "sentinel.feed.rolling_contract",
+    "sentinel.feed.store", "sentinel.feed.tickers_authority",
+])
+def test_compact_reader_identity_rejects_changed_storage(monkeypatch, module):
+    from sentinel import economic_manifest as economics
+
+    name = "sentinel.feed.rolling_builder"
+    read = economics._module_raw
+    raw = read(name)
+    assert economics.page_contribution(name, raw) == economics.ROW_BACKED_PRICE_READER
+    monkeypatch.setattr(economics, "_module_raw", lambda key: read(key) + (b"\n" if key == module else b""))
+    with pytest.raises(economics.EconomicManifestRefused, match="COMPACT_PRICE_STORAGE_CHANGED"):
+        economics.page_contribution(name, raw)

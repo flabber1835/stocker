@@ -7,8 +7,8 @@
 
 The only writes are Web Push enrollment and explicit operator review metadata.
 Neither can express financial intent. No route
-constructs a broker: a page refreshing every 30 seconds on a desk must never
-become an unattended API client hitting Alpaca all night.
+constructs a broker. The foreground dashboard refresh only reads Sentinel's
+display state.
 
 `/health` is readiness, not mere process liveness. A panel process that can
 serve HTML but cannot read the canonical binding/feed schema is not ready to
@@ -20,7 +20,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
-from time import time_ns
+from time import monotonic_ns, sleep, time_ns
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -39,11 +39,11 @@ from sentinel.panel import operational_snapshot, projection_service
 from sentinel.panel.review import recorder
 from sentinel.panel import review_controls, review_store
 from sentinel.panel.review_store import ReviewRefused
-from sentinel.panel.pwa import LAUNCH_HTML, MANIFEST, SERVICE_WORKER
+from sentinel.panel.pwa import LAUNCH_HTML, MANIFEST, SERVICE_WORKER, launch_html
 from sentinel.panel.presentation import dashboard_health
 from sentinel.panel.banner import MARQUEE_ASSETS
 from sentinel.panel.render import (
-    CONTROLLER_VERSION, REFRESH_SECONDS, STATIC_ASSETS, STYLE_ASSET,
+    CONTROLLER_VERSION, FOREGROUND_REFRESH_SECONDS, STATIC_ASSETS, STYLE_ASSET,
     deployment_progress_html, render,
 )
 from sentinel.panel.push_enrollment import router as push_enrollment_router
@@ -68,10 +68,18 @@ app = FastAPI(title="Caesar's Palace", docs_url=None, redoc_url=None,
 app.include_router(push_enrollment_router)
 _STATIC_DIR = Path(__file__).with_name("static")
 _PANEL_BUILDS = singleflight.Builds()
+_HEALTH_HANDOFFS = singleflight.Builds()
 
 
 def _progress_headers(phase):
     return {'X-Sentinel-Deployment-Progress': quote(phase, safe='')} if phase else {}
+
+
+def _browser_navigation(request):
+    return (request is not None and request.headers.get('x-sentinel-refresh') != '1'
+            and (request.headers.get('sec-fetch-mode') == 'navigate'
+                 or request.headers.get('sec-fetch-dest') == 'document'
+                 or 'text/html' in request.headers.get('accept', '').lower()))
 
 
 def _one_panel_build(function):
@@ -80,10 +88,10 @@ def _one_panel_build(function):
     def guarded(*args, **kwargs):
         try:
             return function(*args, **kwargs)
-        except singleflight.BuildUnavailable:
+        except singleflight.BuildUnavailable as failure:
             headers = {"Cache-Control": "no-store", "Retry-After": "5"}
             message = "Current signed status is temporarily unavailable."
-            phase = install_progress.current() if function.__name__ in {'panel', 'panel_json'} else None
+            phase = install_progress.current() if function.__name__ in {'panel', 'panel_json', 'dashboard_snapshot'} else None
             headers.update(_progress_headers(phase))
             if function.__name__ == "panel":
                 request = kwargs.get('request') or (args[0] if args else None)
@@ -98,6 +106,15 @@ def _one_panel_build(function):
                             deployment_progress_html(phase).encode(), 1)
                     return _compress_document(request, HTMLResponse(retained, headers={**headers,
                         'X-Sentinel-Panel-Status': 'LAST_KNOWN'}))
+                if _browser_navigation(request):
+                    if isinstance(failure.__cause__, operational_snapshot.SnapshotUnavailable):
+                        configuration = _config()
+                        cards = last_known.cold_navigation(configuration)
+                        if cards and _config() == configuration:
+                            return HTMLResponse(launch_html(cards), status_code=503, headers={**headers,
+                                'X-Sentinel-Panel-Status': 'LAST_KNOWN'})
+                    return HTMLResponse(LAUNCH_HTML, status_code=503, headers={**headers,
+                        'X-Sentinel-Panel-Status': 'CONNECTING'})
                 return HTMLResponse(
                     '<!doctype html><html><head><meta charset="utf-8">'
                     '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -251,19 +268,13 @@ def _config() -> tuple[Path, str]:
 @app.get("/", response_class=HTMLResponse)
 @_one_panel_build
 def panel(request: Request = None) -> HTMLResponse:
-    if (request is not None and request.query_params.get('document') != '1'
-            and request.headers.get('x-sentinel-refresh') != '1'
-            and (request.headers.get('sec-fetch-mode') == 'navigate'
-                 or request.headers.get('sec-fetch-dest') == 'document'
-                 or 'text/html' in request.headers.get('accept', '').lower())):
-        return HTMLResponse(LAUNCH_HTML, headers={'Cache-Control': 'no-store',
-                            'X-Sentinel-Panel-Status': 'CONNECTING'})
+    started = monotonic_ns()
     state_dir, dsn = _config()
     p = _read_panel()
     compact = (request is not None and request.headers.get('x-sentinel-refresh') == '1'
                and request.headers.get('x-sentinel-panel-fragment') == CONTROLLER_VERSION)
-    html = render(p, refresh_seconds=REFRESH_SECONDS, compact=compact,
-                  server_time_ms=time_ns() // 1_000_000)
+    html = render(p, refresh_seconds=FOREGROUND_REFRESH_SECONDS, compact=compact,
+                  server_time_ms=time_ns() // 1_000_000, snapshot_refresh=True)
     phase = install_progress.current()
     if phase:
         html = html.replace(deployment_progress_html(), deployment_progress_html(phase), 1)
@@ -273,6 +284,38 @@ def panel(request: Request = None) -> HTMLResponse:
         'X-Sentinel-Panel-Status': 'CURRENT' if delivery.display_current(p) else 'PARTIAL',
     }))
     response.headers['X-Sentinel-Server-Time'] = str(time_ns() // 1_000_000)
+    response.headers['X-Sentinel-Server-Work-Ms'] = str((monotonic_ns() - started) // 1_000_000)
+    return response
+
+
+@app.get("/dashboard/snapshot")
+@_one_panel_build
+def dashboard_snapshot(request: Request) -> Response:
+    started = monotonic_ns()
+    panel = _read_panel()
+    server_time = time_ns() // 1_000_000
+    value = render(panel, snapshot=True, server_time_ms=server_time)
+    phase = install_progress.current()
+    if phase:
+        value['heading'] = value['heading'].replace(
+            deployment_progress_html(), deployment_progress_html(phase), 1)
+    response = JSONResponse(value, headers={
+        **_progress_headers(phase),
+        'X-Sentinel-Panel-Status': 'CURRENT' if delivery.display_current(panel) else 'PARTIAL',
+    })
+    if len(response.body) > 2_097_152:
+        raise singleflight.BuildUnavailable('dashboard snapshot exceeds its delivery bound')
+    response = _compress_document(request, response)
+    work_ms = (monotonic_ns() - started) // 1_000_000
+    emitted = time_ns()
+    evidence_age = emitted / 1_000_000_000 - panel.now.timestamp()
+    if evidence_age >= float(value['metadata']['max-age-seconds']):
+        return JSONResponse({'status': 'RETRY_EVIDENCE'}, status_code=503, headers={
+            **_progress_headers(phase), 'X-Sentinel-Panel-Status': 'RETRY_EVIDENCE',
+            'Retry-After': '1',
+        })
+    response.headers['X-Sentinel-Server-Time'] = str(emitted // 1_000_000)
+    response.headers['X-Sentinel-Server-Work-Ms'] = str(work_ms)
     return response
 
 
@@ -416,11 +459,45 @@ def health() -> dict:
     return {"status": "ready", "service": "sentinel-panel"}
 
 
+def _paper_handoff(p):
+    review = p.operator_review
+    if (not p.local_paper_mode or p.is_live_trading or p.observation_current
+            or p.observation_changed_scopes != ('PAPER',) or p.observation_retained
+            or p.source_errors or review is None or review.status not in {'CLEAN','REVIEW'}
+            or review.active or review.warnings or p.observation_valid_until is None):
+        return False
+    health = dashboard_health(p)
+    return (not health['active_conditions'] and not health['review_conditions']
+            and health['color'] != 'red' and not health['trading_continuity']['blocking_keys']
+            and not health['trading_continuity']['warning_keys'])
+
+
+def _health_observation():
+    panel = _read_panel()
+    if not _paper_handoff(panel):
+        return panel
+    configuration = _config()
+    def await_publication():
+        current = panel
+        for delay in (1, 2, 2, 3):
+            if (current.observation_valid_until - current.now).total_seconds() <= delay:
+                break
+            sleep(delay)
+            current = _read_panel()
+            if not _paper_handoff(current):
+                break
+        return current
+    result = _HEALTH_HANDOFFS.read(configuration, await_publication)
+    if _config() != configuration:
+        raise singleflight.BuildUnavailable('dashboard configuration changed during health read')
+    return result
+
+
 @app.get("/operational-health")
 @_one_panel_build
 def operational_health() -> JSONResponse:
     """The same continuity verdict shown on the panel, with strict diagnostics."""
-    p = _read_panel()
+    p = _health_observation()
     health = dashboard_health(p)
     continuity = health['trading_continuity']
     reported = (continuity if p.observation_current or continuity['color'] == 'red' else {

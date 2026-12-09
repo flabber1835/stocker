@@ -199,6 +199,43 @@ def test_full_composition_wakes_fast_publication_even_before_a_miss(monkeypatch,
     assert len(wakes) == 2 and len(fast_calls) == 3
 
 
+def test_miss_during_full_collection_requests_another_pass(monkeypatch):
+    from threading import Event, Thread
+    entered, release, reran = Event(), Event(), Event()
+    calls = []
+    def full(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(4)
+        else:
+            reran.set()
+        return {'outcome':'PUBLISHED', 'valid_until':
+            (datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()}
+    def fast(*args, **kwargs):
+        return {'outcome':'SUPERSEDED'}
+    publisher = producer.Publisher('private', 'owner', runner=fast)
+    publisher.composition_worker = SimpleNamespace(start=lambda **kwargs:None, call=full)
+    monkeypatch.setattr(producer, 'SUPERSEDED_RETRY_SECONDS', 30)
+    worker = Thread(target=publisher.run_composition)
+    reader = Thread(target=publisher.run)
+    worker.start()
+    try:
+        assert entered.wait(3)
+        reader.start()
+        assert publisher.awaiting_composition.wait(3)
+        release.set()
+        assert reran.wait(3), 'miss during composition was lost'
+        assert len(calls) == 2
+    finally:
+        publisher.stopped.set()
+        publisher.composition_wake.set()
+        release.set()
+        worker.join(5)
+        if reader.ident is not None:
+            reader.join(5)
+
+
 def test_waiting_for_a_prior_miss_loses_the_replacement_wake(monkeypatch, tmp_path):
     import textwrap
     source = textwrap.dedent(inspect.getsource(producer.Publisher.run_composition))
@@ -212,6 +249,47 @@ def test_waiting_for_a_prior_miss_loses_the_replacement_wake(monkeypatch, tmp_pa
     monkeypatch.setattr(producer.Publisher, 'run_composition', changed['run_composition'])
     with pytest.raises(AssertionError, match='fresh composition waited'):
         test_full_composition_wakes_fast_publication_even_before_a_miss(monkeypatch, tmp_path, 'PUBLISHED')
+
+
+@pytest.mark.parametrize('failure_path', ['child', 'parent_recorded', 'parent_recording_failed'])
+def test_composition_failure_wakes_fast_and_retries_after_ordinary_delay(monkeypatch, failure_path):
+    from sentinel.panel import composition
+
+    publisher = producer.Publisher('private', 'owner', runner=object(), wake_on_publication=True)
+    calls, waits, recorded, reports = [], [], [], []
+
+    def call(*_args, **_kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            if failure_path == 'child':
+                return {'outcome': 'FAILED', 'type': 'QueryCanceled'}
+            raise TimeoutError('private query')
+        return {'outcome': 'PUBLISHED', 'valid_until':
+                (datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat()}
+
+    def record(*_args):
+        recorded.append(True)
+        if failure_path == 'parent_recording_failed':
+            raise OSError('private filename')
+
+    def wait(delay):
+        waits.append((delay, publisher.publication_wake.is_set(),
+                      publisher.component_attempted.is_set()))
+        publisher.publication_wake.clear()
+        if len(waits) == 2:
+            publisher.stopped.set()
+
+    publisher.composition_worker = SimpleNamespace(start=lambda **_: None, call=call)
+    publisher.composition_wake = SimpleNamespace(clear=lambda: None, wait=wait)
+    monkeypatch.setattr(composition, 'failure', record)
+    monkeypatch.setattr(producer.supervisor_io, 'report', reports.append)
+    publisher.run_composition()
+    assert len(calls) == 2, 'composition did not retry after failure'
+    assert waits[0] == (producer.POLL_SECONDS, True, True)
+    assert waits[1][1:] == (True, True)
+    assert len(recorded) == int(failure_path != 'child')
+    assert reports == (['operational composition failure could not be recorded: OSError']
+                       if failure_path == 'parent_recording_failed' else [])
 
 
 @pytest.mark.parametrize('alive', [False, True])

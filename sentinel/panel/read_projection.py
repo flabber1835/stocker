@@ -8,11 +8,15 @@ import hashlib
 import hmac
 import json
 import os
+from functools import partial
+
+import psycopg
 
 from sentinel import receipt_authentication
 from sentinel.panel import catalog_proof
 from sentinel.panel import authority_reader as financial, model, observer_codec
 from sentinel.panel import operational_schema as schema
+from sentinel.panel.verification_health import OWNER_SECONDS, OWNER_PROGRESS_AGE
 
 SCHEMA = 'sentinel.operational-verification/1'
 SCOPES = frozenset({'SHADOW', 'PAPER'})
@@ -41,7 +45,11 @@ SUBJECT_ENV = frozenset({
 
 
 def _digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'))
 
 
 def subject(conn, database_url, scope):
@@ -94,12 +102,13 @@ class ReadFrame:
 @contextmanager
 def owned_frame(conn, database_url, *, facts, basis):
     marker = _transaction_marker(conn)
-    _require_display_schema(conn)
-    frame = ReadFrame(conn, database_url, marker, facts, basis)
-    try:
-        yield frame
-    finally:
-        frame.active = False
+    with catalog_proof.read_frame(conn):
+        _require_display_schema(conn)
+        frame = ReadFrame(conn, database_url, marker, facts, basis)
+        try:
+            yield frame
+        finally:
+            frame.active = False
 
 
 def _subject(conn, database_url, scope, *, facts=None):
@@ -122,8 +131,10 @@ def _subject_for_revision(conn, database_url, scope, row, *, facts=None):
     if scope == 'SHADOW':
         # Plan/rollout are projected fresh by the consumer. Include every
         # non-PAPER cursor, including unknown namespaces, without decoding state.
+        inventory = (partial(_shadow_inventory_digest, conn)
+                     if isinstance(conn, psycopg.Connection) else _shadow_inventory(conn))
         return _shadow_subject(database_url, row,
-            (physical,installation,epoch,environment), _shadow_inventory(conn))
+            (physical,installation,epoch,environment), inventory)
     if scope == 'PAPER':
         # This compatibility scope contains account evidence. URL changes must
         # invalidate it without invalidating broker-independent SHADOW facts.
@@ -141,10 +152,11 @@ def _subject_for_revision(conn, database_url, scope, row, *, facts=None):
 
 def _shadow_subject(database_url, revision, facts, inventory):
     physical, installation, epoch, environment = facts
-    return _digest([SCHEMA, 'SHADOW_CONTENT_AND_FRESH_EXECUTION_V1', database_url,
-        revision[0], list(physical), inventory,
-        installation['installation_id'] if installation is not None else None,
-        epoch, environment])
+    before = [SCHEMA, 'SHADOW_CONTENT_AND_FRESH_EXECUTION_V1', database_url, revision[0], list(physical)]
+    after = [installation['installation_id'] if installation is not None else None, epoch, environment]
+    if callable(inventory):
+        return inventory(_canonical(before)[:-1] + ',', ',' + _canonical(after)[1:])
+    return _digest([*before, inventory, *after])
 
 
 def shadow_publication_subjects(conn, database_url, *, version, previous_version):
@@ -169,19 +181,26 @@ def shadow_publication_subjects(conn, database_url, *, version, previous_version
             [inventory[0], inventory[1], publications[:-1]]))
 
 
-def _shadow_inventory(conn):
+_SHADOW_RELATIONS = ("SELECT 'sentinel_processed_sessions'::regclass::oid::text,"
+    "pg_relation_filenode('sentinel_processed_sessions')::text,"
+    "'sentinel_corpus_publications'::regclass::oid::text,"
+    "pg_relation_filenode('sentinel_corpus_publications')::text,"
+    "floor(pg_snapshot_xmax(pg_current_snapshot())::text::numeric/4294967296)::bigint")
+
+
+def _shadow_cursor_filter():
     from sentinel.execution.journal import LEGACY_FILL_CASH_PREFIX
     from sentinel.retained_input_namespaces import PAPER_CURSOR_NAMES, PAPER_CURSOR_PREFIXES
-    relation = conn.execute("SELECT 'sentinel_processed_sessions'::regclass::oid::text,"
-        "pg_relation_filenode('sentinel_processed_sessions')::text,"
-        "'sentinel_corpus_publications'::regclass::oid::text,"
-        "pg_relation_filenode('sentinel_corpus_publications')::text,"
-        "floor(pg_snapshot_xmax(pg_current_snapshot())::text::numeric/4294967296)::bigint").fetchone()
+
+    return (list(PAPER_CURSOR_NAMES),
+            [prefix+'%' for prefix in (*PAPER_CURSOR_PREFIXES, LEGACY_FILL_CASH_PREFIX)])
+
+
+def _shadow_inventory(conn):
+    relation = conn.execute(_SHADOW_RELATIONS).fetchone()
     cursors = conn.execute('SELECT cursor_name,session::text,tableoid::text,xmin::text,ctid::text '
         'FROM sentinel_processed_sessions WHERE cursor_name<>ALL(%s) AND NOT (cursor_name LIKE ANY(%s)) '
-        'ORDER BY cursor_name LIMIT 10001',
-        (list(PAPER_CURSOR_NAMES),
-         [prefix+'%' for prefix in (*PAPER_CURSOR_PREFIXES, LEGACY_FILL_CASH_PREFIX)])).fetchall()
+        'ORDER BY cursor_name LIMIT 10001', _shadow_cursor_filter()).fetchall()
     publications = conn.execute('SELECT version,tableoid::text,xmin::text,ctid::text '
         'FROM sentinel_corpus_publications ORDER BY version LIMIT 10001').fetchall()
     if len(cursors) > 10000 or len(publications) > 10000:
@@ -189,12 +208,69 @@ def _shadow_inventory(conn):
     return [relation, cursors, publications]
 
 
+def _shadow_inventory_digest(conn, prefix, suffix):
+    # PostgreSQL's compact JSON array encoding matches Python for printable
+    # ASCII cursors. Other names use the original canonical encoder, including
+    # its Unicode escapes. Physical tuple versions and bounds are identical.
+    count_cursors, count_publications, compact, digest = conn.execute(f"""
+        WITH relations(cursor_oid, cursor_file, publication_oid, publication_file, xid_epoch)
+            AS ({_SHADOW_RELATIONS}),
+        cursors AS (
+            SELECT cursor_name, session::text AS session, tableoid::text AS relation,
+                xmin::text AS version, ctid::text AS location
+            FROM sentinel_processed_sessions
+            WHERE cursor_name<>ALL(%s) AND NOT (cursor_name LIKE ANY(%s))
+            ORDER BY cursor_name LIMIT 10001
+        ),
+        publications AS (
+            SELECT version, pg_catalog.pg_typeof(version) = 'bigint'::pg_catalog.regtype AS integer_version,
+                '[' || version::text || ',' || pg_catalog.substr(pg_catalog.array_to_json(
+                    ARRAY[tableoid::text,xmin::text,ctid::text])::text, 2) AS value
+            FROM sentinel_corpus_publications ORDER BY version LIMIT 10001
+        ),
+        cursor_material AS (
+            SELECT count(*) AS size,
+                coalesce(sum(octet_length(cursor_name)) <= 1048576 AND bool_and(
+                    cursor_name COLLATE "C" !~ '[^ -~]' AND session COLLATE "C" !~ '[^ -~]'
+                ), true) AS compact
+            FROM cursors
+        ),
+        publication_material AS (
+            SELECT count(*) AS size, coalesce(string_agg(value, ',' ORDER BY version), '') AS value,
+                coalesce(bool_and(integer_version), true) AS compact
+            FROM publications
+        )
+        SELECT c.size, p.size, admission.compact,
+            CASE WHEN admission.compact AND c.size <= 10000 AND p.size <= 10000
+            THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                %s || '[' || pg_catalog.left(pg_catalog.array_to_json(ARRAY[
+                r.cursor_oid,r.cursor_file,r.publication_oid,r.publication_file])::text,-1)
+                || ',' || r.xid_epoch::text || '],[' || coalesce((
+                    SELECT pg_catalog.string_agg(pg_catalog.array_to_json(
+                        ARRAY[cursor_name,session,relation,version,location])::text, ',' ORDER BY cursor_name)
+                    FROM cursors
+                ), '') || '],[' || p.value || ']]'
+                || %s, 'UTF8')), 'hex') END
+        FROM relations r CROSS JOIN cursor_material c CROSS JOIN publication_material p
+        CROSS JOIN LATERAL (SELECT c.compact AND p.compact
+            AND pg_catalog.current_setting('server_encoding') = 'UTF8'
+            AND pg_catalog.current_schemas(true) = ARRAY['pg_catalog','public']::name[] AS compact
+        ) admission
+        """, (*_shadow_cursor_filter(), prefix, suffix)).fetchone()
+    if count_cursors > 10000 or count_publications > 10000:
+        raise ValueError('shadow content inventory exceeds bound')
+    if compact:
+        return digest
+    return hashlib.sha256((prefix + _canonical(_shadow_inventory(conn)) + suffix).encode()).hexdigest()
+
+
 def subject_for(database_url, include_paper):
     from sentinel.feed import store
     conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-        return subject(conn, database_url, 'PAPER' if include_paper else 'SHADOW')
+        with catalog_proof.read_frame(conn):
+            return subject(conn, database_url, 'PAPER' if include_paper else 'SHADOW')
     finally:
         conn.rollback(); conn.close()
 
@@ -334,14 +410,18 @@ def rebase_completed_paper(conn, database_url, stored, *, now, facts=None,
 
 def publish(conn, *, owner_id, value, signature):
     """Only the still-live finite owner can replace a scoped result."""
-    row = conn.execute(f'UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL \'610 seconds\' '
+    row = conn.execute(f'UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL \'{OWNER_SECONDS} seconds\' '
         'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp() RETURNING owner_id', (owner_id,)).fetchone()
     if row is None:
         raise ValueError('verification producer ownership expired')
     conn.execute(f'INSERT INTO {schema.RECEIPTS} '
         '(scope,subject_sha256,observed_at,valid_until,envelope,signature) VALUES (%s,%s,%s,%s,%s::jsonb,%s) '
         'ON CONFLICT (scope) DO UPDATE SET subject_sha256=EXCLUDED.subject_sha256,observed_at=EXCLUDED.observed_at,'
-        'valid_until=EXCLUDED.valid_until,envelope=EXCLUDED.envelope,signature=EXCLUDED.signature',
+        'valid_until=EXCLUDED.valid_until,envelope=EXCLUDED.envelope,signature=EXCLUDED.signature '
+        f'WHERE ({schema.RECEIPTS}.subject_sha256,{schema.RECEIPTS}.observed_at,'
+        f'{schema.RECEIPTS}.valid_until,{schema.RECEIPTS}.envelope,{schema.RECEIPTS}.signature) '
+        'IS DISTINCT FROM (EXCLUDED.subject_sha256,EXCLUDED.observed_at,'
+        'EXCLUDED.valid_until,EXCLUDED.envelope,EXCLUDED.signature)',
         (value['scope'],value['subject_sha256'],value['observed_at'],value['valid_until'],json.dumps(value),signature))
 
 
@@ -357,8 +437,8 @@ def changed_subject_wait(conn, row, *, scope, now):
     owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
     if owner is None:
         return None
-    heartbeat = owner[0]-timedelta(seconds=610)
-    if not now-timedelta(seconds=45) <= heartbeat <= now+timedelta(seconds=5):
+    heartbeat = owner[0]-timedelta(seconds=OWNER_SECONDS)
+    if not now-OWNER_PROGRESS_AGE <= heartbeat <= now+timedelta(seconds=5):
         return None
     if failed_paper:
         failed = replace(rows[0], value='LAST CHECK FAILED · RECHECKING',

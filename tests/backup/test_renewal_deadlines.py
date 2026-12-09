@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_recurring_maintenance import Boundary, IMAGE, SYSTEM, media, retention
+from test_recurring_maintenance import Boundary, IMAGE, NOW, SYSTEM, media, retention
 from test_maintenance_integrity_bridge import proof, status
 from sentinel.panel import model
 from sentinel.panel.sources import _backup_valid_until
@@ -100,6 +100,19 @@ def test_daily_scrub_keeps_five_minute_publications_and_original_early_deadline(
         schedule = clock.schedule()
         schedule.accept(published, byte_due_at=due, own_publication=True)
         assert schedule.delay() == delay
+
+
+def test_december_8_cold_scrub_fits_original_publication_deadline():
+    clock = Clock()
+    schedule = clock.schedule()
+    record = dict(proof(), wal_segments=349, wal_segment_bytes=16 * 1024**2,
+                  integrity_max_reuse_seconds=86400)
+    due = renewal.byte_renewal_at(clock.publication(), record, 16729)
+    schedule.consume(renewal.result(outcome='SUCCESS', phase='COMPLETE', code='OK',
+                                  publication_at=clock.publication(), byte_due_at=due))
+    assert 0 < schedule.delay() < 300
+    assert schedule.deadline == 600
+    assert schedule.next_at() + 309 + 30 <= schedule.deadline
 
 
 def test_invalid_byte_timing_neither_advances_nor_invents_a_renewal():
@@ -313,6 +326,46 @@ def test_retention_failure_preserves_already_published_fact(monkeypatch,tmp_path
     assert result['outcome'] == 'BLOCKED'
 
 
+@pytest.mark.parametrize('due, boundary_ended, close_work', [
+    (False, False, False), (True, False, False), (True, True, False), (True, False, True),
+])
+def test_runtime_chain_renews_on_its_own_deadline(
+        monkeypatch, tmp_path, due, boundary_ended, close_work):
+    prepare_tick(monkeypatch, tmp_path)
+    boundary = FreshBoundary()
+    observations = []
+
+    def runner(command, **kwargs):
+        result = boundary(command, **kwargs)
+        if '--retention-segment-bytes' in command:
+            view = json.loads(result)
+            return json.dumps(dict(view, market_reserved=False, retention_due=due,
+                                   market_observation_until=NOW if boundary_ended else NOW + 60))
+        if command[-1].startswith('SELECT EXISTS (SELECT FROM sentinel_automation_lease'):
+            observations.append(result)
+            return 't' if close_work and len(observations) == 2 else result
+        return result
+
+    coordinator.tick('/media', runner)
+    assert sum("SELECT 'RUNTIME_CHAIN'" in cmd[-1] for cmd in boundary.calls) == 1
+    should_retain = due and not boundary_ended and not close_work
+    assert any('retain' in cmd for cmd in boundary.calls) is should_retain
+    assert any(cmd[:3] == ['docker', 'volume', 'ls'] for cmd in boundary.calls) is should_retain
+    assert sum(cmd[:3] == ['docker', 'image', 'inspect'] for cmd in boundary.calls) == 1
+
+
+def test_late_housekeeping_reservation_keeps_completed_base_progress(monkeypatch, tmp_path):
+    prepare_tick(monkeypatch, tmp_path)
+    boundary = FreshBoundary()
+    boundary.old = True
+    samples = iter([True, False])
+    monkeypatch.setattr(coordinator, 'heavy_work_allowed', lambda *_: next(samples))
+    outcome = coordinator.tick('/media', boundary)
+    assert outcome['maintenance_deferred'] and outcome['base_renewed_for'] == 'routine'
+    assert any(event.get('phase') == 'COMPLETE' for event in boundary.published)
+    assert not any('retain' in cmd for cmd in boundary.calls)
+
+
 @pytest.mark.parametrize('market', [False, True])
 def test_observe_current_succeeds_during_exclusive_writer_without_mutation(media, market):
     before = media.selected()
@@ -323,9 +376,23 @@ def test_observe_current_succeeds_during_exclusive_writer_without_mutation(media
             *(['--market-at', str(clock)] if market else [])],
             capture_output=True,text=True,timeout=12)
     assert result.returncode == 0,result.stderr
-    expected = {'selected': before, 'market_reserved': True} if market else before
+    reserved, due = retention.market_reservation_observation(clock)
+    expected = ({'selected': before, 'market_reserved': reserved, 'market_observation_until': due}
+                if market else before)
     assert json.loads(result.stdout) == expected
     assert len(media.inventory()) == 72 and not (media.base/retention.JOURNAL).exists()
+
+
+def test_retention_worker_defers_an_expired_market_admission(media):
+    before = media.selected()
+    result = subprocess.run([sys.executable, '-B', '-m', 'sentinel.backup_retention',
+        'retain', '--root', str(media.base.parent), '--system-id', SYSTEM],
+        input=json.dumps({'now': 1, 'market_observation_until': 2}),
+        capture_output=True, text=True, timeout=12)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['maintenance_deferred']
+    assert media.selected() == before
+    assert not (media.base/retention.JOURNAL).exists()
 
 
 def test_periodic_hook_drains_bulk_pipes_and_joins_one_reader(tmp_path):

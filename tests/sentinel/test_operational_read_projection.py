@@ -270,18 +270,61 @@ def test_bulk_changed_account_rows_cannot_compare_only_against_their_own_batch(c
 
 def test_concurrent_unchanged_append_cannot_hide_an_intervening_changed_account(conn):
     from sentinel.feed import store
-    install_projection(conn);insert_account(conn);conn.commit()
+    install_projection(conn)
+    observed = datetime.now(timezone.utc) - timedelta(minutes=1)
+    insert_account(conn, observed_at=observed)
+    conn.commit()
     before=subjects(conn)
     first=store.connect(conn.info.dsn,statement_timeout_ms=2000)
     second=store.connect(conn.info.dsn,statement_timeout_ms=2000)
     try:
-        insert_account(first,observed_at=NOW+timedelta(seconds=2))
-        insert_account(second,observed_at=NOW+timedelta(seconds=1),status='BLOCKED')
-        second.commit();first.commit()
+        insert_account(first, observed_at=observed + timedelta(seconds=2))
+        # The open append owns no revision lock before the publication edge.
+        insert_account(second, observed_at=observed + timedelta(seconds=1), status='BLOCKED')
+        second.commit()
+        between = subjects(conn)
+        assert between[0] == before[0] and between[1] != before[1]
+        first.commit()
     finally:
         first.rollback();first.close();second.rollback();second.close()
-    after=subjects(conn)
-    assert after[0]==before[0] and after[1]!=before[1]
+    after = subjects(conn)
+    assert after[0] == before[0] and after[1] != between[1]
+    assert conn.execute('SELECT revision FROM sentinel_paper_valuation_revision').fetchone() == (0,)
+
+
+def test_only_committed_head_equity_advance_earns_valuation_credit(conn):
+    install_projection(conn)
+    observed = datetime.now(timezone.utc) - timedelta(minutes=1)
+    insert_account(conn, observed_at=observed)
+    conn.commit()
+
+    def counters():
+        result = conn.execute("""
+            SELECT p.revision, v.revision
+            FROM sentinel_operational_read_revisions p
+            CROSS JOIN sentinel_paper_valuation_revision v
+            WHERE p.scope='PAPER'
+            """).fetchone()
+        conn.rollback()
+        return result
+
+    paper, valuation = counters()
+    insert_account(conn, observed_at=observed + timedelta(seconds=1))
+    conn.commit()
+    assert counters() == (paper, valuation)
+
+    insert_account(conn, observed_at=observed + timedelta(seconds=2), equity='50001')
+    conn.rollback()
+    assert counters() == (paper, valuation)
+    insert_account(conn, observed_at=observed + timedelta(seconds=2), equity='50001')
+    conn.commit()
+    assert counters() == (paper + 1, valuation + 1)
+
+    insert_account(conn, observed_at=observed + timedelta(seconds=2), equity='50002', status='BLOCKED')
+    insert_account(conn, observed_at=observed + timedelta(seconds=3), equity='50003', status='BLOCKED')
+    conn.commit()
+    after_paper, after_valuation = counters()
+    assert after_paper - paper > after_valuation - valuation
 
 
 @pytest.mark.parametrize('sql',[
@@ -325,6 +368,36 @@ def test_bounded_subject_never_decodes_the_lifetime_journal():
     inventory=inspect.getsource(projection._shadow_inventory)
     assert inventory.count('LIMIT 10001')==2
     assert 'SELECT cursor_name,session::text,tableoid::text,xmin::text,ctid::text' in inventory
+
+
+@pytest.mark.parametrize('name', ['unknown:"quote"\\slash / ~', 'unknown:café', 'unknown:\u007f'])
+def test_compact_shadow_subject_matches_existing_receipt_bytes(conn, monkeypatch, name):
+    from sentinel.feed import publication
+
+    install_projection(conn)
+    conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
+                 "VALUES (%s,'2026-09-01','{}'::jsonb)", (name,))
+    conn.commit()
+    publication.publish(conn, evidence={'fixture': 'projection subject'})
+    conn.rollback()  # The publisher reads back its committed receipt in a new transaction.
+    conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    facts = projection._subject_facts(conn)
+    revision = conn.execute(f'SELECT incarnation::text,revision,xmin::text FROM {projection.schema.REVISION} '
+                            "WHERE scope='SHADOW'").fetchone()
+    original = projection._shadow_inventory(conn)
+    expected = projection._shadow_subject(conn.info.dsn, revision, facts, original)
+    fallback = []
+    legacy = projection._shadow_inventory
+    def track(connection):
+        fallback.append(True)
+        return legacy(connection)
+    monkeypatch.setattr(projection, '_shadow_inventory', track)
+    assert projection._subject(conn, conn.info.dsn, 'SHADOW', facts=facts) == expected
+    assert bool(fallback) is (not all(' ' <= character <= '~' for character in name))
+    conn.rollback()
+    conn.execute("UPDATE sentinel_processed_sessions SET session='2026-09-02' WHERE cursor_name=%s", (name,))
+    conn.commit()
+    assert projection.subject(conn, conn.info.dsn, 'SHADOW') != expected
 
 
 def assert_physical_subject_bound(conn,scope='SHADOW'):
@@ -420,7 +493,14 @@ def test_changed_subject_is_bounded_checking_and_never_current_green():
     assert receipt[3]['valid_until']==(NOW+timedelta(seconds=600)).isoformat()
 
 
-@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=46),NOW+timedelta(seconds=6)])
+@pytest.mark.parametrize('age', [45, 59, 60, 74, 75])
+def test_coalesced_owner_renewal_keeps_changed_inputs_checking(age):
+    result = projection.changed_subject_wait(owner_at(NOW-timedelta(seconds=age)),
+        waiting_receipt(), scope='PAPER', now=NOW)
+    assert result[0][0].value == 'CHECK IN PROGRESS' and not result[3]
+
+
+@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=76),NOW+timedelta(seconds=6)])
 def test_dead_missing_or_future_owner_cannot_create_a_wait(heartbeat):
     assert projection.changed_subject_wait(owner_at(heartbeat),waiting_receipt(),scope='PAPER',now=NOW) is None
 
@@ -445,7 +525,7 @@ def test_changed_subject_retains_only_bounded_negative_paper_history():
     assert model.Panel(rows=[row],now=NOW,local_paper_mode=True).operational==model.FAIL
 
 
-@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=46),NOW+timedelta(seconds=6)])
+@pytest.mark.parametrize('heartbeat',[None,NOW-timedelta(seconds=76),NOW+timedelta(seconds=6)])
 def test_failed_history_cannot_claim_rechecking_without_live_owner(heartbeat):
     assert projection.changed_subject_wait(owner_at(heartbeat),waiting_receipt(state='MISMATCH'),
         scope='PAPER',now=NOW) is None
@@ -508,12 +588,12 @@ def test_changed_subject_wait_still_authenticates_and_expires(fault):
 
 def test_changed_subject_owner_guard_has_a_falsifier(monkeypatch):
     source=inspect.getsource(projection.changed_subject_wait)
-    source=source.replace('if not now-timedelta(seconds=45) <= heartbeat <= now+timedelta(seconds=5):','if False:')
+    source=source.replace('if not now-OWNER_PROGRESS_AGE <= heartbeat <= now+timedelta(seconds=5):','if False:')
     namespace=dict(projection.__dict__)
     exec(compile(source,'removed verifier owner guard','exec'),namespace)
     monkeypatch.setattr(projection,'changed_subject_wait',namespace['changed_subject_wait'])
     with pytest.raises(AssertionError):
-        test_dead_missing_or_future_owner_cannot_create_a_wait(NOW-timedelta(seconds=46))
+        test_dead_missing_or_future_owner_cannot_create_a_wait(NOW-timedelta(seconds=76))
 
 
 @pytest.mark.parametrize('state',['CLEAN','MISMATCH'])

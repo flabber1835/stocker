@@ -12,6 +12,7 @@ from sentinel.panel import model, read_projection, review_store
 
 SCHEMA = 'sentinel.dashboard-display-dependencies/2'
 _LEGACY = 'sentinel.dashboard-display-dependencies/1'
+_PARKED = 'sentinel.dashboard-display-dependencies/3'
 _DIGEST = re.compile('[a-f0-9]{64}')
 _VERSION = re.compile(r'\d+')
 _TID = re.compile(r'\(\d+,\d+\)')
@@ -29,10 +30,21 @@ def validate_basis(value):
     if value == {}:
         return
     fields = {'schema', 'native', 'receipts', 'paper_revision', 'account_table', 'account_anchor'}
-    if isinstance(value, dict) and value.get('schema') == SCHEMA:
+    schema = value.get('schema') if isinstance(value, dict) else None
+    if isinstance(value, dict) and 'valuation_revision' in value:
+        fields.add('valuation_revision')
+        counter = value['valuation_revision']
+        if (not isinstance(counter, list) or len(counter) != 3
+                or not isinstance(counter[0], str) or str(uuid.UUID(counter[0])) != counter[0]
+                or type(counter[1]) is not int or counter[1] < 0
+                or not isinstance(counter[2], str) or not _VERSION.fullmatch(counter[2])):
+            raise ValueError('display valuation revision malformed')
+    if schema in (SCHEMA, _PARKED):
         fields.update(('observation_anchor', 'automation_lease'))
+    if schema == _PARKED:
+        fields.add('automation_parked')
     if (not isinstance(value, dict) or set(value) != fields
-            or value['schema'] not in (SCHEMA, _LEGACY)
+            or schema not in (SCHEMA, _LEGACY, _PARKED)
             or not isinstance(value['native'], dict) or set(value['native']) != {'SHADOW', 'PAPER'}
             or not all(isinstance(v, str) and _DIGEST.fullmatch(v) for v in value['native'].values())
             or not isinstance(value['receipts'], dict) or set(value['receipts']) != {'SHADOW', 'PAPER'}):
@@ -64,28 +76,64 @@ def validate_basis(value):
             or any(type(v) is not int or v < 1 for v in lease[1:3])
             or not isinstance(lease[3], str) or datetime.fromisoformat(lease[3]).utcoffset() != timedelta(0)):
         raise ValueError('display automation lease malformed')
+    if schema == _PARKED:
+        parked = value['automation_parked']
+        if (lease is not None or not isinstance(parked, list) or len(parked) != 5
+                or not isinstance(parked[0], str) or not parked[0]
+                or any(type(item) is not int or item < 1 for item in parked[1:3])
+                or not all(isinstance(item, str) and datetime.fromisoformat(item).utcoffset() == timedelta(0)
+                           for item in parked[3:])
+                or datetime.fromisoformat(parked[4]) > datetime.fromisoformat(parked[3])):
+            raise ValueError('display automation parked term malformed')
 
 
-def automation_lease(conn):
-    """Active native automation term in the caller's snapshot, independent of the verifier."""
-    row = conn.execute('SELECT l.holder_id,l.fence_token,l.control_generation,l.expires_at '
-        'FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id '
-        'WHERE l.id=1 AND c.enabled AND NOT c.kill_switch_engaged AND l.control_generation=c.generation '
-        'AND l.holder_id IS NOT NULL AND l.expires_at>clock_timestamp()').fetchone()
-    return [*row[:3],row[3].isoformat()] if row else None
+def automation_progress(conn):
+    """Keep released scheduler progress distinct from a current active lease."""
+    from sentinel.automation import parked_wait
+
+    row = conn.execute("""
+        SELECT l.holder_id,l.fence_token,l.control_generation,l.expires_at,
+            l.expires_at>clock_timestamp()
+        FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id
+        WHERE l.id=1 AND c.enabled AND NOT c.kill_switch_engaged
+          AND l.control_generation=c.generation AND l.holder_id IS NOT NULL
+        """).fetchone()
+    if row is None:
+        return None, None
+    holder, fence, generation, expiry, active = row
+    if active:
+        return [holder, fence, generation, expiry.isoformat()], None
+    if expiry != parked_wait.RELEASED_AT:
+        return None, None
+    released = conn.execute(f"""
+        SELECT i.heartbeat_at,i.next_wake_at
+        FROM sentinel_automation_lease l JOIN sentinel_automation_control c ON c.id=l.id
+        JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+        CROSS JOIN (SELECT clock_timestamp() AS now) n
+        WHERE l.id=1 AND (l.holder_id,l.fence_token,l.control_generation)=(%s,%s,%s)
+          AND ({parked_wait.CURRENT_PROGRESS_SQL})
+        """, (holder, fence, generation)).fetchone()
+    if released is None:
+        return None, None
+    heartbeat, due = released
+    return None, [holder, fence, generation, due.isoformat(),
+                  parked_wait.progress_expiry(heartbeat, due).isoformat()]
 
 
-def dashboard_subject(scope, native, receipt, lease, *, legacy=False):
+def dashboard_subject(scope, native, receipt, lease, *, legacy=False, parked=None):
     values = [native, receipt]
     if scope == 'PAPER' and not legacy:
         values.append(lease[:3] if lease else None)
+        if parked is not None:
+            values.append(parked[:4])
     return hashlib.sha256(review_store.canonical(values)).hexdigest()
 
 
 def combined_subjects(basis):
     validate_basis(basis)
     return {scope: dashboard_subject(scope, basis['native'][scope], basis['receipts'][scope],
-        basis.get('automation_lease'), legacy=basis['schema'] == _LEGACY)
+        basis.get('automation_lease'), legacy=basis['schema'] == _LEGACY,
+        parked=basis.get('automation_parked'))
         for scope in ('SHADOW', 'PAPER')}
 
 
@@ -93,20 +141,23 @@ def capture(conn, database_url, *, facts=None, dashboard=True):
     """Constant-size indexed coordinates, owned by the caller's coherent snapshot."""
     read_projection._require_display_schema(conn)
     facts = read_projection._subject_facts(conn) if facts is None else facts
-    revisions = {r[0]: list(r[1:]) for r in conn.execute(
-        'SELECT scope,incarnation::text,revision,xmin::text '
-        'FROM sentinel_operational_read_revisions ORDER BY scope').fetchall()}
-    native = {scope: read_projection._subject_for_revision(conn, database_url, scope,
-        revisions[scope], facts=facts) for scope in ('SHADOW', 'PAPER')}
-    receipts = {r[0]: list(r[1:]) for r in conn.execute(
-        "SELECT scope,signature,xmin::text,ctid::text FROM sentinel_operational_verification_receipts "
-        "WHERE scope IN ('SHADOW','PAPER') ORDER BY scope").fetchall()}
     coordinates = ("SELECT 'sentinel_broker_account_evidence'::regclass::oid::text,"
                    "pg_relation_filenode('sentinel_broker_account_evidence')::text")
     if dashboard:
         coordinates += (", (SELECT ARRAY[o.seq::text,o.xmin::text,o.ctid::text,o.tableoid::text,"
                         "pg_relation_filenode(o.tableoid)::text] FROM sentinel_observations o ORDER BY o.seq DESC LIMIT 1)")
-    table = conn.execute(coordinates).fetchone()
+    table = conn.execute(coordinates + ", to_regclass('public.sentinel_paper_valuation_revision') IS NOT NULL").fetchone()
+    revision_sql = ('SELECT scope,incarnation::text,revision,xmin::text '
+                    'FROM sentinel_operational_read_revisions')
+    if table[-1]:
+        revision_sql += (" UNION ALL SELECT 'VALUATION',incarnation::text,revision,tableoid::text "
+                         "FROM public.sentinel_paper_valuation_revision WHERE id=1")
+    revisions = {r[0]: list(r[1:]) for r in conn.execute(revision_sql).fetchall()}
+    native = {scope: read_projection._subject_for_revision(conn, database_url, scope,
+        revisions[scope], facts=facts) for scope in ('SHADOW', 'PAPER')}
+    receipts = {r[0]: list(r[1:]) for r in conn.execute(
+        "SELECT scope,signature,xmin::text,ctid::text FROM sentinel_operational_verification_receipts "
+        "WHERE scope IN ('SHADOW','PAPER') ORDER BY scope").fetchall()}
     anchor = conn.execute('SELECT a.seq::text,a.xmin::text,a.ctid::text '
         'FROM sentinel_broker_account_evidence a ORDER BY a.observed_at DESC,a.seq DESC LIMIT 1').fetchone()
     maximum = conn.execute('SELECT a.seq::text FROM sentinel_broker_account_evidence a ORDER BY a.seq DESC LIMIT 1').fetchone()
@@ -114,15 +165,21 @@ def capture(conn, database_url, *, facts=None, dashboard=True):
         receipts={scope: receipts.get(scope) for scope in ('SHADOW', 'PAPER')},
         paper_revision=revisions['PAPER'], account_table=list(table[:2]),
         account_anchor=list(anchor) if anchor is not None and maximum == (anchor[0],) else None)
+    if table[-1]:
+        basis['valuation_revision'] = revisions['VALUATION']
     if dashboard:
-        basis.update(schema=SCHEMA, observation_anchor=table[2], automation_lease=automation_lease(conn))
+        lease, parked = automation_progress(conn)
+        basis.update(schema=SCHEMA, observation_anchor=table[2], automation_lease=lease)
+        if parked is not None:
+            basis.update(schema=_PARKED, automation_parked=parked)
     validate_basis(basis)
     return basis
 
 
 def valuation_basis(basis):
     """Keep dashboard liveness and broker delivery coordinates out of financial receipts."""
-    return {**{key: value for key, value in basis.items() if key not in {'observation_anchor','automation_lease'}},
+    return {**{key: value for key, value in basis.items()
+               if key not in {'observation_anchor','automation_lease','automation_parked'}},
             'schema': _LEGACY}
 
 
@@ -142,7 +199,7 @@ def _account_advance(conn, database_url, before, after, *, facts, completed_now,
     if (anchor is None or latest is None or before['account_table'] != after['account_table']
             or prior[0] != current[0] or not 1 <= current[1]-prior[1] <= 16
             or added_opening and current[1] != prior[1] + 1
-            or int(latest[0]) <= int(anchor[0]) or latest[1] != current[2]):
+            or int(latest[0]) <= int(anchor[0])):
         return False
     if read_projection._subject_for_revision(conn, database_url, 'PAPER', prior,
             facts=facts) != before['native']['PAPER']:
@@ -150,12 +207,24 @@ def _account_advance(conn, database_url, before, after, *, facts, completed_now,
     appended = conn.execute('SELECT a.seq::text,a.xmin::text,a.ctid::text '
         'FROM sentinel_broker_account_evidence a WHERE a.seq>%s ORDER BY a.seq LIMIT 17',
         (int(anchor[0]),)).fetchall()
-    if len(appended) != current[1]-prior[1] or appended[-1:] != [tuple(latest)]:
+    if appended[-1:] != [tuple(latest)]:
+        return False
+    mixed = len(appended) != current[1]-prior[1]
+    if mixed:
+        # Identical physical appends can precede or follow the last revision.
+        # Only the guarded account writer can attribute all bumps to valuation.
+        old_counter, new_counter = before.get('valuation_revision'), after.get('valuation_revision')
+        if (added_opening or not current[1]-prior[1] < len(appended) <= 16
+                or not old_counter or not new_counter or old_counter[::2] != new_counter[::2]
+                or new_counter[1]-old_counter[1] != current[1]-prior[1]):
+            return False
+    elif latest[1] != current[2]:
         return False
     anchors = [anchor, *appended[:-1]]
     proofs = _account_edges(conn, anchors, appended, added_opening=added_opening)
     return (len(proofs) == len(appended) and all(
-        proof[0] == index and _valid_account_edge(proof[1:], old, new, completed_now=completed_now)
+        proof[0] == index and _valid_account_edge(proof[1:], old, new, completed_now=completed_now,
+                                                  neutral_allowed=mixed)
         for index, (proof, old, new) in enumerate(zip(proofs, anchors, appended, strict=True), 1)))
 
 
@@ -181,13 +250,13 @@ def _account_edges(conn, anchors, latest, *, added_opening):
          [int(row[0]) for row in latest])).fetchall()
 
 
-def _valid_account_edge(proof, anchor, latest, *, completed_now):
+def _valid_account_edge(proof, anchor, latest, *, completed_now, neutral_allowed=False):
     if completed_now is not None and (proof is None or proof[8:] != (True, True)
                                       or proof[7] > completed_now):
         return False
     return (proof is not None and tuple(proof[:2]) == tuple(anchor[1:])
             and tuple(proof[2:4]) == tuple(latest[1:])
-            and proof[4:7] == (True, True, True))
+            and (neutral_allowed or proof[4]) and proof[5:7] == (True, True))
 
 
 def _account_edge(conn, anchor, latest, *, completed_now, added_opening):
@@ -196,35 +265,7 @@ def _account_edge(conn, anchor, latest, *, completed_now, added_opening):
                                                    completed_now=completed_now))
 
 
-def completed_account_row(conn, panel, *, now):
-    """Overlay the current valuation when an independently proved run completed."""
-    history, prior = panel.row('paper_reconciliation'), panel.row('alpaca_account')
-    if (history is None or history.paper_alignment != 'COMPLETED_WITH_HISTORY'
-            or history.effective_status(now) != model.WARN
-            or prior is None or prior.status != model.OK or prior.recovery is not None):
-        return None
-    from sentinel.panel import sources, overview_data
-    try:
-        account = sources._latest_account_evidence(conn)
-        bound = sources._bound_account_id(conn)
-        broker = sources._selected_trading_endpoint().broker_namespace
-        row = model.alpaca_account_row(available=account is not None,
-                                      expected_account_id=bound, expected_broker=broker, **(account or {}))
-        if (row.effective_status(now) != model.OK or row.as_of is None or row.as_of > now
-                or prior.as_of is None or row.as_of < prior.as_of):
-            return None
-        # This overlay refreshes only native valuation. Preserve the separate
-        # posting observation and its original reconciliation time.
-        overview = overview_data.account_overview(account, expected_account_id=bound,
-            expected_broker=broker,
-            cash_posting=prior.paper_account.cash_posting if prior.paper_account else None,
-            inferred_fee=prior.paper_account.inferred_fee if prior.paper_account else None)
-        return replace(row, paper_account=overview) if overview is not None else None
-    except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError):
-        return None
-
-
-def native_reuse(conn, database_url, before, after, *, facts=None):
+def native_reuse(conn, database_url, before, after, *, facts=None, now=None):
     """Independent display permission; strict financial subjects remain untouched."""
     validate_basis(before); validate_basis(after)
     if not same_automation_term(before, after):
@@ -232,12 +273,13 @@ def native_reuse(conn, database_url, before, after, *, facts=None):
     if before['native']['SHADOW'] != after['native']['SHADOW']:
         return False
     return (before['native']['PAPER'] == after['native']['PAPER']
-            or valuation_only_advance(conn, database_url, before, after, facts=facts))
+            or valuation_only_advance(conn, database_url, before, after, facts=facts, completed_now=now))
 
 
 def same_automation_term(before, after):
     return ('automation_lease' in before and 'automation_lease' in after and
-            (before['automation_lease'] or [])[:3] == (after['automation_lease'] or [])[:3])
+            (before['automation_lease'] or [])[:3] == (after['automation_lease'] or [])[:3]
+            and (before.get('automation_parked') or [])[:4] == (after.get('automation_parked') or [])[:4])
 
 
 def preopen_observation_deadline(conn, database_url, before, after, panel, *, facts, now):
@@ -401,8 +443,8 @@ def clean_observation_advance(conn, database_url, before, after, *, facts, now):
     return latest == [tuple(new[:3])]
 
 
-def current_account_negative(conn, panel, *, now):
-    """Consume a recorded negative only; no provider or reservation is invented."""
+def recorded_account_row(conn, panel, *, now, retain_posting):
+    """Read the latest bound account independently of the execution phase."""
     from sentinel.panel import sources, overview_data
     try:
         account = sources._latest_account_evidence(conn)
@@ -416,7 +458,17 @@ def current_account_negative(conn, panel, *, now):
         if row.status == model.OK and overview is None:
             raise ValueError('current account overview unavailable')
         if effective not in {model.FAIL, model.UNKNOWN}:
-            return None
+            prior = panel.row('alpaca_account')
+            if (effective != model.OK or prior is None or prior.status != model.OK
+                    or prior.recovery is not None or prior.as_of is None
+                    or row.as_of is None or not prior.as_of <= row.as_of <= now):
+                return None
+            previous = prior.paper_account
+            if (retain_posting and previous is not None and previous.account_id == overview.account_id
+                    and previous.cash == overview.cash and previous.buying_power == overview.buying_power):
+                overview = overview.model_copy(update={'cash_posting':previous.cash_posting,
+                                                       'inferred_fee':previous.inferred_fee})
+            return replace(row, paper_account=overview)
         # A cash hold can be legitimate. Without its existing exact proof, a
         # buying-power deficit alone stays partial rather than becoming a false
         # failure. Other typed negatives still dominate immediately.

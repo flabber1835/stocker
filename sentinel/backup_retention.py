@@ -26,6 +26,9 @@ WAL_RE = re.compile(r"([0-9A-F]{8})([0-9A-F]{8})([0-9A-F]{8})(\.sha256)?\Z")
 MARKER = ".sentinel-independent-durable-target-v1"
 LOCK = ".sentinel-maintenance.lock"
 JOURNAL = ".sentinel-retention-journal-v1"
+LAST_RETENTION = ".sentinel-retention-complete-v1"
+RETENTION_INTERVAL_SECONDS = 30 * 60
+RETENTION_PRESSURE_BYTES = 8 * 1024**3
 FIELDS = ("backup_manifest", "backup_label", "sentinel-recovery-marker",
           "sentinel-pitr-base-identity")
 MAX_BASES = 4096
@@ -299,7 +302,38 @@ def prune_wal(media, inventory, segment_size):
             "wal_floor_segment": floor}
 
 
-def retain(media, receipt, image, now, segment_size):
+def retention_observation(selected, system_id, segment_size, now):
+    return {"schema": 1, "system_id": system_id, "base": selected["name"],
+            "metadata_sha256": selected["metadata_sha256"], "segment_size": segment_size,
+            "observed_at": now}
+
+
+def retention_due(media, selected, segment_size, now):
+    try:
+        # lstat also detects a malformed or dangling journal. The owner must
+        # validate and recover it before this target can earn another wait.
+        try:
+            (media.base / JOURNAL).lstat()
+            return True
+        except FileNotFoundError:
+            pass
+        raw = decode(read(media.base / LAST_RETENTION, 1024))
+        if not isinstance(raw, dict):
+            return True
+        observed = raw.get("observed_at")
+        if (type(observed) is not int or not 0 <= now - observed < RETENTION_INTERVAL_SECONDS
+                or raw != retention_observation(selected, media.system_id, segment_size, observed)):
+            return True
+        for path in (media.base, media.wal):
+            space = os.statvfs(path)
+            if space.f_bavail * space.f_frsize < RETENTION_PRESSURE_BYTES:
+                return True
+        return False
+    except (Refused, OSError, ValueError):
+        return True
+
+
+def retain(media, receipt, image, now, segment_size, *, record_schedule=False):
     selected = media.selected()
     valid_receipt(receipt, selected, media.system_id, image)
     require(type(now) is int and now >= selected["timestamp"], "invalid retention clock")
@@ -330,22 +364,36 @@ def retain(media, receipt, image, now, segment_size):
     remaining = media.inventory()
     require(set(remaining) == keep, "retained inventory changed")
     result = prune_wal(media, remaining, segment_size)
+    if record_schedule:
+        atomic_json(media.base / LAST_RETENTION,
+                    retention_observation(selected, media.system_id, segment_size, now))
     return {"retention_ready": True, "base_removed": len(remove), "kept": sorted(keep), **result}
 
 
-def market_reservation(now):
+def market_reservation_observation(now):
     """Use the installed runtime calendar; host Python has no exchange library."""
     from datetime import timedelta
     from sentinel.feed import calendar
     instant = datetime.fromtimestamp(now, timezone.utc)
+    tomorrow = (instant.replace(hour=0, minute=0, second=0, microsecond=0)
+                + timedelta(days=1))
     try:
         opened, closed = calendar.session_window(instant.date())
     except calendar.NonSessionDate:
-        return False
+        return False, int(tomorrow.timestamp())
     except (calendar.CalendarUnavailable, ImportError, ValueError):
-        return None
-    margin = timedelta(hours=1)
-    return opened - margin <= instant < closed + margin
+        return None, None
+    starts = opened - timedelta(hours=1)
+    ends = closed + timedelta(hours=1)
+    if instant < starts:
+        return False, int(min(starts, tomorrow).timestamp())
+    if instant < ends:
+        return True, int(min(ends, tomorrow).timestamp())
+    return False, int(tomorrow.timestamp())
+
+
+def market_reservation(now):
+    return market_reservation_observation(now)[0]
 
 
 def main():
@@ -355,10 +403,16 @@ def main():
     parser.add_argument("--root", default="/backup")
     parser.add_argument("--system-id", required=True)
     parser.add_argument('--market-at', type=int)
+    parser.add_argument('--retention-segment-bytes', type=int)
     parser.add_argument('--timeout-seconds',type=int,default=540)
     args = parser.parse_args()
     if args.market_at is not None and args.action == 'retain':
         parser.error('only base observation accepts a market clock')
+    if args.retention_segment_bytes is not None:
+        size = args.retention_segment_bytes
+        if (args.action != 'observe-current' or args.market_at is None
+                or not 1024 * 1024 <= size <= 1024**3 or size & (size - 1)):
+            parser.error('retention scheduling requires read-only timed observation and valid WAL geometry')
     if not 1 <= args.timeout_seconds <= 540 or (args.action != 'observe-current' and args.timeout_seconds != 540):
         parser.error('only read-only observation accepts a shorter budget')
     if args.timeout_seconds != 540: signal.alarm(args.timeout_seconds)
@@ -376,10 +430,23 @@ def main():
                     raw = sys.stdin.buffer.read(32769)
                     require(len(raw) <= 32768, "oversized retention request")
                     request = decode(raw)
-                    result = retain(media, request["receipt"], request["image"],
-                                    request["now"], request["segment_size"])
+                    boundary = request.get("market_observation_until")
+                    if boundary is not None and (
+                            type(boundary) is not int
+                            or not request["now"] <= datetime.now(timezone.utc).timestamp() < boundary):
+                        result = {"maintenance_deferred": True, "reason": "exchange reservation"}
+                    else:
+                        result = retain(media, request["receipt"], request["image"],
+                                        request["now"], request["segment_size"],
+                                        record_schedule=request.get("record_schedule") is True)
         if args.market_at is not None:
-            result = {'selected': result, 'market_reserved': market_reservation(args.market_at)}
+            selected = result
+            reserved, valid_until = market_reservation_observation(args.market_at)
+            result = {'selected': selected, 'market_reserved': reserved,
+                      'market_observation_until': valid_until}
+            if args.retention_segment_bytes is not None:
+                result['retention_due'] = retention_due(media, selected,
+                    args.retention_segment_bytes, args.market_at)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (Refused, OSError, ValueError, KeyError, TypeError) as exc:

@@ -286,9 +286,8 @@ def test_checkout_jobs_reserve_setup_time_and_retain_bounded_deadlines(workflow_
         assert 30 <= budget <= 60, (workflow_name, job_name, budget)
     else:
         assert budget in {
-            "${{ matrix.lane == 'sentinel-warmup' && 90 || "
+            "${{ (matrix.lane == 'sentinel-warmup' || startsWith(matrix.lane, 'sentinel-general-')) && 90 || "
             "(startsWith(matrix.lane, 'sentinel-rolling-') || "
-            "startsWith(matrix.lane, 'sentinel-general-') || "
             "startsWith(matrix.lane, 'sentinel-current-')) && 60 || 45 }}",
             "${{ github.event_name == 'workflow_dispatch' && 360 || 180 }}",
         }, (workflow_name, job_name, budget)
@@ -319,9 +318,8 @@ def test_large_lanes_have_bounded_setup_margin_and_stream_all_test_evidence():
                               ".github/workflows/sentinel-safety.yml").read_text(encoding="utf-8"))
     job = workflow["jobs"]["parallel-certification"]
     assert job["timeout-minutes"] == (
-        "${{ matrix.lane == 'sentinel-warmup' && 90 || "
+        "${{ (matrix.lane == 'sentinel-warmup' || startsWith(matrix.lane, 'sentinel-general-')) && 90 || "
         "(startsWith(matrix.lane, 'sentinel-rolling-') || "
-        "startsWith(matrix.lane, 'sentinel-general-') || "
         "startsWith(matrix.lane, 'sentinel-current-')) && 60 || 45 }}"
     )
     step = next(step for step in job["steps"]

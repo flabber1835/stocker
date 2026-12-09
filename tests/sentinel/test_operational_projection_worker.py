@@ -68,6 +68,27 @@ def private_exception(prior_failed):
     return published(str(os.getpid()))
 
 
+def scheduled_composition_probe(prior_failed):
+    from unittest.mock import patch
+
+    from sentinel.panel import composition, segment_disclosure, sources
+    from tests.sentinel.test_panel_historical_mirror_schedule import healthy_history_panel
+
+    now = datetime.now(timezone.utc)
+    page = healthy_history_panel(now=now, execute_at=now+timedelta(hours=3))
+    # Drive the actual composition builder's result shape through the real
+    # process protocol with synthetic inputs. No signing files or DB needed.
+    coordinates = ('a'*64, {'SHADOW':'b'*64, 'PAPER':'c'*64})
+    with (patch.object(producer, '_display_coordinates', return_value=(*coordinates, {})),
+          patch.object(producer, '_coordinates', return_value=coordinates),
+          patch.object(sources, 'build_panel', return_value=page),
+          patch.object(segment_disclosure, 'disclose', return_value=page),
+          patch('sentinel.panel.readiness_handoff.compose_candidate', return_value=None),
+          patch('sentinel.panel.composition.scheduled_wait', return_value=not prior_failed),
+          patch('sentinel.panel.composition._write', return_value=now+timedelta(seconds=30))):
+        return composition.collect('private', 'owner', '/private', 'fixture', coherent_display=True)
+
+
 def protocol_probe(filename, prior_failed):
     mode = Path(filename).read_text()
     Path(filename+'.pid').write_text(str(os.getpid()))
@@ -85,6 +106,10 @@ def protocol_probe(filename, prior_failed):
         return {'outcome': 'PUBLISHED', 'valid_until': '2031-01-01T00:00:00'}
     if mode == 'failed_expiry':
         return {**published('ValueError'), 'outcome': 'FAILED'}
+    if mode == 'nonboolean_schedule':
+        return {**published('fixture'), 'scheduled_wait': 'true'}
+    if mode == 'unpublished_schedule':
+        return {'outcome': 'SUPERSEDED', 'scheduled_wait': True}
     return published(str(os.getpid()))
 
 
@@ -164,6 +189,17 @@ def test_hung_call_is_killed_and_reaped_then_next_call_gets_a_fresh_pid():
     assert not alive(next_pid)
 
 
+def test_actual_composition_scheduling_hint_crosses_spawned_worker_protocol():
+    collection = worker.Worker(scheduled_composition_probe)
+    try:
+        for expected in (True, False):
+            value = collection.call(not expected, timeout=20)
+            assert value['outcome'] == 'PUBLISHED'
+            assert value['scheduled_wait'] is expected
+    finally:
+        collection.close()
+
+
 def publish_once_then_hang(expiry, private_argument, _prior_failed):
     assert private_argument == PRIVATE
     global _PUBLICATION_CALLS
@@ -177,12 +213,65 @@ def publish_once_then_hang(expiry, private_argument, _prior_failed):
 class FinitePublisherLoop:
     def __init__(self, turns):
         self.turns = turns
+        self.delays = []
 
     def is_set(self):
         return self.turns == 0
 
-    def wait(self, _delay):
+    def wait(self, delay):
+        self.delays.append(delay)
         self.turns -= 1
+
+
+@pytest.mark.parametrize('proof', ['current', 'expired', 'absent'])
+@pytest.mark.parametrize('prior_failure', [False, True])
+def test_parent_retries_an_exact_scheduled_cutoff_without_recording_a_new_failure(
+        monkeypatch, tmp_path, proof, prior_failure):
+    due = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    checked_at = due + timedelta(milliseconds=1)
+    reports = []
+
+    class PositionClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return checked_at.astimezone(tz) if tz is not None else checked_at
+
+    monkeypatch.setattr(producer, 'datetime', PositionClock)
+    monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'heartbeat')
+    monkeypatch.setattr(producer, '_report_parent_deadline',
+        lambda _, error, expiry: reports.append((error.stage, expiry)) or True)
+
+    def run(_collect, _url, _owner, _state, _instance, failed, **_options):
+        calls.append(failed)
+        if prior_failure and len(calls) == 1:
+            return {'outcome': 'FAILED', 'type': 'CommitUnknown'}
+        if len(calls) == (2 if prior_failure else 1):
+            expired = {'outcome': 'PUBLISHED', 'valid_until': due.isoformat()}
+            if proof != 'absent':
+                bound = checked_at if proof == 'expired' else due + timedelta(seconds=6)
+                expired['scheduled_cutoff_until'] = bound.isoformat()
+            return json.loads(worker._result(expired))
+        assert not producer.HEARTBEAT.exists()
+        return {'outcome': 'PUBLISHED', 'valid_until': (due + timedelta(seconds=30)).isoformat()}
+
+    calls = []
+    stopped = FinitePublisherLoop(3 if prior_failure else 2)
+    publisher = producer.Publisher(PRIVATE, 'fixture-owner', stopped=stopped, runner=run)
+    publisher.run()
+    benign = proof == 'current'
+    assert calls == ([False, True] if prior_failure else [False]) + [not benign]
+    assert reports == ([] if benign else [('PUBLICATION_EXPIRY', due)])
+    assert stopped.delays[-2] == (producer.MIN_REFRESH_SECONDS if benign else producer.POLL_SECONDS)
+    assert producer.HEARTBEAT.exists()
+    assert not publisher.composition_wake.is_set()
+
+
+@pytest.mark.parametrize('offset', [timedelta(0), timedelta(seconds=6, microseconds=1)])
+def test_worker_protocol_refuses_unbounded_scheduled_proof(offset):
+    due = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match='scheduled cutoff refused'):
+        worker._result({'outcome': 'PUBLISHED', 'valid_until': due.isoformat(),
+                        'scheduled_cutoff_until': (due + offset).isoformat()})
 
 
 def assert_parent_deadline_record(monkeypatch, tmp_path, *, preserve=True, expired=False):
@@ -266,8 +355,43 @@ def test_failed_reap_keeps_parent_timeout_and_existing_restart_guard(monkeypatch
     assert blocked.value.reap_outcome == 'UNREAPED'
 
 
+def test_parallel_worker_starts_dispose_one_exited_registry_entry_once(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    start = Barrier(2)
+    disposed = []
+    second_join = Event()
+    joins = []
+
+    def join(timeout):
+        assert timeout == 0
+        joins.append(True)
+        if len(joins) == 1:
+            second_join.wait(.15)
+        else:
+            second_join.set()
+
+    child = SimpleNamespace(is_alive=lambda: False, join=join,
+                            close=lambda: disposed.append(True))
+    monkeypatch.setattr(worker, '_UNREAPED', [child])
+
+    def competing_start():
+        start.wait(timeout=2)
+        worker._require_reaped(started=time.monotonic(), timeout=2)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(competing_start)
+        second = pool.submit(competing_start)
+        first.result(timeout=3)
+        second.result(timeout=3)
+    assert joins == disposed == [True]
+    assert worker._UNREAPED == []
+
+
 @pytest.mark.parametrize('mode', ['oversized', 'unknown', 'nonstring', 'outcome',
-                                  'missing_expiry', 'naive_expiry', 'failed_expiry'])
+                                  'missing_expiry', 'naive_expiry', 'failed_expiry',
+                                  'nonboolean_schedule', 'unpublished_schedule'])
 def test_invalid_child_metadata_refuses_reaps_and_does_not_poison_successor(tmp_path, mode):
     filename = tmp_path/'mode'
     filename.write_text(mode)

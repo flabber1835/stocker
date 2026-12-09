@@ -11,19 +11,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import signal
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import uuid4
 from urllib.parse import urlparse
 
 import httpx
 
-from sentinel import alert_health, supervisor_io
-from sentinel.automation import outbox
+from sentinel import alert_health, alert_wake, supervisor_io
+from sentinel.automation import outbox, parked_wait
 from sentinel.automation.health import (
     ObservationDiagnostic, SchedulerDiagnostic, read_health,
 )
@@ -265,6 +266,33 @@ def _retain_leadership_episode(conn, *, episode, occurrence):
     return retained
 
 
+def _clear_current_leadership_episode(conn, health) -> bool:
+    # The cursor is already locked. Read current leadership through MVCC in
+    # the closing statement, without taking automation writer row locks.
+    cursor = conn.execute(f"""
+        WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now)
+        UPDATE sentinel_alert_health_cursor SET active_identity=NULL WHERE id=1
+        AND EXISTS (
+            SELECT 1 FROM sampled n
+            JOIN sentinel_automation_control c ON c.id=1
+            JOIN sentinel_automation_lease l ON l.id=1 AND l.control_generation=c.generation
+            JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id
+            WHERE c.enabled AND NOT c.kill_switch_engaged AND c.authority_verdict='PASS'
+                AND c.generation=%s AND l.holder_id=%s AND l.fence_token=%s
+                AND n.now>=%s AND n.now<%s
+                AND (CASE WHEN %s THEN ({parked_wait.CURRENT_PROGRESS_SQL})
+                    ELSE n.now<l.expires_at
+                      AND i.heartbeat_at BETWEEN n.now-GREATEST(interval '1 second',
+                          l.expires_at-l.heartbeat_at) AND n.now
+                      AND (right(i.state,9)<>'_CALLBACK'
+                           OR (i.callback_started_at<=n.now AND n.now<i.callback_deadline_at))
+                    END))
+        """, (health.control_generation, health.leader_holder, health.fencing_token,
+              health.database_now, health.parked_until if health.policy_state == 'PARKED'
+              else health.leader_expires_at, health.policy_state == 'PARKED'))
+    return cursor.rowcount == 1
+
+
 def _observe_health_recovery(conn, *, health, maximum_observation_gap_seconds,
                              reset_only=False, observation_interrupted=False):
     raw, _occurrence, cursor_now = _health_cursor(conn)
@@ -278,11 +306,12 @@ def _observe_health_recovery(conn, *, health, maximum_observation_gap_seconds,
             conn.rollback()
         return
     now = health.database_now
-    expires = health.leader_expires_at
+    parked = health.policy_state == 'PARKED'
+    expires = health.parked_until if parked else health.leader_expires_at
     ready = bool(
         not reset_only and not observation_interrupted
         and health.healthy and health.operational_ready
-        and health.policy_state == "LEADER_ACTIVE" and health.leader_active
+        and (parked or (health.policy_state == "LEADER_ACTIVE" and health.leader_active))
         and health.service_heartbeat_fresh and health.leader_holder
         and health.fencing_token is not None
         and isinstance(now, datetime) and now.tzinfo is not None
@@ -303,14 +332,14 @@ def _observe_health_recovery(conn, *, health, maximum_observation_gap_seconds,
         else:
             continuous = False
         if continuous and (now - started).total_seconds() >= _LEADERSHIP_RECOVERY_SECONDS:
-            conn.execute(
-                "UPDATE sentinel_alert_health_cursor SET active_identity=NULL WHERE id=1")
-            conn.commit()
-            return
-        recovery = {
-            "started_at": previous["started_at"] if continuous else now.isoformat(),
-            "last_observed_at": now.isoformat(), "holder": holder, "fence": fence,
-        }
+            if _clear_current_leadership_episode(conn, health):
+                conn.commit()
+                return
+        else:
+            recovery = {
+                "started_at": previous["started_at"] if continuous else now.isoformat(),
+                "last_observed_at": now.isoformat(), "holder": holder, "fence": fence,
+            }
     episode["recovery"] = recovery
     conn.execute(
         "UPDATE sentinel_alert_health_cursor SET active_identity=%s WHERE id=1",
@@ -441,6 +470,24 @@ def _active_incident(health):
                     'AUTHORITY_FAILED', 'AUTHORITY_INVALID', 'BLOCKED'})
 
 
+def _read_dispatch_health(conn):
+    # Preserve the canonical observation's separate stages while admitting
+    # its existing catalog proofs inside native read-only snapshots.
+    from psycopg import Connection, IsolationLevel
+
+    if not isinstance(conn, Connection):
+        return read_health(conn, include_alert_counts=False)
+    prior = conn.isolation_level, conn.read_only
+    try:
+        conn.isolation_level = IsolationLevel.REPEATABLE_READ
+        conn.read_only = True
+        return read_health(conn, include_alert_counts=False)
+    finally:
+        conn.rollback()
+        if not conn.closed:
+            conn.isolation_level, conn.read_only = prior
+
+
 async def run() -> int:
     if os.environ.get('ALPACA_API_KEY') or os.environ.get('ALPACA_SECRET_KEY'):
         raise ValueError('alert sender must not hold broker credentials')
@@ -485,7 +532,7 @@ async def run() -> int:
         return 2
     automation = config_from_env()
     poll = float(os.environ.get("SENTINEL_AUTOMATION_ALERT_POLL_SECONDS", "2"))
-    if poll <= 0 or poll > 60:
+    if not math.isfinite(poll) or poll <= 0 or poll > 60:
         print("REFUSED: SENTINEL_AUTOMATION_ALERT_POLL_SECONDS must be in (0,60]",
               file=sys.stderr)
         return 2
@@ -499,7 +546,8 @@ async def run() -> int:
         "SENTINEL_AUTOMATION_ALERT_MAX_CONSECUTIVE_FAILURES", "3"))
     probe_seconds = float(os.environ.get(
         "SENTINEL_AUTOMATION_ALERT_PROBE_SECONDS", "300"))
-    if maximum_failures < 1 or probe_seconds <= 0 or probe_seconds > 3600:
+    if (maximum_failures < 1 or not math.isfinite(probe_seconds)
+            or probe_seconds <= 0 or probe_seconds > 3600):
         print("REFUSED: alert health/probe bounds are invalid", file=sys.stderr)
         return 2
 
@@ -519,7 +567,12 @@ async def run() -> int:
     database_incident_reported = False
     last_probe_at: float | None = None
     history_repair = outbox.NotificationHistoryRepair(poll_seconds=poll)
-    registered = False
+    maximum_age, _ = alert_health.health_intervals_from_env()
+    heartbeat_interval = max(poll, min(8.0, maximum_age/3))
+    heartbeat_due = 0.0
+    cleanup_due = 0.0
+    conn = None
+    quiet = None
     # A predecessor may have exited after an observation it could not persist.
     # Restart preserves the incident, but begins a fresh recovery interval.
     health_observation_interrupted = True
@@ -546,130 +599,146 @@ async def run() -> int:
                 detail, retryable=True))
             database_incident_reported = True
 
-    while not stopped.is_set():
-        from sentinel.alert_supervisor import progress
-        progress()
-        conn = None
-        result = None
-        health_read_error = None
-        try:
-            # Database failures are isolated to database-backed operations. A
-            # later webhook failure must never enter this classification path.
-            conn = feed_store.connect(config.database_url, connect_timeout=3, statement_timeout_ms=2000)
-            from sentinel.notification_policy import acknowledge_removed_tests
-            acknowledge_removed_tests(conn)
-            if registered:
-                alert_health.heartbeat(conn, dispatcher_id=dispatcher_id)
-            else:
-                alert_health.register(conn, dispatcher_id=dispatcher_id)
-                registered = True
+    def close_connection() -> None:
+        nonlocal conn, quiet, health_observation_interrupted
+        if conn is not None:
+            conn.close()
+            conn = None
+        quiet = None
+        health_observation_interrupted = True
+
+    try:
+        while not stopped.is_set():
+            from sentinel.alert_supervisor import progress
+            progress()
+            result = None
+            health = None
+            health_read_error = None
+            started = time.monotonic()
             try:
-                health = read_health(conn, include_alert_counts=False)
-            except Exception as exc:  # noqa: BLE001
-                # Health projection is independent of committed outbox rows.
-                # Release a failed read transaction before claiming an alert.
-                health_read_error = exc
-                health_observation_interrupted = True
-                try:
+                if conn is None:
+                    conn = feed_store.connect(config.database_url, connect_timeout=3,
+                                              statement_timeout_ms=2000)
+                    alert_health.register(conn, dispatcher_id=dispatcher_id)
+                    heartbeat_due = started + poll
                     conn.rollback()
-                except Exception as rollback_exc:  # noqa: BLE001
-                    raise RuntimeError(
-                        f"health read failed ({type(exc).__name__}: {exc}); "
-                        "rollback failed "
-                        f"({type(rollback_exc).__name__}: {rollback_exc})"
-                    ) from rollback_exc
-        except Exception as exc:  # noqa: BLE001
-            health_observation_interrupted = True
-            report_database_failure(
-                detail=f"{type(exc).__name__}: {exc}")
-            if conn is not None:
-                conn.close()
-            await _sleep_or_stop(stopped, poll)
-            continue
+                elif started >= heartbeat_due:
+                    alert_health.heartbeat(conn, dispatcher_id=dispatcher_id)
+                    heartbeat_due = started + heartbeat_interval
+                    conn.rollback()
+            except Exception as exc:  # noqa: BLE001
+                close_connection()
+                report_database_failure(detail=f"{type(exc).__name__}: {exc}")
+                await _sleep_or_stop(stopped, poll)
+                continue
 
-        try:
-            # Provider GETs belong to execution_collector. A stalled broker
-            # cannot delay dispatch of a previously committed critical alert.
-            result = await outbox.dispatch_once(
-                conn, adapter=adapter, holder_id=holder,
-                claim_seconds=automation.alert_claim_seconds,
-                retry_base_seconds=automation.retry_base_seconds,
-                retry_max_seconds=automation.retry_max_seconds)
-            if result.error:
-                alert_health.record_failure(
-                    conn, dispatcher_id=dispatcher_id, error=result.error,
-                    terminal=result.dead_lettered,
-                    maximum_failures=maximum_failures)
-                _report_transport_failure(AlertTransportFailure(
-                    result.error, retryable=not result.dead_lettered))
-            elif result.newly_delivered:
-                alert_health.record_success(
-                    conn, dispatcher_id=dispatcher_id)
+            try:
+                pulse = alert_wake.sample(conn, cycle_id=quiet.cycle_id if quiet else None)
+                if quiet is not None and quiet.still_quiet(pulse, now=time.monotonic()):
+                    quiet = replace(quiet, last_database_now=pulse.now)
+                else:
+                    quiet = None
+                    try:
+                        health = _read_dispatch_health(conn)
+                    except Exception as exc:  # noqa: BLE001
+                        # Observe independently of already committed alerts.
+                        health_read_error = exc
+                        health_observation_interrupted = True
+                        conn.rollback()
 
-            monotonic_now = time.monotonic()
-            history_repair.run_if_due(conn)
-            if health_read_error is None:
-                _observe_health(
-                    conn, health=health, max_attempts=automation.alert_max_attempts,
-                    maximum_observation_gap_seconds=max(10.0, 2 * poll),
-                    observation_interrupted=health_observation_interrupted,
-                    scheduler_diagnostics=scheduler_diagnostics)
-                health_observation_interrupted = False
-            else:
-                # Report after the outbox attempt so this independent webhook
-                # diagnostic cannot postpone a previously committed alert.
-                report_database_failure(detail=(
-                    f"{type(health_read_error).__name__}: {health_read_error}"))
-            if (health_read_error is None
-                    and webhook_adapter is not None and not web_push_configured
-                    and (last_probe_at is None
-                         or monotonic_now - last_probe_at >= probe_seconds)):
-                probe_bucket = int(time.time() // probe_seconds)
+                # Only the existing fenced claim authorizes delivery. A
+                # missing wake hint retains the ordinary claim path.
+                claim_due = pulse is None or pulse.delivery_due or health_read_error is not None
+                if not claim_due and health is not None:
+                    # A producer may have committed (or a claim may have
+                    # expired) since the sample that preceded health work.
+                    claim_due = alert_wake.delivery_due(conn) is not False
+                if claim_due:
+                    result = await outbox.dispatch_once(
+                        conn, adapter=adapter, holder_id=holder,
+                        claim_seconds=automation.alert_claim_seconds,
+                        retry_base_seconds=automation.retry_base_seconds,
+                        retry_max_seconds=automation.retry_max_seconds)
+                if result is not None and result.error:
+                    alert_health.record_failure(
+                        conn, dispatcher_id=dispatcher_id, error=result.error,
+                        terminal=result.dead_lettered,
+                        maximum_failures=maximum_failures)
+                    _report_transport_failure(AlertTransportFailure(
+                        result.error, retryable=not result.dead_lettered))
+                elif result is not None and result.newly_delivered:
+                    alert_health.record_success(conn, dispatcher_id=dispatcher_id)
+
+                monotonic_now = time.monotonic()
+                if monotonic_now >= cleanup_due:
+                    from sentinel.notification_policy import acknowledge_removed_tests
+                    acknowledge_removed_tests(conn)
+                    cleanup_due = monotonic_now + max(10.0, poll)
+                history_repair.run_if_due(conn)
+                if health is not None:
+                    _observe_health(
+                        conn, health=health, max_attempts=automation.alert_max_attempts,
+                        maximum_observation_gap_seconds=max(10.0, 2 * poll),
+                        observation_interrupted=health_observation_interrupted,
+                        scheduler_diagnostics=scheduler_diagnostics)
+                    health_observation_interrupted = False
+                    conn.rollback()
+                    if pulse is not None and health.operational_ready:
+                        after = alert_wake.sample(conn, cycle_id=health.latest_cycle_id)
+                        quiet = alert_wake.quiet_observation(
+                            pulse, after, health=health, started_at=started, poll=poll)
+                elif health_read_error is not None:
+                    # Report after the outbox attempt so the independent
+                    # diagnostic does not postpone a committed alert.
+                    report_database_failure(detail=(
+                        f"{type(health_read_error).__name__}: {health_read_error}"))
+                if (health_read_error is None
+                        and webhook_adapter is not None and not web_push_configured
+                        and (last_probe_at is None
+                             or monotonic_now - last_probe_at >= probe_seconds)):
+                    probe_bucket = int(time.time() // probe_seconds)
+                    try:
+                        webhook_adapter.deliver_dispatcher_probe(dispatcher_id, probe_bucket)
+                        alert_health.record_success(conn, dispatcher_id=dispatcher_id)
+                    except AlertTransportFailure as exc:
+                        alert_health.record_failure(
+                            conn, dispatcher_id=dispatcher_id, error=str(exc),
+                            terminal=not exc.retryable, maximum_failures=maximum_failures)
+                        _report_transport_failure(exc)
+                    last_probe_at = monotonic_now
+                if health is not None:
+                    database_incident_bucket = None
+                    database_incident_detail = None
+                    database_incident_reported = False
+                conn.rollback()
+            except AlertTransportFailure as exc:
                 try:
-                    webhook_adapter.deliver_dispatcher_probe(
-                        dispatcher_id, probe_bucket)
-                    alert_health.record_success(
-                        conn, dispatcher_id=dispatcher_id)
-                except AlertTransportFailure as exc:
                     alert_health.record_failure(
                         conn, dispatcher_id=dispatcher_id, error=str(exc),
-                        terminal=not exc.retryable,
-                        maximum_failures=maximum_failures)
-                    _report_transport_failure(exc)
-                last_probe_at = monotonic_now
-            if health_read_error is None:
-                database_incident_bucket = None
-                database_incident_detail = None
-                database_incident_reported = False
-        except AlertTransportFailure as exc:
-            if conn is not None:
-                try:
-                    alert_health.record_failure(
-                        conn, dispatcher_id=dispatcher_id, error=str(exc),
-                        terminal=not exc.retryable,
-                        maximum_failures=maximum_failures)
+                        terminal=not exc.retryable, maximum_failures=maximum_failures)
                 except Exception as health_exc:              # noqa: BLE001
                     _report_transport_failure(health_exc)
-            _report_transport_failure(exc)
-            await _sleep_or_stop(stopped, poll)
-            continue
-        except AutomationRefused as exc:
-            conn.rollback()
-            _report_transport_failure(exc)
-            await _sleep_or_stop(stopped, poll)
-            continue
-        except Exception as exc:  # noqa: BLE001
-            # Exceptions from database-backed outbox state remain database
-            # incidents. Transport failures are typed and handled above.
-            report_database_failure(
-                detail=f"{type(exc).__name__}: {exc}")
-            await _sleep_or_stop(stopped, poll)
-            continue
-        finally:
-            if conn is not None:
-                conn.close()
-        if result is None or result.alert is None:
-            await _sleep_or_stop(stopped, poll)
+                close_connection()
+                _report_transport_failure(exc)
+                await _sleep_or_stop(stopped, poll)
+                continue
+            except AutomationRefused as exc:
+                close_connection()
+                _report_transport_failure(exc)
+                await _sleep_or_stop(stopped, poll)
+                continue
+            except Exception as exc:  # noqa: BLE001
+                close_connection()
+                report_database_failure(detail=f"{type(exc).__name__}: {exc}")
+                await _sleep_or_stop(stopped, poll)
+                continue
+            if result is None or result.alert is None:
+                delay = poll
+                if quiet is not None:
+                    delay = min(poll, max(0.0, quiet.observe_by-time.monotonic()))
+                await _sleep_or_stop(stopped, delay)
+    finally:
+        close_connection()
     return 0
 
 

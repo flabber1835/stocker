@@ -201,7 +201,7 @@ def test_resolved_transport_keeps_signed_failure_then_recovery_until_acknowledge
     assert [event['kind'] for event in events]==['FAILED','RECOVERED']
     assert events[0]['details']['conditions']==events[1]['details']['previous']==['automation_step_transport']
     assert events[0]['details']['evidence']['automation_step_transport']['as_of']==INTERRUPTED.isoformat()
-    assert presentation.dashboard_health(replace(resolved,operator_review=recovered))['color']=='amber'
+    assert presentation.dashboard_health(replace(resolved,operator_review=recovered))['color']=='green'
     acknowledged=owner.acknowledge(resolved,conn.info.dsn,recovered.token,actor='private qualification operator')
     assert acknowledged.status=='CLEAN'
     assert presentation.dashboard_health(replace(resolved,operator_review=acknowledged))['color']=='green'

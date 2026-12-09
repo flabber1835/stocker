@@ -98,21 +98,22 @@ def test_suspended_launch_retired_request_and_retry_falsifiers(mutation,kind,exp
     {'Sec-Fetch-Mode':'same-origin','Sec-Fetch-Dest':'document'},
     {'Accept':'text/html,application/xhtml+xml,*/*;q=0.8'},
 ])
-def test_neutral_static_navigation_never_reads_operational_sources(monkeypatch, headers):
+def test_normal_browser_navigation_paints_the_current_document_directly(monkeypatch, headers):
     from fastapi.testclient import TestClient
     app=importlib.import_module('sentinel.panel.app')
-    def forbidden():
-        raise AssertionError('first paint queried operational state')
-    monkeypatch.setattr(app,'_read_panel',forbidden)
+    def current():
+        return model.Panel(rows=[],now=datetime.now(timezone.utc))
+    monkeypatch.setattr(app,'_read_panel',current)
     with TestClient(app.app) as client:
         response=client.get('/',headers=headers)
     assert response.status_code==200
-    assert response.headers['X-Sentinel-Panel-Status']=='CONNECTING'
+    assert response.headers['X-Sentinel-Panel-Status']=='CURRENT'
     assert response.headers['Cache-Control']=='no-store'
-    assert 'data-panel-launch="true"' in response.text
-    assert 'id="operational-state"' not in response.text
-    assert 'localStorage' not in response.text and 'caches.put' not in pwa.SERVICE_WORKER
-    assert '?document=1' in response.text
+    assert 'data-panel-launch="true"' not in response.text
+    assert 'id="operational-state"' in response.text
+    assert 'data-panel-launch="true"' in pwa.LAUNCH_HTML
+    assert 'sentinel.paper.overview.v1' in pwa.LAUNCH_HTML
+    assert 'caches.put' not in pwa.SERVICE_WORKER
 
 
 @pytest.mark.parametrize('path,headers', [

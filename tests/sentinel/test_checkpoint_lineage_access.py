@@ -120,7 +120,7 @@ def test_final_readonly_installer_check_requires_the_access_path(conn, predecess
             exec(program, {})
     refuse(checks.READ_OPERATIONAL_SCHEMA)
     guard = ('    for component in operational_schema.access_path_components():\n'
-             '        assert component.require_schema(c)\n')
+             "        assert getattr(component, 'require_installed', component.require_schema)(c)\n")
     assert checks.READ_OPERATIONAL_SCHEMA.count(guard) == 1
     with pytest.raises(pytest.fail.Exception, match='DID NOT RAISE'):
         refuse(checks.READ_OPERATIONAL_SCHEMA.replace(guard, ''))

@@ -699,6 +699,15 @@ function failRead(read) {
     assertFreshness('refreshing','server negative verdict cannot seed a browser transport failure');
     process.stdout.write('PASS\n'); return;
   }
+  if (input.wake === 'early-timer') {
+    now += 29999;
+    fireDelay(30000);
+    assert.equal(reads.length, 0, 'an early timer keeps the original due time');
+    now += 1;
+    fireDelay(1);
+    assert.equal(reads.length, 1, 'early timer must rearm the refresh');
+    process.stdout.write('PASS\n'); return;
+  }
   if (input.wake.startsWith('ordinary-')) {
     const cycles = input.wake === 'ordinary-healthy' ? 3 : 1;
     for (let cycle = 0; cycle < cycles; cycle++) {

@@ -45,6 +45,7 @@ class RecordingCursor:
     def execute(self, sql, params=None):
         text = str(sql)
         self.conn.executed.append((text, params))
+        text = ' '.join(text.split())
         if "pg_try_advisory_xact_lock_shared" in text:
             self._row = (self.conn.shared_lock_available,)
         elif "pg_try_advisory_xact_lock(" in text:
@@ -63,7 +64,8 @@ class RecordingCursor:
             self._row = (False,)
         elif text.startswith('SELECT to_regclass(%s) IS NOT NULL, to_regprocedure(%s)'):
             self._row = (False, False)  # Neither the notification table nor its guards exist.
-        elif text.startswith('SELECT to_regclass(%s) IS NOT NULL OR EXISTS('):
+        elif text.startswith(('SELECT to_regclass(%s) IS NOT NULL OR EXISTS(',
+                              'SELECT to_regclass(%s) IS NOT NULL OR EXISTS (')):
             self._row = (False,)  # This empty catalog has no orphaned access-path objects.
         else:
             self._row = None

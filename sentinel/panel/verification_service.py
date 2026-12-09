@@ -19,15 +19,16 @@ import uuid
 
 from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 
+from sentinel.automation import boundary_reservation
 from sentinel.panel import authority_reader as financial, model, observer_codec, observer_failure, read_projection
 from sentinel.panel import operational_schema as schema
 from sentinel.panel.verification_monitor import paper_unknown
-from sentinel.panel.verification_health import VERIFIER_HEARTBEAT
+from sentinel.panel.verification_health import (
+    OWNER_POLL_SECONDS, OWNER_RENEWAL_SECONDS, OWNER_SECONDS, VERIFIER_HEARTBEAT,
+)
 
 HEARTBEAT = VERIFIER_HEARTBEAT
 OWNER_LOCK = (1_397_050_964, 1_448_748_626)
-OWNER_SECONDS = 610
-OWNER_POLL_SECONDS = 15
 CLOSE_RESERVATION_LEAD_SECONDS = 90 + OWNER_POLL_SECONDS
 RETRY_SECONDS = 20
 RETRY_POLL_SECONDS = .5
@@ -81,8 +82,17 @@ def _queued_subject(database_url, include_paper, owner_id):
         conn.rollback(); conn.close()
 
 
+def _poll_subject(conn, database_url, include_paper):
+    from sentinel.panel import catalog_proof
+
+    with conn.transaction(force_rollback=True):
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        with catalog_proof.read_frame(conn):
+            return read_projection.subject(conn, database_url, 'PAPER' if include_paper else 'SHADOW')
+
+
 def _observe_shadow(database_url):
-    from sentinel.feed import calendar
+    from sentinel.panel import observer_calendar
     from sentinel.panel import sources
 
     def clock():
@@ -106,8 +116,8 @@ def _observe_shadow(database_url):
                       and row.status == model.OK), None)
         if proof is None:
             return rows, errors, finished
-        start_session = calendar.latest_closed_session(started)
-        end_session = calendar.latest_closed_session(finished)
+        start_session = observer_calendar.latest_closed_session(started)
+        end_session = observer_calendar.latest_closed_session(finished)
         # Outside a crossing the canonical verifier owns the current-session
         # decision. Only a crossing (or its bounded reread) needs this fence.
         if (not repeated and start_session == end_session) or str(proof.session) == end_session:
@@ -174,7 +184,18 @@ def observe(database_url, include_paper, expected_key):
 
 
 def diagnosed_observe(database_url, include_paper, expected_key, *, history_memo=None,
-                     readiness_memo=None, checkpoint_memo=None):
+                     readiness_memo=None, checkpoint_memo=None, exchange_day=None):
+    from sentinel.panel import observer_calendar
+    token = observer_calendar.observer_day.set(exchange_day)
+    try:
+        return _diagnosed_observe(database_url, include_paper, expected_key, history_memo,
+                                 readiness_memo, checkpoint_memo)
+    finally:
+        observer_calendar.observer_day.reset(token)
+
+
+def _diagnosed_observe(database_url, include_paper, expected_key, history_memo,
+                      readiness_memo, checkpoint_memo):
     if not include_paper and (readiness_memo is not None or checkpoint_memo is not None):
         from sentinel.feed.shadow_readiness_memo import current_memo
         from sentinel.shadow_status_material import current_memo as current_checkpoint
@@ -299,16 +320,26 @@ def _renew_owner(conn, owner_id, deadline):
     started = time.monotonic()
     if not started < deadline:
         raise ValueError('verifier ownership expired')
-    row = conn.execute(
-        f'UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL \'610 seconds\' '
-        'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp() '
-        'RETURNING expires_at,clock_timestamp()', (owner_id,)).fetchone()
+    row = conn.execute(f'SELECT expires_at,clock_timestamp() FROM {schema.OWNER} '
+        'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp()', (owner_id,)).fetchone()
     if row is None:
         raise ValueError('verifier ownership lost')
+    write_due = row[0]-row[1] <= timedelta(seconds=OWNER_SECONDS-OWNER_RENEWAL_SECONDS)
+    if write_due:
+        row = conn.execute(
+            f"UPDATE {schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL '{OWNER_SECONDS} seconds' "
+            'WHERE id=1 AND owner_id=%s AND expires_at>clock_timestamp() '
+            'RETURNING expires_at,clock_timestamp()', (owner_id,)).fetchone()
+        if row is None:
+            raise ValueError('verifier ownership lost')
     if not time.monotonic() < deadline:
         conn.rollback()
         raise ValueError('verifier ownership expired during renewal')
     renewed = _owner_deadline(started, row)
+    if not write_due:
+        # An unchanged database expiry may shorten our local deadline. A
+        # repeated observation cannot extend it after a wall-clock correction.
+        renewed = min(renewed, deadline)
     conn.commit()
     if not time.monotonic() < deadline:
         raise ValueError('verifier ownership expired during commit')
@@ -321,147 +352,14 @@ def _require_iteration_time(deadline):
 
 
 def _opening_scan_reserve(conn, now):
-    """Read the current bound cycle's short opening resource reservation."""
-    cycle = conn.execute(
-        "SELECT c.state,c.execution_open_at,c.execute_at,c.execution_close_at,c.next_wake_at,"
-        "c.diagnostic->>'retry_phase' FROM sentinel_automation_cycles c"
-        " JOIN sentinel_automation_control a ON a.id=1 AND a.generation=c.control_generation"
-        " JOIN sentinel_automation_lease l ON l.id=1 AND l.control_generation=a.generation"
-        " AND l.expires_at>clock_timestamp()"
-        " JOIN sentinel_account_binding b ON b.id=1 AND b.deployment_id=c.deployment_id"
-        " AND b.broker=c.broker AND b.broker_account_id=c.broker_account_id"
-        " AND b.takeover_epoch=c.takeover_epoch"
-        " WHERE a.enabled AND NOT a.kill_switch_engaged AND b.broker='alpaca'"
-        " AND b.ownership_state='SENTINEL_OWNED' AND a.authority_verdict='PASS'"
-        " AND c.effective_session=(%s AT TIME ZONE 'America/New_York')::date"
-        " ORDER BY c.created_at DESC,c.cycle_id DESC LIMIT 1", (now,)).fetchone()
-    if cycle is None:
-        return None
-    state, opened, execute, closed, wake, retry = cycle
-    cutoff = min(closed, opened + timedelta(minutes=10))
-    if not opened <= execute < cutoff or not execute - timedelta(seconds=90) <= now < cutoff:
-        return None
-    if (state == 'WAITING_OPEN' and now <= execute + timedelta(seconds=15)
-            or state in {'EXECUTING', 'RECONCILING'}) or (
-            state == 'RETRY_WAIT' and retry == 'RECOVER' and wake is not None
-            and wake <= now + timedelta(seconds=30)):
-        return cutoff
-    return None
+    reservation = boundary_reservation.verifier_open(conn, now)
+    return reservation.deadline if reservation is not None else None
 
 
 def _closing_scan_reserve(conn, now):
-    """Defer optional scans for the exact closing boundary or a live callback."""
-    from sentinel.automation.callback_observation import ENABLED, active_instance
-    row = conn.execute(f"""
-        WITH tick AS MATERIALIZED (
-            SELECT %s::timestamptz AS at, clock_timestamp() AS database_now
-        ), market AS (
-            SELECT at, database_now, (at AT TIME ZONE 'America/New_York')::date AS session
-            FROM tick
-        )
-        SELECT CASE WHEN c.effective_session=market.session THEN 'SETTLED'
-                    WHEN c.state='RETRY_WAIT' AND c.diagnostic->>'retry_phase'='REFRESH'
-                        THEN 'SOURCE_JOB' ELSE 'CALLBACK' END,
-               CASE WHEN c.effective_session=market.session
-                        THEN LEAST(c.execution_close_at+INTERVAL '60 seconds',l.expires_at)
-                    WHEN c.state='RETRY_WAIT' AND c.diagnostic->>'retry_phase'='REFRESH'
-                        THEN LEAST(c.next_wake_at,c.execution_open_at,l.expires_at)
-                    ELSE LEAST(s.callback_deadline_at,c.execution_open_at,l.expires_at) END,
-               c.decision_session,c.prepare_at
-        FROM sentinel_automation_cycles c
-        JOIN sentinel_automation_control a ON a.id=1
-        JOIN sentinel_automation_lease l ON l.id=1 AND l.control_generation=a.generation
-        LEFT JOIN sentinel_automation_service_instances s ON s.instance_id=l.holder_id
-        JOIN sentinel_account_binding b ON b.id=1 AND b.deployment_id=c.deployment_id
-          AND b.broker=c.broker AND b.broker_account_id=c.broker_account_id
-          AND b.takeover_epoch=c.takeover_epoch
-          AND (a.deployment_id,a.broker,a.broker_account_id,a.takeover_epoch)
-              =(b.deployment_id,b.broker,b.broker_account_id,b.takeover_epoch)
-        CROSS JOIN market
-        WHERE {ENABLED}
-          AND l.expires_at>market.database_now AND l.expires_at>market.at
-          AND b.broker='alpaca' AND b.ownership_state='SENTINEL_OWNED'
-          AND (
-              (c.effective_session=market.session AND c.state='SUCCEEDED'
-               AND market.at>=c.execution_close_at-make_interval(secs=>%s)
-               AND market.at<c.execution_close_at+INTERVAL '60 seconds'
-               AND ((a.generation=c.control_generation AND a.certificate_sha256=c.certificate_sha256
-                     AND a.config_sha256=c.config_sha256)
-                    OR (c.control_generation<a.generation AND NOT c.historical_state_only
-                        AND c.failure_code IS NULL AND c.last_clean_reconciliation_id IS NOT NULL
-                        AND c.completed_at BETWEEN c.execute_at AND market.at
-                        AND EXISTS (SELECT 1 FROM sentinel_automation_events current_release
-                            WHERE current_release.generation=a.generation AND current_release.action='KILL_RELEASED'
-                              AND current_release.at>=a.enabled_at
-                              AND current_release.at BETWEEN c.completed_at AND market.at
-                              AND current_release.detail @> jsonb_build_object(
-                                  'deployment_id',a.deployment_id,'broker',a.broker,
-                                  'broker_account_id',a.broker_account_id,'takeover_epoch',a.takeover_epoch,
-                                  'config_sha256',a.config_sha256,'certificate_sha256',a.certificate_sha256))
-                        AND EXISTS (SELECT 1 FROM sentinel_execution_plans p
-                            WHERE p.plan_id=c.plan_id AND p.decision_session=c.decision_session
-                              AND p.effective_session=c.effective_session
-                              AND (p.deployment_id,p.broker,p.broker_account_id,p.takeover_epoch)
-                                  =(c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch))
-                        AND EXISTS (SELECT 1 FROM sentinel_automation_events e
-                            WHERE e.generation=c.control_generation AND e.action='KILL_RELEASED'
-                              AND e.at<=c.completed_at AND e.detail @> jsonb_build_object(
-                                  'deployment_id',c.deployment_id,'broker',c.broker,
-                                  'broker_account_id',c.broker_account_id,'takeover_epoch',c.takeover_epoch,
-                                  'config_sha256',c.config_sha256,'certificate_sha256',c.certificate_sha256)))))
-              OR
-              (a.generation=c.control_generation AND a.certificate_sha256=c.certificate_sha256
-               AND a.config_sha256=c.config_sha256 AND c.decision_session=market.session
-               AND market.at>=c.prepare_at AND market.at<c.execution_open_at
-               AND ((c.state='RETRY_WAIT' AND c.plan_id IS NULL AND c.last_fence_token=l.fence_token
-                     AND c.failure_code IN ('ClosingDataPending','RefreshPublicationPinUnavailable')
-                     AND c.diagnostic->>'retry_phase'='REFRESH' AND c.next_wake_at>market.at)
-                    OR ((c.state IN ('DISCOVERED','REFRESHING_DATA','PREPARING')
-                         OR (c.state='RETRY_WAIT' AND c.plan_id IS NULL
-                             AND c.failure_code='PreflightPublicationPinUnavailable'
-                             AND c.diagnostic->>'retry_phase'='PREFLIGHT_RECOVER'
-                             AND c.next_wake_at<=s.callback_started_at))
-                        AND ({active_instance('market.database_now')})
-                        AND s.callback_started_at<=market.at AND s.callback_deadline_at>market.at)))
-          )
-        ORDER BY (c.state='RETRY_WAIT' AND c.diagnostic->>'retry_phase'='REFRESH'),
-                 c.created_at DESC,c.cycle_id DESC LIMIT 1
-        """, (now, CLOSE_RESERVATION_LEAD_SECONDS)).fetchone()
-    if row is None:
-        return None
-    kind, deadline, session, prepare_at = row
-    if kind == 'SOURCE_JOB':
-        return _source_job_reserve(conn, now, session, prepare_at, deadline)
-    return deadline
-
-
-def _source_job_reserve(conn, now, session, prepare_at, deadline):
-    """Yield optional work only to the current, registered successor's live job."""
-    from sentinel.feed import calendar, rolling_jobs
-    rows = conn.execute("""
-        SELECT j.request,j.request_sha256,j.created_at,LEAST(j.lease_until,j.deadline)
-        FROM sentinel_snapshot_jobs j
-        JOIN sentinel_operational_snapshot_jobs o USING(job_id)
-        JOIN sentinel_snapshot_workers w ON w.job_id=j.job_id AND w.owner=j.owner
-        WHERE j.owner IS NOT NULL AND j.fence>0
-          AND j.state IN ('ACQUIRING','STAGING','VALIDATING','READY')
-          AND j.publication_version IS NULL AND j.created_at BETWEEN %s AND %s
-          AND j.lease_until>GREATEST(%s,clock_timestamp()) AND j.lease_until<=j.deadline
-          AND j.request#>>'{window,sessions,-1}'=%s
-          AND j.request->>'expected_publication_version'=(SELECT max(version)::text
-                FROM sentinel_corpus_publications)
-        LIMIT 2""", (prepare_at, now, now, str(session))).fetchall()
-    if len(rows) != 1:
-        return None
-    raw, sha, created, job_deadline = rows[0]
-    try:
-        request = rolling_jobs.PreparationRequest.model_validate(raw)
-        if (request.request_sha256 == sha and request.window.end == session
-                and calendar.session_window(session.isoformat())[1] <= created):
-            return min(deadline, job_deadline)
-    except (TypeError, ValueError):
-        pass
-    return None
+    reservation = boundary_reservation.verifier_close(
+        conn, now, lead_seconds=CLOSE_RESERVATION_LEAD_SECONDS)
+    return reservation.deadline if reservation is not None else None
 
 
 def _renew_completed_paper_subject(conn, reader, database_url, owner_id, previous, deadline,
@@ -737,7 +635,7 @@ def run(*, stopped=None):
         if not conn.execute('SELECT pg_try_advisory_lock(%s,%s)',OWNER_LOCK).fetchone()[0]:
             raise ValueError('another verifier owns operational projections')
         started = time.monotonic()
-        claimed = conn.execute(f'INSERT INTO {schema.OWNER} VALUES (1,%s,clock_timestamp()+INTERVAL \'610 seconds\') '
+        claimed = conn.execute(f'INSERT INTO {schema.OWNER} VALUES (1,%s,clock_timestamp()+INTERVAL \'{OWNER_SECONDS} seconds\') '
             'ON CONFLICT (id) DO UPDATE SET owner_id=EXCLUDED.owner_id,expires_at=EXCLUDED.expires_at '
             'RETURNING expires_at,clock_timestamp()', (owner_id,)).fetchone()
         conn.commit()
@@ -748,22 +646,28 @@ def run(*, stopped=None):
                     and time.monotonic() < owner['deadline'])
         from functools import partial
         from sentinel import supervisor_io
-        from sentinel.feed.shadow_readiness_memo import ReadinessMemo
+        from sentinel.panel.price_scrub import VerifierReadinessMemo
         from sentinel.panel.mirror_history import ClassificationMemo
+        from sentinel.panel.observer_calendar import ObserverDay
         try:
-            paper_observer = partial(diagnosed_observe, history_memo=ClassificationMemo())
+            exchange_day = ObserverDay()
         except (OSError, MemoryError):
-            paper_observer = diagnosed_observe
+            exchange_day = None
+        finite_observer = partial(diagnosed_observe, exchange_day=exchange_day)
+        try:
+            paper_observer = partial(finite_observer, history_memo=ClassificationMemo())
+        except (OSError, MemoryError):
+            paper_observer = finite_observer
         try:
             from sentinel.shadow_status_material import StatusMaterialMemo
-            shadow_observer = partial(diagnosed_observe, readiness_memo=ReadinessMemo(),
+            shadow_observer = partial(finite_observer, readiness_memo=VerifierReadinessMemo(),
                                       checkpoint_memo=StatusMaterialMemo())
         except (OSError, MemoryError):
-            shadow_observer = diagnosed_observe
+            shadow_observer = finite_observer
         observer_slot = _ObserverSlot()
         supervise = partial(supervisor_io.run, cancelled=stopped.is_set, unreaped=[],
                             memory_events='/sys/fs/cgroup/memory.events.local')
-        readers = {scope:financial.Reader(evidence_reader=read_projection.subject_for,
+        readers = {scope:financial.Reader(evidence_reader=partial(_poll_subject, conn),
             runner=supervise,
             observer=paper_observer if scope == 'PAPER' else shadow_observer,
             expected_keys=read_projection.PAPER_KEYS if scope == 'PAPER' else read_projection.SHADOW_KEYS,

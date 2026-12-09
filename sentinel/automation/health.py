@@ -10,7 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from sentinel.automation import health_control, store
+from sentinel.authority.verdict_timing import FRESHNESS
+from sentinel.automation import cycle_selection, health_control, parked_wait, store
 from sentinel.automation.model import AutomationRefused, MissingAutomationState, ProtectedDayWait
 from sentinel.execution import journal
 from sentinel.execution.identity import ALPACA_LIVE_BROKER
@@ -111,6 +112,8 @@ class AutomationHealth(BaseModel):
     leader_heartbeat_at: datetime | None = None
     leader_expires_at: datetime | None = None
     leader_active: bool = False
+    parked_until: datetime | None = None
+    wake_pending_until: datetime | None = None
     latest_cycle_id: str | None = None
     latest_cycle_state: str | None = None
     next_wake_at: datetime | None = None
@@ -221,6 +224,7 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
         # Slow integrity/history work precedes this one temporal observation.
         # The lease, its exact holder and their clock must share an MVCC snapshot.
         columns = ",".join("c." + name for name in store._CONTROL_COLUMNS.split(","))
+        waking = parked_wait.scheduled_wake_sql(pending_age='%s', parked_age='%s', authority_age='%s')
         cur.execute(
             "WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now) "
             f"SELECT {columns},l.holder_id,l.fence_token,l.heartbeat_at,l.expires_at,"
@@ -234,7 +238,9 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
             "  AND (certificate.expires_at > n.now"
             "       OR certificate.claims->>'authorization_mode'='PAPER_OBSERVATION_ONLY')"
             "  AND cr.certificate_sha256 IS NULL AND kr.key_id IS NULL),"
-            " certificate.claims,certificate.expires_at,n.now"
+            " certificate.claims,certificate.expires_at,n.now,"
+            f" CASE WHEN ({parked_wait.CURRENT_PROGRESS_SQL}) THEN i.next_wake_at END,"
+            f" CASE WHEN certificate.not_before<=n.now AND ({waking}) THEN i.next_wake_at END"
             " FROM sampled n LEFT JOIN sentinel_automation_control c ON c.id=1"
             " LEFT JOIN sentinel_automation_lease l ON l.id=1"
             " LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id"
@@ -246,10 +252,8 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
             " 'latest_failure_at',diagnostic->'latest_failure_at',"
             " 'exception_fingerprint',diagnostic->'exception_fingerprint',"
             " 'terminal_reason',diagnostic->'terminal_reason') AS diagnostic"
-            " FROM sentinel_automation_cycles cycle WHERE cycle.control_generation=c.generation"
-            " OR EXISTS (SELECT 1 FROM sentinel_automation_cycle_events e"
-            " WHERE e.cycle_id=cycle.cycle_id AND e.control_generation=c.generation)"
-            " ORDER BY decision_session DESC,created_at DESC LIMIT 1) x ON TRUE"
+            " FROM sentinel_automation_cycles cycle WHERE cycle.cycle_id=("
+            f"{cycle_selection.LATEST_ID_SQL.format(generation='c.generation')})) x ON TRUE"
             " LEFT JOIN sentinel_execution_authority_state a ON a.id=1"
             " LEFT JOIN sentinel_signed_execution_certificates certificate"
             " ON certificate.certificate_sha256=a.active_certificate_sha256"
@@ -257,7 +261,9 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
             " ON lifecycle.certificate_sha256=a.active_certificate_sha256"
             " LEFT JOIN sentinel_execution_certificate_revocations cr"
             " ON cr.certificate_sha256=a.active_certificate_sha256"
-            " LEFT JOIN sentinel_execution_key_revocations kr ON kr.key_id=certificate.key_id")
+            " LEFT JOIN sentinel_execution_key_revocations kr ON kr.key_id=certificate.key_id",
+            (timedelta(seconds=parked_wait.OBSERVATION_SECONDS),
+             timedelta(seconds=parked_wait.MAX_PROGRESS_AGE_SECONDS), FRESHNESS))
         temporal = cur.fetchone()
     conn.rollback()
     if temporal is None or temporal[0] is None or temporal[18] is None:
@@ -278,6 +284,7 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
     cycle = temporal[27:35] if temporal[27] is not None else None
     authority_row = temporal[35:39]
     database_now = temporal[39]
+    parked_due, waking_due = temporal[40:42]
     active = bool(holder is not None and lease_generation == control.generation
                   and expires is not None and expires > database_now)
     authority_current = bool(
@@ -329,7 +336,14 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
     lease_window_seconds = (
         max(1.0, (expires - heartbeat).total_seconds())
         if heartbeat is not None and expires is not None else 1.0)
-    service_heartbeat_fresh = bool(
+    parked_until = (parked_wait.progress_expiry(instance[1], parked_due)
+                    if parked_due is not None and instance is not None else None)
+    waking_until = None
+    if waking_due is not None and authority_current:
+        waking_until = parked_wait.wake_pending_expiry(instance[1], waking_due,
+            control.authority_checked_at, None if claims.get('authorization_mode') == 'PAPER_OBSERVATION_ONLY'
+            else authority_expires_at)
+    service_heartbeat_fresh = parked_until is not None or bool(
         active and instance is not None and holder is not None
         and instance[0] == holder and instance[1] is not None
         and 0 <= (database_now - instance[1]).total_seconds()
@@ -381,6 +395,10 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
         policy = "SCHEDULER_OVERDUE"
     elif active:
         policy = "LEADER_ACTIVE"
+    elif parked_until is not None:
+        policy = "PARKED"
+    elif waking_until is not None:
+        policy = "WAKING"
     else:
         policy = "WAITING_FOR_LEADER"
     scheduler_diagnostic = None
@@ -431,7 +449,7 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
         operational_ready=(
             control.enabled and not control.kill_switch_engaged
             and control.authority_verdict == "PASS" and authority_current
-            and bool(active) and service_heartbeat_fresh
+            and (bool(active) or parked_until is not None) and service_heartbeat_fresh
             and not blocked and not scheduler_overdue and not resting_wait_expired),
         policy_state=policy,
         enabled=control.enabled,
@@ -462,6 +480,8 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
         leader_heartbeat_at=heartbeat,
         leader_expires_at=expires,
         leader_active=bool(active),
+        parked_until=parked_until,
+        wake_pending_until=waking_until if policy == 'WAKING' else None,
         latest_cycle_id=cycle[0] if cycle else None,
         latest_cycle_state=cycle[1] if cycle else None,
         next_wake_at=cycle[2] if cycle else None,

@@ -7,6 +7,8 @@ from pathlib import Path
 def predecessor(module, raw):
     # Reconstruct the verified pre-opening source for the older architecture
     # checks, including their original guard-removal tests.
+    raw = deferred_valuation_predecessor(module, raw)
+    raw = parked_valuation_predecessor(module, raw)
     raw = idle_read_catalog_predecessor(module, raw)
     raw = cash_scheduler_predecessor(module, raw)
     raw = _before_reviewed_changes(module, raw, 'alpaca-evidence-predecessor.json',
@@ -39,6 +41,59 @@ def predecessor(module, raw):
     return before
 
 
+_PARKED_VALUATION_SOURCE = {
+    'operational_schema.py': (
+        '85a485f37cfa30e5e256b85329d1cfd9e46259a744b220e2608db4f1a6cec9c6',
+        'ac6e1bb2ae362fc4a312338edfedfb1e58489fe3a5a89988eb2b3123d9ea1bac',
+    ),
+    'operational_catalog.py': (
+        '349e9119c3c3dc4eb45583726043c367fcb68aa0ea4ea2027443466f1422cd2a',
+        'd2253323ea0965cfb9066244038fa10ff589f716bd61cca6e6e77398cc81143f',
+    ),
+    'operational-catalog-v1.json': (
+        '99af452be05610f585fed6797ed264c61d6a11237b20e50e6be7126e9dfd5dd3',
+        'efda3017d7023cec1734725e58c38480fc1d2576c5b9744ed8337d3dba5f1255',
+    ),
+}
+
+
+def deferred_valuation_predecessor(module, raw):
+    """Recover the exact deployed immediate-trigger source from its successor."""
+    if module == 'operational-catalog-v1.json':
+        assert hashlib.sha256(raw).hexdigest() == (
+            '79a7f71711b16b5c03e5128d24eb9be4babc0bce32fde767b24b0320564119c1'
+        ), 'unreviewed opening source: deferred valuation catalog'
+        value = json.loads(raw)
+        del value['components']['sentinel.panel.parked_valuation/deferred']
+        before = (json.dumps(value, sort_keys=True, separators=(',', ':'))+'\n').encode('ascii')
+        assert hashlib.sha256(before).hexdigest() == _PARKED_VALUATION_SOURCE[module][0]
+        return before
+    return _before_reviewed_changes(module, raw, 'deferred-valuation-predecessor.json',
+        '3fa1fbbe6e96755c57820eecf793ae476bff5ad27feb5b051f630c57e44d1e4c',
+        '3eb0452900805ad2857f158dbe74ff10f09cf421')
+
+
+def parked_valuation_predecessor(module, raw):
+    """Recover only the exact schema and catalog before the valuation migration."""
+    if module not in _PARKED_VALUATION_SOURCE:
+        return raw
+    successor, predecessor = _PARKED_VALUATION_SOURCE[module]
+    assert hashlib.sha256(raw).hexdigest() == successor, 'unreviewed opening source: parked valuation'
+    if module == 'operational_schema.py':
+        raw = raw.replace(b",\n                          'sentinel.panel.parked_valuation')", b')', 1)
+    elif module == 'operational_catalog.py':
+        catalog_successor, catalog_predecessor = _PARKED_VALUATION_SOURCE['operational-catalog-v1.json']
+        raw = raw.replace(catalog_successor.encode('ascii'), catalog_predecessor.encode('ascii'), 1)
+        raw = raw.replace(b'        from sentinel.panel import parked_valuation\n'
+                          b'        actual = parked_valuation.original_catalog(conn, actual, expected)\n', b'', 1)
+    else:
+        catalog = json.loads(raw)
+        del catalog['components']['sentinel.panel.parked_valuation']
+        raw = (json.dumps(catalog, sort_keys=True, separators=(',', ':'))+'\n').encode('ascii')
+    assert hashlib.sha256(raw).hexdigest() == predecessor, 'parked valuation predecessor differs'
+    return raw
+
+
 def idle_read_catalog_predecessor(module, raw):
     """Undo only the reviewed wrapper; all historical catalog pins stay fixed."""
     if (module != 'operational_catalog.py' or hashlib.sha256(raw).hexdigest()
@@ -56,6 +111,20 @@ def idle_read_catalog_predecessor(module, raw):
 
 def idle_read_physical_predecessor(path, raw):
     """Reverse the exact idle adapter witness before older witness overlays."""
+    if (path == 'sentinel/physical_read_source_basis.py' and hashlib.sha256(raw).hexdigest()
+            == '1333f3d0dff110d22167e10c64737f57d4be1a3f97c0dedfa71d67a4047d91b6'):
+        new = b'PORTAL_RESERVATION_SHA256'
+        declaration, = (line for line in raw.splitlines(keepends=True) if line.startswith(new+b' = '))
+        raw = raw.replace(declaration, b'', 1)
+        raw = raw.replace(b'observed in {PORTAL_STORE_SUCCESSOR_SHA256, PORTAL_RESERVATION_SHA256}',
+                          b'observed == PORTAL_STORE_SUCCESSOR_SHA256', 1)
+        raw = raw.replace(b'actual in {\n                    PORTAL_STORE_SUCCESSOR_SHA256, PORTAL_RESERVATION_SHA256}',
+                          b'actual == PORTAL_STORE_SUCCESSOR_SHA256', 1)
+        pin, = (line for line in raw.splitlines(keepends=True) if line.startswith(b'PROFILE_SHA256 = '))
+        raw = raw.replace(pin,
+            b"PROFILE_SHA256 = '1bd1d8e9077777426cbadb5e69940c08ff0c753b12d28b9ab92b751d57bf632c'\n", 1)
+        assert hashlib.sha256(raw).hexdigest() == (
+            '841d1a633461de8ace9af35396c07365e3f4ced14469afa70496707182d6912c')
     if (path != 'sentinel/physical_read_source_basis.py' or hashlib.sha256(raw).hexdigest()
             != '841d1a633461de8ace9af35396c07365e3f4ced14469afa70496707182d6912c'):
         return raw

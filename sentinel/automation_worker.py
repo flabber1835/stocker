@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sentinel import opening_stage_log, schema
-from sentinel.automation import store as automation_store
+from sentinel.automation import parked_wait, store as automation_store
 from sentinel.automation_recovery import ProductionAutomation, config_from_env
 from sentinel.config import SentinelConfig
 from sentinel.feed import store as feed_store
@@ -32,26 +32,30 @@ async def _wait_until_lease_is_acquirable(
                 cur.execute(
                     "SELECT l.holder_id,l.control_generation,l.expires_at,"
                     " c.generation,c.enabled,c.kill_switch_engaged,"
-                    " clock_timestamp() FROM sentinel_automation_lease l "
-                    "JOIN sentinel_automation_control c ON c.id=1 WHERE l.id=1")
+                    " n.now,"
+                    f" ({parked_wait.CURRENT_PROGRESS_SQL}) FROM sentinel_automation_lease l "
+                    " JOIN sentinel_automation_control c ON c.id=1 "
+                    " CROSS JOIN (SELECT clock_timestamp() AS now) n "
+                    " LEFT JOIN sentinel_automation_service_instances i ON i.instance_id=l.holder_id "
+                    " WHERE l.id=1")
                 row = cur.fetchone()
             conn.rollback()
             if row is None:
                 return
             (leader, lease_generation, expires_at, control_generation,
-             enabled, killed, database_now) = row
+             enabled, killed, database_now, parked) = row
             other_live = bool(
                 enabled and not killed and leader is not None
                 and leader != holder_id
                 and lease_generation == control_generation
-                and expires_at is not None and expires_at > database_now)
+                and ((expires_at is not None and expires_at > database_now) or parked))
             if not other_live:
                 return
             wake = database_now + timedelta(seconds=heartbeat_seconds)
             automation_store.register_instance(
                 conn, instance_id=holder_id, state="STANDBY",
                 next_wake_at=wake,
-                last_error=f"live leader is {leader}")
+                last_error=f"scheduler owner is {leader}")
         finally:
             conn.close()
         try:
@@ -103,7 +107,8 @@ async def _run() -> int:
             runtime.connect, stop=stop,
             clock=lambda: datetime.now(ZoneInfo("UTC")),
             sleep=asyncio.sleep, alert_wake=None,
-            control_wake=runtime.bounded_control_wake)
+            control_wake=runtime.bounded_control_wake,
+            park_verified_waits=True, release_verified_lease=True)
     finally:
         try:
             runtime._stop_idle_authority_observer()

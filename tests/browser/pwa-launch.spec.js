@@ -4,7 +4,7 @@ const http=require('node:http');
 const assert=require('node:assert/strict');
 const {panelAssets,servePanelAsset}=require('./panel-assets.cjs');
 
-async function fixture(request,{workerOnly=false,legacyWorker=false,partial=false,externalStyle=false}={}) {
+async function fixture(request,{workerOnly=false,legacyWorker=false,partial=false,externalStyle=false,preview=false}={}) {
   let source=await (await request.get('/service-worker.js')).text();
   const match=source.match(/^const LAUNCH_DOCUMENT = (.+);$/m);
   expect(match,'shipped worker must expose only its static launch document').not.toBeNull();
@@ -15,6 +15,10 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
     expect(source).not.toBe(current);
   }
   let template=await (await request.get('/?document=1')).text();
+  if(preview) {
+    template=template.replace(/(<div id="portfolio-overview"><main\b[^>]*>)/,
+      '$1<section class="overview-card" data-current="true" data-reopen-kind="account"><h2>Recorded paper account</h2><div class="account-stats"><div><span>Cash</span><strong>$321.00</strong></div></div><p data-reopen-date>Account snapshot: test date</p></section>');
+  }
   if(externalStyle) {
     const inline=/<style id="dashboard-stylesheet" data-source-href="([^"]+)">[\s\S]*?<\/style>/;
     expect(template).toMatch(inline);
@@ -62,6 +66,14 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
   server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   return {url:`http://127.0.0.1:${server.address().port}/`,requests,
+    hold(){held=true;},
+    waiting(){return pending.size;},
+    interrupt(){
+      for(const response of pending) {
+        response.writeHead(200,{'Content-Type':'text/html','X-Sentinel-Panel-Status':'CURRENT','Content-Length':'65536'});
+        response.write('<!doctype html>',()=>response.destroy());
+      }
+    },
     release(){held=false;for(const response of pending) current(response);pending.clear();},
     async close(){for(const response of pending)response.destroy();
       const stopped=new Promise(resolve=>server.close(resolve));
@@ -70,6 +82,51 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
 
 test.describe('First document before current evidence',()=>{
   test.use({serviceWorkers:'block'});
+  test('independent account refresh and verified plan retirement survive a browser reopen',async({page,request})=>{
+    const source=await (await request.get('/?document=1')).text();
+    const script=source.slice(source.indexOf('function rememberOverview()'),source.indexOf('function rememberOverview()')+10000)
+      .split('\n}')[0]+'\n}';
+    const fixture='http://127.0.0.1:18947/';
+    await page.route(fixture, route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+    await page.goto(fixture);
+    const result=await page.evaluate(source=>{
+      const save=new Function(source+';rememberOverview();');
+      const key='sentinel.paper.overview.v1';
+      document.body.innerHTML='<div id="portfolio-overview"><main data-reopen-scope="bound" data-reopen-plan-absent="false">'+
+        '<section data-reopen-kind="plan" data-current="true" data-reopen-title="Saved paper plan"><h2>Next trading plan</h2>'+
+        '<p data-reopen-date>Trading session Dec 9 · Saved Dec 8</p><div class="plan-leg-main"><b>AAA</b><b>Buy</b><b>1 share</b></div>'+
+        '<details>Private client and broker IDs</details><strong id="market-open-countdown">Market open in 5 minutes</strong></section>'+
+        '<section data-reopen-kind="account" data-current="true"><h2>Recorded paper account</h2><p>Cash last checked: old</p>'+
+        '<p data-reopen-date>Account snapshot: Dec 8</p><div class="account-stats"><div><span>Cash</span><strong>$321</strong></div></div></section></main></div>';
+      const body=document.body.dataset, main=document.querySelector('main');
+      const plan=document.querySelector('[data-reopen-kind="plan"]'), cash=document.querySelector('.account-stats strong');
+      body.refreshPending='false'; body.observationCurrent='true';
+      const write=seconds=>{
+        body.generatedAt=new Date(Date.UTC(2031,3,21,12,0,seconds)).toISOString();
+        save(); return JSON.parse(localStorage.getItem(key));
+      };
+      const first=write(0);
+      body.observationCurrent='false'; plan.dataset.current='false'; cash.textContent='$450';
+      const partial=write(2);
+      body.refreshPending='true'; main.dataset.reopenPlanAbsent='true';
+      const expired=write(3);
+      body.refreshPending='false';
+      const absent=write(4);
+      main.dataset.reopenPlanAbsent='false'; plan.dataset.current='true';
+      const late=write(1);
+      plan.querySelector('[data-reopen-date]').textContent='Trading session Dec 10 · Saved Dec 9';
+      const successor=write(6);
+      return {first,partial,expired,absent,late,successor};
+    },script);
+    expect(result.first.cards.flat().join(' ')).toContain('AAA Buy 1 share');
+    expect(result.first.cards.flat().join(' ')).not.toMatch(/Private client|Market open in|Cash last checked/);
+    expect(result.partial.cards[0]).toEqual(result.first.cards[0]);
+    expect(result.partial.cards[1]).toContain('Cash $450');
+    expect(result.expired).toEqual(result.partial);
+    expect(result.absent.keys).toEqual(['account']);
+    expect(result.late).toEqual(result.absent);
+    expect(result.successor.cards[0]).toContain('Trading session Dec 10 · Saved Dec 9');
+  });
   async function firstStyledDocument(page,request,{externalStyle=false,failed=false}={}) {
     const f=await fixture(request,{externalStyle});
     let cssRequests=0,releaseCSS;
@@ -178,6 +235,35 @@ test.describe('First document before current evidence',()=>{
 test.describe('Installed worker launch',()=>{
   test.skip(({browserName})=>browserName!=='chromium');
   test.use({serviceWorkers:'allow'});
+  test('saved overview survives stalled, interrupted and offline reopen until fresh data arrives',async({context,page,request})=>{
+    const f=await fixture(request,{workerOnly:true,preview:true});
+    try {
+      await page.goto(f.url+'install');
+      await expect.poll(()=>page.evaluate(()=>Boolean(navigator.serviceWorker.controller))).toBe(true);
+      await page.goto(f.url);
+      await expect(page.locator('#launch-stamp')).toContainText('first verified update');
+      await expect(page.locator('#launch-overview h2')).toHaveCount(2);
+      f.release();
+      await expect.poll(()=>page.evaluate(()=>localStorage.getItem('sentinel.paper.overview.v1'))).toContain('$321.00');
+      f.hold();
+      await page.reload({waitUntil:'domcontentloaded'});
+      await expect(page.locator('#launch-overview')).toContainText('Cash $321.00');
+      await expect(page.locator('#launch-stamp')).toContainText('Last known · Last updated');
+      await expect(page.locator('#operational-state')).toHaveCount(0);
+      await expect.poll(()=>f.waiting()).toBeGreaterThan(0);
+      f.interrupt();
+      await expect(page.locator('#launch-status')).toContainText('CONNECTION DELAYED');
+      await expect(page.locator('#launch-overview')).toContainText('$321.00');
+      await context.setOffline(true);
+      await page.reload({waitUntil:'domcontentloaded'});
+      await expect(page.locator('#launch-status')).toContainText('OFFLINE');
+      await expect(page.locator('#launch-overview')).toContainText('Account snapshot: test date');
+      f.release();
+      await context.setOffline(false);
+      await expect(page.locator('#operational-state')).toBeVisible();
+      await expect(page.locator('#launch-overview')).toHaveCount(0);
+    } finally {await context.setOffline(false);f.release();await page.goto('about:blank');await f.close();}
+  });
   test('a previous network-first worker also receives the fast server launch document',async({page,request})=>{
     const f=await fixture(request,{legacyWorker:true});
     try {

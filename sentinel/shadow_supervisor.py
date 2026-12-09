@@ -10,13 +10,17 @@ until its durable checkpoints converge.
 """
 from __future__ import annotations
 
+import sys
+if __name__ == '__main__' and sys.argv[1:] == ['--health']:
+    from sentinel.supervisor_health import probe
+    raise SystemExit(probe('/tmp/sentinel-shadow-health.sock'))
+
 import argparse
 import hashlib
 import json
 import os
 import signal
 import subprocess
-import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -58,6 +62,9 @@ RETENTION_CHILD_SECONDS = 7.0
 RETENTION_REAP_SECONDS = 2.0
 RETENTION_SPACING_SECONDS = 30.0
 _UNCHANGED_PROOF_SECONDS = 600
+_QUIET_MAINTENANCE_SECONDS = 3600
+_IDLE_HEARTBEAT_SECONDS = 12.0
+_BACKUP_WAIT_HEARTBEAT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,42 @@ def _observe_schedule(config, stopping):
         return None
 
 
+def _source_retry_delay(database_url, session, close_at):
+    from sentinel.feed import store
+
+    with store.connect(database_url, connect_timeout=1, statement_timeout_ms=500) as conn:
+        conn.execute('SET TRANSACTION READ ONLY')
+        row = conn.execute("""
+            WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now),
+                 current_publication AS MATERIALIZED (
+                     SELECT version FROM sentinel_corpus_publications ORDER BY version DESC LIMIT 1
+                 )
+            SELECT EXTRACT(EPOCH FROM (min(j.next_retry) - sampled.now))
+            FROM sampled CROSS JOIN current_publication p
+            JOIN sentinel_snapshot_jobs j ON j.request->>'expected_publication_version'=p.version::text
+            JOIN sentinel_operational_snapshot_jobs o USING (job_id)
+            WHERE j.request #>> '{window,sessions,-1}'=%s
+              AND j.created_at>=%s AND j.created_at<=sampled.now
+              AND j.state IN ('WAIT_SOURCE','RETRY_WAIT','INTERRUPTED')
+              AND j.owner IS NULL AND j.lease_until IS NULL
+              AND j.updated_at<=j.next_retry
+              AND j.deadline>GREATEST(j.next_retry,sampled.now)
+            GROUP BY sampled.now
+        """, (session, close_at)).fetchone()
+    return max(0.0, float(row[0])) if row is not None and row[0] is not None else None
+
+
+def _source_retry_deadline(config, worker_started_at, stopping):
+    try:
+        session = observation_timing.latest_acquirable_session(worker_started_at)
+        close_at = observation_timing.acquisition_not_before(session)
+        delay = supervisor_io.run(_source_retry_delay, config.database_url, str(session), close_at,
+                                 timeout=2, cancelled=stopping)
+    except (calendar.CalendarUnavailable, calendar.NonSessionDate, OSError, RuntimeError, ValueError):
+        return None
+    return time.monotonic() + max(1.0, delay) if delay is not None else None
+
+
 def _earned_schedule(before, measured, *, started, started_at):
     if before is None or measured is None or before[0] != measured[0]:
         return None
@@ -107,15 +150,15 @@ def _idle_retention(database_url, prior_witness):
 
     def work():
         if _latch_exists():
-            return False, None
+            return False, None, 1
         proof = retention.IdleCheckpointProof(prior_witness)
         keep = retention.idle_pass(database_url, checkpoint_proof=proof)
-        return keep, proof.witness if keep else None
+        return keep, proof.witness if keep else None, proof.spacing_units()
 
     # Hold the same admission lock used to request and acknowledge a drain.
     # An idle acknowledgement must cover this separate bounded child as well.
     return shadow_drain.arm_or_drain(LATCH_FILE.parent, database_url,
-                                     _STATUS_INCARNATION, work) or (False, None)
+                                     _STATUS_INCARNATION, work) or (False, None, 1)
 
 
 class _IdleRetention:
@@ -128,8 +171,9 @@ class _IdleRetention:
         self.witness = None
 
     def __call__(self):
+        spacing = 1
         try:
-            keep, self.witness = supervisor_io.run(_idle_retention, self.database_url,
+            keep, self.witness, spacing = supervisor_io.run(_idle_retention, self.database_url,
                 self.witness, timeout=RETENTION_CHILD_SECONDS, cancelled=self.stopping)
             return keep
         except Exception as exc:
@@ -138,7 +182,7 @@ class _IdleRetention:
                                  + type(exc).__name__)
             return False
         finally:
-            self.ready_at = time.monotonic() + RETENTION_SPACING_SECONDS
+            self.ready_at = time.monotonic() + RETENTION_SPACING_SECONDS * spacing
 
 
 def _poll_after_worker(*, deadline, close_at, stopping, heartbeat, backup_completed=None,
@@ -150,11 +194,17 @@ def _poll_after_worker(*, deadline, close_at, stopping, heartbeat, backup_comple
         return budget
 
     probe_at = time.monotonic() + BUSY_PROBE_SECONDS
+    heartbeat_at = time.monotonic()
     while not stopping():
         budget = remaining()
         if budget <= 0:
             return
-        heartbeat()
+        tick = time.monotonic()
+        if tick >= heartbeat_at:
+            cadence = (_IDLE_HEARTBEAT_SECONDS if backup_completed is None
+                       else _BACKUP_WAIT_HEARTBEAT_SECONDS)
+            heartbeat_at = tick + cadence
+            heartbeat()
         if stopping():
             return
         if backup_completed is not None and time.monotonic() >= probe_at:
@@ -182,30 +232,52 @@ def _wait_for_next_attempt(poll, hint, config):
     checked_at, checked_tick = shadow_budget.now(), time.monotonic()
     limit = hint.deadline
     interval = config.poll_seconds
-    reserved = False
+    deferred = False
     while True:
         _poll_after_worker(**poll)
         observed_at, observed_tick = shadow_budget.now(), time.monotonic()
         if poll['stopping']() or observed_at < checked_at or observed_tick < checked_tick:
             return
         if observed_at >= cutoff or observed_tick >= limit:
-            if reserved or cutoff != due:
+            if deferred or cutoff != due:
                 return
-            cutoff = _opening_refresh_cutoff(hint, due, acquisition_at, observed_at, observed_tick)
+            cutoff = None
+            if getattr(config, 'operational_source_only', False):
+                cutoff = _quiet_maintenance_cutoff(hint, acquisition_at, observed_at, observed_tick)
             if cutoff is None:
-                return
+                cutoff = _opening_refresh_cutoff(hint, due, acquisition_at, observed_at, observed_tick)
+                if cutoff is None:
+                    return
+                # The original short opening deferral excludes optional cleanup.
+                interval = min(interval, 30)
+                poll['idle_work'] = None
             limit = hint.started + (cutoff - hint.started_at).total_seconds()
-            # A full proof has expired. Only an independently reobserved
-            # unchanged publication can postpone its optional maintenance.
-            reserved = True
-            interval = min(interval, 30)
-            poll.update(close_at=cutoff, idle_work=None)
+            # Proceed only after the complete witness below matches again.
+            deferred = True
+            poll['close_at'] = cutoff
         refreshed = _observe_schedule(config, poll['stopping'])
         checked_at, checked_tick = shadow_budget.now(), time.monotonic()
         if (refreshed != hint.observation or not observed_at <= checked_at < cutoff
                 or not observed_tick <= checked_tick < limit):
             return
         poll['deadline'] = min(checked_tick + interval, limit)
+
+
+def _quiet_maintenance_cutoff(hint, acquisition_at, observed_at, observed_tick):
+    elapsed_at = hint.started_at + timedelta(seconds=observed_tick - hint.started)
+    try:
+        session = calendar.next_session(calendar.latest_closed_session(observed_at))
+        opened, _ = calendar.session_window(session)
+        # Keep the original policy through the opening interval. A worker
+        # starting inside that interval cannot earn the longer deferral.
+        if hint.started_at >= opened + timedelta(minutes=10):
+            next_session = calendar.next_session(session)
+            opened, _ = calendar.session_window(next_session)
+    except (calendar.CalendarUnavailable, calendar.NonSessionDate):
+        return None
+    cutoff = min(hint.started_at + timedelta(seconds=_QUIET_MAINTENANCE_SECONDS),
+                 opened - timedelta(minutes=10), hint.observation[2], acquisition_at)
+    return cutoff if max(observed_at, elapsed_at) < cutoff else None
 
 
 def _opening_refresh_cutoff(hint, due, acquisition_at, observed_at, observed_tick):
@@ -246,12 +318,15 @@ def _touch() -> None:
 class _Heartbeat:
     """A bounded liveness projection cannot acknowledge a financial outcome."""
 
-    def __init__(self):
+    def __init__(self, reader=None):
         self.unavailable = False
+        self.reader = reader
 
     def __call__(self):
         try:
             _touch()
+            if self.reader is not None:
+                self.reader.tick()
         except (OSError, RuntimeError, TimeoutError) as exc:
             if not self.unavailable:
                 _diagnostic('HEARTBEAT', 'FAILED', error=exc)
@@ -599,6 +674,29 @@ def _health(max_age_seconds: float, *, config=None) -> int:
         return _health_failure('DEPENDENCY', f"REFUSED: shadow health dependency unavailable: {type(exc).__name__}", exc)
 
 
+def _observe_health(max_age_seconds):
+    status = _health(max_age_seconds)
+    return status, {'healthy': status == 0}
+
+
+def _new_health_reader():
+    from functools import partial
+    from sentinel import shadow_health_projection  # noqa: F401 - warm before fork
+    from sentinel.supervisor_health import WarmHealthReader
+
+    # Share imported code. Every health child still opens its own connection.
+    try:
+        import psycopg  # noqa: F401
+    except ImportError:
+        pass  # The normal read owns fallback and dependency errors.
+    return WarmHealthReader(partial(_observe_health, _health_max_age()),
+        path=Path('/tmp/sentinel-shadow-health.sock'), max_pulse_age=30, read_seconds=3.0)
+
+
+def _health_max_age():
+    return max(10.0, min(30.0, float(os.environ.get('SENTINEL_SHADOW_POLL_SECONDS', '300'))))
+
+
 def _health_snapshot(max_age_seconds, config, *, financial=True, renewal_retry=True):
     # Child exit precedes the supervisor's durable acknowledgement. Resolve
     # that handoff inside the existing helper budget; never call it healthy
@@ -646,6 +744,9 @@ def _health_snapshot(max_age_seconds, config, *, financial=True, renewal_retry=T
                     and after['worker_deadline'] <= owner['worker_deadline']
                     and datetime.now(timezone.utc) < min(health['valid_until'], after['worker_deadline'])):
                 return 0
+            if renewal_retry:
+                return _health_snapshot(max_age_seconds, resolved, financial=financial,
+                                        renewal_retry=False)
             return _health_failure('CLOSE_WORKER_CHANGED', 'REFUSED: shadow close publisher changed during health observation')
         if health.get("service_health") == "RECONSTRUCTION_PENDING" and not active:
             return _health_failure('RECONSTRUCTION_PENDING', "REFUSED: shadow reconstruction is pending")
@@ -750,6 +851,7 @@ def _run_owned(owner_fd) -> int:
               file=sys.stderr)
         return EXIT_REFUSED
 
+    reader = None
     heartbeat = _Heartbeat()
     stopping = False
     active: subprocess.Popen | None = None
@@ -785,6 +887,12 @@ def _run_owned(owner_fd) -> int:
                 _report_retained_interruption()
                 return _latched_wait(lambda: stopping)
         while not stopping:
+            if reader is None:
+                # Retain imports, never verdicts. Do not bootstrap a reader
+                # before recovery or after a startup cancellation.
+                reader = _new_health_reader()
+                heartbeat.reader = reader
+                heartbeat()
             operational = getattr(config, 'operational_source_only', False)
             before = _observe_schedule(config, lambda: stopping) if operational else None
             if stopping:
@@ -915,6 +1023,10 @@ def _run_owned(owner_fd) -> int:
             elif operational and code in {
                     0, EXIT_WAITING, EXIT_AVAILABILITY, EXIT_DEPENDENCY_UNAVAILABLE}:
                 poll['idle_work'] = idle_retention
+                if code in {EXIT_WAITING, EXIT_AVAILABILITY}:
+                    retry = _source_retry_deadline(config, worker_started_at, lambda: stopping)
+                    if retry is not None:
+                        poll['deadline'] = min(poll['deadline'], retry)
             hint = None
             if code == 0 and before is not None:
                 hint = _earned_schedule(before, _observe_schedule(config, lambda: stopping),
@@ -924,6 +1036,8 @@ def _run_owned(owner_fd) -> int:
         # Dispose of the active worker before any best-effort filesystem cleanup.
         if active is not None:
             _terminate(active)
+        if reader is not None:
+            reader.close()
         try:
             supervisor_io.run(shadow_worker_liveness.clear)
             supervisor_io.run(_remove_heartbeat)
@@ -941,6 +1055,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     health = parser.add_mutually_exclusive_group()
     health.add_argument("--health", action="store_true")
+    health.add_argument("--direct-health", action="store_true")
     health.add_argument("--service-health", action="store_true")
     args = parser.parse_args(argv)
     if args.service_health:
@@ -950,8 +1065,10 @@ def main(argv=None) -> int:
             supervisor_io.report('REFUSED: shadow process health unavailable: ' + type(exc).__name__)
             return 1
     if args.health:
-        poll = float(os.environ.get("SENTINEL_SHADOW_POLL_SECONDS", "300"))
-        return _health(max(10.0, min(30.0, poll)))
+        from sentinel.supervisor_health import probe
+        return probe('/tmp/sentinel-shadow-health.sock')
+    if args.direct_health:
+        return _health(_health_max_age())
     return run()
 
 

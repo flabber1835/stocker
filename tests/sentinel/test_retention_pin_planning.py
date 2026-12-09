@@ -9,6 +9,27 @@ import pytest
 
 from sentinel.feed import acquisition_part_schema, normalized_layout, retention, retention_schema
 from sentinel.feed.schema import DDL as FEED_DDL
+
+def test_full_acquisition_batch_skips_parent_probe_and_final_batch_removes_it(pin_sql):
+    conn, _ = pin_sql
+    conn.execute("INSERT INTO sentinel_acquisition_parts(part_id,manifest) VALUES('x','{}')")
+    conn.execute("INSERT INTO sentinel_acquisition_prices SELECT 'x','2026-09-14',n::text,'{}' "
+                 "FROM generate_series(1,4) n")
+    for key in (1579621904, 1579663541):
+        conn.execute('SELECT pg_advisory_lock(%s)', (key,))
+    class Measured:
+        probes = 0
+        def execute(self, statement, params=None):
+            if statement.startswith('DELETE FROM sentinel_acquisition_parts '):
+                self.probes += 1
+            return conn.execute(statement, params)
+    port = Measured()
+    state = retention.RetentionProgress(known_retirement_count=0)
+    state, result = retention._acquisition_step(port, state, batch_rows=2)
+    assert result['deleted_acquisition_rows'] == 2 and port.probes == 0
+    state, result = retention._acquisition_step(port, state, batch_rows=2)
+    assert result['deleted_acquisition_parts'] == 1 and port.probes == 1
+
 from tests.sentinel.test_rolling_snapshot_publisher import pg  # noqa: F401
 
 

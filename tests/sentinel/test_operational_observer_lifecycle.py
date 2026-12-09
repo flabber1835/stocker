@@ -90,6 +90,69 @@ def test_collector_is_lazy_picklable_reuses_one_observer_and_closes_it(monkeypat
     collector.close()
 
 
+def test_fast_collector_reuses_only_its_healthy_connection(monkeypatch):
+    from sentinel.feed import store
+
+    opened = []
+    class Connection:
+        broken = False
+        closed = False
+        def close(self):
+            self.closed = True
+
+    def connect(*args, **kwargs):
+        connection = Connection()
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(store, 'connect', connect)
+    collector = service.FastCollector()
+    first = collector.connect('private-db')
+    assert collector.connect('private-db') is first
+    with pytest.raises(ValueError, match='database identity changed'):
+        collector.connect('other-db')
+    first.broken = True
+    second = collector.connect('private-db')
+    assert opened == [first, second] and first.closed and not second.closed
+    collector.close()
+    assert second.closed and collector.connection is None
+
+
+def test_early_snapshot_retention_requires_exact_facts_expiry_and_current_row(monkeypatch):
+    from copy import deepcopy
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=15)
+    envelope = {
+        'context_sha256': 'context', 'subjects': {'PAPER': 'receipt', 'SHADOW': 'receipt'},
+        'panel': {'now': 'first', 'rows': [{'as_of': 'actual'}],
+                  'trial_details': {'readiness_handoff_diagnostic': {'stage': 'CHECK', 'observed_at': 'first'}},
+                  'operator_review': {'head': 2, 'observed_at': 'first', 'token': 'old'}},
+    }
+    version = ('signature', '123', '(0,1)')
+    memo = service.PriorPublication(service._publication_material(envelope), version, expires)
+    monkeypatch.setattr(service, '_dashboard_version', lambda _c: version)
+    changed = deepcopy(envelope)
+    changed['panel']['now'] = 'second'
+    changed['panel']['operator_review'].update(observed_at='second', token='new')
+    changed['panel']['trial_details']['readiness_handoff_diagnostic']['observed_at'] = 'second'
+    same_material = service._publication_material(changed)
+    assert service._retain_publication(None, memo, same_material, now=now, expiry=expires)
+    assert not service._retain_publication(None, memo, same_material,
+        now=expires-timedelta(seconds=4), expiry=expires+timedelta(seconds=10))
+    assert not service._retain_publication(None, memo, same_material,
+        now=now, expiry=expires-timedelta(seconds=1))
+    changed['panel']['rows'][0]['as_of'] = 'changed'
+    assert not service._retain_publication(None, memo, service._publication_material(changed),
+        now=now, expiry=expires)
+    monkeypatch.setattr(service, '_dashboard_version', lambda _c: ('signature', '124', '(0,2)'))
+    # Reconstruct the candidate because the real publisher never mutates the
+    # encoded envelope once it captures the material.
+    assert not service._retain_publication(None, memo, memo.material, now=now, expiry=expires)
+
+
+
 def test_native_timeout_stage_survives_in_review_without_exception_contents():
     diagnostics = {}
     class TimedOut:

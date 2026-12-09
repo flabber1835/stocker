@@ -154,3 +154,33 @@ def test_publication_policy_identity_is_versioned_and_source_bound(monkeypatch):
         lambda: {**identity, "chain": {**identity["chain"],
                                        "row_digest": "changed"}})
     assert authority_gate.publication_policy_implementation_sha256() != original
+
+
+def test_publication_policy_preserves_only_the_qualified_portal_digest(monkeypatch):
+    store = "sentinel.feed.store"
+    predecessor = "0a14b399fd6d1472e8899ce01d4aa94f30e841e7ea9a7011c476188eddac2821"
+    repaired = "5a8d79a26043416c8646887e9eef3b0d8a5917ed6c0e2efa430a00ab6262ddd8"
+    changed = "5" * 64
+    actual_file_sha256 = authority_gate._file_sha256
+    overrides = {"store.py": predecessor}
+
+    def file_sha256(path):
+        return overrides[path.name] if path.name in overrides else actual_file_sha256(path)
+
+    monkeypatch.setattr(authority_gate, "_file_sha256", file_sha256)
+    installed_policy = authority_gate.publication_policy_implementation_sha256()
+
+    overrides["store.py"] = repaired
+    identity = authority_gate.publication_policy_implementation_identity()
+    assert identity["sources"][store] == predecessor
+    assert authority_gate.publication_policy_implementation_sha256() == installed_policy
+
+    overrides["store.py"] = changed
+    assert authority_gate.publication_policy_implementation_identity()["sources"][store] == changed
+    assert authority_gate.publication_policy_implementation_sha256() != installed_policy
+
+    overrides.update({"store.py": repaired, "readiness.py": repaired})
+    sources = authority_gate.publication_policy_implementation_identity()["sources"]
+    assert sources[store] == predecessor
+    assert sources["sentinel.feed.readiness"] == repaired
+    assert authority_gate.publication_policy_implementation_sha256() != installed_policy

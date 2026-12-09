@@ -1,5 +1,26 @@
 # Sentinel current operating contract
 
+The December 9 opening investigation covers the [dashboard at the bell](dec09-opening-display.md),
+[broker evidence at dispatch](dec09-dispatch-evidence.md) and
+[idle cycle reads](dec09-cycle-reads.md). The backed local PAPER successor uses
+the installed application as its parent. The cumulative PR also carries the
+fixes, with its own complete source inventory and qualification.
+
+[Local PAPER idle resource budget](idle-resource-budget.md) defines the
+collector, liveness, and Windows headroom policies under local qualification.
+
+[Idle scheduling redesign](sentinel-idle-redesign.md) records the decision to
+schedule heavier work on changed dependencies and actual deadlines, with a
+backed local PAPER qualification and measurement before PR delivery.
+
+[Local reclamation repair](idle-reclamation-local-patch-20261206.md) records the
+owner-authorized health, issuer-status and collector work reductions and the
+required local installation and measurement before PR delivery.
+
+[Local proof-material experiment](idle-proof-material-local-patch-20261206.md)
+records the owner-authorized next local patch and monitoring scope. Its design
+does not change the installed release until qualified backed delivery completes.
+
 [Repeated idle database reads](idle-database-reads-20261205.md) records bounded
 event-material representation, optional-present catalog reuse and the continued
 owner-authorized local installation and trace comparison before PR delivery.

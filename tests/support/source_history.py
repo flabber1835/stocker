@@ -4,7 +4,7 @@ import json
 from scripts.sentinel_source_history import encoded as encoded_profile
 from sentinel import url_selected_source_basis as basis
 
-__all__ = ['encoded_profile', 'expanded_profile', 'pre_market_history']
+__all__ = ['encoded_profile', 'expanded_profile', 'history_before', 'pre_market_history']
 
 
 # The exact historical set before the market-buy successor was added.
@@ -58,6 +58,13 @@ _PRE_MARKET_REVISIONS = (
 def pre_market_history(profile):
     return {revision: profile['retained_predecessors'][revision]
             for revision in _PRE_MARKET_REVISIONS}
+
+
+def history_before(profile, cutoff):
+    """Select the historical inventory behind a cutoff in the prepended seal order."""
+    revisions = tuple(basis.RETAINED_PREDECESSORS)
+    older = revisions[revisions.index(cutoff) + 1:]
+    return {revision: profile['retained_predecessors'][revision] for revision in older}
 
 
 def stored_deltas():

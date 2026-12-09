@@ -13,6 +13,8 @@ SCHEMA = 'sentinel.maintenance-pass-result/2'
 TTL_SECONDS = 600
 INTERVAL_SECONDS = 300
 PROOF_REFRESH_LEAD_SECONDS = 180
+COLD_SCRUB_BYTES_PER_SECOND = 32 * 1024**2
+COLD_SCRUB_OVERHEAD_SECONDS = 30
 BACKOFF = (1, 2, 5, 10, 20, 30)
 PHASES = {'PREFLIGHT','OBSERVE','BASE_BACKUP','VERIFY_CHAIN','PUBLISH_CHAIN',
           'CHECKPOINT','RETENTION','COMPLETE'}
@@ -51,6 +53,12 @@ def byte_renewal_at(publication_at, proof, primary_uptime):
         return None
     age = primary_uptime - completed
     due_in = min(INTERVAL_SECONDS, max(0, limit - PROOF_REFRESH_LEAD_SECONDS - age))
+    segments = proof.get('wal_segments')
+    segment_bytes = proof.get('wal_segment_bytes')
+    if type(segments) is int and segments > 0 and type(segment_bytes) is int and segment_bytes > 0:
+        read_seconds = math.ceil(2 * segments * segment_bytes / COLD_SCRUB_BYTES_PER_SECOND)
+        cold_due = TTL_SECONDS - COLD_SCRUB_OVERHEAD_SECONDS - read_seconds
+        due_in = min(due_in, max(30, cold_due))
     return (timestamp(publication_at) + timedelta(seconds=due_in)).isoformat()
 
 

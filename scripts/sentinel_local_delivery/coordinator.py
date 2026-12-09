@@ -277,7 +277,8 @@ class Delivery:
             else:
                 old_proof = retained if retained is not None else evidence.canonical_check(self.host,values,state)
                 new_proof = evidence.canonical_check(self.host,candidate,state)
-                require(old_proof==new_proof, 'CANONICAL_ECONOMIC_PROOF_CHANGED')
+                require(evidence.same_canonical_proof(self.host.request, old_proof, new_proof),
+                        'CANONICAL_ECONOMIC_PROOF_CHANGED')
                 extra['canonical_proof']=new_proof
             require(evidence.snapshot(self.host)==state and self.host.postgres()==pg,
                     'STATE_CHANGED_DURING_PREFLIGHT')

@@ -698,7 +698,7 @@ def test_shadow_idle_loop_drains_then_yields_without_reacquisition(monkeypatch):
     monkeypatch.setattr(service.time, 'sleep', lambda n: clock.__setitem__(0, clock[0] + n))
     def observe(*args, **kwargs):
         calls.append(clock[0])
-        return len(calls) < 2, None
+        return len(calls) < 2, None, 1
     monkeypatch.setattr(service.supervisor_io, 'run', observe)
     stopping = lambda: False
     service._poll_after_worker(deadline=75, close_at=None, stopping=stopping,

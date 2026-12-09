@@ -29,6 +29,23 @@ def stage(conn, rows=1):
     conn.commit()
 
 
+def test_idle_private_batches_share_one_proof_for_four_ordinary_intervals(conn, monkeypatch):
+    stage(conn, rows=4100)
+    proof = retention.IdleCheckpointProof()
+    checks = []
+    original = retention._authenticate_checkpoints
+    def counted(port):
+        checks.append(1)
+        return original(port)
+    monkeypatch.setattr(retention, '_authenticate_checkpoints', counted)
+    result = retention.maintain(conn, checkpoint_proof=proof)
+    assert result['status'] == 'COMPLETE', result
+    assert result['deleted_acquisition_rows'] == 4096
+    assert checks == [1]
+    proof.committed_rows = result['deleted_acquisition_rows']
+    assert proof.spacing_units() == 4
+
+
 def test_private_disposal_completes_while_another_backend_owns_account_and_corpus(conn):
     stage(conn)
     with psycopg.connect(conn.info.dsn) as other:

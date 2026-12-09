@@ -9,10 +9,11 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
+from hashlib import sha256
 from html import escape
 from zoneinfo import ZoneInfo
 
-from sentinel.panel.model import FAIL, MARKET_BUY_OBSERVATION, OK, UNKNOWN, Panel, PaperOrderOutcome, ShadowSlot
+from sentinel.panel.model import FAIL, MARKET_BUY_OBSERVATION, OK, PENDING, UNKNOWN, Panel, PaperOrderOutcome, ShadowSlot
 from sentinel.panel.presentation import describe, opening_wait_label, preparation_stage, visible_preparation
 from sentinel.panel.run_progress import confirmed_sent, order_summary
 
@@ -48,8 +49,9 @@ def _clock(value: datetime | None) -> str:
     return local.strftime('%b %d, %Y · %I:%M %p Pacific').replace(' 0', ' ')
 
 
-def _stamp(value: datetime | None, *, label: str) -> str:
-    return '<p class="overview-evidence">'+_esc(label)+' '+_esc(_clock(value))+'</p>'
+def _stamp(value: datetime | None, *, label: str, reopen: bool = False) -> str:
+    marker = ' data-reopen-date' if reopen else ''
+    return '<p class="overview-evidence"'+marker+'>'+_esc(label)+' '+_esc(_clock(value))+'</p>'
 
 
 def _outcome_text(outcome: PaperOrderOutcome) -> str:
@@ -185,7 +187,8 @@ def _plan_html(panel: Panel, *, current: bool = True) -> str:
             'Market orders and funding are checked at execution.' if plan.buy_policy == 'MARKET_DAY_V1'
             else 'Buy limits and funding are checked at execution.')
     return (
-        '<section class="overview-card next-plan" aria-labelledby="next-plan-title">'
+        '<section class="overview-card next-plan" aria-labelledby="next-plan-title" data-reopen-kind="plan"'
+        f' data-reopen-title="Saved {_account_mode(panel).lower()} plan">'
         '<div class="overview-heading"><div>'
         '<h2 id="next-plan-title">Next trading plan</h2></div>'
         f'<span class="overview-tag">{_account_mode(panel)}</span></div>'
@@ -194,7 +197,9 @@ def _plan_html(panel: Panel, *, current: bool = True) -> str:
         +('' if current else '<p class="overview-retained">Last known saved plan · status refreshing.</p>')
         +'<ul class="plan-legs">'+changes+'</ul>'
         '<p class="overview-note">Saved proposals, not submitted orders or fills. '+_esc(note)+'</p>'
-        +_stamp(plan.observation_at, label='Recorded shares:')
+        +'<p class="overview-evidence" data-reopen-date>Trading session '+_esc(plan.effective_session)
+        +' · Saved '+_esc(_clock(plan.created_at))+'</p>'
+        +_stamp(plan.observation_at, label='Recorded shares:', reopen=True)
         +'<details class="overview-disclosure" data-detail-key="overview-all-targets"><summary>All saved targets <span>'
         +str(len(plan.legs))+'</span></summary><div class="detail-body">'
         '<div class="overview-table-scroll"><table><thead><tr><th>Ticker</th><th>Action</th>'
@@ -220,7 +225,8 @@ def _preparation_html(panel: Panel, *, refresh_pending: bool = False) -> str:
     retry = (_stamp(work.next_retry, label='Recorded retry:')
              if work.state in {'WAIT_SOURCE', 'RETRY_WAIT'} and work.next_retry is not None else '')
     return (
-        '<section class="overview-card next-plan" aria-labelledby="preparation-title">'
+        '<section class="overview-card next-plan" aria-labelledby="preparation-title" data-reopen-kind="plan"'
+        f' data-reopen-title="Recorded plan preparation · {_account_mode(panel)}">'
         '<div class="overview-heading"><div>'
         '<h2 id="preparation-title">Next trading plan · preparing</h2></div>'
         f'<span class="overview-tag">{_account_mode(panel)}</span></div>'
@@ -230,7 +236,7 @@ def _preparation_html(panel: Panel, *, refresh_pending: bool = False) -> str:
         '<p class="overview-note">'+_esc(work.recorded_counts())+'.</p>'
         '<p class="overview-note">Closing session: '+_esc(work.decision_session)
         +'. These recorded counters do not estimate completion time.</p>'
-        +_stamp(work.last_progress_at, label='Last recorded progress:')+retry+'</section>')
+        +_stamp(work.last_progress_at, label='Last recorded progress:', reopen=True)+retry+'</section>')
 
 
 def _run_html(panel: Panel, *, last_known=False) -> str:
@@ -343,7 +349,8 @@ def _run_html(panel: Panel, *, last_known=False) -> str:
         summary += '<p class="overview-note">Broker reconciliation must confirm the outstanding orders before a retry.</p>'
     elif run.unsent_at_cutoff:
         summary += '<p class="overview-note">The opening window has closed for the remaining trades.</p>'
-    return ('<section class="overview-card current-trades" aria-labelledby="current-trades-title">'
+    return ('<section class="overview-card current-trades" aria-labelledby="current-trades-title" data-reopen-kind="run"'
+        f' data-reopen-title="Recorded trading run · {_account_mode(panel)}">'
         '<div class="overview-heading"><h2 id="current-trades-title">'+_esc(heading)+'</h2>'
         f'<span class="overview-tag">{_account_mode(panel)}</span></div><div class="plan-schedule"><strong>'
         +_esc(run.intent.effective_session.strftime('%A, %b %d'))+'</strong><span>'+_esc(stage)
@@ -351,7 +358,7 @@ def _run_html(panel: Panel, *, last_known=False) -> str:
         +'</ul><p class="overview-note">Original saved plan; progress comes from recorded orders. '
         'Post-close account verification is separate.</p>'
         +recorded_note
-        +_stamp(row.as_of,label='Progress recorded:')+'</section>')
+        +_stamp(row.as_of,label='Progress recorded:', reopen=True)+'</section>')
 
 
 def _account_html(panel: Panel) -> str:
@@ -380,14 +387,14 @@ def _account_html(panel: Panel) -> str:
         +'</strong></div>' if posting is not None or row.recovery is not None
         and row.recovery.phase == MARKET_BUY_OBSERVATION else '')
     return (
-        '<section class="overview-card account-overview" aria-labelledby="account-overview-title">'
+        '<section class="overview-card account-overview" aria-labelledby="account-overview-title" data-reopen-kind="account">'
         f'<div class="overview-heading"><h2 id="account-overview-title">{label}</h2>'
         '<span class="overview-tag">ALPACA</span></div>'
         '<div class="account-stats"><div><span>Account value</span><strong>$'+f'{account.equity:,.2f}'
         +'</strong></div><div><span>Cash · '+f'{account.cash/account.equity*100:.1f}'
         +'%</span><strong>$'+f'{account.cash:,.2f}'+'</strong></div>'
         +market_buying_power+'</div>'+posting_note+inferred_note
-        +_stamp(account.observed_at, label='Account snapshot:')+'</section>')
+        +_stamp(account.observed_at, label='Account snapshot:', reopen=True)+'</section>')
 
 
 def _slot_html(slot: ShadowSlot) -> str:
@@ -437,7 +444,8 @@ def _slots_html(panel: Panel) -> str:
                 if exposure_row is not None and exposure_row.effective_status(panel.now) == OK else '')
     historical = row.effective_status(panel.now) != OK
     return (
-        '<section class="overview-card core-slots" aria-labelledby="core-slots-title">'
+        '<section class="overview-card core-slots" aria-labelledby="core-slots-title" data-reopen-kind="book" data-reopen-session="'
+        +_esc(book.session)+'">'
         '<div class="overview-heading"><div><p class="overview-eyebrow">The strategy book</p>'
         '<h2 id="core-slots-title">Wealth Core · '+str(len(book.slots))+' slots</h2></div>'+exposure+'</div>'
         '<p class="slot-counts">'+badges+'</p>'
@@ -516,7 +524,17 @@ def overview_html(panel: Panel, *, refresh_pending: bool = False) -> str:
         slots = slots.replace('</h2>', '</h2><p class="overview-retained">Last known book · '
             'original session '+_esc(book_row.shadow_book.session)+'</p>'
             +_stamp(book_row.as_of, label='Book observation:'), 1)
-    return ('<main class="'+css+'" aria-label="Trading overview">'
+    # Only a successful current selection can retire a saved device preview.
+    # A failed read and an expired prior row are both insufficient.
+    absent = (plan_current and original_plan.paper_plan is None
+              and original_plan.effective_status(panel.now) == PENDING)
+    identity = account_row.paper_account if account_row is not None else None
+    revision = panel.display_basis.get('paper_revision', ())
+    scope = (sha256(repr((_account_mode(panel), identity.account_id,
+                          revision[0] if revision else None)).encode()).hexdigest()
+             if identity is not None else '')
+    return ('<main class="'+css+'" aria-label="Trading overview" data-reopen-scope="'+scope
+            +'" data-reopen-plan-absent="'+str(absent).lower()+'">'
             '<p class="overview-withdrawn">Last known overview · status is not current.</p>'
             +retained
             +section(_preparation_html(plan_view, refresh_pending=refresh_pending), ('ingest',))

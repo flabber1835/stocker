@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 BATCH_ROWS = rolling_store.BATCH_SIZE
 ACQUISITION_BATCH_ROWS = 128
 ACQUISITION_PASS_BATCHES = 8
+IDLE_BATCH_MULTIPLIER = 4
 ACQUISITION_PAGE = 8
 ACQUISITION_BURST = 32
 _PRIVATE_ACQUISITION = object()
@@ -182,6 +183,11 @@ class IdleCheckpointProof:
     """One SHADOW owner's exact byte witness, without checkpoint contents."""
 
     witness: tuple | None = None
+    committed_rows: int = 0
+
+    def spacing_units(self):
+        ordinary = ACQUISITION_BATCH_ROWS * ACQUISITION_PASS_BATCHES
+        return max(1, min(IDLE_BATCH_MULTIPLIER, self.committed_rows / ordinary))
 
 
 def _checkpoint_witness(conn):
@@ -794,9 +800,16 @@ def _acquisition_step(conn, progress, *, batch_rows):
                 'FOR UPDATE SKIP LOCKED', (part,)).fetchone()
             if available is None:
                 continue
+            quantum = ACQUISITION_BATCH_ROWS
+            if isinstance(conn, _Budget) and conn.authorization and conn.authorization.checkpoint_proof:
+                remaining = progress.acquisition_batches_left if part == after else ACQUISITION_BURST
+                quantum *= max(1, min(IDLE_BATCH_MULTIPLIER, remaining))
+            limit = min(batch_rows, quantum)
             rows = conn.execute('SELECT ctid FROM sentinel_acquisition_prices WHERE part_id=%s '
                 'ORDER BY session,ticker LIMIT %s FOR UPDATE SKIP LOCKED',
-                (part, min(batch_rows, ACQUISITION_BATCH_ROWS))).fetchall()
+                (part, limit + 1)).fetchall()
+            more = len(rows) > limit
+            rows = rows[:limit]
             _authorize(conn)
             deleted = 0
             if rows:
@@ -805,14 +818,17 @@ def _acquisition_step(conn, progress, *, batch_rows):
                     (part, [str(row[0]) for row in rows])).rowcount
                 if deleted != len(rows):
                     raise RetentionProgressRefused('selected acquisition rows changed')
-            removed = conn.execute('DELETE FROM sentinel_acquisition_parts WHERE part_id=%s '
-                'AND NOT EXISTS(SELECT 1 FROM sentinel_acquisition_prices WHERE part_id=%s)',
-                (part, part)).rowcount
+            removed = 0
+            if not more:
+                removed = conn.execute('DELETE FROM sentinel_acquisition_parts WHERE part_id=%s '
+                    'AND NOT EXISTS(SELECT 1 FROM sentinel_acquisition_prices WHERE part_id=%s)',
+                    (part, part)).rowcount
             if not removed and not deleted:
                 continue  # Locked prices can make a part temporarily unavailable.
-            if not removed and deleted == min(batch_rows, ACQUISITION_BATCH_ROWS):
+            if not removed and deleted == limit:
                 left = progress.acquisition_batches_left if part == after else ACQUISITION_BURST
-                visited = visited.model_copy(update={'acquisition_batches_left':max(0, left-1)})
+                used = (deleted + ACQUISITION_BATCH_ROWS - 1) // ACQUISITION_BATCH_ROWS
+                visited = visited.model_copy(update={'acquisition_batches_left':max(0, left-used)})
             return visited, _stats(deleted_acquisition_rows=deleted, deleted_acquisition_parts=removed,
                                    progress_made=True)
         except Exception as exc:
@@ -999,24 +1015,9 @@ def maintain(conn, *, batch_rows=BATCH_ROWS, checkpoint_proof=None):
 
 
 def _closing_plan_pending(conn):
-    """An owned plan still preparing can use the corpus before disposal."""
-    if conn.execute("SELECT to_regclass('sentinel_automation_cycles')").fetchone()[0] is None:
-        return False
-    return conn.execute("""
-        SELECT EXISTS (
-            SELECT 1 FROM sentinel_automation_cycles c
-            JOIN sentinel_automation_control a ON a.id=1 AND a.generation=c.control_generation
-              AND a.config_sha256=c.config_sha256 AND a.certificate_sha256=c.certificate_sha256
-            JOIN sentinel_account_binding b ON b.id=1 AND b.deployment_id=c.deployment_id
-              AND b.broker=c.broker AND b.broker_account_id=c.broker_account_id
-              AND b.takeover_epoch=c.takeover_epoch
-            WHERE a.enabled AND NOT a.kill_switch_engaged
-              AND c.prepare_at<=statement_timestamp() AND statement_timestamp()<c.execution_open_at
-              AND (c.state IN ('DISCOVERED','REFRESHING_DATA','PREPARING','PLAN_READY')
-                   OR c.state='RETRY_WAIT' AND c.diagnostic->>'retry_phase' IN
-                      ('PREFLIGHT_RECOVER','REFRESH','PREPARE'))
-        )
-        """).fetchone()[0] is True
+    from sentinel.automation import boundary_reservation
+
+    return boundary_reservation.retention_preparation_pending(conn)
 
 
 def idle_pass(database_url, *, checkpoint_proof=None):
@@ -1032,6 +1033,8 @@ def idle_pass(database_url, *, checkpoint_proof=None):
         conn.rollback()
         result = (maintain(conn, checkpoint_proof=checkpoint_proof)
                   if checkpoint_proof is not None else maintain(conn))
+        if checkpoint_proof is not None:
+            checkpoint_proof.committed_rows = result.get('deleted_acquisition_rows', 0)
         return bool(result.get('progress_made') and result.get('more_work'))
     except Exception as exc:
         log.warning('rolling idle maintenance deferred: %s',type(exc).__name__)

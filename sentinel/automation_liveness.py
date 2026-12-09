@@ -52,7 +52,9 @@ def observe(database_url, lease_seconds, *, connect=None) -> tuple[int, dict]:
             "reason": "supervised worker has no durable heartbeat",
         }
     heartbeat_age = (row[1] - row[0]).total_seconds()
-    own_fresh = 0 <= heartbeat_age <= lease_seconds
+    own_fresh = (0 <= heartbeat_age <= lease_seconds
+                 or (health.policy_state == 'PARKED' and health.leader_holder == holder_id
+                     and health.parked_until is not None and row[0] <= row[1] < health.parked_until))
     leader_overdue = bool(
         health.leader_holder == holder_id and health.scheduler_overdue)
     payload = {

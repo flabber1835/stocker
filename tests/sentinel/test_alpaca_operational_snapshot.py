@@ -156,6 +156,45 @@ def alpaca_path(monkeypatch):
     return fake
 
 
+def test_complete_snapshot_matches_across_price_storage_formats(pg, alpaca_path, monkeypatch):
+    from contextlib import contextmanager
+    from sentinel.feed import alpaca_source, compact_prices
+    from tests.support.legacy_alpaca_pairing import paired_month as previous_matcher
+
+    snapshots = []
+    current_matcher = alpaca_source.paired_month
+    for threshold, matcher in ((4096, current_matcher), (1, current_matcher), (1, previous_matcher)):
+        monkeypatch.setattr(compact_prices, 'MIN_ROWS', threshold)
+        monkeypatch.setattr(alpaca_source, 'paired_month', matcher)
+        with contextmanager(conn.__wrapped__)(pg) as db:
+            job = op.enqueue(db, strategy_sha256=digest('test-strategy'),
+                             dependencies_sha256=digest('test-deps'), budget_seconds=240)
+            db.commit()
+            result = op.prepare(db, job)
+            manifest = rolling_store.manifest(db, result['candidate_id'])
+            schemas = db.execute("SELECT DISTINCT manifest->>'schema' FROM sentinel_acquisition_parts "
+                                 "WHERE manifest->>'component' LIKE 'SEP.%'").fetchall()
+            expected = compact_prices.SCHEMA if threshold == 1 else 'sentinel.acquisition-part/2'
+            assert schemas == [(expected,)]
+            assert manifest.bar_count == 600
+            snapshots.append(manifest)
+    assert snapshots[0] == snapshots[1] == snapshots[2]
+    assert snapshots[0].snapshot_id == snapshots[1].snapshot_id == snapshots[2].snapshot_id
+
+
+def test_compact_publication_refuses_missing_expected_keys(conn, alpaca_path, monkeypatch):
+    from sentinel.feed import compact_prices
+
+    monkeypatch.setattr(compact_prices, 'MIN_ROWS', 1)
+    monkeypatch.setattr(compact_prices, 'copy_expected_keys', lambda *args: None)
+    job = op.enqueue(conn, strategy_sha256=digest('test-strategy'),
+                     dependencies_sha256=digest('test-deps'), budget_seconds=240)
+    conn.commit()
+    with pytest.raises(rolling_store.SnapshotStorageRefused, match='independent expected key set'):
+        op.prepare(conn, job)
+    assert conn.execute("SELECT count(*) FROM sentinel_operational_snapshots").fetchone() == (0,)
+
+
 def test_alpaca_snapshot_publishes_and_reads_only_native_endpoints(conn, alpaca_path, monkeypatch):
     from sentinel.core.rolling_inputs import readiness_inputs
     from sentinel.feed import progress, archive_tables, snapshot_export

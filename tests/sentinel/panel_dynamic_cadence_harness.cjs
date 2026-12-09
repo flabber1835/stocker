@@ -42,7 +42,7 @@ function makeDocument(meta){
  const body=new Element('body',Object.fromEntries(Object.entries(meta).map(([key,value])=>['data-'+key.replace(/[A-Z]/g,c=>'-'+c.toLowerCase()),String(value)])));
  const wrap=body.append(new Element('div',{class:'wrap'}));
  const badge=wrap.append(new Element('span',{id:'operational-state',class:'state ok'}));badge.textContent='Healthy';
- const heart=wrap.append(new Element('span',{id:'dashboard-heartbeat'}));heart.textContent='DASHBOARD HEARTBEAT · UPDATED 0s AGO';
+ const heart=wrap.append(new Element('span',{id:'dashboard-heartbeat'}));heart.textContent='DASHBOARD HEARTBEAT Â· UPDATED 0s AGO';
  wrap.append(new Element('details',{'data-detail-key':'orders'}));
  const style=new Element('style');style.textContent='stable stylesheet';
  return {body,title:'Fixture',querySelector:selector=>selector==='.wrap'?wrap:selector==='head style'?style:null,getElementById:id=>find(body,id)};
@@ -70,9 +70,11 @@ async function advance(target){
  }throw new Error('unbounded timer loop');
 }
 function activePoll(){return [...timers.values()].filter(t=>!t.age).map(t=>t.delay);}
-async function accept(budget,lag=0){
+async function accept(budget,lag=0,openingPartial=false){
  const meta={...input.incoming,generatedAt:new Date(now-lag).toISOString(),maxAgeSeconds:String(budget)};
- reads.at(-1).resolve({ok:true,status:200,headers:{get:name=>name==='X-Sentinel-Server-Time'?String(now):'CURRENT'},
+ if(openingPartial)Object.assign(meta,{observationCurrent:'false',openingRefresh:'true',health:'amber'});
+ const status=openingPartial?'PARTIAL':'CURRENT';
+ reads.at(-1).resolve({ok:true,status:200,headers:{get:name=>name==='X-Sentinel-Server-Time'?String(now):status},
   text:async()=>JSON.stringify(meta)});await settled();
 }
 function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(entry);timers.delete(entry[0]);entry[1].fn();}
@@ -90,6 +92,18 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
  }else if(input.scenario==='initial-cadence'){
   assert.deepEqual(activePoll(),[input.expectedPoll],'initial cadence must follow the actual health proof');
   assert.equal(timers.size,2,'one heartbeat owner and one refresh owner');
+ }else if(input.scenario==='foreground-cadence'){
+  assert.deepEqual(activePoll(),[5000],'foreground dashboard must poll in five seconds');
+  for(let second=5;second<=15;second+=5){
+   await advance(second*1000);
+   assert.equal(reads.length,second/5,'one owned read per foreground interval');
+   await accept(26);
+   assert(document.getElementById('dashboard-heartbeat').textContent.includes('UPDATED 0s'));
+   assert(!classes.has('checking-status')&&!classes.has('expired-status'));
+  }
+  document.visibilityState='hidden';listeners.visibilitychange();
+  await advance(30000);
+  assert.equal(reads.length,3,'the hidden dashboard must not poll');
  }else if(input.scenario==='cadence'){
   await advance(13000);assert.equal(reads.length,1);await accept(8);
   assert.deepEqual(activePoll(),[5000],'accepted short publication must replace the old cadence');
@@ -101,7 +115,7 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
    assert(detail.open&&document.querySelector('.wrap').childNodes[2]===detail,'reconciliation preserves open inspection identity');
   }
   assert.equal(reads[1].started-first,5000);assert.equal(scrollCalls,0);assert.equal(context.window.scrollY,42);
- }else if(input.scenario==='short-boundary' || input.scenario==='moving-boundary'){
+ }else if(['short-boundary','moving-boundary','opening-partial'].includes(input.scenario)){
   await advance(13000);
   await accept(6.76,3400); // 3.36 seconds remain when the document actually arrives.
   assert.deepEqual(activePoll(),[1680],'short receipt must account for time in transit');
@@ -121,7 +135,18 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
    await advance(16040);
    assert.equal(reads.length,3,'same evidence deadline receives one follow-up');
    assert(classes.has('checking-status')&&!classes.has('expired-status'),'an owned boundary check is visibly last known');
+   if(input.scenario==='opening-partial'){
+    assert.equal(document.body.dataset.refreshProgress,'owned');
+    await advance(16250);await accept(10,0,true);
+    await advance(16749);assert.equal(reads.length,3);
+    await advance(16750);assert.equal(reads.length,4,'partial opening should promptly read its successor');
+    await accept(10,0,true);
+    await advance(21749);assert.equal(reads.length,4,'repeated partials must respect ordinary cadence');
+    await advance(21750);assert.equal(reads.length,5);
+    await accept(22);
+   }else{
    await advance(17000);await accept(22);
+   }
    assert(!classes.has('checking-status')&&!classes.has('expired-status'));
    assert.equal(document.getElementById('operational-state').className,'state ok');
    assert.equal(timers.size,2);
@@ -135,7 +160,7 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
  }else if(input.scenario==='monotonic-visual'){
   setClock(3000,3000);ageTick();assert(document.getElementById('dashboard-heartbeat').textContent.includes('UPDATED 3s'));
   setClock(1000,4000);ageTick();assert(document.getElementById('dashboard-heartbeat').textContent.includes('UPDATED 4s'),'visual elapsed progression must use monotonic time');
-  setClock(30000,5000);ageTick();assert(!classes.has('expired-status'),'a wall-clock jump cannot withdraw a current observation');
+  setClock(30000,5000);ageTick();assert(classes.has('expired-status'),'wall time must retire proof when a suspended monotonic clock lags');
   setClock(30001,30001);ageTick();assert(classes.has('expired-status'),'the elapsed evidence deadline still withdraws currentness');
  }else if(input.scenario==='owned-heartbeat'){
   await advance(13000);heartbeatWrites.length=0;await accept(8,1900);

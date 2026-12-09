@@ -176,7 +176,8 @@ services:
       NUMEXPR_NUM_THREADS: "1"
     healthcheck:
       test: ["CMD", "python", "-m", "sentinel.automation_liveness"]
-      interval: 5s
+      interval: 45s
+      start_interval: 5s
       timeout: 5s
       retries: 2
       start_period: 20s
@@ -238,7 +239,8 @@ services:
         read_only: true
     healthcheck:
       test: ["CMD", "python", "-m", "sentinel.alert_liveness"]
-      interval: 10s
+      interval: 45s
+      start_interval: 5s
       timeout: 5s
       retries: 2
       start_period: 20s
@@ -312,7 +314,8 @@ services:
         read_only: true
     healthcheck:
       test: ["CMD", "python", "-m", "sentinel.panel.verification_service", "--health"]
-      interval: 10s
+      interval: 45s
+      start_interval: 5s
       timeout: 5s
       retries: 2
       start_period: 120s
@@ -345,7 +348,8 @@ services:
         read_only: true
     healthcheck:
       test: ["CMD", "python", "-m", "sentinel.execution_collector", "--health"]
-      interval: 10s
+      interval: 45s
+      start_interval: 5s
       timeout: 5s
       retries: 2
       start_period: 20s
@@ -397,7 +401,8 @@ services:
       SENTINEL_REVIEWED_DEPLOYMENT_MODE: ${SENTINEL_REVIEWED_DEPLOYMENT_MODE:-}
     healthcheck:
       test: ["CMD", "python", "-m", "sentinel.shadow_supervisor", "--health"]
-      interval: 10s
+      interval: 45s
+      start_interval: 5s
       timeout: 5s
       retries: 2
       start_period: 20s

@@ -188,14 +188,54 @@ def require_alpaca_population(*, selected: int, admitted: int,
 
 def _alpaca_rows(conn, lease, *, verifier=None):
     """Read one session at a time in the original global bytewise key order."""
+    yield from bound_price_rows(conn, lease.job_id, verifier=verifier)
+
+
+def bound_price_rows(conn, job_id, *, verifier=None):
+    import heapq
     import json
-    from sentinel.feed import store
+    from sentinel.feed import compact_prices
     from sentinel.feed.acquisition_parts import PartCorrupt
 
-    bindings_sql = ("SELECT b.part_id,COALESCE(l.payload_part_id,b.part_id) "
+    bindings_sql = ("SELECT b.part_id,COALESCE(l.payload_part_id,b.part_id),a.manifest->>'schema',b.component "
         "FROM sentinel_acquisition_bindings b LEFT JOIN sentinel_acquisition_price_links l USING(part_id) "
+        "LEFT JOIN sentinel_acquisition_parts a ON a.part_id=b.part_id "
         "WHERE b.job_id=%s AND b.component LIKE 'SEP.%%' ORDER BY b.component")
-    bindings = conn.execute(bindings_sql, (lease.job_id,)).fetchall()
+    bindings = conn.execute(bindings_sql, (job_id,)).fetchall()
+    legacy = [(bound, payload) for bound, payload, schema, _ in bindings if schema != compact_prices.SCHEMA]
+
+    def packed_rows():
+        for bound, payload, schema, component in bindings:
+            if schema != compact_prices.SCHEMA:
+                continue
+            part = conn.execute("SELECT manifest,canonical_reference FROM sentinel_acquisition_parts "
+                                "WHERE part_id=%s", (bound,)).fetchone()
+            if part is None or bound != payload or part[0].get('component') != component:
+                raise PartCorrupt("compact acquisition binding changed")
+            manifest, encoded = part
+            data = compact_prices.document(bound, manifest, encoded)
+            yield from compact_prices.rows(bound, manifest, data)
+
+    previous = None
+    with closing(_legacy_alpaca_rows(conn, legacy)) as old, closing(packed_rows()) as new:
+        for part_id, session, ticker, encoded in heapq.merge(old, new, key=lambda row: (row[1], row[2])):
+            row = verifier.add(part_id, encoded, session, ticker) if verifier else json.loads(encoded)
+            key = (row["date"], row["ticker"])
+            if (previous is not None and key <= previous) or key != (str(session), ticker):
+                raise PartCorrupt("Alpaca retained price key is duplicate or corrupt")
+            previous = key
+            yield row
+    if conn.execute(bindings_sql, (job_id,)).fetchall() != bindings:
+        raise PartCorrupt("Alpaca retained price bindings changed during traversal")
+    if verifier:
+        verifier.finish()
+
+
+def _legacy_alpaca_rows(conn, bindings):
+    from sentinel.feed import store
+
+    if not bindings:
+        return
     base_ids = [bound for bound, _ in bindings]
     payload_ids = [payload for _, payload in bindings]
     next_session_sql = ("SELECT min(next.session) FROM unnest(%s::text[]) AS refs(part_id) "
@@ -205,22 +245,11 @@ def _alpaca_rows(conn, lease, *, verifier=None):
         "FROM unnest(%s::text[],%s::text[]) AS refs(bound,payload) "
         "JOIN sentinel_acquisition_prices p ON p.part_id=refs.payload WHERE p.session=%s "
         'ORDER BY p.ticker COLLATE "C"')
-    previous = None
     day = conn.execute(next_session_sql.format(after=""), (payload_ids,)).fetchone()[0]
     while day is not None:
         with store.streaming_cursor(conn, query, (base_ids, payload_ids, day), batch=5000) as cur:
-            for part_id, session, ticker, encoded in cur:
-                row = verifier.add(part_id, encoded, session, ticker) if verifier else json.loads(encoded)
-                key = (row["date"], row["ticker"])
-                if (previous is not None and key <= previous) or key != (str(session), ticker):
-                    raise PartCorrupt("Alpaca retained price key is duplicate or corrupt")
-                previous = key
-                yield row
+            yield from cur
         day = conn.execute(next_session_sql.format(after="AND p.session>%s"), (payload_ids, day)).fetchone()[0]
-    if conn.execute(bindings_sql, (lease.job_id,)).fetchall() != bindings:
-        raise PartCorrupt("Alpaca retained price bindings changed during traversal")
-    if verifier:
-        verifier.finish()
 
 
 def build_alpaca(conn, lease, request, source):
@@ -316,6 +345,8 @@ def build_alpaca(conn, lease, request, source):
                     "JOIN alpaca_retained a ON a.ticker=p.ticker "
                     "WHERE b.job_id=%s AND b.component LIKE 'SEP.%%' "
                     "AND p.session>=a.first_session", (lease.job_id,))
+    from sentinel.feed import compact_prices
+    compact_prices.copy_expected_keys(conn, lease.job_id, selected, retained)
     from sentinel.feed import store
     with store.streaming_cursor(conn,
             'SELECT session,security_id FROM alpaca_expected_keys ORDER BY session,security_id COLLATE "C"',

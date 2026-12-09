@@ -142,7 +142,7 @@ def _verification_and_http(conn,dsn,clock,cycle,monkeypatch,tmp_path):
         # Startup records its real durable incarnation. The independent owner
         # then collects and signs the dashboard snapshot before any HTTP read.
         from sentinel.feed import issuer_reference
-        from sentinel.panel import composition, projection_service, projection_worker
+        from sentinel.panel import projection_service, projection_worker
         instance = str(uuid.uuid4())
         collection = projection_worker.Worker(_current_operational_collection,
             dsn, owner, str(tmp_path/'state'), instance,
@@ -156,7 +156,6 @@ def _verification_and_http(conn,dsn,clock,cycle,monkeypatch,tmp_path):
             assert time.monotonic()-started < projection_service.DEADLINE_SECONDS
         finally:
             collection.close()
-            composition.path(instance).unlink(missing_ok=True)
         print('CURRENT_WORKFLOW bounded operational snapshot '+
               str(round(time.monotonic()-started, 3))+' seconds', flush=True)
         response = client.get('/panel.json')

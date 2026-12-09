@@ -89,9 +89,14 @@ def _backed_compose_host(tmp_path, name, original, candidate):
 @pytest.fixture
 def verifier_grace_host(tmp_path):
     name = 'docker-compose.sentinel-automation.yml'
-    candidate = (ROOT / name).read_text(encoding='utf-8').encode()
+    installed = (ROOT / name).read_text(encoding='utf-8').encode()
+    installed = installed.replace(b'      interval: 45s\n', b'      interval: 30s\n')
+    current_probe = patch._VERIFIER_PROBE.replace(
+        b'      interval: 10s\n', b'      interval: 30s\n      start_interval: 5s\n')
+    current_probe += b'      start_period: 120s\n'
     candidate_probe = patch._VERIFIER_PROBE + b'      start_period: 120s\n'
-    assert candidate.count(candidate_probe) == 1
+    assert installed.count(current_probe) == 1
+    candidate = installed.replace(current_probe, candidate_probe, 1)
     previous_probe = patch._VERIFIER_PROBE + b'      start_period: 20s\n'
     original = candidate.replace(candidate_probe, previous_probe, 1)
     return _backed_compose_host(tmp_path, name, original, candidate)
@@ -912,6 +917,26 @@ def test_backed_compose_admits_only_the_dispatcher_preview_policy():
         name, original, changed.replace(b'ALPACA_API_KEY: ""', b'ALPACA_API_KEY: injected'))
     assert not patch._allowed_compose_change(
         name, original, changed.replace(b'image: verified', b'image: unverified'))
+
+
+def test_backed_compose_health_cadence_accepts_only_the_qualified_edge():
+    name = 'docker-compose.sentinel-automation.yml'
+    candidate = (Path(__file__).resolve().parents[2] / name).read_bytes()
+    updated = b'      interval: 30s\n      start_interval: 5s\n'
+    parked = updated.replace(b'30s', b'45s')
+    assert candidate.count(parked) == 5
+    earlier = candidate.replace(parked, updated)
+    assert patch._allowed_compose_change(name, earlier, candidate)
+    assert not patch._allowed_compose_change(name, earlier, candidate.replace(parked, updated, 1))
+    candidate = earlier
+    assert candidate.count(updated) == 5
+    predecessor = candidate.replace(updated, b'      interval: 5s\n', 1)
+    predecessor = predecessor.replace(updated, b'      interval: 10s\n')
+    assert patch._allowed_compose_change(name, predecessor, candidate)
+    unrelated = candidate.replace(b'      timeout: 5s\n', b'      timeout: 6s\n', 1)
+    assert not patch._allowed_compose_change(name, predecessor, unrelated)
+    assert not patch._allowed_compose_change(
+        name, predecessor.replace(b'      retries: 2\n', b'      retries: 3\n', 1), candidate)
 
 
 def test_backed_compose_adds_image_overlay_without_changing_backing(tmp_path):

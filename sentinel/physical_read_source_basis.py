@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-PROFILE_SHA256 = '1bd1d8e9077777426cbadb5e69940c08ff0c753b12d28b9ab92b751d57bf632c'
+PROFILE_SHA256 = 'ffb2bc018e20eb2037c3484b73a517d9cb10dd818855990275423a20ab3cfe34'
 PROFILE = Path(__file__).with_name('physical-read-source-transition.json')
 BASE_REVISION = 'c84b7c26a170dd11c7a94521bfb391f88264987b'
 BASELINES = {
@@ -17,6 +17,7 @@ READ_CONTRACT_SHA256 = 'ac6a4c2b407f9f437b837c394fa1e25fdc3b5dd0849edaed9c2c4ed4
 ALPACA_PAGE_COMPILER = 'sentinel.feed.rolling_builder'
 ALPACA_PAGE_BEFORE = 'eeb8096ce599124edd1b82bf07e43abba66a75ee1ab917db12740b6509ea4434'
 PORTAL_STORE_SUCCESSOR_SHA256 = '0a14b399fd6d1472e8899ce01d4aa94f30e841e7ea9a7011c476188eddac2821'
+PORTAL_RESERVATION_SHA256 = '5a8d79a26043416c8646887e9eef3b0d8a5917ed6c0e2efa430a00ab6262ddd8'
 PORTAL_STORE_MODULE = 'sentinel.feed.store'
 PORTAL_STORE_BASELINE_SHA256 = 'a9e400c4ab304a8a2597c547e34b7b9e88e5862588fd7eeabe4d387e60523980'
 
@@ -60,7 +61,7 @@ def _read_matches(root, name, digest):
     observed = _sha((root/name).read_bytes())
     return (observed == digest or (name == 'feed/store.py'
         and digest == PORTAL_STORE_BASELINE_SHA256
-        and observed == PORTAL_STORE_SUCCESSOR_SHA256))
+        and observed in {PORTAL_STORE_SUCCESSOR_SHA256, PORTAL_RESERVATION_SHA256}))
 
 
 def contribution(module, raw):
@@ -70,7 +71,8 @@ def contribution(module, raw):
     value = _profile()
     if module == PORTAL_STORE_MODULE:
         return (PORTAL_STORE_BASELINE_SHA256
-                if value is not None and actual == PORTAL_STORE_SUCCESSOR_SHA256 else actual)
+                if value is not None and actual in {
+                    PORTAL_STORE_SUCCESSOR_SHA256, PORTAL_RESERVATION_SHA256} else actual)
     if module == ALPACA_PAGE_COMPILER:
         if value is not None:
             page = value['alpaca_page']

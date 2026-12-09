@@ -24,7 +24,7 @@ try:
     installation=operational_schema.install_quiescent(c)
     assert notification_completion.require_schema(c)
     for component in operational_schema.access_path_components():
-        assert component.require_schema(c)
+        assert getattr(component, 'require_installed', component.require_schema)(c)
     c.rollback()
     end=time.monotonic()+90
     complete=False
@@ -72,7 +72,7 @@ try:
     assert operational_schema.require_schema(c)
     notification_completion.require_schema(c, allow_absent=True)
     for component in operational_schema.access_path_components():
-        assert component.require_schema(c)
+        assert getattr(component, 'require_installed', component.require_schema)(c)
     installation=operational_schema.installation(c,required=True)
     print(json.dumps(dict(installation=installation,complete=True),sort_keys=True))
 finally:
@@ -897,7 +897,11 @@ if expected.get('handoff_mode') in {None,'PRE_OPEN','POST_TRADE'}:
    if fact.get('valid_until') is not None: assert now<utc_clock(fact['valid_until'])
  if review.status=='REVIEW':
   assert review.head>review.reviewed_head
-  assert health['status']=='warn' and health['color']=='amber'
+  if health['color']=='green':
+   assert health['status']=='ok' and review.reviewed_head>0 and review.reviewed_at is not None
+   assert health['trading_continuity']['reason_codes']==['CURRENT_PATH_READY']
+  else:
+   assert health['status']=='warn' and health['color']=='amber'
   assert page['color'] in {'green','amber'}
   if not post_trade:
    assert all(rows[key]['status']=='warn' for key in ('automation_cycle','automation_step_open'))
@@ -966,7 +970,7 @@ history_warning=None
 if not post_trade and (rows['paper_reconciliation']['status']=='warn'
  or rows['paper_reconciliation'].get('paper_alignment')=='SCHEDULED_WITH_HISTORY'
  or page['color']=='amber' and review_amber is None):
- assert page['color']=='amber'
+ assert page['color']==(health['color'] if review_amber is not None else 'amber')
  assert len(rows)==len(page['rows'])
  assert page['operational']=='warn' and page['overall']=='warn' and not page['source_errors']
  history=rows['paper_reconciliation']
@@ -1047,8 +1051,11 @@ assert observed.utcoffset()==timedelta(0)
 health=page['dashboard_health'];review=OperatorReview.model_validate(page['operator_review'])
 assert review.status in {'CLEAN','REVIEW'} and not review.active and not review.warnings
 assert health['active_conditions']==[] and health['review_conditions']==[]
-assert health['color']==('green' if review.status=='CLEAN' else 'amber')
-assert health['status']==('ok' if review.status=='CLEAN' else 'warn')
+if review.status=='CLEAN' or health['color']=='green':
+ assert health['color']=='green' and health['status']=='ok'
+ assert review.reviewed_head>0 and review.reviewed_at is not None
+else:
+ assert health['color']=='amber' and health['status']=='warn'
 assert now<clock(health['valid_until'])<=clock(observation['valid_until'])<=observed+timedelta(seconds=30)
 for key in _HISTORY_CURRENT_FACTS:
  row=rows[key]

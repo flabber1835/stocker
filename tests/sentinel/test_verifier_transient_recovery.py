@@ -253,7 +253,7 @@ def owned_row(conn, *, expires="INTERVAL '610 seconds'", other=False):
 
 def test_real_statement_timeout_recovers_with_same_session_and_advisory_lock(conn, monkeypatch):
     started = time.monotonic()
-    owner, row = owned_row(conn)
+    owner, row = owned_row(conn, expires="INTERVAL '540 seconds'")
     assert conn.execute('SELECT pg_try_advisory_lock(%s,%s)', verifier.OWNER_LOCK).fetchone()[0]
     original_pid = conn.execute('SELECT pg_backend_pid()').fetchone()[0]
     conn.execute("SET statement_timeout='75ms'");conn.commit()
@@ -293,3 +293,15 @@ def test_real_expired_or_foreign_owner_cannot_be_renewed(conn, other, expires):
         verifier._renew_owner(conn, owner, time.monotonic()+100)
     conn.rollback()
     assert conn.execute(f'SELECT owner_id,expires_at FROM {verifier.schema.OWNER}').fetchone() == before
+
+
+def test_healthy_owner_observation_keeps_row_and_monotonic_deadline_until_due(conn):
+    owner, original = owned_row(conn)
+    deadline = time.monotonic() + 600
+    assert verifier._renew_owner(conn, owner, deadline) <= deadline
+    unchanged = conn.execute(f'SELECT expires_at FROM {verifier.schema.OWNER}').fetchone()[0]
+    assert unchanged == original[0]
+    conn.execute(f"UPDATE {verifier.schema.OWNER} SET expires_at=clock_timestamp()+INTERVAL '540 seconds'")
+    conn.commit()
+    assert verifier._renew_owner(conn, owner, deadline) > deadline
+    assert conn.execute(f'SELECT expires_at FROM {verifier.schema.OWNER}').fetchone()[0] > unchanged

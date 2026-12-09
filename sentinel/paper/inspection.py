@@ -17,6 +17,7 @@ from sentinel import (
     trial_fills,
 )
 
+from sentinel.account_inspection import _inspection_account_or_refuse
 from sentinel.config import DEFAULT_BASE_URL, assert_paper_url
 
 from sentinel.core.decision import (
@@ -85,51 +86,6 @@ def _require_certified_paper_broker(
             f"unsupported execution broker {type(broker).__name__}; the paper "
             "activation path requires a composition-issued adapter identity") \
             from exc
-
-def _inspection_account_or_refuse(
-        snapshot: BrokerAccountSnapshot, expected_account: str) -> None:
-    """Validate the inspection payload without turning status into authority.
-
-    A blocked or inactive account is useful inspection evidence and is printed
-    for the operator. Missing, non-typed, or non-finite fields are not evidence
-    at all and therefore refuse the checkpoint.
-    """
-    if not expected_account:
-        raise PaperActivationRefused(
-            "paper-account inspection requires the exact expected account id")
-    identity = snapshot.identity
-    if not identity.broker or not identity.account_id:
-        raise PaperActivationRefused(
-            "paper-account inspection received a malformed account identity")
-    if identity.account_id != expected_account:
-        raise PaperActivationRefused(
-            f"connected to paper account {identity.account_id}, expected "
-            f"{expected_account}")
-    values = {
-        "equity": snapshot.equity,
-        "cash": snapshot.cash,
-        "buying_power": snapshot.buying_power,
-        "multiplier": snapshot.multiplier,
-    }
-    malformed_values = [
-        name for name, value in values.items()
-        if not isinstance(value, Decimal) or not value.is_finite()]
-    if malformed_values:
-        raise PaperActivationRefused(
-            "paper-account inspection received malformed Decimal fields: "
-            + ", ".join(malformed_values))
-    if not isinstance(snapshot.status, str) or not snapshot.status.strip():
-        raise PaperActivationRefused(
-            "paper-account inspection received a missing account status")
-    flags = (
-        "trading_blocked", "account_blocked", "trade_suspended_by_user")
-    malformed_flags = [
-        name for name in flags if type(getattr(snapshot, name)) is not bool]
-    if malformed_flags:
-        raise PaperActivationRefused(
-            "paper-account inspection received non-boolean block flags: "
-            + ", ".join(malformed_flags))
-
 
 async def inspect_paper_account(*, conn, broker: ExecutionBroker,
                                 base_url: str,

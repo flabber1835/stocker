@@ -153,6 +153,19 @@ def setup_bridge(monkeypatch):
     return runner, args
 
 
+def test_common_proof_refuses_changed_maintenance_pass_image(monkeypatch):
+    runner, args = setup_bridge(monkeypatch)
+    args.expect_runtime_image = 'sha256:' + 'b' * 64
+
+    def bounded(*args, **kwargs):
+        pytest.fail('runtime image changed before immutable proof worker admission')
+
+    with pytest.raises(bridge.IntegrityFailure) as caught:
+        bridge.observe(args, values=values(), runner=runner, bounded=bounded)
+    assert caught.value.record['stage'] == 'HOST_IMAGE'
+    assert caught.value.record['code'] == 'POLICY_REFUSED'
+
+
 @pytest.mark.parametrize('cleanup', ['removed', 'already_absent', 'retained', 'lost'])
 def test_host_preserves_exact_owner_cause_and_proves_its_own_cleanup(monkeypatch, cleanup):
     runner, args = setup_bridge(monkeypatch)

@@ -5,7 +5,8 @@ The parent retains the sole verifier session lock and its original owner clock.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from contextlib import closing
+from dataclasses import dataclass, replace
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import os
@@ -24,8 +25,11 @@ DEADLINE_SECONDS = 20
 FAST_DEADLINE_SECONDS = 5
 POLL_SECONDS = 5
 SUPERSEDED_RETRY_SECONDS = 1
+MIN_REFRESH_SECONDS = .25
 MAX_REFRESH_SECONDS = 30
 REFRESH_MARGIN_SECONDS = 2
+WAITING_COMPOSITION_LEAD_SECONDS = 7
+WAITING_COMPOSITION_SAMPLE_SECONDS = 4
 HEARTBEAT = OPERATIONAL_HEARTBEAT
 _COLLECTION_STAGE = ContextVar('operational_collection_stage', default='NOT_STARTED')
 _READ_STAGES = frozenset({'COORDINATES','COLLECT','CONNECT','OWNER','INPUT_FENCE','FINAL_CONTEXT','LIVENESS','HANDOFF'})
@@ -46,7 +50,16 @@ def refresh_delay(expiry, *, now, elapsed):
     if remaining <= 0 or not math.isfinite(elapsed) or elapsed < 0:
         raise TimeoutError('operational publication has no remaining delivery budget')
     budget = max(FAST_DEADLINE_SECONDS, elapsed)
-    return max(.25, min(MAX_REFRESH_SECONDS, remaining-budget-REFRESH_MARGIN_SECONDS))
+    return max(MIN_REFRESH_SECONDS, min(MAX_REFRESH_SECONDS, remaining-budget-REFRESH_MARGIN_SECONDS))
+
+
+def composition_delay(expiry, *, now, elapsed, scheduled_wait=False):
+    """A quiet timer may start later without changing the collection deadline."""
+    lead = DEADLINE_SECONDS
+    if scheduled_wait is True and 0 <= elapsed <= WAITING_COMPOSITION_SAMPLE_SECONDS:
+        lead = WAITING_COMPOSITION_LEAD_SECONDS
+    return max(1, min(MAX_REFRESH_SECONDS,
+        (expiry-now).total_seconds()-lead-REFRESH_MARGIN_SECONDS))
 
 
 def _report_parent_deadline(publisher, error, expiry):
@@ -70,29 +83,47 @@ def _report_parent_deadline(publisher, error, expiry):
     return True
 
 
-def _coordinates(database_url):
-    return _coordinate_read(database_url)[:2]
+def _coordinates(database_url, *, connect=None):
+    return _coordinate_read(database_url, connect=connect)[:2]
 
 
-def _display_coordinates(database_url):
-    return _coordinate_read(database_url, display=True)
+def _display_coordinates(database_url, *, connect=None):
+    return _coordinate_read(database_url, display=True, connect=connect)
 
 
-def _coordinate_read(database_url, *, display=False):
+def _coordinate_read(database_url, *, display=False, connect=None):
     from sentinel.feed import store
-    from sentinel.panel import operational_snapshot as snapshots, read_projection, display_dependencies
-    conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+
+    if connect is None:
+        with closing(store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)) as conn:
+            return _read_coordinates(conn, database_url, display)
+    conn = connect(database_url, fresh=not display)
+    try:
+        return _read_coordinates(conn, database_url, display)
+    except Exception:
+        if not display or not (conn.closed or conn.broken):
+            raise
+        # An idle backend may have disconnected since the preceding build.
+        return _read_coordinates(connect(database_url, fresh=True), database_url, display)
+
+
+def _read_coordinates(conn, database_url, display):
+    from sentinel.panel import catalog_proof, operational_snapshot as snapshots, read_projection, display_dependencies
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-        context = snapshots.context(conn, database_url)
-        facts = read_projection._subject_facts(conn)
-        if display:
-            basis = display_dependencies.capture(conn, database_url, facts=facts)
-            return context, display_dependencies.combined_subjects(basis), basis
-        return context, snapshots.subjects(conn, database_url, facts=facts)
+        with catalog_proof.read_frame(conn):
+            context = snapshots.context(conn, database_url)
+            facts = read_projection._subject_facts(conn)
+            if display:
+                basis = display_dependencies.capture(conn, database_url, facts=facts)
+                return context, display_dependencies.combined_subjects(basis), basis
+            return context, snapshots.subjects(conn, database_url, facts=facts)
     finally:
-        conn.rollback()
-        conn.close()
+        try:
+            conn.rollback()
+        except BaseException:
+            conn.close()
+            raise
 
 
 def _lock_owner(conn, owner_id):
@@ -133,8 +164,8 @@ def _publication_fence(conn, database_url, owner_id, *, context, subjects,
     conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
     conn.execute("SET LOCAL lock_timeout='1000ms'")
     _stage('OWNER')
-    # LOCK does not freeze the repeatable-read snapshot. Wait for owner/receipt
-    # writers before the first row SELECT; their row locks alone freeze it early.
+    # Wait for owner and receipt writers before taking the first snapshot.
+    # Scope the input locks to rows so native revision updates can proceed.
     conn.execute(f'LOCK TABLE {schema.OWNER} IN EXCLUSIVE MODE')
     try:
         expiry = _lock_owner(conn, owner_id)
@@ -231,25 +262,67 @@ def _read_financial_scopes(conn, database_url, panel, *, now, changed, frame, fa
     return replacements, scoped
 
 
+@dataclass(frozen=True)
+class PriorPublication:
+    material: tuple
+    version: tuple
+    expires: datetime
+
+
+def _publication_material(envelope):
+    panel = envelope['panel']
+    review = panel['operator_review']
+    body = {key: value for key, value in panel.items() if key not in {'now', 'operator_review'}}
+    details = body['trial_details']
+    diagnostic = details.get('readiness_handoff_diagnostic') or {}
+    if not details.get('readiness_handoff') and diagnostic.get('stage') == 'CHECK':
+        body['trial_details'] = {**details, 'readiness_handoff_diagnostic': {
+            key: value for key, value in diagnostic.items() if key != 'observed_at'}}
+    return (envelope['context_sha256'], envelope['subjects'],
+            body,
+            {key: value for key, value in review.items() if key not in {'observed_at', 'token'}})
+
+
+def _dashboard_version(conn):
+    return conn.execute(f'SELECT signature,xmin::text,ctid::text FROM {schema.RECEIPTS} '
+                        "WHERE scope='DASHBOARD'").fetchone()
+
+
+def _retain_publication(conn, previous, material, *, now, expiry):
+    # Keep the independent next retry budget and every inherited clock.
+    return (previous is not None and previous.version is not None and previous.material == material
+            and now + timedelta(seconds=FAST_DEADLINE_SECONDS+REFRESH_MARGIN_SECONDS) < previous.expires <= expiry
+            and _dashboard_version(conn) == previous.version)
+
+
 def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False,
-                 *, shadow_observer=None):
+                 *, shadow_observer=None, composition_attempt=None, connect=None, publication=None):
     from sentinel.feed import store
     from sentinel.panel import attempt_store, composition, operational_snapshot as snapshots, review, sources
-    from sentinel.panel import display_dependencies, read_projection, delivery, postclose_feed_wait
+    from sentinel.panel import (
+        catalog_proof, delivery, display_dependencies, postclose_feed_wait, read_projection,
+        scheduler_display,
+    )
 
     _stage('COORDINATES')
     worker_row = None
-    panel,context,subjects,stable_expiry = composition.read(owner_id,instance,now=datetime.now(timezone.utc))
-    if panel.row('shadow_worker') is not None:
-        _stage('WORKER_OBSERVATION')
-        worker_row=sources._shadow_worker_row(state_dir,database_url,observer=shadow_observer)
+    attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
     recorder = review.Recorder(component='verifier', instance=instance)
     if prior_failed:
         recorder.read_failed()
     _stage('CONNECT')
-    conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+    conn = (store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+            if connect is None else connect(database_url))
     try:
-        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        panel,context,subjects,stable_expiry = composition.read(conn, owner_id, instance,
+            now=review.store.database_now(conn), attempt=attempt,
+            memo=getattr(publication, 'composition_memo', None))
+        if panel.row('shadow_worker') is not None:
+            conn.rollback()
+            _stage('WORKER_OBSERVATION')
+            worker_row=sources._shadow_worker_row(state_dir,database_url,observer=shadow_observer)
+            conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
         _stage('OWNER')
         owner = conn.execute(f'SELECT owner_id,expires_at FROM {schema.OWNER} '
@@ -258,20 +331,30 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         if owner is None:
             raise snapshots.SnapshotUnavailable('operational projection owner changed')
         _stage('FINAL_CONTEXT')
-        facts = read_projection._subject_facts(conn)
-        current_basis = display_dependencies.capture(conn, database_url, facts=facts)
-        current_subjects = display_dependencies.combined_subjects(current_basis)
-        if snapshots.context(conn, database_url) != context:
-            raise CollectionSuperseded('operational projection inputs changed')
+        with catalog_proof.read_frame(conn):
+            facts = read_projection._subject_facts(conn)
+            current_basis = display_dependencies.capture(conn, database_url, facts=facts)
+            current_subjects = display_dependencies.combined_subjects(current_basis)
+            if snapshots.context(conn, database_url) != context:
+                raise CollectionSuperseded('operational projection inputs changed')
         changed = tuple(scope for scope in ('SHADOW','PAPER')
                         if current_subjects[scope] != subjects[scope])
-        if changed:
+        composed = panel
+        handoff = None
+        if changed == ('PAPER',):
+            handoff = scheduler_display.refresh(conn, panel, current_basis,
+                now=review.store.database_now(conn))
+        if handoff is not None:
+            if set(delivery.display_keys(panel)) != {row.key for row in panel.rows}:
+                raise CollectionSuperseded('composition has unproved display dependencies')
+            panel, scheduler_expiry = handoff
+        elif changed:
+            now = review.store.database_now(conn)
             if not display_dependencies.native_reuse(
-                    conn, database_url, panel.display_basis, current_basis, facts=facts):
+                    conn, database_url, panel.display_basis, current_basis, facts=facts, now=now):
                 raise CollectionSuperseded('operational projection inputs changed')
             if set(delivery.display_keys(panel)) != {row.key for row in panel.rows}:
                 raise CollectionSuperseded('composition has unproved display dependencies')
-            now = review.store.database_now(conn)
             replacements, errors = _financial_receipt_overlay(
                 conn, database_url, panel, now=now, changed=changed, facts=facts,
                 basis=current_basis)
@@ -279,18 +362,19 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                 display_dependencies.overlay(panel, replacements), errors)
         if panel.display_basis.get('account_anchor') != current_basis.get('account_anchor'):
             now = review.store.database_now(conn)
-            account = display_dependencies.current_account_negative(conn, panel, now=now)
-            if account is None and 'PAPER' in changed:
-                account = display_dependencies.completed_account_row(conn, panel, now=now)
+            account = display_dependencies.recorded_account_row(conn, panel, now=now, retain_posting=True)
             if account is not None:
                 panel = display_dependencies.overlay(panel, {account.key:account})
+            elif 'PAPER' in changed:
+                raise CollectionSuperseded('changed account requires full composition')
         subjects = current_subjects
         panel = replace(panel, display_basis=current_basis)
         # Full automation composition can outlive a 12-second leader lease.
         # Sample its bounded native liveness facts without
         # repeating full alert and cycle-history composition.
         _stage('LIVENESS')
-        panel = replace(panel, rows=sources._late_automation_rows(conn, panel.rows))
+        if handoff is None:
+            panel = replace(panel, rows=sources._late_automation_rows(conn, panel.rows))
         authority = next((row for row in panel.rows if row.key == 'authority'), None)
         if authority is not None:
             current = sources._late_authority_display(conn, authority,
@@ -302,8 +386,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         if now >= stable_expiry:
             raise CollectionSuperseded('composition expired before publication')
         receipt_versions = _receipt_versions(conn, include_attempts=True)
-        diagnostics = {scope: attempt_store.read_owned(conn, scope=scope, now=now)
-                       for scope in ('SHADOW', 'PAPER')}
+        diagnostics = attempt_store.read_pair_owned(conn, now=now)
         details = dict(panel.trial_details)
         prepared = details.pop('composition_candidate', None)
         panel = replace(panel, now=now, trial_details={**details,
@@ -318,7 +401,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         # boundary. Apply the same known-instant contract to this final handoff.
         panel = replace(panel, rows=[sources._utc_row(row) for row in panel.rows])
         view = postclose_feed_wait.project_panel(panel, now=now, subject=current_basis['native']['SHADOW'])
-        if delivery.opening_due_handoff(view):
+        from sentinel.panel import dispatch_start
+        if delivery.opening_due_handoff(view) or dispatch_start.recollect(view, conn=conn):
             raise CollectionSuperseded('scheduled opening handoff requires recollection')
         view = _with_activation_fee_wait(conn, view, now=now, state_dir=state_dir)
         # Collection remains coherent without holding a renewable owner row.
@@ -328,48 +412,92 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             context=context, subjects=subjects, receipt_versions=receipt_versions,
             include_attempts=True)
         now = review.store.database_now(conn)
+        generation_expiry = composition.require_current_generation(conn, owner_id, instance, attempt, now=now)
+        stable_expiry = min(stable_expiry, generation_expiry)
         if now >= stable_expiry:
             raise CollectionSuperseded('composition expired before publication')
+        if handoff is not None:
+            current_handoff = scheduler_display.refresh(conn, composed, current_basis, now=now)
+            if current_handoff != handoff:
+                raise CollectionSuperseded('scheduler handoff changed before publication')
         _stage('REVIEW')
         result = recorder.observe_owned(conn, view, database_url)
         panel = replace(panel, operator_review=result)
         view = replace(view, operator_review=result)
         _stage('ENCODE')
+        owner_limit = min(owner[1], fenced_expiry, stable_expiry)
+        expiry_limit = min(snapshots.original_boundary(view), owner_limit)
+        if handoff is not None:
+            expiry_limit = min(expiry_limit, scheduler_expiry)
+        stable_display_until = None
+        if (view.local_paper_mode and not view.is_live_trading
+                and expiry_limit == scheduler_display.scheduler_deadline(current_basis)):
+            stable_limit = min(owner_limit, snapshots.stable_display_boundary(view),
+                               snapshots.stable_display_boundary(panel))
+            if expiry_limit < stable_limit:
+                stable_display_until = stable_limit
+        envelope, signature = snapshots.encode(panel, context_sha256=context, subjects=subjects,
+            valid_until=expiry_limit, stable_display_until=stable_display_until)
+        expiry = datetime.fromisoformat(envelope['valid_until'])
+        material = (_publication_material(envelope) if publication is not None and not prior_failed
+                    and composition.scheduled_wait(view) else None)
+        if material is not None and _retain_publication(
+                conn, publication.previous, material, now=review.store.database_now(conn), expiry=expiry):
+            _stage('COMMIT')
+            conn.commit()
+            recorder.committed()
+            return {'valid_until': publication.previous.expires.isoformat()}
         from sentinel.panel.serialization import preflight
         preflight(view)
-        envelope, signature = snapshots.encode(panel, context_sha256=context, subjects=subjects,
-            valid_until=min(snapshots.original_boundary(view), owner[1], fenced_expiry, stable_expiry))
+        cutoff_until = None
+        if (stable_display_until is not None and current_basis.get('automation_parked')
+                and result.status in {'CLEAN', 'REVIEW'} and not result.warnings
+                and now < expiry <= now + timedelta(seconds=FAST_DEADLINE_SECONDS)):
+            native_until = scheduler_display.park_cutoff(conn, current_basis, now=now)
+            if native_until is not None:
+                cutoff_until = min(stable_display_until, native_until)
         _stage('PUBLISH')
         snapshots.publish_owned(conn, owner_id=owner_id, value=envelope,
             signature=signature, context_sha256=context, subjects=subjects, now=now)
-        if review.store.database_now(conn) >= datetime.fromisoformat(envelope['valid_until']):
+        saved = (PriorPublication(material, _dashboard_version(conn), expiry) if material is not None else None)
+        if review.store.database_now(conn) >= expiry:
             raise CollectionSuperseded('operational collection expired before commit')
         _stage('COMMIT')
         conn.commit()
         recorder.committed()
-        return {'valid_until': envelope['valid_until']}
+        if publication is not None:
+            publication.previous = saved
+        published = {'valid_until': envelope['valid_until']}
+        if cutoff_until is not None:
+            published['scheduled_cutoff_until'] = cutoff_until.isoformat()
+        return published
     except BaseException:
         conn.rollback()
         raise
     finally:
-        conn.close()
+        if connect is None:
+            conn.close()
 
 
-def publish_failure(database_url, owner_id, instance, diagnostic, *, context=None):
+def publish_failure(database_url, owner_id, instance, diagnostic, *, context=None,
+                    composition_attempt=None):
     """Publish an explicit negative collector fact, never retained positive rows."""
     from sentinel.feed import store
-    from sentinel.panel import model, observer_failure, operational_snapshot as snapshots, review
+    from sentinel.panel import composition, model, observer_failure, operational_snapshot as snapshots, review
     failure = observer_failure.Failure.model_validate(diagnostic)
+    attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
     conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
+        attempt.observe(conn)
         context_sha256, subjects = snapshots.context(conn, database_url), snapshots.subjects(conn, database_url)
         receipt_versions = _receipt_versions(conn, include_attempts=False)
         owner_expiry = _publication_fence(conn, database_url, owner_id,
             context=context_sha256, subjects=subjects, receipt_versions=receipt_versions,
             include_attempts=False)
         now = review.store.database_now(conn)
+        generation_expiry = composition.require_current_generation(conn, owner_id, instance, attempt, now=now)
         detail = 'Operational collection failed · '+failure.safe_detail()
         panel = model.Panel(now=now, rows=[model.Row('operational_projection',
             'Operational observation', 'OBSERVATION UNAVAILABLE', model.UNKNOWN,
@@ -380,7 +508,7 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
         recorder = review.Recorder(component='verifier', instance=instance)
         panel = replace(panel, operator_review=recorder.observe_owned(conn, panel, database_url))
         value, signature = snapshots.encode(panel, context_sha256=context_sha256, subjects=subjects,
-            valid_until=min(snapshots.original_boundary(panel), owner_expiry))
+            valid_until=min(snapshots.original_boundary(panel), owner_expiry, generation_expiry or owner_expiry))
         snapshots.publish_owned(conn, owner_id=owner_id, value=value, signature=signature,
             context_sha256=context_sha256, subjects=subjects, now=now)
         if review.store.database_now(conn) >= datetime.fromisoformat(value['valid_until']):
@@ -395,13 +523,14 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
 
 
 def collect_result(database_url, owner_id, state_dir, instance, prior_failed=False,
-                   *, shadow_observer=None):
+                   *, shadow_observer=None, connect=None, publication=None):
     """Classify child refusals before the generic process wrapper loses type."""
     from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
     from sentinel.panel import composition
     started = time.monotonic()
     deadline = started + FAST_DEADLINE_SECONDS
     attempts = 0
+    attempt = composition.Attempt()
     token = _COLLECTION_STAGE.set('NOT_STARTED')
     try:
         # Actual child execution is liveness; only publication creates readiness.
@@ -409,10 +538,16 @@ def collect_result(database_url, owner_id, state_dir, instance, prior_failed=Fal
         HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(), encoding='ascii')
         while True:
             attempts += 1
+            attempt = composition.Attempt()
             try:
+                options = {}
+                if connect is not None:
+                    options['connect'] = connect
+                if publication is not None:
+                    options['publication'] = publication
                 return {'outcome':'PUBLISHED', **publish_once(
                     database_url, owner_id, state_dir, instance, prior_failed,
-                    shadow_observer=shadow_observer)}
+                    shadow_observer=shadow_observer, composition_attempt=attempt, **options)}
             except (QueryCanceled, LockNotAvailable):
                 # One fresh read attempt, never a new transport/call allowance.
                 # COMMIT/REVIEW failures and unknown outcomes are not replayed.
@@ -434,7 +569,9 @@ def collect_result(database_url, owner_id, state_dir, instance, prior_failed=Fal
                 elapsed_ms=max(0,int((time.monotonic()-started)*1000)))
             projection_worker.mark_stage('FAILURE_PUBLICATION')
             return {'outcome':'PUBLISHED', **publish_failure(database_url, owner_id, instance,
-                diagnostic, context=context)}
+                diagnostic, context=context, composition_attempt=attempt)}
+        except (CollectionSuperseded, composition.Pending, SerializationFailure):
+            return {'outcome':'SUPERSEDED'}
         except Exception:
             return {'outcome':'FAILED', 'type':type(exc).__name__}
     finally:
@@ -447,6 +584,20 @@ class Collector:
     def __init__(self):
         # This object is pickled by spawn. Allocate no child or descriptor here.
         self.observer = None
+        self.connection = None
+        self.database_url = None
+
+    def connect(self, database_url, *, fresh=False):
+        from sentinel.feed import store
+
+        if self.database_url is not None and database_url != self.database_url:
+            raise ValueError('collector database identity changed')
+        if fresh or self.connection is None or self.connection.closed or self.connection.broken:
+            if self.connection is not None:
+                self.connection.close()
+            self.connection = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
+            self.database_url = database_url
+        return self.connection
 
     def prepare(self):
         """Initialize immutable dependencies once, without IO or evidence."""
@@ -466,9 +617,14 @@ class Collector:
         return self.observer
 
     def close(self):
-        if self.observer is not None:
-            self.observer.close()
-            self.observer = None
+        try:
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
+        finally:
+            if self.observer is not None:
+                self.observer.close()
+                self.observer = None
 
 
 class CompositionCollector(Collector):
@@ -484,19 +640,33 @@ class CompositionCollector(Collector):
             self.candidate_memo = CandidateMemo()
         try:
             return composition.collect(database_url,owner_id,state_dir,instance,shadow_observer=observer,
-                candidate_memo=self.candidate_memo)
-        except CollectionSuperseded:
+                candidate_memo=self.candidate_memo, coherent_display=True, connect=self.connect)
+        except (CollectionSuperseded, composition.Pending):
             return {'outcome':'SUPERSEDED'}
         except Exception as exc:
-            composition.failure(owner_id,instance,exc)
+            try:
+                composition.failure(database_url,owner_id,instance,exc)
+            except composition.Pending:
+                return {'outcome':'SUPERSEDED'}
             return {'outcome':'FAILED','type':type(exc).__name__}
 
 
 class FastCollector(Collector):
+    def __init__(self):
+        super().__init__()
+        from sentinel.panel.composition import ReadMemo
+        self.composition_memo = ReadMemo()
+        self.previous = None
+
+    def close(self):
+        self.composition_memo = None
+        self.previous = None
+        super().close()
+
     def __call__(self,database_url,owner_id,state_dir,instance,prior_failed=False):
         observer = self.observer_for(state_dir)
         return collect_result(database_url,owner_id,state_dir,instance,prior_failed,
-            shadow_observer=observer)
+            shadow_observer=observer, connect=self.connect, publication=self)
 
 
 class Publisher:
@@ -517,7 +687,6 @@ class Publisher:
         self.composition_worker = Worker(CompositionCollector(),self.database_url,self.owner_id,
             self.state_dir,self.instance) if runner is None else None
         self.composition_wake=Event()
-        self.composition_busy=Event()
         self.awaiting_composition=Event()
         self.composition_thread=Thread(target=self.run_composition,name='sentinel-full-composition',daemon=True)
         self.composition_started=False
@@ -567,26 +736,32 @@ class Publisher:
                     result_expiry = datetime.fromisoformat(result['valid_until'])
                     checked_at = datetime.now(timezone.utc)
                     elapsed = time.monotonic()-started
-                    try:
-                        delay = refresh_delay(result_expiry, now=checked_at,
-                                              elapsed=elapsed)
-                    except TimeoutError as error:
-                        stage = ('PUBLICATION_EXPIRY' if result_expiry <= checked_at
-                                 else 'PUBLICATION_CLOCK_INVALID')
-                        deadline = WorkerDeadline(stage, started=started,
-                            timeout=FAST_DEADLINE_SECONDS, checked_at=checked_at, elapsed=elapsed)
-                        if self.worker is not None:
-                            deadline.reap_outcome = 'WORKER_RETAINED'
-                        raise deadline from error
-                    published_expiry = result_expiry
-                    self.awaiting_composition.clear()
-                    failed = False
-                    HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(), encoding='ascii')
+                    cutoff = result.get('scheduled_cutoff_until')
+                    if (cutoff is not None and result_expiry <= checked_at < datetime.fromisoformat(cutoff)
+                            and 0 <= elapsed < FAST_DEADLINE_SECONDS):
+                        # COMMIT is known, including review for any prior failure.
+                        # Re-read promptly without health credit for this expired receipt.
+                        failed = False
+                        delay = MIN_REFRESH_SECONDS
+                    else:
+                        try:
+                            delay = refresh_delay(result_expiry, now=checked_at, elapsed=elapsed)
+                        except TimeoutError as error:
+                            stage = ('PUBLICATION_EXPIRY' if result_expiry <= checked_at
+                                     else 'PUBLICATION_CLOCK_INVALID')
+                            deadline = WorkerDeadline(stage, started=started,
+                                timeout=FAST_DEADLINE_SECONDS, checked_at=checked_at, elapsed=elapsed)
+                            if self.worker is not None:
+                                deadline.reap_outcome = 'WORKER_RETAINED'
+                            raise deadline from error
+                        published_expiry = result_expiry
+                        self.awaiting_composition.clear()
+                        failed = False
+                        HEARTBEAT.write_text(datetime.now(timezone.utc).isoformat(), encoding='ascii')
                 elif result.get('outcome') == 'SUPERSEDED':
                     delay = SUPERSEDED_RETRY_SECONDS
                     self.awaiting_composition.set()
-                    if not self.composition_busy.is_set():
-                        self.composition_wake.set()
+                    self.composition_wake.set()
                 else:
                     failed = True
             except Exception as exc:
@@ -605,17 +780,17 @@ class Publisher:
         published_expiry = None
         while not self.stopped.is_set():
             self.composition_wake.clear()
-            self.composition_busy.set()
             delay=POLL_SECONDS
             try:
                 self.composition_worker.start(timeout=DEADLINE_SECONDS)
                 if self.stopped.is_set():
                     break
+                started = time.monotonic()
                 result=self.composition_worker.call(False,timeout=DEADLINE_SECONDS)
                 if result.get('outcome')=='PUBLISHED':
                     published_expiry = datetime.fromisoformat(result['valid_until'])
-                    remaining=(published_expiry-datetime.now(timezone.utc)).total_seconds()
-                    delay=max(1,min(MAX_REFRESH_SECONDS,remaining-DEADLINE_SECONDS-REFRESH_MARGIN_SECONDS))
+                    delay = composition_delay(published_expiry, now=datetime.now(timezone.utc),
+                        elapsed=time.monotonic()-started, scheduled_wait=result.get('scheduled_wait'))
                     # A fresh composition can replace an invalidated view
                     # before the fast publisher has noticed that invalidation.
                     # Wake on the committed replacement, not on a prior miss.
@@ -623,14 +798,20 @@ class Publisher:
                     self.request_refresh()
                 elif result.get('outcome')=='SUPERSEDED':
                     delay=1
+                elif result.get('outcome')=='FAILED':
+                    self.request_refresh()
                 if result.get('outcome') in {'PUBLISHED','FAILED'}:
                     self.component_attempted.set()
             except Exception as exc:
                 _report_parent_deadline('COMPOSITION', exc, published_expiry)
-                composition.failure(self.owner_id,self.instance,exc)
-                self.component_attempted.set()
-            finally:
-                self.composition_busy.clear()
+                try:
+                    composition.failure(self.database_url,self.owner_id,self.instance,exc)
+                except Exception as recording_error:
+                    supervisor_io.report('operational composition failure could not be recorded: '
+                                         + type(recording_error).__name__)
+                finally:
+                    self.component_attempted.set()
+                    self.request_refresh()
             self.composition_wake.wait(delay)
 
     def close(self):
@@ -653,8 +834,6 @@ class Publisher:
             self.worker.close()
         if self.composition_worker is not None:
             self.composition_worker.close()
-        from sentinel.panel.composition import path
-        path(self.instance).unlink(missing_ok=True)
         HEARTBEAT.unlink(missing_ok=True)
 
 
@@ -662,9 +841,9 @@ def read(database_url, *, display=False):
     """SELECT-only current snapshot; requests never discover or record incidents."""
     from sentinel.feed import store
     from sentinel.panel import model, operational_snapshot as snapshots, review, read_projection, display_dependencies, delivery
-    from sentinel.panel import postclose_feed_wait
-    conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
-    try:
+    from sentinel.panel import catalog_proof, postclose_feed_wait, scheduler_display
+    with closing(store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)) as conn, \
+            conn.transaction(force_rollback=True), catalog_proof.read_frame(conn):
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         context = snapshots.context(conn, database_url)
         now = review.store.database_now(conn)
@@ -679,6 +858,10 @@ def read(database_url, *, display=False):
                             else snapshots.subjects(conn, database_url, facts=facts))
         changed = tuple(scope for scope in ('SHADOW', 'PAPER')
                         if value.subjects[scope] != current_subjects[scope])
+        scheduler_wake = (display and value.stable_display_until is not None
+                          and scheduler_display.wake_candidate(value.panel.display_basis, current_basis))
+        scheduler_only = (display and changed == ('PAPER',) and (scheduler_wake
+                          or scheduler_display.successor(value.panel.display_basis, current_basis)))
         recorded = conn.execute('SELECT payload,signature FROM sentinel_dashboard_review_state '
                                 'WHERE scope_sha256=%s', (value.panel.operator_review.scope,)).fetchone()
         if recorded is None:
@@ -707,7 +890,7 @@ def read(database_url, *, display=False):
         if display and head_changed and recorded[0].get('active'):
             panel = replace(panel, source_errors=[*panel.source_errors,
                 'Current signed review records active conditions; current display composition is pending.'])
-        if changed:
+        if changed and not scheduler_only:
             # Cheap receipt consumption only. A PAPER update must not discard
             # the independent SHADOW proof, and a newly negative receipt must
             # take precedence immediately even before the next full snapshot.
@@ -718,29 +901,23 @@ def read(database_url, *, display=False):
                 display_dependencies.overlay(panel, replacements), selected_errors),
                 observation_revalidated_keys=tuple(replacements))
         account_keys = ()
-        if (display and value.panel.display_basis
-                and value.panel.display_basis.get('account_anchor') != current_basis.get('account_anchor')):
-            negative = display_dependencies.current_account_negative(conn, panel, now=now)
-            if negative is not None:
-                panel = display_dependencies.overlay(panel, {negative.key:negative})
-                account_keys = (negative.key,)
-            elif 'PAPER' in changed and not retained and not head_changed:
-                current_account = display_dependencies.completed_account_row(conn, panel, now=now)
-                if current_account is not None:
-                    panel = display_dependencies.overlay(panel, {current_account.key:current_account})
-                    account_keys = (current_account.key,)
-            if account_keys:
-                panel = replace(panel, observation_display_keys=account_keys)
+        balance = None
+        anchor_changed = bool(display and value.panel.display_basis and
+            value.panel.display_basis.get('account_anchor') != current_basis.get('account_anchor'))
         owner_expiry = None
         reusable = False
         cycle_advance = False
         opening = None
+        handoff = None
+        stable_display_until = value.stable_display_until or value.valid_until
         if display and changed and value.panel.display_basis and not head_changed:
             owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
             owner_expiry = owner[0] if owner is not None else None
             if owner_expiry is not None and owner_expiry > now:
                 before = value.panel.display_basis
-                reusable = display_dependencies.native_reuse(conn, database_url, before, current_basis, facts=facts)
+                if scheduler_only and not scheduler_wake and now < stable_display_until:
+                    handoff = scheduler_display.refresh(conn, panel, current_basis, now=now)
+                reusable = display_dependencies.native_reuse(conn, database_url, before, current_basis, facts=facts, now=now)
                 if not reusable and changed == ('PAPER',) and panel.local_paper_mode:
                     reusable = display_dependencies.clean_observation_advance(
                         conn, database_url, before, current_basis, facts=facts, now=now)
@@ -756,9 +933,25 @@ def read(database_url, *, display=False):
             elif (not retained and changed == ('PAPER',) and owner_expiry is not None
                     and owner_expiry > now and display_dependencies.close_cycle_advance(
                         conn, database_url, before, current_basis, panel, facts=facts, now=now)):
-                keys = tuple(dict.fromkeys((*account_keys, *delivery.close_cycle_display_keys(panel))))
+                keys = delivery.close_cycle_display_keys(panel)
                 panel = replace(panel, observation_display_keys=keys)
                 cycle_advance = True
+        if anchor_changed or (display and changed == ('PAPER',) and not reusable and not head_changed
+                              and current_basis.get('account_anchor') is not None):
+            balance = display_dependencies.recorded_account_row(conn, panel, now=now,
+                retain_posting=reusable or not changed and not retained)
+            if balance is None and anchor_changed and changed:
+                panel = replace(panel, observation_display_keys=tuple(
+                    key for key in panel.observation_display_keys if key != 'alpaca_account'))
+            elif balance is not None:
+                negative = balance.status in {model.UNKNOWN, model.FAIL}
+                owner_current = owner_expiry is not None and now < owner_expiry
+                if negative or panel.observation_current or owner_current:
+                    panel = display_dependencies.overlay(panel, {balance.key:balance})
+                    if negative:
+                        account_keys = (balance.key,)
+                    panel = replace(panel, observation_display_keys=tuple(dict.fromkeys(
+                        (*panel.observation_display_keys, balance.key))))
         from sentinel.panel import postclose_feed_wait
         shadow_subject = current_basis.get('native', {}).get('SHADOW')
         if (display and changed == ('SHADOW', 'PAPER') and not reusable and not retained
@@ -781,7 +974,9 @@ def read(database_url, *, display=False):
             subject=shadow_subject, prepare_witness=prepare_witness)
         finished = review.store.database_now(conn)
         lease = current_basis.get('automation_lease')
-        lease_expiry = datetime.fromisoformat(lease[3]) if lease else None
+        parked = current_basis.get('automation_parked')
+        lease_expiry = (datetime.fromisoformat(lease[3]) if lease else
+                        datetime.fromisoformat(parked[4]) if parked else None)
         if lease_expiry is not None and finished >= lease_expiry:
             if not display:
                 raise snapshots.SnapshotUnavailable('automation lease expired during read')
@@ -789,6 +984,14 @@ def read(database_url, *, display=False):
             panel = replace(panel, observation_current=False, observation_display_current=False,
                             observation_changed_scopes=changed, observation_display_keys=account_keys)
             reusable = False
+            handoff = None
+        if (scheduler_wake and not head_changed and value.valid_until <= finished < stable_display_until):
+            if owner_expiry is None:
+                owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
+                owner_expiry = owner[0] if owner is not None else None
+            if owner_expiry is not None and finished < owner_expiry:
+                handoff = scheduler_display.pending(conn, panel, current_basis, now=finished)
+                finished = review.store.database_now(conn)
         if display:
             display_until = value.generated_at + timedelta(seconds=snapshots.MAX_SECONDS)
             if not value.generated_at <= finished < display_until:
@@ -799,18 +1002,42 @@ def read(database_url, *, display=False):
                 observation_valid_until=display_until if retained else value.valid_until)
             if cycle_advance and (retained or finished >= owner_expiry):
                 panel = replace(panel, observation_display_keys=account_keys)
+            if (balance is not None and not account_keys and owner_expiry is not None
+                    and finished >= owner_expiry):
+                panel = replace(panel, observation_display_keys=tuple(
+                    key for key in panel.observation_display_keys if key != balance.key))
             if reusable:
                 panel = delivery.finish_display_handoff(panel, now=finished, owner_expiry=owner_expiry,
                     snapshot_expiry=value.valid_until, account_keys=account_keys)
+            if handoff is not None:
+                refreshed, scheduler_until = handoff
+                deadline = min(stable_display_until, scheduler_until, owner_expiry)
+                if finished < deadline:
+                    refreshed = postclose_feed_wait.project_panel(refreshed, now=finished, subject=shadow_subject)
+                    candidate = replace(refreshed, observation_current=False, observation_retained=False,
+                        observation_valid_until=deadline, observation_display_keys=delivery.display_keys(refreshed))
+                    candidate = delivery.finish_display_handoff(candidate, now=finished,
+                        owner_expiry=owner_expiry, snapshot_expiry=deadline, account_keys=account_keys)
+                    if candidate.observation_display_current:
+                        panel = candidate
             if retained and not changed and not head_changed:
                 owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
                 if owner is not None and owner[0] is not None and owner[0] > finished:
                     handoff = delivery.bell_handoff(conn, value.panel,
                         expired_at=value.valid_until, now=finished)
                     if handoff is not None:
-                        panel = replace(panel, observation_display_current=True,
-                            observation_display_keys=handoff,
-                            observation_valid_until=min(display_until, owner[0]))
+                        # The native receipt read can itself cross a source or lease deadline.
+                        clock = review.store.database_now(conn)
+                        if clock >= display_until:
+                            raise snapshots.SnapshotUnavailable('SNAPSHOT_DISPLAY_WINDOW_EXHAUSTED')
+                        deadline = min(display_until, owner[0], lease_expiry or display_until,
+                            value.panel.row('paper_plan').paper_plan.execute_at,
+                            *(bound for row in value.panel.rows if row.required_current
+                              for bound in snapshots.source_boundaries(row, at=finished)))
+                        if clock < deadline:
+                            panel = replace(panel, observation_display_current=True,
+                                observation_display_keys=handoff, observation_valid_until=deadline)
+                        finished = clock
             if lease_expiry is not None and finished < lease_expiry:
                 panel = replace(panel, observation_valid_until=min(panel.observation_valid_until, lease_expiry))
             if opening is not None:
@@ -823,9 +1050,6 @@ def read(database_url, *, display=False):
             freshness_diagnostics.report(panel, generated_at=value.generated_at,
                 valid_until=value.valid_until, head_changed=head_changed)
         return _with_activation_fee_wait(conn, panel, now=finished) if display else panel
-    finally:
-        conn.rollback()
-        conn.close()
 
 
 def guard_acknowledgement(conn, panel, database_url):

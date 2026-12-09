@@ -5,7 +5,7 @@ These helpers never commit, roll back, migrate, collect sources or start work.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -28,6 +28,7 @@ MAX_SECONDS = 30
 _PANEL = TypeAdapter(model.Panel)
 _FIELDS = frozenset({'schema', 'scope', 'context_sha256', 'subjects',
                      'generated_at', 'valid_until', 'panel'})
+_FIELDS_WITH_STABLE_DISPLAY = _FIELDS | {'stable_display_until'}
 _DIGEST = re.compile('[a-f0-9]{64}')
 
 
@@ -42,6 +43,7 @@ class Snapshot:
     context_sha256: str
     generated_at: datetime
     valid_until: datetime
+    stable_display_until: datetime | None = None
 
 
 def _require(value, code):
@@ -73,18 +75,21 @@ def _canonical(value):
 
 def context(conn, database_url):
     """Bind physical incarnation, exact runtime/configuration and bound account."""
-    physical = conn.execute('SELECT system_identifier::text,current_database(),'
-                            'pg_postmaster_start_time() FROM pg_control_system()').fetchone()
-    _require(physical is not None, 'SNAPSHOT_PHYSICAL_SCOPE_MISSING')
+    row = conn.execute(f"""
+        SELECT s.system_identifier::text,current_database(),pg_postmaster_start_time(),
+               b.deployment_id,b.broker,b.broker_account_id,b.takeover_epoch,b.ownership_state,
+               (SELECT ARRAY[owner_id::text] FROM {schema.OWNER} WHERE id=1)
+        FROM pg_control_system() s LEFT JOIN sentinel_account_binding b ON b.id=1
+        """).fetchone()
+    _require(row is not None, 'SNAPSHOT_PHYSICAL_SCOPE_MISSING')
     environment = {key: os.environ.get(key, '') for key in sorted(read_projection.SUBJECT_ENV)}
     for key in ('ALPACA_BASE_URL', 'SENTINEL_PUBLIC_ORIGIN',
                 'SENTINEL_WEB_PUSH_VAPID_PUBLIC_KEY'):
         environment[key] = os.environ.get(key, '')
     environment['SENTINEL_STATE_DIR'] = os.environ.get('SENTINEL_STATE_DIR', '/var/lib/sentinel')
-    material = {'database': database_url, 'physical': [str(item) for item in physical],
-                'account': review_store.scope(conn), 'environment': environment,
-                'producer': conn.execute(f'SELECT owner_id::text FROM {schema.OWNER} '
-                                         'WHERE id=1').fetchone()}
+    material = {'database': database_url, 'physical': [str(item) for item in row[:3]],
+                'account': review_store.scope_from_binding(row[3:8]), 'environment': environment,
+                'producer': row[8]}
     return hashlib.sha256(review_store.canonical(material)).hexdigest()
 
 
@@ -104,17 +109,17 @@ def subjects(conn, database_url, *, facts=None):
         native = read_projection._subject(conn, database_url, scope, facts=facts)
         receipt = conn.execute(f'SELECT signature,xmin::text,ctid::text FROM {schema.RECEIPTS} '
                                'WHERE scope=%s', (scope,)).fetchone()
-        lease = display_dependencies.automation_lease(conn) if scope == 'PAPER' else None
-        result[scope] = display_dependencies.dashboard_subject(scope, native, receipt, lease)
+        lease, parked = display_dependencies.automation_progress(conn) if scope == 'PAPER' else (None, None)
+        result[scope] = display_dependencies.dashboard_subject(scope, native, receipt, lease, parked=parked)
     return result
 
 
 def source_boundaries(row, *, at):
     """Keep independently relevant clocks without renewing any source fact."""
-    from dataclasses import replace
     from sentinel.panel.presentation import _row_boundary
-    stamps = [_row_boundary(row), _row_boundary(replace(row, recovery=None)),
-              row.paper_plan.execute_at if row.paper_plan is not None else None]
+    stamps = [_row_boundary(row), row.paper_plan.execute_at if row.paper_plan is not None else None]
+    if row.recovery is not None:
+        stamps.append(_row_boundary(replace(row, recovery=None)))
     if (row.required_current and row.status in {model.OK, model.WARN}
             and row.recovery is not None and row.recovery.active(at)):
         stamps.append(row.recovery.deadline)
@@ -226,13 +231,30 @@ def _validate_panel(raw):
     return panel
 
 
-def _recorded_boundary(panel):
+def _recorded_panel(panel):
     from sentinel.panel.postclose_feed_wait import project_panel
     native = panel.display_basis.get('native', {})
-    return original_boundary(project_panel(panel, now=panel.now, subject=native.get('SHADOW')))
+    return project_panel(panel, now=panel.now, subject=native.get('SHADOW'))
 
 
-def encode(panel, *, context_sha256, subjects, valid_until=None):
+def _recorded_boundary(panel):
+    return original_boundary(_recorded_panel(panel))
+
+
+def stable_display_boundary(panel):
+    """The original display deadline with independently sampled leadership removed."""
+    recorded = _recorded_panel(panel)
+    return original_boundary(replace(recorded, rows=[row for row in recorded.rows
+                                                     if row.key != 'automation_leader']))
+
+
+def _require_stable_display(panel, expiry, stable):
+    from sentinel.panel.scheduler_display import scheduler_deadline
+    _require(_utc(stable) and expiry == scheduler_deadline(panel.display_basis)
+             and expiry < stable <= stable_display_boundary(panel), 'SNAPSHOT_STABLE_DISPLAY_INVALID')
+
+
+def encode(panel, *, context_sha256, subjects, valid_until=None, stable_display_until=None):
     _require(_digest(context_sha256) and _subjects(subjects), 'SNAPSHOT_SCOPE_INVALID')
     _require(_utc(panel.now), 'SNAPSHOT_PANEL_CLOCK_INVALID')
     try:
@@ -250,13 +272,16 @@ def encode(panel, *, context_sha256, subjects, valid_until=None):
     value = dict(schema=SCHEMA, scope=SCOPE, context_sha256=context_sha256,
                  subjects=dict(subjects), generated_at=panel.now.isoformat(),
                  valid_until=expiry.isoformat(), panel=raw)
+    if stable_display_until is not None:
+        _require_stable_display(panel, expiry, stable_display_until)
+        value['stable_display_until'] = stable_display_until.isoformat()
     encoded = _canonical(value)
     return value, review_store.signature_canonical(encoded, purpose=PURPOSE)
 
 
 def decode(value, signature, *, context_sha256, now):
     encoded = _canonical(value)
-    _require(isinstance(value, dict) and set(value) == _FIELDS
+    _require(isinstance(value, dict) and set(value) in (_FIELDS, _FIELDS_WITH_STABLE_DISPLAY)
              and value['schema'] == SCHEMA and value['scope'] == SCOPE
              and _digest(context_sha256) and value['context_sha256'] == context_sha256
              and _subjects(value['subjects']), 'SNAPSHOT_SCOPE_INVALID')
@@ -278,7 +303,14 @@ def decode(value, signature, *, context_sha256, now):
                  'SNAPSHOT_DISPLAY_BASIS_CHANGED')
     _require(panel.now == generated and expiry <= _recorded_boundary(panel),
              'SNAPSHOT_ORIGINAL_BOUNDARY_CHANGED')
-    return Snapshot(panel, dict(value['subjects']), context_sha256, generated, expiry)
+    stable = None
+    if 'stable_display_until' in value:
+        try:
+            stable = datetime.fromisoformat(value['stable_display_until'])
+        except (ValueError, TypeError):
+            raise SnapshotUnavailable('SNAPSHOT_STABLE_DISPLAY_INVALID') from None
+        _require_stable_display(panel, expiry, stable)
+    return Snapshot(panel, dict(value['subjects']), context_sha256, generated, expiry, stable)
 
 
 def decode_display(value, signature, *, context_sha256, now):
@@ -319,5 +351,9 @@ def publish_owned(conn, *, owner_id, value, signature, context_sha256, subjects,
         '(scope,subject_sha256,observed_at,valid_until,envelope,signature) VALUES (%s,%s,%s,%s,%s,%s) '
         'ON CONFLICT (scope) DO UPDATE SET subject_sha256=EXCLUDED.subject_sha256,'
         'observed_at=EXCLUDED.observed_at,valid_until=EXCLUDED.valid_until,'
-        'envelope=EXCLUDED.envelope,signature=EXCLUDED.signature',
+        'envelope=EXCLUDED.envelope,signature=EXCLUDED.signature '
+        f'WHERE ({schema.RECEIPTS}.subject_sha256,{schema.RECEIPTS}.observed_at,'
+        f'{schema.RECEIPTS}.valid_until,{schema.RECEIPTS}.envelope,{schema.RECEIPTS}.signature) '
+        'IS DISTINCT FROM (EXCLUDED.subject_sha256,EXCLUDED.observed_at,'
+        'EXCLUDED.valid_until,EXCLUDED.envelope,EXCLUDED.signature)',
         (SCOPE, context_sha256, current.generated_at, current.valid_until, Jsonb(value), signature))

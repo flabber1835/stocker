@@ -15,7 +15,7 @@ from sentinel.panel import model, operational_snapshot as snapshots
 from sentinel.panel import projection_service as producer, review_schema, review_store, sources
 from tests.sentinel.test_operational_read_projection import install_projection
 from tests.sentinel.test_supervisor_dependency_bounds import conn, pg  # noqa: F401
-from tests.support.panel_composition import compose_and_publish, isolate_storage
+from tests.support.panel_composition import compose_and_publish
 
 
 def database_now(conn):
@@ -60,7 +60,6 @@ def composed_rows(now):
 
 @pytest.fixture
 def late(conn, monkeypatch, tmp_path):
-    isolate_storage(tmp_path, monkeypatch)
     monkeypatch.setattr(producer, 'HEARTBEAT', tmp_path/'operational-heartbeat')
     monkeypatch.setenv('SENTINEL_PUBLICATION_RECEIPT_KEY', 'late-qualification-'+'x'*40)
     monkeypatch.setenv('SENTINEL_REVIEWED_DEPLOYMENT_MODE', 'shadow')

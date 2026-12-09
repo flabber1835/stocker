@@ -196,6 +196,32 @@ def test_restart_after_partial_quarantine_deletion(media, monkeypatch):
     assert not (media.base / retention.JOURNAL).exists()
 
 
+def test_retention_deadline_survives_restart_and_responds_to_changed_admission(media, monkeypatch):
+    high_space = type('Space', (), {'f_bavail': 9 * 1024**3, 'f_frsize': 1})()
+    monkeypatch.setattr(retention.os, 'statvfs', lambda _: high_space)
+    selected = media.selected()
+    assert retention.retention_due(media, selected, SEGMENT, NOW)
+    with retention.media_lock(media.base):
+        retention.retain(media, receipt(selected), IMAGE, NOW, SEGMENT, record_schedule=True)
+
+    reopened = retention.Media(media.base.parent, SYSTEM)
+    deadline = NOW + retention.RETENTION_INTERVAL_SECONDS
+    assert not retention.retention_due(reopened, selected, SEGMENT, deadline - 1)
+    assert retention.retention_due(reopened, selected, SEGMENT, deadline)
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW - 1)
+    assert retention.retention_due(reopened, selected, SEGMENT * 2, NOW + 1)
+    assert retention.retention_due(reopened, dict(selected, metadata_sha256='b' * 64), SEGMENT, NOW + 1)
+    journal = reopened.base / retention.JOURNAL
+    journal.write_text('partial record')
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW + 1)
+    journal.unlink()
+    high_space.f_bavail = 0
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW + 1)
+    high_space.f_bavail = 9 * 1024**3
+    (reopened.base / retention.LAST_RETENTION).write_text('{"schema": "wrong"}')
+    assert retention.retention_due(reopened, selected, SEGMENT, NOW + 1)
+
+
 def test_restart_revalidates_every_protected_identity(media, monkeypatch):
     real = retention.os.rename
     monkeypatch.setattr(retention.os, "rename", lambda *_: (_ for _ in ()).throw(OSError("crash")))
@@ -300,6 +326,7 @@ class Boundary:
                 proof=next(value for value in reversed(self.published) if 'attempt' in value)))
         if "json_build_object" in joined and 'INSERT INTO sentinel_backup_evidence' not in joined:
             return json.dumps({"system_id": SYSTEM, "now": NOW, "timeline": "00000001",
+                               "postmaster_start_us": 1790000000000000,
                                "lsn": "0/D000000", "segment_size": SEGMENT,
                                "callback_tables": True, "publication_tables": True})
         if command[-1].startswith('SELECT EXISTS (SELECT FROM sentinel_automation_lease'):
@@ -316,7 +343,13 @@ class Boundary:
             if "observe" in command or 'observe-current' in command:
                 if '--market-at' in command:
                     now = int(command[command.index('--market-at') + 1])
-                    return json.dumps(dict(selected=self.selected(), market_reserved=retention.market_reservation(now)))
+                    if '--retention-segment-bytes' in command:
+                        reserved, boundary = retention.market_reservation_observation(now)
+                        return json.dumps(dict(selected=self.selected(), market_reserved=reserved,
+                                               market_observation_until=boundary, retention_due=True))
+                    reserved, limit = retention.market_reservation_observation(now)
+                    return json.dumps(dict(selected=self.selected(), market_reserved=reserved,
+                                           market_observation_until=limit))
                 return json.dumps(self.selected())
             request = json.loads(kwargs["stdin"])
             retention.valid_receipt(request["receipt"], self.selected(), SYSTEM, request['image'])
@@ -524,6 +557,21 @@ def test_live_close_job_after_window_releases_discretionary_work_only_at_complet
     assert coordinator.tick('/media', boundary)['maintenance_deferred']
     boundary.close_work = False
     assert coordinator.tick('/media', boundary)['retention_ready']
+
+
+def test_checkpoint_crossing_market_boundary_defers_retention(boundary, monkeypatch):
+    import sentinel_backup_capacity
+
+    edge = int(datetime(2026, 11, 19, 13, 30, tzinfo=timezone.utc).timestamp())
+    monkeypatch.setitem(globals(), 'NOW', edge - 1)
+
+    def checkpoint(*args):
+        monkeypatch.setitem(globals(), 'NOW', edge)
+
+    monkeypatch.setattr(sentinel_backup_capacity, 'checkpoint', checkpoint)
+    result = coordinator.tick('/media', boundary)
+    assert result['maintenance_deferred'] and result['runtime_chain_current']
+    assert not any('retain' in command for command in boundary.calls)
 
 
 def test_calendar_unavailability_keeps_freshness_and_defers_discretionary_work(boundary, monkeypatch):
@@ -903,7 +951,9 @@ def test_promoted_backup_without_runtime_selection_cannot_be_healthy(
                 item = disk.selected()
             item['timestamp'] = NOW  # Control fixture age; selection bytes are real.
             if '--market-at' in command:
-                return json.dumps(dict(selected=item, market_reserved=retention.market_reservation(NOW)))
+                reserved, limit = retention.market_reservation_observation(NOW)
+                return json.dumps(dict(selected=item, market_reserved=reserved,
+                                       market_observation_until=limit))
             return json.dumps(item)
         return boundary(command, **kwargs)
     if interrupted:

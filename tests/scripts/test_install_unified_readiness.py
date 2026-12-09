@@ -75,7 +75,7 @@ def test_recovered_history_is_never_automatically_acknowledged(monkeypatch):
     page,expected=scheduled_page(recovered=True)
     original=deepcopy(page)
     result,calls,_,_=run_child(monkeypatch,[page],expected)
-    assert len(calls)==1 and result['dashboard_health']['color']=='amber'
+    assert len(calls)==1 and result['dashboard_health']['color']=='green'
     assert result['operator_review']['head']>result['operator_review']['reviewed_head']
     assert page==original
 

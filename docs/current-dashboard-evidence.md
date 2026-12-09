@@ -239,6 +239,36 @@ admission profile, preserving all predecessors and the original book.
 
 ## Idle discovery and maintenance observations
 
+### Scheduled lease handoff and publication cutoff
+
+Decision recorded 2026-12-07 for a backed local PAPER patch. Preserve the released
+parked instance, its original wake time, and its fence until the successor lease
+and instance state commit together. A reader may classify the interval after the
+due time as `WAKING` when the exact released holder, generation and fence match
+and live progress and authority evidence still qualify. Use the existing six
+second dashboard wake bound, shortened by the underlying evidence deadlines.
+The dashboard and operational alert must use the same scheduled-wake eligibility.
+`WAKING` supplies neither operational readiness nor a leadership permit and does
+not qualify as alert recovery. Missing or expired evidence, missed wakes, overdue
+work, errors, callbacks, and uncertain command outcomes retain failure handling.
+
+Separate an expected strict scheduler cutoff from a failed dashboard read. Carry
+the exact cutoff provenance from the native observation through publication to the
+parent. A prompt, coalesced retry may bypass incident recording only when the
+scheduled cutoff is the sole limiting deadline, the signed stable display proof
+and independent bounds extend beyond it, and the worker outcome is known. Apply
+ordinary failure handling to ties, missing provenance, negatives, and unresolved
+writes. Preserve any pending real read failure. This changes neither the signed
+strict deadline nor the required evidence for machine use and acknowledgement.
+Keep recurring polling cadence, PAPER authority, and review history intact.
+
+Qualification crosses the original due instant and successor commit with
+PostgreSQL, falsifies the bounded wake and failure conditions, and forces a
+publisher result across its deadline. Exercise both a proved scheduled cutoff and
+an independent or tied deadline. Use the existing backed local installer, with
+its normal close-to-open admission bounds, and observe scheduled wake transitions
+before submitting the change to the active pull request.
+
 Decision: 2026-10-11. A newly activated control generation can legitimately
 have no daily cycle while its current leader waits for a new eligible decision.
 The cycle summary must carry the same bounded current-holder discovery evidence

@@ -72,12 +72,10 @@ def publish(runner=run):
     sql(continuity.publication_sql(continuity.CAPACITY, continuity.seal('CAPACITY', record)), runner)
 
 
-def checkpoint(chain, runner=run):
+def checkpoint(chain, runtime, primary, runner=run):
     """Retain this tick's actual verified chain, without a duplicate chain scan."""
     if not continuity.selected():
         return
-    image=runtime_image(runner)
-    head=runner(['git','rev-parse','HEAD'])
     value=json.loads(sql("SELECT json_build_object("
         "'system_identifier',system_identifier::text,"
         "'postmaster_start_us',floor(extract(epoch FROM pg_postmaster_start_time())*1000000)::bigint,"
@@ -85,7 +83,8 @@ def checkpoint(chain, runner=run):
         "'last_archive_at',floor(extract(epoch FROM last_archived_time))::bigint,"
         "'last_archived_wal',last_archived_wal,"
         "'deployment_id',deployment_id,'broker',broker,'broker_account_id',broker_account_id,"
-        "'takeover_epoch',takeover_epoch,'ownership_state',ownership_state)"
+        "'takeover_epoch',takeover_epoch,'ownership_state',ownership_state,"
+        "'capacity',pg_read_file('"+continuity.CAPACITY+"',0,16385,true))"
         " FROM pg_control_system() CROSS JOIN pg_stat_archiver CROSS JOIN sentinel_account_binding"
         " WHERE id=1",runner))
     if (value.get('ownership_state')!='SENTINEL_OWNED' or value.get('broker')!='alpaca'
@@ -94,12 +93,15 @@ def checkpoint(chain, runner=run):
             or chain.get('enabled') is not True or chain.get('backup_state')=='DEGRADED'
             or chain.get('system_identifier')!=value.get('system_identifier')):
         raise RuntimeError('continuity checkpoint does not match bound verified chain')
+    if (type(value.get('postmaster_start_us')) is not int
+            or value['postmaster_start_us'] != primary.get('postmaster_start_us')):
+        return False
     if chain.get('recoverable_through_wal')!=value.get('last_archived_wal'):
         return False  # Archive advanced during scan; never retime its prefix.
     if (type(value.get('last_archive_at')) is not int or type(value.get('now')) is not int
             or not 0<=value['now']-value['last_archive_at']<continuity.MAX_AGE):
         raise RuntimeError('continuity archive time is invalid')
-    raw=sql("SELECT coalesce(pg_read_file('"+continuity.CAPACITY+"',0,16385,true),'')",runner)
+    raw = value.get('capacity')
     if not raw:
         return False
     try:
@@ -108,7 +110,7 @@ def checkpoint(chain, runner=run):
         return False
     context={k:value[k] for k in ('system_identifier','postmaster_start_us','deployment_id',
                                   'broker','broker_account_id','takeover_epoch')}
-    context.update(git_commit=head,runtime_image_digest=image.split('@')[-1])
+    context.update(git_commit=runtime.head,runtime_image_digest=runtime.image.split('@')[-1])
     proof=dict(context=context,engine_id=capacity['engine_id'],
                last_archive_at=value['last_archive_at'],chain=chain)
     sql(continuity.publication_sql(continuity.CHECKPOINT,continuity.seal('CHECKPOINT',proof)),runner)

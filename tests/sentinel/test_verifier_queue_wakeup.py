@@ -798,7 +798,8 @@ def test_scan_reservation_is_bounded_to_the_current_opening(state, retry, wake, 
     execute = NOW + timedelta(minutes=1)
     close = NOW + timedelta(hours=6)
     stamp = NOW if state == 'WAITING_OPEN' else NOW + timedelta(minutes=2)
-    values = state, opened, execute, close, None if wake is None else stamp + timedelta(seconds=wake), retry
+    values = (state, opened, execute, close, None if wake is None else stamp + timedelta(seconds=wake),
+              retry, 'opening-cycle', close)
     conn = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: values))
     assert service._opening_scan_reserve(conn, stamp) == (NOW + timedelta(minutes=10) if allowed else None)
     assert service._opening_scan_reserve(conn, NOW + timedelta(minutes=10)) is None
@@ -894,31 +895,38 @@ def test_scan_reservation_requires_current_binding_control_and_live_lease(conn):
         state text, execution_open_at timestamptz, execute_at timestamptz, execution_close_at timestamptz,
         next_wake_at timestamptz, diagnostic jsonb, control_generation int, deployment_id text,
         broker text, broker_account_id text, takeover_epoch int, effective_session date,
-        created_at timestamptz, cycle_id text)""")
+        created_at timestamptz, cycle_id text, certificate_sha256 text, config_sha256 text)""")
     conn.execute("""CREATE TEMP TABLE sentinel_automation_control (
-        id int, generation int, enabled bool, kill_switch_engaged bool, authority_verdict text)""")
+        id int, generation int, enabled bool, kill_switch_engaged bool, authority_verdict text,
+        certificate_sha256 text, config_sha256 text, deployment_id text, broker text,
+        broker_account_id text, takeover_epoch int)""")
     conn.execute("""CREATE TEMP TABLE sentinel_automation_lease (
         id int, control_generation int, expires_at timestamptz)""")
     conn.execute("""CREATE TEMP TABLE sentinel_account_binding (
         id int, deployment_id text, broker text, broker_account_id text, takeover_epoch int, ownership_state text)""")
-    conn.execute("INSERT INTO sentinel_automation_control VALUES (1, 5, true, false, 'PASS')")
-    conn.execute("INSERT INTO sentinel_automation_lease VALUES (1, 5, clock_timestamp() + interval '60 sec')")
-    conn.execute("INSERT INTO sentinel_account_binding VALUES (1,'d','alpaca','fixture',2,'SENTINEL_OWNED')")
+    conn.execute("""INSERT INTO sentinel_automation_control VALUES
+        (1,5,true,false,'PASS','cert','config','d','alpaca','fixture',2)""")
     opened = datetime(2026, 11, 11, 14, 30, tzinfo=timezone.utc)
+    conn.execute("INSERT INTO sentinel_automation_lease VALUES (1,5,"
+                 "GREATEST(clock_timestamp(),%s::timestamptz)+interval '60 sec')",
+                 (opened+timedelta(minutes=10),))
+    conn.execute("INSERT INTO sentinel_account_binding VALUES (1,'d','alpaca','fixture',2,'SENTINEL_OWNED')")
     conn.execute("""INSERT INTO sentinel_automation_cycles VALUES ('EXECUTING',%s,%s,%s,NULL,'{}',
-        5,'d','alpaca','fixture',2,'2026-11-11',%s,'fixture-cycle')""",
+        5,'d','alpaca','fixture',2,'2026-11-11',%s,'fixture-cycle','cert','config')""",
         (opened, opened + timedelta(minutes=1), opened + timedelta(hours=6), opened))
     now = opened + timedelta(minutes=2)
     assert service._opening_scan_reserve(conn, now) == opened + timedelta(minutes=10)
-    with conn.transaction(force_rollback=True):
-        conn.execute("UPDATE sentinel_account_binding SET takeover_epoch=3")
-        assert service._opening_scan_reserve(conn, now) is None
-    with conn.transaction(force_rollback=True):
-        conn.execute("UPDATE sentinel_automation_control SET generation=6")
-        assert service._opening_scan_reserve(conn, now) is None
-    with conn.transaction(force_rollback=True):
-        conn.execute("UPDATE sentinel_automation_lease SET expires_at=clock_timestamp()")
-        assert service._opening_scan_reserve(conn, now) is None
+    for change in (
+        "UPDATE sentinel_account_binding SET takeover_epoch=3",
+        "UPDATE sentinel_automation_control SET generation=6",
+        "UPDATE sentinel_automation_control SET broker_account_id='another-account'",
+        "UPDATE sentinel_automation_control SET certificate_sha256='replaced-certificate'",
+        "UPDATE sentinel_automation_control SET config_sha256='revised-config'",
+        "UPDATE sentinel_automation_lease SET expires_at=clock_timestamp()",
+    ):
+        with conn.transaction(force_rollback=True):
+            conn.execute(change)
+            assert service._opening_scan_reserve(conn, now) is None
 
 
 @pytest.fixture
@@ -955,6 +963,60 @@ def close_scan(conn):
     conn.execute("INSERT INTO sentinel_automation_lease VALUES (1,5,%s,'holder',8)",
                  (now + timedelta(minutes=5),))
     return conn, now
+
+
+def test_open_reservation_is_typed_and_cannot_outlive_its_current_lease(close_scan, monkeypatch):
+    from sentinel.automation import boundary_reservation as boundary
+
+    conn, now = close_scan
+    today = now.astimezone(ZoneInfo('America/New_York')).date()
+    expiry = now + timedelta(minutes=1)
+    conn.execute('UPDATE sentinel_automation_lease SET expires_at=%s', (expiry,))
+    conn.execute("""INSERT INTO sentinel_automation_cycles (
+        state,decision_session,effective_session,prepare_at,execution_open_at,execute_at,
+        execution_close_at,updated_at,created_at,cycle_id,last_fence_token,
+        control_generation,deployment_id,broker,broker_account_id,takeover_epoch,
+        certificate_sha256,config_sha256) VALUES (
+        'EXECUTING',%s,%s,%s,%s,%s,%s,%s,%s,'opening',8,
+        5,'d','alpaca','fixture',2,'cert','config')""",
+        (today-timedelta(days=1), today, now-timedelta(hours=1), now-timedelta(minutes=1),
+         now-timedelta(seconds=5), now+timedelta(hours=6), now, now))
+    assert boundary.verifier_open(conn, now) == boundary.Reservation(
+        boundary.ReservationKind.OPENING, 'opening', expiry)
+    assert boundary.verifier_open(conn, expiry) is None
+    conn.execute("UPDATE sentinel_automation_control SET config_sha256='changed'")
+
+    def assert_certified_reservation():
+        assert boundary.verifier_open(conn, now) is None, 'foreign configuration reserved an opening'
+
+    assert_certified_reservation()
+    monkeypatch.setattr(boundary, '_CURRENT_CERTIFIED_CYCLE', 'a.generation=c.control_generation')
+    with pytest.raises(AssertionError, match='foreign configuration'):
+        assert_certified_reservation()
+
+
+def test_close_handoff_keeps_retention_and_verifier_authority_distinct(close_scan):
+    from sentinel.automation import boundary_reservation as boundary
+    from sentinel.feed import retention
+
+    conn, now = close_scan
+    today = now.astimezone(ZoneInfo('America/New_York')).date()
+    deadline = now + timedelta(seconds=90)
+    conn.execute("""INSERT INTO sentinel_automation_cycles VALUES (
+        'PREPARING',%s,%s,%s,%s,%s,%s,%s,'closing',8,
+        5,'d','alpaca','fixture',2,'cert','config')""",
+        (today, today+timedelta(days=1), now-timedelta(seconds=5), now+timedelta(hours=12),
+         now+timedelta(hours=18), now-timedelta(seconds=4), now-timedelta(seconds=5)))
+    assert retention._closing_plan_pending(conn)
+    assert boundary.verifier_close(conn, now, lead_seconds=105) is None
+
+    conn.execute("INSERT INTO sentinel_automation_service_instances VALUES ('holder',%s,%s,%s,%s)",
+                 ('PREPARE_CALLBACK', now, now-timedelta(seconds=2), deadline))
+    assert boundary.verifier_close(conn, now, lead_seconds=105) == boundary.Reservation(
+        boundary.ReservationKind.CALLBACK, 'closing', deadline)
+    conn.execute("UPDATE sentinel_automation_lease SET fence_token=9")
+    assert boundary.verifier_close(conn, now, lead_seconds=105) is None
+    assert retention._closing_plan_pending(conn)
 
 
 def test_close_scan_reserves_exact_early_close_for_the_bound_settled_cycle(close_scan):
@@ -1081,6 +1143,13 @@ def test_only_live_registered_source_successor_reserves_optional_refresh(close_s
         with conn.transaction(force_rollback=True):
             conn.execute(change)
             assert service._closing_scan_reserve(conn,now) is None
+    with conn.transaction(force_rollback=True):
+        conn.execute("""INSERT INTO sentinel_snapshot_jobs
+            SELECT 2,request,request_sha256,created_at,lease_until,deadline,
+                'successor',fence+1,state,publication_version FROM sentinel_snapshot_jobs WHERE job_id=1""")
+        conn.execute("INSERT INTO sentinel_operational_snapshot_jobs VALUES (2)")
+        conn.execute("INSERT INTO sentinel_snapshot_workers VALUES (2,'successor')")
+        assert service._closing_scan_reserve(conn,now) is None
     assert service._closing_scan_reserve(conn,job_end) is None
 
 
@@ -1208,12 +1277,14 @@ def test_close_scan_reserves_only_the_exact_planless_publication_pin_retry(close
 
 
 def test_close_scan_planless_guard_omission_admits_the_wrong_retry(close_scan, monkeypatch):
-    code = inspect.getsource(service._closing_scan_reserve)
+    from sentinel.automation import boundary_reservation
+
+    code = inspect.getsource(boundary_reservation.verifier_close)
     guard = "c.state='RETRY_WAIT' AND c.plan_id IS NULL"
     assert guard in code
-    scope = dict(vars(service))
+    scope = dict(vars(boundary_reservation))
     exec(code.replace(guard, "c.state='RETRY_WAIT'"), scope)
-    monkeypatch.setattr(service, '_closing_scan_reserve', scope['_closing_scan_reserve'])
+    monkeypatch.setattr(boundary_reservation, 'verifier_close', scope['verifier_close'])
     with pytest.raises(AssertionError):
         test_close_scan_reserves_only_the_exact_planless_publication_pin_retry(close_scan)
 

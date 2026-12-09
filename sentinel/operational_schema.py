@@ -31,7 +31,8 @@ PRESENTATION_COMPONENTS = ('sentinel.panel.review_schema',
                            'sentinel.automation.notification_completion')
 # Access paths have independent installation witnesses; never re-sign the
 # original immutable operational contracts map to add one.
-ACCESS_PATH_COMPONENTS = ('sentinel.checkpoint_lineage_access', 'sentinel.panel.revision_commit')
+ACCESS_PATH_COMPONENTS = ('sentinel.checkpoint_lineage_access', 'sentinel.panel.revision_commit',
+                          'sentinel.panel.parked_valuation')
 _LOCK = (1397706832, 1330660145)
 _FUNCTION = 'sentinel_operational_installation_guard'
 _TRIGGER = 'sentinel_operational_installation_guard'
@@ -218,11 +219,13 @@ def legacy_catalog(conn, catalog):
         name: {key: value for key, value in values.items() if (name, key) not in excluded_indexes}
         for name, values in indexes.items() if name not in excluded_tables}
     # Constraint triggers also create pg_constraint entries on the original
-    # source tables. Hide only the four exact, already authenticated replacements.
+    # source tables. Hide only the exact, already authenticated replacements.
     from sentinel.panel import revision_commit
     commit_constraints = ({(table, 'op_commit_' + table.removeprefix('sentinel_'))
                            for table, _ in revision_commit.REPLACED}
                           if revision_commit in optional_present else set())
+    for module in optional_present:
+        commit_constraints.update(getattr(module, 'extension_constraint_pairs', ()))
     filtered_constraints = {name: [value for value in values
         if (name, value[0]) not in commit_constraints] for name,values in constraints.items()
         if name not in excluded_tables}
@@ -282,15 +285,18 @@ def _require_quiescence(conn):
 
 
 def _install_access_paths(conn, original, *, quiescent=False):
-    pending = [module for module in access_path_components()
-               if not module.require_schema(conn, allow_absent=True)]
+    def installed(module, *, allow_absent):
+        check = getattr(module, 'require_installed', module.require_schema)
+        return check(conn, allow_absent=allow_absent)
+
+    pending = [module for module in access_path_components() if not installed(module, allow_absent=True)]
     if not pending:
         return
     if not quiescent:
         _require_quiescence(conn)
     for module in pending:
         module.install(conn)
-        _require(module.require_schema(conn, allow_absent=False) is not False,
+        _require(installed(module, allow_absent=False) is not False,
                  'OPERATIONAL_ACCESS_PATH_ABSENT: '+module.__name__)
     _require(installation(conn, required=True) == original,
              'OPERATIONAL_INSTALLATION_CHANGED_DURING_ACCESS_PATH_INSTALL')

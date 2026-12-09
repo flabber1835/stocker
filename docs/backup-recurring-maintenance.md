@@ -92,6 +92,11 @@ image and restore-chain checks before the dashboard can report readiness.
 Release delivery selects these host helpers through the existing qualified
 maintenance-reader handover and keeps the single native service and its locks.
 
+The shared-integrity coordinator gives completed retention and orphan
+restore cleanup a separate durable deadline. Runtime-chain renewal and
+continuity checkpoints keep their own clocks. See
+[idle backup renewal and retention](idle-backup-renewal.md).
+
 Use the cluster-bound runtime selection record; never discover a different
 generation after a malformed selection. Read its bounded, nonaliased metadata.
 The October 15 owner-approved policy renews daily in 09:00-12:00 UTC after a

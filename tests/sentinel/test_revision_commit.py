@@ -56,7 +56,10 @@ def test_account_append_during_long_source_transaction(conn, predecessor, instal
                          'SHADOW':before['SHADOW'] + delta}
 
 
-def test_exact_extension_keeps_original_authority_and_epoch(conn, predecessor):
+def test_exact_extension_keeps_original_authority_and_epoch(conn, predecessor, monkeypatch):
+    # Isolate the historical revision migration from later access-path upgrades.
+    monkeypatch.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS',
+                        ('sentinel.checkpoint_lineage_access', commit.__name__))
     before = operational_ddl_epoch.current(conn)
     original = conn.execute('SELECT session,state,updated_at FROM sentinel_processed_sessions '
         'WHERE cursor_name=%s', (operational_schema.CURSOR,)).fetchone()
@@ -69,6 +72,7 @@ def test_exact_extension_keeps_original_authority_and_epoch(conn, predecessor):
     schema.require_runtime_schema(conn)
     conn.rollback()
     assert operational_schema.install_quiescent(conn) == predecessor
+    assert operational_ddl_epoch.current(conn) == (before[0], before[1]+1)
 
 
 @pytest.mark.parametrize('name,shadow', [('rolling-private:v1', True), ('unknown-private:v1', True),

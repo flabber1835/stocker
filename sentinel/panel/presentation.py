@@ -216,9 +216,9 @@ def _paper_check_normal(panel, row: Row | None) -> bool:
     return checking_paper_row(row,now=panel.now)
 
 
-def _historical_schedule_evidence(panel, history: Row | None, saved: Row) -> bool:
-    if (history is None or history.paper_alignment != 'SCHEDULED_WITH_HISTORY'
-            or history.effective_status(panel.now) != 'warn'
+def _saved_schedule_evidence(panel, history: Row | None, saved: Row) -> bool:
+    if (history is None or history.paper_alignment not in {'SCHEDULED', 'SCHEDULED_WITH_HISTORY'}
+            or history.effective_status(panel.now) != ('ok' if history.paper_alignment == 'SCHEDULED' else 'warn')
             or history.required_current is not True or history.recovery is not None
             or not _aware(history.as_of)
             or history.is_future(panel.now) or history.is_stale(panel.now)):
@@ -236,7 +236,7 @@ def _scheduled_wait_proven(panel) -> bool:
         return False
     paper, saved = panel.row('paper_reconciliation'), panel.row('paper_plan')
     if (saved is None or not saved.can_show_paper_plan(panel.now)
-            or not (_historical_schedule_evidence(panel, paper, saved)
+            or not (_saved_schedule_evidence(panel, paper, saved)
                     or _paper_check_normal(panel, paper))):
         return False
     plan = saved.paper_plan
@@ -1142,7 +1142,8 @@ def _close_check_work(panel):
         if _matching_close_step(active_step, cycle) and active_step.recovery.active(panel.now):
             keys.add(active_step.key)
     paper = panel.row('paper_reconciliation')
-    if state == 'WAITING_OPEN' and _historical_schedule_evidence(panel, paper, plan):
+    if (state == 'WAITING_OPEN' and paper is not None and paper.paper_alignment == 'SCHEDULED_WITH_HISTORY'
+            and _saved_schedule_evidence(panel, paper, plan)):
         keys.add(paper.key)
     elif (state != 'WAITING_OPEN' and _paper_verification(paper, 'PENDING')
             and paper.paper_alignment is None and paper.recovery is None and _aware(paper.as_of)
@@ -1495,7 +1496,7 @@ def _health_facts(panel, classifications, *, boundaries) -> dict:
     return {'active': sorted(set(active)), 'warnings': sorted(set(warnings))}
 
 
-def _with_trading_continuity(panel, health: dict) -> dict:
+def _with_trading_continuity(panel, health: dict, *, scheduler_waking=False) -> dict:
     """Publish one typed human verdict without changing any raw row verdict."""
     from sentinel.panel.continuity_model import NextAction, TradingContinuity
     from sentinel.panel.delivery import display_current
@@ -1547,6 +1548,8 @@ def _with_trading_continuity(panel, health: dict) -> dict:
     elif health['color'] in {'neutral', 'blue'} or not current:
         reasons.append('STATUS_UNKNOWN')
     else:
+        if scheduler_waking:
+            reasons.append('STATUS_UNKNOWN')
         if missed is not None:
             reasons.append('MISSED_TRADING_WINDOW')
             broker = panel.row('broker')
@@ -1557,12 +1560,14 @@ def _with_trading_continuity(panel, health: dict) -> dict:
             reasons.append('AUTOMATIC_RECOVERY')
         if health['color'] == 'amber' and warning:
             reasons.append('CURRENT_CHECK_DEGRADED')
-        if (panel.operator_review is None or panel.operator_review.status != 'CLEAN'):
+        if (panel.operator_review is None or panel.operator_review.status != 'CLEAN') and health['color'] != 'green':
             reasons.append('REVIEW_REQUIRED')
         if not reasons:
             reasons.append('CURRENT_PATH_READY')
 
     evidence = set(blocking) | warning
+    if scheduler_waking:
+        evidence.add('automation_leader')
     if missed is not None:
         evidence.update(('paper_reconciliation', 'automation', 'automation_leader',
                          'authority', 'alpaca_account'))
@@ -1586,7 +1591,12 @@ def dashboard_health(panel) -> dict:
     """Human system health is separate from unchanged machine readiness."""
     activation_wait = current_activation_fee_wait(panel)
     plan = panel.row('paper_plan')
-    from sentinel.panel.delivery import display_current, row_current
+    from sentinel.panel.delivery import current_review_handoff, display_current, history_only_review, row_current
+    leader = panel.row('automation_leader')
+    scheduler_waking = (panel.local_paper_mode and not panel.is_live_trading
+        and display_current(panel) and not panel.observation_current and leader is not None
+        and leader.value == 'WAKING' and leader.status == 'pending' and row_current(panel, leader)
+        and _aware(leader.valid_until) and panel.now < leader.valid_until)
     plan_readiness = ('unavailable' if plan is not None and not row_current(panel, plan)
                       else 'ready' if plan is not None and plan.can_show_paper_plan(panel.now)
                       else 'unavailable' if plan is not None
@@ -1597,6 +1607,8 @@ def dashboard_health(panel) -> dict:
     close_work_label = 'Checking strategy for the next open' if checking_until is not None else pending_label
     classifications = list(_classify_health_rows(panel, include_inactive_warnings=True, checking=checking))
     boundaries = [checking_until, pending_until]
+    if scheduler_waking:
+        boundaries.append(leader.valid_until)
     # A fresh page can change its clock label even before any durable row
     # changes. Expire that rendering at each original future boundary.
     for row in panel.rows:
@@ -1614,13 +1626,17 @@ def dashboard_health(panel) -> dict:
     negative = bool(facts['active'])
     normal = (activation_wait is None and checking_until is None
               and (close_work_label is None or preparing)
-              and not negative and not facts['warnings']
+              and not negative and not facts['warnings'] and not scheduler_waking
               and _green_eligible(panel) and any(
         status == 'ok' or status == 'warn' and normal_warning
         for _, status, _, normal_warning in classifications))
     review = panel.operator_review
+    history_only = (panel.local_paper_mode and not panel.is_live_trading
+                    and (panel.observation_current or current_review_handoff(panel))
+                    and history_only_review(review)
+                    and _missed_open_witness(panel) is None)
     status = ('fail' if negative
-              else 'ok' if normal and review is not None and review.status == 'CLEAN'
+              else 'ok' if normal and review is not None and (review.status == 'CLEAN' or history_only)
               else 'warn')
     stage = preparation_stage(panel)
     label = ('Needs attention' if negative else 'Healthy'+(' · '+stage if stage else '')
@@ -1650,6 +1666,9 @@ def dashboard_health(panel) -> dict:
             and broker.recovery is not None and broker.recovery.phase == 'BROKER_FILL_SNAPSHOT'
             and broker.recovery.active(panel.now)):
         label = 'Reconciling fills'
+    if (scheduler_waking and review is not None and review.status == 'CLEAN'
+            and label.startswith('Needs review') and not facts['warnings']):
+        label = 'Scheduler waking'
     admitted = [row for row, status, _, normal_warning in classifications
                 if status == 'warn' and normal_warning
                 and row.key not in OPERATIONAL_INFORMATIONAL_ROW_KEYS]
@@ -1752,7 +1771,8 @@ def dashboard_health(panel) -> dict:
                 plan_readiness=plan_readiness, active_conditions=facts['active'],
                 review_conditions=facts['warnings'],
                 **({'close_preparation_pending': True} if close_work_label is not None
-                   and label in {close_work_label, close_work_label+' · last verified values dated'} else {})))
+                   and label in {close_work_label, close_work_label+' · last verified values dated'} else {})),
+        scheduler_waking=scheduler_waking)
 
 
 _LIVE_COPY = {
@@ -1777,6 +1797,9 @@ def describe(row: Row, status: str, *, now: datetime | None = None,
         copy = _LIVE_COPY.get(key, copy)
     label, explanation = copy or (row.label, row.detail)
     value = row.value
+    if key == 'automation_leader' and value == 'WAKING' and status == 'pending':
+        value = 'Waking · awaiting an active lease'
+        explanation = 'The scheduled wake time has arrived. The active worker lease is still pending.'
     if key == 'broker' and row.recovery is not None and row.recovery.phase == 'BROKER_FILL_SNAPSHOT':
         explanation = ('Reconciling fills. The broker snapshot is temporarily inconsistent while '
                        'known orders change positions. It is not verified; the original bounded '

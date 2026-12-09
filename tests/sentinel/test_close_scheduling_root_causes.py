@@ -299,7 +299,7 @@ def test_idle_retention_cooldown_spans_polls_and_reserves_close(monkeypatch):
         clock[0] += 2
         if len(attempts) == 2:
             raise TimeoutError('maintenance helper expired')
-        return True, proof
+        return True, proof, 1
 
     monkeypatch.setattr(supervisor.supervisor_io, 'run', run)
     idle = supervisor._IdleRetention('isolated', stopping)
@@ -349,7 +349,7 @@ def test_actual_supervisor_launches_once_at_close_then_resumes_routine_poll(monk
         assert database_url == 'isolated'
         idle_attempts.append((clock[0], prior))
         clock[0] += 2
-        return (True, proof) if len(idle_attempts) == 1 else (False, None)
+        return (True, proof, 1) if len(idle_attempts) == 1 else (False, None, 1)
 
     monkeypatch.setattr(supervisor, '_idle_retention', idle_retention)
     monkeypatch.setattr(supervisor.supervisor_io, 'run', lambda fn, *a, **kw: fn(*a))

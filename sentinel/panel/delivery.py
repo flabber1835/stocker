@@ -50,6 +50,28 @@ def complete_receipt_handoff(panel):
     return required.issubset(panel.observation_revalidated_keys)
 
 
+def current_review_handoff(panel):
+    """The display reader authenticated the unchanged review and its handoff."""
+    if not display_current(panel):
+        return False
+    if not panel.observation_retained:
+        return panel.observation_changed_scopes == ('PAPER',) or complete_receipt_handoff(panel)
+    # Only the native bell handoff grants full retained display on unchanged subjects.
+    saved = panel.row('paper_plan')
+    plan = saved.paper_plan if saved is not None else None
+    generated, until = panel.observation_generated_at, panel.observation_valid_until
+    return (not panel.observation_changed_scopes and panel.observation_display_current is True
+            and plan is not None and generated is not None and plan.execution_open_at is not None
+            and until is not None and generated < plan.execution_open_at <= panel.now < min(until, plan.execute_at)
+            and panel.observation_display_keys == display_keys(panel))
+
+
+def history_only_review(review):
+    return (review is not None and review.status == 'REVIEW' and not review.active
+            and not review.warnings and 0 < review.reviewed_head < review.head
+            and review.reviewed_at is not None)
+
+
 def finish_display_handoff(panel, *, now, owner_expiry, snapshot_expiry, account_keys):
     """Expire each proved row independently, then determine whole-page currency."""
     if owner_expiry <= now:
@@ -136,6 +158,22 @@ def opening_due_handoff(panel):
     return not (set(facts['active']) | set(facts['warnings'])) - expected
 
 
+def _waiting_run_matches(panel, plan, bell):
+    row = panel.row('trading_run')
+    if row is None:
+        return True
+    run = row.trading_run
+    if run is None or run.state != 'WAITING_OPEN':
+        return False
+    # The recorded run projects original sizing and can omit the bell and
+    # display estimates. Its immutable plan and dispatch must agree.
+    intent = run.intent
+    return ((intent.cycle_id, intent.plan_id, intent.decision_session, intent.effective_session,
+             intent.execute_at, intent.created_at) ==
+            (plan.cycle_id, plan.plan_id, plan.decision_session, plan.effective_session,
+             plan.execute_at, plan.created_at) and intent.execution_open_at in (None, bell))
+
+
 def opening_refresh_deadline(panel):
     """Bound an opening refresh label to the original signed display window."""
     from sentinel.panel.operational_snapshot import MAX_SECONDS
@@ -143,7 +181,7 @@ def opening_refresh_deadline(panel):
     generated = panel.observation_generated_at
     until = panel.observation_valid_until
     review = panel.operator_review
-    if (not panel.local_paper_mode or panel.source_errors
+    if (not panel.local_paper_mode or panel.is_live_trading or panel.source_errors
             or set(panel.observation_changed_scopes) - {'PAPER'}
             or generated is None or until is None or review is None
             or review.status not in {'CLEAN', 'REVIEW'}):
@@ -159,16 +197,14 @@ def opening_refresh_deadline(panel):
     plan_row = panel.row('paper_plan')
     plan = plan_row.paper_plan if plan_row is not None else None
     if state == 'WAITING_OPEN' and plan is not None and plan_row.status == model.OK:
-        run = panel.row('trading_run')
-        if run is not None and (run.trading_run is None or run.trading_run.intent != plan
-                                or run.trading_run.state != 'WAITING_OPEN'):
-            return None
         bell = plan.execution_open_at
         schedule = cycle.operational_fact.schedule
         if schedule is not None:
             if schedule.execution_start != plan.execute_at or bell not in (None, schedule.market_open):
                 return None
             bell = schedule.market_open
+        if not _waiting_run_matches(panel, plan, bell):
+            return None
         if (bell is not None and bell-timedelta(minutes=3) <= generated <= panel.now < bell
                 and set(panel.observation_changed_scopes) == {'PAPER'}):
             return boundary
@@ -191,21 +227,27 @@ def bell_handoff(conn, panel, *, expired_at, now):
     """Cross only the market clock tick with independently current waiting facts."""
     from sentinel.execution import opening_display
     from sentinel.panel.operational_snapshot import MAX_SECONDS
-    from sentinel.panel.presentation import _row_boundary, _scheduled_work_normal, health_facts
+    from sentinel.panel.presentation import _missed_open_witness, _row_boundary, _scheduled_work_normal, health_facts
 
     saved = panel.row('paper_plan')
     plan = saved.paper_plan if saved is not None else None
     broker = panel.row('broker')
     review = panel.operator_review
     if (plan is None or plan.execution_open_at != expired_at
-            or not panel.local_paper_mode or panel.source_errors
-            or review is None or review.status != 'CLEAN'
+            or not panel.local_paper_mode or panel.is_live_trading or panel.source_errors
+            or review is None or (review.status != 'CLEAN' and
+                                  not (history_only_review(review) and _missed_open_witness(panel) is None))
             or not panel.now < expired_at <= now < plan.execute_at
             or now >= panel.now + timedelta(seconds=MAX_SECONDS)
+            or not _waiting_run_matches(panel, plan, expired_at)
             or broker is None or broker.effective_status(now) != model.OK
             or broker.is_stale(now) or broker.is_future(now)
             or not _scheduled_work_normal(replace(panel, now=now))):
         return None
+    for key in ('automation_cycle', 'automation_step_open'):
+        schedule = panel.row(key).operational_fact.schedule
+        if schedule is None or (schedule.market_open, schedule.execution_start) != (expired_at, plan.execute_at):
+            return None
     for row in panel.rows:
         boundary = _row_boundary(row)
         if row.required_current and (row.is_future(now) or boundary is not None and now >= boundary):

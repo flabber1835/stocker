@@ -7,6 +7,7 @@ sentinel/archive-identifiers-v1.json text eol=lf
 sentinel/provider-retirement-economics.json text eol=lf
 sentinel/economic-implementation-v2.json text eol=lf
 tests/support/simplification_baseline/feed_rolling_publisher.py.txt text eol=lf
+tests/support/simplification_baseline/paper_inspection_guard.txt text eol=lf
 # Exact retained source witnesses must preserve the canonical Git blob bytes.
 tests/fixtures/dec03-opening-base-sources/** text eol=lf
 tests/fixtures/dec03-retained-source-samples.zip -text

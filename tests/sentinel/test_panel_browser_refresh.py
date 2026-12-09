@@ -34,9 +34,9 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         assert script.count(guard) == 1
         script = script.replace(guard, 'if (false) { return null; }')
     if mutation == 'premature-invalidation':
-        guard='refreshTimer = setTimeout(function(){ checkAge(); refreshDocument(); }, refreshDelayMs);'
+        guard='checkAge();\n      refreshDocument();\n    }, Math.max(1, Math.ceil(ordinaryDue - performance.now())));'
         assert script.count(guard)==1
-        script = script.replace(guard,'refreshTimer = setTimeout(function(){ invalidate(true); }, refreshDelayMs);')
+        script = script.replace(guard, guard.replace('checkAge();\n      refreshDocument();', 'invalidate(true);'))
     elif mutation == 'failed-withdrawal':
         script = script.replace('invalidate(false, !transportDelay);\n        heartbeat.textContent', 'heartbeat.textContent')
     elif mutation == 'expired-red':
@@ -101,6 +101,10 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         guard = 'if (resumeStarted === null && !originalCurrent()){ invalidate(false); }'
         assert script.count(guard) == 1
         script = script.replace(guard, '')
+    elif mutation == 'early-timer':
+        guard = 'performance.now() < ordinaryDue){\n        armRefresh();'
+        assert script.count(guard) == 1
+        script = script.replace(guard, 'performance.now() < ordinaryDue){')
     elif mutation == 'ordinary-renewal':
         guard = 'if (ordinaryStarted === null){'
         assert script.count(guard) == 1
@@ -118,9 +122,9 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         assert script.count(guard) == 1
         script = script.replace(guard, 'if (wentToBackground || !originalCurrent())')
     elif mutation == 'body-transport':
-        guard = 'return response.text();'
+        guard = 'receivingBody = true;\n        return snapshotRefresh ? boundedDashboardBody(response) : response.text();'
         assert script.count(guard) == 1
-        script = script.replace(guard, 'receivingBody = false; return response.text();')
+        script = script.replace(guard, guard.replace('receivingBody = true;', 'receivingBody = false;'))
     elif mutation in {'hard-deadline', 'device-wall-clock'}:
         guard, replacement = {
             'hard-deadline': ('Promise.race([timeout, read])', '(timeout.catch(() => {}), read)'),
@@ -183,9 +187,9 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         assert script.count(guard) == 1
         script = script.replace(guard, 'false' if mutation == 'partial-region-required' else 'true')
     elif mutation == 'refresh-progress':
-        guard = 'if (!verifiedWarning && continuityCurrent()){ badge.className = "state warn"; }'
+        guard = 'if (!verifiedWarning && continuityCurrent()){'
         assert script.count(guard) == 1
-        script = script.replace(guard, '')
+        script = script.replace(guard, 'if (false){')
     return subprocess.run([node, str(Path(__file__).with_name('panel_refresh_harness.cjs'))],
         input=json.dumps({'script':script,'generated':generated.isoformat(),'failure':failure,
                           'wake':wake,'budget':budget,'case':case}),
@@ -244,6 +248,13 @@ def test_ordinary_refresh_distinguishes_transport_delay_from_invalid_evidence(fa
 def test_expiry_during_transit_preserves_only_the_original_proof():
     result = run_refresh('fresh', wake='in-transit-expiry')
     assert result.returncode == 0, result.stderr
+
+
+def test_early_timer_rearms_at_the_original_due_time():
+    result = run_refresh('fresh', wake='early-timer')
+    assert result.returncode == 0, result.stderr
+    broken = run_refresh('fresh', wake='early-timer', mutation='early-timer')
+    assert broken.returncode != 0 and 'expected bounded timer' in broken.stderr
 
 
 def test_stale_server_document_cannot_be_reclassified_as_a_transport_delay():

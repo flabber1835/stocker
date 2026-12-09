@@ -82,8 +82,13 @@ def test_alert_service_has_direct_database_scheduler_and_kill_uncertainty_paths(
     assert "DISABLED_BROKER_OUTCOME_UNRESOLVED" in text
 
 
-def test_shadow_supervisor_health_is_not_relaxed_to_callback_deadline():
-    text = (ROOT / "sentinel" / "shadow_supervisor.py").read_text(
-        encoding="utf-8")
-    assert "return _health(max(10.0, min(30.0, poll)))" in text
-    assert "sentinel.shadow_worker" in text
+@pytest.mark.parametrize(('poll', 'expected'), [('3', 10.0), ('20', 20.0), ('300', 30.0)])
+def test_shadow_supervisor_health_is_not_relaxed_to_callback_deadline(monkeypatch, poll, expected):
+    from sentinel import shadow_supervisor
+
+    monkeypatch.setenv('SENTINEL_SHADOW_POLL_SECONDS', poll)
+    monkeypatch.setenv('SENTINEL_SHADOW_ADVANCE_DEADLINE_SECONDS', '7200')
+    observed = []
+    monkeypatch.setattr(shadow_supervisor, '_health', lambda max_age: observed.append(max_age) or 0)
+    assert shadow_supervisor.main(['--direct-health']) == 0
+    assert observed == [expected]

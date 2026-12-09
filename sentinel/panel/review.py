@@ -311,6 +311,7 @@ class Recorder:
             pending = self.pending_failure
         key, now = store.scope(conn), store.database_now(conn)
         state = store.load_locked(conn, key, now)
+        persisted = state.copy()
         incarnation = conn.execute('SELECT pg_postmaster_start_time()').fetchone()[0].isoformat()
         configuration = hashlib.sha256(store.canonical({
             'database': database_url,
@@ -361,7 +362,8 @@ class Recorder:
                          details={'alert_ids':unseen}, now=now)
         state.update(active=facts['active'], warnings=facts['warnings'], incidents=notices,
                      view_sha256=view_subject(panel))
-        store.save(conn, key, state, now)
+        if state != persisted:
+            store.save(conn, key, state, now)
         result = _result(conn, key, state, now, subject=state['view_sha256'])
         return result
 

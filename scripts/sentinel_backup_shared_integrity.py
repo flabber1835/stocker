@@ -86,6 +86,9 @@ def observe(args, *, values=None, runner=None, bounded=run_bounded):
         if release_image is not None and not args.release_check:
             raise Refused('an explicit release image requires release admission')
         image = runtime_image(runner) if release_image is None else runtime_image(runner, release_image=release_image)
+        expected_image = getattr(args, 'expect_runtime_image', None)
+        if expected_image is not None and image != expected_image:
+            raise Refused('common integrity runtime image differs from maintenance pass')
         stage = 'HOST_POSTGRES'
         container = runner(COMPOSE+['ps', '-q', 'sentinel-postgres'])
         if re.fullmatch(r'[0-9a-f]{64}', container) is None:
@@ -186,6 +189,7 @@ def main():
     parser.add_argument('--timeout-seconds', type=int, default=580)
     parser.add_argument('--release-check', action='store_true')
     parser.add_argument('--release-image')
+    parser.add_argument('--expect-runtime-image')
     args = parser.parse_args()
     try:
         proof = observe(args)

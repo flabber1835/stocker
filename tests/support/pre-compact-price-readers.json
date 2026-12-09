@@ -1,0 +1,107 @@
+{
+  "revision": "0d951b7559af1d3a7bdaa26803fca85a2a21fa2b",
+  "files": {
+    "rolling_builder": {
+      "before": "325b07f27a59946a83b53ba35eacf991945724a8e5d01fe63de5f4da3bff8d99",
+      "after": "a055a619ec998b53147e5f198a053f4d3060c61178d0e551d1498e74759f5d49",
+      "reverse": [
+        [
+          190,
+          195,
+          ""
+        ],
+        [
+          196,
+          197,
+          "    from sentinel.feed import store\n"
+        ],
+        [
+          199,
+          200,
+          "    bindings_sql = (\"SELECT b.part_id,COALESCE(l.payload_part_id,b.part_id) \"\n"
+        ],
+        [
+          201,
+          202,
+          ""
+        ],
+        [
+          203,
+          238,
+          "    bindings = conn.execute(bindings_sql, (lease.job_id,)).fetchall()\n"
+        ],
+        [
+          247,
+          247,
+          "    previous = None\n"
+        ],
+        [
+          250,
+          251,
+          "            for part_id, session, ticker, encoded in cur:\n                row = verifier.add(part_id, encoded, session, ticker) if verifier else json.loads(encoded)\n                key = (row[\"date\"], row[\"ticker\"])\n                if (previous is not None and key <= previous) or key != (str(session), ticker):\n                    raise PartCorrupt(\"Alpaca retained price key is duplicate or corrupt\")\n                previous = key\n                yield row\n"
+        ],
+        [
+          252,
+          252,
+          "    if conn.execute(bindings_sql, (lease.job_id,)).fetchall() != bindings:\n        raise PartCorrupt(\"Alpaca retained price bindings changed during traversal\")\n    if verifier:\n        verifier.finish()\n"
+        ],
+        [
+          347,
+          349,
+          ""
+        ]
+      ]
+    },
+    "acquisition_parts": {
+      "before": "77cfd5200689d7e554b4c4fc14fda37a8a9a9236fa7692d0c5d014f78e006862",
+      "after": "354fcaf1008649b29f6171662e380caa063a6e32fa12b704fe7da3efb438b6c7",
+      "reverse": [
+        [
+          8,
+          9,
+          "from sentinel.feed import authority, progress, provider_budget, rolling_jobs as jobs, store\n"
+        ],
+        [
+          60,
+          61,
+          "        if digest(manifest) != part_id or manifest.get(\"schema\") not in (LEGACY_SCHEMA, SCHEMA):\n"
+        ],
+        [
+          66,
+          74,
+          ""
+        ],
+        [
+          155,
+          161,
+          "        content = (fingerprint(prices) if prices is not None else\n"
+        ],
+        [
+          165,
+          169,
+          ""
+        ],
+        [
+          170,
+          171,
+          "        large = encoded is not None and len(encoded) > JSONB_REFERENCE_BYTES\n"
+        ],
+        [
+          175,
+          176,
+          "        if inserted and prices is not None:\n"
+        ],
+        [
+          194,
+          195,
+          "        if inserted and prices is not None and not shared:\n"
+        ],
+        [
+          236,
+          250,
+          ""
+        ]
+      ]
+    }
+  }
+}

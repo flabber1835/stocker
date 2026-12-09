@@ -94,6 +94,23 @@ def collect(db, f):
     return asyncio.run(module.collect(db, config=f.config, reader=f.broker, now=NOW))
 
 
+def test_parent_admission_recognizes_exact_coverage_and_late_receipt_removal(db, monkeypatch):
+    f = fixture(db, monkeypatch)
+    assert module.paper_work_pending(db, now=NOW)
+    assert collect(db, f) == 2
+    assert not module.paper_work_pending(db, now=NOW)
+
+    # Exercise the older Decimal representation without changing the exact quantity.
+    db.execute("""UPDATE sentinel_alert_outbox
+                  SET payload=jsonb_set(payload,'{quantity}','"1E+0"'::jsonb)
+                  WHERE event_type='BROKER_FILL'""")
+    assert not module.paper_work_pending(db, now=NOW)
+
+    db.execute("""DELETE FROM sentinel_alert_outbox WHERE alert_id=(
+                  SELECT min(alert_id) FROM sentinel_alert_outbox WHERE event_type='BROKER_FILL')""")
+    assert module.paper_work_pending(db, now=NOW)
+
+
 @pytest.mark.parametrize("completion,expected", [
     (2, None), (0, "FUTURE_FILL"), (-1, "ACTIVITY_OBSERVATION_CLOCK_INVALID"),
     (module.DEADLINE_SECONDS + 1, "ACTIVITY_OBSERVATION_CLOCK_INVALID")])

@@ -23,12 +23,21 @@ def execute(case, script=BANNER_SCRIPT, **options):
 
 @pytest.mark.parametrize('case', [
     'healthy', 'pending', 'first-failure', 'already-failed',
-    'second-failure', 'replacement', 'foreign-state', 'status',
+    'second-failure', 'replacement', 'foreign-state', 'status', 'delayed-replacement',
 ])
 def test_banner_resource_lifecycle(case):
     result = execute(case)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)['passed'] is True
+
+
+def test_owned_progress_and_its_expiry_change_the_actual_marquee():
+    result = execute('owned-progress', progress='owned')
+    assert result.returncode == 0, result.stderr
+    guard = " && !root.classList.contains('expired-status')"
+    assert BANNER_SCRIPT.count(guard) == 1
+    result = execute('owned-progress', BANNER_SCRIPT.replace(guard, ''), progress='owned')
+    assert result.returncode != 0 and 'exhausted transport must withdraw amber progress' in result.stderr
 
 
 @pytest.mark.parametrize('previous', ['amber', 'red'])
@@ -42,8 +51,8 @@ def test_partial_refresh_keeps_the_dated_warning_sign_without_animating_it(previ
 
 
 @pytest.mark.parametrize('guard,case,reason', [
-    ('if (!image.complete || image.naturalWidth !== 0)', 'pending',
-     'pending image identity changed'),
+    ('if (selection !== selected || selection.state.failed || !selection.image.complete)',
+     'pending', 'pending image identity changed'),
     ('if (state.recovered)', 'second-failure', 'second failure was not terminal'),
     ("var still = unknown || checking || motion.matches;", 'status', 'reduced motion must use a single frame'),
 ])
