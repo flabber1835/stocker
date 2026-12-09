@@ -464,7 +464,6 @@ def test_new_recorded_account_negative_is_immediate_even_when_witness_fails(oper
 def test_identical_future_append_is_negative_without_advancing_financial_revision(operational,monkeypatch,tmp_path):
     c,owner=primed(operational,monkeypatch)
     from sentinel.panel import composition
-    monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
     instance=str(uuid.uuid4())
     composition.collect(c.info.dsn,owner,'/private',instance)
     before=basis(c)
@@ -523,7 +522,6 @@ def test_finished_clock_expires_the_owner_or_only_the_due_row(operational,monkey
 def test_fast_publication_reuses_composition_for_account_and_receipt_handoffs(operational,monkeypatch,tmp_path):
     c,owner=primed(operational,monkeypatch)
     from sentinel.panel import composition
-    monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
     original=sources.build_panel;calls=[]
     def counted(**kwargs):calls.append(True);return original(**kwargs)
     monkeypatch.setattr(sources,'build_panel',counted)
@@ -798,7 +796,6 @@ def test_fast_reuse_refuses_an_unclassified_composition_dependency(operational,m
     c,owner=primed(operational,monkeypatch,extra=[model.Row('unclassified_required',
         'Unknown','CURRENT',model.OK,required_current=True)])
     from sentinel.panel import composition
-    monkeypatch.setattr(composition.tempfile,'gettempdir',lambda:str(tmp_path))
     instance=str(uuid.uuid4());composition.collect(c.info.dsn,owner,'/private',instance)
     account(c,equity='103')
     with pytest.raises(producer.CollectionSuperseded,match='unproved display dependencies'):

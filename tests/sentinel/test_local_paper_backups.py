@@ -278,6 +278,7 @@ def test_panel_issuer_reference_reads_authenticated_current_facts_or_fails_close
     if condition in {'valid', 'expired'}:
         assert not errors
         assert row.status == (model.OK if condition == 'valid' else model.FAIL)
+        assert row.as_of == source.provenance.observed_at_utc
         assert row.valid_until == source.provenance.expires_at_utc
         assert 'Individual BUY identity checks remain mandatory' in row.detail
     else:

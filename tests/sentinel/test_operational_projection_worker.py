@@ -85,8 +85,7 @@ def scheduled_composition_probe(prior_failed):
           patch.object(segment_disclosure, 'disclose', return_value=page),
           patch('sentinel.panel.readiness_handoff.compose_candidate', return_value=None),
           patch('sentinel.panel.composition.scheduled_wait', return_value=not prior_failed),
-          patch('sentinel.panel.serialization.preflight'),
-          patch('sentinel.panel.composition._write')):
+          patch('sentinel.panel.composition._write', return_value=now+timedelta(seconds=30))):
         return composition.collect('private', 'owner', '/private', 'fixture', coherent_display=True)
 
 

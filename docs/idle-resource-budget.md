@@ -20,6 +20,26 @@ Every request still evaluates source expiry and future-attempt time. Only the
 display reader owns these facts. The shared composition read transaction may
 also use the same per-transaction catalog proof as the coordinate readers.
 
+The full local PAPER account display uses its owned read-only snapshot for
+account selection, backup policy, runtime identity and issuer attribution.
+Read the local binding once in that snapshot. The authority card owns the
+certificate lifecycle and verdict. The local image card checks the actual
+deployment artifacts against the configured image and revision. For an
+inferred fee, authenticate its plan, baseline and broker observation once
+and match that same set of proofs against the native cash ledger. Rebuild
+from the next observation. No display read changes an evidence timestamp.
+
+Backup publications, native cash flows, alert delivery and worker observations
+can change independently of the financial revision counters. Continue to
+sample these sources on full collections. A service heartbeat alone cannot
+renew a financial observation or extend a backup proof.
+
+Read the two diagnostic histories against one database and account identity
+in the publisher's repeatable-read snapshot. Verify each scope's signature,
+recorded metadata and expiry separately. Use the same bounded canonical
+bytes for signing, authentication and parsing. A row without recovery has
+only its own freshness deadline and any saved plan execution time.
+
 Within one owned read-only repeatable snapshot, operational catalog checks may
 share the database identity and DDL guard across components. Recheck the
 transaction, session settings and effective role before reuse. Continue checking
@@ -90,6 +110,15 @@ to an older cycle by a newer owner. Missing or inconsistent block history,
 concurrent nonterminal obligations and unresolved commands also keep normal
 cadence. The collector makes these observations in the existing read-only
 snapshot and sends no financial authorization to the broker child.
+
+After a successful PAPER account observation, keep the ordinary 60-second
+deadline until the first park check, due 30 seconds before it. Earlier process
+heartbeats have no account scheduling decision to make. Between the ordinary
+deadline and the 180-second parked limit, keep checking the current market,
+commands and obligations at the existing 30-second interval. At the parked
+limit collect unconditionally. A slow collection that consumes the initial
+interval must run its due check immediately. The account job still performs
+its own fresh reads, and fill work retains its independent lane.
 
 ## Health observations
 

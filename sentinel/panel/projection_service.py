@@ -307,11 +307,6 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
     _stage('COORDINATES')
     worker_row = None
     attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
-    panel,context,subjects,stable_expiry = composition.read(owner_id,instance,
-        now=datetime.now(timezone.utc), attempt=attempt)
-    if panel.row('shadow_worker') is not None:
-        _stage('WORKER_OBSERVATION')
-        worker_row=sources._shadow_worker_row(state_dir,database_url,observer=shadow_observer)
     recorder = review.Recorder(component='verifier', instance=instance)
     if prior_failed:
         recorder.read_failed()
@@ -320,6 +315,14 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             if connect is None else connect(database_url))
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        panel,context,subjects,stable_expiry = composition.read(conn, owner_id, instance,
+            now=review.store.database_now(conn), attempt=attempt,
+            memo=getattr(publication, 'composition_memo', None))
+        if panel.row('shadow_worker') is not None:
+            conn.rollback()
+            _stage('WORKER_OBSERVATION')
+            worker_row=sources._shadow_worker_row(state_dir,database_url,observer=shadow_observer)
+            conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
         _stage('OWNER')
         owner = conn.execute(f'SELECT owner_id,expires_at FROM {schema.OWNER} '
@@ -383,8 +386,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         if now >= stable_expiry:
             raise CollectionSuperseded('composition expired before publication')
         receipt_versions = _receipt_versions(conn, include_attempts=True)
-        diagnostics = {scope: attempt_store.read_owned(conn, scope=scope, now=now)
-                       for scope in ('SHADOW', 'PAPER')}
+        diagnostics = attempt_store.read_pair_owned(conn, now=now)
         details = dict(panel.trial_details)
         prepared = details.pop('composition_candidate', None)
         panel = replace(panel, now=now, trial_details={**details,
@@ -422,8 +424,6 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         panel = replace(panel, operator_review=result)
         view = replace(view, operator_review=result)
         _stage('ENCODE')
-        from sentinel.panel.serialization import preflight
-        preflight(view)
         owner_limit = min(owner[1], fenced_expiry, stable_expiry)
         expiry_limit = min(snapshots.original_boundary(view), owner_limit)
         if handoff is not None:
@@ -446,6 +446,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             conn.commit()
             recorder.committed()
             return {'valid_until': publication.previous.expires.isoformat()}
+        from sentinel.panel.serialization import preflight
+        preflight(view)
         cutoff_until = None
         if (stable_display_until is not None and current_basis.get('automation_parked')
                 and result.status in {'CLEAN', 'REVIEW'} and not result.warnings
@@ -483,11 +485,11 @@ def publish_failure(database_url, owner_id, instance, diagnostic, *, context=Non
     from sentinel.panel import composition, model, observer_failure, operational_snapshot as snapshots, review
     failure = observer_failure.Failure.model_validate(diagnostic)
     attempt = composition_attempt if composition_attempt is not None else composition.Attempt()
-    attempt.observe(instance)
     conn = store.connect(database_url, connect_timeout=3, statement_timeout_ms=3000)
     try:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
         conn.execute("SET LOCAL lock_timeout='1000ms'")
+        attempt.observe(conn)
         context_sha256, subjects = snapshots.context(conn, database_url), snapshots.subjects(conn, database_url)
         receipt_versions = _receipt_versions(conn, include_attempts=False)
         owner_expiry = _publication_fence(conn, database_url, owner_id,
@@ -651,9 +653,12 @@ class CompositionCollector(Collector):
 class FastCollector(Collector):
     def __init__(self):
         super().__init__()
+        from sentinel.panel.composition import ReadMemo
+        self.composition_memo = ReadMemo()
         self.previous = None
 
     def close(self):
+        self.composition_memo = None
         self.previous = None
         super().close()
 
@@ -828,8 +833,6 @@ class Publisher:
             self.worker.close()
         if self.composition_worker is not None:
             self.composition_worker.close()
-        from sentinel.panel.composition import path
-        path(self.instance).unlink(missing_ok=True)
         HEARTBEAT.unlink(missing_ok=True)
 
 

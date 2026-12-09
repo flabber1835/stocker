@@ -16,7 +16,8 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
   }
   let template=await (await request.get('/?document=1')).text();
   if(preview) {
-    template=template.replace('<div id="portfolio-overview">','<div id="portfolio-overview"><section class="overview-card" data-current="true"><h2>Recorded paper account</h2><div class="account-stats"><div><span>Cash</span><strong>$321.00</strong></div></div><p class="overview-evidence">Account snapshot: test date</p></section>');
+    template=template.replace(/(<div id="portfolio-overview"><main\b[^>]*>)/,
+      '$1<section class="overview-card" data-current="true" data-reopen-kind="account"><h2>Recorded paper account</h2><div class="account-stats"><div><span>Cash</span><strong>$321.00</strong></div></div><p data-reopen-date>Account snapshot: test date</p></section>');
   }
   if(externalStyle) {
     const inline=/<style id="dashboard-stylesheet" data-source-href="([^"]+)">[\s\S]*?<\/style>/;
@@ -81,6 +82,51 @@ async function fixture(request,{workerOnly=false,legacyWorker=false,partial=fals
 
 test.describe('First document before current evidence',()=>{
   test.use({serviceWorkers:'block'});
+  test('independent account refresh and verified plan retirement survive a browser reopen',async({page,request})=>{
+    const source=await (await request.get('/?document=1')).text();
+    const script=source.slice(source.indexOf('function rememberOverview()'),source.indexOf('function rememberOverview()')+10000)
+      .split('\n}')[0]+'\n}';
+    const fixture='http://127.0.0.1:18947/';
+    await page.route(fixture, route=>route.fulfill({contentType:'text/html',body:'<body></body>'}));
+    await page.goto(fixture);
+    const result=await page.evaluate(source=>{
+      const save=new Function(source+';rememberOverview();');
+      const key='sentinel.paper.overview.v1';
+      document.body.innerHTML='<div id="portfolio-overview"><main data-reopen-scope="bound" data-reopen-plan-absent="false">'+
+        '<section data-reopen-kind="plan" data-current="true" data-reopen-title="Saved paper plan"><h2>Next trading plan</h2>'+
+        '<p data-reopen-date>Trading session Dec 9 · Saved Dec 8</p><div class="plan-leg-main"><b>AAA</b><b>Buy</b><b>1 share</b></div>'+
+        '<details>Private client and broker IDs</details><strong id="market-open-countdown">Market open in 5 minutes</strong></section>'+
+        '<section data-reopen-kind="account" data-current="true"><h2>Recorded paper account</h2><p>Cash last checked: old</p>'+
+        '<p data-reopen-date>Account snapshot: Dec 8</p><div class="account-stats"><div><span>Cash</span><strong>$321</strong></div></div></section></main></div>';
+      const body=document.body.dataset, main=document.querySelector('main');
+      const plan=document.querySelector('[data-reopen-kind="plan"]'), cash=document.querySelector('.account-stats strong');
+      body.refreshPending='false'; body.observationCurrent='true';
+      const write=seconds=>{
+        body.generatedAt=new Date(Date.UTC(2031,3,21,12,0,seconds)).toISOString();
+        save(); return JSON.parse(localStorage.getItem(key));
+      };
+      const first=write(0);
+      body.observationCurrent='false'; plan.dataset.current='false'; cash.textContent='$450';
+      const partial=write(2);
+      body.refreshPending='true'; main.dataset.reopenPlanAbsent='true';
+      const expired=write(3);
+      body.refreshPending='false';
+      const absent=write(4);
+      main.dataset.reopenPlanAbsent='false'; plan.dataset.current='true';
+      const late=write(1);
+      plan.querySelector('[data-reopen-date]').textContent='Trading session Dec 10 · Saved Dec 9';
+      const successor=write(6);
+      return {first,partial,expired,absent,late,successor};
+    },script);
+    expect(result.first.cards.flat().join(' ')).toContain('AAA Buy 1 share');
+    expect(result.first.cards.flat().join(' ')).not.toMatch(/Private client|Market open in|Cash last checked/);
+    expect(result.partial.cards[0]).toEqual(result.first.cards[0]);
+    expect(result.partial.cards[1]).toContain('Cash $450');
+    expect(result.expired).toEqual(result.partial);
+    expect(result.absent.keys).toEqual(['account']);
+    expect(result.late).toEqual(result.absent);
+    expect(result.successor.cards[0]).toContain('Trading session Dec 10 · Saved Dec 9');
+  });
   async function firstStyledDocument(page,request,{externalStyle=false,failed=false}={}) {
     const f=await fixture(request,{externalStyle});
     let cssRequests=0,releaseCSS;

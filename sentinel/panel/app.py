@@ -39,7 +39,7 @@ from sentinel.panel import operational_snapshot, projection_service
 from sentinel.panel.review import recorder
 from sentinel.panel import review_controls, review_store
 from sentinel.panel.review_store import ReviewRefused
-from sentinel.panel.pwa import LAUNCH_HTML, MANIFEST, SERVICE_WORKER
+from sentinel.panel.pwa import LAUNCH_HTML, MANIFEST, SERVICE_WORKER, launch_html
 from sentinel.panel.presentation import dashboard_health
 from sentinel.panel.banner import MARQUEE_ASSETS
 from sentinel.panel.render import (
@@ -88,7 +88,7 @@ def _one_panel_build(function):
     def guarded(*args, **kwargs):
         try:
             return function(*args, **kwargs)
-        except singleflight.BuildUnavailable:
+        except singleflight.BuildUnavailable as failure:
             headers = {"Cache-Control": "no-store", "Retry-After": "5"}
             message = "Current signed status is temporarily unavailable."
             phase = install_progress.current() if function.__name__ in {'panel', 'panel_json', 'dashboard_snapshot'} else None
@@ -107,6 +107,12 @@ def _one_panel_build(function):
                     return _compress_document(request, HTMLResponse(retained, headers={**headers,
                         'X-Sentinel-Panel-Status': 'LAST_KNOWN'}))
                 if _browser_navigation(request):
+                    if isinstance(failure.__cause__, operational_snapshot.SnapshotUnavailable):
+                        configuration = _config()
+                        cards = last_known.cold_navigation(configuration)
+                        if cards and _config() == configuration:
+                            return HTMLResponse(launch_html(cards), status_code=503, headers={**headers,
+                                'X-Sentinel-Panel-Status': 'LAST_KNOWN'})
                     return HTMLResponse(LAUNCH_HTML, status_code=503, headers={**headers,
                         'X-Sentinel-Panel-Status': 'CONNECTING'})
                 return HTMLResponse(

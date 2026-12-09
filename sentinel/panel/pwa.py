@@ -71,6 +71,69 @@ function paintSavedOverview() {
 }
 """.strip()
 
+# Current foreground pages write the v1 text format read by installed workers.
+# Keep the launcher's original script above byte-stable for existing push clients.
+REOPEN_SAVE_SCRIPT = r"""
+function rememberOverview() {
+  try {
+    const page = document.body.dataset;
+    const main = document.querySelector('#portfolio-overview main');
+    if (!main || page.refreshPending !== 'false' || !Number.isFinite(Date.parse(page.generatedAt))) return;
+    const storageKey = 'sentinel.paper.overview.v1';
+    const raw = localStorage.getItem(storageKey);
+    let prior = null;
+    if (raw && raw.length <= 16384) {
+      try { prior = JSON.parse(raw); } catch (_) { /* Replace corrupt device text. */ }
+    }
+    if (prior && Date.parse(prior.checkedAt || prior.at) > Date.parse(page.generatedAt)) return;
+    const kinds = ['plan', 'run', 'account', 'book'];
+    const cards = new Map();
+    const scope = main.dataset.reopenScope;
+    const removePlan = main.dataset.reopenPlanAbsent === 'true';
+    if (!scope && prior && !removePlan) return;
+    if (prior && Array.isArray(prior.keys) && Array.isArray(prior.cards) &&
+        prior.keys.length === prior.cards.length && prior.keys.length <= kinds.length &&
+        ((scope && scope === prior.scope) || (!scope && removePlan))) {
+      prior.keys.forEach((kind, index) => {
+        const lines = prior.cards[index];
+        if (kinds.includes(kind) && Array.isArray(lines) && lines.length > 0 && lines.length <= 10 &&
+            lines.every(line => typeof line === 'string' && line.length <= 320)) cards.set(kind, lines);
+      });
+    }
+    if (removePlan) cards.delete('plan');
+    let updated = removePlan;
+    for (const section of main.querySelectorAll('[data-reopen-kind][data-current="true"]')) {
+      const heading = section.querySelector('h2');
+      const kind = section.dataset.reopenKind;
+      if (!heading || !kinds.includes(kind) || (heading.id === 'preparation-title' && !removePlan)) continue;
+      // Without a common account identity, a retirement can still remove the old
+      // plan. Never combine new data from an unidentified account with prior cards.
+      if (!scope && removePlan && prior && prior.scope) continue;
+      const lines = [(section.dataset.reopenTitle || heading.textContent).trim().slice(0,320)];
+      if (kind === 'book') lines.push('Book session '+section.dataset.reopenSession);
+      for (const date of section.querySelectorAll('[data-reopen-date]')) lines.push(date.textContent.trim().slice(0,320));
+      const selector = '.plan-schedule strong:not(#market-open-countdown), .plan-leg-main, .no-plan-changes, .account-stats > div, .slot-counts span, .run-order-counts';
+      for (const field of section.querySelectorAll(selector)) {
+        if (lines.length >= 10) break;
+        const text = Array.from(field.childNodes, node => node.textContent.trim()).filter(Boolean).join(' ');
+        if (text) lines.push(text.slice(0,320));
+      }
+      cards.set(kind,lines);
+      updated = true;
+    }
+    if (!updated) return;
+    const keys = kinds.filter(kind => cards.has(kind));
+    const record = {scope:scope || (removePlan && prior && prior.scope) || '',
+      keys:keys, cards:keys.map(kind => cards.get(kind)), checkedAt:page.generatedAt};
+    const same = prior && record.scope === prior.scope && JSON.stringify(record.keys) === JSON.stringify(prior.keys) &&
+      JSON.stringify(record.cards) === JSON.stringify(prior.cards) && Number.isFinite(Date.parse(prior.at));
+    record.at = same ? prior.at : page.generatedAt;
+    const encoded = JSON.stringify(record);
+    if (encoded.length <= 16384) localStorage.setItem(storageKey,encoded);
+  } catch (_) { /* Storage can be unavailable in a private or full browser. */ }
+}
+""".strip()
+
 REQUEST_DEADLINE_SCRIPT = r"""
 function dashboardDeadline(controller, operation) {
   var timer;
@@ -274,7 +337,7 @@ function currentDashboardSnapshot(raw, status, response, started, controller) {
 """.strip()
 
 
-LAUNCH_HTML = r"""<!doctype html>
+_LAUNCH_TEMPLATE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark"><meta name="theme-color" content="#16111f">
@@ -298,14 +361,13 @@ button:disabled{opacity:.6}
 <p id="launch-detail">Current system health has not been checked yet.</p>
 <button id="launch-retry" type="button">Retry</button>
 <noscript><p>JavaScript is disabled. <a href="/?document=1">Open the read-only status page</a>.</p></noscript>
-</section><p id="launch-stamp">Waiting for the first verified update.</p>
-<div id="launch-overview"><section><h2>Next trading plan</h2></section>
-<section><h2>Recorded paper account</h2></section></div></main><script>
+</section><p id="launch-stamp">__LAUNCH_STAMP__</p>
+<div id="launch-overview">__LAUNCH_CARDS__</div></main><script>
 (function(){
   "use strict";
   __CURRENT_DOCUMENT_SCRIPT__
   __REOPEN_SCRIPT__
-  paintSavedOverview();
+  __LAUNCH_PAINT__
   var requests = dashboardRequests();
   var away = false;
   var retryDelay = 5000;
@@ -390,6 +452,25 @@ button:disabled{opacity:.6}
   requestAnimationFrame(function(){ requestAnimationFrame(load); });
 })();
 </script></body></html>""".replace('__CURRENT_DOCUMENT_SCRIPT__', CURRENT_DOCUMENT_SCRIPT).replace('__REOPEN_SCRIPT__', REOPEN_SCRIPT)
+
+
+def launch_html(cards=None):
+    from html import escape
+
+    if cards:
+        stamp = 'Last known records · checking current health.'
+        preview = ''.join('<section><h2>'+escape(title)+'</h2>'
+                          +''.join('<p>'+escape(line)+'</p>' for line in lines)+'</section>'
+                          for title, *lines in cards)
+    else:
+        stamp = 'Waiting for the first verified update.'
+        preview = ('<section><h2>Next trading plan</h2></section>\n'
+                   '<section><h2>Recorded paper account</h2></section>')
+    return (_LAUNCH_TEMPLATE.replace('__LAUNCH_PAINT__', '' if cards else 'paintSavedOverview();')
+            .replace('__LAUNCH_STAMP__', stamp).replace('__LAUNCH_CARDS__', preview))
+
+
+LAUNCH_HTML = launch_html()
 
 
 MANIFEST = {

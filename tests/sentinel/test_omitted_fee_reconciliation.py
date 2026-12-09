@@ -224,15 +224,28 @@ def test_absent_key_guard_falsifier(conn, case, monkeypatch):
         test_absent_key_is_typed_but_null_blank_zero_and_explicit_values_are_not_inferred(conn, case)
 
 
-def test_inferred_fee_is_visible_as_an_account_fact(conn, case):
+def test_inferred_fee_is_visible_as_an_account_fact(conn, case, monkeypatch):
     from sentinel.panel.sources import _inferred_fee_overview
     known, _, _, basis = case
     ingest(conn, [known, omitted()], basis)
     conn.commit()
+    original = fees.retained
+    reads = []
+
+    def read_fees(c, **scope):
+        reads.append(scope)
+        return original(c, **scope)
+
+    monkeypatch.setattr(fees, 'retained', read_fees)
     view = _inferred_fee_overview(conn, account_id=ACCOUNT_NUMBER)
     assert view.debit == D('0.01') and not view.confirmed
+    assert reads == [SCOPE]
     ingest(conn, [known, dict(omitted(), net_amount='-0.01')], through=LATER + timedelta(seconds=2))
     assert _inferred_fee_overview(conn, account_id=ACCOUNT_NUMBER).confirmed
+    conn.execute('UPDATE sentinel_cash_flows SET amount=-0.02 WHERE flow_id=%s',
+                 (cash.broker_flow_id(activity_id=omitted()['ref_id'], **SCOPE),))
+    with pytest.raises(cash.BrokerCashAuthorityRefused, match='ledger economics changed'):
+        _inferred_fee_overview(conn, account_id=ACCOUNT_NUMBER)
 
 
 @pytest.mark.parametrize('damage', [None, 'cash-race', 'book-race', 'missing-receipt', 'pending-baseline',

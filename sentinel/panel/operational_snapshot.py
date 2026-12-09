@@ -117,8 +117,9 @@ def subjects(conn, database_url, *, facts=None):
 def source_boundaries(row, *, at):
     """Keep independently relevant clocks without renewing any source fact."""
     from sentinel.panel.presentation import _row_boundary
-    stamps = [_row_boundary(row), _row_boundary(replace(row, recovery=None)),
-              row.paper_plan.execute_at if row.paper_plan is not None else None]
+    stamps = [_row_boundary(row), row.paper_plan.execute_at if row.paper_plan is not None else None]
+    if row.recovery is not None:
+        stamps.append(_row_boundary(replace(row, recovery=None)))
     if (row.required_current and row.status in {model.OK, model.WARN}
             and row.recovery is not None and row.recovery.active(at)):
         stamps.append(row.recovery.deadline)

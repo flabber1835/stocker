@@ -1,14 +1,12 @@
 """Authenticated, finite display composition between two owned subprocesses."""
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
-import json
 import os
 from pathlib import Path
-import stat
-import tempfile
 import uuid
 
 from sentinel.panel import operational_snapshot as snapshots, review_store
@@ -17,7 +15,6 @@ MAX_BYTES = 2*1024*1024
 SECONDS = 30
 PURPOSE = 'sentinel-operational-composition-v1'
 HEAD_SCOPE = 'COMPOSITION'
-HEAD_PURPOSE = 'sentinel-operational-composition-head-v1'
 
 
 class Pending(ValueError):
@@ -30,42 +27,31 @@ class Failed(ValueError):
         super().__init__('full operational composition unavailable')
 
 
-def path(instance):
-    if str(uuid.UUID(instance)) != instance:
-        raise ValueError('composition instance invalid')
-    return Path(tempfile.gettempdir())/('sentinel-composition-'+instance+'.json')
-
-
-def _raw(instance):
-    target = path(instance)
-    try:
-        descriptor = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(descriptor, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError('composition file invalid')
-        return stream.read(MAX_BYTES+1)
-
-
-def _generation(raw):
-    return None if raw is None else hashlib.sha256(raw).digest()
-
-
 @dataclass
 class Attempt:
-    """Exact private artifact sampled by one fast publication attempt."""
+    """Native version of the committed input sampled by this publication."""
 
-    generation: bytes | None = None
+    version: tuple | None = None
     captured: bool = False
+    authenticated: bool = False
 
-    def capture(self, raw):
-        self.generation = _generation(raw)
+    def capture(self, row):
+        self.version = tuple(row[:4]) if row is not None else None
         self.captured = True
+        self.authenticated = False
 
-    def observe(self, instance):
+    def observe(self, conn):
         if not self.captured:
-            self.capture(_raw(instance))
+            self.capture(_head(conn))
+
+
+def _head(conn, *, document=False):
+    from sentinel.panel.operational_schema import RECEIPTS
+
+    fields = 'subject_sha256,signature,xmin::text,ctid::text,observed_at,valid_until'
+    if document:
+        fields += ',envelope'
+    return conn.execute(f'SELECT {fields} FROM {RECEIPTS} WHERE scope=%s', (HEAD_SCOPE,)).fetchone()
 
 
 @contextmanager
@@ -92,58 +78,23 @@ def _replacement_fence(database_url, owner_id):
 
 def require_current_generation(conn, owner_id, instance, attempt, *, now):
     """Only call inside the fast publisher's OWNER table EXCLUSIVE fence."""
-    from sentinel.panel.operational_schema import RECEIPTS
-
-    row = conn.execute(f'SELECT subject_sha256,observed_at,valid_until,envelope,signature '
-        f'FROM {RECEIPTS} WHERE scope=%s', (HEAD_SCOPE,)).fetchone()
-    if not attempt.captured:
+    row = _head(conn)
+    if not attempt.captured or attempt.version != (tuple(row[:4]) if row is not None else None):
         raise Pending('composition generation changed before publication')
     if row is None:
-        if attempt.generation is None:
+        return None
+    if not attempt.authenticated:
+        # A connection/read can fail before a document has been checked. Only
+        # a verified current observation may supply the negative view's expiry.
+        full = _head(conn, document=True)
+        value = _authenticate(full)
+        if value.get('owner') != owner_id:
             return None
-        raise Pending('composition generation has no committed head')
-    digest, observed, expiry, value, signature = row
-    observed, expiry = observed.astimezone(timezone.utc), expiry.astimezone(timezone.utc)
-    if (not isinstance(value, dict) or set(value) != {
-            'schema', 'owner', 'instance', 'sha256', 'observed_at', 'valid_until'}
-            or value['schema'] != HEAD_PURPOSE
-            or not isinstance(signature, str)
-            or not hmac.compare_digest(signature, review_store.signature(value, purpose=HEAD_PURPOSE))
-            or value['sha256'] != digest or value['observed_at'] != observed.isoformat()
-            or value['valid_until'] != expiry.isoformat()
-            or not observed <= now or not observed < expiry <= observed + timedelta(seconds=SECONDS)):
-        raise Pending('composition generation head invalid')
-    if attempt.generation is None and value['owner'] != owner_id:
-        return None  # A prior verifier's head cannot speak for this owner.
-    if (attempt.generation is None or value['owner'] != owner_id or value['instance'] != instance
-            or not hmac.compare_digest(digest, attempt.generation.hex())):
-        raise Pending('composition generation changed before publication')
-    if now >= expiry:
+        if value.get('instance') != instance:
+            raise Pending('composition instance changed before publication')
+    if not row[4] <= now < row[5]:
         raise Pending('composition generation expired before publication')
-    return expiry
-
-
-def _commit_prepared(database_url, owner_id, instance, value, raw, temporary, target):
-    from psycopg.types.json import Jsonb
-    from sentinel.panel.operational_schema import RECEIPTS
-
-    with _replacement_fence(database_url, owner_id) as (conn, owner_expiry, now):
-        expiry = min(owner_expiry, now+timedelta(seconds=SECONDS),
-            datetime.fromisoformat(value['valid_until']) if value['outcome']=='PUBLISHED' else owner_expiry)
-        if expiry <= now:
-            raise Pending('composition generation expired before replacement')
-        digest = _generation(raw).hex()
-        head = dict(schema=HEAD_PURPOSE, owner=owner_id, instance=instance, sha256=digest,
-                    observed_at=now.isoformat(), valid_until=expiry.isoformat())
-        signature = review_store.signature(head, purpose=HEAD_PURPOSE)
-        conn.execute(f'INSERT INTO {RECEIPTS} '
-            '(scope,subject_sha256,observed_at,valid_until,envelope,signature) VALUES (%s,%s,%s,%s,%s,%s) '
-            'ON CONFLICT (scope) DO UPDATE SET subject_sha256=EXCLUDED.subject_sha256,'
-            'observed_at=EXCLUDED.observed_at,valid_until=EXCLUDED.valid_until,'
-            'envelope=EXCLUDED.envelope,signature=EXCLUDED.signature',
-            (HEAD_SCOPE, digest, now, expiry, Jsonb(head), signature))
-        os.replace(temporary, target)
-        conn.commit()
+    return row[5]
 
 
 def stable_boundary(panel, *, started_at=None):
@@ -223,22 +174,33 @@ def native_services(conn, rows, *, worker=None):
     return [replacements.get(row.key,row) for row in rows]
 
 
-def _write(database_url, owner_id, instance, value):
-    value = dict(value, generation=str(uuid.uuid4()))
-    payload = dict(value=value, signature=review_store.signature(value, purpose=PURPOSE))
-    raw = json.dumps(payload,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
-    if len(raw) > MAX_BYTES:
-        raise ValueError('composition exceeds bound')
-    target = path(instance)
-    descriptor, temporary = tempfile.mkstemp(prefix=target.name+'.',dir=target.parent)
-    try:
-        with os.fdopen(descriptor,'wb') as stream:
-            os.fchmod(stream.fileno(),0o600)
-            stream.write(raw)
-        _commit_prepared(database_url, owner_id, instance, value, raw, temporary, target)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+def _write(database_url, owner_id, instance, value, *, plans=()):
+    from psycopg.types.json import Jsonb
+    from sentinel.panel.operational_schema import RECEIPTS
+
+    with _replacement_fence(database_url, owner_id) as (conn, owner_expiry, now):
+        expiry = min(owner_expiry, now + timedelta(seconds=SECONDS))
+        if value['outcome'] == 'PUBLISHED':
+            expiry = min(expiry, datetime.fromisoformat(value['valid_until']))
+        if expiry <= now:
+            raise Pending('composition generation expired before replacement')
+        value = dict(value, generation=str(uuid.uuid4()), observed_at=now.isoformat(),
+                     expires_at=expiry.isoformat())
+        raw = review_store.canonical(value)
+        if len(raw) > MAX_BYTES:
+            raise ValueError('composition exceeds bound')
+        signature = review_store.signature_canonical(raw, purpose=PURPOSE)
+        conn.execute(f'INSERT INTO {RECEIPTS} '
+            '(scope,subject_sha256,observed_at,valid_until,envelope,signature) VALUES (%s,%s,%s,%s,%s,%s) '
+            'ON CONFLICT (scope) DO UPDATE SET subject_sha256=EXCLUDED.subject_sha256,'
+            'observed_at=EXCLUDED.observed_at,valid_until=EXCLUDED.valid_until,'
+            'envelope=EXCLUDED.envelope,signature=EXCLUDED.signature',
+            (HEAD_SCOPE, hashlib.sha256(raw).hexdigest(), now, expiry, Jsonb(value, dumps=lambda _: raw), signature))
+        if plans:
+            from sentinel.panel import saved_plan
+            saved_plan.publish(conn, plans)
+        conn.commit()
+        return expiry
 
 
 def failure(database_url, owner_id, instance, exc):
@@ -249,14 +211,14 @@ def failure(database_url, owner_id, instance, exc):
 
 def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None,
             coherent_display=False, connect=None):
-    from sentinel.panel import delivery, projection_service as producer, readiness_handoff, segment_disclosure, sources
-    from sentinel.panel.serialization import preflight
+    from sentinel.panel import delivery, projection_service as producer, readiness_handoff, saved_plan, segment_disclosure, sources
     started_at = datetime.now(timezone.utc)
     coordinates = {'connect': connect} if connect is not None else {}
     context,subjects,basis = producer._display_coordinates(database_url, **coordinates)
-    panel = segment_disclosure.disclose(sources.build_panel(state_dir=Path(state_dir),
-        database_url=database_url,shadow_observer=shadow_observer,
-        **({'coherent_display': True} if coherent_display else {})),database_url)
+    with saved_plan.collecting() as plans:
+        panel = sources.build_panel(state_dir=Path(state_dir), database_url=database_url,
+            shadow_observer=shadow_observer, **({'coherent_display': True} if coherent_display else {}))
+        panel = segment_disclosure.disclose(panel, database_url)
     panel = replace(panel, display_basis=basis)
     witness = readiness_handoff.compose_candidate(database_url, owner_id, panel,
         memo=candidate_memo if candidate_memo is not None else readiness_handoff.CandidateMemo())
@@ -264,7 +226,6 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
         panel = replace(panel, trial_details={**panel.trial_details, 'composition_candidate':witness})
     if producer._coordinates(database_url, **coordinates) != (context,subjects):
         raise producer.CollectionSuperseded('composition inputs changed')
-    preflight(panel)
     raw = snapshots._PANEL.dump_python(panel,mode='json',warnings='error')
     snapshots._validate_panel(raw)
     if delivery.opening_due_handoff(panel):
@@ -273,38 +234,76 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
     if datetime.now(timezone.utc) >= boundary:
         raise producer.CollectionSuperseded('composition expired before completion')
     wait = coherent_display and scheduled_wait(panel)
-    _write(database_url,owner_id,instance,dict(schema=PURPOSE,owner=owner_id,instance=instance,outcome='PUBLISHED',
-        context=context,subjects=subjects,panel=raw,valid_until=boundary.isoformat()))
-    return dict(outcome='PUBLISHED',valid_until=boundary.isoformat(),
+    committed_until = _write(database_url,owner_id,instance,dict(schema=PURPOSE,owner=owner_id,instance=instance,outcome='PUBLISHED',
+        context=context,subjects=subjects,panel=raw,valid_until=boundary.isoformat()), plans=plans)
+    return dict(outcome='PUBLISHED',valid_until=committed_until.isoformat(),
                 **({'scheduled_wait': wait} if coherent_display else {}))
 
 
-def read(owner_id, instance, *, now, attempt=None):
-    raw = _raw(instance)
-    if attempt is not None:
-        attempt.capture(raw)
-    if raw is None:
-        raise Pending('composition not yet available') from None
-    if len(raw)>MAX_BYTES:
-        raise ValueError('composition file invalid')
-    envelope=json.loads(raw)
-    if not isinstance(envelope,dict) or set(envelope)!={'value','signature'}:
-        raise ValueError('composition envelope invalid')
-    value=envelope['value']
-    if (not isinstance(value,dict) or value.get('schema')!=PURPOSE
-        or value.get('owner')!=owner_id or value.get('instance')!=instance
-        or not isinstance(envelope['signature'],str)
-        or not hmac.compare_digest(envelope['signature'],review_store.signature(value,purpose=PURPOSE))):
+def _authenticate(row):
+    subject, signature, _, _, observed, expires, value = row
+    if isinstance(value, dict) and value.get('schema') == 'sentinel-operational-composition-head-v1':
+        raise Pending('awaiting first observation from this release')
+    if not isinstance(value, dict) or value.get('schema') != PURPOSE:
+        raise ValueError('composition schema invalid')
+    raw = review_store.canonical(value)
+    if (len(raw) > MAX_BYTES or not isinstance(signature, str)
+            or subject != hashlib.sha256(raw).hexdigest()
+            or not hmac.compare_digest(signature, review_store.signature_canonical(raw, purpose=PURPOSE))
+            or value.get('observed_at') != observed.astimezone(timezone.utc).isoformat()
+            or value.get('expires_at') != expires.astimezone(timezone.utc).isoformat()
+            or not observed < expires <= observed + timedelta(seconds=SECONDS)):
         raise ValueError('composition authentication failed')
     generation = value.get('generation')
     if not isinstance(generation, str) or str(uuid.UUID(generation)) != generation:
         raise ValueError('composition generation invalid')
+    return value
+
+
+@dataclass
+class ReadMemo:
+    """One decoded, authenticated input in the sequential fast worker."""
+    key: tuple | None = None
+    result: tuple | None = None
+
+
+def read(conn, owner_id, instance, *, now, attempt=None, memo=None):
+    # A warm read only transfers native row metadata in the same transaction.
+    # A replacement, signing-key change or new owner must decode a fresh input.
+    warm = memo is not None and memo.key is not None
+    row = _head(conn, document=not warm)
+    if attempt is not None:
+        attempt.capture(row)
+    if row is None:
+        raise Pending('composition not yet available')
+    observed, expires = row[4:6]
+    key = None
+    if memo is not None:
+        signer = review_store.signature_canonical(b'composition-reader', purpose=PURPOSE)
+        key = (owner_id, instance, signer, *row[:6])
+        if key == memo.key and memo.result is not None:
+            if not observed <= now < memo.result[-1] or now < memo.result[0].now:
+                raise Pending('composition expired or clock reversed')
+            if attempt is not None:
+                attempt.authenticated = True
+            return deepcopy(memo.result)
+    if warm:
+        row = _head(conn, document=True)
+        if row is None or tuple(row[:6]) != key[3:]:
+            raise Pending('composition changed while reading')
+    value = _authenticate(row)
+    if value.get('owner') != owner_id or value.get('instance') != instance:
+        raise Pending('composition owner changed')
+    if not observed <= now < expires:
+        raise Pending('composition expired or clock reversed')
+    if attempt is not None:
+        attempt.authenticated = True
     if value.get('outcome')=='FAILED':
         from sentinel.panel.observer_failure import Failure
-        if set(value)!={'schema','owner','instance','outcome','diagnostic','generation'}:
+        if set(value)!={'schema','owner','instance','outcome','diagnostic','generation','expires_at','observed_at'}:
             raise ValueError('composition failure shape invalid')
         raise Failed(Failure.model_validate(value['diagnostic']).model_dump(mode='json',by_alias=True))
-    if (set(value)!={'schema','owner','instance','outcome','context','subjects','panel','valid_until','generation'}
+    if (set(value)!={'schema','owner','instance','outcome','context','subjects','panel','valid_until','generation','expires_at','observed_at'}
             or value['outcome']!='PUBLISHED'):
         raise ValueError('composition shape invalid')
     panel=snapshots._validate_panel(value['panel'])
@@ -312,4 +311,7 @@ def read(owner_id, instance, *, now, attempt=None):
     if (expiry.utcoffset()!=timedelta(0) or not panel.now<=now<expiry
         or expiry>stable_boundary(panel)):
         raise Pending('composition expired or clock reversed')
-    return panel,value['context'],value['subjects'],expiry
+    result = (panel, value['context'], value['subjects'], min(expiry, expires))
+    if memo is not None:
+        memo.key, memo.result = key, deepcopy(result)
+    return result

@@ -368,12 +368,37 @@ def still_current(conn, *, cycle_id, plan_id, broker=None, execute_at=None):
         return cur.fetchone()[0] is True
 
 
-def read(conn, *, unnotified=False, authority_loader=None, expected_broker=None):
+def _latest_plan_positions(cur, plan):
+    cur.execute("SELECT o.positions,o.observed_at FROM sentinel_observations o "
+        "JOIN sentinel_observation_provenance p ON p.observation_seq=o.seq "
+        "WHERE p.broker=%s AND p.broker_account_id=%s AND o.completeness='COMPLETE' "
+        "ORDER BY o.observed_at DESC,o.seq DESC LIMIT 1",(plan['broker'],plan['account']))
+    return cur.fetchone()
+
+
+def dated_ticker_rows(cur, session, identities):
+    if len(identities)>100:
+        raise ValueError('paper plan exceeds display holdings bound')
+    cur.execute("SELECT security_id,ticker FROM sentinel_bars WHERE session=%s AND security_id=ANY(%s) "
+        "UNION SELECT security_id,ticker FROM sentinel_defensive_bars WHERE session=%s AND security_id=ANY(%s)",
+        (session,identities,session,identities))
+    return cur.fetchall()
+
+
+def read(conn, *, unnotified=False, authority_loader=None, expected_broker=None, display_model=None):
     """Bounded SELECT projection of one future current-generation plan."""
     with conn.cursor() as cur:
-        cur.execute("""SELECT c.cycle_id,p.plan_id,p.decision_session,p.effective_session,
+        binding_columns = (',c.deployment_id,c.takeover_epoch,c.control_generation,c.certificate_sha256,'
+                           'c.config_sha256,c.rollout_mode,c.rollout_version' if display_model is not None else '')
+        binding_guard = """JOIN sentinel_account_binding b ON b.id=1 AND b.ownership_state='SENTINEL_OWNED'
+              AND (b.deployment_id,b.broker,b.broker_account_id,b.takeover_epoch)=
+                  (c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch)
+              AND (a.certificate_sha256,a.config_sha256,a.rollout_mode,a.rollout_version)=
+                  (c.certificate_sha256,c.config_sha256,c.rollout_mode,c.rollout_version)
+              AND (p.rollout_mode,p.rollout_version)=(c.rollout_mode,c.rollout_version)""" if display_model is not None else ''
+        cur.execute(f"""SELECT c.cycle_id,p.plan_id,p.decision_session,p.effective_session,
             c.execute_at,p.created_at,p.target_basket,p.broker,p.broker_account_id,
-            clock_timestamp(),c.plan_fingerprint,c.execution_open_at,p.account_nav,p.target_exposure
+            clock_timestamp(),c.plan_fingerprint,c.execution_open_at,p.account_nav,p.target_exposure{binding_columns}
             FROM sentinel_automation_cycles c
             JOIN sentinel_automation_control a ON a.id=1 AND a.enabled AND NOT a.kill_switch_engaged
               AND a.generation=c.control_generation AND a.deployment_id=c.deployment_id
@@ -383,6 +408,7 @@ def read(conn, *, unnotified=False, authority_loader=None, expected_broker=None)
               AND p.deployment_id=c.deployment_id AND p.broker=c.broker
               AND p.broker_account_id=c.broker_account_id AND p.takeover_epoch=c.takeover_epoch
               AND p.decision_session=c.decision_session AND p.effective_session=c.effective_session
+            {binding_guard}
             WHERE c.state IN ('PLAN_READY','WAITING_OPEN') AND NOT c.historical_state_only
               AND p.superseded_by IS NULL AND c.execute_at>clock_timestamp()
               AND (%s::text IS NULL OR c.broker=%s)
@@ -394,15 +420,12 @@ def read(conn, *, unnotified=False, authority_loader=None, expected_broker=None)
             raise ValueError('multiple current next-open plans')
         if not values:
             return None
+        fields = ('cycle_id','plan_id','decision_session','effective_session','execute_at',
+                  'created_at','target_basket','broker','account','now','plan_fingerprint','execution_open_at',
+                  'account_nav','target_exposure')
         row = values[0]
-        plan = dict(zip(('cycle_id','plan_id','decision_session','effective_session','execute_at',
-                         'created_at','target_basket','broker','account','now','plan_fingerprint','execution_open_at',
-                         'account_nav','target_exposure'),row,strict=True))
-        cur.execute("SELECT o.positions,o.observed_at FROM sentinel_observations o "
-            "JOIN sentinel_observation_provenance p ON p.observation_seq=o.seq "
-            "WHERE p.broker=%s AND p.broker_account_id=%s AND o.completeness='COMPLETE' "
-            "ORDER BY o.observed_at DESC,o.seq DESC LIMIT 1",(plan['broker'],plan['account']))
-        observation = cur.fetchone()
+        plan = dict(zip(fields, row[:len(fields)], strict=True))
+        observation = _latest_plan_positions(cur, plan) if display_model is None else None
         cur.execute('SELECT session,state FROM sentinel_processed_sessions WHERE cursor_name=%s',
                     ('plan-opening-intents:v1:'+plan['plan_id'],))
         opening = cur.fetchone()
@@ -410,22 +433,32 @@ def read(conn, *, unnotified=False, authority_loader=None, expected_broker=None)
             if opening[0] != plan['effective_session']:
                 raise ValueError('paper opening intent session differs')
             plan['opening_intents'] = opening[1]
-        identities = sorted(set(plan['target_basket']) | set(observation[0] if observation else {}))
-        if len(identities)>100:
-            raise ValueError('paper plan exceeds display holdings bound')
         from sentinel import dual_plan_authority
         loader = authority_loader or dual_plan_authority.load_authority
+        if display_model is not None:
+            saved = display_model.lookup(conn, plan, row[len(fields):])
+            if saved is not None or display_model.published_only:
+                return saved
         sizing = loader(conn, plan_id=plan['plan_id'])
+        dated = sizing is not None and 'broker_observation' in sizing
+        if display_model is not None and dated:
+            position_ids = {item['instrument']['security_id'] for item in sizing['broker_observation']['positions']}
+        else:
+            if display_model is not None:
+                observation = _latest_plan_positions(cur, plan)
+            position_ids = set(observation[0] if observation else {})
+        identities = sorted(set(plan['target_basket']) | position_ids)
+        labels = dated_ticker_rows(cur, plan['decision_session'], identities)
         tickers = dict(sizing['tickers']) if sizing else {}
-        cur.execute("SELECT security_id,ticker FROM sentinel_bars WHERE session=%s AND security_id=ANY(%s) "
-            "UNION SELECT security_id,ticker FROM sentinel_defensive_bars WHERE session=%s AND security_id=ANY(%s)",
-            (plan['decision_session'],identities,plan['decision_session'],identities))
-        for sid,ticker in cur.fetchall():
+        for sid,ticker in labels:
             if sid in tickers and tickers[sid] != ticker:
                 raise ValueError('planned security ticker is ambiguous')
             tickers[sid] = ticker
-        if sizing and 'broker_observation' in sizing:
+        if dated:
             preview = project_original_intent(dict(plan,broker_account_id=plan['account']),dict(sizing,tickers=tickers))
+            if display_model is not None and (preview.buy_policy is not None or not any(
+                    leg.opening_dollars is not None and leg.action == 'BUY' for leg in preview.legs)):
+                display_model.remember(preview, identities, labels)
         else:
             preview = project(plan=plan,positions=observation[0] if observation else None,
                 observation_at=observation[1] if observation else None,tickers=tickers,now=plan['now'])

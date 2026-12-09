@@ -35,7 +35,7 @@ from sentinel.panel.banner import BANNER_SCRIPT
 from sentinel.panel.dom_refresh import SCRIPT as DOM_REFRESH_SCRIPT
 from sentinel.panel.pwa import (
     CURRENT_DOCUMENT_SCRIPT, MAX_DOCUMENT_AGE_SECONDS, REQUEST_DEADLINE_SCRIPT,
-    REOPEN_SCRIPT, SNAPSHOT_SCRIPT,
+    REOPEN_SAVE_SCRIPT, SNAPSHOT_SCRIPT,
 )
 from sentinel.panel.review_controls import render as render_review, SCRIPT as REVIEW_SCRIPT
 
@@ -55,7 +55,7 @@ _DOT = {OK: "●", WARN: "▲", FAIL: "■", PENDING: "○", UNKNOWN: "?", 'neut
 # The inline controller is part of this source file. Imported scripts contribute
 # their actual bytes so an edit to any running handler changes the handoff ID.
 CONTROLLER_VERSION = sha256(Path(__file__).read_bytes() + b'\0' +
-    '\0'.join((CURRENT_DOCUMENT_SCRIPT, REOPEN_SCRIPT, SNAPSHOT_SCRIPT, DOM_REFRESH_SCRIPT,
+    '\0'.join((CURRENT_DOCUMENT_SCRIPT, REOPEN_SAVE_SCRIPT, SNAPSHOT_SCRIPT, DOM_REFRESH_SCRIPT,
                REVIEW_SCRIPT, BANNER_SCRIPT, CSS)).encode()).hexdigest()
 
 
@@ -684,7 +684,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
   var snapshotRefresh = {str(snapshot_refresh).lower()};
   var invalidated = false;
   {CURRENT_DOCUMENT_SCRIPT}
-  {REOPEN_SCRIPT}
+  {REOPEN_SAVE_SCRIPT}
   {SNAPSHOT_SCRIPT}
   {DOM_REFRESH_SCRIPT}
   var badge = document.getElementById("operational-state");
