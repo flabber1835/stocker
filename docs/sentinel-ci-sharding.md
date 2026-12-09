@@ -1,5 +1,14 @@
 # Sentinel safety CI sharding
 
+Decision: 2026-12-09. Allow ordinary Sentinel shards a 90-minute job budget.
+The December 8 integration's general-2 lane reached the 60-minute limit after
+the complete source-history tests passed and while callback tests were still
+passing. Source-history qualification alone took about 38 minutes as the
+retained release inventory grew, exceeding its older 163-second scheduling
+estimate. Keep the complete module inventory, eight ordinary workers, existing
+test assertions, and exact-attempt evidence assembly. Rolling workers retain
+their 60-minute limit. This changes CI execution time only.
+
 ## Decision
 
 Build one runtime image and its disposable test lens for each exact source

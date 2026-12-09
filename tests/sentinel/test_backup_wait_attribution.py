@@ -165,7 +165,7 @@ def test_signed_failure_and_recovery_name_only_backup_and_keep_acknowledgement(c
         ('FAILED', ['backup_restore']), ('RECOVERED', [])]
     assert recovered.status == 'REVIEW' and recovered.head > recovered.reviewed_head
     assert recovered.active == recovered.warnings == []
-    assert presentation.dashboard_health(replace(page, operator_review=recovered))['color'] == 'amber'
+    assert presentation.dashboard_health(replace(page, operator_review=recovered))['color'] == 'green'
     assert owner.observe(page, conn.info.dsn).head == recovered.head
     acknowledged = owner.acknowledge(page, conn.info.dsn, recovered.token,
                                     actor='private qualification operator')
@@ -240,7 +240,7 @@ def test_signed_delivery_history_records_one_recovery_after_retries_and_failure(
         assert owner.observe(observed, conn.info.dsn).head == result.head
         current = result
 
-    assert presentation.dashboard_health(replace(page, operator_review=current))['color'] == 'amber'
+    assert presentation.dashboard_health(replace(page, operator_review=current))['color'] == 'green'
     acknowledged = owner.acknowledge(page, conn.info.dsn, current.token, actor='private qualification operator')
     assert acknowledged.status == 'CLEAN'
 

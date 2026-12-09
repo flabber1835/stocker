@@ -178,7 +178,23 @@ def test_submodule_import_order_does_not_change_behavior():
 
 
 def _opening_predecessor(module, raw):
-    return predecessor(f"paper/{module}.py", raw)
+    raw = predecessor(f"paper/{module}.py", raw)
+    if module == 'inspection':
+        from sentinel import account_inspection
+        from sentinel.paper import inspection
+
+        assert inspection._inspection_account_or_refuse is account_inspection._inspection_account_or_refuse
+        refusal = ast.parse(inspect.getsource(account_inspection._refusal)).body[0]
+        expected = ast.parse('def _refusal(reason: str):\n'
+            '    from sentinel.paper.model import PaperActivationRefused\n'
+            '    return PaperActivationRefused(reason)\n').body[0]
+        assert ast.dump(refusal) == ast.dump(expected)
+        validator = ast.parse(inspect.getsource(account_inspection._inspection_account_or_refuse)).body[0]
+        for node in ast.walk(validator):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == '_refusal':
+                node.func.id = 'PaperActivationRefused'
+        raw += ('\n' + ast.unparse(validator) + '\n').encode()
+    return raw
 
 
 @pytest.mark.parametrize("module", ["cash", "cash_postings", "execution", "reconciliation_evidence", "validation"])
