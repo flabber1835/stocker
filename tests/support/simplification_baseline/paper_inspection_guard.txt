@@ -1,0 +1,32 @@
+def _require_certified_paper_broker(
+        broker: ExecutionBroker, *,
+        expected_wrapper_kind: str | None = "generation-fenced-execution") -> None:
+    """Accept only adapter identities whose behavior is certified.
+
+    Gateways explicitly request ``None`` for the sealed bare transport before
+    constructing their typed guard. Broker calls require the separately sealed
+    wrapper. Tests also receive the deterministic simulator. Treating an
+    unknown implementation as the
+    simulator would let an unlisted transport borrow a certification it never
+    earned merely by choosing a different class name.
+    """
+    try:
+        identity = require_certified(broker)
+        if identity.name == "alpaca":
+            required = {
+                "order_submitter", "order_status_resolver",
+                "open_order_observer", "evidence_producing",
+                "account_bound_observation",
+            }
+            missing = required.difference(identity.capabilities)
+            if (identity.mode != "ALPACA_PAPER"
+                    or identity.wrapper_kind != expected_wrapper_kind
+                    or missing):
+                raise ValueError(
+                    "Alpaca paper composition identity, wrapper kind, mode, "
+                    f"or capabilities refused; missing={sorted(missing)}")
+    except Exception as exc:
+        raise PaperActivationRefused(
+            f"unsupported execution broker {type(broker).__name__}; the paper "
+            "activation path requires a composition-issued adapter identity") \
+            from exc

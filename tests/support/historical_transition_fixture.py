@@ -174,6 +174,14 @@ def _marker(name, sha):
         if hashlib.sha256(guard).hexdigest() != '71a611a70a84f210bda8fee9148c8d7c1b6707fce89a3d7b87db17b40e09614a':
             raise ValueError('historical command guard witness changed')
         result += b'\n# Original guard excerpt; this fixture is not executed.\n' + guard
+    if name == 'paper/inspection.py' and sha == '4678292aa5f4309336dd37b42ad1e99e74b95f9ae3c14660adc7eb319dd8d945':
+        # Preserve the concrete composition guard after account validation moves
+        # out of the historical inspection module. Git ef0892d13 pins its bytes.
+        path = Path(__file__).with_name('simplification_baseline') / 'paper_inspection_guard.txt'
+        guard = path.read_bytes()
+        if hashlib.sha256(guard).hexdigest() != '6bf4d3faa8799897ff9ac8aafb16467ee1433d3039bb1ea78620c8d46b947e89':
+            raise ValueError('historical inspection guard witness changed')
+        result += b'\n# Original guard excerpt; this fixture is not executed.\n' + guard
     return result
 
 
