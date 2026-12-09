@@ -41,7 +41,6 @@ every security on every session would fail on the first IPO.
 from __future__ import annotations
 
 import datetime as _dt
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
@@ -61,36 +60,6 @@ EXCHANGE = "XNYS"
 # rejects an otherwise valid seed request starting on that holiday.
 CALENDAR_START = "1997-01-01"
 CALENDAR_END = "2100-12-31"
-
-
-observer_day = ContextVar('financial_observer_exchange_day', default=None)
-
-
-class ObserverDay:
-    """One authenticated XNYS trading-day boundary shared by finite verifier children."""
-    def __init__(self):
-        from multiprocessing import get_context
-        from secrets import token_bytes
-        self.key = token_bytes(32)
-        self.slot = get_context('spawn').RawArray('B', 48)
-
-    def read(self, day):
-        import hmac
-        import struct
-        raw = bytes(self.slot)
-        payload, signature = raw[:16], raw[16:]
-        if not hmac.compare_digest(hmac.digest(self.key, payload, 'sha256'), signature):
-            return None
-        ordinal, previous, close = struct.unpack('!IIq', payload)
-        if ordinal == day.toordinal():
-            return date.fromordinal(previous).isoformat(), close
-        return None
-
-    def store(self, day, previous, close):
-        import hmac
-        import struct
-        payload = struct.pack('!IIq', day.toordinal(), previous.toordinal(), close)
-        self.slot[:] = payload + hmac.digest(self.key, payload, 'sha256')
 
 
 class CalendarUnavailable(RuntimeError):
@@ -335,15 +304,9 @@ def latest_closed_session(now_et=None) -> str:
     every corpus as a session behind from midnight until the evening ingest —
     true for most of every weekday, which is an alarm nobody reads.
     """
-    now = _now_et(now_et)
-    memo = observer_day.get()
-    if memo is not None:
-        saved = memo.read(now.date())
-        if saved is not None:
-            previous, close = saved
-            return now.date().isoformat() if close and now.timestamp() >= close else previous
-
     import pandas as pd                      # noqa: PLC0415
+
+    now = _now_et(now_et)
     cal = _calendar()
     today = pd.Timestamp(now.date())
 
@@ -355,18 +318,12 @@ def latest_closed_session(now_et=None) -> str:
     candidate = cal.date_to_session(today, direction="previous")
     if candidate.date() == now.date():
         _opened, closed = session_window(candidate.date().isoformat())
-        if memo is not None:
-            index = cal.sessions.get_loc(candidate)
-            if index > 0:
-                memo.store(now.date(), cal.sessions[index - 1].date(), int(closed.timestamp()))
         if now < closed:
             index = cal.sessions.get_loc(candidate)
             if index <= 0:                                  # pragma: no cover
                 raise CalendarUnavailable(
                     "the XNYS calendar has no session before the current open")
             candidate = cal.sessions[index - 1]
-    elif memo is not None:
-        memo.store(now.date(), candidate.date(), 0)
     return candidate.date().isoformat()
 
 

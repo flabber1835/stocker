@@ -16,7 +16,7 @@ each component's native object versions and the pinned catalog bytes.
 
 A financial observer may reuse its owner's authenticated exchange-date record.
 The first worker for a date obtains the close and previous session directly
-from the canonical XNYS calendar and publishes them into the owner's bounded slot.
+from the canonical XNYS calendar in the dashboard verifier and publishes them into the owner's bounded slot.
 Each child compares its own current instant with the boundary. Other dates and
 unavailable hints go through the original calendar. Keep one finite spawned
 worker per observation and load historical mirror dependencies on use.

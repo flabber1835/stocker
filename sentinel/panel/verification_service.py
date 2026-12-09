@@ -92,7 +92,7 @@ def _poll_subject(conn, database_url, include_paper):
 
 
 def _observe_shadow(database_url):
-    from sentinel.feed import calendar
+    from sentinel.panel import observer_calendar
     from sentinel.panel import sources
 
     def clock():
@@ -116,8 +116,8 @@ def _observe_shadow(database_url):
                       and row.status == model.OK), None)
         if proof is None:
             return rows, errors, finished
-        start_session = calendar.latest_closed_session(started)
-        end_session = calendar.latest_closed_session(finished)
+        start_session = observer_calendar.latest_closed_session(started)
+        end_session = observer_calendar.latest_closed_session(finished)
         # Outside a crossing the canonical verifier owns the current-session
         # decision. Only a crossing (or its bounded reread) needs this fence.
         if (not repeated and start_session == end_session) or str(proof.session) == end_session:
@@ -185,13 +185,13 @@ def observe(database_url, include_paper, expected_key):
 
 def diagnosed_observe(database_url, include_paper, expected_key, *, history_memo=None,
                      readiness_memo=None, checkpoint_memo=None, exchange_day=None):
-    from sentinel.feed import calendar
-    token = calendar.observer_day.set(exchange_day)
+    from sentinel.panel import observer_calendar
+    token = observer_calendar.observer_day.set(exchange_day)
     try:
         return _diagnosed_observe(database_url, include_paper, expected_key, history_memo,
                                  readiness_memo, checkpoint_memo)
     finally:
-        calendar.observer_day.reset(token)
+        observer_calendar.observer_day.reset(token)
 
 
 def _diagnosed_observe(database_url, include_paper, expected_key, history_memo,
@@ -648,7 +648,7 @@ def run(*, stopped=None):
         from sentinel import supervisor_io
         from sentinel.panel.price_scrub import VerifierReadinessMemo
         from sentinel.panel.mirror_history import ClassificationMemo
-        from sentinel.feed.calendar import ObserverDay
+        from sentinel.panel.observer_calendar import ObserverDay
         try:
             exchange_day = ObserverDay()
         except (OSError, MemoryError):

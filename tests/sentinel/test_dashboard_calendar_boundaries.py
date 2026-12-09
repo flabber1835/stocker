@@ -6,6 +6,7 @@ import inspect
 import pytest
 
 from sentinel.feed import calendar
+from sentinel.panel import observer_calendar
 from sentinel.panel import model, operational_snapshot as snapshots, presentation
 from sentinel.paper_plan_preview import PlanPreview
 
@@ -14,20 +15,20 @@ SUBJECTS = {'SHADOW': 'b' * 64, 'PAPER': 'c' * 64}
 
 
 def test_finite_observers_reuse_exact_half_day_boundary_and_reject_torn_record(monkeypatch):
-    memo = calendar.ObserverDay()
-    token = calendar.observer_day.set(memo)
+    memo = observer_calendar.ObserverDay()
+    token = observer_calendar.observer_day.set(memo)
     try:
-        assert calendar.latest_closed_session("2026-11-27T12:59:59.999999") == "2026-11-25"
+        assert observer_calendar.latest_closed_session("2026-11-27T12:59:59.999999") == "2026-11-25"
         with monkeypatch.context() as probe:
             probe.setattr(calendar, '_calendar', lambda: pytest.fail('rebuilt a verified exchange day'))
-            assert calendar.latest_closed_session("2026-11-27T13:00:00") == "2026-11-27"
-            assert calendar.latest_closed_session("2026-11-27T17:59:59+00:00") == "2026-11-25"
+            assert observer_calendar.latest_closed_session("2026-11-27T13:00:00") == "2026-11-27"
+            assert observer_calendar.latest_closed_session("2026-11-27T17:59:59+00:00") == "2026-11-25"
         memo.slot[0] ^= 1
         assert memo.read(date(2026, 11, 27)) is None
-        assert calendar.latest_closed_session("2026-11-28T12:00:00") == "2026-11-27"
+        assert observer_calendar.latest_closed_session("2026-11-28T12:00:00") == "2026-11-27"
         assert memo.read(date(2026, 11, 27)) is None
     finally:
-        calendar.observer_day.reset(token)
+        observer_calendar.observer_day.reset(token)
 
 
 @pytest.fixture(autouse=True)
