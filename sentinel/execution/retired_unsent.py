@@ -60,6 +60,18 @@ def only_retired_unsent_buys(conn, cycle, observation, counts, *, now):
         observation['sequence'], observation['observed_at']))
 
 
+def only_retired_opening_display(conn, cycle, observation, counts, *, now):
+    """Identify old unsent stubs while the opening display's original anchor survives."""
+    if not cycle or cycle.get('state') != 'EXECUTING':
+        return only_retired_unsent_buys(conn, cycle, observation, counts, now=now)
+    planned = counts.get('PLANNED', 0)
+    if (not 0 < planned <= 100 or counts != {'PLANNED': planned}
+            or observation['completeness'] != 'COMPLETE' or observation['runtime_state'] != 'RUNNING'):
+        return False
+    return _retired_evidence(conn, cycle['cycle_id'], cycle.get('plan_id'), planned,
+        current_keys=(), required_keys=None, opening=(now, observation['sequence'], observation['observed_at']))
+
+
 def retired_at_cutoff(conn, cycle, *, current_keys, retired_keys, deadline):
     """Exclude only identified, never-transported commands from a superseded plan."""
     if not retired_keys or len(current_keys | retired_keys) > 100 or current_keys & retired_keys:
@@ -77,7 +89,7 @@ def only_retired_for_display(conn, cycle, observation, counts, *, now):
     This is a panel-only proof. Collection and execution keep their narrower
     phase contracts, and neither observation clocks nor deadlines are renewed.
     """
-    if only_retired_unsent_buys(conn, cycle, observation, counts, now=now):
+    if only_retired_opening_display(conn, cycle, observation, counts, now=now):
         return True
     if cycle and not cycle.get('plan_id'):
         cycle = _completed_close_anchor(conn, cycle, now=now)
@@ -154,12 +166,27 @@ def _completed_close_anchor(conn, cycle, *, now):
 
 
 def _retired_evidence(conn, cycle_id, plan_id, retired_count, *, current_keys,
-                      required_keys, waiting=None, deadline=None, completed=False):
+                      required_keys, waiting=None, deadline=None, completed=False, opening=None):
     # A pre-open display must still be anchored to the exact scheduled wake.
     # At cutoff the caller separately verifies both its saved and latest observations.
     if completed:
         phase = "waiting.state='SUCCEEDED'"
         phase_args = ()
+    elif opening is not None:
+        now, sequence, observed = opening
+        phase = """waiting.state='EXECUTING' AND waiting.broker='alpaca'
+              AND waiting.failure_code IS NULL AND waiting.failure_detail IS NULL
+              AND waiting.execute_at<=waiting.updated_at AND waiting.updated_at<=%s
+              AND %s<LEAST(waiting.execution_close_at,waiting.execute_at+interval '10 minutes')
+              AND newest.seq=%s AND newest.observed_at=%s AND newest.observed_at<waiting.execute_at
+              AND newest.seq::text=waiting.last_clean_reconciliation_id
+              AND EXISTS (SELECT FROM sentinel_automation_lease l WHERE l.id=1
+                  AND l.control_generation=control.generation AND l.fence_token=waiting.last_fence_token
+                  AND l.holder_id IS NOT NULL AND l.acquired_at<=%s AND l.expires_at>%s)
+              AND NOT EXISTS (SELECT FROM sentinel_commands WHERE plan_id=waiting.plan_id)
+              AND NOT EXISTS (SELECT FROM sentinel_fills f JOIN sentinel_commands c USING(client_key)
+                  WHERE c.state='PLANNED')"""
+        phase_args = (now, now, sequence, observed, now, now)
     elif waiting is None:
         phase = "waiting.state IN ('EXECUTING','RECONCILING','RETRY_WAIT','SUPERSEDED')"
         phase_args = ()

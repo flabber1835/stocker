@@ -31,6 +31,15 @@ def test_banner_resource_lifecycle(case):
     assert json.loads(result.stdout)['passed'] is True
 
 
+def test_owned_progress_and_its_expiry_change_the_actual_marquee():
+    result = execute('owned-progress', progress='owned')
+    assert result.returncode == 0, result.stderr
+    guard = " && !root.classList.contains('expired-status')"
+    assert BANNER_SCRIPT.count(guard) == 1
+    result = execute('owned-progress', BANNER_SCRIPT.replace(guard, ''), progress='owned')
+    assert result.returncode != 0 and 'exhausted transport must withdraw amber progress' in result.stderr
+
+
 @pytest.mark.parametrize('previous', ['amber', 'red'])
 def test_partial_refresh_keeps_the_dated_warning_sign_without_animating_it(previous):
     result = execute('selection', health='blue', lastWarning=previous)

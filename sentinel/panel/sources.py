@@ -27,7 +27,7 @@ from typing import Optional
 
 from psycopg.errors import LockNotAvailable, QueryCanceled
 
-from sentinel.automation import parked_wait
+from sentinel.automation import cycle_selection, parked_wait
 from sentinel.execution.retired_unsent import (
     no_planned_buy_native_match, only_retired_for_display as _only_retired_unsent_buys,
 )
@@ -1349,15 +1349,17 @@ def _late_automation_rows(conn, rows):
     It neither locks financial rows nor substitutes query time for evidence time.
     Failure escapes so publication cannot retain the old positive leader.
     """
+    discovery = any(row.key == 'automation_cycle' and row.operational_fact is not None
+        and row.operational_fact.kind == 'AUTOMATION_CYCLE'
+        and row.operational_fact.state == 'DISCOVERY_WAIT' for row in rows)
+    # Only a published discovery wait claims that this generation has no cycle.
+    cycle_presence = cycle_selection.HAS_CYCLE_SQL if discovery else "FALSE"
     record = conn.execute(
         "WITH sampled AS (SELECT clock_timestamp() AS now) "
         "SELECT c.enabled,c.kill_switch_engaged,c.generation,l.control_generation,"
         "l.holder_id,l.fence_token,l.heartbeat_at,l.expires_at,n.now,"
         "i.instance_id,i.state,i.heartbeat_at,i.next_wake_at,i.last_error,"
-        "EXISTS (SELECT 1 FROM sentinel_automation_cycles x "
-        " WHERE x.control_generation=c.generation OR EXISTS ("
-        " SELECT 1 FROM sentinel_automation_cycle_events e "
-        " WHERE e.cycle_id=x.cycle_id AND e.control_generation=c.generation)),"
+        f"{cycle_presence},"
         f" COALESCE(({parked_wait.CURRENT_PROGRESS_SQL}),FALSE) "
         "FROM sampled n LEFT JOIN sentinel_automation_control c ON c.id=1 "
         "LEFT JOIN sentinel_automation_lease l ON l.id=1 "
@@ -1386,9 +1388,6 @@ def _late_automation_rows(conn, rows):
         recovery_deadline=heartbeat+timedelta(seconds=30) if heartbeat else None)
     replacements = {'automation_leader': model.automation_leader_row(
         installed=True, enabled=enabled, killed=killed, **lease)}
-    discovery = any(row.key == 'automation_cycle' and row.operational_fact is not None
-        and row.operational_fact.kind == 'AUTOMATION_CYCLE'
-        and row.operational_fact.state == 'DISCOVERY_WAIT' for row in rows)
     if discovery:
         if has_cycle:
             raise ValueError('late automation cycle changed during collection')
@@ -1406,10 +1405,8 @@ def _late_automation_rows(conn, rows):
 
 
 def _latest_automation_cycle(conn, *, generation: int | None = None) -> dict | None:
-    where = (" WHERE c.control_generation=%s OR EXISTS ("
-             " SELECT 1 FROM sentinel_automation_cycle_events e"
-             " WHERE e.cycle_id=c.cycle_id AND e.control_generation=%s)"
-             if generation is not None else "")
+    selection = (" WHERE c.cycle_id=(" + cycle_selection.LATEST_ID_SQL.format(generation="%s") + ")"
+                 if generation is not None else " ORDER BY decision_session DESC,created_at DESC LIMIT 1")
     parameters = (generation, generation) if generation is not None else ()
     with conn.cursor() as cur:
         cur.execute(
@@ -1421,8 +1418,7 @@ def _latest_automation_cycle(conn, *, generation: int | None = None) -> dict | N
             "(diagnostic - 'cash_correction_classifications') AS diagnostic,updated_at"
             ",prepare_at,execution_open_at,execute_at,execution_close_at"
             ",created_at,completed_at"
-            " FROM sentinel_automation_cycles c" + where +
-            " ORDER BY decision_session DESC,created_at DESC LIMIT 1",
+            " FROM sentinel_automation_cycles c" + selection,
             parameters)
         row = cur.fetchone()
     if row is None:

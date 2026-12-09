@@ -47,13 +47,13 @@ def completed_page():
     return replace(page,rows=rows,observation_display_keys=tuple(row.key for row in rows))
 
 
-def _marquee(html, *, browser_state=None, script=BANNER_SCRIPT):
+def _marquee(html, *, browser_state=None, progress=None, script=BANNER_SCRIPT):
     """Run the shipped resource controller against the rendered status."""
     body = re.search(r'<body\b([^>]*)>',html)[1]
     attributes = dict(re.findall(r'([\w-]+)="([^"]*)"',body))
     result = run_banner('selection', script, health=attributes['data-health'],
                         refreshPending=attributes['data-refresh-pending'] == 'true',
-                        browserState=browser_state)
+                        browserState=browser_state, progress=progress)
     assert result.returncode == 0, result.stderr
     state = json.loads(result.stdout)
     return state['src'], state['unknown']
@@ -278,8 +278,10 @@ def test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_
     preview = plan_row.paper_plan.model_copy(update={'execution_open_at':opened, 'execute_at':execute})
     plan_row = replace(plan_row, paper_plan=preview, valid_until=execute)
     original_run = page.row('trading_run')
+    # The original run reader carries dispatch time but omits the bell.
+    recorded = preview.model_copy(update={'execution_open_at':None})
     trading = replace(original_run,
-        trading_run=original_run.trading_run.model_copy(update={'intent':preview}))
+        trading_run=original_run.trading_run.model_copy(update={'intent':recorded}))
     cycle = model.Row('automation_cycle', 'Cycle', 'WAITING_OPEN', model.WARN,
         operational_fact=model.OperationalFact(kind='AUTOMATION_CYCLE', state='WAITING_OPEN'))
     changed = ('PAPER',) if cutoff == 'execution' else ()
@@ -307,6 +309,11 @@ def test_signed_opening_boundary_shows_checking_without_current_plan_or_machine_
     assert dashboard_health(replace(page, now=page.observation_valid_until))['color']=='blue'
     mismatched = replace(page, rows=[original_run if row.key == 'trading_run' else row for row in page.rows])
     assert dashboard_health(mismatched)['color']=='blue'
+    for change in ({'plan_id':'another-plan'}, {'execution_open_at':opened-timedelta(seconds=1)}):
+        different = replace(trading, trading_run=trading.trading_run.model_copy(update={
+            'intent':recorded.model_copy(update=change)}))
+        mismatch = replace(page, rows=[different if row.key == 'trading_run' else row for row in page.rows])
+        assert dashboard_health(mismatch)['color'] == 'blue'
     failure = model.Row('backup_restore', 'Backup', 'Proof failed', model.FAIL)
     adverse = replace(page, rows=[row for row in page.rows if row.key != 'backup_restore'] + [failure])
     assert dashboard_health(adverse)['color']=='red'
@@ -378,7 +385,8 @@ const context={document:{body:{dataset:{health:p.health}},documentElement:{class
   ordinaryStarted:p.owned?0:null,ordinaryEligible:p.owned,resumeStarted:p.owned?0:null,resumeExhausted:false,
   withdrawPreparation:()=>{},clockReversed:()=>false,refreshDocument:()=>{}};
 vm.runInNewContext(p.script+';rememberWarning();'+p.action+'(false,false);',context);
-process.stdout.write(JSON.stringify({classes:[...classes],badge:badge.className,text:badge.textContent}));'''
+process.stdout.write(JSON.stringify({classes:[...classes],badge:badge.className,text:badge.textContent,
+  progress:context.document.body.dataset.refreshProgress}));'''
     result = subprocess.run([node, '-e', harness], input=json.dumps({
         'script':'\n'.join(functions), 'action':action, 'online':online,
         'health':health_color, 'current':current, 'owned':owned,
@@ -398,12 +406,15 @@ process.stdout.write(JSON.stringify({classes:[...classes],badge:badge.className,
     elif health_color == 'red':
         assert state['text'].startswith('LAST KNOWN TRADING STOP')
         assert page.now.date().isoformat() in state['text']
-    if not online or (expected_class and health_color == 'green'):
+    if owned and action == 'showResume' and online and health_color == 'green' and not current:
+        assert state['progress'] == 'owned'
+        expected_image = ('/static/caesars-status-amber-still.gif', False)
+    elif not online or (expected_class and health_color == 'green'):
         expected_image = ('/static/caesars-status-green-still.gif', True)
     else:
         suffix = '-still' if expected_class else ''
         expected_image = (f'/static/caesars-status-{health_color}{suffix}.gif', False)
-    assert _marquee(html, browser_state=expected_class or None) == expected_image
+    assert _marquee(html, browser_state=expected_class or None, progress=state.get('progress')) == expected_image
     if not online:
         assert _marquee(render(page, refresh_pending=True),
                         browser_state='not-current') == ('/static/caesars-status-green-still.gif', True)

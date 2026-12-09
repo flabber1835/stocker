@@ -909,8 +909,8 @@ class TestAutomationRowsAreDurableFacts:
                 return None
         assert sources._latest_automation_cycle(Reader(), generation=11) is None
         sql, params = statements[-1]
-        assert "WHERE c.control_generation=%s OR EXISTS (" in sql
-        assert "e.cycle_id=c.cycle_id AND e.control_generation=%s" in sql
+        assert "WHERE candidate.control_generation=%s OR EXISTS (" in sql
+        assert "e.cycle_id=candidate.cycle_id AND e.control_generation=%s" in sql
         assert params == (11, 11)
         assert sources._latest_automation_instance(Reader(), holder="leader-current") is None
         sql, params = statements[-1]
@@ -1391,7 +1391,8 @@ class TestItCannotAct:
         assert "event.persisted" in html
         script = html.split("<script>", 1)[1].split("</script>", 1)[0]
         assert "age >= budget" in script and "elapsed >= 0" in script
-        assert "Date.now()" not in script
+        assert "var wallElapsed = Date.now() - sourceClock.wallTick;" in script
+        assert "sourceClock.age + Math.max(elapsed, wallElapsed)" in script
         assert "VERIFIED THROUGH" not in script, (
             "browser code gained authority to manufacture financial green")
 

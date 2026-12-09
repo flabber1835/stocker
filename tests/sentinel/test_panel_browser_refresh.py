@@ -187,9 +187,9 @@ def run_refresh(failure, *, remove_guard=False, wake='timer', mutation=None, pan
         assert script.count(guard) == 1
         script = script.replace(guard, 'false' if mutation == 'partial-region-required' else 'true')
     elif mutation == 'refresh-progress':
-        guard = 'if (!verifiedWarning && continuityCurrent()){ badge.className = "state warn"; }'
+        guard = 'if (!verifiedWarning && continuityCurrent()){'
         assert script.count(guard) == 1
-        script = script.replace(guard, '')
+        script = script.replace(guard, 'if (false){')
     return subprocess.run([node, str(Path(__file__).with_name('panel_refresh_harness.cjs'))],
         input=json.dumps({'script':script,'generated':generated.isoformat(),'failure':failure,
                           'wake':wake,'budget':budget,'case':case}),

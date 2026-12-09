@@ -216,9 +216,9 @@ def _paper_check_normal(panel, row: Row | None) -> bool:
     return checking_paper_row(row,now=panel.now)
 
 
-def _historical_schedule_evidence(panel, history: Row | None, saved: Row) -> bool:
-    if (history is None or history.paper_alignment != 'SCHEDULED_WITH_HISTORY'
-            or history.effective_status(panel.now) != 'warn'
+def _saved_schedule_evidence(panel, history: Row | None, saved: Row) -> bool:
+    if (history is None or history.paper_alignment not in {'SCHEDULED', 'SCHEDULED_WITH_HISTORY'}
+            or history.effective_status(panel.now) != ('ok' if history.paper_alignment == 'SCHEDULED' else 'warn')
             or history.required_current is not True or history.recovery is not None
             or not _aware(history.as_of)
             or history.is_future(panel.now) or history.is_stale(panel.now)):
@@ -236,7 +236,7 @@ def _scheduled_wait_proven(panel) -> bool:
         return False
     paper, saved = panel.row('paper_reconciliation'), panel.row('paper_plan')
     if (saved is None or not saved.can_show_paper_plan(panel.now)
-            or not (_historical_schedule_evidence(panel, paper, saved)
+            or not (_saved_schedule_evidence(panel, paper, saved)
                     or _paper_check_normal(panel, paper))):
         return False
     plan = saved.paper_plan
@@ -1142,7 +1142,8 @@ def _close_check_work(panel):
         if _matching_close_step(active_step, cycle) and active_step.recovery.active(panel.now):
             keys.add(active_step.key)
     paper = panel.row('paper_reconciliation')
-    if state == 'WAITING_OPEN' and _historical_schedule_evidence(panel, paper, plan):
+    if (state == 'WAITING_OPEN' and paper is not None and paper.paper_alignment == 'SCHEDULED_WITH_HISTORY'
+            and _saved_schedule_evidence(panel, paper, plan)):
         keys.add(paper.key)
     elif (state != 'WAITING_OPEN' and _paper_verification(paper, 'PENDING')
             and paper.paper_alignment is None and paper.recovery is None and _aware(paper.as_of)
@@ -1590,7 +1591,7 @@ def dashboard_health(panel) -> dict:
     """Human system health is separate from unchanged machine readiness."""
     activation_wait = current_activation_fee_wait(panel)
     plan = panel.row('paper_plan')
-    from sentinel.panel.delivery import complete_receipt_handoff, display_current, row_current
+    from sentinel.panel.delivery import current_review_handoff, display_current, history_only_review, row_current
     leader = panel.row('automation_leader')
     scheduler_waking = (panel.local_paper_mode and not panel.is_live_trading
         and display_current(panel) and not panel.observation_current and leader is not None
@@ -1631,13 +1632,8 @@ def dashboard_health(panel) -> dict:
         for _, status, _, normal_warning in classifications))
     review = panel.operator_review
     history_only = (panel.local_paper_mode and not panel.is_live_trading
-                    and (panel.observation_current or (display_current(panel)
-                         and not panel.observation_retained
-                         and (panel.observation_changed_scopes == ('PAPER',)
-                              or complete_receipt_handoff(panel))))
-                    and review is not None
-                    and review.status == 'REVIEW' and not review.active and not review.warnings
-                    and 0 < review.reviewed_head < review.head and review.reviewed_at is not None
+                    and (panel.observation_current or current_review_handoff(panel))
+                    and history_only_review(review)
                     and _missed_open_witness(panel) is None)
     status = ('fail' if negative
               else 'ok' if normal and review is not None and (review.status == 'CLEAN' or history_only)

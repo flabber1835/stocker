@@ -116,12 +116,20 @@ def test_retained_receipt_regression_detects_return_none(db, monkeypatch):
         test_preopen_collector_uses_native_gets_without_writing_financial_journal(db, monkeypatch, None)
 
 
-@pytest.mark.parametrize('fault', [None, 'renewed', 'earlier', 'future', 'missing', 'stale', 'at_execution', 'negative'])
+@pytest.mark.parametrize('fault', [None, 'renewed', 'earlier', 'future', 'missing', 'stale',
+    'at_execution', 'negative', 'history', 'clean_schedule', 'active', 'warning', 'unreviewed', 'undated'])
 def test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeypatch, fault):
     bell = datetime(2026, 11, 2, 14, 30, tzinfo=timezone.utc)
     generated = bell - timedelta(seconds=1)
     execute = bell + timedelta(minutes=1)
     page = healthy_history_panel(now=generated, execute_at=execute)
+    if fault in {'history', 'active', 'warning', 'unreviewed', 'undated'}:
+        review = page.operator_review.model_copy(update={
+            'status':'REVIEW', 'head':14419, 'reviewed_head':0 if fault == 'unreviewed' else 14356,
+            'reviewed_at':None if fault == 'undated' else generated-timedelta(hours=1),
+            'active':['broker'] if fault == 'active' else [],
+            'warnings':['backup_restore'] if fault == 'warning' else []})
+        page = replace(page, operator_review=review)
     broker = page.row('broker')
     broker_at = generated - timedelta(minutes=1)
     broker = replace(broker, as_of=broker_at, valid_until=broker_at+timedelta(minutes=10))
@@ -132,6 +140,9 @@ def test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeyp
     saved = page.row('paper_plan')
     saved = replace(saved, paper_plan=saved.paper_plan.model_copy(update={'execution_open_at':bell}))
     replacements = {'broker':broker, 'paper_plan':saved}
+    if fault == 'clean_schedule':
+        replacements['paper_reconciliation'] = replace(page.row('paper_reconciliation'),
+            paper_alignment='SCHEDULED', status=model.OK)
     page = replace(page, rows=[replacements.get(row.key,row) for row in page.rows])
     stamp = (None if fault == 'missing' else bell if fault == 'renewed' else
              broker_at-timedelta(seconds=1) if fault == 'earlier' else
@@ -139,14 +150,26 @@ def test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeyp
     monkeypatch.setattr(opening_display, 'observed_at', lambda *_, **__: stamp)
     now = execute if fault == 'at_execution' else bell
     keys = delivery.bell_handoff(object(), page, expired_at=bell, now=now)
-    assert (keys is not None) is (fault in {None, 'renewed'})
+    assert (keys is not None) is (fault in {None, 'renewed', 'history', 'clean_schedule'})
     if keys is not None:
         view = replace(page, now=now, observation_current=False, observation_retained=True,
+                       observation_generated_at=generated, observation_valid_until=now+timedelta(seconds=8),
                        observation_display_current=True, observation_display_keys=keys)
         assert presentation.dashboard_health(view)['color'] == 'green'
         assert not view.observation_current
         assert view.row('broker').as_of == broker_at
         assert view.row('broker').valid_until == broker.valid_until
+        if fault == 'history':
+            from sentinel.panel.serialization import public_payload
+            from sentinel.panel.render import render
+            payload = public_payload(view)
+            assert payload['operator_review']['head'] == 14419
+            assert payload['operator_review']['reviewed_head'] == 14356
+            assert payload['operator_review']['token'] is None and payload['strict_color'] == 'neutral'
+            assert 'Market open' in render(view)
+            incomplete = replace(view, observation_display_keys=(), observation_display_current=False)
+            assert public_payload(incomplete)['operator_review'] is None
+            assert presentation.dashboard_health(incomplete)['color'] != 'green'
 
 
 def test_bell_timestamp_guard_omission_is_detected(monkeypatch):
@@ -157,3 +180,15 @@ def test_bell_timestamp_guard_omission_is_detected(monkeypatch):
     monkeypatch.setattr(delivery, 'bell_handoff', scope['bell_handoff'])
     with pytest.raises(AssertionError):
         test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeypatch, 'earlier')
+
+
+def test_current_review_warning_cannot_be_read_as_history(monkeypatch):
+    import inspect
+    source = inspect.getsource(delivery.history_only_review)
+    guard = 'and not review.warnings'
+    assert source.count(guard) == 1
+    scope = dict(delivery.__dict__)
+    exec(source.replace(guard, ''), scope)
+    monkeypatch.setattr(delivery, 'history_only_review', scope['history_only_review'])
+    with pytest.raises(AssertionError):
+        test_bell_handoff_preserves_only_independently_current_waiting_facts(monkeypatch, 'warning')

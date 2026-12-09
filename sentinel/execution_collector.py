@@ -102,6 +102,7 @@ class _PaperAdmission:
 
 def _account_may_park(conn, *, now):
     from sentinel import local_paper
+    from sentinel.automation import cycle_selection
     from sentinel.feed import calendar
 
     last_session = calendar.latest_closed_session(now)
@@ -114,7 +115,7 @@ def _account_may_park(conn, *, now):
     owner = local_paper.bound_account(conn)
     if owner is None:
         return False
-    row = conn.execute("""
+    row = conn.execute(f"""
         WITH latest AS MATERIALIZED (
             SELECT cycle_id,state,prepare_at,execute_at,next_wake_at,control_generation,
                    deployment_id,broker,broker_account_id,takeover_epoch,
@@ -144,9 +145,7 @@ def _account_may_park(conn, *, now):
                           OR terminal.to_state IS DISTINCT FROM 'BLOCKED'
                           OR terminal.control_generation<blocked.control_generation
                           OR terminal.fence_token IS DISTINCT FROM blocked.last_fence_token
-                          OR EXISTS (SELECT FROM sentinel_automation_cycle_events event
-                              WHERE event.cycle_id=blocked.cycle_id AND event.to_state='BLOCKED'
-                                AND event.control_generation>=control.generation)))
+                           OR {cycle_selection.BLOCKED_EVENT_SQL.format(cycle_id='blocked.cycle_id', generation_test='>=control.generation')}))
         FROM latest c JOIN sentinel_automation_control control ON control.id=1
         WHERE control.enabled AND NOT control.kill_switch_engaged AND control.authority_verdict='PASS'
           AND (c.control_generation,c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch,

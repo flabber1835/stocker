@@ -15,7 +15,8 @@ from sentinel.authority.model import AuthorityRefused
 from sentinel.execution import journal
 from sentinel.execution.alpaca import AlpacaCredentialsRefused, UnmappedBrokerStatus
 from sentinel.execution.contract import MalformedBrokerEvidence
-from sentinel.execution.retired_unsent import only_retired_unsent_buys
+from sentinel.authority.verdict_timing import FRESHNESS as AUTHORITY_FRESHNESS
+from sentinel.execution.retired_unsent import only_retired_opening_display
 from sentinel.execution.states import IN_FLIGHT, CommandState
 
 
@@ -75,7 +76,29 @@ def _scope(conn, bound, *, collecting):
         WHERE c.id=1 AND c.enabled AND NOT c.kill_switch_engaged AND c.authority_verdict='PASS'
           AND (c.deployment_id,c.broker,c.broker_account_id,c.takeover_epoch)=(%s,%s,%s,%s)
           AND l.holder_id IS NOT NULL AND l.expires_at>clock_timestamp()
-          AND x.last_fence_token=l.fence_token AND x.certificate_sha256=c.certificate_sha256
+          AND (x.last_fence_token=l.fence_token OR (
+            c.broker='alpaca' AND x.state='WAITING_OPEN' AND x.last_fence_token<l.fence_token
+            AND x.next_wake_at=x.execute_at AND x.updated_at<=l.acquired_at
+            AND c.authority_checked_at BETWEEN l.acquired_at AND clock_timestamp()
+            AND c.authority_checked_at>clock_timestamp()-%s
+            AND EXISTS (SELECT FROM sentinel_automation_service_instances s
+                WHERE s.instance_id=l.holder_id AND s.state='WAITING' AND s.last_error IS NULL
+                  AND s.callback_started_at IS NULL AND s.callback_deadline_at IS NULL
+                  AND s.heartbeat_at BETWEEN l.acquired_at AND clock_timestamp()
+                  AND s.heartbeat_at>clock_timestamp()-interval '30 seconds')
+            AND NOT EXISTS (SELECT FROM sentinel_automation_cycles other
+                WHERE other.cycle_id<>x.cycle_id AND (other.state NOT IN
+                    ('SUCCEEDED','MISSED_STATE_ONLY','SUPERSEDED','BLOCKED') OR
+                    (other.state='BLOCKED' AND other.control_generation=c.generation) OR
+                    (NOT other.historical_state_only AND
+                     (other.decision_session,other.created_at)>=(x.decision_session,x.created_at))))
+            AND (SELECT e.from_state='PLAN_READY' AND e.to_state='WAITING_OPEN'
+                        AND e.control_generation=x.control_generation
+                        AND e.fence_token=x.last_fence_token
+                        AND e.at BETWEEN x.updated_at AND l.acquired_at
+                 FROM sentinel_automation_cycle_events e WHERE e.cycle_id=x.cycle_id
+                 ORDER BY e.seq DESC LIMIT 1)))
+          AND x.certificate_sha256=c.certificate_sha256
           AND x.config_sha256=c.config_sha256 AND x.rollout_version=c.rollout_version
           AND x.rollout_mode=c.rollout_mode AND x.state=ANY(%s)
           AND NOT x.historical_state_only AND x.plan_fingerprint IS NOT NULL
@@ -96,12 +119,13 @@ def _scope(conn, bound, *, collecting):
           AND clock_timestamp()>=x.execute_at-%s
           AND clock_timestamp()<x.execute_at+%s
         LIMIT 2
-    """, (_ACTIVE, *bound, list(states), START_LEAD, timedelta(0) if collecting else FRESHNESS)).fetchall()
+    """, (_ACTIVE, *bound, AUTHORITY_FRESHNESS, list(states), START_LEAD,
+          timedelta(0) if collecting else FRESHNESS)).fetchall()
     if len(row) != 1:
         return None
     (cycle, plan, fingerprint, generation, fence, reconciliation, execute, now,
      state, wake, observed, active) = row[0]
-    if active and not only_retired_unsent_buys(conn,
+    if active and not only_retired_opening_display(conn,
             dict(cycle_id=cycle, plan_id=plan, state=state, next_wake_at=wake),
             dict(sequence=reconciliation, observed_at=observed,
                  completeness='COMPLETE', runtime_state='RUNNING'), Counter(active), now=now):

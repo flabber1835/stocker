@@ -896,6 +896,11 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
         showLastVerifiedStatus("checking for an update", "");
       }}
       refreshDelayMs = refreshCadence(budget);
+      if (boundaryDue && responseStatus === "PARTIAL" && document.body.dataset.openingRefresh === "true"){{
+        // One follow-up for the boundary read. Repeated partials use normal cadence.
+        scheduledBoundary = null;
+        refreshDelayMs = Math.min(refreshDelayMs, 500);
+      }}
       invalidated = false; hardFailure = false; refreshDelayed = false;
       if (originalCurrent()) {{ rememberOverview(); }}
       ordinaryStarted = null; ordinaryEligible = false; ordinaryDue = nextRefreshDue();
@@ -966,7 +971,10 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     showLastVerifiedStatus("checking for an update", "REFRESHING STATUS — LAST KNOWN VALUES");
     // Transport progress is amber; dated rows retain their original proof clocks.
     // Unowned, offline or exhausted refreshes still use unavailable styling.
-    if (!verifiedWarning && continuityCurrent()){{ badge.className = "state warn"; }}
+    if (!verifiedWarning && continuityCurrent()){{
+      badge.className = "state warn";
+      document.body.dataset.refreshProgress = "owned";
+    }}
     heartbeat.textContent = (readFailure ? readFailure.label : "Refreshing status") + " · last known observation " +
       new Date(generated).toISOString();
   }}
@@ -993,6 +1001,7 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
     refreshDocument();
   }}
   function invalidate(andReload, hard){{
+    delete document.body.dataset.refreshProgress;
     hardFailure = hardFailure || hard === true || clockReversed();
     var offline = !navigator.onLine;
     if (!invalidated || document.documentElement.classList.contains("not-current") !== offline){{
