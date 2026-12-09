@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 BATCH_ROWS = rolling_store.BATCH_SIZE
 ACQUISITION_BATCH_ROWS = 128
 ACQUISITION_PASS_BATCHES = 8
+IDLE_BATCH_MULTIPLIER = 4
 ACQUISITION_PAGE = 8
 ACQUISITION_BURST = 32
 _PRIVATE_ACQUISITION = object()
@@ -182,6 +183,11 @@ class IdleCheckpointProof:
     """One SHADOW owner's exact byte witness, without checkpoint contents."""
 
     witness: tuple | None = None
+    committed_rows: int = 0
+
+    def spacing_units(self):
+        ordinary = ACQUISITION_BATCH_ROWS * ACQUISITION_PASS_BATCHES
+        return max(1, min(IDLE_BATCH_MULTIPLIER, self.committed_rows / ordinary))
 
 
 def _checkpoint_witness(conn):
@@ -794,7 +800,11 @@ def _acquisition_step(conn, progress, *, batch_rows):
                 'FOR UPDATE SKIP LOCKED', (part,)).fetchone()
             if available is None:
                 continue
-            limit = min(batch_rows, ACQUISITION_BATCH_ROWS)
+            quantum = ACQUISITION_BATCH_ROWS
+            if isinstance(conn, _Budget) and conn.authorization and conn.authorization.checkpoint_proof:
+                remaining = progress.acquisition_batches_left if part == after else ACQUISITION_BURST
+                quantum *= max(1, min(IDLE_BATCH_MULTIPLIER, remaining))
+            limit = min(batch_rows, quantum)
             rows = conn.execute('SELECT ctid FROM sentinel_acquisition_prices WHERE part_id=%s '
                 'ORDER BY session,ticker LIMIT %s FOR UPDATE SKIP LOCKED',
                 (part, limit + 1)).fetchall()
@@ -815,9 +825,10 @@ def _acquisition_step(conn, progress, *, batch_rows):
                     (part, part)).rowcount
             if not removed and not deleted:
                 continue  # Locked prices can make a part temporarily unavailable.
-            if not removed and deleted == min(batch_rows, ACQUISITION_BATCH_ROWS):
+            if not removed and deleted == limit:
                 left = progress.acquisition_batches_left if part == after else ACQUISITION_BURST
-                visited = visited.model_copy(update={'acquisition_batches_left':max(0, left-1)})
+                used = (deleted + ACQUISITION_BATCH_ROWS - 1) // ACQUISITION_BATCH_ROWS
+                visited = visited.model_copy(update={'acquisition_batches_left':max(0, left-used)})
             return visited, _stats(deleted_acquisition_rows=deleted, deleted_acquisition_parts=removed,
                                    progress_made=True)
         except Exception as exc:
@@ -1022,6 +1033,8 @@ def idle_pass(database_url, *, checkpoint_proof=None):
         conn.rollback()
         result = (maintain(conn, checkpoint_proof=checkpoint_proof)
                   if checkpoint_proof is not None else maintain(conn))
+        if checkpoint_proof is not None:
+            checkpoint_proof.committed_rows = result.get('deleted_acquisition_rows', 0)
         return bool(result.get('progress_made') and result.get('more_work'))
     except Exception as exc:
         log.warning('rolling idle maintenance deferred: %s',type(exc).__name__)

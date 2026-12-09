@@ -7,6 +7,27 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 8 follow-up on parked operation
+
+Within one owned read-only repeatable snapshot, operational catalog checks may
+share the database identity and DDL guard across components. Recheck the
+transaction, session settings and effective role before reuse. Continue checking
+each component's native object versions and the pinned catalog bytes.
+
+A financial observer may reuse its owner's authenticated exchange-date record.
+The first worker for a date obtains the close and previous session directly
+from the canonical XNYS calendar and publishes them into the owner's bounded slot.
+Each child compares its own current instant with the boundary. Other dates and
+unavailable hints go through the original calendar. Keep one finite spawned
+worker per observation and load historical mirror dependencies on use.
+
+Private staged acquisition disposal may amortize its checkpoint authentication
+over a larger bounded set of rows. Keep the private pin locks, byte checks,
+rollback, class deadline and market boundary admission. Space productive
+passes in proportion to committed rows, up to four ordinary intervals.
+Container health sampling must preserve each service's liveness decision and
+startup deadline. The application-only installer preserves PostgreSQL.
+
 ## Collector admission and cadence
 
 The December 8 post-close trace identified two costs in parked operation.
@@ -61,15 +82,15 @@ snapshot and sends no financial authorization to the broker child.
 
 ## Health observations
 
-Use 30-second steady Docker health probes for the five automation-profile
+Use 45-second steady Docker health probes for the five automation-profile
 application roles. Keep five-second startup probes under the same health
 commands, timeouts, retry counts and startup grace. The panel already probes
 every 30 seconds. PostgreSQL retains its startup and ongoing readiness
 checks. Application watchdogs retain independent active deadlines and
 current health verdicts. A failed owner or an overdue callback cannot borrow
 freshness from a responsive helper. A longer Docker sampling interval can
-extend the time to a reported unhealthy container status; readiness and
-supervised deadlines keep their own checks.
+add up to 30 seconds to Docker's two-failure reporting time relative to the
+30-second schedule. Readiness and supervised deadlines keep their own checks.
 
 Increase the SHADOW supervisor's quiet heartbeat period from three to twelve
 seconds after a worker completes. Keep the shorter period while an upstream

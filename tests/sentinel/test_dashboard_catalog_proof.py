@@ -73,14 +73,33 @@ def display_checks(conn):
     return read_projection._subject_facts(conn)
 
 
+def test_distinct_components_share_only_the_current_read_transaction_guard(conn, monkeypatch):
+    operational_schema.install_quiescent(conn)
+    conn.commit()
+    reads = []
+    original = catalog_proof._database_guard
+    def count(connection):
+        reads.append(connection)
+        return original(connection)
+    monkeypatch.setattr(catalog_proof, '_database_guard', count)
+    begin(conn)
+    with catalog_proof.read_frame(conn):
+        display_checks(conn)
+        assert len(reads) == 1
+        conn.rollback()
+        begin(conn)
+        display_checks(conn)
+        assert len(reads) == 2
+
+
 def test_read_frame_reuses_native_catalog_proof_only_in_the_same_snapshot(conn, monkeypatch):
     operational_schema.install_quiescent(conn)
     conn.commit()
     original = catalog_proof._identity
     calls = []
-    def observed(connection, name):
+    def observed(connection, name, **kwargs):
         calls.append(name)
-        return original(connection, name)
+        return original(connection, name, **kwargs)
     monkeypatch.setattr(catalog_proof, '_identity', observed)
     component = panel_schema.__name__
     begin(conn)

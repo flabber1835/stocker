@@ -150,15 +150,15 @@ def _idle_retention(database_url, prior_witness):
 
     def work():
         if _latch_exists():
-            return False, None
+            return False, None, 1
         proof = retention.IdleCheckpointProof(prior_witness)
         keep = retention.idle_pass(database_url, checkpoint_proof=proof)
-        return keep, proof.witness if keep else None
+        return keep, proof.witness if keep else None, proof.spacing_units()
 
     # Hold the same admission lock used to request and acknowledge a drain.
     # An idle acknowledgement must cover this separate bounded child as well.
     return shadow_drain.arm_or_drain(LATCH_FILE.parent, database_url,
-                                     _STATUS_INCARNATION, work) or (False, None)
+                                     _STATUS_INCARNATION, work) or (False, None, 1)
 
 
 class _IdleRetention:
@@ -171,8 +171,9 @@ class _IdleRetention:
         self.witness = None
 
     def __call__(self):
+        spacing = 1
         try:
-            keep, self.witness = supervisor_io.run(_idle_retention, self.database_url,
+            keep, self.witness, spacing = supervisor_io.run(_idle_retention, self.database_url,
                 self.witness, timeout=RETENTION_CHILD_SECONDS, cancelled=self.stopping)
             return keep
         except Exception as exc:
@@ -181,7 +182,7 @@ class _IdleRetention:
                                  + type(exc).__name__)
             return False
         finally:
-            self.ready_at = time.monotonic() + RETENTION_SPACING_SECONDS
+            self.ready_at = time.monotonic() + RETENTION_SPACING_SECONDS * spacing
 
 
 def _poll_after_worker(*, deadline, close_at, stopping, heartbeat, backup_completed=None,

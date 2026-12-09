@@ -90,6 +90,7 @@ def _backed_compose_host(tmp_path, name, original, candidate):
 def verifier_grace_host(tmp_path):
     name = 'docker-compose.sentinel-automation.yml'
     installed = (ROOT / name).read_text(encoding='utf-8').encode()
+    installed = installed.replace(b'      interval: 45s\n', b'      interval: 30s\n')
     current_probe = patch._VERIFIER_PROBE.replace(
         b'      interval: 10s\n', b'      interval: 30s\n      start_interval: 5s\n')
     current_probe += b'      start_period: 120s\n'
@@ -922,6 +923,12 @@ def test_backed_compose_health_cadence_accepts_only_the_qualified_edge():
     name = 'docker-compose.sentinel-automation.yml'
     candidate = (Path(__file__).resolve().parents[2] / name).read_bytes()
     updated = b'      interval: 30s\n      start_interval: 5s\n'
+    parked = updated.replace(b'30s', b'45s')
+    assert candidate.count(parked) == 5
+    earlier = candidate.replace(parked, updated)
+    assert patch._allowed_compose_change(name, earlier, candidate)
+    assert not patch._allowed_compose_change(name, earlier, candidate.replace(parked, updated, 1))
+    candidate = earlier
     assert candidate.count(updated) == 5
     predecessor = candidate.replace(updated, b'      interval: 5s\n', 1)
     predecessor = predecessor.replace(updated, b'      interval: 10s\n')

@@ -59,14 +59,14 @@ def _frame_marker(conn):
         SELECT transaction_timestamp(), pg_current_snapshot()::text, current_user, session_user,
                current_schemas(true), current_setting('session_replication_role'),
                current_setting('quote_all_identifiers'), current_setting('standard_conforming_strings'),
-               current_setting('client_encoding')
+               current_setting('client_encoding'), current_setting('transaction_isolation')
         WHERE current_setting('transaction_isolation') IN ('repeatable read', 'serializable')
           AND current_setting('transaction_read_only') = 'on'
           AND pg_current_xact_id_if_assigned() IS NULL
         """).fetchone()
 
 
-def _identity(conn, module_name):
+def _database_guard(conn):
     meta = conn.execute("""
         SELECT current_setting('transaction_isolation'),pg_current_xact_id_if_assigned(),
                current_schemas(true),current_setting('session_replication_role'),
@@ -98,8 +98,22 @@ def _identity(conn, module_name):
           AND t.evtenabled='O' AND t.evtevent='ddl_command_end'
           AND t.evttags IS NULL AND p.oid=to_regprocedure('public.sentinel_operational_evidence_ddl_changed()')
         """).fetchone()
-    if guard is None:
+    return (meta, guard) if guard is not None else None
+
+
+def _identity(conn, module_name, *, marker=None):
+    frame = _frame.get()
+    entries = frame[1] if marker is not None and frame is not None and frame[0] is conn else None
+    previous = entries.get('database_guard') if entries is not None else None
+    if previous is not None and previous[0] == marker:
+        common = previous[1]
+    else:
+        common = _database_guard(conn)
+        if entries is not None and common is not None:
+            entries['database_guard'] = marker, common
+    if common is None:
         return None
+    meta, guard = common
     module = importlib.import_module(module_name)
     # Components with views need pg_rewrite/dependency witnesses as well; retain
     # full comparison until that coverage exists.
@@ -177,7 +191,7 @@ def require(conn, module_name, *, allow_absent=False):
                 and entry[1].identity[-2:] == (
                     hashlib.sha256(catalog.CATALOG_PATH.read_bytes()).hexdigest(), catalog.CATALOG_SHA256)):
             return True
-    identity = _identity(conn, module_name)
+    identity = _identity(conn, module_name, marker=marker)
     if identity is not None:
         with _LOCK:
             previous = _verified.get(module_name)
