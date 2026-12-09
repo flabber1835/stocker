@@ -896,7 +896,8 @@ def render(panel: Panel, *, refresh_seconds: int = REFRESH_SECONDS,
         showLastVerifiedStatus("checking for an update", "");
       }}
       refreshDelayMs = refreshCadence(budget);
-      if (boundaryDue && responseStatus === "PARTIAL" && document.body.dataset.openingRefresh === "true"){{
+      if (boundaryDue && responseStatus === "PARTIAL" &&
+          (document.body.dataset.openingRefresh === "true" || document.body.dataset.closingRefresh === "true")){{
         // One follow-up for the boundary read. Repeated partials use normal cadence.
         scheduledBoundary = null;
         refreshDelayMs = Math.min(refreshDelayMs, 500);

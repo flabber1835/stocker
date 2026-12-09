@@ -190,7 +190,7 @@ def close_check_deadline(panel, *, now):
             or fact.state != 'READY' or fact.sessions_behind != 0 or str(fact.session) != session):
         return None
     diagnostic = panel.trial_details.get('verification_attempts', {}).get('SHADOW')
-    if not _current_diagnostic(diagnostic):
+    if not _current_diagnostic(diagnostic) or diagnostic.get('open_review') is not None:
         return None
     try:
         attempt = observer_failure.Attempt.model_validate_json(json.dumps(diagnostic['latest']))
@@ -200,11 +200,45 @@ def close_check_deadline(panel, *, now):
             attempt, published=closed, worker=worker, now=now)
         rollover = feed.as_of is not None and _superseded_attempt(
             attempt, subject=subject, published=feed.as_of, worker=worker, now=now)
-        if not current and not rollover:
+        retired = (attempt.supersession_deadline if feed.as_of is not None
+                   and _awaiting_replacement(attempt, subject=subject, published=feed.as_of, now=now) else None)
+        # The source can become READY while the previous verified observer
+        # receipt still owns its slot. The publisher is already checking the
+        # new candidate. Reuse only the original, bounded admission interval.
+        admission = (feed.as_of + ADMISSION_WINDOW if feed.as_of is not None
+                     and _verified_predecessor(attempt, subject=subject, feed=feed, worker=worker, now=now)
+                     and _active_worker(worker, published=feed.as_of, now=now)
+                     and now < feed.as_of + ADMISSION_WINDOW else None)
+        if not current and not rollover and admission is None and retired is None:
             return None
-        return min(t for t in (attempt.deadline, attempt.work_deadline, attempt.supersession_deadline,
-                               worker.valid_until if rollover or attempt.outcome == 'DEFERRED' else None,
+        clocks = ((retired,) if retired is not None else
+                  (attempt.deadline, attempt.work_deadline, attempt.supersession_deadline))
+        return min(t for t in (*clocks,
+                               admission, worker.valid_until if rollover or admission is not None
+                               or attempt.outcome == 'DEFERRED' else None,
                                panel.row('shadow_verification').valid_until) if t is not None)
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def paper_check_deadline(panel, row):
+    """An independent PAPER check can overlap proved SHADOW close work."""
+    from sentinel.panel.delivery import row_current
+
+    if not model.checking_paper_row(row, now=panel.now) or not row_current(panel, row):
+        return None
+    subject = panel.display_basis.get('native', {}).get('PAPER')
+    diagnostic = panel.trial_details.get('verification_attempts', {}).get('PAPER')
+    if not subject or not _current_diagnostic(diagnostic) or diagnostic.get('open_review') is not None:
+        return None
+    try:
+        attempt = observer_failure.Attempt.model_validate_json(json.dumps(diagnostic['latest']))
+        closed = calendar.session_window(calendar.latest_closed_session(panel.now))[1]
+        if attempt.subject_sha256 != subject or not _work_attempt(
+                attempt, published=closed, worker=panel.row('shadow_worker'), now=panel.now):
+            return None
+        return min(t for t in (row.valid_until, attempt.work_deadline, attempt.deadline,
+                               attempt.supersession_deadline) if t is not None)
     except (KeyError, ValueError, TypeError):
         return None
 
@@ -216,6 +250,15 @@ def _superseded_attempt(attempt, *, subject, published, worker, now):
         and _active_worker(worker, published=published, now=now)
         and (attempt.outcome == 'RUNNING' and _active_attempt(attempt, published=published, now=now)
              or _deferred_attempt(attempt, published=published, worker=worker, now=now)))
+
+
+def _awaiting_replacement(attempt, *, subject, published, now):
+    return (attempt.subject_sha256 != subject and attempt.outcome == 'SUPERSEDED'
+            and attempt.diagnostic is not None and attempt.diagnostic.code == 'SUBJECT_CHANGED'
+            and attempt.latched_failure is None and attempt.completed_at is not None
+            and attempt.supersession_started_at is not None
+            and max(attempt.admitted_at, attempt.supersession_started_at) <= attempt.completed_at
+            and published <= attempt.completed_at <= now < attempt.supersession_deadline)
 
 
 def _checkpoint_bound(conn, *, pub, binding, closed, now):

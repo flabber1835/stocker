@@ -75,6 +75,11 @@ def assert_initial_cadence(html, milliseconds):
     assert result.returncode == 0, result.stderr
 
 
+def test_close_partial_gets_one_prompt_followup_then_respects_normal_cadence():
+    result = run('closing-partial')
+    assert result.returncode == 0, result.stderr
+
+
 def test_http_dashboard_keeps_five_second_foreground_refresh(monkeypatch):
     from fastapi.testclient import TestClient
     from sentinel.panel import app as panel_server

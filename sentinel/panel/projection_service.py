@@ -1020,11 +1020,15 @@ def read(database_url, *, display=False):
                         owner_expiry=owner_expiry, snapshot_expiry=deadline, account_keys=account_keys)
                     if candidate.observation_display_current:
                         panel = candidate
-            if retained and not changed and not head_changed:
+            if retained and not head_changed and set(changed) <= {'PAPER'}:
                 owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
                 if owner is not None and owner[0] is not None and owner[0] > finished:
-                    handoff = delivery.bell_handoff(conn, value.panel,
-                        expired_at=value.valid_until, now=finished)
+                    close_tick = delivery.close_tick_refresh_deadline(value.panel, panel,
+                        expired_at=value.valid_until, owner_expiry=owner[0], now=finished)
+                    if close_tick is not None:
+                        panel = replace(panel, close_tick_refresh_until=close_tick)
+                    handoff = (delivery.bell_handoff(conn, value.panel, expired_at=value.valid_until,
+                                                    now=finished) if not changed else None)
                     if handoff is not None:
                         # The native receipt read can itself cross a source or lease deadline.
                         clock = review.store.database_now(conn)

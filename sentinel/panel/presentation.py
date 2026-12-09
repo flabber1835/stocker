@@ -1084,7 +1084,7 @@ def _attestation_retry_boundary(panel, cycle, opened):
 def _close_check_work(panel):
     """Attribute a dated check to the rows waiting for it, with no readiness promotion."""
     from sentinel.panel.delivery import row_current
-    from sentinel.panel.readiness_handoff import close_check_deadline
+    from sentinel.panel.readiness_handoff import close_check_deadline, paper_check_deadline
     shadow = panel.row('shadow_verification')
     if (not panel.local_paper_mode or panel.source_errors or shadow is None
             or shadow.recovery is None or shadow.recovery.phase != 'FINANCIAL_VERIFICATION'
@@ -1117,7 +1117,7 @@ def _close_check_work(panel):
         until = min(until, retry_until)
     elif step is None or cycle.recovery.phase != 'AUTOMATION_'+state:
         return None, ()
-    if state == 'WAITING_OPEN':
+    if state in {'PLAN_READY', 'WAITING_OPEN'}:
         if (not plan.can_show_paper_plan(panel.now) or str(plan.paper_plan.decision_session) != session
                 or str(plan.paper_plan.effective_session) != next_session
                 or cycle.recovery.deadline < plan.paper_plan.execute_at):
@@ -1149,6 +1149,11 @@ def _close_check_work(panel):
             and paper.paper_alignment is None and paper.recovery is None and _aware(paper.as_of)
             and _row_boundary(paper) is not None and paper.as_of <= panel.now < _row_boundary(paper)):
         keys.add(paper.key)
+    else:
+        paper_until = paper_check_deadline(panel, paper)
+        if paper_until is not None:
+            until = min(until, paper_until)
+            keys.add(paper.key)
     return min(until, opened, _row_boundary(panel.row('shadow_worker')),
                _row_boundary(panel.row('automation_leader')), cycle.recovery.deadline), keys
 
@@ -1499,7 +1504,7 @@ def _health_facts(panel, classifications, *, boundaries) -> dict:
 def _with_trading_continuity(panel, health: dict, *, scheduler_waking=False) -> dict:
     """Publish one typed human verdict without changing any raw row verdict."""
     from sentinel.panel.continuity_model import NextAction, TradingContinuity
-    from sentinel.panel.delivery import display_current
+    from sentinel.panel.delivery import display_current, history_only_review
 
     missed = _missed_open_witness(panel)
     current = display_current(panel)
@@ -1560,8 +1565,12 @@ def _with_trading_continuity(panel, health: dict, *, scheduler_waking=False) -> 
             reasons.append('AUTOMATIC_RECOVERY')
         if health['color'] == 'amber' and warning:
             reasons.append('CURRENT_CHECK_DEGRADED')
-        if (panel.operator_review is None or panel.operator_review.status != 'CLEAN') and health['color'] != 'green':
+        historical_progress = health.get('close_preparation_pending') and history_only_review(panel.operator_review)
+        if ((panel.operator_review is None or panel.operator_review.status != 'CLEAN')
+                and health['color'] != 'green' and not historical_progress):
             reasons.append('REVIEW_REQUIRED')
+        if historical_progress and 'AUTOMATIC_RECOVERY' not in reasons:
+            reasons.append('AUTOMATIC_RECOVERY')
         if not reasons:
             reasons.append('CURRENT_PATH_READY')
 
@@ -1648,13 +1657,13 @@ def dashboard_health(panel) -> dict:
         label = 'Review history unavailable'
     if ((checking_until is not None or close_work_label == 'Checking strategy for the next open')
             and not negative and not facts['warnings']
-            and review is not None and review.status == 'CLEAN'):
+            and review is not None and (review.status == 'CLEAN' or history_only)):
         status = 'warn'
         label = 'Checking strategy for the next open · last verified values dated'
     if not negative and status == 'warn':
         if review is None or review.status == 'UNAVAILABLE':
             label = 'Review history unavailable'
-        elif review.status == 'REVIEW' and not facts['warnings']:
+        elif review.status == 'REVIEW' and not facts['warnings'] and not (history_only and close_work_label):
             label = 'Acknowledgement required'
         elif close_work_label is not None and not facts['warnings']:
             dated = checking_until is not None or close_work_label == 'Checking strategy for the next open'

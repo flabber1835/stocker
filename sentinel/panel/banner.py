@@ -62,7 +62,8 @@ BANNER_SCRIPT = r"""
     // A stale green must lose its color. Retain dated warnings during a check.
     var unknown = !known || disconnected || (checking && color === 'green');
     var still = unknown || checking || motion.matches;
-    if (transportProgress || (!unknown && color === 'amber' && body.dataset.openingRefresh === 'true')) {
+    if (transportProgress || (!unknown && color === 'amber' &&
+        (body.dataset.openingRefresh === 'true' || body.dataset.closingRefresh === 'true'))) {
       progressLabel = 'Refreshing status';
     } else if (progressLabel && !unknown && color === 'green') {
       progressLabel = 'Status updated';
@@ -106,7 +107,8 @@ BANNER_SCRIPT = r"""
   if (motion.addEventListener) { motion.addEventListener('change', sync); }
   else if (motion.addListener) { motion.addListener(sync); }
   var update = new MutationObserver(sync);
-  update.observe(body, {attributes:true, attributeFilter:['data-health','data-refresh-pending','data-last-warning','data-refresh-progress']});
+  update.observe(body, {attributes:true, attributeFilter:['data-health','data-refresh-pending','data-last-warning',
+    'data-refresh-progress','data-opening-refresh','data-closing-refresh']});
   update.observe(root, {attributes:true, attributeFilter:['class']});
   sync();
 })();

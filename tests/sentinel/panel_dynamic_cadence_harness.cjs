@@ -70,10 +70,11 @@ async function advance(target){
  }throw new Error('unbounded timer loop');
 }
 function activePoll(){return [...timers.values()].filter(t=>!t.age).map(t=>t.delay);}
-async function accept(budget,lag=0,openingPartial=false){
+async function accept(budget,lag=0,boundaryPartial=false){
  const meta={...input.incoming,generatedAt:new Date(now-lag).toISOString(),maxAgeSeconds:String(budget)};
- if(openingPartial)Object.assign(meta,{observationCurrent:'false',openingRefresh:'true',health:'amber'});
- const status=openingPartial?'PARTIAL':'CURRENT';
+ if(boundaryPartial)Object.assign(meta,{observationCurrent:'false',health:'amber',
+  [input.scenario==='closing-partial'?'closingRefresh':'openingRefresh']:'true'});
+ const status=boundaryPartial?'PARTIAL':'CURRENT';
  reads.at(-1).resolve({ok:true,status:200,headers:{get:name=>name==='X-Sentinel-Server-Time'?String(now):status},
   text:async()=>JSON.stringify(meta)});await settled();
 }
@@ -115,7 +116,7 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
    assert(detail.open&&document.querySelector('.wrap').childNodes[2]===detail,'reconciliation preserves open inspection identity');
   }
   assert.equal(reads[1].started-first,5000);assert.equal(scrollCalls,0);assert.equal(context.window.scrollY,42);
- }else if(['short-boundary','moving-boundary','opening-partial'].includes(input.scenario)){
+ }else if(['short-boundary','moving-boundary','opening-partial','closing-partial'].includes(input.scenario)){
   await advance(13000);
   await accept(6.76,3400); // 3.36 seconds remain when the document actually arrives.
   assert.deepEqual(activePoll(),[1680],'short receipt must account for time in transit');
@@ -135,7 +136,7 @@ function ageTick(){const entry=[...timers.entries()].find(([,t])=>t.age);assert(
    await advance(16040);
    assert.equal(reads.length,3,'same evidence deadline receives one follow-up');
    assert(classes.has('checking-status')&&!classes.has('expired-status'),'an owned boundary check is visibly last known');
-   if(input.scenario==='opening-partial'){
+   if(['opening-partial','closing-partial'].includes(input.scenario)){
     assert.equal(document.body.dataset.refreshProgress,'owned');
     await advance(16250);await accept(10,0,true);
     await advance(16749);assert.equal(reads.length,3);

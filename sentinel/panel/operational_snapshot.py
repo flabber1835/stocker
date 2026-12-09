@@ -145,7 +145,7 @@ def original_boundary(panel):
 
 
 def _validate_panel(raw):
-    producer_fields = {item.name for item in fields(model.Panel)} - {'activation_fee_wait'}
+    producer_fields = {item.name for item in fields(model.Panel)} - {'activation_fee_wait', 'close_tick_refresh_until'}
     _require(isinstance(raw, dict) and set(raw) in (producer_fields,
              producer_fields | {'activation_fee_wait'}),
              'SNAPSHOT_PANEL_SHAPE_INVALID')
@@ -258,7 +258,8 @@ def encode(panel, *, context_sha256, subjects, valid_until=None, stable_display_
     _require(_digest(context_sha256) and _subjects(subjects), 'SNAPSHOT_SCOPE_INVALID')
     _require(_utc(panel.now), 'SNAPSHOT_PANEL_CLOCK_INVALID')
     try:
-        raw = _PANEL.dump_python(panel, mode='json', warnings='error', exclude={'activation_fee_wait'})
+        raw = _PANEL.dump_python(panel, mode='json', warnings='error',
+                                 exclude={'activation_fee_wait', 'close_tick_refresh_until'})
     except (ValueError, TypeError, OverflowError):
         raise SnapshotUnavailable('SNAPSHOT_PANEL_INVALID') from None
     panel = _validate_panel(raw)

@@ -1138,6 +1138,7 @@ class Panel:
     #: Consumer-only human delivery; strict observation gates remain separate.
     observation_display_current: Optional[bool] = None
     observation_display_keys: tuple[str, ...] = ()
+    close_tick_refresh_until: datetime | None = None
     #: Attached only after an independent, current read of the activation witness.
     activation_fee_wait: ActivationFeeWaitDisplay | None = None
 
