@@ -11,6 +11,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import tuple_row
 
 from sentinel.authority.verdict_timing import FRESHNESS
+from sentinel.automation import cycle_selection
 from sentinel.automation.model import (
     CycleState, LeaderPermit, SessionSchedule, TickAction, TickResult,
 )
@@ -185,7 +186,7 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
             if released:
                 conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             conn.execute("SET LOCAL statement_timeout='750ms'")
-            row = conn.execute("""
+            row = conn.execute(f"""
                 WITH relations AS MATERIALIZED (
                     SELECT c.oid,c.xmin,c.ctid,pg_relation_filenode(c.oid) AS file
                     FROM pg_catalog.pg_class c
@@ -281,9 +282,8 @@ def observe(conn, permit: LeaderPermit | ReleasedWait, *, now: datetime,
                                  >= (w.decision_session,w.created_at))))
                   AND NOT EXISTS (
                     SELECT FROM public.sentinel_automation_cycles blocked
-                    JOIN public.sentinel_automation_cycle_events event ON event.cycle_id=blocked.cycle_id
-                    WHERE blocked.state='BLOCKED' AND event.to_state='BLOCKED'
-                      AND event.control_generation=c.generation)
+                    WHERE blocked.state='BLOCKED' AND
+                        {cycle_selection.BLOCKED_EVENT_SQL.format(cycle_id='blocked.cycle_id', generation_test='=c.generation')})
                   AND NOT EXISTS (SELECT FROM public.sentinel_commands
                     WHERE state IN ('SEND_PENDING','ACKNOWLEDGED','UNKNOWN',
                                     'PARTIALLY_FILLED','CANCEL_PENDING'))

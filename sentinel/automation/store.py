@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 import psycopg
 
-from sentinel.automation import parked_wait
+from sentinel.automation import cycle_selection, parked_wait
 from sentinel.automation.cycle_material import read as _read_cycle_rows
 from sentinel.automation.model import (
     AutomationControl,
@@ -829,10 +829,8 @@ def blocked_cycle_for_generation(
     rows = _read_cycle_rows(conn,
         f"SELECT {_CYCLE_COLUMNS_ALIASED}"
         " FROM sentinel_automation_cycles c"
-        " WHERE c.state='BLOCKED' AND EXISTS ("
-        " SELECT 1 FROM sentinel_automation_cycle_events e"
-        " WHERE e.cycle_id=c.cycle_id AND e.to_state='BLOCKED'"
-        " AND e.control_generation=%s)"
+        " WHERE c.state='BLOCKED' AND "
+        f"{cycle_selection.BLOCKED_EVENT_SQL.format(cycle_id='c.cycle_id', generation_test='=%s')}"
         " ORDER BY c.decision_session DESC,c.created_at DESC LIMIT 1",
         (control_generation,), one=True)
     row = rows[0] if rows else None

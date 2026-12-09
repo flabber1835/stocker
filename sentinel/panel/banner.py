@@ -16,9 +16,17 @@ BANNER_SCRIPT = r"""
   var motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   var states = window.__sentinelMarqueeResources || Object.create(null);
   window.__sentinelMarqueeResources = states;
-  var asset, selected, neutral;
+  var asset, selected, neutral, progressLabel;
+  var brandName = fallback.textContent;
   function paint() {
     var ready = image.complete && image.naturalWidth > 0;
+    if (progressLabel && (!selected || image !== selected.image || !ready)) {
+      image.hidden = true;
+      fallback.textContent = progressLabel;
+      fallback.hidden = false;
+      return;
+    }
+    fallback.textContent = brandName;
     image.classList.toggle('unknown-sign', neutral || !selected || image !== selected.image);
     image.hidden = !ready;
     fallback.hidden = ready;
@@ -29,6 +37,7 @@ BANNER_SCRIPT = r"""
     var state = selection.state;
     if (candidate.naturalWidth > 0) {
       if (image !== candidate) { image.replaceWith(candidate); image = candidate; }
+      if (progressLabel === 'Status updated') { progressLabel = null; }
       paint();
       return;
     }
@@ -47,9 +56,19 @@ BANNER_SCRIPT = r"""
     var known = ['green', 'amber', 'red'].includes(color);
     var disconnected = root.classList.contains('not-current');
     var checking = retained || root.classList.contains('checking-status') || body.dataset.refreshPending === 'true';
+    var transportProgress = color === 'green' && body.dataset.refreshProgress === 'owned' &&
+      root.classList.contains('checking-status') && !root.classList.contains('expired-status') && !disconnected;
+    if (transportProgress) { color = 'amber'; }
     // A stale green must lose its color. Retain dated warnings during a check.
     var unknown = !known || disconnected || (checking && color === 'green');
     var still = unknown || checking || motion.matches;
+    if (transportProgress || (!unknown && color === 'amber' && body.dataset.openingRefresh === 'true')) {
+      progressLabel = 'Refreshing status';
+    } else if (progressLabel && !unknown && color === 'green') {
+      progressLabel = 'Status updated';
+    } else {
+      progressLabel = null;
+    }
     var next = '/static/caesars-status-' + (unknown ? 'green' : color) +
       (still ? '-still' : '') + '.gif';
     neutral = unknown;
@@ -87,7 +106,7 @@ BANNER_SCRIPT = r"""
   if (motion.addEventListener) { motion.addEventListener('change', sync); }
   else if (motion.addListener) { motion.addListener(sync); }
   var update = new MutationObserver(sync);
-  update.observe(body, {attributes:true, attributeFilter:['data-health','data-refresh-pending','data-last-warning']});
+  update.observe(body, {attributes:true, attributeFilter:['data-health','data-refresh-pending','data-last-warning','data-refresh-progress']});
   update.observe(root, {attributes:true, attributeFilter:['class']});
   sync();
 })();

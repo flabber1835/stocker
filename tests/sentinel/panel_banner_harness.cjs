@@ -29,7 +29,8 @@ function boot(cachedFailure=false){
  const motion={matches:false,addEventListener:(_name,fn)=>wake.motion=fn};
  window.matchMedia=()=>motion;
  if(request.browserState)classes.add(request.browserState);
- const document={body:{dataset:{health:request.health??'green',refreshPending:String(request.refreshPending===true),lastWarning:request.lastWarning}},
+ const document={body:{dataset:{health:request.health??'green',refreshPending:String(request.refreshPending===true),lastWarning:request.lastWarning,
+                                refreshProgress:request.progress}},
   documentElement:{classList:{contains:name=>classes.has(name)}},
   createElement:createImage,
   querySelector:selector=>selector==='.brand img[data-banner-src]'?displayed:
@@ -108,6 +109,21 @@ switch(request.case){
   assert.equal(first.image.hidden,false);
   assert.equal(first.fallback.hidden,true);
   assert(!first.imageClasses.has('unknown-sign'));
+  break;
+ }
+ case 'owned-progress': {
+  first.load();
+  const prior = first.image;
+  first.update('green','checking-status');
+  assert.equal(prior.hidden,true,'expired green artwork must clear while amber loads');
+  assert.equal(first.fallback.hidden,false);
+  assert.equal(first.fallback.textContent,'Refreshing status');
+  first.load();
+  assert.match(first.src(),/amber-still\.gif$/);
+  assert(!first.imageClasses.has('unknown-sign'));
+  first.update('green','checking-status','expired-status');
+  first.load();
+  assert(first.imageClasses.has('unknown-sign'),'exhausted transport must withdraw amber progress');
   break;
  }
  default:throw Error('Unknown banner case');

@@ -1,5 +1,11 @@
 # Sentinel current operating contract
 
+The December 9 opening investigation covers the [dashboard at the bell](dec09-opening-display.md),
+[broker evidence at dispatch](dec09-dispatch-evidence.md) and
+[idle cycle reads](dec09-cycle-reads.md). The backed local PAPER successor uses
+the installed application as its parent. The cumulative PR also carries the
+fixes, with its own complete source inventory and qualification.
+
 [Local PAPER idle resource budget](idle-resource-budget.md) defines the
 collector, liveness, and Windows headroom policies under local qualification.
 

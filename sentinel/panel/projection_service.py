@@ -401,7 +401,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
         # boundary. Apply the same known-instant contract to this final handoff.
         panel = replace(panel, rows=[sources._utc_row(row) for row in panel.rows])
         view = postclose_feed_wait.project_panel(panel, now=now, subject=current_basis['native']['SHADOW'])
-        if delivery.opening_due_handoff(view):
+        from sentinel.panel import dispatch_start
+        if delivery.opening_due_handoff(view) or dispatch_start.recollect(view, conn=conn):
             raise CollectionSuperseded('scheduled opening handoff requires recollection')
         view = _with_activation_fee_wait(conn, view, now=now, state_dir=state_dir)
         # Collection remains coherent without holding a renewable owner row.
@@ -1025,9 +1026,18 @@ def read(database_url, *, display=False):
                     handoff = delivery.bell_handoff(conn, value.panel,
                         expired_at=value.valid_until, now=finished)
                     if handoff is not None:
-                        panel = replace(panel, observation_display_current=True,
-                            observation_display_keys=handoff,
-                            observation_valid_until=min(display_until, owner[0]))
+                        # The native receipt read can itself cross a source or lease deadline.
+                        clock = review.store.database_now(conn)
+                        if clock >= display_until:
+                            raise snapshots.SnapshotUnavailable('SNAPSHOT_DISPLAY_WINDOW_EXHAUSTED')
+                        deadline = min(display_until, owner[0], lease_expiry or display_until,
+                            value.panel.row('paper_plan').paper_plan.execute_at,
+                            *(bound for row in value.panel.rows if row.required_current
+                              for bound in snapshots.source_boundaries(row, at=finished)))
+                        if clock < deadline:
+                            panel = replace(panel, observation_display_current=True,
+                                observation_display_keys=handoff, observation_valid_until=deadline)
+                        finished = clock
             if lease_expiry is not None and finished < lease_expiry:
                 panel = replace(panel, observation_valid_until=min(panel.observation_valid_until, lease_expiry))
             if opening is not None:

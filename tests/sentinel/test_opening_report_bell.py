@@ -109,6 +109,53 @@ def test_partial_view_withdraws_an_outdated_review_head(operational, monkeypatch
     assert result.operator_review is None and presentation._opening_reporting_deadline(result) is None
 
 
+def test_signed_history_only_bell_handoff_rechecks_owner_after_native_read(operational, monkeypatch):
+    from sentinel.execution import opening_display
+
+    database, owner, _ = operational
+    dsn = database.info.dsn
+    generated = BELL-timedelta(seconds=1)
+    clock = [generated]
+    monkeypatch.setattr(review_store, 'database_now', lambda _: clock[0])
+    page = healthy_history_panel(now=generated, execute_at=DUE)
+    recorder = review.Recorder(component='verifier', instance='baseline')
+    first = recorder.observe(page, dsn)
+    assert first.token
+    recorder.acknowledge(page, dsn, first.token, actor='private qualifier')
+    current = review.Recorder(component='verifier', instance='successor').observe_owned(database, page, dsn)
+    assert current.status == 'REVIEW' and 0 < current.reviewed_head < current.head
+    page = replace(page, operator_review=current)
+    context, subjects = snapshots.context(database, dsn), snapshots.subjects(database, dsn)
+    value, signature = snapshots.encode(page, context_sha256=context, subjects=subjects)
+    assert value['valid_until'] == BELL.isoformat()
+    snapshots.publish_owned(database, owner_id=owner, value=value, signature=signature,
+                            context_sha256=context, subjects=subjects, now=generated)
+    deadline = BELL+timedelta(seconds=2)
+    database.execute(f'UPDATE {snapshots.schema.OWNER} SET expires_at=%s WHERE id=1', (deadline,))
+    database.commit()
+
+    clock[0] = READ_AT
+    monkeypatch.setattr(opening_display, 'observed_at', lambda *_, **__: generated)
+    view = projection_service.read(dsn, display=True)
+    payload = serialization.public_payload(view)
+    assert payload['dashboard_health']['color'] == 'green'
+    assert payload['observation']['retained'] and not payload['observation']['strict_current']
+    assert payload['operator_review'] == {**current.model_dump(mode='json'), 'token':None}
+    assert view.observation_valid_until == deadline
+    with pytest.raises(review_store.ReviewRefused):
+        projection_service.guard_acknowledgement(database, view, dsn)
+    with pytest.raises(snapshots.SnapshotUnavailable):
+        projection_service.read(dsn)
+
+    def finishes_at_owner_expiry(*_, **__):
+        clock[0] = deadline
+        return generated
+    monkeypatch.setattr(opening_display, 'observed_at', finishes_at_owner_expiry)
+    expired = serialization.public_payload(projection_service.read(dsn, display=True))
+    assert not expired['observation']['display_current']
+    assert expired['operator_review'] is None and expired['dashboard_health']['color'] != 'green'
+
+
 @pytest.mark.parametrize('next_snapshot_published', [False, True])
 def test_consecutive_partial_responses_use_their_own_signed_clocks(
         operational, monkeypatch, tmp_path, next_snapshot_published):
@@ -203,11 +250,11 @@ def test_waiting_warning_is_bound_to_the_saved_run_and_original_evidence(tmp_pat
 def test_removed_saved_run_binding_is_detected(tmp_path, monkeypatch):
     import inspect
     import textwrap
-    source = textwrap.dedent(inspect.getsource(delivery.opening_refresh_deadline))
-    guard = 'run.trading_run.intent != plan'
+    source = textwrap.dedent(inspect.getsource(delivery._waiting_run_matches))
+    guard = 'intent.cycle_id, intent.plan_id,'
     assert source.count(guard) == 1
     namespace = dict(vars(delivery))
-    exec(source.replace(guard, 'False'), namespace)
-    monkeypatch.setattr(delivery, 'opening_refresh_deadline', namespace['opening_refresh_deadline'])
+    exec(source.replace(guard, 'plan.cycle_id, intent.plan_id,'), namespace)
+    monkeypatch.setattr(delivery, '_waiting_run_matches', namespace['_waiting_run_matches'])
     with pytest.raises(AssertionError):
         test_waiting_warning_is_bound_to_the_saved_run_and_original_evidence(tmp_path)

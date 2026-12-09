@@ -211,7 +211,7 @@ def failure(database_url, owner_id, instance, exc):
 
 def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None,
             coherent_display=False, connect=None):
-    from sentinel.panel import delivery, projection_service as producer, readiness_handoff, saved_plan, segment_disclosure, sources
+    from sentinel.panel import delivery, dispatch_start, projection_service as producer, readiness_handoff, saved_plan, segment_disclosure, sources
     started_at = datetime.now(timezone.utc)
     coordinates = {'connect': connect} if connect is not None else {}
     context,subjects,basis = producer._display_coordinates(database_url, **coordinates)
@@ -228,7 +228,7 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
         raise producer.CollectionSuperseded('composition inputs changed')
     raw = snapshots._PANEL.dump_python(panel,mode='json',warnings='error')
     snapshots._validate_panel(raw)
-    if delivery.opening_due_handoff(panel):
+    if delivery.opening_due_handoff(panel) or dispatch_start.recollect(panel, database_url=database_url):
         raise producer.CollectionSuperseded('scheduled opening handoff requires recollection')
     boundary = stable_boundary(panel, started_at=started_at)
     if datetime.now(timezone.utc) >= boundary:

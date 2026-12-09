@@ -1,7 +1,5 @@
 """The collector wakes for owned work or its independent heartbeat."""
 from datetime import datetime, timedelta, timezone
-import inspect
-import textwrap
 from types import SimpleNamespace
 from threading import Event
 
@@ -153,7 +151,7 @@ def test_only_proved_closed_account_waits_may_slow(
 
 def test_current_and_ambiguous_blocks_veto_an_established_quiet_account(conn, monkeypatch):
     from sentinel import binding
-    from sentinel.automation import store
+    from sentinel.automation import cycle_selection, store
     from sentinel.automation.model import ControlBinding
 
     monkeypatch.setenv(local_paper.MODE_ENV, local_paper.MODE)
@@ -222,23 +220,27 @@ def test_current_and_ambiguous_blocks_veto_an_established_quiet_account(conn, mo
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         assert collector._account_may_park(conn, now=now)
 
-    source = textwrap.dedent(inspect.getsource(collector._account_may_park))
-    guard = ("OR EXISTS (SELECT FROM sentinel_automation_cycle_events event\n"
-             "                              WHERE event.cycle_id=blocked.cycle_id AND event.to_state='BLOCKED'\n"
-             "                                AND event.control_generation>=control.generation)")
-    assert source.count(guard) == 1
-    definitions = dict(vars(collector))
-    exec(source.replace(guard, ''), definitions)
     with conn.transaction(force_rollback=True):
         # An adopted older cycle was blocked by the current generation. Its
         # origin and exact account still match the historical cohort.
         conn.execute("UPDATE sentinel_automation_cycle_events SET control_generation=%s "
                      "WHERE cycle_id='blocked-5'", (control.generation,))
         assert not collector._account_may_park(conn, now=now)
-        assert definitions['_account_may_park'](conn, now=now)
+        with monkeypatch.context() as mutant:
+            mutant.setattr(cycle_selection, 'BLOCKED_EVENT_SQL', 'FALSE')
+            assert collector._account_may_park(conn, now=now)
+
+    with conn.transaction(force_rollback=True):
+        conn.execute("UPDATE sentinel_automation_cycle_events SET control_generation=%s "
+                     "WHERE cycle_id='blocked-5'", (control.generation+1,))
+        assert not collector._account_may_park(conn, now=now)
+        conn.execute("UPDATE sentinel_automation_cycles SET historical_state_only=TRUE "
+                     "WHERE cycle_id='blocked-5'")
+        assert collector._account_may_park(conn, now=now)
 
     rejected = (
         "DELETE FROM sentinel_automation_cycle_events WHERE cycle_id='blocked-5'",
+        "UPDATE sentinel_automation_cycle_events SET to_state='SUPERSEDED' WHERE cycle_id='blocked-5'",
         "UPDATE sentinel_automation_cycle_events SET fence_token=fence_token+1 WHERE cycle_id='blocked-5'",
         "UPDATE sentinel_automation_cycles SET state='RETRY_WAIT' WHERE cycle_id='blocked-5'",
         "UPDATE sentinel_automation_control SET generation=generation+1",

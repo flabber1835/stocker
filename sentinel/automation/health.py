@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from sentinel.authority.verdict_timing import FRESHNESS
-from sentinel.automation import health_control, parked_wait, store
+from sentinel.automation import cycle_selection, health_control, parked_wait, store
 from sentinel.automation.model import AutomationRefused, MissingAutomationState, ProtectedDayWait
 from sentinel.execution import journal
 from sentinel.execution.identity import ALPACA_LIVE_BROKER
@@ -252,10 +252,8 @@ def read_health(conn, *, include_alert_counts=True) -> AutomationHealth:
             " 'latest_failure_at',diagnostic->'latest_failure_at',"
             " 'exception_fingerprint',diagnostic->'exception_fingerprint',"
             " 'terminal_reason',diagnostic->'terminal_reason') AS diagnostic"
-            " FROM sentinel_automation_cycles cycle WHERE cycle.control_generation=c.generation"
-            " OR EXISTS (SELECT 1 FROM sentinel_automation_cycle_events e"
-            " WHERE e.cycle_id=cycle.cycle_id AND e.control_generation=c.generation)"
-            " ORDER BY decision_session DESC,created_at DESC LIMIT 1) x ON TRUE"
+            " FROM sentinel_automation_cycles cycle WHERE cycle.cycle_id=("
+            f"{cycle_selection.LATEST_ID_SQL.format(generation='c.generation')})) x ON TRUE"
             " LEFT JOIN sentinel_execution_authority_state a ON a.id=1"
             " LEFT JOIN sentinel_signed_execution_certificates certificate"
             " ON certificate.certificate_sha256=a.active_certificate_sha256"

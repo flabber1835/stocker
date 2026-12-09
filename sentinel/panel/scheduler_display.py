@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from sentinel.authority.verdict_timing import FRESHNESS
-from sentinel.automation import parked_wait
+from sentinel.automation import cycle_selection, parked_wait
 from sentinel.execution.states import IN_FLIGHT
 from sentinel.panel import display_dependencies, model
 
@@ -90,10 +90,7 @@ _READ_PROGRESS = f"""
           AND i.next_wake_at>=i.heartbeat_at-%(progress_age)s
           AND i.next_wake_at<LEAST(l.expires_at,i.heartbeat_at+%(progress_age)s)
           AND NOT EXISTS (SELECT FROM public.sentinel_commands WHERE state IN ({_UNRESOLVED})) END
-      AND (NOT %(discovery)s OR NOT EXISTS (SELECT FROM public.sentinel_automation_cycles x
-          WHERE x.control_generation=c.generation OR EXISTS (
-              SELECT 1 FROM public.sentinel_automation_cycle_events e
-              WHERE e.cycle_id=x.cycle_id AND e.control_generation=c.generation)))
+      AND (NOT %(discovery)s OR NOT {cycle_selection.HAS_CYCLE_SQL})
 """
 
 
