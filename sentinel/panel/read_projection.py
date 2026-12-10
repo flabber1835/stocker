@@ -131,7 +131,7 @@ def _subject_for_revision(conn, database_url, scope, row, *, facts=None):
     if scope == 'SHADOW':
         # Plan/rollout are projected fresh by the consumer. Include every
         # non-PAPER cursor, including unknown namespaces, without decoding state.
-        inventory = (partial(_shadow_inventory_digest, conn)
+        inventory = (partial(_current_shadow_inventory_digest, conn)
                      if isinstance(conn, psycopg.Connection) else _shadow_inventory(conn))
         return _shadow_subject(database_url, row,
             (physical,installation,epoch,environment), inventory)
@@ -206,6 +206,52 @@ def _shadow_inventory(conn):
     if len(cursors) > 10000 or len(publications) > 10000:
         raise ValueError('shadow content inventory exceeds bound')
     return [relation, cursors, publications]
+
+
+# Retain one exact inventory per process. Replacing this immutable pair is
+# atomic. Independent readers may compute the same digest without sharing a
+# database transaction or a mutable result.
+_retained_shadow_inventory = None
+
+
+def _current_shadow_inventory_digest(conn, prefix, suffix):
+    global _retained_shadow_inventory
+    # This is a physical row-version observation, not a revision counter.
+    # It detects changes even when another writer bypasses ordinary triggers.
+    marker = conn.execute("""
+        SELECT pg_catalog.pg_postmaster_start_time(), current_user, session_user,
+               pg_catalog.current_setting('client_encoding'),
+               pg_catalog.current_setting('session_replication_role'),
+               floor(pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text::numeric/4294967296),
+               a.oid, pg_catalog.pg_relation_filenode(a.oid),
+               b.oid, pg_catalog.pg_relation_filenode(b.oid),
+               ARRAY(SELECT ROW(s.tableoid,s.xmin,s.ctid)::text FROM sentinel_processed_sessions s
+                     WHERE s.cursor_name<>ALL(%s) AND NOT (s.cursor_name LIKE ANY(%s))
+                     ORDER BY s.cursor_name LIMIT 10001),
+               ARRAY(SELECT ROW(p.tableoid,p.xmin,p.ctid)::text FROM sentinel_corpus_publications p
+                     ORDER BY p.version LIMIT 10001),
+               pg_catalog.current_setting('DateStyle')
+        FROM pg_catalog.pg_class a, pg_catalog.pg_class b
+        WHERE a.oid='sentinel_processed_sessions'::regclass
+          AND b.oid='sentinel_corpus_publications'::regclass
+          AND a.relkind='r' AND b.relkind='r'
+          AND a.relpersistence='p' AND b.relpersistence='p'
+          AND NOT (a.relrowsecurity OR b.relrowsecurity)
+          AND pg_catalog.current_schemas(true)=ARRAY['pg_catalog','public']::name[]
+          AND pg_catalog.current_setting('transaction_isolation') IN ('repeatable read','serializable')
+          AND pg_catalog.current_setting('transaction_read_only')='on'
+          AND pg_catalog.pg_current_xact_id_if_assigned() IS NULL
+        """, _shadow_cursor_filter()).fetchone()
+    if (marker is None or marker[7] is None or marker[9] is None
+            or len(marker[10]) > 10000 or len(marker[11]) > 10000):
+        return _shadow_inventory_digest(conn, prefix, suffix)
+    key = (*marker[:10], tuple(marker[10]), tuple(marker[11]), marker[12], prefix, suffix)
+    previous = _retained_shadow_inventory
+    if previous is not None and previous[0] == key:
+        return previous[1]
+    digest = _shadow_inventory_digest(conn, prefix, suffix)
+    _retained_shadow_inventory = key, digest
+    return digest
 
 
 def _shadow_inventory_digest(conn, prefix, suffix):
@@ -380,7 +426,7 @@ def scheduled_paper_observation(rows, *, now):
 
 
 def rebase_completed_paper(conn, database_url, stored, *, now, facts=None,
-                           current_basis=None):
+                           current_basis=None, owner_check=False):
     """Revalidate a finished read across one positively proved valuation append."""
     from sentinel.panel import display_dependencies
     value, signature = stored
@@ -394,6 +440,9 @@ def rebase_completed_paper(conn, database_url, stored, *, now, facts=None,
         return None
     if not reusable_paper_outcome(rows, now=now):
         return None
+    if (owner_check and current_basis is None
+            and subject(conn, database_url, 'PAPER') == value['subject_sha256']):
+        return value, rows
     current = (display_dependencies.capture(conn, database_url, facts=facts, dashboard=False)
                if current_basis is None else display_dependencies.valuation_basis(current_basis))
     if current['native']['PAPER'] == value['subject_sha256']:

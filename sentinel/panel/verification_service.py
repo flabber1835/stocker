@@ -382,7 +382,8 @@ def _renew_completed_paper_subject(conn, reader, database_url, owner_id, previou
             return False
         with conn.transaction():
             conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-            advanced = read_projection.rebase_completed_paper(conn, database_url, prior, now=now)
+            advanced = read_projection.rebase_completed_paper(
+                conn, database_url, prior, now=now, owner_check=True)
             if advanced is None:
                 return False
             value, _ = advanced
@@ -685,7 +686,7 @@ def run(*, stopped=None):
         _run_owned_loop(conn, readers, database_url, owner_id, previous, stopped, deadline,
                         on_first_refresh=publisher.start, wakeup=wakeup,
                         on_owner_deadline=lambda value: owner.update(deadline=value),
-                        on_publication=publisher.request_refresh)
+                        on_publication=publisher.request_inputs_refresh)
     finally:
         owner['active'] = False
         stopped.set()

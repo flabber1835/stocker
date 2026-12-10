@@ -260,6 +260,27 @@ def bell_handoff(conn, panel, *, expired_at, now):
                                    and broker.as_of <= observed <= now) else None
 
 
+def close_tick_refresh_deadline(previous, panel, *, expired_at, owner_expiry, now):
+    """Describe the exact signed close boundary while its successor is composed."""
+    from sentinel.feed import calendar
+    from sentinel.panel.operational_snapshot import MAX_SECONDS
+    from sentinel.panel.presentation import dashboard_health
+
+    if (not previous.local_paper_mode or previous.is_live_trading or not panel.observation_retained
+            or owner_expiry is None or panel.source_errors
+            or set(panel.observation_changed_scopes) - {'PAPER'}
+            or any(row.status in {model.FAIL, model.UNKNOWN} and row_current(panel, row)
+                   for row in panel.rows)):
+        return None
+    session = calendar.latest_closed_session(now)
+    closed = calendar.session_window(session)[1]
+    deadline = min(owner_expiry, previous.now + timedelta(seconds=MAX_SECONDS))
+    if (closed != expired_at or not previous.now < closed <= now < deadline
+            or dashboard_health(previous)['color'] != 'green'):
+        return None
+    return deadline
+
+
 def closing_refresh_deadline(panel):
     """Bound partial close delivery to already proved operational progress."""
     from sentinel.feed import calendar
@@ -269,11 +290,14 @@ def closing_refresh_deadline(panel):
     generated, until = panel.observation_generated_at, panel.observation_valid_until
     review = panel.operator_review
     changed = set(panel.observation_changed_scopes)
-    if (not panel.local_paper_mode or panel.source_errors
+    if (not panel.local_paper_mode or panel.is_live_trading or panel.source_errors
             or changed - {'SHADOW', 'PAPER'} or generated is None or until is None
             or review is None or review.status not in {'CLEAN', 'REVIEW'}):
         return None
     now = panel.now
+    tick = panel.close_tick_refresh_until
+    if tick is not None and now < min(until, tick):
+        return min(until, tick)
     boundary = min(until, generated + timedelta(seconds=MAX_SECONDS))
     if not generated <= now < boundary or not _fresh_worker(panel, 'shadow_worker'):
         return None

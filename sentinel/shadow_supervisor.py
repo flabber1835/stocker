@@ -62,7 +62,7 @@ RETENTION_CHILD_SECONDS = 7.0
 RETENTION_REAP_SECONDS = 2.0
 RETENTION_SPACING_SECONDS = 30.0
 _UNCHANGED_PROOF_SECONDS = 600
-_QUIET_MAINTENANCE_SECONDS = 3600
+_QUIET_MAINTENANCE_SECONDS = 4 * 3600
 _IDLE_HEARTBEAT_SECONDS = 12.0
 _BACKUP_WAIT_HEARTBEAT_SECONDS = 3.0
 
@@ -82,17 +82,17 @@ class _UnchangedSchedule:
         return 0 <= age < _UNCHANGED_PROOF_SECONDS and self.started <= time.monotonic() < self.deadline
 
 
-def _scheduling_subject(config):
+def _scheduling_subject(config, before_run):
     from sentinel import shadow_health_projection
     if _latch_exists():
         return None
     return shadow_health_projection.scheduling_subject(config,
-        LATCH_FILE.with_name('shadow-health-projection.json'))
+        LATCH_FILE.with_name('shadow-health-projection.json'), before_run=before_run)
 
 
-def _observe_schedule(config, stopping):
+def _observe_schedule(config, stopping, *, before_run=False):
     try:
-        return supervisor_io.run(_scheduling_subject, config, timeout=2, cancelled=stopping)
+        return supervisor_io.run(_scheduling_subject, config, before_run, timeout=2, cancelled=stopping)
     except (ValueError, OSError, RuntimeError, TimeoutError):
         # Optional idle observation cannot conceal a real worker refusal.
         return None
@@ -135,7 +135,7 @@ def _source_retry_deadline(config, worker_started_at, stopping):
 
 
 def _earned_schedule(before, measured, *, started, started_at):
-    if before is None or measured is None or before[0] != measured[0]:
+    if before is None or measured is None or before[0] != measured[0] or measured[2] is None:
         return None
     verdict = measured[1]
     if (verdict is None or verdict == before[1] or not verdict[2]
@@ -894,7 +894,7 @@ def _run_owned(owner_fd) -> int:
                 heartbeat.reader = reader
                 heartbeat()
             operational = getattr(config, 'operational_source_only', False)
-            before = _observe_schedule(config, lambda: stopping) if operational else None
+            before = _observe_schedule(config, lambda: stopping, before_run=True) if operational else None
             if stopping:
                 break
             arm_started = diagnostic_clock()

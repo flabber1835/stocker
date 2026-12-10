@@ -1,5 +1,9 @@
 # Sentinel current operating contract
 
+The [December 9 close follow-up](dec09-close-followup.md) records the
+bounded closing refresh, close verification review and cycle generation
+lookup repairs for the backed local PAPER successor.
+
 The December 9 opening investigation covers the [dashboard at the bell](dec09-opening-display.md),
 [broker evidence at dispatch](dec09-dispatch-evidence.md) and
 [idle cycle reads](dec09-cycle-reads.md). The backed local PAPER successor uses

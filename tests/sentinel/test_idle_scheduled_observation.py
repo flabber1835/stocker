@@ -18,6 +18,36 @@ def scheduled_row(alignment='SCHEDULED_WITH_HISTORY', *, now=None):
         scheduled_until=now+timedelta(minutes=2), detail='Private immutable historical warning'), as_of=now)
 
 
+def test_parked_owner_retains_exact_receipt_without_loading_account_basis(operational, monkeypatch):
+    from sentinel.panel import display_dependencies
+
+    connection, owner, _ = operational
+    observed = datetime.now(timezone.utc)
+    account(connection, observed_at=observed)
+    row = scheduled_row(now=observed)
+    reader = authority_reader.Reader(expected_keys=read_projection.PAPER_KEYS)
+    reader.configuration = read_projection.subject_for(connection.info.dsn, True)
+    reader.completed = ([row], [], observed)
+    previous = {}
+    verification_service._refresh_readers(connection, {'PAPER': reader}, connection.info.dsn,
+        owner, previous, Event(), time.monotonic()+5)
+    receipt = previous['PAPER']
+
+    with monkeypatch.context() as guard:
+        guard.setattr(display_dependencies, 'capture', lambda *a, **k: pytest.fail('loaded changed basis'))
+        assert verification_service._renew_completed_paper_subject(
+            connection, reader, connection.info.dsn, owner, previous, time.monotonic()+5)
+    assert previous['PAPER'] is receipt
+
+    account(connection, equity='103')
+    assert verification_service._renew_completed_paper_subject(
+        connection, reader, connection.info.dsn, owner, previous, time.monotonic()+5)
+    rebound = previous['PAPER'][0]
+    assert rebound['subject_sha256'] != receipt[0]['subject_sha256']
+    assert (rebound['observed_at'], rebound['valid_until']) == (
+        receipt[0]['observed_at'], receipt[0]['valid_until'])
+
+
 @pytest.mark.parametrize('alignment', ['SCHEDULED', 'SCHEDULED_WITH_HISTORY'])
 def test_scheduled_valuation_rebind_preserves_warning_and_original_clocks(operational, alignment):
     connection, owner, _ = operational

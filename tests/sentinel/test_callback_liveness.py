@@ -24,6 +24,19 @@ from tests.sentinel.test_automation_store import conn, pg, cycle_spec, enable
 from tests.sentinel.test_autonomous_deploy import deploy
 
 
+def test_watchdog_reduces_only_proved_parked_database_reads():
+    snapshot = supervisor.InstanceSnapshot('PARKED', 3, parked_remaining_seconds=100)
+    assert supervisor._snapshot_delay(snapshot, poll=2, callback_deadline=900) == 10
+    assert supervisor._snapshot_delay(snapshot._replace(parked_remaining_seconds=5),
+                                      poll=2, callback_deadline=900) == 4
+    assert supervisor._snapshot_delay(snapshot._replace(heartbeat_age_seconds=34),
+                                      poll=2, callback_deadline=900) == 3
+    assert supervisor._snapshot_delay(snapshot._replace(state='EXECUTE_CALLBACK'),
+                                      poll=2, callback_deadline=900) == 2
+    assert supervisor._snapshot_delay(snapshot._replace(parked_remaining_seconds=None),
+                                      poll=2, callback_deadline=900) == 2
+
+
 def authority(conn, cfg):
     """Health-only test authority rows; no signature/transport admission claim."""
     control = enable(conn, cfg)

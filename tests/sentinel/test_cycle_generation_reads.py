@@ -111,3 +111,30 @@ def test_block_checks_probe_only_blocked_parents_and_preserve_generation_rules(h
     assert store.blocked_cycle_for_generation(conn, control_generation=5).cycle_id == 'cycle-99'
     conn.execute("UPDATE sentinel_automation_cycles SET state='SUPERSEDED' WHERE cycle_id='cycle-99'")
     assert store.blocked_cycle_for_generation(conn, control_generation=5) is None
+
+
+def test_negative_generation_presence_uses_quiescent_generation_index(history):
+    from sentinel import operational_schema
+    from sentinel.automation import generation_index
+
+    conn = history
+    statement = ('SELECT ' + cycle_selection.HAS_CYCLE_SQL +
+                 ' FROM (VALUES(%s::bigint)) AS c(generation)')
+
+    def active_scans():
+        raw = conn.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+statement, (362,)).fetchone()[0]
+        return [scan for scan in event_scans(raw[0]['Plan']) if scan['Actual Loops']]
+
+    assert conn.execute(statement, (362,)).fetchone() == (False,)
+    assert any(scan['Node Type'] == 'Seq Scan' for scan in active_scans())
+    conn.rollback()
+    receipt = operational_schema.install_quiescent(conn)
+    assert operational_schema.install_quiescent(conn) == receipt
+    assert generation_index.require_schema(conn)
+    scans = active_scans()
+    assert scans and all(scan['Index Name'] == generation_index.INDEX and
+                         scan.get('Rows Removed by Filter', 0) == 0 for scan in scans)
+    assert conn.execute(statement, (362,)).fetchone() == (False,)
+    conn.execute("""INSERT INTO sentinel_automation_cycle_events
+        (cycle_id,to_state,control_generation,fence_token) VALUES('cycle-99','WAITING_OPEN',362,1)""")
+    assert conn.execute(statement, (362,)).fetchone() == (True,)

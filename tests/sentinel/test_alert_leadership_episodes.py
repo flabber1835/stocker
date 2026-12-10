@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sentinel import alert_service
+from sentinel import alert_service, alert_wake
 from sentinel.automation import outbox
 from sentinel.automation.health import AutomationHealth
 from sentinel.automation.model import AckState, AlertState, AutomationRefused, DispatchResult
@@ -40,6 +40,19 @@ def _green(**updates):
         operational_ready=True, policy_state="LEADER_ACTIVE", leader_active=True,
         service_heartbeat_fresh=True, leader_holder="current-worker",
         fencing_token=13).model_copy(update=updates)
+
+
+def test_only_parked_alert_observation_slows_an_empty_queue():
+    now = datetime.now(timezone.utc)
+    pulse = alert_wake.Pulse(now, False, 7, 'current-worker', 13, 'WAITING_OPEN', True, ('native',))
+    health = _green(database_now=now, latest_cycle_state='WAITING_OPEN')
+    active = alert_wake.quiet_observation(pulse, pulse, health=health, started_at=20, poll=1.5)
+    assert active.next_delay(now=21, poll=1.5) == 1.5
+    parked = alert_wake.quiet_observation(pulse, pulse,
+        health=health.model_copy(update={'policy_state': 'PARKED'}), started_at=20, poll=1.5)
+    assert parked.next_delay(now=21, poll=1.5) == 7
+    assert parked.next_delay(now=27.5, poll=1.5) == .5
+    assert not parked.still_quiet(None, now=21)
 
 
 def _observe(connection, health, **kwargs):

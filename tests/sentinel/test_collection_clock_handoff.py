@@ -173,10 +173,10 @@ def test_final_publication_still_refuses_an_original_clock_crossing(operational,
 
 def test_collection_start_omission_has_an_executed_falsifier(operational,monkeypatch):
     source = inspect.getsource(composition.collect)
-    needle = 'stable_boundary(panel, started_at=started_at)'
+    needle = 'stable_boundary(panel, started_at=started_at, parked=parked)'
     assert source.count(needle) == 1
     scope = {}
-    exec(source.replace(needle,'stable_boundary(panel)'),vars(composition),scope)
+    exec(source.replace(needle,'stable_boundary(panel, parked=parked)'),vars(composition),scope)
     monkeypatch.setattr(composition,'collect',scope['collect'])
     with pytest.raises((AssertionError,pytest.fail.Exception)):
         test_close_crossed_during_collection_never_becomes_signed_incident(operational,monkeypatch)

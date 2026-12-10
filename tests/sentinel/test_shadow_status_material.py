@@ -134,6 +134,25 @@ def test_no_cursor_namespace_can_hide_changed_foreign_lineage(conn, checkpoint):
     assert len(calls) == 2
 
 
+def test_paper_churn_reuses_material_until_a_row_contains_lineage(conn, checkpoint):
+    calls = []
+    assert check(conn.info.dsn, checkpoint, calls) == {'value': 1}
+    conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
+                 "VALUES ('broker-observation:v4:private','2031-04-21','{\"cash\":1}')")
+    conn.commit()
+    assert check(conn.info.dsn, checkpoint, calls) == {'value': 1}
+    conn.execute("UPDATE sentinel_processed_sessions SET state='{\"cash\":2}' "
+                 "WHERE cursor_name='broker-observation:v4:private'")
+    conn.commit()
+    assert check(conn.info.dsn, checkpoint, calls) == {'value': 1}
+    assert len(calls) == 1
+    conn.execute("UPDATE sentinel_processed_sessions SET state='{\"strategy_identity\":{}}' "
+                 "WHERE cursor_name='broker-observation:v4:private'")
+    conn.commit()
+    assert check(conn.info.dsn, checkpoint, calls) == {'value': 1}
+    assert len(calls) == 2
+
+
 def test_assigned_and_write_transactions_cannot_reuse_or_seed(conn, checkpoint):
     calls = []
     for _ in range(2):
@@ -190,8 +209,9 @@ def prior_epoch_case(monkeypatch):
         @contextmanager
         def cursor(self, *, name):
             class Rows:
-                def execute(self, sql):
-                    assert 'ORDER BY cursor_name' in sql and 'LIMIT' not in sql
+                def execute(self, sql, params):
+                    assert 'ORDER BY cursor_name LIMIT 10001' in sql
+                    assert 'broker-observation:v4:%' in params[1]
                 def __iter__(self):
                     return iter([('rolling-checkpoint','2031-04-21',1,'100','(0,1)')])
             yield Rows()

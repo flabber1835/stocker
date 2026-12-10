@@ -126,14 +126,14 @@ def source_boundaries(row, *, at):
     return tuple(stamp for stamp in stamps if stamp is not None)
 
 
-def original_boundary(panel):
+def original_boundary(panel, *, maximum_seconds=MAX_SECONDS):
     """Bound collection without renewing any underlying evidence deadline.
 
     An already expired row remains an observed negative fact. A future boundary
     can change its effective verdict and must end this snapshot first.
     """
     from sentinel.panel.presentation import dashboard_health
-    bounds = [panel.now + timedelta(seconds=MAX_SECONDS)]
+    bounds = [panel.now + timedelta(seconds=maximum_seconds)]
     for row in panel.rows:
         bounds.extend(stamp for stamp in source_boundaries(row, at=panel.now) if stamp > panel.now)
     health_boundary = dashboard_health(panel).get('valid_until')
@@ -145,9 +145,8 @@ def original_boundary(panel):
 
 
 def _validate_panel(raw):
-    producer_fields = {item.name for item in fields(model.Panel)} - {'activation_fee_wait'}
-    _require(isinstance(raw, dict) and set(raw) in (producer_fields,
-             producer_fields | {'activation_fee_wait'}),
+    producer_fields = {item.name for item in fields(model.Panel)} - {'activation_fee_wait', 'close_tick_refresh_until'}
+    _require(isinstance(raw, dict) and set(raw) - {'activation_fee_wait', 'close_tick_refresh_until'} == producer_fields,
              'SNAPSHOT_PANEL_SHAPE_INVALID')
     rows = raw.get('rows')
     _require(isinstance(rows, list) and len(rows) <= 128, 'SNAPSHOT_ROWS_INVALID')
@@ -171,6 +170,7 @@ def _validate_panel(raw):
              and raw.get('observation_generated_at') is None
              and raw.get('observation_display_current') is None
              and raw.get('observation_display_keys') == []
+             and raw.get('close_tick_refresh_until') is None
              and raw.get('activation_fee_wait') is None,
              'SNAPSHOT_CONSUMER_STATE_REFUSED')
     expected = {item.name for item in fields(model.Row)}
@@ -254,11 +254,12 @@ def _require_stable_display(panel, expiry, stable):
              and expiry < stable <= stable_display_boundary(panel), 'SNAPSHOT_STABLE_DISPLAY_INVALID')
 
 
-def encode(panel, *, context_sha256, subjects, valid_until=None, stable_display_until=None):
+def _envelope(panel, *, context_sha256, subjects, valid_until, stable_display_until):
     _require(_digest(context_sha256) and _subjects(subjects), 'SNAPSHOT_SCOPE_INVALID')
     _require(_utc(panel.now), 'SNAPSHOT_PANEL_CLOCK_INVALID')
     try:
-        raw = _PANEL.dump_python(panel, mode='json', warnings='error', exclude={'activation_fee_wait'})
+        raw = _PANEL.dump_python(panel, mode='json', warnings='error',
+                                 exclude={'activation_fee_wait', 'close_tick_refresh_until'})
     except (ValueError, TypeError, OverflowError):
         raise SnapshotUnavailable('SNAPSHOT_PANEL_INVALID') from None
     panel = _validate_panel(raw)
@@ -275,8 +276,33 @@ def encode(panel, *, context_sha256, subjects, valid_until=None, stable_display_
     if stable_display_until is not None:
         _require_stable_display(panel, expiry, stable_display_until)
         value['stable_display_until'] = stable_display_until.isoformat()
+    return value, expiry
+
+
+def encode(panel, *, context_sha256, subjects, valid_until=None, stable_display_until=None):
+    value, _ = _envelope(panel, context_sha256=context_sha256, subjects=subjects,
+                         valid_until=valid_until, stable_display_until=stable_display_until)
     encoded = _canonical(value)
     return value, review_store.signature_canonical(encoded, purpose=PURPOSE)
+
+
+def _prepare_owned(panel, *, context_sha256, subjects, valid_until, stable_display_until):
+    """Prepare the local producer's snapshot and defer signing until it needs a write."""
+    value, expiry = _envelope(panel, context_sha256=context_sha256, subjects=subjects,
+                              valid_until=valid_until, stable_display_until=stable_display_until)
+    generated = panel.now
+
+    def publish(conn, *, owner_id, now):
+        _require(_utc(now) and generated <= now < expiry
+                 and timedelta(0) < expiry-generated <= timedelta(seconds=MAX_SECONDS),
+                 'SNAPSHOT_EXPIRED_OR_CLOCK_INVALID')
+        encoded = _canonical(value)
+        signed = review_store.signature_canonical(encoded, purpose=PURPOSE)
+        _write_owned(conn, owner_id=owner_id, context_sha256=context_sha256,
+                     generated=generated, expiry=expiry, body=Jsonb(encoded, dumps=lambda raw: raw),
+                     signature=signed)
+
+    return value, expiry, publish
 
 
 def decode(value, signature, *, context_sha256, now):
@@ -344,6 +370,12 @@ def publish_owned(conn, *, owner_id, value, signature, context_sha256, subjects,
     """Fence and publish in the caller's transaction, never commit either half."""
     current = decode(value, signature, context_sha256=context_sha256, now=now)
     _require(_subjects(subjects) and current.subjects == subjects, 'SNAPSHOT_SUBJECT_CHANGED')
+    _write_owned(conn, owner_id=owner_id, context_sha256=context_sha256,
+                 generated=current.generated_at, expiry=current.valid_until, body=Jsonb(value),
+                 signature=signature)
+
+
+def _write_owned(conn, *, owner_id, context_sha256, generated, expiry, body, signature):
     owner = conn.execute(f'SELECT owner_id FROM {schema.OWNER} WHERE id=1 AND owner_id=%s '
         'AND expires_at>clock_timestamp() FOR UPDATE', (owner_id,)).fetchone()
     _require(owner is not None, 'SNAPSHOT_OWNER_LOST')
@@ -356,4 +388,4 @@ def publish_owned(conn, *, owner_id, value, signature, context_sha256, subjects,
         f'{schema.RECEIPTS}.valid_until,{schema.RECEIPTS}.envelope,{schema.RECEIPTS}.signature) '
         'IS DISTINCT FROM (EXCLUDED.subject_sha256,EXCLUDED.observed_at,'
         'EXCLUDED.valid_until,EXCLUDED.envelope,EXCLUDED.signature)',
-        (SCOPE, context_sha256, current.generated_at, current.valid_until, Jsonb(value), signature))
+        (SCOPE, context_sha256, generated, expiry, body, signature))

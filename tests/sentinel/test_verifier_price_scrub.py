@@ -1,5 +1,5 @@
 """Exercise the verifier-only byte scrub through ordinary published readiness."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from psycopg import sql
@@ -66,6 +66,23 @@ def test_periodic_scrub_and_invalidation(conn, published, monkeypatch):
     with pytest.raises(rolling_store.SnapshotStorageRefused, match='content differs'):
         read()
     assert len(scans) == 8
+
+
+def test_closed_market_scrub_reuse_keeps_original_boundaries(monkeypatch):
+    from sentinel import local_paper
+
+    monkeypatch.setattr(local_paper, 'enabled', lambda: True)
+    def clock(instant):
+        stamp = datetime.fromisoformat(instant).astimezone(timezone.utc).timestamp()
+        return stamp, stamp
+
+    scrubbed = clock('2026-12-10T05:00:00+00:00')
+    assert price_scrub._may_reuse_scrub(scrubbed, clock('2026-12-10T05:20:00+00:00'))
+    assert not price_scrub._may_reuse_scrub(scrubbed, clock('2026-12-10T05:30:00+00:00'))
+    assert not price_scrub._may_reuse_scrub(scrubbed, clock('2026-12-10T04:59:59+00:00'))
+    prior = clock('2026-12-10T14:15:00+00:00')
+    assert price_scrub._may_reuse_scrub(prior, clock('2026-12-10T14:19:00+00:00'))
+    assert not price_scrub._may_reuse_scrub(prior, clock('2026-12-10T14:20:00+00:00'))
 
 
 def test_scrub_reads_the_actual_bytes_and_all_sessions(conn, published, monkeypatch):

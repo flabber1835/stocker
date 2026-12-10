@@ -7,6 +7,174 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 9 follow-up on the traced quiet floor and renewal bursts
+
+This backed local PAPER successor starts from the verified running release.
+The owner permits omission of memory-blocked backup and restore tests for this
+roll. Routine backups, WAL archiving, media checks, and PAPER trading guards
+remain part of the operating system.
+
+A SHADOW display inventory reuse check compares exact physical relation and
+tuple versions for the cursor and publication rows that enter the existing
+fingerprint, under one clean read-only repeatable snapshot. Use the original
+row limits and predicates, preserve the exact digest bytes, and retain the
+physical database, role, installed schema, transaction-ID epoch and
+configuration identity. Unrelated commits and new connections may reuse a
+matching inventory in the same process. Unsupported conditions, changed
+inputs and exceeded limits use the ordinary canonical computation.
+
+For the financial verifier's existing signed price slot, retain the original
+full decode timestamp separately from the last complete byte scrub. A proved
+identical current block and source witness can reuse that scrub for at most
+30 minutes while the exchange is closed and at least ten minutes before its
+next open. Verify bytes again when either clock, the witness, or the market
+boundary requires it. Only a successful scrub can refresh its timestamp.
+Preserve the existing complete decode deadline, hard child deadlines, and all
+other verification work. The PAPER verifier's ordinary evidence schedule is
+independent of this SHADOW price optimization.
+
+Perform the database user's ID resolution, two write probes and two durable
+target marker checks in one isolated pinned PostgreSQL helper. Use the
+database user for WAL and container root for base data, and preserve marker
+verification, write refusals and explicit provisioning. The status check
+continues to reobserve the actual target, including after remount. A routine
+pass keeps its existing lock, archive proof and ordinary publication cadence.
+
+Reduce steady Docker launch frequency for the five already bounded
+automation-profile application health commands from 45 to 90 seconds, with
+the original startup cadence, deadlines, health commands and retry counts.
+The independent service watchdogs and trading or alert deadlines keep their
+own clocks. The installed PostgreSQL checker keeps its 20-second cadence.
+
+A separately recorded local primary health cutover can extend a completed
+application predecessor only when both immutable operation receipts agree
+on the exact application image, durable system, original and new container
+identity, and unchanged volume, command and prepared PAPER state. Pin each
+record's bytes, observe the new primary through the existing backed
+preflight, and retain the original receipts. This step does not create a
+replacement financial activation.
+
+## December 9 follow-up from the installed PAPER trace
+
+Use the native PostgreSQL 16 readiness executable from the pinned image. Check
+the same local TCP endpoint and user every 20 seconds in steady operation. Keep
+five-second probes during a 30-second startup period and allow five consecutive
+steady failures, for the existing nominal 100-second failure budget. The repository candidate configures both Compose paths. The installed primary
+selects this policy through a separate qualified maintenance operation.
+
+Share an exact SHADOW display subject within the same PostgreSQL visibility
+snapshot. Read a small native witness before reuse. Require a clean read-only
+repeatable snapshot, the same connection, role and database incarnation,
+physical cursor/publication relation identities, and identical subject inputs.
+An unsupported witness or changed snapshot uses the ordinary full inventory.
+This is a display optimization. It does not renew a financial receipt, skip its
+authentication, or authorize trading.
+
+When the dashboard's composition is in a proved scheduled wait, sample its
+committed input coordinates before repeating the full collection. Allow at most
+60 seconds for a successful parked composition, still bounded by all the
+original source, owner and market deadlines. Sample changes at most eight seconds
+apart and wake on committed verification changes. Missing or changed coordinates,
+clock reversal or the renewal reserve require the ordinary collection. Continue
+the independent fast publisher's current checks and read-time validation.
+
+Separate the SHADOW worker's native scheduling inputs from its prior health
+receipt. Read the input witness before the full worker, including for a cold
+start with no previous receipt. After a successful run, require the same input
+witness, a newly written positive readiness record within that run, and a
+current authenticated projection. Retain the exact projection and readiness
+identities when resampling. A still-current previous-close projection may
+defer ordinary full rechecks for up to four hours, with metadata checks at the
+existing poll interval. The original projection expiry, ten-minute pre-open
+boundary, and next scheduled acquisition still take precedence. Changes,
+refusal, clock reversal, missing
+readiness or unverifiable inputs return to the full worker. No new evidence
+timestamp or financial authority is created by a scheduling sample.
+
+Qualify ready and unavailable native probe results, inventory reuse across
+unchanged snapshots and refusal after mutations or relation replacement, and
+composition reuse, input changes and deadlines. Exercise cold SHADOW admission
+and changed-input, pre-open and periodic boundaries with omission falsifiers.
+
+## December 9 parked wakeups
+
+In backed local PAPER, let a healthy scheduled dashboard composition live
+for up to 60 seconds, bounded by every existing source deadline and owner
+expiry. Compare small native versions of financial inputs, verification
+receipts, account and backup evidence, alert health and the database before
+deciding whether to collect again. Check for changes within eight seconds,
+wake on committed verification changes, and reserve nine seconds for the
+deadline fallback. Require matching versions across the original collection
+before retaining it. Treat an unavailable observation as a request to collect.
+A reused composition does not rewrite its clocks, receipt, or publication.
+Its worker returns a separate unchanged result with the existing expiry.
+Validate that result and the parked watch hint on both sides of the worker
+connection before consuming either in the scheduler.
+Authenticate a successful long composition within the parked ceiling, then
+require its original source boundary and scheduled wait evidence again at
+the consumer. A failure record keeps the ordinary 30-second ceiling.
+The signed dashboard itself keeps its existing 30-second limit, ownership,
+source verification, and market-boundary checks.
+
+After a positive observation of released, parked trading authority and an
+empty alert queue, wait up to eight seconds before checking the queue again.
+Keep the existing sooner health deadline and normal delay when the state is
+active or uncertain. Ready delivery and retry use the existing claim and
+eligibility checks. A newly committed alert can wait for the next parked check.
+
+Read a positively parked trading worker's database progress up to every ten
+seconds. Reserve time before its scheduled wake and heartbeat expiry. Keep
+the normal rate when active or uncertain, and count loss of observation from
+the last checked parked state if a longer sleep preceded the failure. Retain
+the configured callback deadlines. The supervised health reader continues
+to take fresh observations on request.
+
+Use the already qualified 20-second PostgreSQL probe for the separate
+primary cutover when the current exact-image private restore is admitted
+and passes. Keep backup verification, archiving and all trading boundaries.
+
+## December 9 steady PostgreSQL and dashboard work
+
+Qualify the same local TCP readiness probe on an isolated instance of the
+installed PostgreSQL image. Invoke the bundled PostgreSQL 16 `pg_isready`
+binary directly against `127.0.0.1` as the `sentinel` role, with a
+five-second timeout. Compare the original five-second timer with a
+20-second steady timer, five-second startup probes, a 30-second startup
+period, and five retries. Use the [optional Compose override](docker-compose.sentinel-postgres-idle-probe.yml)
+only for the separately qualified primary maintenance operation. Require actual restart
+and recovery observations, including how long readiness takes to return.
+
+The dashboard producer prepares and validates the exact new snapshot once.
+Retain its original validity boundary and existing composition, owner and
+revision fences. If the previous immutable receipt can still be retained,
+skip encoding and signing a replacement. Otherwise publish the prepared
+canonical bytes with the original signature and commit checks. An
+independently received snapshot still goes through full authentication and
+validation. Keep the final render check and its atomic review rollback.
+Compare the new and original public envelopes, clocks, and signed bytes in
+the installed publishing path, and measure the cost of a repeated refresh.
+
+## December 9 parked verification costs
+
+The installed close release's parked trace recorded two PAPER and two SHADOW
+checks. Verification windows contained 76% of the verifier's CPU, and the
+guest averaged 0.86% outside those windows. Ordinary PAPER records can change
+while the SHADOW content subject stays fixed. Reuse the verifier's existing
+bounded private checkpoint material across those changes by excluding only
+the canonical PAPER namespaces that do not satisfy the foreign-lineage
+predicate. Use the predicate from the canonical checkpoint reader, retain
+unknown and lineage-shaped rows, and keep the pin, native versions, original
+scrub deadline and fresh source checks. Overflow takes the canonical load.
+
+The parked owner may retain its already authenticated, fresh completed PAPER
+receipt after comparing its exact current PAPER subject. For an unchanged
+subject it does not need the SHADOW inventory or account-append proof. A changed
+subject still takes the existing rebase and exact publication path. The check
+does not renew observation and expiry clocks or change trading authority.
+Qualify ordinary and changed subjects, the foreign-lineage case, rollover and
+proof expiry. Measure separate verifier and PostgreSQL CPU over matched parked
+windows with ordinary verification and backup renewals.
+
 ## December 8 follow-up on parked operation
 
 The verifier's issuer display may re-establish a 60-second projection after
@@ -220,3 +388,8 @@ warnings. Limit this case to the run's exchange session, ending two minutes
 before its calendar close. Missing evidence or a slow collection selects the
 ordinary early renewal. Both timers use the original source expiry, the same
 bounded collection and the same immediate invalidation wakeup.
+
+The inventory reuse hint resolves its input relations using the same search
+path as the canonical inventory reader. A temporary schema declines reuse
+under the existing exact-schema guard and takes the original reader. The
+optional hint must also work when the public counterpart is absent.

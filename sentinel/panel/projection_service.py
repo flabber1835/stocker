@@ -30,6 +30,7 @@ MAX_REFRESH_SECONDS = 30
 REFRESH_MARGIN_SECONDS = 2
 WAITING_COMPOSITION_LEAD_SECONDS = 7
 WAITING_COMPOSITION_SAMPLE_SECONDS = 4
+PARKED_CHANGE_SECONDS = 8
 HEARTBEAT = OPERATIONAL_HEARTBEAT
 _COLLECTION_STAGE = ContextVar('operational_collection_stage', default='NOT_STARTED')
 _READ_STAGES = frozenset({'COORDINATES','COLLECT','CONNECT','OWNER','INPUT_FENCE','FINAL_CONTEXT','LIVENESS','HANDOFF'})
@@ -436,9 +437,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                                snapshots.stable_display_boundary(panel))
             if expiry_limit < stable_limit:
                 stable_display_until = stable_limit
-        envelope, signature = snapshots.encode(panel, context_sha256=context, subjects=subjects,
+        envelope, expiry, publish = snapshots._prepare_owned(panel, context_sha256=context, subjects=subjects,
             valid_until=expiry_limit, stable_display_until=stable_display_until)
-        expiry = datetime.fromisoformat(envelope['valid_until'])
         material = (_publication_material(envelope) if publication is not None and not prior_failed
                     and composition.scheduled_wait(view) else None)
         if material is not None and _retain_publication(
@@ -457,8 +457,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             if native_until is not None:
                 cutoff_until = min(stable_display_until, native_until)
         _stage('PUBLISH')
-        snapshots.publish_owned(conn, owner_id=owner_id, value=envelope,
-            signature=signature, context_sha256=context, subjects=subjects, now=now)
+        publish(conn, owner_id=owner_id, now=now)
         saved = (PriorPublication(material, _dashboard_version(conn), expiry) if material is not None else None)
         if review.store.database_now(conn) >= expiry:
             raise CollectionSuperseded('operational collection expired before commit')
@@ -631,16 +630,40 @@ class CompositionCollector(Collector):
     def __init__(self):
         super().__init__()
         self.candidate_memo = None
+        self.parked = None
 
     def __call__(self,database_url,owner_id,state_dir,instance,prior_failed=False):
         from sentinel.panel import composition
+        sample = composition.wake_sample(self.connect, database_url, owner_id)
+        reserve = timedelta(seconds=WAITING_COMPOSITION_LEAD_SECONDS+REFRESH_MARGIN_SECONDS)
+        if not prior_failed and self.parked is not None and self.parked.unchanged(sample, reserve=reserve):
+            self.parked = sample
+            return {'outcome': 'UNCHANGED', 'valid_until': sample.expires.isoformat()}
+        self.parked = None
         observer = self.observer_for(state_dir)
         if self.candidate_memo is None:
             from sentinel.panel.readiness_handoff import CandidateMemo
             self.candidate_memo = CandidateMemo()
+
+        def confirm_inputs():
+            current = composition.wake_sample(self.connect, database_url, owner_id)
+            return (sample is not None and current is not None
+                    and sample.now <= current.now and sample.inputs == current.inputs)
+
         try:
-            return composition.collect(database_url,owner_id,state_dir,instance,shadow_observer=observer,
-                candidate_memo=self.candidate_memo, coherent_display=True, connect=self.connect)
+            result = composition.collect(database_url,owner_id,state_dir,instance,shadow_observer=observer,
+                candidate_memo=self.candidate_memo, coherent_display=True, connect=self.connect,
+                check_parked_inputs=confirm_inputs if sample is not None else None)
+            signature = result.pop('parked_signature', None)
+            if signature is not None:
+                result['watch_parked_changes'] = True
+                current = composition.wake_sample(self.connect, database_url, owner_id)
+                if (sample is not None and current is not None and sample.now <= current.now
+                        and sample.inputs == current.inputs
+                        and current.generation is not None and current.generation[0] == signature
+                        and current.expires == datetime.fromisoformat(result['valid_until'])):
+                    self.parked = current
+            return result
         except (CollectionSuperseded, composition.Pending):
             return {'outcome':'SUPERSEDED'}
         except Exception as exc:
@@ -698,6 +721,11 @@ class Publisher:
         """Coalesce committed verifier changes into one prompt publication."""
         if self.publication_wake is not None:
             self.publication_wake.set()
+
+    def request_inputs_refresh(self):
+        """A committed verification change can affect both dashboard stages."""
+        self.composition_wake.set()
+        self.request_refresh()
 
     def start(self):
         if self.composition_worker is not None:
@@ -787,15 +815,17 @@ class Publisher:
                     break
                 started = time.monotonic()
                 result=self.composition_worker.call(False,timeout=DEADLINE_SECONDS)
-                if result.get('outcome')=='PUBLISHED':
+                if result.get('outcome') in {'PUBLISHED', 'UNCHANGED'}:
                     published_expiry = datetime.fromisoformat(result['valid_until'])
                     delay = composition_delay(published_expiry, now=datetime.now(timezone.utc),
-                        elapsed=time.monotonic()-started, scheduled_wait=result.get('scheduled_wait'))
-                    # A fresh composition can replace an invalidated view
-                    # before the fast publisher has noticed that invalidation.
-                    # Wake on the committed replacement, not on a prior miss.
-                    self.awaiting_composition.clear()
-                    self.request_refresh()
+                        elapsed=time.monotonic()-started,
+                        scheduled_wait=result.get('scheduled_wait') or result['outcome']=='UNCHANGED')
+                    if result.get('watch_parked_changes') or result['outcome']=='UNCHANGED':
+                        delay = min(delay, PARKED_CHANGE_SECONDS)
+                    if result['outcome']=='PUBLISHED':
+                        # Only changed or due source collection wakes the renderer.
+                        self.awaiting_composition.clear()
+                        self.request_refresh()
                 elif result.get('outcome')=='SUPERSEDED':
                     delay=1
                 elif result.get('outcome')=='FAILED':
@@ -1020,11 +1050,15 @@ def read(database_url, *, display=False):
                         owner_expiry=owner_expiry, snapshot_expiry=deadline, account_keys=account_keys)
                     if candidate.observation_display_current:
                         panel = candidate
-            if retained and not changed and not head_changed:
+            if retained and not head_changed and set(changed) <= {'PAPER'}:
                 owner = conn.execute(f'SELECT expires_at FROM {schema.OWNER} WHERE id=1').fetchone()
                 if owner is not None and owner[0] is not None and owner[0] > finished:
-                    handoff = delivery.bell_handoff(conn, value.panel,
-                        expired_at=value.valid_until, now=finished)
+                    close_tick = delivery.close_tick_refresh_deadline(value.panel, panel,
+                        expired_at=value.valid_until, owner_expiry=owner[0], now=finished)
+                    if close_tick is not None:
+                        panel = replace(panel, close_tick_refresh_until=close_tick)
+                    handoff = (delivery.bell_handoff(conn, value.panel, expired_at=value.valid_until,
+                                                    now=finished) if not changed else None)
                     if handoff is not None:
                         # The native receipt read can itself cross a source or lease deadline.
                         clock = review.store.database_now(conn)

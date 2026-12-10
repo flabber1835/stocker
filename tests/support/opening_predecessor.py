@@ -59,6 +59,9 @@ _PARKED_VALUATION_SOURCE = {
 
 def deferred_valuation_predecessor(module, raw):
     """Recover the exact deployed immediate-trigger source from its successor."""
+    raw = _before_reviewed_changes(module, raw, 'cycle-generation-predecessor.json',
+        'ddf3d8c3e25a89f71639a43587758360a662c3a6a195ecef85a81b912b6c0bea',
+        '3c50031d6800c407974786c1740147ce9d055314')
     if module == 'operational-catalog-v1.json':
         assert hashlib.sha256(raw).hexdigest() == (
             '79a7f71711b16b5c03e5128d24eb9be4babc0bce32fde767b24b0320564119c1'

@@ -1,4 +1,5 @@
 """Byte-for-byte remeasurement of a previously decoded verifier price window."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -12,6 +13,29 @@ from sentinel.feed import shadow_readiness_memo
 SLOT_BYTES = 2 * 1024 * 1024
 MAX_REFERENCE_PAIRS = 12_000
 DECODE_SECONDS = 3600
+SCRUB_REUSE_SECONDS = 1800
+
+
+def _time_until_open(now):
+    from sentinel import local_paper
+    from sentinel.feed import calendar
+
+    if not local_paper.enabled():
+        return None
+    try:
+        instant = datetime.fromtimestamp(now[1], timezone.utc)
+        session = calendar.next_session(calendar.latest_closed_session(instant))
+        opened, _ = calendar.session_window(session)
+    except (calendar.CalendarUnavailable, calendar.NonSessionDate, ValueError, OverflowError):
+        return None
+    return opened - instant
+
+
+def _may_reuse_scrub(scrubbed, now):
+    if not all(0 <= end - start < SCRUB_REUSE_SECONDS for start, end in zip(scrubbed, now, strict=True)):
+        return False
+    until_open = _time_until_open(now)
+    return until_open is not None and until_open > timedelta(minutes=10)
 
 
 def _blocks_match(conn, candidate, sessions):
@@ -58,11 +82,11 @@ class VerifierReadinessMemo(shadow_readiness_memo.ReadinessMemo):
         return receipt_authentication.sign(dict(purpose='sentinel.verifier-price-scrub/1',
             owner=self.owner, sha256=hashlib.sha256(raw).hexdigest())).encode('ascii')
 
-    def _save_prices(self, subject, started, facts):
+    def _save_prices(self, subject, started, scrubbed, facts):
         if (facts is None or len(facts.reference_uses) > MAX_REFERENCE_PAIRS
                 or any(len(sid) > 256 or len(ticker) > 256 for sid, ticker in facts.reference_uses)):
             return
-        body = [subject, started, facts.candidate_id, facts.snapshot_id, facts.counts, facts.positive,
+        body = [subject, started, scrubbed, facts.candidate_id, facts.snapshot_id, facts.counts, facts.positive,
                 [row.model_dump(mode='json') for row in facts.benchmarks],
                 [[sid, ticker, mask] for (sid, ticker), mask in facts.reference_uses.items()]]
         raw = json.dumps(body, separators=(',', ':'), allow_nan=False).encode('ascii')
@@ -92,7 +116,7 @@ class VerifierReadinessMemo(shadow_readiness_memo.ReadinessMemo):
             return None
         if not valid:
             return None
-        identity, started, source, snapshot, counts, positive, benchmarks, uses = json.loads(raw)
+        identity, started, scrubbed, source, snapshot, counts, positive, benchmarks, uses = json.loads(raw)
         if (identity != subject or source != candidate or snapshot != manifest.snapshot_id
                 or not all(0 <= end - start < DECODE_SECONDS for start, end in zip(started, now, strict=True))):
             return None
@@ -100,11 +124,14 @@ class VerifierReadinessMemo(shadow_readiness_memo.ReadinessMemo):
             tuple(counts), tuple(map(tuple, positive)),
             tuple(rolling_store.CanonicalBenchmark.model_validate(row) for row in benchmarks),
             {(sid, ticker): mask for sid, ticker, mask in uses})
-        return started, facts
+        return started, scrubbed, facts
 
     def measure(self, conn, pub, load):
         if self.price_slot is None:
             return super().measure(conn, pub, load)
+        until_open = _time_until_open(shadow_readiness_memo._clock())
+        if until_open is not None and timedelta(0) <= until_open <= timedelta(minutes=10):
+            return self._measure_prices(conn, pub, load)
         return super().measure(conn, pub, lambda: self._measure_prices(conn, pub, load))
 
     def _measure_prices(self, conn, pub, load):
@@ -135,8 +162,9 @@ class VerifierReadinessMemo(shadow_readiness_memo.ReadinessMemo):
             return load()
         prior = self._prices(subject, candidate, manifest, started)
         if prior is not None:
-            decoded_at, facts = prior
-            if not _scrub(conn, candidate, manifest.window.sessions):
+            decoded_at, last_scrub, facts = prior
+            scrubbed = not _may_reuse_scrub(last_scrub, started)
+            if scrubbed and not _scrub(conn, candidate, manifest.window.sessions):
                 return load()
             finished = shadow_readiness_memo._clock()
             if not all(origin <= begin <= end < origin + DECODE_SECONDS
@@ -146,6 +174,8 @@ class VerifierReadinessMemo(shadow_readiness_memo.ReadinessMemo):
             if rolling_go_inputs._assessment_snapshot(conn, pub) != snapshot:
                 raise publication.CorpusIncoherent('PRICE_SCRUB_SNAPSHOT_CHANGED')
             readiness_scope.verified_snapshot(conn, candidate, lambda: rolling_store.VerifiedSnapshot(manifest, facts))
+            if scrubbed:
+                self._save_prices(subject, decoded_at, finished, facts)
             return load()
 
         result = load()
@@ -154,5 +184,5 @@ class VerifierReadinessMemo(shadow_readiness_memo.ReadinessMemo):
         if (facts is not None and len(facts.reference_uses) <= MAX_REFERENCE_PAIRS
                 and _scrub(conn, candidate, manifest.window.sessions)
                 and rolling_go_inputs._assessment_snapshot(conn, pub) == snapshot):
-            self._save_prices(subject, started, facts)
+            self._save_prices(subject, started, shadow_readiness_memo._clock(), facts)
         return result

@@ -41,10 +41,11 @@ def test_durable_target_marker_bootstrap_uses_container_authority():
     assert 'marker_uid="$uid"' in source
     assert '-e "MARKER=$SENTINEL_BACKUP_TARGET_MARKER_CONTENT"' not in source
     assert '-e "MARKER=$SENTINEL_BACKUP_TARGET_MARKER"' in source
-    assert 'marker="/probe/$MARKER"' in source
+    assert 'parent="${SENTINEL_MARKER_PARENT:-/probe}"' in source
+    assert 'marker="$parent/$MARKER"' in source
     assert 'tmp="$(mktemp "${marker}.tmp.XXXXXX")"' in source
     assert 'tmp="${marker}.tmp.$$"' not in source
     assert 'chmod 0444 "$tmp"' in source
     assert 'sync "$tmp"' in source
-    assert source.count("sync /probe") >= 2
+    assert source.count('sync "$parent"') >= 2
     assert 'ln "$tmp" "$marker"' in source

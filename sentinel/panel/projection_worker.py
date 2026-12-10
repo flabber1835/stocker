@@ -54,15 +54,22 @@ class WorkerDeadline(TimeoutError):
 
 def _result(value):
     if (not isinstance(value, dict) or value.get('outcome') not in {
-            'PUBLISHED', 'SUPERSEDED', 'FAILED'}
-            or set(value) - {'outcome', 'valid_until', 'type', 'scheduled_wait', 'scheduled_cutoff_until'}
+            'PUBLISHED', 'UNCHANGED', 'SUPERSEDED', 'FAILED'}
+            or set(value) - {'outcome', 'valid_until', 'type', 'scheduled_wait', 'scheduled_cutoff_until',
+                             'watch_parked_changes'}
             or any(not isinstance(item, str) or len(item) > 128
-                   for key, item in value.items() if key != 'scheduled_wait')):
+                   for key, item in value.items() if key not in {'scheduled_wait', 'watch_parked_changes'})):
         raise ValueError('operational worker protocol refused')
-    if ('scheduled_wait' in value and (value['outcome'] != 'PUBLISHED'
+    outcome = value['outcome']
+    if ('scheduled_wait' in value and (outcome != 'PUBLISHED'
                                         or type(value['scheduled_wait']) is not bool)):
         raise ValueError('operational worker scheduling hint refused')
-    if value['outcome'] == 'PUBLISHED':
+    if ('watch_parked_changes' in value and
+            (value.get('scheduled_wait') is not True or value['watch_parked_changes'] is not True)):
+        raise ValueError('operational worker parked watch refused')
+    if outcome == 'UNCHANGED' and set(value) != {'outcome', 'valid_until'}:
+        raise ValueError('retained operational composition carried publication fields')
+    if outcome in {'PUBLISHED', 'UNCHANGED'}:
         try:
             expiry = datetime.fromisoformat(value['valid_until'])
         except (KeyError, ValueError):

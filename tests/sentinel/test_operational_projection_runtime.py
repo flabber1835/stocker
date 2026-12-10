@@ -239,10 +239,8 @@ def test_miss_during_full_collection_requests_another_pass(monkeypatch):
 def test_waiting_for_a_prior_miss_loses_the_replacement_wake(monkeypatch, tmp_path):
     import textwrap
     source = textwrap.dedent(inspect.getsource(producer.Publisher.run_composition))
-    before = '                self.awaiting_composition.clear()\n                self.request_refresh()'
-    after = ('                if self.awaiting_composition.is_set():\n'
-             '                    self.awaiting_composition.clear()\n'
-             '                    self.request_refresh()')
+    before = "if result['outcome']=='PUBLISHED':"
+    after = "if result['outcome']=='PUBLISHED' and self.awaiting_composition.is_set():"
     assert source.count(before) == 1
     changed = {}
     exec(source.replace(before, after), producer.__dict__, changed)

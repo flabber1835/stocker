@@ -13,7 +13,7 @@ from pathlib import Path
 
 SCHEMA = 'sentinel.operational-catalog/1'
 CATALOG_PATH = Path(__file__).with_name('operational-catalog-v1.json')
-CATALOG_SHA256 = '79a7f71711b16b5c03e5128d24eb9be4babc0bce32fde767b24b0320564119c1'
+CATALOG_SHA256 = 'dfc775cddfb9ba4f2e81368810206169ac2a36a5858e4268f177c23852f9f8e8'
 
 
 class OperationalCatalogRefused(RuntimeError):
