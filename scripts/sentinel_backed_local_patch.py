@@ -120,6 +120,9 @@ def _allowed_compose_change(name, previous, candidate):
     """Admit the documented byte-for-byte automation Compose changes."""
     if name != 'docker-compose.sentinel-automation.yml':
         return False
+    if (hashlib.sha256(previous).hexdigest() == '661d1756d17726f52d0be8c20a453fc4841ee42d28e26146fb63c5188f9c6ede'
+            and hashlib.sha256(candidate).hexdigest() == 'a4b134cfe98d7317fce2179ef6251514aaa12a98da4699653dc59066dbe40b40'):
+        return True
     if (hashlib.sha256(previous).hexdigest() == _IDLE_PROBE_CANDIDATE_SHA256
             and hashlib.sha256(candidate).hexdigest() == _PARKED_PROBE_CANDIDATE_SHA256):
         return True
@@ -235,6 +238,8 @@ def _require_access_path_completion(journal, record):
 
 def predecessor_witness(path, *, inspect_image=None, trail=(), allow_started=False):
     """Consume completed receipts without asserting another activation."""
+    from sentinel_local_delivery import primary_maintenance
+
     seen = set(trail)
     links = []
     expected_sha256 = None
@@ -250,6 +255,11 @@ def predecessor_witness(path, *, inspect_image=None, trail=(), allow_started=Fal
         if links:
             require(actual_sha256==expected_sha256, 'BACKED_PREDECESSOR_ANCHOR_CHANGED')
         record = read_json(selected)
+        if record.get('schema')==primary_maintenance.SCHEMA:
+            path,expected_sha256,first,final=primary_maintenance.load(selected,record)
+            links.append((None,(first,final),False))
+            allow_started=False
+            continue
         if record.get('schema')=='sentinel.activation-receipt/1':
             anchor = _activation_witness(selected, record, inspect_image)
             break
@@ -287,7 +297,13 @@ def predecessor_witness(path, *, inspect_image=None, trail=(), allow_started=Fal
 
     roots = dict.fromkeys(anchor['roots'])
     for request, artifacts, unfinished in reversed(links):
-        anchor = _extend_predecessor(anchor, roots, request, artifacts, unfinished)
+        if request is None:
+            anchor=primary_maintenance.apply(anchor,*artifacts)
+        else:
+            health=anchor.get('postgres_health')
+            anchor = _extend_predecessor(anchor, roots, request, artifacts, unfinished)
+            if health is not None:
+                anchor['postgres_health']=health
     anchor['roots'] = tuple(roots)
     return anchor
 
@@ -732,7 +748,11 @@ def active_baseline(path, host, *, blocked_unsent=False):
         require(not record.get('unfinished') and state.get('enabled') is True
             and state.get('killed') is True and state.get('plain_kill') is True,
             'BLOCKED_UNSENT_PLAIN_KILL_REQUIRED')
-    pg=postgres_facts(host.container('sentinel-postgres'))
+    primary=host.container('sentinel-postgres')
+    pg=postgres_facts(primary)
+    if 'postgres_health' in record:
+        require(primary['Config']['Healthcheck']==record['postgres_health'],
+                'BACKED_PRIMARY_MAINTENANCE_HEALTH_CHANGED')
     require(record['postgres'] is None or state['system']==record['system'],
         'BACKED_VERIFIED_POSTGRES_CHANGED')
     if record['postgres'] is not None and not record.get('unfinished'):

@@ -402,9 +402,11 @@ def test_compact_shadow_subject_matches_existing_receipt_bytes(conn, monkeypatch
 
 def test_repeated_shadow_subject_shares_one_inventory_until_the_snapshot_changes(conn, monkeypatch):
     install_projection(conn)
+    conn.execute('CREATE TABLE private_unrelated_inventory_check(id integer)')
     conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
                  "VALUES ('private:shadow-inventory','2026-09-01','{}')")
     conn.commit()
+    monkeypatch.setattr(projection, '_retained_shadow_inventory', None)
     original = projection._shadow_inventory_digest
     scans = []
 
@@ -421,6 +423,13 @@ def test_repeated_shadow_subject_shares_one_inventory_until_the_snapshot_changes
     assert read() == before
     assert len(scans) == 1
     conn.rollback()
+    conn.execute('INSERT INTO private_unrelated_inventory_check VALUES (1)')
+    conn.commit()
+    from sentinel.feed import store
+    with store.connect(conn.info.dsn) as other:
+        other.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        assert projection.subject(other, conn.info.dsn, 'SHADOW') == before
+    assert len(scans) == 1
     conn.execute("UPDATE sentinel_processed_sessions SET session='2026-09-02' "
                  "WHERE cursor_name='private:shadow-inventory'")
     conn.commit()

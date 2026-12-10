@@ -661,7 +661,13 @@ def _chain(root,image,selected,observation,runner,state,*,shared_mode):
 def _fresh_tick(root,runner,state):
     if os.environ.get('SENTINEL_BACKUP_SHARED_INTEGRITY') != 'REQUIRED_V1':
         raise Refused('freshness requires selected shared integrity')
-    admit_media(root, runner)
+    # The only pre-chain media operation is the read-only current-base reader.
+    # The chain status command admits the actual writable target and its
+    # markers before any result can be published. Preserve the typed host
+    # absence report without starting a second set of media probes.
+    target = Path(root)
+    if target.is_symlink() or not target.is_dir() or target.resolve(strict=False) != target:
+        admit_media(root, runner)
     image = runtime_image(runner)
     state['phase'] = 'OBSERVE'
     observation = observe_primary(runner)

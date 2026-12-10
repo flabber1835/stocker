@@ -208,17 +208,29 @@ def _shadow_inventory(conn):
     return [relation, cursors, publications]
 
 
+# Retain one exact inventory per process. Replacing this immutable pair is
+# atomic. Independent readers may compute the same digest without sharing a
+# database transaction or a mutable result.
+_retained_shadow_inventory = None
+
+
 def _current_shadow_inventory_digest(conn, prefix, suffix):
-    # A repeatable read-only transaction sees the same file-backed tuples
-    # throughout the marker and inventory reads. The file identities also
-    # distinguish replacements that do not follow ordinary MVCC visibility.
+    global _retained_shadow_inventory
+    # This is a physical row-version observation, not a revision counter.
+    # It detects changes even when another writer bypasses ordinary triggers.
     marker = conn.execute("""
-        SELECT pg_catalog.pg_current_snapshot()::text,
-               pg_catalog.pg_postmaster_start_time(), current_user, session_user,
+        SELECT pg_catalog.pg_postmaster_start_time(), current_user, session_user,
                pg_catalog.current_setting('client_encoding'),
                pg_catalog.current_setting('session_replication_role'),
+               floor(pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text::numeric/4294967296),
                a.oid, pg_catalog.pg_relation_filenode(a.oid),
-               b.oid, pg_catalog.pg_relation_filenode(b.oid)
+               b.oid, pg_catalog.pg_relation_filenode(b.oid),
+               ARRAY(SELECT ROW(s.tableoid,s.xmin,s.ctid)::text FROM public.sentinel_processed_sessions s
+                     WHERE s.cursor_name<>ALL(%s) AND NOT (s.cursor_name LIKE ANY(%s))
+                     ORDER BY s.cursor_name LIMIT 10001),
+               ARRAY(SELECT ROW(p.tableoid,p.xmin,p.ctid)::text FROM public.sentinel_corpus_publications p
+                     ORDER BY p.version LIMIT 10001),
+               pg_catalog.current_setting('DateStyle')
         FROM pg_catalog.pg_class a, pg_catalog.pg_class b
         WHERE a.oid='public.sentinel_processed_sessions'::regclass
           AND b.oid='public.sentinel_corpus_publications'::regclass
@@ -229,15 +241,16 @@ def _current_shadow_inventory_digest(conn, prefix, suffix):
           AND pg_catalog.current_setting('transaction_isolation') IN ('repeatable read','serializable')
           AND pg_catalog.current_setting('transaction_read_only')='on'
           AND pg_catalog.pg_current_xact_id_if_assigned() IS NULL
-        """).fetchone()
-    if marker is None or marker[7] is None or marker[9] is None:
+        """, _shadow_cursor_filter()).fetchone()
+    if (marker is None or marker[7] is None or marker[9] is None
+            or len(marker[10]) > 10000 or len(marker[11]) > 10000):
         return _shadow_inventory_digest(conn, prefix, suffix)
-    key = marker, prefix, suffix
-    previous = getattr(conn, '_sentinel_shadow_inventory', None)
+    key = (*marker[:10], tuple(marker[10]), tuple(marker[11]), marker[12], prefix, suffix)
+    previous = _retained_shadow_inventory
     if previous is not None and previous[0] == key:
         return previous[1]
     digest = _shadow_inventory_digest(conn, prefix, suffix)
-    conn._sentinel_shadow_inventory = key, digest
+    _retained_shadow_inventory = key, digest
     return digest
 
 

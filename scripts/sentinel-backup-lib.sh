@@ -5,23 +5,9 @@ SENTINEL_BACKUP_TARGET_MARKER=".sentinel-independent-durable-target-v1"
 SENTINEL_BACKUP_TARGET_MARKER_CONTENT="sentinel-independent-durable-target-v1"
 SENTINEL_BACKUP_POSTGRES_IMAGE="postgres:16@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b"
 
-_sentinel_backup_marker_container() {
-  local parent="$1"
-  local uid="$2"
-  local mode="$3"
-  local user_args=()
-  [ -z "$uid" ] || user_args=(--user "$uid")
-
-  docker run --rm --network none \
-    "${user_args[@]}" \
-    -e "EXPECTED=$SENTINEL_BACKUP_TARGET_MARKER_CONTENT" \
-    -e "MARKER=$SENTINEL_BACKUP_TARGET_MARKER" \
-    -e "MODE=$mode" \
-    -v "$parent:/probe" \
-    --entrypoint sh \
-    "$SENTINEL_BACKUP_POSTGRES_IMAGE" \
-    -ceu '
-marker="/probe/$MARKER"
+_SENTINEL_MARKER_CHECK='
+parent="${SENTINEL_MARKER_PARENT:-/probe}"
+marker="$parent/$MARKER"
 
 status() {
   if [ -L "$marker" ]; then
@@ -77,15 +63,71 @@ sync "$tmp"
 if ! ln "$tmp" "$marker" 2>/dev/null; then
   rm -f "$tmp"
   trap - 0
-  sync /probe
+  sync "$parent"
   status
   exit $?
 fi
 rm -f "$tmp"
 trap - 0
-sync /probe
+sync "$parent"
 status
 '
+
+_sentinel_backup_marker_container() {
+  local parent="$1"
+  local uid="$2"
+  local mode="$3"
+  local user_args=()
+  [ -z "$uid" ] || user_args=(--user "$uid")
+
+  docker run --rm --network none \
+    "${user_args[@]}" \
+    -e "EXPECTED=$SENTINEL_BACKUP_TARGET_MARKER_CONTENT" \
+    -e "MARKER=$SENTINEL_BACKUP_TARGET_MARKER" \
+    -e "MODE=$mode" \
+    -v "$parent:/probe" \
+    --entrypoint sh \
+    "$SENTINEL_BACKUP_POSTGRES_IMAGE" \
+    -ceu "$_SENTINEL_MARKER_CHECK"
+}
+
+_sentinel_backup_runtime_media() {
+  local root="$1" output rc
+  local probe='
+    probe_path="$1"
+    tmp="$(mktemp "$probe_path/.sentinel-write-probe-XXXXXX")" || {
+      printf "REFUSED: cannot write backup target %s\n" "$probe_path" >&2
+      exit 2
+    }
+    rm -f "$tmp"
+    SENTINEL_MARKER_PARENT="$probe_path" sh -ceu "$MARKER_CHECK"
+  '
+  if output="$(docker run --rm --network none --read-only \
+    -e "EXPECTED=$SENTINEL_BACKUP_TARGET_MARKER_CONTENT" \
+    -e "MARKER=$SENTINEL_BACKUP_TARGET_MARKER" -e MODE=verify \
+    -e "MARKER_CHECK=$_SENTINEL_MARKER_CHECK" -e "MEDIA_PROBE=$probe" \
+    -v "$root/wal:/wal" -v "$root/base:/base" \
+    --entrypoint sh "$SENTINEL_BACKUP_POSTGRES_IMAGE" -ceu '
+        uid="$(id -u postgres)"
+        [ -n "$uid" ]
+        gosu "$uid" sh -ceu "$MEDIA_PROBE" backup-media /wal
+        sh -ceu "$MEDIA_PROBE" backup-media /base
+    ')"; then
+    [ "$output" = $'VALID\nVALID' ] || {
+      echo "REFUSED: backup durable-target marker returned unexpected status" >&2
+      return 2
+    }
+    return 0
+  else
+    rc=$?
+  fi
+  if [ "$rc" -eq 4 ]; then
+    echo "REFUSED: backup durable-target marker is missing" >&2
+    echo "run scripts/sentinel-compose.sh --initialize-backup only while the verified external target is mounted" >&2
+  else
+    echo "REFUSED: backup durable-target marker is invalid or could not be verified" >&2
+  fi
+  return 2
 }
 
 sentinel_backup_root() {
@@ -173,6 +215,12 @@ sentinel_backup_root() {
     echo "REFUSED: Docker data root could not be verified; explicitly attest" >&2
     echo "the independently durable backup target" >&2
     return 2
+  fi
+
+  if [ "$initialize_markers" -eq 0 ]; then
+    _sentinel_backup_runtime_media "$root" || return 2
+    printf '%s\n' "$root"
+    return
   fi
 
   # The WAL archive is written by PostgreSQL's uid; prove that exact authority.

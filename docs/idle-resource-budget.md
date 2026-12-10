@@ -7,6 +7,53 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 9 follow-up on the traced quiet floor and renewal bursts
+
+This backed local PAPER successor starts from the verified running release.
+The owner permits omission of memory-blocked backup and restore tests for this
+roll. Routine backups, WAL archiving, media checks, and PAPER trading guards
+remain part of the operating system.
+
+A SHADOW display inventory reuse check compares exact physical relation and
+tuple versions for the cursor and publication rows that enter the existing
+fingerprint, under one clean read-only repeatable snapshot. Use the original
+row limits and predicates, preserve the exact digest bytes, and retain the
+physical database, role, installed schema, transaction-ID epoch and
+configuration identity. Unrelated commits and new connections may reuse a
+matching inventory in the same process. Unsupported conditions, changed
+inputs and exceeded limits use the ordinary canonical computation.
+
+For the financial verifier's existing signed price slot, retain the original
+full decode timestamp separately from the last complete byte scrub. A proved
+identical current block and source witness can reuse that scrub for at most
+30 minutes while the exchange is closed and at least ten minutes before its
+next open. Verify bytes again when either clock, the witness, or the market
+boundary requires it. Only a successful scrub can refresh its timestamp.
+Preserve the existing complete decode deadline, hard child deadlines, and all
+other verification work. The PAPER verifier's ordinary evidence schedule is
+independent of this SHADOW price optimization.
+
+Perform the database user's ID resolution, two write probes and two durable
+target marker checks in one isolated pinned PostgreSQL helper. Use the
+database user for WAL and container root for base data, and preserve marker
+verification, write refusals and explicit provisioning. The status check
+continues to reobserve the actual target, including after remount. A routine
+pass keeps its existing lock, archive proof and ordinary publication cadence.
+
+Reduce steady Docker launch frequency for the five already bounded
+automation-profile application health commands from 45 to 90 seconds, with
+the original startup cadence, deadlines, health commands and retry counts.
+The independent service watchdogs and trading or alert deadlines keep their
+own clocks. The installed PostgreSQL checker keeps its 20-second cadence.
+
+A separately recorded local primary health cutover can extend a completed
+application predecessor only when both immutable operation receipts agree
+on the exact application image, durable system, original and new container
+identity, and unchanged volume, command and prepared PAPER state. Pin each
+record's bytes, observe the new primary through the existing backed
+preflight, and retain the original receipts. This step does not create a
+replacement financial activation.
+
 ## December 9 follow-up from the installed PAPER trace
 
 Use the native PostgreSQL 16 readiness executable from the pinned image. Check
