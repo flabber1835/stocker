@@ -1,6 +1,8 @@
 services:
   sentinel-postgres:
     healthcheck:
+      test: ["CMD", "/usr/lib/postgresql/16/bin/pg_isready", "-U", "sentinel", "-h", "127.0.0.1"]
+      timeout: 5s
       interval: 20s
       start_interval: 5s
       start_period: 30s

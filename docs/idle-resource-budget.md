@@ -136,7 +136,9 @@ and passes. Keep backup verification, archiving and all trading boundaries.
 ## December 9 steady PostgreSQL and dashboard work
 
 Qualify the same local TCP readiness probe on an isolated instance of the
-installed PostgreSQL image. Compare the current five-second timer with a
+installed PostgreSQL image. Invoke the bundled PostgreSQL 16 `pg_isready`
+binary directly against `127.0.0.1` as the `sentinel` role, with a
+five-second timeout. Compare the original five-second timer with a
 20-second steady timer, five-second startup probes, a 30-second startup
 period, and five retries. Use the [optional Compose override](docker-compose.sentinel-postgres-idle-probe.yml)
 only for the separately qualified primary maintenance operation. Require actual restart
