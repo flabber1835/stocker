@@ -7,6 +7,49 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 9 follow-up from the installed PAPER trace
+
+Use the native PostgreSQL 16 readiness executable from the pinned image. Check
+the same local TCP endpoint and user every 20 seconds in steady operation. Keep
+five-second probes during a 30-second startup period and allow five consecutive
+steady failures, for the existing nominal 100-second failure budget. Both the
+base and backed Compose configurations select this policy. Applying it to an
+existing primary is a separately qualified PostgreSQL maintenance operation.
+
+Share an exact SHADOW display subject within the same PostgreSQL visibility
+snapshot. Read a small native witness before reuse. Require a clean read-only
+repeatable snapshot, the same connection, role and database incarnation,
+physical cursor/publication relation identities, and identical subject inputs.
+An unsupported witness or changed snapshot uses the ordinary full inventory.
+This is a display optimization. It does not renew a financial receipt, skip its
+authentication, or authorize trading.
+
+When the dashboard's composition is in a proved scheduled wait, sample its
+committed input coordinates before repeating the full collection. Allow at most
+60 seconds for a successful parked composition, still bounded by all the
+original source, owner and market deadlines. Sample changes at most eight seconds
+apart and wake on committed verification changes. Missing or changed coordinates,
+clock reversal or the renewal reserve require the ordinary collection. Continue
+the independent fast publisher's current checks and read-time validation.
+
+Separate the SHADOW worker's native scheduling inputs from its prior health
+receipt. Read the input witness before the full worker, including for a cold
+start with no previous receipt. After a successful run, require the same input
+witness, a newly written positive readiness record within that run, and a
+current authenticated projection. Retain the exact projection and readiness
+identities when resampling. A still-current previous-close projection may
+defer ordinary full rechecks for up to four hours, with metadata checks at the
+existing poll interval. The original projection expiry, ten-minute pre-open
+boundary, and next scheduled acquisition still take precedence. Changes,
+refusal, clock reversal, missing
+readiness or unverifiable inputs return to the full worker. No new evidence
+timestamp or financial authority is created by a scheduling sample.
+
+Qualify ready and unavailable native probe results, inventory reuse across
+unchanged snapshots and refusal after mutations or relation replacement, and
+composition reuse, input changes and deadlines. Exercise cold SHADOW admission
+and changed-input, pre-open and periodic boundaries with omission falsifiers.
+
 ## December 8 follow-up on parked operation
 
 The verifier's issuer display may re-establish a 60-second projection after

@@ -126,14 +126,14 @@ def source_boundaries(row, *, at):
     return tuple(stamp for stamp in stamps if stamp is not None)
 
 
-def original_boundary(panel):
+def original_boundary(panel, *, maximum_seconds=MAX_SECONDS):
     """Bound collection without renewing any underlying evidence deadline.
 
     An already expired row remains an observed negative fact. A future boundary
     can change its effective verdict and must end this snapshot first.
     """
     from sentinel.panel.presentation import dashboard_health
-    bounds = [panel.now + timedelta(seconds=MAX_SECONDS)]
+    bounds = [panel.now + timedelta(seconds=maximum_seconds)]
     for row in panel.rows:
         bounds.extend(stamp for stamp in source_boundaries(row, at=panel.now) if stamp > panel.now)
     health_boundary = dashboard_health(panel).get('valid_until')

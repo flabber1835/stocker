@@ -131,7 +131,7 @@ def _subject_for_revision(conn, database_url, scope, row, *, facts=None):
     if scope == 'SHADOW':
         # Plan/rollout are projected fresh by the consumer. Include every
         # non-PAPER cursor, including unknown namespaces, without decoding state.
-        inventory = (partial(_shadow_inventory_digest, conn)
+        inventory = (partial(_current_shadow_inventory_digest, conn)
                      if isinstance(conn, psycopg.Connection) else _shadow_inventory(conn))
         return _shadow_subject(database_url, row,
             (physical,installation,epoch,environment), inventory)
@@ -206,6 +206,39 @@ def _shadow_inventory(conn):
     if len(cursors) > 10000 or len(publications) > 10000:
         raise ValueError('shadow content inventory exceeds bound')
     return [relation, cursors, publications]
+
+
+def _current_shadow_inventory_digest(conn, prefix, suffix):
+    # A repeatable read-only transaction sees the same file-backed tuples
+    # throughout the marker and inventory reads. The file identities also
+    # distinguish replacements that do not follow ordinary MVCC visibility.
+    marker = conn.execute("""
+        SELECT pg_catalog.pg_current_snapshot()::text,
+               pg_catalog.pg_postmaster_start_time(), current_user, session_user,
+               pg_catalog.current_setting('client_encoding'),
+               pg_catalog.current_setting('session_replication_role'),
+               a.oid, pg_catalog.pg_relation_filenode(a.oid),
+               b.oid, pg_catalog.pg_relation_filenode(b.oid)
+        FROM pg_catalog.pg_class a, pg_catalog.pg_class b
+        WHERE a.oid='public.sentinel_processed_sessions'::regclass
+          AND b.oid='public.sentinel_corpus_publications'::regclass
+          AND a.relkind='r' AND b.relkind='r'
+          AND a.relpersistence='p' AND b.relpersistence='p'
+          AND NOT (a.relrowsecurity OR b.relrowsecurity)
+          AND pg_catalog.current_schemas(true)=ARRAY['pg_catalog','public']::name[]
+          AND pg_catalog.current_setting('transaction_isolation') IN ('repeatable read','serializable')
+          AND pg_catalog.current_setting('transaction_read_only')='on'
+          AND pg_catalog.pg_current_xact_id_if_assigned() IS NULL
+        """).fetchone()
+    if marker is None or marker[7] is None or marker[9] is None:
+        return _shadow_inventory_digest(conn, prefix, suffix)
+    key = marker, prefix, suffix
+    previous = getattr(conn, '_sentinel_shadow_inventory', None)
+    if previous is not None and previous[0] == key:
+        return previous[1]
+    digest = _shadow_inventory_digest(conn, prefix, suffix)
+    conn._sentinel_shadow_inventory = key, digest
+    return digest
 
 
 def _shadow_inventory_digest(conn, prefix, suffix):

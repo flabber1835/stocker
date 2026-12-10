@@ -327,7 +327,7 @@ _SCHEDULING_RELATIONS = (
 )
 
 
-def scheduling_subject(config, source):
+def scheduling_subject(config, source, *, before_run=False):
     """Observe only metadata for a supervisor's optional unchanged-poll hint."""
     from sentinel import operational_ddl_epoch
 
@@ -337,9 +337,11 @@ def scheduling_subject(config, source):
         inventory, has_origin = _inventory(conn)
         if not has_origin:
             return None
-        projection = _authenticated_projection(config, inventory, source)
-        if _temporal_health(projection, _now())['service_health'] != 'HEALTHY_ATTESTED':
-            return None
+        projection = None
+        if not before_run:
+            projection = _authenticated_projection(config, inventory, source)
+            if _temporal_health(projection, _now())['service_health'] != 'HEALTHY_ATTESTED':
+                return None
         ddl = operational_ddl_epoch.current(conn)
         setup = conn.execute("SELECT pg_postmaster_start_time(),xmin::text,ctid::text "
             "FROM sentinel_processed_sessions WHERE cursor_name='operational-schema:v1'").fetchone()
@@ -351,7 +353,7 @@ def scheduling_subject(config, source):
         if setup is None or len(physical) != len(_SCHEDULING_RELATIONS):
             return None
         binding = conn.execute('''
-            SELECT c.candidate_id, jsonb_array_length(c.session_axis),
+            SELECT p.window_end, c.candidate_id, jsonb_array_length(c.session_axis),
                    ARRAY[c.reference_sha256,c.source_evidence_sha256,s.validation_sha256,v.validation_sha256],
                    ARRAY[s.xmin::text,s.ctid::text,j.xmin::text,j.ctid::text,
                          c.xmin::text,c.ctid::text,l.xmin::text,l.ctid::text,
@@ -364,14 +366,16 @@ def scheduling_subject(config, source):
               JOIN sentinel_candidate_layouts l ON l.candidate_id=c.candidate_id
               JOIN sentinel_snapshot_validations v ON v.candidate_id=c.candidate_id
               JOIN sentinel_operational_snapshot_validations o ON o.candidate_id=c.candidate_id
-             WHERE p.window_end=%s AND j.state='PUBLISHED' AND l.snapshot_id=c.snapshot_id
+             WHERE j.state='PUBLISHED' AND l.snapshot_id=c.snapshot_id
                AND o.validation_sha256=s.validation_sha256
                AND NOT EXISTS (SELECT 1 FROM sentinel_snapshot_retirements r
                                WHERE r.candidate_id=c.candidate_id)
-            ''', (projection.session,)).fetchone()
+            ''').fetchone()
         if binding is None:
             return None
-        candidate, sessions, evidence_ids, _ = binding
+        session, candidate, sessions, evidence_ids, _ = binding
+        if projection is not None and str(session) != projection.session:
+            return None
         evidence = conn.execute('''
             SELECT evidence_sha256,xmin::text,ctid::text
             FROM sentinel_snapshot_evidence WHERE evidence_sha256=ANY(%s)
@@ -390,8 +394,10 @@ def scheduling_subject(config, source):
             SELECT snapshot_id,computed_at,ready,xmin::text,ctid::text
             FROM sentinel_readiness_snapshots ORDER BY computed_at DESC,snapshot_id DESC LIMIT 1
             ''').fetchone()
-        subject = _digest([projection.model_dump(), ddl, setup, physical, binding, evidence, blocks])
-        return subject, verdict, _utc(projection.current_until)
+        subject = _digest([_config(config), inventory, ddl, setup, physical, binding, evidence, blocks])
+        if projection is None:
+            return subject, verdict, None, None
+        return subject, verdict, _utc(projection.current_until), _digest(projection.model_dump())
     finally:
         conn.rollback()
         conn.close()

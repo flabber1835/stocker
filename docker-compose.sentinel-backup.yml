@@ -65,12 +65,12 @@ services:
     # admission and archive publication still authenticate the external target;
     # an empty underlying directory never acquires independent-target markers.
     healthcheck:
-      test:
-        - CMD-SHELL
-        - pg_isready -U sentinel -h 127.0.0.1
-      interval: 5s
+      test: ["CMD", "/usr/lib/postgresql/16/bin/pg_isready", "-U", "sentinel", "-h", "127.0.0.1"]
+      interval: 20s
+      start_interval: 5s
+      start_period: 30s
       timeout: 5s
-      retries: 20
+      retries: 5
 
   # Every supported CLI invocation includes this overlay. Feed seed/daily and
   # paper preparation/execution therefore receive the same restore-horizon

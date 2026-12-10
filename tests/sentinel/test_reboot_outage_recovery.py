@@ -313,6 +313,8 @@ def test_wal_restore_horizon_refuses_timeline_gap():
 
 
 def test_backup_marker_guards_archives_without_gating_database_availability():
+    import yaml
+
     archive = (ROOT / "scripts" / "sentinel-archive-wal.sh").read_text(
         encoding="utf-8")
     overlay = (ROOT / "docker-compose.sentinel-backup.yml").read_text(
@@ -326,7 +328,14 @@ def test_backup_marker_guards_archives_without_gating_database_availability():
     assert "independent durable-target marker is missing" in archive
     assert 'SENTINEL_BACKUP_TRANSPORT_DIR' in overlay
     assert 'propagation:' in overlay
-    assert 'pg_isready -U sentinel -h 127.0.0.1' in overlay
+    base = (ROOT / "docker-compose.sentinel.yml").read_text(encoding="utf-8")
+    expected = {
+        'test': ['CMD', '/usr/lib/postgresql/16/bin/pg_isready', '-U', 'sentinel', '-h', '127.0.0.1'],
+        'interval': '20s', 'start_interval': '5s', 'start_period': '30s',
+        'timeout': '5s', 'retries': 5,
+    }
+    for source in (base, overlay):
+        assert yaml.safe_load(source)['services']['sentinel-postgres']['healthcheck'] == expected
     assert marker not in overlay
     assert "/sentinel-backup/wal" in overlay
     assert "/sentinel-backup/base" in overlay

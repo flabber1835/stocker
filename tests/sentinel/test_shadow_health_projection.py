@@ -226,8 +226,14 @@ def test_unchanged_poll_subject_has_real_storage_binding(conn, provider, project
     wrapped['hmac_sha256'] = health._signature(wrapped['projection'])
     health._write(wrapped, health.path())
 
+    cold_path = health.path().with_name('cold-scheduling-projection.json')
+    baseline = health.scheduling_subject(projection, cold_path, before_run=True)
     observed = health.scheduling_subject(projection, health.path())
     assert observed is not None and observed[1][2]
+    assert baseline[:2] == observed[:2]
+    assert baseline[2:] == (None, None)
+    with pytest.raises(health.ProjectionRenewalRequired, match='missing'):
+        health.scheduling_subject(projection, cold_path)
     assert observed[2] == datetime.fromisoformat(wrapped['projection']['current_until'])
     assert health.scheduling_subject(projection, health.path()) == observed
 
