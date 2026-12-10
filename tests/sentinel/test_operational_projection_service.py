@@ -3,6 +3,7 @@ from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import inspect
+import json
 from threading import Event, current_thread
 import time
 from types import SimpleNamespace
@@ -667,24 +668,34 @@ def test_dashboard_publication_validates_once_and_preserves_signed_wire(operatio
     conn, _, condition = operational
     condition['rich'] = True
     validated = []
+    inputs = []
     original = snapshots._validate_panel
+    original_dump = snapshots._PANEL.dump_python
 
     def validate(raw):
         validated.append(raw)
         return original(raw)
 
+    def dump(panel, **options):
+        inputs.append(panel)
+        return original_dump(panel, **options)
+
     with monkeypatch.context() as patch:
         patch.setattr(snapshots, '_validate_panel', validate)
+        patch.setattr(snapshots._PANEL, 'dump_python', dump)
         result = publish(operational)
     value, signature = conn.execute(f'SELECT envelope,signature FROM {snapshots.schema.RECEIPTS} '
                                    "WHERE scope='DASHBOARD'").fetchone()
-    assert validated == [value['panel']]
+    assert len(validated) == 1
+    assert json.loads(review_store.canonical(validated[0])) == value['panel']
     assert result['valid_until'] == value['valid_until']
     current = snapshots.decode(value, signature, context_sha256=value['context_sha256'],
                                now=datetime.fromisoformat(value['generated_at']))
-    assert snapshots.encode(current.panel, context_sha256=current.context_sha256,
-                            subjects=current.subjects, valid_until=current.valid_until,
-                            stable_display_until=current.stable_display_until) == (value, signature)
+    expected, signed = snapshots.encode(inputs[0], context_sha256=current.context_sha256,
+        subjects=current.subjects, valid_until=current.valid_until,
+        stable_display_until=current.stable_display_until)
+    assert review_store.canonical(expected) == review_store.canonical(value)
+    assert signed == signature
 
 
 def test_replaced_owner_cannot_record_review_or_publish_snapshot(operational):

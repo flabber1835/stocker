@@ -308,13 +308,13 @@ def test_snapshots_cannot_extend_original_row_expiry_or_maximum_lifetime():
 
 
 def test_removed_original_expiry_guard_is_detected(monkeypatch):
-    code = inspect.getsource(snapshot.encode)
+    code = inspect.getsource(snapshot._envelope)
     guard = "_require(_utc(expiry) and panel.now < expiry <= boundary, 'SNAPSHOT_EXPIRY_INVALID')"
     assert guard in code
     namespace = {}
     exec(compile(code.replace(guard, 'pass'), '<removed-original-snapshot-expiry>', 'exec'),
          vars(snapshot), namespace)
-    monkeypatch.setattr(snapshot, 'encode', namespace['encode'])
+    monkeypatch.setattr(snapshot, '_envelope', namespace['_envelope'])
     with pytest.raises(pytest.fail.Exception):
         test_snapshots_cannot_extend_original_row_expiry_or_maximum_lifetime()
 
@@ -399,12 +399,12 @@ def test_replaced_owner_and_changed_subject_cannot_publish(conn):
 
 
 def test_removed_owner_guard_is_detected(conn, monkeypatch):
-    code = inspect.getsource(snapshot.publish_owned)
+    code = inspect.getsource(snapshot._write_owned)
     guard = "_require(owner is not None, 'SNAPSHOT_OWNER_LOST')"
     assert guard in code
     namespace = {}
     exec(compile(code.replace(guard, 'pass'), '<removed-snapshot-owner>', 'exec'), vars(snapshot), namespace)
-    monkeypatch.setattr(snapshot, 'publish_owned', namespace['publish_owned'])
+    monkeypatch.setattr(snapshot, '_write_owned', namespace['_write_owned'])
     with pytest.raises(pytest.fail.Exception):
         test_replaced_owner_and_changed_subject_cannot_publish(conn)
 
