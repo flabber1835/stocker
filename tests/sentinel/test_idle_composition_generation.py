@@ -72,7 +72,7 @@ def test_fast_owner_lock_bounds_full_replacement_until_database_commit(operation
     publish(operational, instance=instance)
     full_before = committed_input(db)
     before = signed_database_state(db)
-    original = snapshots.publish_owned
+    original = snapshots._write_owned
     staged, release = Event(), Event()
 
     def stage(*args, **kwargs):
@@ -80,7 +80,7 @@ def test_fast_owner_lock_bounds_full_replacement_until_database_commit(operation
         staged.set()
         assert release.wait(10), 'controlled commit never released'
 
-    monkeypatch.setattr(snapshots, 'publish_owned', stage)
+    monkeypatch.setattr(snapshots, '_write_owned', stage)
     dsn = db.info.dsn
     with ThreadPoolExecutor(max_workers=1) as pool:
         fast = pool.submit(producer.publish_once, dsn, owner, '/private', instance)
