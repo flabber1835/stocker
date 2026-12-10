@@ -272,7 +272,7 @@ def test_feed_ready_predecessor_keeps_current_worker_and_its_original_expiry(def
 
 def test_feed_ready_worker_expiry_has_executed_falsifier(deferred,monkeypatch):
     text=inspect.getsource(handoff.close_check_deadline)
-    guard="worker.valid_until if rollover or attempt.outcome == 'DEFERRED' else None"
+    guard="worker.valid_until if rollover or admission is not None\n                               or attempt.outcome == 'DEFERRED' else None"
     assert text.count(guard)==1
     scope=dict(vars(handoff));exec(text.replace(guard,'None'),scope)
     monkeypatch.setattr(handoff,'close_check_deadline',scope['close_check_deadline'])

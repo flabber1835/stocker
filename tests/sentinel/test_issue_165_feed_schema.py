@@ -54,7 +54,8 @@ class RecordingCursor:
             self._row = (0,)
         elif "SELECT EXISTS(SELECT 1 FROM pg_proc" in text:
             self._row = (False,)
-        elif text == "SELECT to_regclass('public.sentinel_processed_sessions')":
+        elif text in ("SELECT to_regclass('public.sentinel_processed_sessions')",
+                       "SELECT to_regclass(%s)"):
             self._row = (None,)  # PostgreSQL returns one null row for an absent relation.
         elif text == "SELECT to_regclass('public.sentinel_processed_sessions') IS NOT NULL":
             self._row = (False,)

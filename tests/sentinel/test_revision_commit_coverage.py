@@ -15,7 +15,8 @@ from tests.sentinel.test_dashboard_ddl_coverage import conn as original_conn
 def conn(pg, monkeypatch, request):
     fixture = original_conn.__wrapped__(pg, monkeypatch, request)
     with monkeypatch.context() as predecessor:
-        predecessor.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS', ('sentinel.checkpoint_lineage_access',))
+        predecessor.setattr(operational_schema, 'ACCESS_PATH_COMPONENTS',
+            ('sentinel.checkpoint_lineage_access', 'sentinel.automation.generation_index'))
         current = next(fixture)
         review_schema.install_quiescent(current)
     try:
