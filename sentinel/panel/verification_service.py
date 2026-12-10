@@ -382,7 +382,8 @@ def _renew_completed_paper_subject(conn, reader, database_url, owner_id, previou
             return False
         with conn.transaction():
             conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-            advanced = read_projection.rebase_completed_paper(conn, database_url, prior, now=now)
+            advanced = read_projection.rebase_completed_paper(
+                conn, database_url, prior, now=now, owner_check=True)
             if advanced is None:
                 return False
             value, _ = advanced

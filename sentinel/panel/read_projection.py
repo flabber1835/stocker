@@ -380,7 +380,7 @@ def scheduled_paper_observation(rows, *, now):
 
 
 def rebase_completed_paper(conn, database_url, stored, *, now, facts=None,
-                           current_basis=None):
+                           current_basis=None, owner_check=False):
     """Revalidate a finished read across one positively proved valuation append."""
     from sentinel.panel import display_dependencies
     value, signature = stored
@@ -394,6 +394,9 @@ def rebase_completed_paper(conn, database_url, stored, *, now, facts=None,
         return None
     if not reusable_paper_outcome(rows, now=now):
         return None
+    if (owner_check and current_basis is None
+            and subject(conn, database_url, 'PAPER') == value['subject_sha256']):
+        return value, rows
     current = (display_dependencies.capture(conn, database_url, facts=facts, dashboard=False)
                if current_basis is None else display_dependencies.valuation_basis(current_basis))
     if current['native']['PAPER'] == value['subject_sha256']:

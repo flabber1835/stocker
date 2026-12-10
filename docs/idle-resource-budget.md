@@ -7,6 +7,27 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 9 parked verification costs
+
+The installed close release's parked trace recorded two PAPER and two SHADOW
+checks. Verification windows contained 76% of the verifier's CPU, and the
+guest averaged 0.86% outside those windows. Ordinary PAPER records can change
+while the SHADOW content subject stays fixed. Reuse the verifier's existing
+bounded private checkpoint material across those changes by excluding only
+the canonical PAPER namespaces that do not satisfy the foreign-lineage
+predicate. Use the predicate from the canonical checkpoint reader, retain
+unknown and lineage-shaped rows, and keep the pin, native versions, original
+scrub deadline and fresh source checks. Overflow takes the canonical load.
+
+The parked owner may retain its already authenticated, fresh completed PAPER
+receipt after comparing its exact current PAPER subject. For an unchanged
+subject it does not need the SHADOW inventory or account-append proof. A changed
+subject still takes the existing rebase and exact publication path. The check
+does not renew observation and expiry clocks or change trading authority.
+Qualify ordinary and changed subjects, the foreign-lineage case, rollover and
+proof expiry. Measure separate verifier and PostgreSQL CPU over matched parked
+windows with ordinary verification and backup renewals.
+
 ## December 8 follow-up on parked operation
 
 The verifier's issuer display may re-establish a 60-second projection after

@@ -28,8 +28,10 @@ def _current(started, now):
 
 
 def _witness(conn, key):
-    from sentinel import operational_ddl_epoch
+    from sentinel import checkpoint_lineage_access, operational_ddl_epoch
+    from sentinel.execution.journal import LEGACY_FILL_CASH_PREFIX
     from sentinel.feed import readiness_scope
+    from sentinel.retained_input_namespaces import PAPER_CURSOR_NAMES, PAPER_CURSOR_PREFIXES
 
     pin = readiness_scope.capture(conn)
     if pin is None or pin.owner is not conn or pin.backend_pid != conn.info.backend_pid:
@@ -54,12 +56,20 @@ def _witness(conn, key):
     if relation is None or not relation[1]:
         return None
     rows, count = hashlib.sha256(), 0
+    paper_prefixes = [prefix + '%' for prefix in (*PAPER_CURSOR_PREFIXES, LEGACY_FILL_CASH_PREFIX)]
+    lineage = (f'({checkpoint_lineage_access.NAME_PREDICATE} OR '
+               f'{checkpoint_lineage_access.JSON_PREDICATE})').replace('%', '%%')
     with conn.cursor(name='shadow_status_'+uuid4().hex) as cursor:
         cursor.itersize = 256
         cursor.execute(
             "SELECT cursor_name,session,tableoid,xmin::text,ctid::text "
-            "FROM public.sentinel_processed_sessions ORDER BY cursor_name")
+            "FROM public.sentinel_processed_sessions "
+            "WHERE (cursor_name<>ALL(%s) AND NOT (cursor_name LIKE ANY(%s))) "
+            f"OR {lineage} ORDER BY cursor_name LIMIT 10001",
+            (list(PAPER_CURSOR_NAMES), paper_prefixes))
         for row in cursor:
+            if count == 10000:
+                return None
             if int(row[3]) >= low_xmax:
                 return None
             raw = pickle.dumps(row, protocol=5)
