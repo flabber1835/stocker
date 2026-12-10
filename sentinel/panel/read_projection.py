@@ -225,15 +225,15 @@ def _current_shadow_inventory_digest(conn, prefix, suffix):
                floor(pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text::numeric/4294967296),
                a.oid, pg_catalog.pg_relation_filenode(a.oid),
                b.oid, pg_catalog.pg_relation_filenode(b.oid),
-               ARRAY(SELECT ROW(s.tableoid,s.xmin,s.ctid)::text FROM public.sentinel_processed_sessions s
+               ARRAY(SELECT ROW(s.tableoid,s.xmin,s.ctid)::text FROM sentinel_processed_sessions s
                      WHERE s.cursor_name<>ALL(%s) AND NOT (s.cursor_name LIKE ANY(%s))
                      ORDER BY s.cursor_name LIMIT 10001),
-               ARRAY(SELECT ROW(p.tableoid,p.xmin,p.ctid)::text FROM public.sentinel_corpus_publications p
+               ARRAY(SELECT ROW(p.tableoid,p.xmin,p.ctid)::text FROM sentinel_corpus_publications p
                      ORDER BY p.version LIMIT 10001),
                pg_catalog.current_setting('DateStyle')
         FROM pg_catalog.pg_class a, pg_catalog.pg_class b
-        WHERE a.oid='public.sentinel_processed_sessions'::regclass
-          AND b.oid='public.sentinel_corpus_publications'::regclass
+        WHERE a.oid='sentinel_processed_sessions'::regclass
+          AND b.oid='sentinel_corpus_publications'::regclass
           AND a.relkind='r' AND b.relkind='r'
           AND a.relpersistence='p' AND b.relpersistence='p'
           AND NOT (a.relrowsecurity OR b.relrowsecurity)

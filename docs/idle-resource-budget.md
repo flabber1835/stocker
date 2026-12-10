@@ -388,3 +388,8 @@ warnings. Limit this case to the run's exchange session, ending two minutes
 before its calendar close. Missing evidence or a slow collection selects the
 ordinary early renewal. Both timers use the original source expiry, the same
 bounded collection and the same immediate invalidation wakeup.
+
+The inventory reuse hint resolves its input relations using the same search
+path as the canonical inventory reader. A temporary schema declines reuse
+under the existing exact-schema guard and takes the original reader. The
+optional hint must also work when the public counterpart is absent.
