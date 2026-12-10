@@ -636,7 +636,7 @@ class CompositionCollector(Collector):
         from sentinel.panel import composition
         sample = composition.wake_sample(self.connect, database_url, owner_id)
         reserve = timedelta(seconds=WAITING_COMPOSITION_LEAD_SECONDS+REFRESH_MARGIN_SECONDS)
-        if self.parked is not None and self.parked.unchanged(sample, reserve=reserve):
+        if not prior_failed and self.parked is not None and self.parked.unchanged(sample, reserve=reserve):
             self.parked = sample
             return {'outcome': 'UNCHANGED', 'valid_until': sample.expires.isoformat()}
         self.parked = None
@@ -654,11 +654,13 @@ class CompositionCollector(Collector):
             result = composition.collect(database_url,owner_id,state_dir,instance,shadow_observer=observer,
                 candidate_memo=self.candidate_memo, coherent_display=True, connect=self.connect,
                 check_parked_inputs=confirm_inputs if sample is not None else None)
-            if result.pop('parked_window', False):
+            signature = result.pop('parked_signature', None)
+            if signature is not None:
                 result['watch_parked_changes'] = True
                 current = composition.wake_sample(self.connect, database_url, owner_id)
                 if (sample is not None and current is not None and sample.now <= current.now
                         and sample.inputs == current.inputs
+                        and current.generation is not None and current.generation[0] == signature
                         and current.expires == datetime.fromisoformat(result['valid_until'])):
                     self.parked = current
             return result

@@ -85,7 +85,7 @@ def scheduled_composition_probe(prior_failed):
           patch.object(segment_disclosure, 'disclose', return_value=page),
           patch('sentinel.panel.readiness_handoff.compose_candidate', return_value=None),
           patch('sentinel.panel.composition.scheduled_wait', return_value=not prior_failed),
-          patch('sentinel.panel.composition._write', return_value=now+timedelta(seconds=30))):
+          patch('sentinel.panel.composition._write', return_value=(now+timedelta(seconds=30), 'sig'))):
         return composition.collect('private', 'owner', '/private', 'fixture', coherent_display=True)
 
 
@@ -101,7 +101,7 @@ class ParkedCompositionProbe:
 
         sample = composition.WakeSample(self.now, ('source',), ('generation',), self.expires)
         first = {'outcome': 'PUBLISHED', 'valid_until': self.expires.isoformat(),
-                 'scheduled_wait': True, 'parked_window': True}
+                 'scheduled_wait': True, 'parked_signature': 'generation'}
         with (patch.object(composition, 'wake_sample', return_value=sample),
               patch.object(composition, 'collect', return_value=first),
               patch.object(self.collector, 'observer_for', return_value=None)):

@@ -400,6 +400,48 @@ def test_compact_shadow_subject_matches_existing_receipt_bytes(conn, monkeypatch
     assert projection.subject(conn, conn.info.dsn, 'SHADOW') != expected
 
 
+def test_repeated_shadow_subject_shares_one_inventory_until_the_snapshot_changes(conn, monkeypatch):
+    install_projection(conn)
+    conn.execute("INSERT INTO sentinel_processed_sessions(cursor_name,session,state) "
+                 "VALUES ('private:shadow-inventory','2026-09-01','{}')")
+    conn.commit()
+    original = projection._shadow_inventory_digest
+    scans = []
+
+    def count(*args):
+        scans.append(True)
+        return original(*args)
+
+    def read():
+        return projection.subject(conn, conn.info.dsn, 'SHADOW')
+
+    monkeypatch.setattr(projection, '_shadow_inventory_digest', count)
+    conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    before = read()
+    assert read() == before
+    assert len(scans) == 1
+    conn.rollback()
+    conn.execute("UPDATE sentinel_processed_sessions SET session='2026-09-02' "
+                 "WHERE cursor_name='private:shadow-inventory'")
+    conn.commit()
+    conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    assert read() != before, 'a changed snapshot reused the retained inventory'
+    assert len(scans) == 2
+    conn.rollback()
+
+
+def test_removing_inventory_snapshot_identity_has_a_falsifier(conn, monkeypatch):
+    source = inspect.getsource(projection._current_shadow_inventory_digest)
+    guard = 'previous[0] == key'
+    assert source.count(guard) == 1
+    namespace = {}
+    exec(source.replace(guard, 'True'), vars(projection), namespace)
+    monkeypatch.setattr(projection, '_current_shadow_inventory_digest',
+                        namespace['_current_shadow_inventory_digest'])
+    with pytest.raises(AssertionError, match='changed snapshot'):
+        test_repeated_shadow_subject_shares_one_inventory_until_the_snapshot_changes(conn, monkeypatch)
+
+
 def assert_physical_subject_bound(conn,scope='SHADOW'):
     install_projection(conn)
     original=projection.subject(conn,conn.info.dsn,scope)

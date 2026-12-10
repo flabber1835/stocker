@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import inspect
+import textwrap
 from threading import Event
 import time
 import uuid
@@ -60,6 +62,17 @@ def test_parked_composition_waits_for_native_change_or_deadline(operational, mon
         assert len(calls) == 3
     finally:
         worker.close()
+
+
+def test_removing_composition_change_guard_has_a_falsifier(operational, monkeypatch):
+    source = textwrap.dedent(inspect.getsource(composition.WakeSample.unchanged))
+    guard = ' and self.inputs == later.inputs'
+    assert source.count(guard) == 1
+    namespace = {}
+    exec(source.replace(guard, ''), namespace)
+    monkeypatch.setattr(composition.WakeSample, 'unchanged', namespace['unchanged'])
+    with pytest.raises(AssertionError, match='PUBLISHED'):
+        test_parked_composition_waits_for_native_change_or_deadline(operational, monkeypatch)
 
 
 def pause_before_publication_fence(monkeypatch):

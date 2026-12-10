@@ -88,15 +88,19 @@ def wake_sample(connect, database_url, owner_id):
                              ORDER BY scope),
                        (SELECT ROW(incarnation,epoch,xmin,ctid)::text
                         FROM sentinel_operational_ddl_epoch WHERE id=1),
-                       (SELECT seq FROM sentinel_broker_account_evidence
-                        ORDER BY observed_at DESC,seq DESC LIMIT 1),
-                       ARRAY(SELECT (SELECT seq FROM sentinel_backup_evidence
-                                    WHERE kind=k.kind ORDER BY observed_at DESC,seq DESC LIMIT 1)
+                       (SELECT ROW(a.seq,a.tableoid,a.xmin,a.ctid)::text
+                        FROM sentinel_broker_account_evidence a
+                        ORDER BY a.observed_at DESC,a.seq DESC LIMIT 1),
+                       ARRAY(SELECT (SELECT ROW(b.seq,b.tableoid,b.xmin,b.ctid)::text
+                                    FROM sentinel_backup_evidence b
+                                    WHERE b.kind=k.kind ORDER BY b.observed_at DESC,b.seq DESC LIMIT 1)
                              FROM (VALUES ('RUNTIME_CHAIN'),('BASE_BACKUP'),('RESTORE_DRILL')) k(kind)),
                        (SELECT ROW(active_identity,occurrence,xmin,ctid)::text
                         FROM sentinel_alert_health_cursor WHERE id=1)
                 FROM clock JOIN {schema.OWNER} o ON o.id=1 AND o.owner_id=%s AND o.expires_at>clock.now
                 LEFT JOIN {schema.RECEIPTS} r ON r.scope='COMPOSITION'
+                WHERE current_schemas(true)=ARRAY['pg_catalog','public']::name[]
+                  AND current_setting('session_replication_role')='origin'
                 """, (owner_id,)).fetchone()
     except psycopg.Error:
         return None
@@ -252,7 +256,7 @@ def _write(database_url, owner_id, instance, value, *, plans=(), parked=False):
             from sentinel.panel import saved_plan
             saved_plan.publish(conn, plans)
         conn.commit()
-        return expiry
+        return expiry, signature
 
 
 def failure(database_url, owner_id, instance, exc):
@@ -287,11 +291,11 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
     boundary = stable_boundary(panel, started_at=started_at, parked=parked)
     if datetime.now(timezone.utc) >= boundary:
         raise producer.CollectionSuperseded('composition expired before completion')
-    committed_until = _write(database_url,owner_id,instance,dict(schema=PURPOSE,owner=owner_id,instance=instance,outcome='PUBLISHED',
+    committed_until, signature = _write(database_url,owner_id,instance,dict(schema=PURPOSE,owner=owner_id,instance=instance,outcome='PUBLISHED',
         context=context,subjects=subjects,panel=raw,valid_until=boundary.isoformat()), plans=plans, parked=parked)
     return dict(outcome='PUBLISHED',valid_until=committed_until.isoformat(),
                 **({'scheduled_wait': wait} if coherent_display else {}),
-                **({'parked_window': True} if parked else {}))
+                **({'parked_signature': signature} if parked else {}))
 
 
 def _authenticate(row):
