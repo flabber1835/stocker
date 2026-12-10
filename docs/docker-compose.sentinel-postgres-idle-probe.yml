@@ -1,0 +1,7 @@
+services:
+  sentinel-postgres:
+    healthcheck:
+      interval: 20s
+      start_interval: 5s
+      start_period: 30s
+      retries: 5

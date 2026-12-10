@@ -436,9 +436,8 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
                                snapshots.stable_display_boundary(panel))
             if expiry_limit < stable_limit:
                 stable_display_until = stable_limit
-        envelope, signature = snapshots.encode(panel, context_sha256=context, subjects=subjects,
+        envelope, expiry, publish = snapshots._prepare_owned(panel, context_sha256=context, subjects=subjects,
             valid_until=expiry_limit, stable_display_until=stable_display_until)
-        expiry = datetime.fromisoformat(envelope['valid_until'])
         material = (_publication_material(envelope) if publication is not None and not prior_failed
                     and composition.scheduled_wait(view) else None)
         if material is not None and _retain_publication(
@@ -457,8 +456,7 @@ def publish_once(database_url, owner_id, state_dir, instance, prior_failed=False
             if native_until is not None:
                 cutoff_until = min(stable_display_until, native_until)
         _stage('PUBLISH')
-        snapshots.publish_owned(conn, owner_id=owner_id, value=envelope,
-            signature=signature, context_sha256=context, subjects=subjects, now=now)
+        publish(conn, owner_id=owner_id, now=now)
         saved = (PriorPublication(material, _dashboard_version(conn), expiry) if material is not None else None)
         if review.store.database_now(conn) >= expiry:
             raise CollectionSuperseded('operational collection expired before commit')

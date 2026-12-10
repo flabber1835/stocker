@@ -7,6 +7,25 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 9 steady PostgreSQL and dashboard work
+
+Qualify the same local TCP readiness probe on an isolated instance of the
+installed PostgreSQL image. Compare the current five-second timer with a
+20-second steady timer, five-second startup probes, a 30-second startup
+period, and five retries. Use the [optional Compose override](docker-compose.sentinel-postgres-idle-probe.yml)
+only for the separately qualified primary maintenance operation. Require actual restart
+and recovery observations, including how long readiness takes to return.
+
+The dashboard producer prepares and validates the exact new snapshot once.
+Retain its original validity boundary and existing composition, owner and
+revision fences. If the previous immutable receipt can still be retained,
+skip encoding and signing a replacement. Otherwise publish the prepared
+canonical bytes with the original signature and commit checks. An
+independently received snapshot still goes through full authentication and
+validation. Keep the final render check and its atomic review rollback.
+Compare the new and original public envelopes, clocks, and signed bytes in
+the installed publishing path, and measure the cost of a repeated refresh.
+
 ## December 9 parked verification costs
 
 The installed close release's parked trace recorded two PAPER and two SHADOW

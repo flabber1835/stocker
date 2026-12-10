@@ -654,13 +654,37 @@ def test_review_and_snapshot_both_roll_back_if_publication_refuses(operational, 
     condition['broker'] = model.FAIL
     def refused(*_, **__):
         raise snapshots.SnapshotUnavailable('PRIVATE_PUBLICATION_REFUSAL')
-    monkeypatch.setattr(snapshots, 'publish_owned', refused)
+    monkeypatch.setattr(snapshots, '_write_owned', refused)
     with pytest.raises(snapshots.SnapshotUnavailable):
         publish(operational)
     assert state(conn) == baseline
     assert producer.read(conn.info.dsn).operator_review == previous.operator_review
     assert conn.execute('SELECT count(*) FROM sentinel_dashboard_review_events WHERE kind=%s',
                         ('FAILED',)).fetchone() == (0,)
+
+
+def test_dashboard_publication_validates_once_and_preserves_signed_wire(operational, monkeypatch):
+    conn, _, condition = operational
+    condition['rich'] = True
+    validated = []
+    original = snapshots._validate_panel
+
+    def validate(raw):
+        validated.append(raw)
+        return original(raw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshots, '_validate_panel', validate)
+        result = publish(operational)
+    value, signature = conn.execute(f'SELECT envelope,signature FROM {snapshots.schema.RECEIPTS} '
+                                   "WHERE scope='DASHBOARD'").fetchone()
+    assert validated == [value['panel']]
+    assert result['valid_until'] == value['valid_until']
+    current = snapshots.decode(value, signature, context_sha256=value['context_sha256'],
+                               now=datetime.fromisoformat(value['generated_at']))
+    assert snapshots.encode(current.panel, context_sha256=current.context_sha256,
+                            subjects=current.subjects, valid_until=current.valid_until,
+                            stable_display_until=current.stable_display_until) == (value, signature)
 
 
 def test_replaced_owner_cannot_record_review_or_publish_snapshot(operational):
