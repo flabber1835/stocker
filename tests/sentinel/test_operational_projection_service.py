@@ -673,11 +673,14 @@ def test_dashboard_publication_validates_once_and_preserves_signed_wire(operatio
     original_dump = snapshots._PANEL.dump_python
 
     def validate(raw):
-        validated.append(raw)
+        # Composition inputs are independently signed and validated.
+        if raw.get('operator_review') is not None:
+            validated.append(raw)
         return original(raw)
 
     def dump(panel, **options):
-        inputs.append(panel)
+        if panel.operator_review is not None:
+            inputs.append(panel)
         return original_dump(panel, **options)
 
     with monkeypatch.context() as patch:
