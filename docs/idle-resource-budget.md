@@ -7,6 +7,43 @@ and sustained Windows headroom. The current measurement is 2.83% with no
 WSL reclaim-eligible two-minute windows. Use a counters-only run for RAM
 acceptance, with query-duration logging off and no forced cache eviction.
 
+## December 9 parked wakeups
+
+In backed local PAPER, let a healthy scheduled dashboard composition live
+for up to 60 seconds, bounded by every existing source deadline and owner
+expiry. Compare small native versions of financial inputs, verification
+receipts, account and backup evidence, alert health and the database before
+deciding whether to collect again. Check for changes within eight seconds,
+wake on committed verification changes, and reserve nine seconds for the
+deadline fallback. Require matching versions across the original collection
+before retaining it. Treat an unavailable observation as a request to collect.
+A reused composition does not rewrite its clocks, receipt, or publication.
+Its worker returns a separate unchanged result with the existing expiry.
+Validate that result and the parked watch hint on both sides of the worker
+connection before consuming either in the scheduler.
+Authenticate a successful long composition within the parked ceiling, then
+require its original source boundary and scheduled wait evidence again at
+the consumer. A failure record keeps the ordinary 30-second ceiling.
+The signed dashboard itself keeps its existing 30-second limit, ownership,
+source verification, and market-boundary checks.
+
+After a positive observation of released, parked trading authority and an
+empty alert queue, wait up to eight seconds before checking the queue again.
+Keep the existing sooner health deadline and normal delay when the state is
+active or uncertain. Ready delivery and retry use the existing claim and
+eligibility checks. A newly committed alert can wait for the next parked check.
+
+Read a positively parked trading worker's database progress up to every ten
+seconds. Reserve time before its scheduled wake and heartbeat expiry. Keep
+the normal rate when active or uncertain, and count loss of observation from
+the last checked parked state if a longer sleep preceded the failure. Retain
+the configured callback deadlines. The supervised health reader continues
+to take fresh observations on request.
+
+Use the already qualified 20-second PostgreSQL probe for the separate
+primary cutover when the current exact-image private restore is admitted
+and passes. Keep backup verification, archiving and all trading boundaries.
+
 ## December 9 steady PostgreSQL and dashboard work
 
 Qualify the same local TCP readiness probe on an isolated instance of the

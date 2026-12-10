@@ -1,7 +1,8 @@
 """Committed FULL generations order with fast review and snapshot commits."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from threading import Event
 import time
 import uuid
@@ -25,6 +26,40 @@ def committed_input(db):
     row = composition._head(db, document=True)
     db.rollback()
     return row
+
+
+def test_parked_composition_waits_for_native_change_or_deadline(operational, monkeypatch):
+    db, owner, condition = operational
+    monkeypatch.setattr(composition, 'scheduled_wait', lambda _: True)
+    calls = []
+    condition['collect'] = lambda: calls.append(True)
+    worker = producer.CompositionCollector()
+    source = (db.info.dsn, owner, '/private', 'parked-change-check')
+    try:
+        first = worker(*source)
+        assert first['watch_parked_changes']
+        original = committed_input(db)
+        assert original[5] - original[4] > timedelta(seconds=30)
+        dashboard = producer.publish_once(*source)
+        db_now = datetime.now(timezone.utc)
+        assert db_now < datetime.fromisoformat(dashboard['valid_until']) <= db_now+timedelta(seconds=30)
+        assert worker(*source) == {'outcome': 'UNCHANGED', 'valid_until': first['valid_until']}
+        assert committed_input(db) == original
+        assert len(calls) == 1
+
+        db.execute(f'INSERT INTO {snapshots.schema.RECEIPTS} VALUES '
+                   "('DIAGNOSTIC:PAPER','private',clock_timestamp(),"
+                   "clock_timestamp()+interval '30 seconds','{}','changed')")
+        db.commit()
+        assert worker(*source)['outcome'] == 'PUBLISHED'
+        assert committed_input(db) != original
+        assert len(calls) == 2
+
+        worker.parked = replace(worker.parked, expires=datetime.now(timezone.utc)+timedelta(seconds=5))
+        assert worker(*source)['outcome'] == 'PUBLISHED'
+        assert len(calls) == 3
+    finally:
+        worker.close()
 
 
 def pause_before_publication_fence(monkeypatch):

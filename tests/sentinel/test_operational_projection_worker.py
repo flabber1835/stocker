@@ -89,6 +89,38 @@ def scheduled_composition_probe(prior_failed):
         return composition.collect('private', 'owner', '/private', 'fixture', coherent_display=True)
 
 
+class ParkedCompositionProbe:
+    def __init__(self):
+        self.collector = producer.CompositionCollector()
+        self.now = datetime.now(timezone.utc)
+        self.expires = self.now + timedelta(seconds=50)
+
+    def __call__(self, prior_failed):
+        from unittest.mock import patch
+        from sentinel.panel import composition
+
+        sample = composition.WakeSample(self.now, ('source',), ('generation',), self.expires)
+        first = {'outcome': 'PUBLISHED', 'valid_until': self.expires.isoformat(),
+                 'scheduled_wait': True, 'parked_window': True}
+        with (patch.object(composition, 'wake_sample', return_value=sample),
+              patch.object(composition, 'collect', return_value=first),
+              patch.object(self.collector, 'observer_for', return_value=None)):
+            return self.collector('private', 'owner', '/private', 'fixture', prior_failed)
+
+
+def test_parked_composition_results_cross_the_actual_worker_connection():
+    probe = ParkedCompositionProbe()
+    collector = worker.Worker(probe)
+    try:
+        first = collector.call(False, timeout=10)
+        assert first == {'outcome': 'PUBLISHED', 'valid_until': probe.expires.isoformat(),
+                         'scheduled_wait': True, 'watch_parked_changes': True}
+        assert collector.call(False, timeout=10) == {
+            'outcome': 'UNCHANGED', 'valid_until': first['valid_until']}
+    finally:
+        collector.close()
+
+
 def protocol_probe(filename, prior_failed):
     mode = Path(filename).read_text()
     Path(filename+'.pid').write_text(str(os.getpid()))

@@ -8,6 +8,7 @@ import psycopg
 
 from sentinel.automation.parked_wait import CURRENT_PROGRESS_SQL
 
+PARKED_POLL_SECONDS = 8.0
 _CLOCK = "WITH sampled AS MATERIALIZED (SELECT clock_timestamp() AS now)"
 _DELIVERY_DUE = """
     EXISTS (SELECT 1 FROM sentinel_alert_outbox a
@@ -108,6 +109,7 @@ class QuietObservation:
     started_at: float
     observe_by: float
     authority_expires_at: datetime | None
+    parked: bool = False
 
     def still_quiet(self, pulse: Pulse | None, *, now: float) -> bool:
         return bool(pulse is not None and pulse.quiet and pulse.key == self.key
@@ -115,6 +117,10 @@ class QuietObservation:
                     and pulse.now >= self.last_database_now
                     and (self.authority_expires_at is None
                          or pulse.now < self.authority_expires_at))
+
+    def next_delay(self, *, now: float, poll: float) -> float:
+        interval = max(poll, PARKED_POLL_SECONDS) if self.parked else poll
+        return min(interval, max(0.0, self.observe_by-now))
 
 
 def quiet_observation(before: Pulse | None, after: Pulse | None, *, health,
@@ -129,6 +135,7 @@ def quiet_observation(before: Pulse | None, after: Pulse | None, *, health,
             or not before.now <= health.database_now <= after.now):
         return None
     return QuietObservation(after.key, health.latest_cycle_id, after.now, started_at,
-                            started_at+max(poll,8.0),
+                            started_at+max(poll, PARKED_POLL_SECONDS),
                             None if health.authority_mode=='PAPER_OBSERVATION_ONLY'
-                            else health.authority_expires_at)
+                            else health.authority_expires_at,
+                            parked=health.policy_state=='PARKED')

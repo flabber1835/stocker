@@ -32,6 +32,7 @@ from sentinel import supervisor_io
 
 HOLDER_FILE = Path("/tmp/sentinel-automation-holder-id")
 SNAPSHOT_SECONDS = 1.0
+PARKED_POLL_SECONDS = 10.0
 _SNAPSHOT_PACKET = 2048
 _SNAPSHOT_STAGES = ('ADMISSION', 'CONNECT', 'QUERY', 'ROLLBACK', 'RESULT')
 _DIAGNOSTIC_INCARNATION = uuid.uuid4().hex
@@ -68,6 +69,7 @@ class InstanceSnapshot(NamedTuple):
     invocation: datetime | None = None
     callback_age_seconds: float | None = None
     callback_remaining_seconds: float | None = None
+    parked_remaining_seconds: float | None = None
 
 
 def _session_process_groups(session_id: int) -> set[int]:
@@ -163,6 +165,16 @@ def _snapshot(database_url: str, holder_id: str):
     return snapshot
 
 
+def _snapshot_delay(snapshot, *, poll, callback_deadline):
+    age = snapshot.heartbeat_age_seconds
+    remaining = snapshot.parked_remaining_seconds
+    if snapshot.state != 'PARKED' or age is None or age < 0 or remaining is None:
+        return poll
+    return max(poll, min(PARKED_POLL_SECONDS, remaining-SNAPSHOT_SECONDS,
+                        MAX_PROGRESS_AGE_SECONDS-age-SNAPSHOT_SECONDS,
+                        callback_deadline-2*SNAPSHOT_SECONDS-poll))
+
+
 def _read_snapshot(database_url: str, holder_id: str):
     conn = feed_store.connect(database_url, connect_timeout=1, statement_timeout_ms=750)
     try:
@@ -178,7 +190,7 @@ def _query_snapshot(conn, holder_id, stage=None):
     with conn.cursor() as cur:
         cur.execute(
             "SELECT state,heartbeat_at,clock_timestamp(),"
-            " callback_started_at,callback_deadline_at "
+            " callback_started_at,callback_deadline_at,next_wake_at "
             "FROM sentinel_automation_service_instances "
             "WHERE instance_id=%s", (holder_id,))
         row = cur.fetchone()
@@ -187,13 +199,14 @@ def _query_snapshot(conn, holder_id, stage=None):
     conn.rollback()
     if row is None:
         return InstanceSnapshot()
-    state, heartbeat_at, database_now, callback_start, callback_end = row
+    state, heartbeat_at, database_now, callback_start, callback_end, next_wake = row
     age = ((database_now - heartbeat_at).total_seconds() if heartbeat_at is not None else None)
     callback = state.endswith('_CALLBACK')
     return InstanceSnapshot(
         state, age, callback_start if callback else heartbeat_at,
         (database_now - callback_start).total_seconds() if callback_start is not None else None,
-        (callback_end - database_now).total_seconds() if callback_end is not None else None)
+        (callback_end - database_now).total_seconds() if callback_end is not None else None,
+        (next_wake - database_now).total_seconds() if next_wake is not None else None)
 
 
 def _serve_snapshots(channel, peer, parent_pid, database_url, stage):
@@ -344,7 +357,7 @@ def main(*, serve_health=False) -> int:
 
         reader = WarmHealthReader(
             sentinel_config.database_url, automation_config.lease_seconds,
-            max_pulse_age=poll_seconds + 2*SNAPSHOT_SECONDS + 1)
+            max_pulse_age=max(poll_seconds, PARKED_POLL_SECONDS) + 2*SNAPSHOT_SECONDS + 1)
     snapshots = SnapshotReader(sentinel_config.database_url) if serve_health else None
     try:
         return _watch(sentinel_config, automation_config, poll_seconds, startup_grace_seconds,
@@ -387,6 +400,7 @@ def _watch(sentinel_config, automation_config, poll_seconds, startup_grace_secon
         started = time.monotonic()
         watch = CallbackWatch()
         database_unreadable_since: float | None = None
+        last_parked_observation: float | None = None
         while not stopping:
             code = child.poll()
             if code is not None:
@@ -430,7 +444,8 @@ def _watch(sentinel_config, automation_config, poll_seconds, startup_grace_secon
                             dependency_step=_SNAPSHOT_STAGES[snapshots.stage.value]
                             if snapshots is not None else None)
                 if database_unreadable_since is None:
-                    database_unreadable_since = now_mono
+                    database_unreadable_since = (now_mono if last_parked_observation is None
+                                                 else last_parked_observation)
                 supervisor_io.report(f"automation supervisor health read failed: {exc}",
                       file=sys.stderr)
                 if _callback_deadline_expired_during_database_loss(
@@ -494,7 +509,10 @@ def _watch(sentinel_config, automation_config, poll_seconds, startup_grace_secon
                     f"{automation_config.lease_seconds}s",
                     file=sys.stderr)
                 break
-            time.sleep(poll_seconds)
+            delay = _snapshot_delay(snapshot, poll=poll_seconds,
+                                    callback_deadline=automation_config.callback_deadline_seconds)
+            last_parked_observation = observation_started if delay > poll_seconds else None
+            time.sleep(delay)
 
         if stopping:
             break

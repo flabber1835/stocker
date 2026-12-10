@@ -9,10 +9,11 @@ import os
 from pathlib import Path
 import uuid
 
-from sentinel.panel import operational_snapshot as snapshots, review_store
+from sentinel.panel import operational_schema as schema, operational_snapshot as snapshots, review_store
 
 MAX_BYTES = 2*1024*1024
 SECONDS = 30
+PARKED_SECONDS = 60
 PURPOSE = 'sentinel-operational-composition-v1'
 HEAD_SCOPE = 'COMPOSITION'
 
@@ -52,6 +53,57 @@ def _head(conn, *, document=False):
     if document:
         fields += ',envelope'
     return conn.execute(f'SELECT {fields} FROM {RECEIPTS} WHERE scope=%s', (HEAD_SCOPE,)).fetchone()
+
+
+@dataclass(frozen=True)
+class WakeSample:
+    now: datetime
+    inputs: tuple
+    generation: tuple | None
+    expires: datetime | None
+
+    def unchanged(self, later, *, reserve):
+        return (later is not None and self.generation is not None
+                and self.now <= later.now
+                and later.now + reserve < self.expires
+                and self.generation == later.generation and self.inputs == later.inputs)
+
+
+def wake_sample(connect, database_url, owner_id):
+    """Cheap change hints from one native snapshot. The regular path proves all inputs."""
+    import psycopg
+
+    try:
+        conn = connect(database_url)
+        with conn.transaction(force_rollback=True):
+            row = conn.execute(f"""
+                WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS now)
+                SELECT clock.now, r.valid_until,
+                       ARRAY[r.signature,r.xmin::text,r.ctid::text],
+                       pg_postmaster_start_time(),
+                       ARRAY(SELECT ROW(scope,incarnation,revision,xmin,ctid)::text
+                             FROM {schema.REVISION} ORDER BY scope),
+                       ARRAY(SELECT ROW(scope,signature,xmin,ctid)::text FROM {schema.RECEIPTS}
+                             WHERE scope IN ('PAPER','SHADOW','DIAGNOSTIC:PAPER','DIAGNOSTIC:SHADOW')
+                             ORDER BY scope),
+                       (SELECT ROW(incarnation,epoch,xmin,ctid)::text
+                        FROM sentinel_operational_ddl_epoch WHERE id=1),
+                       (SELECT seq FROM sentinel_broker_account_evidence
+                        ORDER BY observed_at DESC,seq DESC LIMIT 1),
+                       ARRAY(SELECT (SELECT seq FROM sentinel_backup_evidence
+                                    WHERE kind=k.kind ORDER BY observed_at DESC,seq DESC LIMIT 1)
+                             FROM (VALUES ('RUNTIME_CHAIN'),('BASE_BACKUP'),('RESTORE_DRILL')) k(kind)),
+                       (SELECT ROW(active_identity,occurrence,xmin,ctid)::text
+                        FROM sentinel_alert_health_cursor WHERE id=1)
+                FROM clock JOIN {schema.OWNER} o ON o.id=1 AND o.owner_id=%s AND o.expires_at>clock.now
+                LEFT JOIN {schema.RECEIPTS} r ON r.scope='COMPOSITION'
+                """, (owner_id,)).fetchone()
+    except psycopg.Error:
+        return None
+    if row is None or len(row[4]) != 2 or row[6] is None:
+        return None
+    now, expires, generation, *inputs = row
+    return WakeSample(now, tuple(inputs), tuple(generation) if expires is not None else None, expires)
 
 
 @contextmanager
@@ -97,7 +149,7 @@ def require_current_generation(conn, owner_id, instance, attempt, *, now):
     return row[5]
 
 
-def stable_boundary(panel, *, started_at=None):
+def stable_boundary(panel, *, started_at=None, parked=False):
     from sentinel.panel import model
     from sentinel.panel.postclose_feed_wait import project_panel
     from sentinel.panel.presentation import health_facts
@@ -109,8 +161,8 @@ def stable_boundary(panel, *, started_at=None):
     reference = started_at if started_at is not None else panel.now
     source_times = [(row, stamp) for row in rows
                     for stamp in snapshots.source_boundaries(row, at=reference)]
-    boundary = min(panel.now+timedelta(seconds=SECONDS),
-        snapshots.original_boundary(replace(panel, rows=rows)))
+    boundary = snapshots.original_boundary(replace(panel, rows=rows),
+        maximum_seconds=PARKED_SECONDS if parked else SECONDS)
     if started_at is not None and not panel.source_errors:
         crossed = [stamp for row, stamp in source_times if row.status in {model.OK, model.WARN}
             and started_at < stamp <= panel.now]
@@ -174,12 +226,12 @@ def native_services(conn, rows, *, worker=None):
     return [replacements.get(row.key,row) for row in rows]
 
 
-def _write(database_url, owner_id, instance, value, *, plans=()):
+def _write(database_url, owner_id, instance, value, *, plans=(), parked=False):
     from psycopg.types.json import Jsonb
     from sentinel.panel.operational_schema import RECEIPTS
 
     with _replacement_fence(database_url, owner_id) as (conn, owner_expiry, now):
-        expiry = min(owner_expiry, now + timedelta(seconds=SECONDS))
+        expiry = min(owner_expiry, now + timedelta(seconds=PARKED_SECONDS if parked else SECONDS))
         if value['outcome'] == 'PUBLISHED':
             expiry = min(expiry, datetime.fromisoformat(value['valid_until']))
         if expiry <= now:
@@ -210,7 +262,7 @@ def failure(database_url, owner_id, instance, exc):
 
 
 def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None, candidate_memo=None,
-            coherent_display=False, connect=None):
+            coherent_display=False, connect=None, check_parked_inputs=None):
     from sentinel.panel import delivery, dispatch_start, projection_service as producer, readiness_handoff, saved_plan, segment_disclosure, sources
     started_at = datetime.now(timezone.utc)
     coordinates = {'connect': connect} if connect is not None else {}
@@ -230,14 +282,16 @@ def collect(database_url, owner_id, state_dir, instance, *, shadow_observer=None
     snapshots._validate_panel(raw)
     if delivery.opening_due_handoff(panel) or dispatch_start.recollect(panel, database_url=database_url):
         raise producer.CollectionSuperseded('scheduled opening handoff requires recollection')
-    boundary = stable_boundary(panel, started_at=started_at)
+    wait = coherent_display and scheduled_wait(panel)
+    parked = wait and check_parked_inputs is not None and check_parked_inputs()
+    boundary = stable_boundary(panel, started_at=started_at, parked=parked)
     if datetime.now(timezone.utc) >= boundary:
         raise producer.CollectionSuperseded('composition expired before completion')
-    wait = coherent_display and scheduled_wait(panel)
     committed_until = _write(database_url,owner_id,instance,dict(schema=PURPOSE,owner=owner_id,instance=instance,outcome='PUBLISHED',
-        context=context,subjects=subjects,panel=raw,valid_until=boundary.isoformat()), plans=plans)
+        context=context,subjects=subjects,panel=raw,valid_until=boundary.isoformat()), plans=plans, parked=parked)
     return dict(outcome='PUBLISHED',valid_until=committed_until.isoformat(),
-                **({'scheduled_wait': wait} if coherent_display else {}))
+                **({'scheduled_wait': wait} if coherent_display else {}),
+                **({'parked_window': True} if parked else {}))
 
 
 def _authenticate(row):
@@ -247,12 +301,13 @@ def _authenticate(row):
     if not isinstance(value, dict) or value.get('schema') != PURPOSE:
         raise ValueError('composition schema invalid')
     raw = review_store.canonical(value)
+    maximum = PARKED_SECONDS if value.get('outcome') == 'PUBLISHED' else SECONDS
     if (len(raw) > MAX_BYTES or not isinstance(signature, str)
             or subject != hashlib.sha256(raw).hexdigest()
             or not hmac.compare_digest(signature, review_store.signature_canonical(raw, purpose=PURPOSE))
             or value.get('observed_at') != observed.astimezone(timezone.utc).isoformat()
             or value.get('expires_at') != expires.astimezone(timezone.utc).isoformat()
-            or not observed < expires <= observed + timedelta(seconds=SECONDS)):
+            or not observed < expires <= observed + timedelta(seconds=maximum)):
         raise ValueError('composition authentication failed')
     generation = value.get('generation')
     if not isinstance(generation, str) or str(uuid.UUID(generation)) != generation:
@@ -308,8 +363,9 @@ def read(conn, owner_id, instance, *, now, attempt=None, memo=None):
         raise ValueError('composition shape invalid')
     panel=snapshots._validate_panel(value['panel'])
     expiry=datetime.fromisoformat(value['valid_until'])
+    parked = expiry > panel.now+timedelta(seconds=SECONDS) and scheduled_wait(panel)
     if (expiry.utcoffset()!=timedelta(0) or not panel.now<=now<expiry
-        or expiry>stable_boundary(panel)):
+        or expiry>stable_boundary(panel, parked=parked)):
         raise Pending('composition expired or clock reversed')
     result = (panel, value['context'], value['subjects'], min(expiry, expires))
     if memo is not None:

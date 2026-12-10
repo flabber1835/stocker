@@ -735,7 +735,7 @@ async def run() -> int:
             if result is None or result.alert is None:
                 delay = poll
                 if quiet is not None:
-                    delay = min(poll, max(0.0, quiet.observe_by-time.monotonic()))
+                    delay = quiet.next_delay(now=time.monotonic(), poll=poll)
                 await _sleep_or_stop(stopped, delay)
     finally:
         close_connection()
