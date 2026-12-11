@@ -1,8 +1,10 @@
 """Persist the outcome and its frozen input as one PostgreSQL transaction."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 
+from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
@@ -42,6 +44,27 @@ def load_result(connection, key: str) -> dict | None:
     return row[0] if row else None
 
 
+@contextmanager
+def closing_transaction(connection):
+    starts_transaction = connection.info.transaction_status == TransactionStatus.IDLE
+    with connection.transaction():
+        if starts_transaction:
+            # The read after the advisory lock must see the previous worker's commit.
+            connection.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        yield
+
+
+def load_or_lock(connection, key: str) -> dict | None:
+    stored = load_result(connection, key)
+    if stored is not None:
+        return stored
+
+    # PostgreSQL releases this fingerprint lock when the result commits.
+    lock_id = int.from_bytes(bytes.fromhex(key[:16]), byteorder="big", signed=True)
+    connection.execute("SELECT pg_advisory_xact_lock(%s)", (lock_id,))
+    return load_result(connection, key)
+
+
 def save_result(connection, key: str, result: dict, *, target=None, payload=None) -> dict | None:
     row = connection.execute(
         f"""INSERT INTO {TABLE} (request_id, target_session, frozen_input, result)
@@ -59,23 +82,30 @@ def block(connection, key: str, reason: str, detail: str) -> dict:
     return saved
 
 
-def record_missing_snapshot(connection, path_key: bytes) -> dict:
-    key = request_id(path_key, namespace=b"missing-snapshot\0")
-    return load_result(connection, key) or block(
-        connection, key, "SNAPSHOT_MISSING", "Closing snapshot file is missing",
-    )
+def record_unavailable_snapshot(connection, path_key: bytes, *, missing: bool) -> dict:
+    namespace = b"missing-snapshot\0" if missing else b"unreadable-snapshot\0"
+    reason = "SNAPSHOT_MISSING" if missing else "SNAPSHOT_UNREADABLE"
+    detail = "Closing snapshot file is missing" if missing else "Closing snapshot file could not be read"
+    key = request_id(path_key, namespace=namespace)
+    with closing_transaction(connection):
+        stored = load_or_lock(connection, key)
+        return stored if stored is not None else block(connection, key, reason, detail)
 
 
 def run_close(connection, raw: bytes) -> dict:
-    with connection.transaction():
+    with closing_transaction(connection):
         try:
             payload = json.loads(raw, object_pairs_hook=unique_keys)
             content = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
-        except ValueError:
-            return block(connection, request_id(raw), "INVALID_JSON", "Expected unambiguous JSON")
+        except (ValueError, RecursionError):
+            key = request_id(raw)
+            stored = load_or_lock(connection, key)
+            return stored if stored is not None else block(
+                connection, key, "INVALID_JSON", "Expected unambiguous JSON",
+            )
 
         key = request_id(content.encode())
-        stored = load_result(connection, key)
+        stored = load_or_lock(connection, key)
         if stored is not None:
             return stored
 

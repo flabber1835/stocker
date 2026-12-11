@@ -81,21 +81,29 @@ plan. Use the recorded plan's 4.5-share exit and retain the other holding.
 
 A missing plan records a blocked outcome for the requested session. An
 unsupported plan records its blocked outcome against that plan's identity.
-Keep these outcomes in the opening journal even when no intent exists.
+Keep these outcomes and successful no-trade outcomes in the opening journal
+even when no intent exists.
 Retries return the saved outcome for the same session and plan identity.
 A plan that arrives after a missing-plan outcome gets its own execution claim.
 
+Each simulator database represents one account. Hold its PostgreSQL session
+lock across the opening job, including the separate intent and simulator
+transactions. Before claiming a new order, resolve other UNKNOWN intents by
+their original client order IDs. If evidence leaves any intent UNKNOWN, record
+a retryable block with that order ID. Reuse an identical block on rerun. When
+evidence resolves the outstanding intent, the requested plan can proceed.
+
 Persist the order intent, exact share quantity and stable client order ID
-before submitting. A unique claim per plan gives submission to one worker.
+before submitting. The intent remains unique per plan and client order ID.
 The simulator commits the full fill and position update together in a separate
 transaction. It checks the current share balance against the planned full exit
-at that boundary. A mismatch records a blocked result and leaves the balances
-intact. Complete the intent after reading the recorded fill and verifying that
-the simulator reports a zero position.
+at that boundary. A mismatch commits rejection evidence under the original
+order ID and leaves the balances intact. Complete the intent after reading the
+matching rejection or verifying the matching fill and a zero position.
 
 Reruns of a settled intent return its saved result. For an UNKNOWN intent,
-look up the simulator fill and remaining position together by the original
-client order ID. Record reconciliation only when the fill matches the
+look up the simulator outcome and any remaining position together by the
+original client order ID. Record reconciliation only when the fill matches the
 intent's security and full quantity and the simulator reports a zero
 position. Missing or inconsistent evidence leaves the intent UNKNOWN. This
 recovery path never submits an order. New submissions use the same evidence
@@ -103,7 +111,8 @@ check after the simulator commits, and a concurrent recovery returns the
 result recorded by the first worker to settle the intent.
 
 Run `python -B -m stocker_batch init-db` to add the journal and simulator
-tables to the planning database. The test runs
+tables to the planning database, including when upgrading an existing simulator
+database. The test runs
 `python -B -m stocker_batch simulate-open 2026-11-27` against the
 seeded test database after planning. Verify that the simulator can see the
 committed intent before accepting the sell, that the other holding is still
@@ -128,24 +137,46 @@ active stress, recovery or impairment and stays above the thresholds for
 entering those regimes. Compare the session, shadow cash, net asset value,
 share counts, updated peaks and ages, pending exits, intended weights and
 Sentinel exposure to the separate legacy run. Round target weights down to
-12 decimal places and leave the residual in cash. This plan is offline evidence.
+12 decimal places and leave the residual in cash. Apply the same rounding to
+the legacy witness for comparison. Compare legacy numeric values, including
+weights and cash weight, with absolute tolerance of 0.000000001 or relative
+tolerance of 0.000000000000001, whichever is larger. Check flooring and cash
+conservation separately on the rebuild output. Compare holding and weight
+membership, exit membership, sessions, and holding ages exactly. Extend the
+reference history to cover the age of the oldest holding.
+
+For the offline compatibility slice, project the peak and current signal
+price to the pinned legacy float representation for the inclusive stop
+comparison. Keep the original decimal prices for stored peaks and marks, and
+keep the exact share quantities. Version this decision rule as `held-close-v2`.
+Previously published plans keep their version and remain immutable. This plan
+is offline evidence.
 
 Store the frozen input and plan together in one PostgreSQL transaction.
 A fingerprint binds the input and starting state to the planner version.
-Identical requests reuse the stored result. A different request for a session
+Identical requests reuse the stored result. For a new fingerprint, use a
+transaction lock and recheck the result after acquiring it. Closing commands
+use Read Committed for their own transaction so the recheck sees the winner's
+committed result, including when the database defaults to a stronger isolation
+level. This setting applies only to the closing transaction. This gives one
+worker the strategy calculation for that input. A different request for a session
 with a published plan records a conflict until a supersession policy is
 implemented. Invalid inputs are recorded with the fingerprint and a reason.
 They publish no plan.
 
-A missing snapshot file also records a blocked result. Identical retries use
-the same record for that input path while it is missing. When the file
-arrives, planning uses its content identity and can publish a plan.
+A missing or unreadable snapshot file also records a blocked result. Identical
+retries reuse the existing outcome for the path and failure reason. A readable
+file uses its content identity and can publish a plan. Reject out-of-range
+closing sessions before calling the exchange calendar.
 
 Reproduce the reference using the separate checkout pinned by
 `legacy-paper-v1`. The capture script exercises the canonical production
 session kernel and its legacy target projection against the same frozen input.
 New runtime and CI imports are confined to the rebuild package and ordinary
 dependencies.
+
+Require the GitHub Actions `offline-planning` status check for pull requests
+into `rebuild` through a repository ruleset.
 
 
 To run the first checks, install `rebuild/requirements.txt` in a Python 3.12
@@ -158,6 +189,11 @@ To regenerate the committed reference fixture, run the following from
 HTTPX dependencies installed. Set `LEGACY_CHECKOUT` to a separate checkout of
 `legacy-paper-v1`. Review the captured output against the committed fixture
 before updating any expected values.
+
+For the additional witnesses in `legacy-held-variants.expected.json`, apply
+each case's dotted-path overrides to `tests/fixtures/held-session.json` and
+serialize the resulting input with `json.dumps(payload, sort_keys=True)`
+before running the same capture command on that input.
 
 ```sh
 python -B tools/capture_legacy_held_session.py "$LEGACY_CHECKOUT" \

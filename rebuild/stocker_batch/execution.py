@@ -8,10 +8,12 @@ from psycopg.types.json import Jsonb
 
 from .planning import decimal_text
 from .postgres import TABLE as PLANS
-from .simulator import PositionMismatch, find_fill, sell_full_position
+from .simulator import find_outcome, sell_full_position
 
 INTENTS = "stocker_rebuild.open_intents"
 PREFLIGHT = "stocker_rebuild.open_preflight"
+ACCOUNT_LOCK = (1398033227, 1)  # One simulated account per database.
+ORDER_PENDING = "OUTSTANDING_ORDER_UNKNOWN"
 
 
 def initialize(connection) -> None:
@@ -34,23 +36,14 @@ def initialize(connection) -> None:
     """)
 
 
-def record_preflight_block(
-    connection, session: date, plan_id: str | None, reason: str,
-) -> dict:
-    result = {"target_session": session.isoformat(), "status": "blocked", "reason": reason}
-    row = connection.execute(
+def record_preflight(connection, session: date, plan_id: str | None, result: dict) -> dict:
+    connection.execute(
         f"""INSERT INTO {PREFLIGHT} (target_session, plan_request_id, result)
-            VALUES (%s, %s, %s) ON CONFLICT (target_session, plan_request_id) DO NOTHING
-            RETURNING result""",
+            VALUES (%s, %s, %s) ON CONFLICT (target_session, plan_request_id)
+            DO UPDATE SET result = excluded.result""",
         (session, plan_id, Jsonb(result)),
-    ).fetchone()
-    if row is not None:
-        return row[0]
-    return connection.execute(
-        f"""SELECT result FROM {PREFLIGHT}
-            WHERE target_session = %s AND plan_request_id IS NOT DISTINCT FROM %s""",
-        (session, plan_id),
-    ).fetchone()[0]
+    )
+    return result
 
 
 def finish(connection, result: dict) -> dict:
@@ -60,13 +53,7 @@ def finish(connection, result: dict) -> dict:
         (Jsonb(result), result["client_order_id"]),
     ).fetchone()
     if row is None:
-        # Another worker may have reconciled this intent while we read the fill.
-        row = connection.execute(
-            f"SELECT result FROM {INTENTS} WHERE client_order_id = %s",
-            (result["client_order_id"],),
-        ).fetchone()
-        if row is None:
-            raise RuntimeError("Simulated exit is missing its saved intent")
+        raise RuntimeError("Simulated exit is missing its unresolved intent")
     return row[0]
 
 
@@ -74,15 +61,19 @@ def reconcile(connection, pending: dict) -> dict:
     if pending["status"] != "unknown":
         return pending
 
-    evidence = find_fill(connection, pending["client_order_id"])
+    evidence = find_outcome(connection, pending["client_order_id"])
     if evidence is None:
         return pending
 
-    security_id, filled, remaining = evidence
-    if security_id != pending["security_id"] or filled != Decimal(pending["shares"]) or remaining != 0:
+    status, security_id, shares, remaining = evidence
+    if security_id != pending["security_id"] or shares != Decimal(pending["shares"]):
+        return pending
+    if status == "rejected":
+        return finish(connection, {**pending, "status": "blocked", "reason": "POSITION_MISMATCH"})
+    if remaining != 0:
         return pending
 
-    result = {**pending, "status": "reconciled", "filled_shares": decimal_text(filled),
+    result = {**pending, "status": "reconciled", "filled_shares": decimal_text(shares),
               "remaining_shares": decimal_text(remaining)}
     del result["reason"]
     return finish(connection, result)
@@ -90,6 +81,8 @@ def reconcile(connection, pending: dict) -> dict:
 
 def run_simulated_open(dsn: str, session: date) -> dict:
     with psycopg.connect(dsn, autocommit=True) as connection:
+        # A session lock spans both commits and is released when the worker disconnects.
+        connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
         plan_id, plan, previous = connection.execute(
             f"""SELECT planned.request_id, planned.result->'plan',
                        COALESCE(intent.result, preflight.result)
@@ -101,16 +94,29 @@ def run_simulated_open(dsn: str, session: date) -> dict:
                  AND preflight.plan_request_id IS NOT DISTINCT FROM planned.request_id""",
             (session,),
         ).fetchone()
-        if previous is not None:
+        if previous is not None and previous.get("reason") != ORDER_PENDING:
             return reconcile(connection, previous)
-        if plan_id is None:
-            return record_preflight_block(connection, session, None, "NO_SAVED_PLAN")
-        exits = plan["exits"]
         day = {"target_session": session.isoformat()}
+        if plan_id is None:
+            return record_preflight(connection, session, None,
+                                    {**day, "status": "blocked", "reason": "NO_SAVED_PLAN"})
+        exits = plan["exits"]
         if not exits:
-            return {**day, "status": "no_trade"}
+            return record_preflight(connection, session, plan_id, {**day, "status": "no_trade"})
         if len(exits) != 1:
-            return record_preflight_block(connection, session, plan_id, "EXPECTED_SINGLE_EXIT")
+            return record_preflight(connection, session, plan_id,
+                                    {**day, "status": "blocked", "reason": "EXPECTED_SINGLE_EXIT"})
+
+        outstanding = connection.execute(
+            f"""SELECT result FROM {INTENTS} WHERE result->>'status' = 'unknown'
+                ORDER BY result->>'target_session', client_order_id""",
+        )
+        for (intent,) in outstanding:
+            if reconcile(connection, intent)["status"] == "unknown":
+                blocked = {**day, "status": "blocked", "reason": ORDER_PENDING,
+                           "outstanding_client_order_id": intent["client_order_id"]}
+                return previous if previous == blocked else record_preflight(connection, session, plan_id, blocked)
+
         security_id, quantity = next(iter(exits.items()))
         shares = Decimal(quantity)
         client_order_id = f"sim-{plan_id}"
@@ -120,20 +126,10 @@ def run_simulated_open(dsn: str, session: date) -> dict:
         }
         pending = {**order, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
         # Autocommit makes the intent durable before any simulator call.
-        claim = connection.execute(
+        connection.execute(
             f"""INSERT INTO {INTENTS} (client_order_id, plan_request_id, security_id, shares, result)
-                VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
-                RETURNING client_order_id""",
+                VALUES (%s, %s, %s, %s, %s)""",
             (client_order_id, plan_id, security_id, shares, Jsonb(pending)),
-        ).fetchone()
-        if claim is None:
-            previous = connection.execute(
-                f"SELECT result FROM {INTENTS} WHERE plan_request_id = %s", (plan_id,),
-            ).fetchone()[0]
-            return reconcile(connection, previous)
-
-        try:
-            sell_full_position(connection, client_order_id, security_id, shares)
-        except PositionMismatch:
-            return finish(connection, {**order, "status": "blocked", "reason": "POSITION_MISMATCH"})
+        )
+        sell_full_position(connection, client_order_id, security_id, shares)
         return reconcile(connection, pending)

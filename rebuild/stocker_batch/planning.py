@@ -4,10 +4,11 @@ from datetime import date
 from decimal import Decimal, ROUND_DOWN, localcontext
 from typing import Annotated, Literal
 
-from exchange_calendars import get_calendar
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-VERSION = "held-close-v1"
+VERSION = "held-close-v2"
+CALENDAR_START = date(1997, 1, 1)
+CALENDAR_END = date(2100, 12, 31)
 STOP_FRACTION = Decimal("0.70")
 REVIEW_AGE = 119
 STRESS_BOUNDARY = Decimal("0.90")
@@ -89,7 +90,12 @@ class PlanningRefused(ValueError):
 
 def plan_close(inputs: CloseInput) -> dict:
     snapshot, prior = inputs.snapshot, inputs.prior
-    calendar = get_calendar("XNYS", start="1997-01-01", end="2100-12-31")
+    if not CALENDAR_START < snapshot.session < CALENDAR_END:
+        raise PlanningRefused("INVALID_SESSION", "Closing session is outside the supported XNYS calendar")
+
+    from exchange_calendars import get_calendar
+
+    calendar = get_calendar("XNYS", start=CALENDAR_START.isoformat(), end=CALENDAR_END.isoformat())
     try:
         previous = calendar.previous_session(snapshot.session.isoformat()).date()
         target = calendar.next_session(snapshot.session.isoformat()).date()
@@ -123,7 +129,8 @@ def plan_close(inputs: CloseInput) -> dict:
                 "peak_signal_close": decimal_text(peak),
                 "sessions_held": age,
             }
-            if signal <= peak * STOP_FRACTION:
+            # The legacy kernel compares decimal strings after float ingestion.
+            if Decimal(str(float(signal))) <= Decimal(str(float(peak))) * STOP_FRACTION:
                 exits[security] = decimal_text(holding.shares)
             elif not holding.review_completed and age >= REVIEW_AGE:
                 raise PlanningRefused("UNSUPPORTED_REVIEW", f"Rank review is due for {security}")
