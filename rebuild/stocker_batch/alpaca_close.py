@@ -7,7 +7,9 @@ from pydantic import ValidationError
 
 from .alpaca_data import MarketData, SIP_DELAY
 from .paper_orders import valid_paper_symbol
-from .planning import ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, PriorState, adjacent_target, closing_calendar
+from .planning import (
+    ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, PriorState, adjacent_target, closing_calendar, require_settled,
+)
 from .postgres import TABLE, block, lock_close_session, publish_close, read_committed_transaction, request_id, session_conflict, unique_keys
 
 
@@ -30,6 +32,7 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes) -> dict:
         state = prior.model_dump(mode="json")
         selection = canonical({"session": session.isoformat(), "prior": state})
         try:
+            require_settled(prior)
             calendar = closing_calendar(session)
             target = adjacent_target(calendar, session, prior.session)
             close_time = calendar.session_close(session.isoformat()).to_pydatetime()

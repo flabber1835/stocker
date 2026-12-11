@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 from zoneinfo import ZoneInfo
 
-from .alpaca_paper import PAPER_BINDINGS, REQUEST_TIMEOUT, RefuseRedirects
+from .alpaca_paper import PAPER_BINDINGS, PAPER_ORIGIN, REQUEST_TIMEOUT, RefuseRedirects
 from .planning import PlanningRefused
 from .postgres import unique_keys
 
@@ -28,13 +28,13 @@ class MarketData:
         self._secret = secret
         self._opener = build_opener(RefuseRedirects)
 
-    def get(self, path: str, params: dict) -> dict:
-        request = Request(f"{DATA_ORIGIN}{path}?{urlencode(params)}", headers={"Accept": "application/json"}, method="GET")
+    def _get_json(self, origin: str, path: str, params: dict) -> object:
+        request = Request(f"{origin}{path}?{urlencode(params)}", headers={"Accept": "application/json"}, method="GET")
         request.add_unredirected_header("APCA-API-KEY-ID", self._key_id)
         request.add_unredirected_header("APCA-API-SECRET-KEY", self._secret)
         try:
             with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
-                payload = json.load(response, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique_keys)
+                return json.load(response, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique_keys)
         except HTTPError as error:
             error.close()
             reason = "ALPACA_DATA_ACCESS_DENIED" if error.code in (401, 403) else "ALPACA_DATA_UNAVAILABLE"
@@ -43,6 +43,9 @@ class MarketData:
             raise PlanningRefused("ALPACA_DATA_UNAVAILABLE", "The Alpaca market-data request failed") from None
         except (ValueError, InvalidOperation, RecursionError):
             raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Alpaca market data did not contain valid JSON") from None
+
+    def get(self, path: str, params: dict) -> dict:
+        payload = self._get_json(DATA_ORIGIN, path, params)
         if not isinstance(payload, dict) or "next_page_token" not in payload:
             raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing market-data response metadata")
         if payload["next_page_token"] not in (None, ""):
@@ -50,15 +53,32 @@ class MarketData:
         return payload
 
     def check_actions(self, symbols: str, prior: date, session: date) -> None:
+        start, end = (prior + timedelta(days=1)).isoformat(), session.isoformat()
         payload = self.get("/v1/corporate-actions", {
-            "symbols": symbols, "start": (prior + timedelta(days=1)).isoformat(),
-            "end": session.isoformat(), "data_quality": "all",
+            "symbols": symbols, "start": start, "end": end, "data_quality": "all",
         })
         actions = payload.get("corporate_actions")
         if not isinstance(actions, dict) or any(not isinstance(items, list) for items in actions.values()):
             raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing corporate-action coverage")
         if any(actions.values()):
             raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The held-position planner requires a clear action interval")
+
+        # The market-data route filters by processing date, which can fall after the ex-date.
+        # Include all announcements so a holding can match either participant.
+        announcements = self._get_json(PAPER_ORIGIN, "/v2/corporate_actions/announcements", {
+            "ca_types": "dividend,split,merger,spinoff", "since": start, "until": end, "date_type": "ex_date",
+        })
+        if not isinstance(announcements, list):
+            raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing ex-date announcement coverage")
+        held = set(symbols.split(","))
+        for announcement in announcements:
+            if not isinstance(announcement, dict):
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid corporate-action announcement")
+            participants = (announcement.get("initiating_symbol"), announcement.get("target_symbol"))
+            if not any(participants) or any(symbol is not None and not isinstance(symbol, str) for symbol in participants):
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
+            if not held.isdisjoint(participants):
+                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The held-position planner requires a clear ex-date interval")
 
     def closes(
         self, symbols: str, session: date, adjustment: str, *, close_time: datetime,

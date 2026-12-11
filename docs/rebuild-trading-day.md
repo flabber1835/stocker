@@ -379,19 +379,30 @@ from the closing snapshot format. Use a completed XNYS session and allow the
 15-minute historical SIP delay after its regular close. Check the adjacent
 prior and target sessions with the existing pinned calendar.
 
+Reject a starting state with unsettled receivables before contacting Alpaca.
+Serialize starting-state decimals in canonical form so changes in decimal
+formatting reuse the same saved result.
+
 Fetch Alpaca corporate-action coverage and historical SIP daily bars for the
-held equity symbols. Request all action records between the two closes,
-including incomplete records. This slice accepts a complete empty result.
+held equity symbols. Request all market-data action records processed between
+the two closes, including incomplete records. Also query the read-only Alpaca
+PAPER announcements route by ex-date for dividends, splits, mergers and
+spinoffs. Check both the initiating and target symbols against the holdings.
+The announcements check covers events such as a cash dividend processed on
+its pay date after the ex-dividend session. The announcements route is
+deprecated by Alpaca. This step requires a successful response from both
+routes with no applicable records.
 Require one bar for each held symbol and session in both the raw and the
 split-adjusted requests. A paginated response, a missing bar, an action, or
 a different split basis blocks publication. Freeze the exact raw marks and
-split-adjusted signal values as `alpaca-sip-close-v1` inputs to the existing
-held-position planner.
+split-adjusted signal values as `alpaca-sip-close-v2` inputs to the existing
+held-position planner. Prior `alpaca-sip-close-v1` captures used only the
+processing-date query and require a fresh qualification in a separate database.
 
 Hold the target-session lock across acquisition and publication. A matching
 published input and starting state return the saved plan before making any
 market-data request. A different request for the same target session returns
 a conflict. Commit the actual snapshot together with the plan under its
 content fingerprint. Blocked acquisitions keep a reason and can be retried
-when the data is complete. This qualification uses only the read-only Alpaca
-market-data host.
+when the data is complete. This qualification uses GET requests to the
+Alpaca market-data and PAPER announcements endpoints.

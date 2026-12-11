@@ -39,6 +39,7 @@ def capture(disposable_database, monkeypatch, tmp_path):
     path.write_text(json.dumps(prior))
     responses = {
         "actions": {"corporate_actions": {}, "next_page_token": None},
+        "announcements": [{"initiating_symbol": "OTHER", "ex_date": SESSION}],
         "raw": {"bars": {"SPY": [{"t": BAR_TIME, "c": 700}], "QQQ": [{"t": BAR_TIME, "c": 632.5}]},
                 "next_page_token": None},
         "split": {"bars": {"SPY": [{"t": BAR_TIME, "c": 700}], "QQQ": [{"t": BAR_TIME, "c": 632.5}]},
@@ -47,8 +48,13 @@ def capture(disposable_database, monkeypatch, tmp_path):
 
     def respond(request, *, timeout):
         url = urlparse(request.full_url)
-        assert request.get_method() == "GET" and url.netloc == "data.alpaca.markets"
-        response = "actions" if url.path == "/v1/corporate-actions" else parse_qs(url.query)["adjustment"][0]
+        assert request.get_method() == "GET"
+        if url.path == "/v2/corporate_actions/announcements":
+            assert url.netloc == "paper-api.alpaca.markets"
+            response = "announcements"
+        else:
+            assert url.netloc == "data.alpaca.markets"
+            response = "actions" if url.path == "/v1/corporate-actions" else parse_qs(url.query)["adjustment"][0]
         return BytesIO(json.dumps(responses[response]).encode())
 
     opener = Mock()
@@ -79,17 +85,23 @@ def test_real_close_freezes_inputs_and_reuses_the_original(capture, monkeypatch,
     assert result["plan"]["shadow_nav"] == "1666.25"
     expected = {
         "schema": "stocker.offline-close/1", "prior": prior,
-        "snapshot": {"session": SESSION, "source": "alpaca-sip-close-v1", "corporate_actions": [],
+        "snapshot": {"session": SESSION, "source": "alpaca-sip-close-v2", "corporate_actions": [],
                      "closes": {"SPY": {"raw": "700", "signal": "700"}, "QQQ": {"raw": "632.5", "signal": "632.5"}}},
     }
     assert published(dsn) == [(TARGET, expected, result)]
 
     urls = [urlparse(call.args[0].full_url) for call in opener.open.call_args_list]
-    assert [url.path for url in urls] == ["/v1/corporate-actions", "/v2/stocks/bars", "/v2/stocks/bars"]
+    assert [url.path for url in urls] == [
+        "/v1/corporate-actions", "/v2/corporate_actions/announcements", "/v2/stocks/bars", "/v2/stocks/bars",
+    ]
     assert parse_qs(urls[0].query) == {
         "symbols": ["QQQ,SPY"], "start": ["2026-11-26"], "end": [SESSION], "data_quality": ["all"],
     }
-    for url, adjustment in zip(urls[1:], ("raw", "split"), strict=True):
+    assert parse_qs(urls[1].query) == {
+        "ca_types": ["dividend,split,merger,spinoff"], "since": ["2026-11-26"], "until": [SESSION],
+        "date_type": ["ex_date"],
+    }
+    for url, adjustment in zip(urls[2:], ("raw", "split"), strict=True):
         assert parse_qs(url.query) == {
             "symbols": ["QQQ,SPY"], "timeframe": ["1Day"], "start": [f"{SESSION}T00:00:00-05:00"],
             "end": [f"{SESSION}T18:00:00+00:00"], "feed": ["sip"], "adjustment": [adjustment], "asof": [SESSION],
@@ -102,12 +114,71 @@ def test_real_close_freezes_inputs_and_reuses_the_original(capture, monkeypatch,
     with monkeypatch.context() as guard:
         guard.setenv("STOCKER_PLANNING_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
         assert command(guard, capsys, path) == result
-    assert opener.open.call_count == 3
+    assert opener.open.call_count == 4
 
     path.write_text(json.dumps({**prior, "cash": "1001"}))
     assert command(monkeypatch, capsys, path, exit_code=1)["reason"] == "SESSION_ALREADY_PLANNED"
-    assert opener.open.call_count == 3
+    assert opener.open.call_count == 4
     assert published(dsn) == [(TARGET, expected, result)]
+
+
+@pytest.mark.parametrize(("initiator", "target"), [("SPY", ""), ("OTHER", "QQQ")])
+def test_ex_date_announcement_blocks_even_when_no_action_was_processed(capture, monkeypatch, capsys, initiator, target):
+    dsn, path, _, responses, opener = capture
+    responses["announcements"] = [{
+        "initiating_symbol": initiator, "target_symbol": target, "ca_type": "dividend",
+        "ex_date": SESSION, "payable_date": "2026-12-01",
+    }]
+    assert command(monkeypatch, capsys, path, exit_code=1)["reason"] == "CORPORATE_ACTIONS_UNSUPPORTED"
+    assert published(dsn) == []
+    assert [urlparse(call.args[0].full_url).path for call in opener.open.call_args_list] == [
+        "/v1/corporate-actions", "/v2/corporate_actions/announcements",
+    ]
+
+
+def test_unusable_announcements_block_publication(capture, monkeypatch, capsys):
+    dsn, path, _, responses, opener = capture
+    responses["announcements"] = [{"ex_date": SESSION}]
+    assert command(monkeypatch, capsys, path, exit_code=1)["reason"] == "ALPACA_DATA_INVALID_RESPONSE"
+    assert published(dsn) == []
+    assert opener.open.call_count == 2
+
+
+def test_unsettled_state_is_blocked_before_data_fetch_on_every_attempt(capture, monkeypatch, capsys):
+    dsn, path, prior, _, opener = capture
+    path.write_text(json.dumps({**prior, "receivables": "12.50"}))
+    first = command(monkeypatch, capsys, path, exit_code=1)
+    assert first["reason"] == "UNSUPPORTED_RECEIVABLE"
+    assert command(monkeypatch, capsys, path, exit_code=1) == first
+    assert published(dsn) == []
+    opener.open.assert_not_called()
+
+
+def test_equivalent_decimal_state_reuses_the_frozen_plan(capture, monkeypatch, capsys):
+    dsn, path, prior, _, opener = capture
+    first = command(monkeypatch, capsys, path)
+    reformatted = {**prior, "cash": "1000.00", "receivables": "-0.00", "peak_nav": "1675.000"}
+    reformatted["positions"] = {**prior["positions"], "SPY": {
+        **prior["positions"]["SPY"], "shares": "0.500", "peak_signal_close": "705.000",
+    }}
+    path.write_text(json.dumps(reformatted))
+    assert command(monkeypatch, capsys, path) == first
+    assert opener.open.call_count == 4
+    assert [(session, result) for session, _, result in published(dsn)] == [(TARGET, first)]
+
+
+def test_unqualified_older_capture_is_not_reused(capture, monkeypatch, capsys):
+    dsn, path, _, _, opener = capture
+    command(monkeypatch, capsys, path)
+    with psycopg.connect(dsn) as connection:
+        connection.execute("""
+            UPDATE stocker_rebuild.close_runs
+            SET frozen_input = jsonb_set(frozen_input, '{snapshot,source}', '"alpaca-sip-close-v1"')
+            WHERE target_session = %s
+        """, (TARGET,))
+    assert command(monkeypatch, capsys, path, exit_code=1)["reason"] == "SESSION_ALREADY_PLANNED"
+    assert published(dsn)[0][1]["snapshot"]["source"] == "alpaca-sip-close-v1"
+    assert opener.open.call_count == 4
 
 
 @pytest.mark.parametrize(("endpoint", "field", "replacement", "reason"), [
@@ -150,7 +221,7 @@ def test_manual_input_cannot_claim_real_data_provenance(capture, monkeypatch, ca
     manual = path.with_name("claimed-capture.json")
     manual.write_text(json.dumps({
         "schema": "stocker.offline-close/1", "prior": prior,
-        "snapshot": {"session": SESSION, "source": "alpaca-sip-close-v1", "corporate_actions": [],
+        "snapshot": {"session": SESSION, "source": "alpaca-sip-close-v2", "corporate_actions": [],
                      "closes": {"SPY": {"raw": "700", "signal": "700"}, "QQQ": {"raw": "632.5", "signal": "632.5"}}},
     }))
     monkeypatch.setattr(sys, "argv", ["stocker_batch", "plan-close", str(manual)])
@@ -199,5 +270,5 @@ def test_concurrent_capture_reads_each_endpoint_once(capture, monkeypatch):
         finally:
             finish_first.set()
         assert second.result(timeout=10) == first.result(timeout=10)
-    assert opener.open.call_count == 3
+    assert opener.open.call_count == 4
     assert len(published(dsn)) == 1

@@ -4,10 +4,10 @@ from datetime import date
 from decimal import Decimal, ROUND_DOWN, localcontext
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer
 
 VERSION = "held-close-v2"
-ALPACA_CLOSE_SOURCE = "alpaca-sip-close-v1"
+ALPACA_CLOSE_SOURCE = "alpaca-sip-close-v2"
 CALENDAR_START = date(1997, 1, 1)
 CALENDAR_END = date(2100, 12, 31)
 STOP_FRACTION = Decimal("0.70")
@@ -37,10 +37,11 @@ def session_input(value: object) -> date:
 
 
 Session = Annotated[date, BeforeValidator(session_input)]
+DECIMAL_JSON = PlainSerializer(lambda value: decimal_text(value) if value else "0", return_type=str, when_used="json")
 Amount = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9),
-                   BeforeValidator(decimal_input)]
+                   BeforeValidator(decimal_input), DECIMAL_JSON]
 Positive = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9),
-                     BeforeValidator(decimal_input)]
+                     BeforeValidator(decimal_input), DECIMAL_JSON]
 SecurityID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")]
 
 
@@ -62,7 +63,7 @@ class ClosingPrice(Contract):
 
 class Snapshot(Contract):
     session: Session
-    source: Literal["synthetic", "alpaca-sip-close-v1"]
+    source: Literal["synthetic", "alpaca-sip-close-v2"]
     corporate_actions: tuple[()]
     closes: dict[SecurityID, ClosingPrice]
 
@@ -114,13 +115,17 @@ def next_trading_session(inputs: CloseInput) -> date:
     return adjacent_target(closing_calendar(session), session, inputs.prior.session)
 
 
+def require_settled(prior: PriorState) -> None:
+    if prior.receivables:
+        raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
+
+
 def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
     snapshot, prior = inputs.snapshot, inputs.prior
     target = target_session if target_session is not None else next_trading_session(inputs)
     if snapshot.closes.keys() != prior.positions.keys():
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover exactly the owned universe")
-    if prior.receivables:
-        raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
+    require_settled(prior)
 
     with localcontext() as context:
         context.prec = 64
