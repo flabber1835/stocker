@@ -22,9 +22,15 @@ def main() -> int:
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
-    paper = commands.add_parser("paper-buy", help="Submit or reconcile a one-time $100 PAPER buy")
-    paper.add_argument("session", type=date.fromisoformat)
-    paper.add_argument("symbol")
+    for command, help_text in (
+        ("paper-buy", "Submit or reconcile a one-time $100 PAPER buy"),
+        ("paper-sell", "Submit or reconcile the full exit from the PAPER buy"),
+    ):
+        paper = commands.add_parser(command, help=help_text)
+        paper.add_argument("session", type=date.fromisoformat)
+        paper.add_argument("symbol")
+        if command == "paper-sell":
+            paper.add_argument("--resume-after", metavar="CLIENT_ORDER_ID", help="Sell a terminal order's remainder")
     args = parser.parse_args()
     if args.command == "observe-paper":
         from .alpaca_paper import observe_paper
@@ -33,16 +39,21 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] == "observed" else 1
 
-    on_paper = args.command in {"init-paper-db", "paper-buy"}
+    on_paper = args.command in {"init-paper-db", "paper-buy", "paper-sell"}
     dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
     dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
 
-    if args.command == "paper-buy":
-        from .paper_buy import run_paper_buy
+    if args.command in {"paper-buy", "paper-sell"}:
+        if args.command == "paper-buy":
+            from .paper_buy import run_paper_buy
 
-        result = run_paper_buy(dsn, args.session, args.symbol)
+            result = run_paper_buy(dsn, args.session, args.symbol)
+        else:
+            from .paper_sell import run_paper_sell
+
+            result = run_paper_sell(dsn, args.session, args.symbol, resume_after=args.resume_after)
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] == "reconciled" else 1
 

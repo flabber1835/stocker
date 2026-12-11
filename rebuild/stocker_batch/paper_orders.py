@@ -1,0 +1,123 @@
+"""Shared preflight and order evidence for Alpaca PAPER."""
+
+from datetime import date
+from decimal import Decimal
+import re
+from time import monotonic
+from typing import Annotated, Callable, Literal
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+import psycopg
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool
+
+from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
+from .execution import ACCOUNT_LOCK
+from .planning import decimal_text
+
+CLOSE_BUFFER_SECONDS = 60
+MARKET_ZONE = ZoneInfo("America/New_York")
+TERMINAL_WITHOUT_FULL_FILL = {"canceled", "expired", "rejected"}
+FillDecimal = Annotated[FiniteDecimal, Field(max_digits=28, decimal_places=18)]
+
+
+class TradingAccount(PaperAccount):
+    trading_blocked: StrictBool
+    account_blocked: StrictBool
+
+
+class MarketClock(BaseModel):
+    timestamp: AwareDatetime
+    is_open: StrictBool
+    next_close: AwareDatetime
+
+
+class Asset(BaseModel):
+    symbol: str
+    asset_class: Literal["us_equity"] = Field(alias="class")
+    status: Literal["active"]
+    tradable: StrictBool
+    fractionable: StrictBool
+
+
+class MarketOrder(PaperOrder):
+    type: Literal["market"]
+    time_in_force: Literal["day"]
+    filled_qty: FillDecimal
+    filled_avg_price: FillDecimal | None = None
+
+    def matches(self, pending: dict, side: str) -> bool:
+        price = self.filled_avg_price
+        return (
+            self.id.int != 0
+            and self.client_order_id == pending["client_order_id"]
+            and self.symbol == pending["security_id"]
+            and self.side == side
+            and self.filled_qty >= 0
+            and ("broker_order_id" not in pending or pending["broker_order_id"] == str(self.id))
+            and self.filled_qty >= Decimal(pending.get("filled_shares", "0"))
+            and (self.filled_qty == 0 or (price is not None and price > 0))
+            and (self.status not in {"filled", "partially_filled"} or self.filled_qty > 0)
+        )
+
+    def evidence(self, pending: dict) -> dict:
+        result = {**pending, "broker_order_id": str(self.id), "broker_status": self.status}
+        if self.filled_qty and self.filled_avg_price is not None:
+            result["filled_shares"] = decimal_text(self.filled_qty)
+            result["fill_price"] = decimal_text(self.filled_avg_price)
+        if self.status in TERMINAL_WITHOUT_FULL_FILL:
+            result["status"] = "partial" if self.filled_qty else "blocked"
+            result["reason"] = f"PAPER_ORDER_{self.status.upper()}"
+        return result
+
+
+def lookup_order(client: PaperClient, order_id: str):
+    query = urlencode({"client_order_id": order_id})
+    return client.request(f"/v2/orders:by_client_order_id?{query}", allow_missing=True)
+
+
+def existing_order(client: PaperClient, order_id: str) -> PaperOrder | None:
+    raw = lookup_order(client, order_id)
+    if raw is None:
+        return None
+    order = PaperOrder.model_validate(raw)
+    if order.id.int == 0 or order.client_order_id != order_id:
+        raise PaperReadBlocked("PAPER_ORDER_EVIDENCE_MISMATCH")
+    return order
+
+
+def require_trading_enabled(account: TradingAccount) -> None:
+    if account.trading_blocked or account.account_blocked:
+        raise PaperReadBlocked("PAPER_ACCOUNT_TRADING_BLOCKED")
+
+
+def past_deadline(deadline: float) -> bool:
+    return monotonic() >= deadline
+
+
+def check_market_and_asset(client: PaperClient, session: date, symbol: str) -> float:
+    clock_request_started = monotonic()
+    clock = MarketClock.model_validate(client.request("/v2/clock"))
+    if not clock.is_open or clock.timestamp.astimezone(MARKET_ZONE).date() != session:
+        raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
+    deadline = clock_request_started + (clock.next_close - clock.timestamp).total_seconds() - CLOSE_BUFFER_SECONDS
+    if past_deadline(deadline):
+        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+
+    asset = Asset.model_validate(client.request(f"/v2/assets/{symbol}"))
+    if asset.symbol != symbol:
+        raise PaperReadBlocked("PAPER_SYMBOL_MISMATCH")
+    if not (asset.tradable and asset.fractionable):
+        raise PaperReadBlocked("PAPER_ASSET_NOT_FRACTIONABLE_OR_TRADABLE")
+    return deadline
+
+
+def run_paper_order(dsn: str, session: date, symbol: str, execute_order: Callable[..., dict]) -> dict:
+    if re.fullmatch(r"[A-Z][A-Z0-9.]{0,14}", symbol) is None:
+        return {"status": "blocked", "reason": "PAPER_SYMBOL_INVALID"}
+    client = client_from_environment()
+    if isinstance(client, dict):
+        return client
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
+        return execute_order(connection, client, session, symbol)
