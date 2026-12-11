@@ -1,0 +1,31 @@
+{
+  "fixture_sha256": "8868ee118dc9af264c39884e08a9fe5b308d3f3bae53379fbe21130bf8d514f5",
+  "plan": {
+    "cash_weight": "0.910000000000",
+    "close_session": "2026-11-25",
+    "exits": {
+      "ALPHA": "4.5"
+    },
+    "holdings": {
+      "ALPHA": {
+        "peak_signal_close": "10",
+        "sessions_held": 119,
+        "shares": "4.5"
+      },
+      "BRAVO": {
+        "peak_signal_close": "12",
+        "sessions_held": 21,
+        "shares": "7.5"
+      }
+    },
+    "shadow_cash": "878.5",
+    "shadow_nav": "1000",
+    "target_core_exposure": "1",
+    "target_session": "2026-11-27",
+    "target_weights": {
+      "BRAVO": "0.090000000000"
+    }
+  },
+  "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b",
+  "reference_strategy": "sentinel-compact-champion-owned55-v1"
+}

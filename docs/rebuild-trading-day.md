@@ -71,3 +71,52 @@ strategy state through to one saved next-session plan in an offline test.
 Document exact open/close cutoffs, tolerances and follow-up deadlines with the
 increment that needs them. Each increment adds regression tests alongside the
 behavior it delivers.
+
+## Offline held-position replay
+
+The initial replay uses a synthetic close and a prepared settled shadow state.
+The entire miniature universe consists of the existing holdings and falls
+below the canonical minimum population for admissions. The snapshot supplies
+an unadjusted mark and a split-adjusted signal close for each holding.
+Corporate actions, pending intents, receivables, rank reviews and active
+exposure or recovery regimes need their own cases. A stop takes priority over
+the rank review when both come due. A valid stop schedules an exit for the
+next session and leaves the shares in the marked shadow book at this close.
+
+Use the pinned XNYS exchange calendar to verify the prior session and derive
+the next session offline. The selected case starts in full exposure without
+active stress, recovery or impairment and stays above the thresholds for
+entering those regimes. Compare the session, shadow cash, net asset value,
+share counts, updated peaks and ages, pending exits, intended weights and
+Sentinel exposure to the separate legacy run. Round target weights down to
+12 decimal places and leave the residual in cash. This plan is offline evidence.
+
+Store the frozen input and plan together in one PostgreSQL transaction.
+A fingerprint binds the input and starting state to the planner version.
+Identical requests reuse the stored result. A different request for a session
+with a published plan records a conflict until a supersession policy is
+implemented. Invalid inputs are recorded with the fingerprint and a reason.
+They publish no plan.
+
+Reproduce the reference using the separate checkout pinned by
+`legacy-paper-v1`. The capture script exercises the canonical production
+session kernel and its legacy target projection against the same frozen input.
+New runtime and CI imports are confined to the rebuild package and ordinary
+dependencies.
+
+
+To run the first checks, install `rebuild/requirements.txt` in a Python 3.12
+environment and set `STOCKER_TEST_DATABASE_URL` to a disposable PostgreSQL
+server. The test role creates an isolated database for each test. From
+`rebuild/`, run `python -B -m pytest -q -p no:cacheprovider`.
+
+To regenerate the committed reference fixture, run the following from
+`rebuild/` with the test dependencies and the pinned legacy cryptography and
+HTTPX dependencies installed. Set `LEGACY_CHECKOUT` to a separate checkout of
+`legacy-paper-v1`. Review the captured output against the committed fixture
+before updating any expected values.
+
+```sh
+python -B tools/capture_legacy_held_session.py "$LEGACY_CHECKOUT" \
+  tests/fixtures/held-session.json
+```

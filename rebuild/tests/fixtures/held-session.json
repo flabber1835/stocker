@@ -1,0 +1,40 @@
+{
+  "schema": "stocker.offline-close/1",
+  "snapshot": {
+    "session": "2026-11-25",
+    "source": "synthetic",
+    "corporate_actions": [],
+    "closes": {
+      "ALPHA": {
+        "raw": "7",
+        "signal": "7"
+      },
+      "BRAVO": {
+        "raw": "12",
+        "signal": "12"
+      }
+    }
+  },
+  "prior": {
+    "session": "2026-11-24",
+    "cash": "878.50",
+    "receivables": "0",
+    "peak_nav": "1020",
+    "controller_mode": "full-risk-no-episode",
+    "pending_intents": [],
+    "positions": {
+      "ALPHA": {
+        "shares": "4.5",
+        "peak_signal_close": "10",
+        "sessions_held": 118,
+        "review_completed": false
+      },
+      "BRAVO": {
+        "shares": "7.5",
+        "peak_signal_close": "11",
+        "sessions_held": 20,
+        "review_completed": false
+      }
+    }
+  }
+}

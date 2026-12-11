@@ -1,0 +1,146 @@
+"""Advance one settled shadow book using a frozen closing snapshot."""
+
+from datetime import date
+from decimal import Decimal, ROUND_DOWN, localcontext
+from typing import Annotated, Literal
+
+from exchange_calendars import get_calendar
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+
+VERSION = "held-close-v1"
+STOP_FRACTION = Decimal("0.70")
+REVIEW_AGE = 119
+STRESS_BOUNDARY = Decimal("0.90")
+WEIGHT_UNIT = Decimal("0.000000000001")
+
+
+def decimal_text(value: Decimal) -> str:
+    text = format(value, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def decimal_input(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("use a string for decimal values")
+    return value
+
+
+def session_input(value: object) -> date:
+    if not isinstance(value, str):
+        raise ValueError("use an ISO date for exchange sessions")
+    day = date.fromisoformat(value)
+    if day.isoformat() != value:
+        raise ValueError("use YYYY-MM-DD for exchange sessions")
+    return day
+
+
+Session = Annotated[date, BeforeValidator(session_input)]
+Amount = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9),
+                   BeforeValidator(decimal_input)]
+Positive = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9),
+                     BeforeValidator(decimal_input)]
+SecurityID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")]
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Position(Contract):
+    shares: Positive
+    peak_signal_close: Positive
+    sessions_held: Annotated[int, Field(strict=True, ge=0)]
+    review_completed: Annotated[bool, Field(strict=True)]
+
+
+class ClosingPrice(Contract):
+    raw: Positive
+    signal: Positive
+
+
+class Snapshot(Contract):
+    session: Session
+    source: Literal["synthetic"]
+    corporate_actions: tuple[()]
+    closes: dict[SecurityID, ClosingPrice]
+
+
+class PriorState(Contract):
+    session: Session
+    cash: Amount
+    receivables: Amount
+    peak_nav: Positive
+    controller_mode: Literal["full-risk-no-episode"]
+    pending_intents: tuple[()]
+    positions: Annotated[dict[SecurityID, Position], Field(min_length=1, max_length=20)]
+
+
+class CloseInput(Contract):
+    schema_id: Literal["stocker.offline-close/1"] = Field(alias="schema")
+    snapshot: Snapshot
+    prior: PriorState
+
+
+class PlanningRefused(ValueError):
+    def __init__(self, reason: str, detail: str):
+        super().__init__(detail)
+        self.reason = reason
+
+
+def plan_close(inputs: CloseInput) -> dict:
+    snapshot, prior = inputs.snapshot, inputs.prior
+    calendar = get_calendar("XNYS", start="1997-01-01", end="2100-12-31")
+    try:
+        previous = calendar.previous_session(snapshot.session.isoformat()).date()
+        target = calendar.next_session(snapshot.session.isoformat()).date()
+    except ValueError as error:
+        raise PlanningRefused("INVALID_SESSION", "Closing session must be on the XNYS calendar") from error
+    if previous != prior.session:
+        raise PlanningRefused("SESSION_GAP", "Starting state must be from the previous exchange session")
+    if snapshot.closes.keys() != prior.positions.keys():
+        raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover exactly the owned universe")
+    if prior.receivables:
+        raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
+
+    with localcontext() as context:
+        context.prec = 64
+        marked_values = {
+            security: holding.shares * snapshot.closes[security].raw
+            for security, holding in prior.positions.items()
+        }
+        nav = prior.cash + sum(marked_values.values())
+        if nav <= prior.peak_nav * STRESS_BOUNDARY:
+            raise PlanningRefused("UNSUPPORTED_EXPOSURE",
+                                  "This replay requires full exposure above the stress threshold")
+
+        holdings, exits = {}, {}
+        for security, holding in sorted(prior.positions.items()):
+            signal = snapshot.closes[security].signal
+            peak = max(holding.peak_signal_close, signal)
+            age = holding.sessions_held + 1
+            holdings[security] = {
+                "shares": decimal_text(holding.shares),
+                "peak_signal_close": decimal_text(peak),
+                "sessions_held": age,
+            }
+            if signal <= peak * STOP_FRACTION:
+                exits[security] = decimal_text(holding.shares)
+            elif not holding.review_completed and age >= REVIEW_AGE:
+                raise PlanningRefused("UNSUPPORTED_REVIEW", f"Rank review is due for {security}")
+
+        weights = {
+            security: (marked_values[security] / nav).quantize(WEIGHT_UNIT, rounding=ROUND_DOWN)
+            for security in holdings if security not in exits
+        }
+        cash_weight = Decimal(1) - sum(weights.values())
+        return {
+            "close_session": snapshot.session.isoformat(),
+            "target_session": target.isoformat(),
+            "shadow_cash": decimal_text(prior.cash),
+            "shadow_nav": decimal_text(nav),
+            "holdings": holdings,
+            "target_core_exposure": "1",
+            "target_weights": {security: format(weight, "f") for security, weight in weights.items()},
+            "cash_weight": f"{cash_weight:.12f}",
+            "exits": exits,
+        }
