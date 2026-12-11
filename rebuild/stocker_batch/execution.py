@@ -1,4 +1,4 @@
-"""Execute one saved morning order against the simulated account."""
+"""Keep opening intents durable and execute simulated morning orders."""
 
 from datetime import date
 from decimal import Decimal
@@ -15,7 +15,8 @@ from .simulator import buy_by_notional, expire_unsubmitted_order, find_outcome, 
 
 INTENTS = "stocker_rebuild.open_intents"
 PREFLIGHT = "stocker_rebuild.open_preflight"
-ACCOUNT_LOCK = (1398033227, 1)  # One simulated account per database.
+PAPER_ACCOUNT = "stocker_rebuild.paper_account"
+ACCOUNT_LOCK = (1398033227, 1)  # One execution account per database.
 ORDER_PENDING = "OUTSTANDING_ORDER_UNKNOWN"
 
 
@@ -48,6 +49,12 @@ def initialize(connection) -> None:
             UNIQUE NULLS NOT DISTINCT (target_session, plan_request_id)
         )
     """)
+    connection.execute(f"""
+        CREATE TABLE IF NOT EXISTS {PAPER_ACCOUNT} (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+            account_id uuid NOT NULL
+        )
+    """)
 
 
 def record_preflight(connection, session: date, plan_id: str | None, result: dict) -> dict:
@@ -67,8 +74,18 @@ def finish(connection, result: dict) -> dict:
         (Jsonb(result), result["client_order_id"]),
     ).fetchone()
     if row is None:
-        raise RuntimeError("Simulated order is missing its unresolved intent")
+        raise RuntimeError("Order is missing its unresolved intent")
     return row[0]
+
+
+def save_intent(connection, order: dict, *, shares: Decimal | None, notional: Decimal | None) -> dict:
+    pending = {**order, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
+    connection.execute(
+        f"""INSERT INTO {INTENTS} (client_order_id, plan_request_id, security_id, shares, notional, result)
+            VALUES (%s, %s, %s, %s, %s, %s)""",
+        (order["client_order_id"], order["plan_request_id"], order["security_id"], shares, notional, Jsonb(pending)),
+    )
+    return pending
 
 
 def reconcile(connection, pending: dict, *, expire_if_absent: bool = False) -> dict:
@@ -130,8 +147,9 @@ def run_simulated_open(dsn: str, session: date) -> dict:
     with psycopg.connect(dsn, autocommit=True) as connection:
         # A session lock spans both commits and is released when the worker disconnects.
         connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
-        plan_id, plan_status, plan, previous = connection.execute(
-            f"""SELECT planned.request_id, planned.result->>'status', planned.result->'plan',
+        paper_bound, plan_id, plan_status, plan, previous = connection.execute(
+            f"""SELECT EXISTS (SELECT 1 FROM {PAPER_ACCOUNT}),
+                       planned.request_id, planned.result->>'status', planned.result->'plan',
                        COALESCE(intent.result, preflight.result)
                 FROM (VALUES (%s::date)) AS requested(target_session)
                 LEFT JOIN {PLANS} AS planned USING (target_session)
@@ -141,6 +159,8 @@ def run_simulated_open(dsn: str, session: date) -> dict:
                  AND preflight.plan_request_id IS NOT DISTINCT FROM planned.request_id""",
             (session,),
         ).fetchone()
+        if paper_bound:
+            return {"target_session": session.isoformat(), "status": "blocked", "reason": "JOURNAL_BOUND_TO_PAPER"}
         if previous is not None and "client_order_id" in previous:
             return reconcile(connection, previous)
         outstanding = reconcile_outstanding(connection, session)
@@ -184,13 +204,8 @@ def run_simulated_open(dsn: str, session: date) -> dict:
             **day, "plan_request_id": plan_id, "client_order_id": client_order_id,
             "security_id": security_id, **size,
         }
-        pending = {**order, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
         # Autocommit makes the intent durable before any simulator call.
-        connection.execute(
-            f"""INSERT INTO {INTENTS} (client_order_id, plan_request_id, security_id, shares, notional, result)
-                VALUES (%s, %s, %s, %s, %s, %s)""",
-            (client_order_id, plan_id, security_id, shares, notional, Jsonb(pending)),
-        )
+        pending = save_intent(connection, order, shares=shares, notional=notional)
         if notional is None:
             sell_full_position(connection, client_order_id, security_id, shares)
         else:

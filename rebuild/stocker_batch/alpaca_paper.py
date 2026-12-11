@@ -1,4 +1,4 @@
-"""Read a bound Alpaca PAPER account once."""
+"""Talk to the bound Alpaca PAPER account over HTTPS."""
 
 from decimal import Decimal
 from http.client import HTTPException
@@ -58,7 +58,55 @@ class RefuseRedirects(HTTPRedirectHandler):
         return None
 
 
-def observe_paper() -> dict:
+class PaperClient:
+    def __init__(self, key_id: str, secret: str, account_id: UUID):
+        self.account_id = account_id
+        self._key_id = key_id
+        self._secret = secret
+        self._opener = build_opener(RefuseRedirects)
+
+    def request(self, path: str, *, order: dict | None = None, allow_missing: bool = False):
+        headers = {"Accept": "application/json"}
+        if order is not None:
+            headers["Content-Type"] = "application/json"
+        data = json.dumps(order).encode() if order is not None else None
+        request = Request(f"{PAPER_ORIGIN}{path}", headers=headers, data=data)
+        request.add_unredirected_header("APCA-API-KEY-ID", self._key_id)
+        request.add_unredirected_header("APCA-API-SECRET-KEY", self._secret)
+        try:
+            with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+                payload = json.load(response)
+                if allow_missing and payload is None:
+                    raise PaperReadBlocked("PAPER_RESPONSE_INVALID")
+                return payload
+        except HTTPError as error:
+            error.close()
+            if allow_missing and error.code == 404:
+                return None
+            reason = "PAPER_ACCESS_DENIED" if error.code in (401, 403) else "PAPER_BROKER_UNAVAILABLE"
+            raise PaperReadBlocked(reason) from None
+        except (OSError, HTTPException):
+            raise PaperReadBlocked("PAPER_BROKER_UNAVAILABLE") from None
+        except (ValueError, RecursionError):
+            raise PaperReadBlocked("PAPER_RESPONSE_INVALID") from None
+
+    def account(self, model: type[PaperAccount] = PaperAccount) -> PaperAccount:
+        account = model.model_validate(self.request("/v2/account"))
+        if account.id != self.account_id:
+            raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
+        return account
+
+    def positions(self) -> list[PaperPosition]:
+        return POSITIONS.validate_python(self.request("/v2/positions"))
+
+    def open_orders(self) -> list[PaperOrder]:
+        open_orders = self.request(f"/v2/orders?status=open&limit={OPEN_ORDER_LIMIT}")
+        if isinstance(open_orders, list) and len(open_orders) >= OPEN_ORDER_LIMIT:
+            raise PaperReadBlocked("PAPER_OPEN_ORDERS_INCOMPLETE")
+        return ORDERS.validate_python(open_orders)
+
+
+def client_from_environment() -> PaperClient | dict:
     key_id, secret, expected_id = (os.getenv(name, "").strip() for name in PAPER_BINDINGS)
     if not (key_id and secret and expected_id):
         missing = [name for name, value in zip(PAPER_BINDINGS, (key_id, secret, expected_id)) if not value]
@@ -69,34 +117,18 @@ def observe_paper() -> dict:
         return {"status": "blocked", "reason": "PAPER_ACCOUNT_ID_INVALID"}
     if account_id.int == 0:
         return {"status": "blocked", "reason": "PAPER_ACCOUNT_ID_INVALID"}
+    return PaperClient(key_id, secret, account_id)
 
-    opener = build_opener(RefuseRedirects)
 
-    def get(path):
-        request = Request(f"{PAPER_ORIGIN}{path}", headers={"Accept": "application/json"}, method="GET")
-        request.add_unredirected_header("APCA-API-KEY-ID", key_id)
-        request.add_unredirected_header("APCA-API-SECRET-KEY", secret)
-        try:
-            with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
-                return json.load(response)
-        except HTTPError as error:
-            error.close()
-            reason = "PAPER_ACCESS_DENIED" if error.code in (401, 403) else "PAPER_BROKER_UNAVAILABLE"
-            raise PaperReadBlocked(reason) from None
-        except (OSError, HTTPException):
-            raise PaperReadBlocked("PAPER_BROKER_UNAVAILABLE") from None
-        except (ValueError, RecursionError):
-            raise PaperReadBlocked("PAPER_RESPONSE_INVALID") from None
+def observe_paper() -> dict:
+    client = client_from_environment()
+    if isinstance(client, dict):
+        return client
 
     try:
-        account = PaperAccount.model_validate(get("/v2/account"))
-        if account.id != account_id:
-            return {"status": "blocked", "reason": "PAPER_ACCOUNT_MISMATCH"}
-        positions = POSITIONS.validate_python(get("/v2/positions"))
-        open_orders = get(f"/v2/orders?status=open&limit={OPEN_ORDER_LIMIT}")
-        if isinstance(open_orders, list) and len(open_orders) >= OPEN_ORDER_LIMIT:
-            return {"status": "blocked", "reason": "PAPER_OPEN_ORDERS_INCOMPLETE"}
-        orders = ORDERS.validate_python(open_orders)
+        account = client.account()
+        positions = client.positions()
+        orders = client.open_orders()
     except ValidationError:
         return {"status": "blocked", "reason": "PAPER_RESPONSE_INVALID"}
     except PaperReadBlocked as error:

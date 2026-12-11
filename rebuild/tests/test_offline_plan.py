@@ -10,10 +10,8 @@ import sys
 from threading import Event
 from time import monotonic, sleep
 from unittest.mock import Mock
-from uuid import uuid4
 
 import psycopg
-from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Jsonb
 import pytest
@@ -46,17 +44,9 @@ def run(
 
 
 @pytest.fixture
-def database():
-    with psycopg.connect(os.environ["STOCKER_TEST_DATABASE_URL"], autocommit=True) as server:
-        name = f"stocker_offline_test_{uuid4().hex}"
-        identifier = sql.Identifier(name)
-        server.execute(sql.SQL("CREATE DATABASE {}").format(identifier))
-        try:
-            dsn = make_conninfo(os.environ["STOCKER_TEST_DATABASE_URL"], dbname=name)
-            run(dsn, "init-db")
-            yield dsn
-        finally:
-            server.execute(sql.SQL("DROP DATABASE {}").format(identifier))
+def database(disposable_database):
+    run(disposable_database, "init-db")
+    return disposable_database
 
 
 def saved_rows(dsn: str) -> list:

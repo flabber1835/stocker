@@ -28,6 +28,45 @@ blocked outcome. This observation exits after one pass and requires no trading
 journal connection. CI uses synthetic HTTP responses and does not require
 Alpaca credentials.
 
+## First Alpaca PAPER buy
+
+Run `paper-buy YYYY-MM-DD SYMBOL` as an explicit, one-time integration test.
+It creates a single manual $100 buy plan for an active, fractionable US equity
+and submits a DAY market order with dollar notional. It uses the same dedicated
+PAPER account bindings as `observe-paper`. Set `STOCKER_PAPER_DSN` to a separate
+PostgreSQL database initialized with `init-paper-db`. The existing opening
+journal is bound to the verified PAPER account on the first order intent. A
+simulator journal cannot be adopted for this test, and the simulator refuses a
+journal already bound to PAPER.
+
+Use one stable client order ID per PAPER account for this one-time buy. The
+session, symbol and journal do not affect that ID. An empty journal looks up
+the ID at Alpaca after verifying the account. An existing order blocks a new
+submission, and only an HTTP 404 from the order lookup permits first-use checks
+to continue. Competing journals send the same ID, which Alpaca requires to be
+unique. The local plan request ID still binds the selected session and symbol.
+
+For a new order, check trading status, at least $100 in cash, no short positions
+and no open orders. Use Alpaca's market clock to require the selected New York
+date and a regular open market. Reserve the last 60 seconds before the broker's
+reported close as a submission buffer. Use elapsed monotonic time to enforce
+the resulting deadline before journaling and again just before dispatch. Commit
+the manual plan and client order ID in the same database transaction before
+submission. An account lock spans this transaction and the broker request. If
+the deadline passes after the commit, record that the order was blocked before
+submission.
+
+Reruns of a pending intent verify the account and look up that ID once, even
+after market close. A missing or inconclusive lookup leaves the intent UNKNOWN
+and never authorizes another submission. Match broker ID evidence against the
+client order ID, symbol, side, size and order type. Check gross fill value from
+shares times average price. Permit a one-cent rounding difference for a full
+fill, and keep UNKNOWN if any reported fill exceeds the requested dollars by
+more than one cent. Keep valid partial and pending fill evidence in the
+journal, and reuse terminal results without broker requests. CI exercises the
+command with a disposable PostgreSQL database and synthetic HTTP responses,
+including a crash after Alpaca accepts the order and a replacement journal.
+
 ## The two jobs
 
 Use the exchange calendar to identify the closing session, the next trading
