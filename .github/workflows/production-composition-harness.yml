@@ -2,6 +2,7 @@ name: Production composition harness
 
 on:
   pull_request:
+    branches-ignore: [rebuild]
   merge_group:
   push:
     branches: [main]
