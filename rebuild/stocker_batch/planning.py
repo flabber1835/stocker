@@ -137,6 +137,12 @@ def require_settled(prior: PriorState) -> None:
         raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
 
 
+def shadow_cash_after_sale(cash: Decimal, shares: Decimal, raw_open: Decimal) -> Decimal:
+    with localcontext() as context:
+        context.prec = 64
+        return cash + shares * raw_open * SHADOW_SALE_FACTOR
+
+
 def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
     snapshot, prior = inputs.snapshot, inputs.prior
     target = target_session if target_session is not None else next_trading_session(inputs)
@@ -144,14 +150,16 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover exactly the owned universe")
     require_settled(prior)
 
+    cash, positions = prior.cash, prior.positions
+    if (opening_exit := inputs.opening_exit) is not None:
+        sold = positions.get(opening_exit.security_id)
+        if inputs.prior_plan_id is None or sold is None or len(positions) < 2:
+            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exit requires a preceding plan and a retained holding")
+        cash = shadow_cash_after_sale(cash, sold.shares, opening_exit.raw_open)
+        positions = {security: holding for security, holding in positions.items() if security != opening_exit.security_id}
+
     with localcontext() as context:
         context.prec = 64
-        cash, positions = prior.cash, prior.positions
-        if (opening_exit := inputs.opening_exit) is not None:
-            if inputs.prior_plan_id is None or opening_exit.security_id not in positions or len(positions) < 2:
-                raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exit requires a preceding plan and a retained holding")
-            cash += positions[opening_exit.security_id].shares * opening_exit.raw_open * SHADOW_SALE_FACTOR
-            positions = {security: holding for security, holding in positions.items() if security != opening_exit.security_id}
         marked_values = {
             security: holding.shares * snapshot.closes[security].raw
             for security, holding in positions.items()

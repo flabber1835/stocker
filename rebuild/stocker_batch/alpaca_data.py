@@ -19,7 +19,7 @@ MARKET_ZONE = ZoneInfo("America/New_York")
 SIP_DELAY = timedelta(minutes=15)
 
 
-def bar_price(bar: dict, field: str, name: str, symbol: str) -> Decimal:
+def positive_bar_value(bar: dict, field: str, name: str, symbol: str) -> Decimal:
     value = bar.get(field)
     if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
         raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid {name} for {symbol}")
@@ -110,7 +110,8 @@ class MarketData:
                 raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid daily bar timestamp for {symbol}") from None
             if timestamp != start:
                 raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"The {adjustment} SIP bar for {symbol} has the wrong session")
-            closes[symbol] = bar_price(bar, "c", f"{adjustment} SIP close", symbol)
+            closes[symbol] = positive_bar_value(bar, "c", f"{adjustment} SIP close", symbol)
             if symbol == opening_symbol:
-                opening = bar_price(bar, "o", f"{adjustment} SIP open", symbol)
+                opening = positive_bar_value(bar, "o", f"{adjustment} SIP open", symbol)
+                positive_bar_value(bar, "v", f"{adjustment} SIP session volume", symbol)
         return closes, opening

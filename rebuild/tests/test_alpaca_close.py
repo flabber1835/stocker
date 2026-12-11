@@ -208,6 +208,84 @@ def closing_bars(responses, session, *, spy, qqq):
         }
 
 
+@pytest.fixture
+def reconciled_exit(capture, monkeypatch, capsys):
+    dsn, path, prior, responses, market = capture
+    run(dsn, "init-db")
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    path.write_text(json.dumps(prior))
+    first = command(monkeypatch, capsys, path)
+    assert first["plan"]["exits"] == {"SPY": "0.5"}
+    with psycopg.connect(dsn) as connection:
+        connection.execute("INSERT INTO stocker_sim.positions VALUES ('SPY', 0.5), ('QQQ', 0.5)")
+        connection.execute("INSERT INTO stocker_sim.quotes VALUES ('SPY', 680)")
+    settled = json.loads(run(dsn, "simulate-open", TARGET).stdout)
+    assert settled["status"] == "reconciled" and settled["remaining_shares"] == "0"
+
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    closing_bars(responses, TARGET, spy=699.4, qqq=641)
+    sold_bar = responses["raw"]["bars"]["SPY"][0]
+    sold_bar.update(o=701.20, v=1000)
+    return dsn, sold_bar, responses, market
+
+
+@pytest.mark.parametrize("volume_fields", [{}, {"v": 0}], ids=["missing", "zero"])
+def test_simulated_exit_needs_positive_session_volume(reconciled_exit, monkeypatch, capsys, volume_fields):
+    dsn, sold_bar, _, market = reconciled_exit
+    del sold_bar["v"]
+    sold_bar.update(volume_fields)
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "ALPACA_DATA_INVALID_RESPONSE"
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+    assert market.open.call_count == 7
+
+    sold_bar["v"] = 1000
+    assert command(monkeypatch, capsys, session=TARGET)["plan"]["shadow_cash"] == "1350.2494"
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM stocker_sim.fills").fetchone() == (1,)
+
+
+def test_exit_close_rerun_rejects_changed_frozen_open(reconciled_exit, monkeypatch, capsys):
+    dsn, _, _, market = reconciled_exit
+    second = command(monkeypatch, capsys, session=TARGET)
+    assert second["plan"]["shadow_cash"] == "1350.2494"
+    update_open = """
+        UPDATE stocker_rebuild.close_runs
+        SET frozen_input = jsonb_set(frozen_input, '{opening_exit,raw_open}', %s)
+        WHERE request_id = %s
+    """
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        connection.execute(update_open, (Jsonb("900"), second["request_id"]))
+        monkeypatch.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("Close rerun recalculated the sale")))
+        assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "CLOSE_FINGERPRINT_MISMATCH"
+
+        connection.execute(update_open, (Jsonb("701.2"), second["request_id"]))
+    monkeypatch.setenv("STOCKER_PLANNING_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+    assert command(monkeypatch, capsys, session=TARGET) == second
+    assert market.open.call_count == 8
+
+
+def test_close_rejects_saved_cash_that_credits_the_exit_twice(reconciled_exit, monkeypatch, capsys):
+    dsn, _, responses, market = reconciled_exit
+    second = command(monkeypatch, capsys, session=TARGET)
+    next_open = second["plan"]["target_session"]
+    assert json.loads(run(dsn, "simulate-open", next_open).stdout)["status"] == "no_trade"
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-12-01T21:15:00Z"))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {"QQQ": [{"t": "2026-12-01T05:00:00Z", "c": 642}]}
+    update_cash = """
+        UPDATE stocker_rebuild.close_runs SET result = jsonb_set(result, '{plan,shadow_cash}', %s)
+        WHERE request_id = %s
+    """
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        connection.execute(update_cash, (Jsonb("1700.4988"), second["request_id"]))
+        assert command(monkeypatch, capsys, session=next_open, exit_code=1)["reason"] == "PRIOR_CLOSE_CASH_MISMATCH"
+        assert market.open.call_count == 8
+        assert {target for target, _, _ in published(dsn)} == {TARGET, next_open}
+
+        connection.execute(update_cash, (Jsonb("1350.2494"), second["request_id"]))
+    assert command(monkeypatch, capsys, session=next_open)["plan"]["shadow_cash"] == "1350.2494"
+
+
 def test_simulated_full_exit_carries_canonical_proceeds_into_the_next_close(capture, monkeypatch, capsys):
     dsn, path, prior, responses, market = capture
     run(dsn, "init-db")
@@ -224,6 +302,7 @@ def test_simulated_full_exit_carries_canonical_proceeds_into_the_next_close(capt
     next_open = "2026-12-01"
     monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
     closing_bars(responses, TARGET, spy=699.4, qqq=641)
+    responses["raw"]["bars"]["SPY"][0]["v"] = 1000
     assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
     crash_morning(dsn, date.fromisoformat(TARGET), "sell_full_position")
     assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"

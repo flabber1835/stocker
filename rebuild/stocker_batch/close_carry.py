@@ -12,7 +12,7 @@ from .execution import (
 )
 from .planning import (
     ALPACA_CLOSE_SOURCE, VERSION, CloseInput, MarkedPosition, NetAssetValue,
-    PlanningRefused, PriorState, SecurityID, Session, ShadowCash, require_settled,
+    PlanningRefused, PriorState, SecurityID, Session, ShadowCash, require_settled, shadow_cash_after_sale,
 )
 from .postgres import TABLE, alpaca_capture_id
 
@@ -82,6 +82,12 @@ def resume_close(
     if alpaca_capture_id(frozen) != plan_id:
         raise PlanningRefused("PRIOR_CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the preceding plan's capture ID")
 
+    prior = source.prior
+    if (opening_exit := source.opening_exit) is not None:
+        sold = prior.positions.get(opening_exit.security_id)
+        if sold is None or plan.shadow_cash != shadow_cash_after_sale(prior.cash, sold.shares, opening_exit.raw_open):
+            raise PlanningRefused("PRIOR_CLOSE_CASH_MISMATCH", "Saved shadow cash must include the frozen sale proceeds exactly once")
+
     opening_symbol = None
     if plan.exits:
         if paper or len(plan.exits) != 1 or len(plan.holdings) < 2:
@@ -103,7 +109,6 @@ def resume_close(
         if paper_coordinator_dsn is not None:
             require_paper_receipt(paper_coordinator_dsn, session, saved, opened, account_id)
 
-    prior = source.prior
     require_settled(prior)
     marked = prior.model_copy(update={
         "session": previous, "cash": plan.shadow_cash, "peak_nav": max(prior.peak_nav, plan.shadow_nav),

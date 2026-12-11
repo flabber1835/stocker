@@ -65,13 +65,15 @@ def run_alpaca_close(
                 raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use literal Alpaca equity symbols in the starting state")
 
             published = connection.execute(
-                f"SELECT frozen_input, result FROM {TABLE} WHERE target_session = %s", (target,),
+                f"SELECT request_id, frozen_input, result FROM {TABLE} WHERE target_session = %s", (target,),
             ).fetchone()
             if published is not None:
-                frozen, result = published
+                capture_id, frozen, result = published
                 if (frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state
                         and frozen.get("prior_plan_id") == prior_plan_id
                         and (frozen.get("opening_exit") or {}).get("security_id") == opening_symbol):
+                    if alpaca_capture_id(frozen) != capture_id:
+                        raise PlanningRefused("CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the published capture ID")
                     return result
                 key = request_id(selection, namespace=b"alpaca-close-conflict\0")
                 return session_conflict(connection, key, target)
