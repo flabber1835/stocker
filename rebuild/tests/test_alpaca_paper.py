@@ -407,16 +407,20 @@ def test_paper_buy_stops_when_the_submission_deadline_passes(paper_db, paper_cli
     assert read_intents(paper_db) == ([(result,)] if delay == "journal" else [])
 
 
-@pytest.mark.parametrize(("shares", "reconciled"), [("2", False), ("0.18", False), ("0.19999", True)],
-                         ids=["overfilled", "underfilled", "cent-rounding"])
-def test_paper_buy_checks_reported_fill_value(paper_db, paper_cli, monkeypatch, capsys, shares, reconciled):
+@pytest.mark.parametrize(("shares", "price", "reconciled"), [
+    ("2", "500", False),
+    ("0.19996", "500", False),
+    ("0.19999", "500", True),
+    ("0.140891311", "709.696", True),
+], ids=["overfilled", "two-cents-short", "cent-rounding", "alpaca-share-precision"])
+def test_paper_buy_checks_reported_fill_value(paper_db, paper_cli, monkeypatch, capsys, shares, price, reconciled):
     monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
     preflight = Mock(side_effect=new_buy_responses())
 
     def broker(request, *, timeout):
         if request.get_method() == "POST":
             return response({**json.loads(request.data), "id": ORDER["id"], "status": "filled",
-                             "filled_qty": shares, "filled_avg_price": "500"})
+                             "filled_qty": shares, "filled_avg_price": price})
         return preflight()
 
     paper_cli.side_effect = broker
@@ -427,6 +431,7 @@ def test_paper_buy_checks_reported_fill_value(paper_db, paper_cli, monkeypatch, 
         assert pending == result
         assert result["status"] == "reconciled"
         assert result["filled_shares"] == shares
+        assert result["fill_price"] == price
     else:
         assert pending["status"] == "unknown"
         assert result == {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}

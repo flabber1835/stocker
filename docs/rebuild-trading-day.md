@@ -59,13 +59,14 @@ submission.
 Reruns of a pending intent verify the account and look up that ID once, even
 after market close. A missing or inconclusive lookup leaves the intent UNKNOWN
 and never authorizes another submission. Match broker ID evidence against the
-client order ID, symbol, side, size and order type. Check gross fill value from
-shares times average price. Permit a one-cent rounding difference for a full
-fill, and keep UNKNOWN if any reported fill exceeds the requested dollars by
-more than one cent. Keep valid partial and pending fill evidence in the
-journal, and reuse terminal results without broker requests. CI exercises the
-command with a disposable PostgreSQL database and synthetic HTTP responses,
-including a crash after Alpaca accepts the order and a replacement journal.
+client order ID, symbol, side, size and order type. Multiply shares by average
+price and round the gross fill value to USD cents using half-even rounding.
+Permit a one-cent difference for a full fill, and keep UNKNOWN if any rounded
+fill value exceeds the requested dollars by more than one cent. Keep valid
+partial and pending fill evidence in the journal, and reuse terminal results
+without broker requests. CI exercises the command with a disposable PostgreSQL
+database and synthetic HTTP responses, including a crash after Alpaca accepts
+the order and a replacement journal.
 
 ## The two jobs
 
