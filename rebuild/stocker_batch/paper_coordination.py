@@ -58,6 +58,12 @@ def pinned_approval(saved: dict, account_id: UUID, session: date, nonce: UUID) -
     return f"{saved['request_id']}.{sha256(content.encode()).hexdigest()}"
 
 
+def approval_matches(approval: Approval, saved: dict, account_id: UUID, session: date) -> bool:
+    return (approval.account_id == account_id and approval.target_session == session
+            and approval.plan_request_id == saved["request_id"]
+            and approval.approval_id == pinned_approval(saved, account_id, session, approval.nonce))
+
+
 def approve(connection, saved: dict, account_id: UUID, session: date) -> str | None:
     nonce = uuid4()
     candidate = pinned_approval(saved, account_id, session, nonce)

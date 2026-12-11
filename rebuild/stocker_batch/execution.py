@@ -81,6 +81,19 @@ def record_preflight(connection, session: date, plan_id: str | None, result: dic
     return result
 
 
+def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool) -> bool:
+    found, = connection.execute(f"""
+        SELECT EXISTS (
+            SELECT 1 FROM {INTENTS}
+            WHERE (%s OR kind = 'opening') AND (
+                plan_request_id = %s OR
+                (result->>'status' = 'unknown' AND result->>'target_session' <= %s)
+            )
+        )
+    """, (paper, plan_id, session.isoformat())).fetchone()
+    return found
+
+
 def finish(connection, result: dict) -> dict:
     row = connection.execute(
         f"""UPDATE {INTENTS} SET result = %s WHERE client_order_id = %s

@@ -11,9 +11,10 @@ from urllib.parse import parse_qs, urlparse
 
 import psycopg
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
 import pytest
 
-from stocker_batch import alpaca_close, alpaca_data, execution, postgres, simulator
+from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, postgres, simulator
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
 
@@ -67,8 +68,11 @@ def capture(disposable_database, monkeypatch, tmp_path):
     return disposable_database, path, prior, responses, opener
 
 
-def command(monkeypatch, capsys, path=None, *, session=SESSION, exit_code=0):
-    args = ["stocker_batch", "plan-alpaca-close", session]
+def command(monkeypatch, capsys, path=None, *, session=SESSION, exit_code=0, paper=False):
+    args = ["stocker_batch", "plan-alpaca-close"]
+    if paper:
+        args.append("--paper")
+    args.append(session)
     if path is not None:
         args.append(str(path))
     monkeypatch.setattr(sys, "argv", args)
@@ -280,6 +284,84 @@ def test_unresolved_order_blocks_carry_forward_even_with_the_correct_no_trade_re
     assert command(monkeypatch, capsys, path, session=TARGET, exit_code=1)["reason"] == "ALPACA_BOOTSTRAP_ALREADY_PLANNED"
     assert opener.open.call_count == 4
     assert {target for target, _, _ in published(dsn)} == {SESSION, TARGET}
+
+
+def test_paper_carry_forward_requires_the_exact_approved_receipt(capture, disposable_databases, monkeypatch, capsys):
+    dsn, path, _, responses, market = capture
+    coordinator = disposable_databases()
+    account = "c1d88e19-b0a9-4f6e-9836-1643b6f2d21b"
+    other_account = "c92d4912-3929-4bba-8124-be994ccfc082"
+    monkeypatch.setenv(PAPER_BINDINGS[2], account)
+    monkeypatch.setenv("STOCKER_PAPER_DSN", dsn)
+    monkeypatch.setenv("STOCKER_PAPER_COORDINATOR_DSN", coordinator)
+    with monkeypatch.context() as env:
+        for database in (coordinator, dsn):
+            env.setenv("STOCKER_PAPER_DSN", database)
+            env.setattr(sys, "argv", ["stocker_batch", "init-paper-db"])
+            assert main() == 0
+
+    provider = Mock()
+    provider.open.side_effect = [BytesIO(json.dumps({"id": account, "currency": "USD", "cash": "456"}).encode())]
+    monkeypatch.setattr(alpaca_paper, "build_opener", lambda _: provider)
+    with monkeypatch.context() as env:
+        env.delenv("STOCKER_PLANNING_DSN")
+        first = command(env, capsys, path, paper=True)
+    assert first["plan"]["exits"] == {} and first["plan"]["target_session"] == TARGET
+    plan_id = first["request_id"]
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    closing_bars(responses, TARGET, spy=704.5, qqq=639)
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_RESULT_MISSING"
+
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-approve", TARGET, plan_id])
+    assert main() == 0
+    approval_id = json.loads(capsys.readouterr().out)["plan_approval_id"]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", TARGET, approval_id])
+    assert main() == 0
+    opened = json.loads(capsys.readouterr().out)
+    assert opened["status"] == "no_trade"
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == opened
+    provider.open.assert_called_once()
+    request = provider.open.call_args.args[0]
+    assert (request.get_method(), request.full_url) == ("GET", "https://paper-api.alpaca.markets/v2/account")
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "JOURNAL_BOUND_TO_PAPER"
+
+    with monkeypatch.context() as env:
+        env.setenv(PAPER_BINDINGS[2], other_account)
+        blocked = command(env, capsys, session=TARGET, paper=True, exit_code=1)
+        assert blocked["reason"] == "PAPER_JOURNAL_ACCOUNT_MISMATCH"
+
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        receipt, = connection.execute("SELECT result FROM stocker_rebuild.open_preflight").fetchone()
+        assert receipt == {**opened, "paper_account_id": account}
+        overwrite = "UPDATE stocker_rebuild.open_preflight SET result = %s WHERE plan_request_id = %s"
+        for evidence, reason in (
+            ({**receipt, "paper_account_id": other_account}, "PAPER_OPEN_RECEIPT_MISMATCH"),
+            ({**receipt, "plan_approval_id": f"{plan_id}.{'0' * 64}"}, "PAPER_PLAN_APPROVAL_MISMATCH"),
+        ):
+            connection.execute(overwrite, (Jsonb(evidence), plan_id))
+            assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == reason
+        connection.execute(overwrite, (Jsonb(receipt), plan_id))
+
+        change_plan = "UPDATE stocker_rebuild.close_runs SET result = %s WHERE request_id = %s"
+        connection.execute(change_plan, (Jsonb({**first, "plan": {**first["plan"], "shadow_cash": "999"}}), plan_id))
+        assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "PAPER_PLAN_APPROVAL_MISMATCH"
+        connection.execute(change_plan, (Jsonb(first), plan_id))
+
+    assert market.open.call_count == 4
+    second = command(monkeypatch, capsys, session=TARGET, paper=True)
+    assert second["plan"]["target_session"] == "2026-12-01"
+    frozen = {target: snapshot for target, snapshot, _ in published(dsn)}["2026-12-01"]
+    assert frozen["prior_plan_id"] == plan_id and frozen["prior"]["cash"] == "1000"
+    assert frozen["prior"]["positions"]["SPY"]["sessions_held"] == 6
+
+    market.open.side_effect = AssertionError("PAPER close rerun fetched market data")
+    for name in PAPER_BINDINGS[:2]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+    assert command(monkeypatch, capsys, session=TARGET, paper=True) == second
+    assert market.open.call_count == 8
+    provider.open.assert_called_once()
 
 
 def test_complete_refused_capture_reuses_its_snapshot_and_result(capture, monkeypatch, capsys):

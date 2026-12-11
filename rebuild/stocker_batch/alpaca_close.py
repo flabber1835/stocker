@@ -25,7 +25,9 @@ def canonical(payload: dict) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
 
 
-def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) -> dict:
+def run_alpaca_close(
+    connection, session: date, raw_prior: bytes | None = None, *, paper_coordinator_dsn: str | None = None,
+) -> dict:
     with read_committed_transaction(connection):
         prior = None
         try:
@@ -49,7 +51,9 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) 
             lock_close_session(connection, target)
             prior_plan_id = None
             if prior is None:
-                prior_plan_id, prior = resume_no_trade(connection, session, previous)
+                prior_plan_id, prior = resume_no_trade(
+                    connection, session, previous, paper_coordinator_dsn=paper_coordinator_dsn,
+                )
                 state = prior.model_dump(mode="json")
                 selection = canonical({"session": session.isoformat(), "prior": state, "prior_plan_id": prior_plan_id})
             if not all(valid_paper_symbol(symbol) for symbol in prior.positions):

@@ -22,6 +22,7 @@ def main() -> int:
     alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
+    alpaca_close.add_argument("--paper", action="store_true", help="Use the isolated PAPER journal and approvals")
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
@@ -49,11 +50,18 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] == "observed" else 1
 
-    on_paper = args.command in {"init-paper-db", "paper-buy", "paper-sell", "paper-approve", "paper-open"}
+    paper_close = args.command == "plan-alpaca-close" and args.paper
+    on_paper = paper_close or args.command in {"init-paper-db", "paper-buy", "paper-sell", "paper-approve", "paper-open"}
     dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
     dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
+
+    coordinator = None
+    if paper_close or args.command in {"paper-approve", "paper-open"}:
+        coordinator = os.getenv("STOCKER_PAPER_COORDINATOR_DSN")
+        if not coordinator:
+            parser.error("set STOCKER_PAPER_COORDINATOR_DSN to the shared PAPER coordinator database")
 
     if args.command in {"paper-buy", "paper-sell", "paper-approve", "paper-open"}:
         if args.command == "paper-buy":
@@ -67,9 +75,6 @@ def main() -> int:
         else:
             from .paper_open import run_paper_approve, run_paper_open
 
-            coordinator = os.getenv("STOCKER_PAPER_COORDINATOR_DSN")
-            if not coordinator:
-                parser.error("set STOCKER_PAPER_COORDINATOR_DSN to the shared PAPER coordinator database")
             if args.command == "paper-approve":
                 result = run_paper_approve(dsn, coordinator, args.session, args.plan_request_id)
             else:
@@ -109,7 +114,7 @@ def main() -> int:
             if capture:
                 from .alpaca_close import run_alpaca_close
 
-                result = run_alpaca_close(connection, args.session, raw)
+                result = run_alpaca_close(connection, args.session, raw, paper_coordinator_dsn=coordinator)
             else:
                 result = run_close(connection, raw)
     print(json.dumps(result, sort_keys=True))
