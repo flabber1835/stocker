@@ -42,8 +42,14 @@ def initialize(connection) -> None:
             CHECK (kind IN ('opening', 'paper_exit'))
     """)
     connection.execute(f"""
-        CREATE UNIQUE INDEX IF NOT EXISTS open_intents_plan_kind ON {INTENTS} (plan_request_id, kind)
+        ALTER TABLE {INTENTS} ADD COLUMN IF NOT EXISTS previous_order_id text REFERENCES {INTENTS} (client_order_id)
+            CHECK (previous_order_id IS NULL OR kind = 'paper_exit')
     """)
+    connection.execute(f"""
+        CREATE UNIQUE INDEX IF NOT EXISTS open_intents_plan_order ON {INTENTS} (plan_request_id, kind, previous_order_id)
+            NULLS NOT DISTINCT
+    """)
+    connection.execute("DROP INDEX IF EXISTS stocker_rebuild.open_intents_plan_kind")
     connection.execute(f"ALTER TABLE {INTENTS} DROP CONSTRAINT IF EXISTS open_intents_plan_request_id_key")
     connection.execute(f"""
         CREATE INDEX IF NOT EXISTS open_unknown_intents ON {INTENTS} ((result->>'target_session'), client_order_id)
@@ -87,12 +93,14 @@ def finish(connection, result: dict) -> dict:
 
 
 def save_intent(connection, order: dict, *, shares: Decimal | None, notional: Decimal | None,
-                kind: str = "opening") -> dict:
+                kind: str = "opening", previous_order_id: str | None = None) -> dict:
     pending = {**order, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
     connection.execute(
-        f"""INSERT INTO {INTENTS} (client_order_id, plan_request_id, security_id, shares, notional, kind, result)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-        (order["client_order_id"], order["plan_request_id"], order["security_id"], shares, notional, kind, Jsonb(pending)),
+        f"""INSERT INTO {INTENTS}
+                (client_order_id, plan_request_id, security_id, shares, notional, kind, previous_order_id, result)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+        (order["client_order_id"], order["plan_request_id"], order["security_id"], shares, notional, kind,
+         previous_order_id, Jsonb(pending)),
     )
     return pending
 

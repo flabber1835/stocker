@@ -29,6 +29,8 @@ def main() -> int:
         paper = commands.add_parser(command, help=help_text)
         paper.add_argument("session", type=date.fromisoformat)
         paper.add_argument("symbol")
+        if command == "paper-sell":
+            paper.add_argument("--resume-after", metavar="CLIENT_ORDER_ID", help="Sell a terminal order's remainder")
     args = parser.parse_args()
     if args.command == "observe-paper":
         from .alpaca_paper import observe_paper
@@ -45,11 +47,13 @@ def main() -> int:
 
     if args.command in {"paper-buy", "paper-sell"}:
         if args.command == "paper-buy":
-            from .paper_buy import run_paper_buy as run_order
-        else:
-            from .paper_sell import run_paper_sell as run_order
+            from .paper_buy import run_paper_buy
 
-        result = run_order(dsn, args.session, args.symbol)
+            result = run_paper_buy(dsn, args.session, args.symbol)
+        else:
+            from .paper_sell import run_paper_sell
+
+            result = run_paper_sell(dsn, args.session, args.symbol, resume_after=args.resume_after)
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] == "reconciled" else 1
 

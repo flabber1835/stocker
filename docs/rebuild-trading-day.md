@@ -83,14 +83,24 @@ position established by the buy. Submit a DAY market sell with the broker's
 exact share quantity. Persist the sell intent before the request. Hold the
 same account lock across both operations.
 
-An unresolved sell looks up the original client order ID and never submits
-again. Match the requested share count and all order identity fields. Preserve
-partial fill evidence. Only record a full reconciliation when the order
-reports a fill for the entire requested share count and the broker reports
-zero shares. A terminal result returns from the journal without a broker
-request. The regression cases include a partial fill, a filled order with
-shares still present, an existing buy journal upgrade and recovery after
-Alpaca receives the order.
+A sell of uncertain submission status only looks up its original client order
+ID. If the submission window expired after journaling and before the HTTP
+request, the journal records that the order was unsent. A later invocation can
+retry it under the same ID after fresh preflight, including the broker lookup.
+
+Match the requested share count and all order identity fields. Once a broker
+order reaches a terminal state, check that its fill and the current position
+account for all requested shares. Preserve partial fills and the verified
+remaining share count. Record a full reconciliation after a fill for the
+entire requested share count and a broker observation of zero shares.
+
+To trade a verified remainder, explicitly run
+`paper-sell YYYY-MM-DD SYMBOL --resume-after CLIENT_ORDER_ID` with the terminal
+sell's client order ID. The previous sell must have a terminal broker outcome
+and positive remaining shares. Recheck the position before submission.
+Derive the successor ID from the previous sell ID and keep both orders in the
+journal. Repeating the same continuation recovers or returns that successor.
+An ordinary rerun returns a saved terminal result without a broker request.
 
 ## The two jobs
 
