@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from .planning import CloseInput, PlanningRefused, VERSION, next_trading_session, plan_close
 
 TABLE = "stocker_rebuild.close_runs"
+REJECTED_CAPTURES = "stocker_rebuild.alpaca_rejected_captures"
 CLOSE_SESSION_LOCK = 0x5354434C
 
 
@@ -23,6 +24,13 @@ def initialize(connection) -> None:
             frozen_input jsonb,
             result jsonb NOT NULL,
             CHECK ((target_session IS NULL) = (frozen_input IS NULL))
+        )
+    """)
+    connection.execute(f"""
+        CREATE TABLE IF NOT EXISTS {REJECTED_CAPTURES} (
+            selection_id text PRIMARY KEY,
+            request_id text NOT NULL REFERENCES {TABLE} (request_id),
+            frozen_input jsonb NOT NULL
         )
     """)
 
@@ -114,11 +122,32 @@ def lock_close_session(connection, session) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", (CLOSE_SESSION_LOCK, session.toordinal()))
 
 
-def publish_close(connection, key: str, inputs: CloseInput, payload: dict, session) -> dict:
+def require_empty_planning_journal(connection) -> None:
+    # A seed can bootstrap only once, even if another worker plans a different session.
+    connection.execute(f"LOCK TABLE {TABLE} IN SHARE ROW EXCLUSIVE MODE")
+    has_plan, = connection.execute(f"SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE target_session IS NOT NULL)").fetchone()
+    if has_plan:
+        raise PlanningRefused("ALPACA_BOOTSTRAP_ALREADY_PLANNED", "Use the date-only command to continue a planning journal")
+
+
+def load_rejected_capture(connection, selection_id: str) -> dict | None:
+    row = connection.execute(f"""
+        SELECT result FROM {REJECTED_CAPTURES} JOIN {TABLE} USING (request_id)
+        WHERE selection_id = %s
+    """, (selection_id,)).fetchone()
+    return row[0] if row else None
+
+
+def publish_close(connection, key: str, inputs: CloseInput, payload: dict, session, *, selection_id: str | None = None) -> dict:
     try:
         plan = plan_close(inputs, target_session=session)
     except PlanningRefused as error:
-        return block(connection, key, error.reason, str(error))
+        result = block(connection, key, error.reason, str(error))
+        if selection_id is not None:
+            connection.execute(f"""
+                INSERT INTO {REJECTED_CAPTURES} (selection_id, request_id, frozen_input) VALUES (%s, %s, %s)
+            """, (selection_id, key, Jsonb(payload)))
+        return result
 
     result = {"status": "planned", "request_id": key, "planner_version": VERSION, "plan": plan}
     saved = save_result(connection, key, result, target=session, payload=payload)

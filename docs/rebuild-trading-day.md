@@ -404,8 +404,14 @@ published input and starting state return the saved plan before making any
 market-data request. A different request for the same target session returns
 a conflict. Commit the actual snapshot together with the plan under its
 content fingerprint. Blocked acquisitions keep a reason and can be retried
-when the data is complete. This qualification uses GET requests to the
-Alpaca market-data and PAPER announcements endpoints.
+when the data is complete. When the planner refuses a fully validated capture,
+save its frozen input and blocked result in one transaction. Key the lookup by
+closing session, starting state, predecessor and planner version. An identical
+retry returns the stored refusal before acquiring data or running the planner.
+A refusal leaves the target session without an executable plan. Run `init-db`
+when upgrading an existing planning database to create the rejection journal.
+This qualification uses GET requests to the Alpaca market-data and PAPER
+announcements endpoints.
 
 ## Close-to-open simulator qualification
 
@@ -426,8 +432,10 @@ closing prices with test holdings and a simulated opening quote.
 
 ## Carry the shadow portfolio through a no-trade session
 
-Bootstrap with `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json`. On the next
-exchange session, run `simulate-open` for the saved plan, then use
+Bootstrap with `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` in a planning
+journal with no published close plans. Serialize the bootstrap check with
+close-plan writes. An exact rerun of a saved seed returns the original plan.
+On the next exchange session, run `simulate-open` for the saved plan, then use
 `plan-alpaca-close YYYY-MM-DD` after that session closes. The date-only form
 reads the immediately preceding qualified Alpaca close and the simulator's
 `no_trade` receipt for its exact plan and opening session. It blocks before

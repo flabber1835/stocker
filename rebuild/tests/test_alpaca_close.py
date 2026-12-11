@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
 import json
+from pathlib import Path
 import sys
 from threading import Event
 from unittest.mock import Mock
@@ -219,6 +220,9 @@ def test_two_sessions_carry_shadow_state_after_the_saved_no_trade_open(capture, 
     monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
     closing_bars(responses, TARGET, spy=699.4, qqq=641)
     assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_RESULT_MISSING"
+    reseed = path.with_name("unrelated-state.json")
+    reseed.write_text(json.dumps({**prior, "session": SESSION, "cash": "999"}))
+    assert command(monkeypatch, capsys, reseed, session=TARGET, exit_code=1)["reason"] == "ALPACA_BOOTSTRAP_ALREADY_PLANNED"
     assert opener.open.call_count == 4
     assert [target for target, _, _ in published(dsn)] == [TARGET]
 
@@ -257,28 +261,98 @@ def test_two_sessions_carry_shadow_state_after_the_saved_no_trade_open(capture, 
 
 
 def test_unresolved_order_blocks_carry_forward_even_with_the_correct_no_trade_receipt(capture, monkeypatch, capsys):
-    dsn, path, prior, responses, opener = capture
+    dsn, path, prior, _, opener = capture
     run(dsn, "init-db")
-    earlier_close = "2026-11-25"
-    earlier_seed = path.with_name("earlier-seed.json")
-    earlier_seed.write_text(json.dumps({**prior, "session": "2026-11-24", "positions": {
-        **prior["positions"], "SPY": {**prior["positions"]["SPY"], "peak_signal_close": "1010"},
-    }}))
-    closing_bars(responses, earlier_close, spy=700, qqq=632.5)
-    earlier = command(monkeypatch, capsys, earlier_seed, session=earlier_close)
-    assert earlier["plan"]["target_session"] == SESSION and earlier["plan"]["exits"] == {"SPY": "0.5"}
-    closing_bars(responses, SESSION, spy=700, qqq=632.5)
     command(monkeypatch, capsys, path)
     assert json.loads(run(dsn, "simulate-open", TARGET).stdout)["status"] == "no_trade"
 
+    # Simulate a late restart of an older order from the offline journal.
+    earlier = Path(__file__).with_name("fixtures") / "held-session.json"
+    planned = json.loads(run(dsn, "plan-close", str(earlier)).stdout)["plan"]
+    assert planned["target_session"] == SESSION and planned["exits"] == {"ALPHA": "4.5"}
     crash_morning(dsn, date.fromisoformat(SESSION), "sell_full_position", commit_outcome=False)
     with psycopg.connect(dsn) as connection:
         assert connection.execute("SELECT result->>'status' FROM stocker_rebuild.open_intents").fetchall() == [("unknown",)]
     monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
     opener.open.side_effect = AssertionError("An unresolved order should block acquisition")
     assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_NO_TRADE_REQUIRED"
-    assert opener.open.call_count == 8
+    path.write_text(json.dumps({**prior, "session": SESSION}))
+    assert command(monkeypatch, capsys, path, session=TARGET, exit_code=1)["reason"] == "ALPACA_BOOTSTRAP_ALREADY_PLANNED"
+    assert opener.open.call_count == 4
     assert {target for target, _, _ in published(dsn)} == {SESSION, TARGET}
+
+
+def test_complete_refused_capture_reuses_its_snapshot_and_result(capture, monkeypatch, capsys):
+    dsn, path, prior, responses, opener = capture
+    run(dsn, "init-db")
+    prior["positions"]["SPY"]["sessions_held"] = 117
+    path.write_text(json.dumps(prior))
+    first = command(monkeypatch, capsys, path)
+    assert json.loads(run(dsn, "simulate-open", TARGET).stdout)["status"] == "no_trade"
+
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    closing_bars(responses, TARGET, spy=704.5, qqq=639)
+    refused = command(monkeypatch, capsys, session=TARGET, exit_code=1)
+    assert refused["reason"] == "UNSUPPORTED_REVIEW"
+    assert opener.open.call_count == 8
+    with psycopg.connect(dsn) as connection:
+        [(target, frozen, result)] = connection.execute("""
+            SELECT outcome.target_session, rejected.frozen_input, outcome.result
+            FROM stocker_rebuild.alpaca_rejected_captures AS rejected
+            JOIN stocker_rebuild.close_runs AS outcome USING (request_id)
+        """).fetchall()
+        assert target is None and result == refused
+        assert frozen["prior_plan_id"] == first["request_id"]
+        assert frozen["snapshot"]["closes"]["SPY"] == {"raw": "704.5", "signal": "704.5"}
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+    assert json.loads(run(dsn, "simulate-open", "2026-12-01", exit_code=1).stdout)["reason"] == "NO_SAVED_PLAN"
+
+    opener.open.side_effect = AssertionError("Retry of a complete rejected capture requested Alpaca data")
+    monkeypatch.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("Retry repeated the planner")))
+    monkeypatch.setenv("STOCKER_PLANNING_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1) == refused
+    assert opener.open.call_count == 8
+
+
+def test_concurrent_seeds_for_different_sessions_publish_only_once(capture, monkeypatch):
+    dsn, path, prior, _, opener = capture
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    provider_started, second_at_gate, finish_first = Event(), Event(), Event()
+    respond = opener.open.side_effect
+    bootstrap = postgres.require_empty_planning_journal
+
+    def paused_provider(request, *, timeout):
+        if not provider_started.is_set():
+            provider_started.set()
+            assert finish_first.wait(10)
+        return respond(request, timeout=timeout)
+
+    def observe_bootstrap(connection):
+        if connection.info.parameter_status("application_name") == "later_seed":
+            second_at_gate.set()
+        bootstrap(connection)
+
+    def close(session, raw, name):
+        with psycopg.connect(dsn, application_name=name) as connection:
+            return alpaca_close.run_alpaca_close(connection, date.fromisoformat(session), raw)
+
+    opener.open.side_effect = paused_provider
+    monkeypatch.setattr(alpaca_close, "require_empty_planning_journal", observe_bootstrap)
+    later_seed = json.dumps({**prior, "session": SESSION}).encode()
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(close, SESSION, path.read_bytes(), "first_seed")
+        try:
+            assert provider_started.wait(10)
+            with psycopg.connect(dsn) as observer, pytest.raises(psycopg.errors.LockNotAvailable):
+                observer.execute("LOCK TABLE stocker_rebuild.close_runs IN ROW EXCLUSIVE MODE NOWAIT")
+            second = pool.submit(close, TARGET, later_seed, "later_seed")
+            assert second_at_gate.wait(10)
+        finally:
+            finish_first.set()
+        assert first.result(timeout=10)["status"] == "planned"
+        assert second.result(timeout=10)["reason"] == "ALPACA_BOOTSTRAP_ALREADY_PLANNED"
+    assert opener.open.call_count == 4
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
 
 
 @pytest.mark.parametrize(("initiator", "target"), [("SPY", ""), ("OTHER", "QQQ")])

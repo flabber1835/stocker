@@ -11,7 +11,10 @@ from .paper_orders import valid_paper_symbol
 from .planning import (
     ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, PriorState, adjacent_sessions, closing_calendar, require_settled,
 )
-from .postgres import TABLE, block, lock_close_session, publish_close, read_committed_transaction, request_id, session_conflict, unique_keys
+from .postgres import (
+    TABLE, block, load_rejected_capture, lock_close_session, publish_close, read_committed_transaction,
+    request_id, require_empty_planning_journal, session_conflict, unique_keys,
+)
 
 
 def utcnow() -> datetime:
@@ -48,7 +51,7 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) 
             if prior is None:
                 prior_plan_id, prior = resume_no_trade(connection, session, previous)
                 state = prior.model_dump(mode="json")
-                selection = canonical({"session": session.isoformat(), "prior_plan_id": prior_plan_id})
+                selection = canonical({"session": session.isoformat(), "prior": state, "prior_plan_id": prior_plan_id})
             if not all(valid_paper_symbol(symbol) for symbol in prior.positions):
                 raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use literal Alpaca equity symbols in the starting state")
 
@@ -62,6 +65,13 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) 
                     return result
                 key = request_id(selection, namespace=b"alpaca-close-conflict\0")
                 return session_conflict(connection, key, target)
+
+            selection_id = request_id(selection, namespace=b"alpaca-close-selection\0")
+            rejected = load_rejected_capture(connection, selection_id)
+            if rejected is not None:
+                return rejected
+            if prior_plan_id is None:
+                require_empty_planning_journal(connection)
 
             symbols = ",".join(sorted(prior.positions))
             market = MarketData()
@@ -89,4 +99,4 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) 
             return block(connection, key, "ALPACA_DATA_INVALID_RESPONSE", "Closing marks must fit the frozen snapshot format")
 
         key = request_id(canonical(payload), namespace=b"alpaca-close-capture\0")
-        return publish_close(connection, key, inputs, payload, target)
+        return publish_close(connection, key, inputs, payload, target, selection_id=selection_id)
