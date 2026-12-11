@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ CASE = FIXTURES / "held-session.json"
 EXPECTED = FIXTURES / "legacy-held-session.expected.json"
 
 
-def run(dsn: str, *args: str, exit_code: int = 0) -> subprocess.CompletedProcess:
+def run(dsn: str, *args: str, exit_code: int | None = 0) -> subprocess.CompletedProcess:
     result = subprocess.run(
         [sys.executable, "-B", "-m", "stocker_batch", *args],
         cwd=REBUILD,
@@ -27,7 +28,8 @@ def run(dsn: str, *args: str, exit_code: int = 0) -> subprocess.CompletedProcess
         text=True,
         timeout=45,
     )
-    assert result.returncode == exit_code, (result.stdout, result.stderr)
+    if exit_code is not None:
+        assert result.returncode == exit_code, (result.stdout, result.stderr)
     return result
 
 
@@ -144,3 +146,91 @@ def test_closed_exchange_session_is_blocked(database, tmp_path):
 
     assert failure["reason"] == "INVALID_SESSION"
     assert saved_rows(database) == [(None, None, failure)]
+
+
+def seed_morning(database, exit_shares=Decimal("4.5")):
+    planned = plan(database, CASE)
+    with psycopg.connect(database) as connection:
+        connection.execute(
+            "INSERT INTO stocker_sim.positions (security_id, shares) VALUES ('ALPHA', %s), ('BRAVO', 7.5)",
+            (exit_shares,),
+        )
+    return planned
+
+
+def morning(dsn, session="2026-11-27", *, exit_code=0):
+    return json.loads(run(dsn, "simulate-open", session, exit_code=exit_code).stdout)
+
+
+def test_simulated_exit_uses_a_committed_intent_and_reuses_the_result(database):
+    planned = seed_morning(database)
+    with psycopg.connect(database) as connection:
+        connection.execute("""
+            CREATE FUNCTION stocker_sim.require_committed_intent() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM stocker_rebuild.open_intents AS i
+                    WHERE i.client_order_id = NEW.client_order_id
+                      AND i.security_id = NEW.security_id
+                      AND i.shares = NEW.shares AND i.result->>'status' = 'unknown'
+                      AND pg_xact_status(i.xmin::text::xid8) = 'committed'
+                ) THEN
+                    RAISE EXCEPTION 'Simulation requires a committed intent before fill';
+                END IF;
+                RETURN NEW;
+            END
+            $$
+        """)
+        connection.execute("""
+            CREATE TRIGGER committed_intent BEFORE INSERT ON stocker_sim.fills
+            FOR EACH ROW EXECUTE FUNCTION stocker_sim.require_committed_intent()
+        """)
+
+    wrong_session = morning(database, "2026-11-30", exit_code=1)
+    assert wrong_session["reason"] == "NO_SAVED_PLAN"
+    outcome = morning(database)
+    assert outcome == {
+        "status": "reconciled", "target_session": "2026-11-27",
+        "plan_request_id": planned["request_id"],
+        "client_order_id": f"sim-{planned['request_id']}", "security_id": "ALPHA",
+        "shares": "4.5", "filled_shares": "4.5", "remaining_shares": "0",
+    }
+    read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert morning(read_only) == outcome
+    with psycopg.connect(database) as connection:
+        holdings = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions"))
+        assert holdings == {"ALPHA": Decimal(0), "BRAVO": Decimal("7.5")}
+        assert connection.execute("SELECT client_order_id, security_id, shares FROM stocker_sim.fills").fetchall() == [
+            (outcome["client_order_id"], "ALPHA", Decimal("4.5")),
+        ]
+        assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(outcome,)]
+
+
+def test_morning_refuses_a_full_exit_when_the_broker_quantity_differs(database):
+    seed_morning(database, exit_shares=Decimal("4.25"))
+    outcome = morning(database, exit_code=1)
+    assert outcome["status"] == "blocked" and outcome["reason"] == "POSITION_MISMATCH"
+    with psycopg.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM stocker_sim.fills").fetchone() == (0,)
+        assert dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions")) == {
+            "ALPHA": Decimal("4.25"), "BRAVO": Decimal("7.5"),
+        }
+        assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(outcome,)]
+
+
+def test_competing_morning_jobs_submit_only_one_sell(database):
+    seed_morning(database)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [
+            pool.submit(run, database, "simulate-open", "2026-11-27", exit_code=None)
+            for _ in range(2)
+        ]
+        processes = [first.result(), second.result()]
+    outcomes = [json.loads(process.stdout) for process in processes]
+    assert {item["status"] for item in outcomes} <= {"reconciled", "unknown"}
+    assert any(item["status"] == "reconciled" for item in outcomes)
+    assert len({item["client_order_id"] for item in outcomes}) == 1
+    with psycopg.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM stocker_sim.fills").fetchone() == (1,)
+        assert connection.execute("SELECT COUNT(*) FROM stocker_rebuild.open_intents").fetchone() == (1,)
