@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from decimal import Decimal
 import hashlib
 import json
@@ -6,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock
 from uuid import uuid4
 
 import psycopg
@@ -13,15 +15,20 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 import pytest
 
+from stocker_batch import execution
+
 REBUILD = Path(__file__).resolve().parents[1]
 FIXTURES = REBUILD / "tests" / "fixtures"
 CASE = FIXTURES / "held-session.json"
 EXPECTED = FIXTURES / "legacy-held-session.expected.json"
 
 
-def run(dsn: str, *args: str, exit_code: int | None = 0) -> subprocess.CompletedProcess:
+def run(
+    dsn: str, *args: str, exit_code: int | None = 0,
+    entrypoint: tuple[str, ...] = ("-m", "stocker_batch"),
+) -> subprocess.CompletedProcess:
     result = subprocess.run(
-        [sys.executable, "-B", "-m", "stocker_batch", *args],
+        [sys.executable, "-B", *entrypoint, *args],
         cwd=REBUILD,
         env={**os.environ, "STOCKER_PLANNING_DSN": dsn},
         capture_output=True,
@@ -245,6 +252,66 @@ def test_simulated_exit_uses_a_committed_intent_and_reuses_the_result(database):
             (outcome["client_order_id"], "ALPHA", Decimal("4.5")),
         ]
         assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(outcome,)]
+
+
+@pytest.mark.parametrize("commit_fill", [True, False], ids=["after-fill", "before-fill"])
+def test_morning_recovers_by_original_order_id_after_crash(database, monkeypatch, commit_fill):
+    planned = seed_morning(database)
+    order_id = f"sim-{planned['request_id']}"
+    session = date.fromisoformat("2026-11-27")
+    crash = """
+import os
+import sys
+
+from stocker_batch import execution
+from stocker_batch.__main__ import main
+
+commit_fill = sys.argv.pop(1) == 'True'
+submit = execution.sell_full_position
+
+def crash_during_submission(*args):
+    if commit_fill:
+        submit(*args)
+    os._exit(97)
+
+execution.sell_full_position = crash_during_submission
+main()
+"""
+    run(database, str(commit_fill), "simulate-open", session.isoformat(),
+        exit_code=97, entrypoint=("-c", crash))
+
+    with psycopg.connect(database) as connection:
+        pending, = connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchone()
+        assert pending["status"] == "unknown"
+        assert pending["client_order_id"] == order_id
+        original_fills = [(order_id, "ALPHA", Decimal("4.5"))] if commit_fill else []
+        fills_sql = "SELECT client_order_id, security_id, shares FROM stocker_sim.fills"
+        assert connection.execute(fills_sql).fetchall() == original_fills
+
+    lookup = Mock(wraps=execution.find_fill)
+    submit = Mock(side_effect=AssertionError("Recovery tried to submit an order"))
+    monkeypatch.setattr(execution, "find_fill", lookup)
+    monkeypatch.setattr(execution, "sell_full_position", submit)
+    recovered = execution.run_simulated_open(database, session)
+    lookup.assert_called_once()
+    assert lookup.call_args.args[1] == order_id
+    submit.assert_not_called()
+
+    assert recovered["client_order_id"] == order_id
+    if commit_fill:
+        assert recovered["status"] == "reconciled"
+        assert recovered["filled_shares"] == "4.5"
+        assert recovered["remaining_shares"] == "0"
+        read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+        assert execution.run_simulated_open(read_only, session) == recovered
+        lookup.assert_called_once()
+        submit.assert_not_called()
+    else:
+        assert recovered == pending
+
+    with psycopg.connect(database) as connection:
+        assert connection.execute(fills_sql).fetchall() == original_fills
+        assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(recovered,)]
 
 
 def test_morning_refuses_a_full_exit_when_the_broker_quantity_differs(database):
