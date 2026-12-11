@@ -98,7 +98,7 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
     if order.filled_qty < Decimal(pending.get("filled_shares", "0")):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if order.filled_qty and price is not None:
-        realized = Fraction(order.filled_qty) * Fraction(price)
+        realized = round(Fraction(order.filled_qty) * Fraction(price), 2)
         if (realized > NOTIONAL + FILL_TOLERANCE
                 or (order.status == "filled" and realized < NOTIONAL - FILL_TOLERANCE)):
             return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
