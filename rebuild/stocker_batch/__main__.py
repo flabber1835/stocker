@@ -1,4 +1,4 @@
-"""Commands for an isolated Stocker rebuild database."""
+"""Commands for the Stocker rebuild."""
 
 import argparse
 from datetime import date
@@ -20,7 +20,15 @@ def main() -> int:
     close.add_argument("snapshot", type=Path)
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
+    commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
     args = parser.parse_args()
+    if args.command == "observe-paper":
+        from .alpaca_paper import observe_paper
+
+        result = observe_paper()
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "observed" else 1
+
     dsn = os.getenv("STOCKER_PLANNING_DSN")
     if not dsn:
         parser.error("set STOCKER_PLANNING_DSN to the isolated rebuild PostgreSQL database")

@@ -7,6 +7,27 @@ tag records its baseline source and image. Rebuild broker tests use a dedicated
 Alpaca PAPER account in Codex Cloud. Real-money operation requires separate
 review and owner authorization.
 
+## Read-only Alpaca PAPER observation
+
+From `rebuild/`, run `python -B -m stocker_batch observe-paper` with the
+dedicated Codex Cloud bindings `STOCKER_ALPACA_PAPER_KEY_ID`,
+`STOCKER_ALPACA_PAPER_SECRET_KEY`, and `STOCKER_ALPACA_PAPER_ACCOUNT_ID`.
+The account ID is the native Alpaca account UUID. Configure the expected ID
+independently of the response being checked.
+
+Use HTTPS GET requests to `paper-api.alpaca.markets` without redirects. Read
+the account once and match its ID before reading positions and open orders.
+Read each collection once with a request timeout and leave any credentials or
+raw account responses out of the command output. The single open-order request
+allows up to 500 results. Treat a full page as incomplete and block rather
+than report it as a complete list.
+
+The command prints cash in USD, position quantities, and open-order identities
+on success. Configuration, identity, transport, and response failures print a
+blocked outcome. This observation exits after one pass and requires no trading
+journal connection. CI uses synthetic HTTP responses and does not require
+Alpaca credentials.
+
 ## The two jobs
 
 Use the exchange calendar to identify the closing session, the next trading
