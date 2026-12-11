@@ -90,17 +90,37 @@ def require_close_mode(paper_initialized: bool, *, paper: bool) -> None:
         raise PlanningRefused("PAPER_JOURNAL_NOT_INITIALIZED", "Initialize the PAPER journal with init-paper-db")
 
 
-def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool) -> bool:
+def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool, except_order_id: str | None = None) -> bool:
     found, = connection.execute(f"""
         SELECT EXISTS (
             SELECT 1 FROM {INTENTS}
-            WHERE (%s OR kind = 'opening') AND (
+            WHERE (%s OR kind = 'opening') AND client_order_id IS DISTINCT FROM %s AND (
                 plan_request_id = %s OR
                 (result->>'status' = 'unknown' AND result->>'target_session' <= %s)
             )
         )
-    """, (paper, plan_id, session.isoformat())).fetchone()
+    """, (paper, except_order_id, plan_id, session.isoformat())).fetchone()
     return found
+
+
+def require_reconciled_exit(connection, session: date, plan_id: str, symbol: str, shares: Decimal) -> None:
+    order_id = f"sim-{plan_id}"
+    if has_opening_intents(connection, session, plan_id, paper=False, except_order_id=order_id):
+        raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "Resolve the other opening orders before resuming the close")
+    row = connection.execute(f"""
+        SELECT intent.result FROM {INTENTS} AS intent
+        JOIN stocker_sim.fills AS fill USING (client_order_id)
+        WHERE intent.client_order_id = %s AND intent.plan_request_id = %s AND intent.kind = 'opening'
+          AND intent.security_id = %s AND intent.shares = %s AND intent.notional IS NULL
+          AND (fill.security_id, fill.shares) = (intent.security_id, intent.shares) AND fill.notional IS NULL
+          AND NOT EXISTS (SELECT 1 FROM stocker_sim.rejections WHERE client_order_id = intent.client_order_id)
+    """, (order_id, plan_id, symbol, shares)).fetchone()
+    size = decimal_text(shares)
+    expected = {"status": "reconciled", "target_session": session.isoformat(), "plan_request_id": plan_id,
+                "client_order_id": order_id, "security_id": symbol, "shares": size,
+                "filled_shares": size, "remaining_shares": "0"}
+    if row is None or not isinstance(row[0], dict) or any(row[0].get(key) != value for key, value in expected.items()):
+        raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "The original simulated sell must be fully reconciled with a zero position")
 
 
 def finish(connection, result: dict) -> dict:

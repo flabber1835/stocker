@@ -6,8 +6,8 @@ import json
 from pydantic import ValidationError
 
 from .alpaca_data import MarketData, SIP_DELAY
+from .close_carry import resume_close
 from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, require_close_mode
-from .no_trade import resume_no_trade
 from .paper_orders import valid_paper_symbol
 from .planning import (
     ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, PriorState, adjacent_sessions, closing_calendar, require_settled,
@@ -47,12 +47,16 @@ def run_alpaca_close(
 
             lock_close_session(connection, target)
             prior_plan_id = None
+            opening_symbol = None
             if prior is None:
-                prior_plan_id, prior = resume_no_trade(
+                prior_plan_id, prior, opening_symbol = resume_close(
                     connection, session, previous, paper_coordinator_dsn=paper_coordinator_dsn,
                 )
                 state = prior.model_dump(mode="json")
-                selection = canonical_json({"session": session.isoformat(), "prior": state, "prior_plan_id": prior_plan_id})
+                selected = {"session": session.isoformat(), "prior": state, "prior_plan_id": prior_plan_id}
+                if opening_symbol is not None:
+                    selected["opening_exit"] = opening_symbol
+                selection = canonical_json(selected)
             else:
                 connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
                 paper_initialized, = connection.execute(f"SELECT {PAPER_INITIALIZED_SQL}").fetchone()
@@ -61,12 +65,15 @@ def run_alpaca_close(
                 raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use literal Alpaca equity symbols in the starting state")
 
             published = connection.execute(
-                f"SELECT frozen_input, result FROM {TABLE} WHERE target_session = %s", (target,),
+                f"SELECT request_id, frozen_input, result FROM {TABLE} WHERE target_session = %s", (target,),
             ).fetchone()
             if published is not None:
-                frozen, result = published
+                capture_id, frozen, result = published
                 if (frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state
-                        and frozen.get("prior_plan_id") == prior_plan_id):
+                        and frozen.get("prior_plan_id") == prior_plan_id
+                        and (frozen.get("opening_exit") or {}).get("security_id") == opening_symbol):
+                    if alpaca_capture_id(frozen) != capture_id:
+                        raise PlanningRefused("CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the published capture ID")
                     return result
                 key = request_id(selection, namespace=b"alpaca-close-conflict\0")
                 return session_conflict(connection, key, target)
@@ -81,8 +88,10 @@ def run_alpaca_close(
             symbols = ",".join(sorted(prior.positions))
             market = MarketData()
             market.check_actions(symbols, prior.session, session)
-            raw = market.closes(symbols, session, "raw", close_time=close_time)
-            signal = market.closes(symbols, session, "split", close_time=close_time)
+            raw, opening_price = market.session_prices(
+                symbols, session, "raw", close_time=close_time, opening_symbol=opening_symbol,
+            )
+            signal, _ = market.session_prices(symbols, session, "split", close_time=close_time)
             if raw != signal:
                 raise PlanningRefused("ALPACA_SPLIT_BASIS_UNSUPPORTED", "Raw and split-adjusted closing marks disagree")
             payload = {
@@ -95,6 +104,8 @@ def run_alpaca_close(
             }
             if prior_plan_id is not None:
                 payload["prior_plan_id"] = prior_plan_id
+            if opening_symbol is not None:
+                payload["opening_exit"] = {"security_id": opening_symbol, "raw_open": str(opening_price)}
             inputs = CloseInput.model_validate(payload)
         except PlanningRefused as error:
             key = request_id(selection, namespace=f"alpaca-close-blocked:{error.reason}\0".encode())

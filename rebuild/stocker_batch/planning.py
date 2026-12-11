@@ -14,6 +14,7 @@ STOP_FRACTION = Decimal("0.70")
 REVIEW_AGE = 119
 STRESS_BOUNDARY = Decimal("0.90")
 WEIGHT_UNIT = Decimal("0.000000000001")
+SHADOW_SALE_FACTOR = Decimal("0.999")  # The canonical 10 basis point sale cost.
 
 
 def decimal_text(value: Decimal) -> str:
@@ -42,8 +43,10 @@ Amount = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9),
                    BeforeValidator(decimal_input), DECIMAL_JSON]
 Positive = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9),
                      BeforeValidator(decimal_input), DECIMAL_JSON]
-# Each mark multiplies two nine-place decimals. NAV sums up to twenty marks and cash.
-NetAssetValue = Annotated[Decimal, Field(gt=0, max_digits=42, decimal_places=18),
+# A sale multiplies two nine-place decimals and the three-place cost factor.
+ShadowCash = Annotated[Decimal, Field(ge=0, max_digits=45, decimal_places=21),
+                       BeforeValidator(decimal_input), DECIMAL_JSON]
+NetAssetValue = Annotated[Decimal, Field(gt=0, max_digits=45, decimal_places=21),
                           BeforeValidator(decimal_input), DECIMAL_JSON]
 SecurityID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")]
 
@@ -76,7 +79,7 @@ class Snapshot(Contract):
 
 class PriorState(Contract):
     session: Session
-    cash: Amount
+    cash: ShadowCash
     receivables: Amount
     peak_nav: NetAssetValue
     controller_mode: Literal["full-risk-no-episode"]
@@ -84,11 +87,17 @@ class PriorState(Contract):
     positions: Annotated[dict[SecurityID, Position], Field(min_length=1, max_length=20)]
 
 
+class OpeningExit(Contract):
+    security_id: SecurityID
+    raw_open: Positive
+
+
 class CloseInput(Contract):
     schema_id: Literal["stocker.offline-close/1"] = Field(alias="schema")
     snapshot: Snapshot
     prior: PriorState
     prior_plan_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    opening_exit: OpeningExit | None = None
 
 
 class PlanningRefused(ValueError):
@@ -128,6 +137,12 @@ def require_settled(prior: PriorState) -> None:
         raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
 
 
+def shadow_cash_after_sale(cash: Decimal, shares: Decimal, raw_open: Decimal) -> Decimal:
+    with localcontext() as context:
+        context.prec = 64
+        return cash + shares * raw_open * SHADOW_SALE_FACTOR
+
+
 def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
     snapshot, prior = inputs.snapshot, inputs.prior
     target = target_session if target_session is not None else next_trading_session(inputs)
@@ -135,19 +150,27 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover exactly the owned universe")
     require_settled(prior)
 
+    cash, positions = prior.cash, prior.positions
+    if (opening_exit := inputs.opening_exit) is not None:
+        sold = positions.get(opening_exit.security_id)
+        if inputs.prior_plan_id is None or sold is None or len(positions) < 2:
+            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exit requires a preceding plan and a retained holding")
+        cash = shadow_cash_after_sale(cash, sold.shares, opening_exit.raw_open)
+        positions = {security: holding for security, holding in positions.items() if security != opening_exit.security_id}
+
     with localcontext() as context:
         context.prec = 64
         marked_values = {
             security: holding.shares * snapshot.closes[security].raw
-            for security, holding in prior.positions.items()
+            for security, holding in positions.items()
         }
-        nav = prior.cash + sum(marked_values.values())
+        nav = cash + sum(marked_values.values())
         if nav <= prior.peak_nav * STRESS_BOUNDARY:
             raise PlanningRefused("UNSUPPORTED_EXPOSURE",
                                   "This replay requires full exposure above the stress threshold")
 
         holdings, exits = {}, {}
-        for security, holding in sorted(prior.positions.items()):
+        for security, holding in sorted(positions.items()):
             signal = snapshot.closes[security].signal
             peak = max(holding.peak_signal_close, signal)
             age = holding.sessions_held + 1
@@ -170,7 +193,7 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
         return {
             "close_session": snapshot.session.isoformat(),
             "target_session": target.isoformat(),
-            "shadow_cash": decimal_text(prior.cash),
+            "shadow_cash": decimal_text(cash),
             "shadow_nav": decimal_text(nav),
             "holdings": holdings,
             "target_core_exposure": "1",

@@ -19,6 +19,13 @@ MARKET_ZONE = ZoneInfo("America/New_York")
 SIP_DELAY = timedelta(minutes=15)
 
 
+def positive_bar_value(bar: dict, field: str, name: str, symbol: str) -> Decimal:
+    value = bar.get(field)
+    if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+        raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid {name} for {symbol}")
+    return value
+
+
 class MarketData:
     def __init__(self):
         key_id, secret = (os.getenv(name, "").strip() for name in PAPER_BINDINGS[:2])
@@ -80,9 +87,9 @@ class MarketData:
             if not held.isdisjoint(participants):
                 raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The held-position planner requires a clear ex-date interval")
 
-    def closes(
-        self, symbols: str, session: date, adjustment: str, *, close_time: datetime,
-    ) -> dict[str, Decimal]:
+    def session_prices(
+        self, symbols: str, session: date, adjustment: str, *, close_time: datetime, opening_symbol: str | None = None,
+    ) -> tuple[dict[str, Decimal], Decimal | None]:
         start = datetime.combine(session, time.min, MARKET_ZONE)
         payload = self.get("/v2/stocks/bars", {
             "symbols": symbols, "timeframe": "1Day", "start": start.isoformat(), "end": close_time.isoformat(),
@@ -92,6 +99,7 @@ class MarketData:
         if not isinstance(bars, dict) or bars.keys() != set(symbols.split(",")):
             raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Missing or unexpected symbols in the {adjustment} SIP bars")
         closes = {}
+        opening = None
         for symbol, rows in bars.items():
             if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
                 raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Expected one {adjustment} daily SIP bar for {symbol}")
@@ -102,8 +110,8 @@ class MarketData:
                 raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid daily bar timestamp for {symbol}") from None
             if timestamp != start:
                 raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"The {adjustment} SIP bar for {symbol} has the wrong session")
-            close = bar.get("c")
-            if not isinstance(close, Decimal) or not close.is_finite() or close <= 0:
-                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid {adjustment} SIP close for {symbol}")
-            closes[symbol] = close
-        return closes
+            closes[symbol] = positive_bar_value(bar, "c", f"{adjustment} SIP close", symbol)
+            if symbol == opening_symbol:
+                opening = positive_bar_value(bar, "o", f"{adjustment} SIP open", symbol)
+                positive_bar_value(bar, "v", f"{adjustment} SIP session volume", symbol)
+        return closes, opening
