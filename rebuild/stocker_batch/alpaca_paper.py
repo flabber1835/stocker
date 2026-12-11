@@ -75,7 +75,10 @@ class PaperClient:
         request.add_unredirected_header("APCA-API-SECRET-KEY", self._secret)
         try:
             with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
-                return json.load(response)
+                payload = json.load(response)
+                if allow_missing and payload is None:
+                    raise PaperReadBlocked("PAPER_RESPONSE_INVALID")
+                return payload
         except HTTPError as error:
             error.close()
             if allow_missing and error.code == 404:

@@ -2,9 +2,11 @@
 
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 import re
-from typing import Literal
+from time import monotonic
+from typing import Annotated, Literal
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -18,8 +20,11 @@ from .postgres import TABLE as PLANS
 from .postgres import save_result
 
 NOTIONAL = Decimal("100")
+FILL_TOLERANCE = Decimal("0.01")
+CLOSE_BUFFER_SECONDS = 60
 MARKET_ZONE = ZoneInfo("America/New_York")
 TERMINAL_WITHOUT_FULL_FILL = {"canceled", "expired", "rejected"}
+FillDecimal = Annotated[FiniteDecimal, Field(max_digits=28, decimal_places=18)]
 
 
 class TradingAccount(PaperAccount):
@@ -30,6 +35,7 @@ class TradingAccount(PaperAccount):
 class MarketClock(BaseModel):
     timestamp: AwareDatetime
     is_open: StrictBool
+    next_close: AwareDatetime
 
 
 class Asset(BaseModel):
@@ -44,19 +50,27 @@ class BuyOrder(PaperOrder):
     type: Literal["market"]
     time_in_force: Literal["day"]
     notional: FiniteDecimal
-    filled_qty: FiniteDecimal
-    filled_avg_price: FiniteDecimal | None = None
+    filled_qty: FillDecimal
+    filled_avg_price: FillDecimal | None = None
 
 
-def check_new_order(client: PaperClient, session: date, symbol: str) -> None:
-    account = client.account(TradingAccount)
+def lookup_order(client: PaperClient, order_id: str):
+    query = urlencode({"client_order_id": order_id})
+    return client.request(f"/v2/orders:by_client_order_id?{query}", allow_missing=True)
+
+
+def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str) -> float:
     if account.trading_blocked or account.account_blocked:
         raise PaperReadBlocked("PAPER_ACCOUNT_TRADING_BLOCKED")
     if account.cash < NOTIONAL:
         raise PaperReadBlocked("INSUFFICIENT_CASH")
+    clock_request_started = monotonic()
     clock = MarketClock.model_validate(client.request("/v2/clock"))
     if not clock.is_open or clock.timestamp.astimezone(MARKET_ZONE).date() != session:
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
+    deadline = clock_request_started + (clock.next_close - clock.timestamp).total_seconds() - CLOSE_BUFFER_SECONDS
+    if monotonic() >= deadline:
+        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     asset = Asset.model_validate(client.request(f"/v2/assets/{symbol}"))
     if asset.symbol != symbol:
         raise PaperReadBlocked("PAPER_SYMBOL_MISMATCH")
@@ -66,6 +80,7 @@ def check_new_order(client: PaperClient, session: date, symbol: str) -> None:
         raise PaperReadBlocked("PAPER_SHORT_POSITION")
     if client.open_orders():
         raise PaperReadBlocked("PAPER_OPEN_ORDERS_EXIST")
+    return deadline
 
 
 def reconcile(connection, pending: dict, raw_order) -> dict:
@@ -82,6 +97,11 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if order.filled_qty < Decimal(pending.get("filled_shares", "0")):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+    if order.filled_qty and price is not None:
+        realized = Fraction(order.filled_qty) * Fraction(price)
+        if (realized > NOTIONAL + FILL_TOLERANCE
+                or (order.status == "filled" and realized < NOTIONAL - FILL_TOLERANCE)):
+            return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
 
     result = {**pending, "broker_order_id": str(order.id), "broker_status": order.status}
     if order.filled_qty and price is not None:
@@ -113,9 +133,7 @@ def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dic
             return pending
         try:
             client.account()
-            query = urlencode({"client_order_id": pending["client_order_id"]})
-            raw_order = client.request(f"/v2/orders:by_client_order_id?{query}", allow_missing=True)
-            return reconcile(connection, pending, raw_order)
+            return reconcile(connection, pending, lookup_order(client, pending["client_order_id"]))
         except (PaperReadBlocked, ValidationError) as error:
             reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
             return {**pending, "reason": reason}
@@ -126,14 +144,26 @@ def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dic
     """).fetchone()[0]
     if used:
         return {**blocked, "reason": "PAPER_JOURNAL_ALREADY_IN_USE"}
+    account_key = f"paper-buy-v1:{client.account_id}"
+    order_id = f"paper-{sha256(account_key.encode()).hexdigest()[:40]}"
     try:
-        check_new_order(client, session, symbol)
+        account = client.account(TradingAccount)
+        already_at_broker = lookup_order(client, order_id)
+        if already_at_broker is not None:
+            previous_order = PaperOrder.model_validate(already_at_broker)
+            if previous_order.id.int == 0 or previous_order.client_order_id != order_id:
+                return {**blocked, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+            return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "client_order_id": order_id,
+                    "broker_order_id": str(previous_order.id)}
+        deadline = check_new_order(client, account, session, symbol)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**blocked, "reason": reason}
 
-    plan_id = sha256(f"paper-buy-v1:{client.account_id}:{day}:{symbol}".encode()).hexdigest()
-    order_id = f"paper-{plan_id[:40]}"
+    if monotonic() >= deadline:
+        return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+
+    plan_id = sha256(f"{account_key}:{day}:{symbol}".encode()).hexdigest()
     plan = {"target_session": day, "exits": {}, "buys": {symbol: decimal_text(NOTIONAL)}}
     with connection.transaction():
         saved = save_result(connection, plan_id, {
@@ -146,6 +176,9 @@ def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dic
             "target_session": day, "plan_request_id": plan_id, "security_id": symbol,
             "client_order_id": order_id, "notional": decimal_text(NOTIONAL),
         }, shares=None, notional=NOTIONAL)
+
+    if monotonic() >= deadline:
+        return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
 
     # A lost response must leave a durable UNKNOWN intent for lookup, not resubmission.
     try:
