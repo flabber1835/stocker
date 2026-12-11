@@ -102,6 +102,41 @@ Derive the successor ID from the previous sell ID and keep both orders in the
 journal. Repeating the same continuation recovers or returns that successor.
 An ordinary rerun returns a saved terminal result without a broker request.
 
+## First saved-plan PAPER batch
+
+Use the existing `plan-close SNAPSHOT` command to save the qualification plan.
+For this test, run it with `STOCKER_PLANNING_DSN` set to the initialized
+`STOCKER_PAPER_DSN`. Set `STOCKER_PAPER_COORDINATOR_DSN` to one shared PostgreSQL
+database for all planned execution on the account. Initialize it with
+`init-paper-db`. A single database may serve as both the coordinator and the
+journal. Keep one writable coordinator during recovery and restore its
+approval and submission records before resuming execution.
+
+Run `paper-approve YYYY-MM-DD PLAN_REQUEST_ID` to create the approval for the
+configured PAPER account and target session. This records the identity of the
+exact saved result in the coordinator and prints an approval ID. Approval
+uses canonical JSON, the account and session, and a coordinator-generated
+nonce. Repeating approval for the same saved result returns its existing ID.
+Run `paper-open YYYY-MM-DD PLAN_APPROVAL_ID` by hand with that ID. The command
+checks the approval against the saved result before contacting Alpaca. The
+first slice accepts a no-trade plan or one full exit from the held-position
+planner. The exit key must be a literal Alpaca equity symbol.
+
+Reuse the same account lock, order journal, deadline, sell and reconciliation
+path as the one-time exit. Keep the account binding and first pending intent in
+one transaction. Use one stable broker client order ID for the account and
+planned session, including when a replacement database contains a conflicting
+plan for that session. Record the plan and approval IDs in the journal. Before
+each POST, commit a unique claim on the broker order ID in the shared
+coordinator. A competing journal may only look up that order. Keep an acquired
+claim after a broker request or any uncertain outcome. Release it only when
+the worker proves the submission window elapsed before the network request.
+Block new sells while another order in the journal has uncertain broker
+evidence. The manual command also accepts the same explicit
+`--resume-after CLIENT_ORDER_ID` for a terminal sell with a verified remainder,
+during the original plan's session. Other days may reconcile that plan using
+its original session and approval ID.
+
 ## The two jobs
 
 Use the exchange calendar to identify the closing session, the next trading

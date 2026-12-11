@@ -1,6 +1,7 @@
 from email.message import Message
 from io import BytesIO
 import json
+from pathlib import Path
 import sys
 from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
@@ -11,7 +12,7 @@ from urllib.response import addinfourl
 import psycopg
 import pytest
 
-from stocker_batch import alpaca_paper, paper_buy, paper_orders, paper_sell
+from stocker_batch import alpaca_paper, paper_buy, paper_open, paper_orders, paper_sell
 from stocker_batch.__main__ import main
 
 PAPER = "https://paper-api.alpaca.markets"
@@ -649,6 +650,295 @@ def test_paper_sell_retries_a_provably_unsent_intent_next_session(paper_db, pape
     assert (result["status"], result["remaining_shares"]) == ("reconciled", "0")
     assert len(read_intents(paper_db)) == 2
     assert (bought,) in read_intents(paper_db)
+
+
+def save_held_plan(dsn, tmp_path, monkeypatch, capsys, *, shares="4.5", next_session=False, no_trade=False):
+    fixture = Path(__file__).with_name("fixtures") / "held-session.json"
+    snapshot = json.loads(fixture.read_text())
+    closes, positions = snapshot["snapshot"]["closes"], snapshot["prior"]["positions"]
+    closes["SPY"] = closes.pop("ALPHA")
+    positions["SPY"] = {**positions.pop("ALPHA"), "shares": shares}
+    if next_session:
+        snapshot["snapshot"]["session"] = SESSION
+        snapshot["prior"]["session"] = "2026-11-25"
+    if no_trade:
+        closes["SPY"]["signal"] = "8"
+        positions["SPY"]["sessions_held"] = 20
+    path = tmp_path / "paper-held-session.json"
+    path.write_text(json.dumps(snapshot))
+    with monkeypatch.context() as settings:
+        settings.setenv("STOCKER_PLANNING_DSN", dsn)
+        settings.setattr(sys, "argv", ["stocker_batch", "plan-close", str(path)])
+        assert main() == 0
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.fixture
+def paper_coordinator(paper_db, monkeypatch):
+    monkeypatch.setenv("STOCKER_PAPER_COORDINATOR_DSN", paper_db)
+    return paper_db
+
+
+def approve_held_plan(saved, monkeypatch, capsys, *, code=0):
+    with monkeypatch.context() as settings:
+        settings.setattr(sys, "argv", ["stocker_batch", "paper-approve", saved["plan"]["target_session"], saved["request_id"]])
+        assert main() == code
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["full-exit", "crash-recovery"])
+def test_paper_open_executes_the_committed_plan_once(paper_db, paper_coordinator, make_paper_db, paper_cli,
+                                                     tmp_path, monkeypatch, capsys, crash):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    plan_id = saved["request_id"]
+    assert saved["plan"]["exits"] == {"SPY": "4.5"}
+    approval_id = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval_id])
+    checks = Mock(side_effect=sell_preflight({**EXIT_POSITION, "qty": "4.5"}))
+    accepted = {}
+
+    def broker(request, *, timeout):
+        if request.get_method() == "POST":
+            assert not accepted, "The committed plan submitted twice"
+            order = json.loads(request.data)
+            assert order == {"client_order_id": order["client_order_id"], "type": "market", "time_in_force": "day",
+                             "symbol": "SPY", "side": "sell", "qty": "4.5"}
+            ((pending,),) = read_intents(paper_db)
+            assert (pending["client_order_id"], pending["plan_request_id"], pending["status"]) == (
+                order["client_order_id"], plan_id, "unknown",
+            )
+            with psycopg.connect(paper_db) as connection:
+                account_id, = connection.execute("SELECT account_id FROM stocker_rebuild.paper_account").fetchone()
+                assert str(account_id) == EXPECTED_ID
+            with psycopg.connect(paper_coordinator) as connection:
+                assert connection.execute("""
+                    SELECT approval_id FROM stocker_rebuild.paper_submission_claims WHERE client_order_id = %s
+                """, (order["client_order_id"],)).fetchone() == (approval_id,)
+            accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="4.5", filled_avg_price="710")
+            if crash:
+                raise SystemExit(74)
+            return response(accepted)
+        if accepted:
+            assert request.full_url == f"{PAPER}/v2/positions"
+            return response([POSITION])
+        return checks()
+
+    paper_cli.side_effect = broker
+    if crash:
+        with pytest.raises(SystemExit, match="74"):
+            main()
+        paper_cli.reset_mock(side_effect=True)
+
+        later = save_held_plan(paper_db, tmp_path, monkeypatch, capsys, next_session=True)
+        assert later["plan"]["target_session"] == NEXT_SESSION
+        later_approval = approve_held_plan(later, monkeypatch, capsys)["plan_approval_id"]
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", NEXT_SESSION, later_approval])
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "OUTSTANDING_ORDER_UNKNOWN"
+        paper_cli.assert_not_called()
+
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval_id])
+        paper_cli.side_effect = [response(ACCOUNT), response(accepted), response([POSITION])]
+
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["remaining_shares"], result["plan_request_id"]) == ("reconciled", "0", plan_id)
+    assert (result["broker_order_id"], result["client_order_id"]) == (EXIT_BROKER_ID, accepted["client_order_id"])
+    assert read_intents(paper_db) == [(result,)]
+    if crash:
+        assert requested_urls(paper_cli) == [
+            f"{PAPER}/v2/account", f"{PAPER}/v2/orders:by_client_order_id?client_order_id={accepted['client_order_id']}",
+            f"{PAPER}/v2/positions",
+        ]
+        assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+
+    paper_cli.reset_mock()
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == result
+    paper_cli.assert_not_called()
+
+    if crash:
+        different = save_held_plan(make_paper_db(), tmp_path, monkeypatch, capsys, shares="4")
+        assert different["request_id"] != plan_id
+        assert approve_held_plan(different, monkeypatch, capsys, code=1)["reason"] == "PAPER_APPROVAL_CONFLICT"
+        paper_cli.assert_not_called()
+
+
+def test_paper_open_checks_both_plan_dates_and_requires_a_committed_plan(paper_db, paper_coordinator, paper_cli,
+                                                                       tmp_path, monkeypatch, capsys):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    plan_id = saved["request_id"]
+    approved_id = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
+    for day, approved, reason in [
+        (SESSION, plan_id, "PAPER_APPROVAL_ID_INVALID"),
+        (SESSION, "a" * 64 + "." + "b" * 64, "NO_SAVED_PLAN"),
+        (NEXT_SESSION, approved_id, "PLAN_SESSION_MISMATCH"),
+    ]:
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", day, approved])
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == reason
+
+    with psycopg.connect(paper_db) as connection:
+        connection.execute("""
+            UPDATE stocker_rebuild.close_runs SET result = jsonb_set(result, '{plan,target_session}', to_jsonb(%s::text))
+            WHERE request_id = %s
+        """, (NEXT_SESSION, plan_id))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approved_id])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PLAN_SESSION_MISMATCH"
+    paper_cli.assert_not_called()
+    assert read_intents(paper_db) == []
+
+
+def test_paper_open_has_no_broker_work_for_a_no_trade_plan(paper_db, paper_coordinator, paper_cli,
+                                                         tmp_path, monkeypatch, capsys):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys, no_trade=True)
+    approved_id = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approved_id])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "no_trade", "target_session": SESSION, "plan_request_id": saved["request_id"],
+        "plan_approval_id": approved_id,
+    }
+    paper_cli.assert_not_called()
+    assert read_intents(paper_db) == []
+
+
+def test_paper_open_cannot_take_over_a_simulator_journal(paper_db, paper_coordinator, paper_cli,
+                                                        tmp_path, monkeypatch, capsys):
+    with monkeypatch.context() as settings:
+        settings.setenv("STOCKER_PLANNING_DSN", paper_db)
+        settings.setattr(sys, "argv", ["stocker_batch", "simulate-open", SESSION])
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "NO_SAVED_PLAN"
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    assert approve_held_plan(saved, monkeypatch, capsys, code=1)["reason"] == "PAPER_JOURNAL_ALREADY_IN_USE"
+    paper_cli.assert_not_called()
+    assert read_intents(paper_db) == []
+
+
+def test_paper_open_rejects_a_changed_exit_after_approval(paper_db, paper_coordinator, paper_cli,
+                                                        tmp_path, monkeypatch, capsys):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    approved = approve_held_plan(saved, monkeypatch, capsys)
+    assert approved["exits"] == {"SPY": "4.5"}
+    assert approve_held_plan(saved, monkeypatch, capsys) == approved
+    with psycopg.connect(paper_db) as connection:
+        connection.execute("""
+            UPDATE stocker_rebuild.close_runs SET result = jsonb_set(result, '{plan,exits}', '{"BRAVO":"7.5"}')
+            WHERE request_id = %s
+        """, (saved["request_id"],))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approved["plan_approval_id"]])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_PLAN_APPROVAL_MISMATCH"
+    assert approve_held_plan(saved, monkeypatch, capsys, code=1)["reason"] == "PAPER_APPROVAL_CONFLICT"
+    paper_cli.assert_not_called()
+    assert read_intents(paper_db) == []
+
+
+def test_two_paper_journals_can_only_submit_once(paper_db, paper_coordinator, make_paper_db, paper_cli,
+                                               tmp_path, monkeypatch, capsys):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import date
+    from threading import Barrier, Lock, local
+
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    approved = approve_held_plan(saved, monkeypatch, capsys)
+    approval_id = approved["plan_approval_id"]
+    other_journal = make_paper_db()
+    assert save_held_plan(other_journal, tmp_path, monkeypatch, capsys) == saved
+    session = date.fromisoformat(SESSION)
+    result = paper_open.run_paper_open(other_journal, other_journal, session, approval_id)
+    assert result["reason"] == "PAPER_APPROVAL_NOT_FOUND"
+    with monkeypatch.context() as other_account:
+        other_account.setenv("STOCKER_ALPACA_PAPER_ACCOUNT_ID", OTHER_ID)
+        result = paper_open.run_paper_open(other_journal, paper_coordinator, session, approval_id)
+        assert result["reason"] == "PAPER_PLAN_APPROVAL_MISMATCH"
+    paper_cli.assert_not_called()
+
+    positions_read = Barrier(2, timeout=8)
+    worker = local()
+    guard = Lock()
+    accepted = {}
+
+    def broker(request, *, timeout):
+        url = urlsplit(request.full_url)
+        if request.get_method() == "POST":
+            assert url.path == "/v2/orders"
+            order = json.loads(request.data)
+            with guard:
+                assert not accepted, "Both journals sent a POST"
+                accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="4.5", filled_avg_price="710")
+                worker.submitted = True
+                return response(accepted)
+        if url.path == "/v2/account":
+            return response(TRADING_ACCOUNT)
+        if url.path == "/v2/orders:by_client_order_id":
+            raise order_not_found()
+        if url.path == "/v2/clock":
+            return response(CLOCK)
+        if url.path == "/v2/assets/SPY":
+            return response(ASSET)
+        if url.path == "/v2/orders":
+            return response([])
+        if url.path == "/v2/positions":
+            if getattr(worker, "submitted", False):
+                return response([])
+            positions_read.wait()
+            return response([{**EXIT_POSITION, "qty": "4.5"}])
+        pytest.fail(f"Unexpected broker request to {url.path}")
+
+    paper_cli.side_effect = broker
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        journals = (paper_db, other_journal)
+        runs = [workers.submit(paper_open.run_paper_open, dsn, paper_coordinator, session, approval_id) for dsn in journals]
+        results = [run.result(timeout=12) for run in runs]
+    assert sorted(result["status"] for result in results) == ["reconciled", "unknown"]
+    losing_journal, loser = next((dsn, result) for dsn, result in zip(journals, results) if result["status"] == "unknown")
+    assert loser["reason"] == "PAPER_SUBMISSION_ALREADY_CLAIMED"
+    assert loser["client_order_id"] == accepted["client_order_id"]
+    assert len([call for call in paper_cli.call_args_list if call.args[0].get_method() == "POST"]) == 1
+
+    paper_cli.reset_mock(side_effect=True)
+    paper_cli.side_effect = [response(ACCOUNT), response(accepted), response([])]
+    recovered = paper_open.run_paper_open(losing_journal, paper_coordinator, session, approval_id)
+    assert recovered["status"] == "reconciled" and recovered["broker_order_id"] == accepted["id"]
+    assert [call.args[0].get_method() for call in paper_cli.call_args_list] == ["GET", "GET", "GET"]
+
+
+def test_paper_open_releases_only_a_proven_unsent_claim(paper_db, paper_coordinator, paper_cli,
+                                                     tmp_path, monkeypatch, capsys):
+    from psycopg.types.json import Jsonb
+
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    approval_id = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval_id])
+    monkeypatch.setattr(paper_sell, "past_deadline", Mock(side_effect=[False, False, True]))
+    paper_cli.side_effect = sell_preflight({**EXIT_POSITION, "qty": "4.5"})
+    assert main() == 1
+    unsent = json.loads(capsys.readouterr().out)
+    assert unsent["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
+    assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+    with psycopg.connect(paper_coordinator) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.paper_submission_claims").fetchone() == (0,)
+        connection.execute("UPDATE stocker_rebuild.open_intents SET result = %s", (Jsonb({**unsent, "shares": "7.5"}),))
+    paper_cli.reset_mock(side_effect=True)
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_APPROVED_INTENT_MISMATCH"
+    paper_cli.assert_not_called()
+
+    with psycopg.connect(paper_coordinator) as connection:
+        connection.execute("UPDATE stocker_rebuild.open_intents SET result = %s", (Jsonb(unsent),))
+    monkeypatch.setattr(paper_sell, "past_deadline", Mock(return_value=False))
+    order = {"id": EXIT_BROKER_ID, "symbol": "SPY", "side": "sell", "client_order_id": unsent["client_order_id"],
+             "qty": "4.5", "status": "filled", "type": "market", "time_in_force": "day", "filled_qty": "4.5",
+             "filled_avg_price": "710"}
+    paper_cli.side_effect = [*sell_preflight({**EXIT_POSITION, "qty": "4.5"}), response(order), response([])]
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "reconciled"
+    assert len([call for call in paper_cli.call_args_list if call.args[0].get_method() == "POST"]) == 1
+    with psycopg.connect(paper_coordinator) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.paper_submission_claims").fetchone() == (1,)
 
 
 @pytest.mark.parametrize("successor_fills", [True, False], ids=["full-exit", "repeated-cancellation"])

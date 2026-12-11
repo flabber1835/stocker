@@ -1,0 +1,113 @@
+"""Approve and execute one full exit from a committed plan on PAPER."""
+
+from dataclasses import dataclass
+from datetime import date
+import re
+
+from pydantic import ValidationError
+
+from . import paper_coordination as coordination
+from .alpaca_paper import PaperClient
+from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan
+from .paper_orders import run_paper_session, valid_paper_symbol
+from .paper_sell import PaperExit, execute_exit
+from .postgres import TABLE as PLANS
+
+PAPER_PLAN_VERSION = "held-close-v2"
+
+
+@dataclass(frozen=True)
+class QualificationPlan:
+    saved: dict
+    plan: OpeningPlan
+    bind_account: bool
+
+
+def load_plan(connection, client: PaperClient, session: date, plan_id: str) -> QualificationPlan | dict:
+    blocked = {"target_session": session.isoformat(), "plan_request_id": plan_id, "status": "blocked"}
+    row = connection.execute(f"""
+        SELECT target_session, result, (SELECT account_id FROM {PAPER_ACCOUNT})
+        FROM {PLANS} WHERE request_id = %s
+    """, (plan_id,)).fetchone()
+    if row is None:
+        return {**blocked, "reason": "NO_SAVED_PLAN"}
+    target, saved, account_id = row
+    if (not isinstance(saved, dict) or saved.get("status") != "planned"
+            or saved.get("request_id") != plan_id or saved.get("planner_version") != PAPER_PLAN_VERSION):
+        return {**blocked, "reason": "INVALID_SAVED_PLAN"}
+    try:
+        plan = OpeningPlan.model_validate(saved.get("plan"))
+    except ValidationError:
+        return {**blocked, "reason": "INVALID_SAVED_PLAN"}
+    if target != session or plan.target_session != session:
+        return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
+    if account_id is not None and account_id != client.account_id:
+        return {**blocked, "reason": "PAPER_JOURNAL_ACCOUNT_MISMATCH"}
+    if plan.buys or len(plan.exits) > 1:
+        return {**blocked, "reason": "EXPECTED_SINGLE_EXIT"}
+    if plan.exits and not valid_paper_symbol(next(iter(plan.exits))):
+        return {**blocked, "reason": "PAPER_SYMBOL_INVALID"}
+    if account_id is None and plan.exits:
+        used, = connection.execute(f"""
+            SELECT EXISTS (SELECT 1 FROM {INTENTS}) OR EXISTS (SELECT 1 FROM {PREFLIGHT})
+        """).fetchone()
+        if used:
+            return {**blocked, "reason": "PAPER_JOURNAL_ALREADY_IN_USE"}
+
+    return QualificationPlan(saved, plan, account_id is None)
+
+
+def approve_once(connection, client: PaperClient, coordinator_dsn: str, session: date, plan_id: str) -> dict:
+    selected = load_plan(connection, client, session, plan_id)
+    if isinstance(selected, dict):
+        return selected
+    day = {"target_session": session.isoformat(), "plan_request_id": plan_id}
+    try:
+        with coordination.connect(coordinator_dsn) as coordinator:
+            approval_id = coordination.approve(coordinator, selected.saved, client.account_id, session)
+    except coordination.CoordinationUnavailable:
+        return {**day, "status": "blocked", "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
+    if approval_id is None:
+        return {**day, "status": "blocked", "reason": "PAPER_APPROVAL_CONFLICT"}
+    return {**day, "status": "approved", "plan_approval_id": approval_id, "exits": selected.saved["plan"]["exits"]}
+
+
+def open_once(connection, client: PaperClient, coordinator_dsn: str, session: date, approval_id: str,
+              resume_after: str | None) -> dict:
+    day = {"target_session": session.isoformat()}
+    match = re.fullmatch(r"([0-9a-f]{64})\.[0-9a-f]{64}", approval_id)
+    if match is None:
+        return {**day, "status": "blocked", "reason": "PAPER_APPROVAL_ID_INVALID"}
+    plan_id = match[1]
+    selected = load_plan(connection, client, session, plan_id)
+    if isinstance(selected, dict):
+        return selected
+    day.update(plan_request_id=plan_id, plan_approval_id=approval_id)
+    blocked = {**day, "status": "blocked"}
+    try:
+        with coordination.connect(coordinator_dsn) as coordinator:
+            approval = coordination.find_approval(coordinator, approval_id)
+            if approval is None:
+                return {**blocked, "reason": "PAPER_APPROVAL_NOT_FOUND"}
+            if (approval.account_id != client.account_id or approval.target_session != session
+                    or approval.plan_request_id != plan_id
+                    or coordination.pinned_approval(selected.saved, client.account_id, session, approval.nonce) != approval_id):
+                return {**blocked, "reason": "PAPER_PLAN_APPROVAL_MISMATCH"}
+            if not selected.plan.exits:
+                return {**day, "status": "no_trade"}
+            symbol, shares = next(iter(selected.plan.exits.items()))
+            exit_plan = PaperExit(plan_id, symbol, shares, f"paper-open-v1:{client.account_id}:{session.isoformat()}",
+                                  position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN", bind_account=selected.bind_account,
+                                  claims=coordination.SubmissionClaims(coordinator, approval_id))
+            return {**day, **execute_exit(connection, client, session, exit_plan, resume_after=resume_after)}
+    except coordination.CoordinationUnavailable:
+        return {**blocked, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
+
+
+def run_paper_approve(dsn: str, coordinator_dsn: str, session: date, plan_id: str) -> dict:
+    return run_paper_session(dsn, approve_once, coordinator_dsn, session, plan_id)
+
+
+def run_paper_open(dsn: str, coordinator_dsn: str, session: date, approval_id: str,
+                   *, resume_after: str | None = None) -> dict:
+    return run_paper_session(dsn, open_once, coordinator_dsn, session, approval_id, resume_after)

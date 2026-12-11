@@ -112,12 +112,20 @@ def check_market_and_asset(client: PaperClient, session: date, symbol: str) -> f
     return deadline
 
 
-def run_paper_order(dsn: str, session: date, symbol: str, execute_order: Callable[..., dict]) -> dict:
-    if re.fullmatch(r"[A-Z][A-Z0-9.]{0,14}", symbol) is None:
-        return {"status": "blocked", "reason": "PAPER_SYMBOL_INVALID"}
+def valid_paper_symbol(symbol: str) -> bool:
+    return re.fullmatch(r"[A-Z][A-Z0-9.]{0,14}", symbol) is not None
+
+
+def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments) -> dict:
     client = client_from_environment()
     if isinstance(client, dict):
         return client
     with psycopg.connect(dsn, autocommit=True) as connection:
         connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
-        return execute_order(connection, client, session, symbol)
+        return execute(connection, client, *arguments)
+
+
+def run_paper_order(dsn: str, session: date, symbol: str, execute_order: Callable[..., dict]) -> dict:
+    if not valid_paper_symbol(symbol):
+        return {"status": "blocked", "reason": "PAPER_SYMBOL_INVALID"}
+    return run_paper_session(dsn, execute_order, session, symbol)

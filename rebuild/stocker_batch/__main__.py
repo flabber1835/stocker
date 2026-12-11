@@ -31,6 +31,13 @@ def main() -> int:
         paper.add_argument("symbol")
         if command == "paper-sell":
             paper.add_argument("--resume-after", metavar="CLIENT_ORDER_ID", help="Sell a terminal order's remainder")
+    paper_open = commands.add_parser("paper-open", help="Execute a committed PAPER exit plan")
+    paper_open.add_argument("session", type=date.fromisoformat)
+    paper_open.add_argument("plan_approval_id")
+    paper_open.add_argument("--resume-after", metavar="CLIENT_ORDER_ID", help="Sell a terminal order's remainder")
+    paper_approve = commands.add_parser("paper-approve", help="Approve the exact saved PAPER plan")
+    paper_approve.add_argument("session", type=date.fromisoformat)
+    paper_approve.add_argument("plan_request_id")
     args = parser.parse_args()
     if args.command == "observe-paper":
         from .alpaca_paper import observe_paper
@@ -39,23 +46,34 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] == "observed" else 1
 
-    on_paper = args.command in {"init-paper-db", "paper-buy", "paper-sell"}
+    on_paper = args.command in {"init-paper-db", "paper-buy", "paper-sell", "paper-approve", "paper-open"}
     dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
     dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
 
-    if args.command in {"paper-buy", "paper-sell"}:
+    if args.command in {"paper-buy", "paper-sell", "paper-approve", "paper-open"}:
         if args.command == "paper-buy":
             from .paper_buy import run_paper_buy
 
             result = run_paper_buy(dsn, args.session, args.symbol)
-        else:
+        elif args.command == "paper-sell":
             from .paper_sell import run_paper_sell
 
             result = run_paper_sell(dsn, args.session, args.symbol, resume_after=args.resume_after)
+        else:
+            from .paper_open import run_paper_approve, run_paper_open
+
+            coordinator = os.getenv("STOCKER_PAPER_COORDINATOR_DSN")
+            if not coordinator:
+                parser.error("set STOCKER_PAPER_COORDINATOR_DSN to the shared PAPER coordinator database")
+            if args.command == "paper-approve":
+                result = run_paper_approve(dsn, coordinator, args.session, args.plan_request_id)
+            else:
+                result = run_paper_open(dsn, coordinator, args.session, args.plan_approval_id,
+                                        resume_after=args.resume_after)
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] == "reconciled" else 1
+        return 0 if result["status"] in {"approved", "reconciled", "no_trade"} else 1
 
     if args.command == "simulate-open":
         result = execution.run_simulated_open(dsn, args.session)
@@ -68,6 +86,10 @@ def main() -> int:
             execution.initialize(connection)
             if args.command == "init-db":
                 simulator.initialize(connection)
+            else:
+                from .paper_coordination import initialize as initialize_coordination
+
+                initialize_coordination(connection)
             return 0
         try:
             snapshot = args.snapshot.read_bytes()
