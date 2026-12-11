@@ -65,12 +65,46 @@ strategy state through to one saved next-session plan in an offline test.
   row. Verify that incomplete input produces a recorded failure and no
   executable plan.
 - Keep the milestone offline. The next milestone can add the morning executor
-  with a simulated broker, followed by a PAPER cycle that proves recovery after
-  Alpaca accepts an order and the worker stops before recording the response.
+  with a simulated broker, then prove recovery when a simulated fill was
+  committed before the executor recorded the response.
 
 Document exact open/close cutoffs, tolerances and follow-up deadlines with the
 increment that needs them. Each increment adds regression tests alongside the
 behavior it delivers.
+
+## Simulated morning exit
+
+The first morning job reads one committed single-exit plan for an explicitly
+selected session. One disposable PostgreSQL database represents one simulated
+account. The broker fixture seeds its own share balances independently of the
+plan. Use the recorded plan's 4.5-share exit and retain the other holding.
+
+A missing plan records a blocked outcome for the requested session. An
+unsupported plan records its blocked outcome against that plan's identity.
+Keep these outcomes in the opening journal even when no intent exists.
+Retries return the saved outcome for the same session and plan identity.
+A plan that arrives after a missing-plan outcome gets its own execution claim.
+
+Persist the order intent, exact share quantity and stable client order ID
+before submitting. A unique claim per plan gives submission to one worker.
+The simulator commits the full fill and position update together in a separate
+transaction. It checks the current share balance against the planned full exit
+at that boundary. A mismatch records a blocked result and leaves the balances
+intact. Complete the intent after reading the recorded fill and verifying that
+the simulator reports a zero position.
+
+Reruns of a known intent return its saved result. An intent whose outcome is
+still UNKNOWN stays on the original ID and returns that state. Recovery by
+order ID after an interrupted submission is the next milestone. The command
+uses the simulated account and an explicit replay session. It reads the
+post-fill position once, records the outcome and exits.
+
+Run `python -B -m stocker_batch init-db` to add the journal and simulator
+tables to the planning database. The test runs
+`python -B -m stocker_batch simulate-open 2026-11-27` against the
+seeded test database after planning. Verify that the simulator can see the
+committed intent before accepting the sell, that the other holding is still
+present and that a second invocation makes no writes.
 
 ## Offline held-position replay
 
