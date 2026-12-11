@@ -31,8 +31,8 @@ def unique_keys(pairs: list) -> dict:
     return obj
 
 
-def request_id(content: bytes) -> str:
-    return hashlib.sha256(VERSION.encode() + b"\0" + content).hexdigest()
+def request_id(content: bytes, *, namespace: bytes = b"") -> str:
+    return hashlib.sha256(namespace + VERSION.encode() + b"\0" + content).hexdigest()
 
 
 def load_result(connection, key: str) -> dict | None:
@@ -57,6 +57,13 @@ def block(connection, key: str, reason: str, detail: str) -> dict:
     if saved is None:
         raise RuntimeError("Blocked outcome could not be recorded")
     return saved
+
+
+def record_missing_snapshot(connection, path_key: bytes) -> dict:
+    key = request_id(path_key, namespace=b"missing-snapshot\0")
+    return load_result(connection, key) or block(
+        connection, key, "SNAPSHOT_MISSING", "Closing snapshot file is missing",
+    )
 
 
 def run_close(connection, raw: bytes) -> dict:

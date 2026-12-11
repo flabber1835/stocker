@@ -98,6 +98,10 @@ with a published plan records a conflict until a supersession policy is
 implemented. Invalid inputs are recorded with the fingerprint and a reason.
 They publish no plan.
 
+A missing snapshot file also records a blocked result. Identical retries use
+the same record for that input path while it is missing. When the file
+arrives, planning uses its content identity and can publish a plan.
+
 Reproduce the reference using the separate checkout pinned by
 `legacy-paper-v1`. The capture script exercises the canonical production
 session kernel and its legacy target projection against the same frozen input.

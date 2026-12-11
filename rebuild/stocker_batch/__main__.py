@@ -7,7 +7,7 @@ from pathlib import Path
 
 import psycopg
 
-from .postgres import initialize, run_close
+from .postgres import initialize, record_missing_snapshot, run_close
 
 
 def main() -> int:
@@ -25,7 +25,13 @@ def main() -> int:
         if args.command == "init-db":
             initialize(connection)
             return 0
-        result = run_close(connection, args.snapshot.read_bytes())
+        try:
+            snapshot = args.snapshot.read_bytes()
+        except FileNotFoundError:
+            path_key = os.fsencode(os.path.abspath(args.snapshot))
+            result = record_missing_snapshot(connection, path_key)
+        else:
+            result = run_close(connection, snapshot)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "planned" else 1
 

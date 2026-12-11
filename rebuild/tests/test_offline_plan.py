@@ -92,6 +92,24 @@ def test_incomplete_input_records_a_failure_without_publishing_a_plan(database, 
     assert saved_rows(database) == [(None, None, failure)]
 
 
+def test_missing_snapshot_is_recorded_and_can_recover(database, tmp_path):
+    path = tmp_path / "closing.json"
+
+    blocked = plan(database, path, blocked=True)
+    assert blocked["status"] == "blocked"
+    assert blocked["reason"] == "SNAPSHOT_MISSING"
+    assert "plan" not in blocked
+    read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert plan(read_only, path, blocked=True) == blocked
+    assert saved_rows(database) == [(None, None, blocked)]
+
+    path.write_bytes(CASE.read_bytes())
+    ready = plan(database, path)
+    assert ready["status"] == "planned"
+    assert ready["plan"] == json.loads(EXPECTED.read_text())["plan"]
+    assert [row[2] for row in saved_rows(database)] == [ready, blocked]
+
+
 def test_parallel_reruns_share_one_published_plan(database):
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(plan, database, CASE)
