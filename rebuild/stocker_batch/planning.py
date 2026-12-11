@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 VERSION = "held-close-v2"
+ALPACA_CLOSE_SOURCE = "alpaca-sip-close-v1"
 CALENDAR_START = date(1997, 1, 1)
 CALENDAR_END = date(2100, 12, 31)
 STOP_FRACTION = Decimal("0.70")
@@ -61,7 +62,7 @@ class ClosingPrice(Contract):
 
 class Snapshot(Contract):
     session: Session
-    source: Literal["synthetic"]
+    source: Literal["synthetic", "alpaca-sip-close-v1"]
     corporate_actions: tuple[()]
     closes: dict[SecurityID, ClosingPrice]
 
@@ -88,22 +89,29 @@ class PlanningRefused(ValueError):
         self.reason = reason
 
 
-def next_trading_session(inputs: CloseInput) -> date:
-    snapshot, prior = inputs.snapshot, inputs.prior
-    if not CALENDAR_START < snapshot.session < CALENDAR_END:
+def closing_calendar(session: date):
+    if not CALENDAR_START < session < CALENDAR_END:
         raise PlanningRefused("INVALID_SESSION", "Closing session is outside the supported XNYS calendar")
 
     from exchange_calendars import get_calendar
 
-    calendar = get_calendar("XNYS", start=CALENDAR_START.isoformat(), end=CALENDAR_END.isoformat())
+    return get_calendar("XNYS", start=CALENDAR_START.isoformat(), end=CALENDAR_END.isoformat())
+
+
+def adjacent_target(calendar, session: date, prior_session: date) -> date:
     try:
-        previous = calendar.previous_session(snapshot.session.isoformat()).date()
-        target = calendar.next_session(snapshot.session.isoformat()).date()
+        previous = calendar.previous_session(session.isoformat()).date()
+        target = calendar.next_session(session.isoformat()).date()
     except ValueError as error:
         raise PlanningRefused("INVALID_SESSION", "Closing session must be on the XNYS calendar") from error
-    if previous != prior.session:
+    if previous != prior_session:
         raise PlanningRefused("SESSION_GAP", "Starting state must be from the previous exchange session")
     return target
+
+
+def next_trading_session(inputs: CloseInput) -> date:
+    session = inputs.snapshot.session
+    return adjacent_target(closing_calendar(session), session, inputs.prior.session)
 
 
 def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:

@@ -93,10 +93,13 @@ def block(connection, key: str, reason: str, detail: str) -> dict:
     return saved
 
 
-def record_unavailable_snapshot(connection, path_key: bytes, *, missing: bool) -> dict:
-    namespace = b"missing-snapshot\0" if missing else b"unreadable-snapshot\0"
-    reason = "SNAPSHOT_MISSING" if missing else "SNAPSHOT_UNREADABLE"
-    detail = "Closing snapshot file is missing" if missing else "Closing snapshot file could not be read"
+def record_unavailable_snapshot(connection, path_key: bytes, *, missing: bool, prior_state: bool = False) -> dict:
+    file_key, label, name = ("prior-state", "PRIOR_STATE", "Starting state") if prior_state else (
+        "snapshot", "SNAPSHOT", "Closing snapshot",
+    )
+    namespace = f"{'missing' if missing else 'unreadable'}-{file_key}\0".encode()
+    reason = f"{label}_{'MISSING' if missing else 'UNREADABLE'}"
+    detail = f"{name} file {'is missing' if missing else 'could not be read'}"
     key = request_id(path_key, namespace=namespace)
     with read_committed_transaction(connection):
         stored = load_or_lock(connection, key)
@@ -105,6 +108,21 @@ def record_unavailable_snapshot(connection, path_key: bytes, *, missing: bool) -
 
 def session_conflict(connection, key: str, session) -> dict:
     return block(connection, key, "SESSION_ALREADY_PLANNED", f"A different plan already exists for {session}")
+
+
+def lock_close_session(connection, session) -> None:
+    connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", (CLOSE_SESSION_LOCK, session.toordinal()))
+
+
+def publish_close(connection, key: str, inputs: CloseInput, payload: dict, session) -> dict:
+    try:
+        plan = plan_close(inputs, target_session=session)
+    except PlanningRefused as error:
+        return block(connection, key, error.reason, str(error))
+
+    result = {"status": "planned", "request_id": key, "planner_version": VERSION, "plan": plan}
+    saved = save_result(connection, key, result, target=session, payload=payload)
+    return saved if saved is not None else session_conflict(connection, key, session)
 
 
 def run_close(connection, raw: bytes) -> dict:
@@ -126,6 +144,8 @@ def run_close(connection, raw: bytes) -> dict:
 
         try:
             inputs = CloseInput.model_validate(payload)
+            if inputs.snapshot.source != "synthetic":
+                return block(connection, key, "ALPACA_ACQUISITION_REQUIRED", "Capture SIP inputs with plan-alpaca-close")
             session = next_trading_session(inputs)
         except ValidationError as error:
             detail = repr([item["loc"] for item in error.errors(include_input=False)])
@@ -133,20 +153,11 @@ def run_close(connection, raw: bytes) -> dict:
         except PlanningRefused as error:
             return block(connection, key, error.reason, str(error))
 
-        connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", (CLOSE_SESSION_LOCK, session.toordinal()))
+        lock_close_session(connection, session)
         published = connection.execute(
             f"SELECT 1 FROM {TABLE} WHERE target_session = %s", (session,),
         ).fetchone()
         if published is not None:
             return session_conflict(connection, key, session)
 
-        try:
-            plan = plan_close(inputs, target_session=session)
-        except PlanningRefused as error:
-            return block(connection, key, error.reason, str(error))
-
-        result = {"status": "planned", "request_id": key, "planner_version": VERSION, "plan": plan}
-        saved = save_result(connection, key, result, target=session, payload=payload)
-        if saved is not None:
-            return saved
-        return session_conflict(connection, key, session)
+        return publish_close(connection, key, inputs, payload, session)

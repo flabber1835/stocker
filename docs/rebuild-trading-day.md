@@ -370,3 +370,28 @@ before running the same capture command on that input.
 python -B tools/capture_legacy_held_session.py "$LEGACY_CHECKOUT" \
   tests/fixtures/held-session.json
 ```
+
+## First real-data close
+
+Run `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` against the isolated
+planning database. The starting file contains the settled `prior` object
+from the closing snapshot format. Use a completed XNYS session and allow the
+15-minute historical SIP delay after its regular close. Check the adjacent
+prior and target sessions with the existing pinned calendar.
+
+Fetch Alpaca corporate-action coverage and historical SIP daily bars for the
+held equity symbols. Request all action records between the two closes,
+including incomplete records. This slice accepts a complete empty result.
+Require one bar for each held symbol and session in both the raw and the
+split-adjusted requests. A paginated response, a missing bar, an action, or
+a different split basis blocks publication. Freeze the exact raw marks and
+split-adjusted signal values as `alpaca-sip-close-v1` inputs to the existing
+held-position planner.
+
+Hold the target-session lock across acquisition and publication. A matching
+published input and starting state return the saved plan before making any
+market-data request. A different request for the same target session returns
+a conflict. Commit the actual snapshot together with the plan under its
+content fingerprint. Blocked acquisitions keep a reason and can be retried
+when the data is complete. This qualification uses only the read-only Alpaca
+market-data host.

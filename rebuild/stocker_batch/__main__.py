@@ -19,6 +19,9 @@ def main() -> int:
     commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
     close = commands.add_parser("plan-close", help="Plan from a frozen closing snapshot")
     close.add_argument("snapshot", type=Path)
+    alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
+    alpaca_close.add_argument("session", type=date.fromisoformat)
+    alpaca_close.add_argument("prior_state", type=Path)
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
@@ -91,13 +94,24 @@ def main() -> int:
 
                 initialize_coordination(connection)
             return 0
+        capture = args.command == "plan-alpaca-close"
+        input_path = args.prior_state if capture else args.snapshot
         try:
-            snapshot = args.snapshot.read_bytes()
+            raw = input_path.read_bytes()
         except OSError as error:
-            path_key = os.fsencode(os.path.abspath(args.snapshot))
-            result = record_unavailable_snapshot(connection, path_key, missing=isinstance(error, FileNotFoundError))
+            path_key = os.fsencode(os.path.abspath(input_path))
+            if capture:
+                path_key = args.session.isoformat().encode() + b"\0" + path_key
+            result = record_unavailable_snapshot(
+                connection, path_key, missing=isinstance(error, FileNotFoundError), prior_state=capture,
+            )
         else:
-            result = run_close(connection, snapshot)
+            if capture:
+                from .alpaca_close import run_alpaca_close
+
+                result = run_alpaca_close(connection, args.session, raw)
+            else:
+                result = run_close(connection, raw)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "planned" else 1
 
