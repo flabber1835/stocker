@@ -4,9 +4,10 @@ from datetime import date
 from decimal import Decimal, ROUND_DOWN, localcontext
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer
 
 VERSION = "held-close-v2"
+ALPACA_CLOSE_SOURCE = "alpaca-sip-close-v2"
 CALENDAR_START = date(1997, 1, 1)
 CALENDAR_END = date(2100, 12, 31)
 STOP_FRACTION = Decimal("0.70")
@@ -36,10 +37,11 @@ def session_input(value: object) -> date:
 
 
 Session = Annotated[date, BeforeValidator(session_input)]
+DECIMAL_JSON = PlainSerializer(lambda value: decimal_text(value) if value else "0", return_type=str, when_used="json")
 Amount = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9),
-                   BeforeValidator(decimal_input)]
+                   BeforeValidator(decimal_input), DECIMAL_JSON]
 Positive = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9),
-                     BeforeValidator(decimal_input)]
+                     BeforeValidator(decimal_input), DECIMAL_JSON]
 SecurityID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")]
 
 
@@ -61,7 +63,7 @@ class ClosingPrice(Contract):
 
 class Snapshot(Contract):
     session: Session
-    source: Literal["synthetic"]
+    source: Literal["synthetic", "alpaca-sip-close-v2"]
     corporate_actions: tuple[()]
     closes: dict[SecurityID, ClosingPrice]
 
@@ -88,22 +90,34 @@ class PlanningRefused(ValueError):
         self.reason = reason
 
 
-def next_trading_session(inputs: CloseInput) -> date:
-    snapshot, prior = inputs.snapshot, inputs.prior
-    if not CALENDAR_START < snapshot.session < CALENDAR_END:
+def closing_calendar(session: date):
+    if not CALENDAR_START < session < CALENDAR_END:
         raise PlanningRefused("INVALID_SESSION", "Closing session is outside the supported XNYS calendar")
 
     from exchange_calendars import get_calendar
 
-    calendar = get_calendar("XNYS", start=CALENDAR_START.isoformat(), end=CALENDAR_END.isoformat())
+    return get_calendar("XNYS", start=CALENDAR_START.isoformat(), end=CALENDAR_END.isoformat())
+
+
+def adjacent_target(calendar, session: date, prior_session: date) -> date:
     try:
-        previous = calendar.previous_session(snapshot.session.isoformat()).date()
-        target = calendar.next_session(snapshot.session.isoformat()).date()
+        previous = calendar.previous_session(session.isoformat()).date()
+        target = calendar.next_session(session.isoformat()).date()
     except ValueError as error:
         raise PlanningRefused("INVALID_SESSION", "Closing session must be on the XNYS calendar") from error
-    if previous != prior.session:
+    if previous != prior_session:
         raise PlanningRefused("SESSION_GAP", "Starting state must be from the previous exchange session")
     return target
+
+
+def next_trading_session(inputs: CloseInput) -> date:
+    session = inputs.snapshot.session
+    return adjacent_target(closing_calendar(session), session, inputs.prior.session)
+
+
+def require_settled(prior: PriorState) -> None:
+    if prior.receivables:
+        raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
 
 
 def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
@@ -111,8 +125,7 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
     target = target_session if target_session is not None else next_trading_session(inputs)
     if snapshot.closes.keys() != prior.positions.keys():
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover exactly the owned universe")
-    if prior.receivables:
-        raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
+    require_settled(prior)
 
     with localcontext() as context:
         context.prec = 64

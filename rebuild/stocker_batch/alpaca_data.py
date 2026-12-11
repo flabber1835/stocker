@@ -1,0 +1,109 @@
+"""Read immutable qualification inputs from Alpaca's market-data API."""
+
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
+from http.client import HTTPException
+import json
+import os
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener
+from zoneinfo import ZoneInfo
+
+from .alpaca_paper import PAPER_BINDINGS, PAPER_ORIGIN, REQUEST_TIMEOUT, RefuseRedirects
+from .planning import PlanningRefused
+from .postgres import unique_keys
+
+DATA_ORIGIN = "https://data.alpaca.markets"
+MARKET_ZONE = ZoneInfo("America/New_York")
+SIP_DELAY = timedelta(minutes=15)
+
+
+class MarketData:
+    def __init__(self):
+        key_id, secret = (os.getenv(name, "").strip() for name in PAPER_BINDINGS[:2])
+        if not (key_id and secret):
+            raise PlanningRefused("ALPACA_DATA_BINDING_MISSING", "Set the dedicated Alpaca key and secret bindings")
+        self._key_id = key_id
+        self._secret = secret
+        self._opener = build_opener(RefuseRedirects)
+
+    def _get_json(self, origin: str, path: str, params: dict) -> object:
+        request = Request(f"{origin}{path}?{urlencode(params)}", headers={"Accept": "application/json"}, method="GET")
+        request.add_unredirected_header("APCA-API-KEY-ID", self._key_id)
+        request.add_unredirected_header("APCA-API-SECRET-KEY", self._secret)
+        try:
+            with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+                return json.load(response, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique_keys)
+        except HTTPError as error:
+            error.close()
+            reason = "ALPACA_DATA_ACCESS_DENIED" if error.code in (401, 403) else "ALPACA_DATA_UNAVAILABLE"
+            raise PlanningRefused(reason, f"Alpaca market data returned HTTP {error.code}") from None
+        except (OSError, HTTPException):
+            raise PlanningRefused("ALPACA_DATA_UNAVAILABLE", "The Alpaca market-data request failed") from None
+        except (ValueError, InvalidOperation, RecursionError):
+            raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Alpaca market data did not contain valid JSON") from None
+
+    def get(self, path: str, params: dict) -> dict:
+        payload = self._get_json(DATA_ORIGIN, path, params)
+        if not isinstance(payload, dict) or "next_page_token" not in payload:
+            raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing market-data response metadata")
+        if payload["next_page_token"] not in (None, ""):
+            raise PlanningRefused("ALPACA_DATA_INCOMPLETE", "Additional Alpaca market-data pages are required")
+        return payload
+
+    def check_actions(self, symbols: str, prior: date, session: date) -> None:
+        start, end = (prior + timedelta(days=1)).isoformat(), session.isoformat()
+        payload = self.get("/v1/corporate-actions", {
+            "symbols": symbols, "start": start, "end": end, "data_quality": "all",
+        })
+        actions = payload.get("corporate_actions")
+        if not isinstance(actions, dict) or any(not isinstance(items, list) for items in actions.values()):
+            raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing corporate-action coverage")
+        if any(actions.values()):
+            raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The held-position planner requires a clear action interval")
+
+        # The market-data route filters by processing date, which can fall after the ex-date.
+        # Include all announcements so a holding can match either participant.
+        announcements = self._get_json(PAPER_ORIGIN, "/v2/corporate_actions/announcements", {
+            "ca_types": "dividend,split,merger,spinoff", "since": start, "until": end, "date_type": "ex_date",
+        })
+        if not isinstance(announcements, list):
+            raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing ex-date announcement coverage")
+        held = set(symbols.split(","))
+        for announcement in announcements:
+            if not isinstance(announcement, dict):
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid corporate-action announcement")
+            participants = (announcement.get("initiating_symbol"), announcement.get("target_symbol"))
+            if not any(participants) or any(symbol is not None and not isinstance(symbol, str) for symbol in participants):
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
+            if not held.isdisjoint(participants):
+                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The held-position planner requires a clear ex-date interval")
+
+    def closes(
+        self, symbols: str, session: date, adjustment: str, *, close_time: datetime,
+    ) -> dict[str, Decimal]:
+        start = datetime.combine(session, time.min, MARKET_ZONE)
+        payload = self.get("/v2/stocks/bars", {
+            "symbols": symbols, "timeframe": "1Day", "start": start.isoformat(), "end": close_time.isoformat(),
+            "feed": "sip", "adjustment": adjustment, "asof": session.isoformat(),
+        })
+        bars = payload.get("bars")
+        if not isinstance(bars, dict) or bars.keys() != set(symbols.split(",")):
+            raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Missing or unexpected symbols in the {adjustment} SIP bars")
+        closes = {}
+        for symbol, rows in bars.items():
+            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Expected one {adjustment} daily SIP bar for {symbol}")
+            bar = rows[0]
+            try:
+                timestamp = datetime.fromisoformat(bar["t"])
+            except (KeyError, TypeError, ValueError):
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid daily bar timestamp for {symbol}") from None
+            if timestamp != start:
+                raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"The {adjustment} SIP bar for {symbol} has the wrong session")
+            close = bar.get("c")
+            if not isinstance(close, Decimal) or not close.is_finite() or close <= 0:
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid {adjustment} SIP close for {symbol}")
+            closes[symbol] = close
+        return closes
