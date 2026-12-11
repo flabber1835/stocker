@@ -68,6 +68,30 @@ without broker requests. CI exercises the command with a disposable PostgreSQL
 database and synthetic HTTP responses, including a crash after Alpaca accepts
 the order and a replacement journal.
 
+## First Alpaca PAPER full exit
+
+Run `init-paper-db` once to upgrade the existing PAPER journal. Then use
+`paper-sell YYYY-MM-DD SYMBOL` for the reconciled one-time buy. The sell uses a
+separate intent linked to the original buy plan, including when both orders
+are placed in the same session. The journal keeps each order and outcome.
+
+Use a stable sell client order ID derived from the original buy ID. On the
+first attempt, verify the bound account and look up the sell ID before
+submission. Proceed on HTTP 404 only. Require the same market window and
+fractionable asset checks as the buy, no open orders, and exactly the long
+position established by the buy. Submit a DAY market sell with the broker's
+exact share quantity. Persist the sell intent before the request. Hold the
+same account lock across both operations.
+
+An unresolved sell looks up the original client order ID and never submits
+again. Match the requested share count and all order identity fields. Preserve
+partial fill evidence. Only record a full reconciliation when the order
+reports a fill for the entire requested share count and the broker reports
+zero shares. A terminal result returns from the journal without a broker
+request. The regression cases include a partial fill, a filled order with
+shares still present, an existing buy journal upgrade and recovery after
+Alpaca receives the order.
+
 ## The two jobs
 
 Use the exchange calendar to identify the closing session, the next trading

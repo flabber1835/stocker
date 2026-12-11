@@ -11,7 +11,7 @@ from urllib.response import addinfourl
 import psycopg
 import pytest
 
-from stocker_batch import alpaca_paper, paper_buy
+from stocker_batch import alpaca_paper, paper_buy, paper_orders
 from stocker_batch.__main__ import main
 
 PAPER = "https://paper-api.alpaca.markets"
@@ -379,7 +379,7 @@ def test_paper_buy_stops_when_the_submission_deadline_passes(paper_db, paper_cli
     near_close = {**CLOCK, "timestamp": "2026-11-27T12:58:55-05:00"}
     preflight = Mock(side_effect=new_buy_responses(near_close))
     elapsed = 0.0
-    monkeypatch.setattr(paper_buy, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(paper_orders, "monotonic", lambda: elapsed)
     save_intent = paper_buy.save_intent
 
     def broker(request, *, timeout):
@@ -435,3 +435,168 @@ def test_paper_buy_checks_reported_fill_value(paper_db, paper_cli, monkeypatch, 
     else:
         assert pending["status"] == "unknown"
         assert result == {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+
+
+EXIT_SHARES = "0.140891311"
+EXIT_POSITION = {"symbol": "SPY", "qty": EXIT_SHARES, "side": "long"}
+EXIT_BROKER_ID = "d8325f30-4919-4edd-ac46-c4982b7fa14c"
+
+
+def seed_paper_exit(paper_cli, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
+    checks = Mock(side_effect=new_buy_responses())
+
+    def broker(request, *, timeout):
+        if request.get_method() == "POST":
+            return response({**json.loads(request.data), "id": ORDER["id"], "status": "filled",
+                             "filled_qty": EXIT_SHARES, "filled_avg_price": "709.696"})
+        return checks()
+
+    paper_cli.side_effect = broker
+    assert main() == 0
+    bought = json.loads(capsys.readouterr().out)
+    paper_cli.reset_mock(side_effect=True)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-sell", SESSION, "SPY"])
+    return bought
+
+
+def sell_preflight(position=EXIT_POSITION):
+    return [response(TRADING_ACCOUNT), order_not_found(), response(CLOCK), response(ASSET),
+            response([]), response([position, POSITION])]
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["full-fill", "old-journal-crash-recovery"])
+def test_paper_sell_drains_exact_shares_and_reuses_original_order(paper_db, paper_cli, monkeypatch, capsys, crash):
+    bought = seed_paper_exit(paper_cli, monkeypatch, capsys)
+    if crash:
+        with psycopg.connect(paper_db) as connection:
+            connection.execute("ALTER TABLE stocker_rebuild.open_intents DROP COLUMN kind")
+            connection.execute("""
+                ALTER TABLE stocker_rebuild.open_intents ADD CONSTRAINT open_intents_plan_request_id_key
+                UNIQUE (plan_request_id)
+            """)
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "init-paper-db"])
+        assert main() == 0
+        assert read_intents(paper_db) == [(bought,)]
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-sell", SESSION, "SPY"])
+
+    checks = Mock(side_effect=sell_preflight())
+    submitted = {}
+
+    def broker(request, *, timeout):
+        if request.get_method() == "POST":
+            assert not submitted, "The same sale was submitted twice"
+            payload = json.loads(request.data)
+            assert payload == {"client_order_id": payload["client_order_id"], "symbol": "SPY", "side": "sell",
+                               "qty": EXIT_SHARES, "type": "market", "time_in_force": "day"}
+            intents = {result["client_order_id"]: result for result, in read_intents(paper_db)}
+            assert intents[bought["client_order_id"]] == bought
+            pending = intents[payload["client_order_id"]]
+            assert pending["status"] == "unknown"
+            assert pending["plan_request_id"] == bought["plan_request_id"]
+            submitted.update(payload, id=EXIT_BROKER_ID, status="filled", filled_qty=EXIT_SHARES,
+                             filled_avg_price="710")
+            if crash:
+                raise SystemExit(73)
+            return response(submitted)
+        if submitted:
+            assert request.full_url == f"{PAPER}/v2/positions"
+            return response([POSITION])
+        return checks()
+
+    paper_cli.side_effect = broker
+    if crash:
+        with pytest.raises(SystemExit, match="73"):
+            main()
+        paper_cli.reset_mock(side_effect=True)
+        paper_cli.side_effect = [response(ACCOUNT), response(submitted), response([POSITION])]
+
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "reconciled"
+    assert result["broker_order_id"] == EXIT_BROKER_ID
+    assert result["client_order_id"] == submitted["client_order_id"] != bought["client_order_id"]
+    assert result["filled_shares"] == EXIT_SHARES
+    assert result["remaining_shares"] == "0"
+    if crash:
+        assert requested_urls(paper_cli) == [
+            f"{PAPER}/v2/account", f"{PAPER}/v2/orders:by_client_order_id?client_order_id={submitted['client_order_id']}",
+            f"{PAPER}/v2/positions",
+        ]
+        assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+
+    paper_cli.reset_mock()
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == result
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == bought
+    paper_cli.assert_not_called()
+    assert {saved["client_order_id"]: saved for saved, in read_intents(paper_db)} == {
+        bought["client_order_id"]: bought, result["client_order_id"]: result,
+    }
+
+    if crash:
+        # Emulate restoring a journal snapshot from before the sell.
+        with psycopg.connect(paper_db) as connection:
+            connection.execute("DELETE FROM stocker_rebuild.open_intents WHERE kind = 'paper_exit'")
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-sell", "2026-11-30", "SPY"])
+        paper_cli.side_effect = [response(TRADING_ACCOUNT), response(submitted)]
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_SELL_ALREADY_AT_BROKER"
+        assert requested_urls(paper_cli) == [
+            f"{PAPER}/v2/account", f"{PAPER}/v2/orders:by_client_order_id?client_order_id={submitted['client_order_id']}",
+        ]
+        assert read_intents(paper_db) == [(bought,)]
+
+
+def test_paper_sell_does_not_close_with_a_partial_fill_or_nonzero_position(paper_db, paper_cli, monkeypatch, capsys):
+    seed_paper_exit(paper_cli, monkeypatch, capsys)
+    checks = Mock(side_effect=sell_preflight())
+    broker_order = {}
+
+    def broker(request, *, timeout):
+        if request.get_method() == "POST":
+            broker_order.update(json.loads(request.data), id=EXIT_BROKER_ID, status="partially_filled",
+                                filled_qty="0.07", filled_avg_price="710")
+            return response(broker_order)
+        return checks()
+
+    paper_cli.side_effect = broker
+    assert main() == 1
+    partial = json.loads(capsys.readouterr().out)
+    assert (partial["status"], partial["filled_shares"], partial["broker_status"]) == (
+        "unknown", "0.07", "partially_filled",
+    )
+    assert "remaining_shares" not in partial
+
+    paper_cli.reset_mock(side_effect=True)
+    paper_cli.side_effect = [response(ACCOUNT), response({**broker_order, "qty": "0.2"})]
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_ORDER_EVIDENCE_MISMATCH"
+    assert (partial,) in read_intents(paper_db)
+
+    completed = {**broker_order, "status": "filled", "filled_qty": EXIT_SHARES}
+    paper_cli.side_effect = [response(ACCOUNT), response(completed), response([{**EXIT_POSITION, "qty": "0.07"}])]
+    assert main() == 1
+    pending = json.loads(capsys.readouterr().out)
+    assert (pending["status"], pending["reason"], pending["remaining_shares"]) == (
+        "unknown", "PAPER_POSITION_STILL_OPEN", "0.07",
+    )
+    assert (pending,) in read_intents(paper_db)
+
+    paper_cli.side_effect = [response(ACCOUNT), response(completed), response([POSITION])]
+    assert main() == 0
+    settled = json.loads(capsys.readouterr().out)
+    assert (settled["status"], settled["remaining_shares"]) == ("reconciled", "0")
+    assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+
+
+def test_paper_sell_blocks_a_position_that_differs_from_the_buy(paper_db, paper_cli, monkeypatch, capsys):
+    bought = seed_paper_exit(paper_cli, monkeypatch, capsys)
+    paper_cli.side_effect = sell_preflight({**EXIT_POSITION, "qty": "0.3"})
+
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_POSITION_DIFFERS_FROM_BUY"
+    assert read_intents(paper_db) == [(bought,)]
+    assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)

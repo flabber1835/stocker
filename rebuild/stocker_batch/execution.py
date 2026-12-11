@@ -30,13 +30,21 @@ def initialize(connection) -> None:
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {INTENTS} (
             client_order_id text PRIMARY KEY,
-            plan_request_id text UNIQUE NOT NULL REFERENCES {PLANS} (request_id),
+            plan_request_id text NOT NULL REFERENCES {PLANS} (request_id),
             security_id text NOT NULL,
             shares numeric NOT NULL CHECK (shares > 0 AND shares < 'Infinity'::numeric),
             result jsonb NOT NULL
         )
     """)
     add_notional_size(connection, INTENTS)
+    connection.execute(f"""
+        ALTER TABLE {INTENTS} ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'opening'
+            CHECK (kind IN ('opening', 'paper_exit'))
+    """)
+    connection.execute(f"""
+        CREATE UNIQUE INDEX IF NOT EXISTS open_intents_plan_kind ON {INTENTS} (plan_request_id, kind)
+    """)
+    connection.execute(f"ALTER TABLE {INTENTS} DROP CONSTRAINT IF EXISTS open_intents_plan_request_id_key")
     connection.execute(f"""
         CREATE INDEX IF NOT EXISTS open_unknown_intents ON {INTENTS} ((result->>'target_session'), client_order_id)
             WHERE result->>'status' = 'unknown'
@@ -78,12 +86,13 @@ def finish(connection, result: dict) -> dict:
     return row[0]
 
 
-def save_intent(connection, order: dict, *, shares: Decimal | None, notional: Decimal | None) -> dict:
+def save_intent(connection, order: dict, *, shares: Decimal | None, notional: Decimal | None,
+                kind: str = "opening") -> dict:
     pending = {**order, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
     connection.execute(
-        f"""INSERT INTO {INTENTS} (client_order_id, plan_request_id, security_id, shares, notional, result)
-            VALUES (%s, %s, %s, %s, %s, %s)""",
-        (order["client_order_id"], order["plan_request_id"], order["security_id"], shares, notional, Jsonb(pending)),
+        f"""INSERT INTO {INTENTS} (client_order_id, plan_request_id, security_id, shares, notional, kind, result)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+        (order["client_order_id"], order["plan_request_id"], order["security_id"], shares, notional, kind, Jsonb(pending)),
     )
     return pending
 
@@ -131,7 +140,7 @@ def reconcile(connection, pending: dict, *, expire_if_absent: bool = False) -> d
 
 def reconcile_outstanding(connection, session: date) -> dict | None:
     intents = connection.execute(
-        f"""SELECT result FROM {INTENTS} WHERE result->>'status' = 'unknown'
+        f"""SELECT result FROM {INTENTS} WHERE result->>'status' = 'unknown' AND kind = 'opening'
             ORDER BY result->>'target_session', client_order_id""",
     )
     unresolved = None
@@ -153,7 +162,7 @@ def run_simulated_open(dsn: str, session: date) -> dict:
                        COALESCE(intent.result, preflight.result)
                 FROM (VALUES (%s::date)) AS requested(target_session)
                 LEFT JOIN {PLANS} AS planned USING (target_session)
-                LEFT JOIN {INTENTS} AS intent ON intent.plan_request_id = planned.request_id
+                LEFT JOIN {INTENTS} AS intent ON intent.plan_request_id = planned.request_id AND intent.kind = 'opening'
                 LEFT JOIN {PREFLIGHT} AS preflight
                   ON preflight.target_session = requested.target_session
                  AND preflight.plan_request_id IS NOT DISTINCT FROM planned.request_id""",
