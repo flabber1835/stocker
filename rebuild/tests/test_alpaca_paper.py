@@ -1,6 +1,7 @@
 from email.message import Message
 from io import BytesIO
 import json
+from pathlib import Path
 import sys
 from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
@@ -649,6 +650,155 @@ def test_paper_sell_retries_a_provably_unsent_intent_next_session(paper_db, pape
     assert (result["status"], result["remaining_shares"]) == ("reconciled", "0")
     assert len(read_intents(paper_db)) == 2
     assert (bought,) in read_intents(paper_db)
+
+
+def save_held_plan(dsn, tmp_path, monkeypatch, capsys, *, shares="4.5", next_session=False, no_trade=False):
+    fixture = Path(__file__).with_name("fixtures") / "held-session.json"
+    snapshot = json.loads(fixture.read_text())
+    closes, positions = snapshot["snapshot"]["closes"], snapshot["prior"]["positions"]
+    closes["SPY"] = closes.pop("ALPHA")
+    positions["SPY"] = {**positions.pop("ALPHA"), "shares": shares}
+    if next_session:
+        snapshot["snapshot"]["session"] = SESSION
+        snapshot["prior"]["session"] = "2026-11-25"
+    if no_trade:
+        closes["SPY"]["signal"] = "8"
+        positions["SPY"]["sessions_held"] = 20
+    path = tmp_path / "paper-held-session.json"
+    path.write_text(json.dumps(snapshot))
+    with monkeypatch.context() as settings:
+        settings.setenv("STOCKER_PLANNING_DSN", dsn)
+        settings.setattr(sys, "argv", ["stocker_batch", "plan-close", str(path)])
+        assert main() == 0
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["full-exit", "crash-recovery"])
+def test_paper_open_executes_the_committed_plan_once(paper_db, make_paper_db, paper_cli, tmp_path, monkeypatch,
+                                                     capsys, crash):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    plan_id = saved["request_id"]
+    assert saved["plan"]["exits"] == {"SPY": "4.5"}
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, plan_id])
+    checks = Mock(side_effect=sell_preflight({**EXIT_POSITION, "qty": "4.5"}))
+    accepted = {}
+
+    def broker(request, *, timeout):
+        if request.get_method() == "POST":
+            assert not accepted, "The committed plan submitted twice"
+            order = json.loads(request.data)
+            assert order == {"client_order_id": order["client_order_id"], "type": "market", "time_in_force": "day",
+                             "symbol": "SPY", "side": "sell", "qty": "4.5"}
+            ((pending,),) = read_intents(paper_db)
+            assert (pending["client_order_id"], pending["plan_request_id"], pending["status"]) == (
+                order["client_order_id"], plan_id, "unknown",
+            )
+            with psycopg.connect(paper_db) as connection:
+                account_id, = connection.execute("SELECT account_id FROM stocker_rebuild.paper_account").fetchone()
+                assert str(account_id) == EXPECTED_ID
+            accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="4.5", filled_avg_price="710")
+            if crash:
+                raise SystemExit(74)
+            return response(accepted)
+        if accepted:
+            assert request.full_url == f"{PAPER}/v2/positions"
+            return response([POSITION])
+        return checks()
+
+    paper_cli.side_effect = broker
+    if crash:
+        with pytest.raises(SystemExit, match="74"):
+            main()
+        paper_cli.reset_mock(side_effect=True)
+
+        later = save_held_plan(paper_db, tmp_path, monkeypatch, capsys, next_session=True)
+        assert later["plan"]["target_session"] == NEXT_SESSION
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", NEXT_SESSION, later["request_id"]])
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "OUTSTANDING_ORDER_UNKNOWN"
+        paper_cli.assert_not_called()
+
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, plan_id])
+        paper_cli.side_effect = [response(ACCOUNT), response(accepted), response([POSITION])]
+
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["remaining_shares"], result["plan_request_id"]) == ("reconciled", "0", plan_id)
+    assert (result["broker_order_id"], result["client_order_id"]) == (EXIT_BROKER_ID, accepted["client_order_id"])
+    assert read_intents(paper_db) == [(result,)]
+    if crash:
+        assert requested_urls(paper_cli) == [
+            f"{PAPER}/v2/account", f"{PAPER}/v2/orders:by_client_order_id?client_order_id={accepted['client_order_id']}",
+            f"{PAPER}/v2/positions",
+        ]
+        assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+
+    paper_cli.reset_mock()
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == result
+    paper_cli.assert_not_called()
+
+    if crash:
+        replacement = make_paper_db()
+        different = save_held_plan(replacement, tmp_path, monkeypatch, capsys, shares="4")
+        assert different["request_id"] != plan_id
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, different["request_id"]])
+        paper_cli.side_effect = [response(TRADING_ACCOUNT), response(accepted)]
+        assert main() == 1
+        blocked = json.loads(capsys.readouterr().out)
+        assert (blocked["reason"], blocked["client_order_id"]) == (
+            "PAPER_SELL_ALREADY_AT_BROKER", accepted["client_order_id"],
+        )
+        assert [call.args[0].get_method() for call in paper_cli.call_args_list] == ["GET", "GET"]
+        assert read_intents(replacement) == []
+
+
+def test_paper_open_checks_both_plan_dates_and_requires_a_committed_plan(paper_db, paper_cli, tmp_path,
+                                                                       monkeypatch, capsys):
+    plan_id = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)["request_id"]
+    for day, approved, reason in [
+        (SESSION, "missing-plan", "NO_SAVED_PLAN"),
+        (NEXT_SESSION, plan_id, "PLAN_SESSION_MISMATCH"),
+    ]:
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", day, approved])
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == reason
+
+    with psycopg.connect(paper_db) as connection:
+        connection.execute("""
+            UPDATE stocker_rebuild.close_runs SET result = jsonb_set(result, '{plan,target_session}', to_jsonb(%s::text))
+            WHERE request_id = %s
+        """, (NEXT_SESSION, plan_id))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, plan_id])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PLAN_SESSION_MISMATCH"
+    paper_cli.assert_not_called()
+    assert read_intents(paper_db) == []
+
+
+def test_paper_open_has_no_broker_work_for_a_no_trade_plan(paper_db, paper_cli, tmp_path, monkeypatch, capsys):
+    plan_id = save_held_plan(paper_db, tmp_path, monkeypatch, capsys, no_trade=True)["request_id"]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, plan_id])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "no_trade", "target_session": SESSION, "plan_request_id": plan_id,
+    }
+    paper_cli.assert_not_called()
+    assert read_intents(paper_db) == []
+
+
+def test_paper_open_cannot_take_over_a_simulator_journal(paper_db, paper_cli, tmp_path, monkeypatch, capsys):
+    with monkeypatch.context() as settings:
+        settings.setenv("STOCKER_PLANNING_DSN", paper_db)
+        settings.setattr(sys, "argv", ["stocker_batch", "simulate-open", SESSION])
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "NO_SAVED_PLAN"
+    plan_id = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)["request_id"]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, plan_id])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_JOURNAL_ALREADY_IN_USE"
+    paper_cli.assert_not_called()
+    assert read_intents(paper_db) == []
 
 
 @pytest.mark.parametrize("successor_fills", [True, False], ids=["full-exit", "repeated-cancellation"])

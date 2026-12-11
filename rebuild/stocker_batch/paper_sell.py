@@ -1,5 +1,7 @@
-"""Exit the position from the one-time Alpaca PAPER buy."""
+"""Submit and reconcile full position exits through Alpaca PAPER."""
 
+from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from functools import partial
@@ -9,7 +11,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from .alpaca_paper import PaperClient, PaperReadBlocked
-from .execution import INTENTS, PAPER_ACCOUNT, finish, save_intent
+from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, save_intent
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     lookup_order, past_deadline, require_trading_enabled, run_paper_order,
@@ -19,6 +21,16 @@ from .planning import decimal_text
 
 class SellOrder(MarketOrder):
     qty: FillDecimal
+
+
+@dataclass(frozen=True)
+class PaperExit:
+    plan_request_id: str
+    symbol: str
+    shares: Decimal
+    broker_key: str
+    position_mismatch: str = "PAPER_POSITION_DIFFERS_FROM_BUY"
+    bind_account: bool = False
 
 
 def position_shares(client: PaperClient, symbol: str) -> Decimal:
@@ -70,13 +82,20 @@ def settle(connection, client: PaperClient, pending: dict, *, submit: bool = Fal
         return {**pending, "reason": reason}
 
 
-def submit_exit(connection, client: PaperClient, session: date, buy: dict, expected: Decimal,
+def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit, expected: Decimal,
                 *, resume_after: str | None = None, unsent: dict | None = None) -> dict:
     day = session.isoformat()
-    symbol = buy["security_id"]
+    symbol = plan.symbol
     blocked = {"target_session": day, "status": "blocked"}
-    sell_key = f"paper-exit-v1:{resume_after or buy['client_order_id']}"
+    sell_key = f"paper-exit-v1:{resume_after}" if resume_after else plan.broker_key
     order_id = unsent["client_order_id"] if unsent is not None else f"paper-{sha256(sell_key.encode()).hexdigest()[:40]}"
+    outstanding = connection.execute(f"""
+        SELECT client_order_id FROM {INTENTS}
+        WHERE result->>'status' = 'unknown' AND client_order_id <> %s
+        ORDER BY result->>'target_session', client_order_id LIMIT 1
+    """, (order_id,)).fetchone()
+    if outstanding is not None:
+        return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding[0]}
     try:
         account = client.account(TradingAccount)
         require_trading_enabled(account)
@@ -89,7 +108,7 @@ def submit_exit(connection, client: PaperClient, session: date, buy: dict, expec
             return {**blocked, "reason": "PAPER_OPEN_ORDERS_EXIST"}
         shares = position_shares(client, symbol)
         if shares <= 0 or shares != expected:
-            reason = "PAPER_POSITION_DIFFERS_FROM_REMAINDER" if resume_after else "PAPER_POSITION_DIFFERS_FROM_BUY"
+            reason = "PAPER_POSITION_DIFFERS_FROM_REMAINDER" if resume_after else plan.position_mismatch
             return {**blocked, "reason": reason}
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
@@ -99,12 +118,15 @@ def submit_exit(connection, client: PaperClient, session: date, buy: dict, expec
         return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
     # The session lock spans the committed intent and any broker request.
     if unsent is None:
-        intent = {"target_session": day, "plan_request_id": buy["plan_request_id"], "security_id": symbol,
+        intent = {"target_session": day, "plan_request_id": plan.plan_request_id, "security_id": symbol,
                   "client_order_id": order_id, "shares": decimal_text(shares)}
         if resume_after:
             intent["previous_client_order_id"] = resume_after
-        pending = save_intent(connection, intent, shares=shares, notional=None, kind="paper_exit",
-                              previous_order_id=resume_after)
+        with connection.transaction() if plan.bind_account else nullcontext():
+            if plan.bind_account:
+                connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+            pending = save_intent(connection, intent, shares=shares, notional=None, kind="paper_exit",
+                                  previous_order_id=resume_after)
     else:
         pending = {**unsent, "target_session": day, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
         updated = connection.execute(f"""
@@ -131,7 +153,14 @@ def sell_once(connection, client: PaperClient, session: date, symbol: str, *, re
         return {**blocked, "reason": "PAPER_JOURNAL_ACCOUNT_MISMATCH"}
     if buy is None or buy["status"] != "reconciled" or "notional" not in buy or buy["security_id"] != symbol:
         return {**blocked, "reason": "PAPER_BUY_NOT_RECONCILED_FOR_SYMBOL"}
+    plan = PaperExit(buy["plan_request_id"], symbol, Decimal(buy["filled_shares"]),
+                     f"paper-exit-v1:{buy['client_order_id']}")
+    return execute_exit(connection, client, session, plan, resume_after=resume_after)
 
+
+def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit,
+                 *, resume_after: str | None = None) -> dict:
+    blocked = {"target_session": session.isoformat(), "status": "blocked"}
     if resume_after is None:
         tails = connection.execute(f"""
             SELECT exit.result FROM {INTENTS} AS exit
@@ -139,18 +168,18 @@ def sell_once(connection, client: PaperClient, session: date, symbol: str, *, re
                 SELECT 1 FROM {INTENTS} AS successor WHERE successor.plan_request_id = exit.plan_request_id
                     AND successor.kind = 'paper_exit' AND successor.previous_order_id = exit.client_order_id
             ) LIMIT 2
-        """, (buy["plan_request_id"],)).fetchall()
+        """, (plan.plan_request_id,)).fetchall()
         if len(tails) > 1:
             return {**blocked, "reason": "PAPER_SELL_JOURNAL_AMBIGUOUS"}
         existing = tails[0][0] if tails else None
-        expected = Decimal(buy["filled_shares"])
+        expected = plan.shares
     else:
         links = connection.execute(f"""
             SELECT prior.result, successor.result FROM {INTENTS} AS prior
             LEFT JOIN {INTENTS} AS successor ON successor.plan_request_id = prior.plan_request_id
                 AND successor.kind = 'paper_exit' AND successor.previous_order_id = prior.client_order_id
             WHERE prior.plan_request_id = %s AND prior.kind = 'paper_exit' AND prior.client_order_id = %s
-        """, (buy["plan_request_id"], resume_after)).fetchone()
+        """, (plan.plan_request_id, resume_after)).fetchone()
         if links is None:
             return {**blocked, "reason": "PAPER_SELL_PREDECESSOR_MISSING"}
         prior, existing = links
@@ -165,10 +194,10 @@ def sell_once(connection, client: PaperClient, session: date, symbol: str, *, re
             return settle(connection, client, existing)
         if (existing["status"] == "blocked" and existing["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
                 and "broker_order_id" not in existing):
-            return submit_exit(connection, client, session, buy, Decimal(existing["shares"]),
+            return submit_exit(connection, client, session, plan, Decimal(existing["shares"]),
                                resume_after=existing.get("previous_client_order_id"), unsent=existing)
         return existing
-    return submit_exit(connection, client, session, buy, expected, resume_after=resume_after)
+    return submit_exit(connection, client, session, plan, expected, resume_after=resume_after)
 
 
 def run_paper_sell(dsn: str, session: date, symbol: str, *, resume_after: str | None = None) -> dict:

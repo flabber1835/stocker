@@ -102,6 +102,29 @@ Derive the successor ID from the previous sell ID and keep both orders in the
 journal. Repeating the same continuation recovers or returns that successor.
 An ordinary rerun returns a saved terminal result without a broker request.
 
+## First saved-plan PAPER batch
+
+Use the existing `plan-close SNAPSHOT` command to save the qualification plan.
+For this test, run it with `STOCKER_PLANNING_DSN` set to the initialized
+`STOCKER_PAPER_DSN`. Run `paper-open YYYY-MM-DD PLAN_REQUEST_ID` by hand with
+the exact ID returned by planning. This explicitly selects one frozen
+qualification plan for the dedicated PAPER account. The first slice accepts
+a no-trade plan or one full exit from the held-position planner. The exit key
+must be a literal Alpaca equity symbol. Match the stored and embedded target
+sessions to the requested session before reading the broker. A missing,
+invalid, or unsupported plan leaves the broker untouched.
+
+Reuse the same account lock, order journal, deadline, sell and reconciliation
+path as the one-time exit. Keep the account binding and first pending intent in
+one transaction. Use one stable broker client order ID for the account and
+planned session, including when a replacement database contains a conflicting
+plan for that session. Store the exact selected plan ID in the journal. Block
+new sells while another order in that journal has uncertain broker evidence.
+An existing intent only reconciles its own order ID. The manual command also
+accepts the same explicit `--resume-after CLIENT_ORDER_ID` for a terminal sell
+with a verified remainder, during the original plan's session. Other days
+may reconcile that plan using its original session and request ID.
+
 ## The two jobs
 
 Use the exchange calendar to identify the closing session, the next trading
