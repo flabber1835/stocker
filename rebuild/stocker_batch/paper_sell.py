@@ -16,13 +16,14 @@ from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, save_inten
 from .paper_coordination import CoordinationUnavailable, SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
-    lookup_order, past_deadline, require_trading_enabled, run_paper_order,
+    fill_matches_session, lookup_order, past_deadline, require_trading_enabled, run_paper_order,
 )
 from .planning import decimal_text
 
 
 class SellOrder(MarketOrder):
     qty: FillDecimal
+    filled_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,19 +60,26 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = SellOrder.model_validate(raw_order)
     shares = Decimal(pending["shares"])
+    filled = order.status == "filled"
+    terminal = order.status in TERMINAL_WITHOUT_FULL_FILL
     if (not order.matches(pending, "sell") or order.qty != shares or order.filled_qty > shares
-            or (order.status == "filled" and order.filled_qty != shares)):
+            or (filled and order.filled_qty != shares) or (terminal and order.filled_qty == shares)
+            or (order.status == "rejected" and order.filled_qty > 0)):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+    if filled and not fill_matches_session(order.filled_at, pending["target_session"]):
+        return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
 
     result = order.evidence(pending)
-    if order.status == "filled" or order.status in TERMINAL_WITHOUT_FULL_FILL:
+    if filled:
+        result["filled_at"] = order.filled_at
+    if filled or terminal:
         remaining = position_shares(client, pending["security_id"])
         result["remaining_shares"] = decimal_text(remaining)
         expected = shares - order.filled_qty
         if remaining != expected:
             result["status"] = "unknown"
             result["reason"] = "PAPER_POSITION_STILL_OPEN" if expected == 0 else "PAPER_POSITION_EVIDENCE_MISMATCH"
-        elif remaining == 0:
+        elif filled:
             result["status"] = "reconciled"
             del result["reason"]
     return finish(connection, result) if result != pending else pending

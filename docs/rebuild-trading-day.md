@@ -514,8 +514,10 @@ After a saved Alpaca close calls for one full exit and keeps another holding,
 use `paper-approve` and `paper-open` as usual. The next
 `plan-alpaca-close --paper` requires the original planned sell to have filled
 the exact approved share quantity with a broker order ID and a confirmed zero
-position. A sell recovered by its original ID after a restart qualifies once
-reconciled. A partial, outstanding or replacement sell blocks this handoff.
+position. Require the broker's `filled` status and a timezone-aware `filled_at`
+that falls on the approved New York trading date. A sell recovered by its
+original ID after a restart qualifies once reconciled. Partial, rejected,
+wrong-session and replacement sells block this handoff.
 
 Use the local PAPER account binding and journal, the exact approved plan and
 its input fingerprint, and the coordinator's claim for the original order.

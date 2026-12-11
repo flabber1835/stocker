@@ -23,6 +23,7 @@ from cli_helpers import crash_morning, run
 SESSION = "2026-11-27"
 TARGET = "2026-11-30"
 BAR_TIME = "2026-11-27T05:00:00Z"
+PAPER_FILLED_AT = f"{TARGET}T14:31:30Z"
 
 
 @pytest.fixture
@@ -558,7 +559,7 @@ def test_paper_carry_forward_requires_the_exact_approved_receipt(paper_capture, 
 
 
 @pytest.fixture
-def recovered_paper_exit(paper_capture, monkeypatch, capsys):
+def interrupted_paper_exit(paper_capture, monkeypatch, capsys):
     _, path, prior, responses, market, _, account = paper_capture
     prior["positions"]["SPY"]["peak_signal_close"] = "1010"
     path.write_text(json.dumps(prior))
@@ -588,7 +589,7 @@ def recovered_paper_exit(paper_capture, monkeypatch, capsys):
             assert (endpoint, order["symbol"], order["side"], order["qty"]) == ("/v2/orders", "SPY", "sell", "0.5")
             assert not accepted, "The PAPER sell was submitted twice"
             accepted.update(order, id="e4a2896d-d7c0-4102-94e6-48c5c11b84b0", status="filled",
-                            filled_qty="0.5", filled_avg_price="680")
+                            filled_qty="0.5", filled_avg_price="680", filled_at=PAPER_FILLED_AT)
             raise SystemExit(74)
         if endpoint.startswith("/v2/orders:by_client_order_id?"):
             assert allow_missing
@@ -612,15 +613,46 @@ def recovered_paper_exit(paper_capture, monkeypatch, capsys):
     calls = broker.call_count
     assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
     assert broker.call_count == calls and market.open.call_count == 4
+    return first, accepted, broker, opening
 
+
+@pytest.fixture
+def recovered_paper_exit(interrupted_paper_exit, monkeypatch, capsys):
+    first, accepted, broker, opening = interrupted_paper_exit
+    calls = broker.call_count
     monkeypatch.setattr(sys, "argv", opening)
     assert main() == 0
     settled = json.loads(capsys.readouterr().out)
     assert settled["status"] == "reconciled" and settled["remaining_shares"] == "0"
     assert settled["client_order_id"] == accepted["client_order_id"]
+    assert settled["filled_at"] == PAPER_FILLED_AT
     assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
     assert broker.call_count == calls + 3
     return first, settled, broker
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    pytest.param({"status": "rejected", "filled_at": None}, "PAPER_ORDER_EVIDENCE_MISMATCH", id="rejected-full-size"),
+    pytest.param({"filled_at": "2026-12-01T14:31:30Z"}, "PAPER_FILL_SESSION_MISMATCH", id="next-trading-day"),
+    pytest.param({"filled_at": None}, "PAPER_FILL_SESSION_MISMATCH", id="missing-fill-time"),
+    pytest.param({"filled_at": f"{TARGET}T09:31:30"}, "PAPER_FILL_SESSION_MISMATCH", id="timezone-missing"),
+])
+def test_paper_close_blocks_unverified_full_fill(paper_capture, interrupted_paper_exit, monkeypatch, capsys, change, reason):
+    dsn, _, _, _, market, _, _ = paper_capture
+    _, accepted, broker, opening = interrupted_paper_exit
+    accepted.update(change)
+    calls = broker.call_count
+    monkeypatch.setattr(sys, "argv", opening)
+    assert main() == 1
+    refused = json.loads(capsys.readouterr().out)
+    assert (refused["status"], refused["reason"], refused["client_order_id"]) == (
+        "unknown", reason, accepted["client_order_id"],
+    )
+    assert broker.call_count == calls + 2  # Verify the account and look up the original order.
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+    assert market.open.call_count == 4
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
 
 
 def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered_paper_exit, monkeypatch, capsys):
@@ -671,6 +703,9 @@ def test_paper_close_blocks_mismatched_exit_evidence_before_acquiring_data(paper
             ({"status": "partial", "filled_shares": "0.25", "remaining_shares": "0.25"}, "OPENING_EXIT_UNCONFIRMED"),
             ({"remaining_shares": "0.1"}, "OPENING_EXIT_UNCONFIRMED"),
             ({"broker_order_id": ""}, "OPENING_EXIT_UNCONFIRMED"),
+            ({"broker_status": "rejected"}, "OPENING_EXIT_UNCONFIRMED"),
+            ({"filled_at": "2026-12-01T14:31:30Z"}, "OPENING_EXIT_UNCONFIRMED"),
+            ({"filled_at": None}, "OPENING_EXIT_UNCONFIRMED"),
             ({"plan_approval_id": f"{first['request_id']}.{'0' * 64}"}, "PAPER_PLAN_APPROVAL_MISMATCH"),
         ):
             connection.execute(update, (Jsonb({**settled, **change}), order_id))

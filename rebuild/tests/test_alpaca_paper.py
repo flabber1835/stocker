@@ -496,7 +496,7 @@ def test_paper_sell_drains_exact_shares_and_reuses_original_order(paper_db, pape
             assert pending["status"] == "unknown"
             assert pending["plan_request_id"] == bought["plan_request_id"]
             submitted.update(payload, id=EXIT_BROKER_ID, status="filled", filled_qty=EXIT_SHARES,
-                             filled_avg_price="710")
+                             filled_avg_price="710", filled_at=CLOCK["timestamp"])
             if crash:
                 raise SystemExit(73)
             return response(submitted)
@@ -584,7 +584,7 @@ def test_paper_sell_does_not_close_with_a_partial_fill_or_nonzero_position(paper
     assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_ORDER_EVIDENCE_MISMATCH"
     assert (partial,) in read_intents(paper_db)
 
-    completed = {**broker_order, "status": "filled", "filled_qty": EXIT_SHARES}
+    completed = {**broker_order, "status": "filled", "filled_qty": EXIT_SHARES, "filled_at": CLOCK["timestamp"]}
     paper_cli.side_effect = [response(ACCOUNT), response(completed), response([{**EXIT_POSITION, "qty": "0.07"}])]
     assert main() == 1
     pending = json.loads(capsys.readouterr().out)
@@ -640,7 +640,8 @@ def test_paper_sell_retries_a_provably_unsent_intent_next_session(paper_db, pape
             pending = next(saved for saved, in read_intents(paper_db)
                            if saved["client_order_id"] == order["client_order_id"])
             assert (pending["status"], pending["target_session"]) == ("unknown", NEXT_SESSION)
-            accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty=EXIT_SHARES, filled_avg_price="710")
+            accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty=EXIT_SHARES,
+                            filled_avg_price="710", filled_at=NEXT_CLOCK["timestamp"])
             return response(accepted)
         return response([POSITION]) if accepted else checks()
 
@@ -714,7 +715,8 @@ def test_paper_open_executes_the_committed_plan_once(paper_db, paper_coordinator
                 assert connection.execute("""
                     SELECT approval_id FROM stocker_rebuild.paper_submission_claims WHERE client_order_id = %s
                 """, (order["client_order_id"],)).fetchone() == (approval_id,)
-            accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="4.5", filled_avg_price="710")
+            accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="4.5",
+                            filled_avg_price="710", filled_at=CLOCK["timestamp"])
             if crash:
                 raise SystemExit(74)
             return response(accepted)
@@ -886,7 +888,8 @@ def test_two_paper_journals_can_only_submit_once(paper_db, paper_coordinator, ma
             order = json.loads(request.data)
             with guard:
                 assert not accepted, "Both journals sent a POST"
-                accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="4.5", filled_avg_price="710")
+                accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="4.5",
+                                filled_avg_price="710", filled_at=CLOCK["timestamp"])
                 worker.submitted = True
                 return response(accepted)
         if url.path == "/v2/account":
@@ -950,7 +953,7 @@ def test_paper_open_releases_only_a_proven_unsent_claim(paper_db, paper_coordina
     monkeypatch.setattr(paper_sell, "past_deadline", Mock(return_value=False))
     order = {"id": EXIT_BROKER_ID, "symbol": "SPY", "side": "sell", "client_order_id": unsent["client_order_id"],
              "qty": "4.5", "status": "filled", "type": "market", "time_in_force": "day", "filled_qty": "4.5",
-             "filled_avg_price": "710"}
+             "filled_avg_price": "710", "filled_at": CLOCK["timestamp"]}
     paper_cli.side_effect = [*sell_preflight({**EXIT_POSITION, "qty": "4.5"}), response(order), response([])]
     assert main() == 0
     assert json.loads(capsys.readouterr().out)["status"] == "reconciled"
@@ -1021,7 +1024,8 @@ def test_paper_sell_continuation_only_sells_verified_remainder(paper_db, paper_c
                 """, (order["client_order_id"],)).fetchone()
                 assert prior == original_id
             successor.update(order, id=OTHER_ID, status="filled" if successor_fills else "canceled",
-                             filled_qty=remainder["qty"] if successor_fills else "0.01", filled_avg_price="710")
+                             filled_qty=remainder["qty"] if successor_fills else "0.01", filled_avg_price="710",
+                             filled_at=NEXT_CLOCK["timestamp"] if successor_fills else None)
             raise SystemExit(73)
         return checks()
 

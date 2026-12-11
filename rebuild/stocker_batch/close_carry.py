@@ -11,7 +11,7 @@ from .execution import (
     ACCOUNT_LOCK, INTENTS, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, full_exit_matches, has_opening_intents,
     require_close_mode, require_reconciled_exit,
 )
-from .paper_orders import TERMINAL_WITHOUT_FULL_FILL
+from .paper_orders import fill_matches_session
 from .paper_sell import exit_order_id, planned_exit_key
 from .planning import (
     ALPACA_CLOSE_SOURCE, VERSION, CloseInput, MarkedPosition, NetAssetValue,
@@ -63,11 +63,10 @@ def require_paper_exit(connection, dsn: str, session: date, saved: dict, bound_a
     account_id = require_paper_account(bound_account)
     order_id = exit_order_id(planned_exit_key(account_id, session))
     stored_id, result = row
-    valid = stored_id == order_id and full_exit_matches(result, session, plan_id, order_id, symbol, shares)
-    broker_status = result.get("broker_status") if valid else None
-    if (not isinstance(broker_status, str) or broker_status not in TERMINAL_WITHOUT_FULL_FILL | {"filled"}
-            or parse_nonzero_uuid(result.get("broker_order_id")) is None):
-        raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "The original PAPER sell must be fully reconciled with a zero position")
+    if (stored_id != order_id or not full_exit_matches(result, session, plan_id, order_id, symbol, shares)
+            or result.get("broker_status") != "filled" or parse_nonzero_uuid(result.get("broker_order_id")) is None
+            or not fill_matches_session(result.get("filled_at"), session.isoformat())):
+        raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "The original PAPER sell must be filled in the approved session with a zero position")
     if has_opening_intents(connection, session, plan_id, paper=True, except_order_id=order_id):
         raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "Resolve the other opening orders before resuming the close")
     require_paper_approval(dsn, session, saved, account_id, result.get("plan_approval_id"), order_id=order_id)

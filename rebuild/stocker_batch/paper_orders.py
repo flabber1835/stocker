@@ -1,6 +1,6 @@
 """Shared preflight and order evidence for Alpaca PAPER."""
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 import re
 from time import monotonic
@@ -19,6 +19,16 @@ CLOSE_BUFFER_SECONDS = 60
 MARKET_ZONE = ZoneInfo("America/New_York")
 TERMINAL_WITHOUT_FULL_FILL = {"canceled", "expired", "rejected"}
 FillDecimal = Annotated[FiniteDecimal, Field(max_digits=28, decimal_places=18)]
+
+
+def fill_matches_session(filled_at: object, session: str) -> bool:
+    if not isinstance(filled_at, str):
+        return False
+    try:
+        timestamp = datetime.fromisoformat(filled_at)
+        return timestamp.tzinfo is not None and timestamp.astimezone(MARKET_ZONE).date().isoformat() == session
+    except (ValueError, OverflowError):
+        return False
 
 
 class TradingAccount(PaperAccount):
