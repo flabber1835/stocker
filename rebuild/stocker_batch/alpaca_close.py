@@ -6,13 +6,14 @@ import json
 from pydantic import ValidationError
 
 from .alpaca_data import MarketData, SIP_DELAY
+from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, require_close_mode
 from .no_trade import resume_no_trade
 from .paper_orders import valid_paper_symbol
 from .planning import (
     ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, PriorState, adjacent_sessions, closing_calendar, require_settled,
 )
 from .postgres import (
-    TABLE, block, load_rejected_capture, lock_close_session, publish_close, read_committed_transaction,
+    TABLE, alpaca_capture_id, block, canonical_json, load_rejected_capture, lock_close_session, publish_close, read_committed_transaction,
     request_id, require_empty_planning_journal, session_conflict, unique_keys,
 )
 
@@ -21,11 +22,9 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def canonical(payload: dict) -> bytes:
-    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-
-
-def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) -> dict:
+def run_alpaca_close(
+    connection, session: date, raw_prior: bytes | None = None, *, paper_coordinator_dsn: str | None = None,
+) -> dict:
     with read_committed_transaction(connection):
         prior = None
         try:
@@ -36,7 +35,7 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) 
             return block(connection, key, "INVALID_PRIOR_STATE", "Read a settled prior state in the closing snapshot format")
 
         state = prior.model_dump(mode="json") if prior is not None else None
-        selection = canonical({"session": session.isoformat(), "prior": state})
+        selection = canonical_json({"session": session.isoformat(), "prior": state})
         try:
             if prior is not None:
                 require_settled(prior)
@@ -49,9 +48,15 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) 
             lock_close_session(connection, target)
             prior_plan_id = None
             if prior is None:
-                prior_plan_id, prior = resume_no_trade(connection, session, previous)
+                prior_plan_id, prior = resume_no_trade(
+                    connection, session, previous, paper_coordinator_dsn=paper_coordinator_dsn,
+                )
                 state = prior.model_dump(mode="json")
-                selection = canonical({"session": session.isoformat(), "prior": state, "prior_plan_id": prior_plan_id})
+                selection = canonical_json({"session": session.isoformat(), "prior": state, "prior_plan_id": prior_plan_id})
+            else:
+                connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
+                paper_initialized, = connection.execute(f"SELECT {PAPER_INITIALIZED_SQL}").fetchone()
+                require_close_mode(paper_initialized, paper=paper_coordinator_dsn is not None)
             if not all(valid_paper_symbol(symbol) for symbol in prior.positions):
                 raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use literal Alpaca equity symbols in the starting state")
 
@@ -98,5 +103,5 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) 
             key = request_id(selection, namespace=b"alpaca-invalid-close\0")
             return block(connection, key, "ALPACA_DATA_INVALID_RESPONSE", "Closing marks must fit the frozen snapshot format")
 
-        key = request_id(canonical(payload), namespace=b"alpaca-close-capture\0")
+        key = alpaca_capture_id(payload)
         return publish_close(connection, key, inputs, payload, target, selection_id=selection_id)

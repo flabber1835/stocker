@@ -106,16 +106,21 @@ class PaperClient:
         return ORDERS.validate_python(open_orders)
 
 
+def parse_paper_account_id(value: str) -> UUID | None:
+    try:
+        account_id = UUID(value.strip())
+    except ValueError:
+        return None
+    return account_id if account_id.int else None
+
+
 def client_from_environment() -> PaperClient | dict:
     key_id, secret, expected_id = (os.getenv(name, "").strip() for name in PAPER_BINDINGS)
     if not (key_id and secret and expected_id):
         missing = [name for name, value in zip(PAPER_BINDINGS, (key_id, secret, expected_id)) if not value]
         return {"status": "blocked", "reason": "PAPER_BINDING_MISSING", "missing": missing}
-    try:
-        account_id = UUID(expected_id)
-    except ValueError:
-        return {"status": "blocked", "reason": "PAPER_ACCOUNT_ID_INVALID"}
-    if account_id.int == 0:
+    account_id = parse_paper_account_id(expected_id)
+    if account_id is None:
         return {"status": "blocked", "reason": "PAPER_ACCOUNT_ID_INVALID"}
     return PaperClient(key_id, secret, account_id)
 

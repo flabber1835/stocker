@@ -790,31 +790,49 @@ def test_paper_open_checks_both_plan_dates_and_requires_a_committed_plan(paper_d
     assert read_intents(paper_db) == []
 
 
-def test_paper_open_has_no_broker_work_for_a_no_trade_plan(paper_db, paper_coordinator, paper_cli,
-                                                         tmp_path, monkeypatch, capsys):
+def test_paper_open_records_no_trade_after_verifying_the_account(paper_db, paper_coordinator, paper_cli,
+                                                                  tmp_path, monkeypatch, capsys):
     saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys, no_trade=True)
     approved_id = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
     monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approved_id])
+    paper_cli.side_effect = [response({**ACCOUNT, "id": OTHER_ID}), response(ACCOUNT)]
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_ACCOUNT_MISMATCH"
+    with psycopg.connect(paper_db) as connection:
+        assert connection.execute("SELECT * FROM stocker_rebuild.paper_account").fetchall() == []
+        assert connection.execute("SELECT * FROM stocker_rebuild.open_preflight").fetchall() == []
     assert main() == 0
-    assert json.loads(capsys.readouterr().out) == {
+    result = json.loads(capsys.readouterr().out)
+    assert result == {
         "status": "no_trade", "target_session": SESSION, "plan_request_id": saved["request_id"],
         "plan_approval_id": approved_id,
     }
-    paper_cli.assert_not_called()
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == result
+    assert requested_urls(paper_cli) == [f"{PAPER}/v2/account"] * 2
+    with psycopg.connect(paper_db) as connection:
+        assert connection.execute("SELECT account_id::text FROM stocker_rebuild.paper_account").fetchall() == [(EXPECTED_ID,)]
+        assert connection.execute("""
+            SELECT target_session::text, plan_request_id, result FROM stocker_rebuild.open_preflight
+        """).fetchall() == [(SESSION, saved["request_id"], {**result, "paper_account_id": EXPECTED_ID})]
     assert read_intents(paper_db) == []
 
 
-def test_paper_open_cannot_take_over_a_simulator_journal(paper_db, paper_coordinator, paper_cli,
-                                                        tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("no_trade", [False, True])
+def test_paper_open_cannot_take_over_a_simulator_journal(disposable_database, paper_coordinator, paper_cli,
+                                                        tmp_path, monkeypatch, capsys, no_trade):
+    monkeypatch.setenv("STOCKER_PAPER_DSN", disposable_database)
     with monkeypatch.context() as settings:
-        settings.setenv("STOCKER_PLANNING_DSN", paper_db)
+        settings.setenv("STOCKER_PLANNING_DSN", disposable_database)
+        settings.setattr(sys, "argv", ["stocker_batch", "init-db"])
+        assert main() == 0
         settings.setattr(sys, "argv", ["stocker_batch", "simulate-open", SESSION])
         assert main() == 1
         assert json.loads(capsys.readouterr().out)["reason"] == "NO_SAVED_PLAN"
-    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    saved = save_held_plan(disposable_database, tmp_path, monkeypatch, capsys, no_trade=no_trade)
     assert approve_held_plan(saved, monkeypatch, capsys, code=1)["reason"] == "PAPER_JOURNAL_ALREADY_IN_USE"
     paper_cli.assert_not_called()
-    assert read_intents(paper_db) == []
+    assert read_intents(disposable_database) == []
 
 
 def test_paper_open_rejects_a_changed_exit_after_approval(paper_db, paper_coordinator, paper_cli,

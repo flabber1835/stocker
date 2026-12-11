@@ -8,7 +8,8 @@ import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, ValidationError
 
-from .planning import Positive, SecurityID, Session, decimal_text
+from .paper_coordination import APPROVALS
+from .planning import PlanningRefused, Positive, SecurityID, Session, decimal_text
 from .postgres import TABLE as PLANS
 from .postgres import add_notional_size
 from .simulator import buy_by_notional, expire_unsubmitted_order, find_outcome, sell_full_position
@@ -16,6 +17,7 @@ from .simulator import buy_by_notional, expire_unsubmitted_order, find_outcome, 
 INTENTS = "stocker_rebuild.open_intents"
 PREFLIGHT = "stocker_rebuild.open_preflight"
 PAPER_ACCOUNT = "stocker_rebuild.paper_account"
+PAPER_INITIALIZED_SQL = f"to_regclass('{APPROVALS}') IS NOT NULL"
 ACCOUNT_LOCK = (1398033227, 1)  # One execution account per database.
 ORDER_PENDING = "OUTSTANDING_ORDER_UNKNOWN"
 
@@ -79,6 +81,26 @@ def record_preflight(connection, session: date, plan_id: str | None, result: dic
         (session, plan_id, Jsonb(result)),
     )
     return result
+
+
+def require_close_mode(paper_initialized: bool, *, paper: bool) -> None:
+    if paper_initialized and not paper:
+        raise PlanningRefused("JOURNAL_BOUND_TO_PAPER", "Use the PAPER close command for this journal")
+    if paper and not paper_initialized:
+        raise PlanningRefused("PAPER_JOURNAL_NOT_INITIALIZED", "Initialize the PAPER journal with init-paper-db")
+
+
+def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool) -> bool:
+    found, = connection.execute(f"""
+        SELECT EXISTS (
+            SELECT 1 FROM {INTENTS}
+            WHERE (%s OR kind = 'opening') AND (
+                plan_request_id = %s OR
+                (result->>'status' = 'unknown' AND result->>'target_session' <= %s)
+            )
+        )
+    """, (paper, plan_id, session.isoformat())).fetchone()
+    return found
 
 
 def finish(connection, result: dict) -> dict:
@@ -165,7 +187,7 @@ def run_simulated_open(dsn: str, session: date) -> dict:
         # A session lock spans both commits and is released when the worker disconnects.
         connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
         paper_bound, plan_id, plan_status, plan, previous = connection.execute(
-            f"""SELECT EXISTS (SELECT 1 FROM {PAPER_ACCOUNT}),
+            f"""SELECT ({PAPER_INITIALIZED_SQL} OR EXISTS (SELECT 1 FROM {PAPER_ACCOUNT})),
                        planned.request_id, planned.result->>'status', planned.result->'plan',
                        COALESCE(intent.result, preflight.result)
                 FROM (VALUES (%s::date)) AS requested(target_session)

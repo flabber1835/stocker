@@ -1,13 +1,19 @@
-"""Resume the shadow portfolio using a committed simulated no-trade opening."""
+"""Resume the shadow portfolio using a committed no-trade opening."""
 
 from datetime import date
+import os
+from uuid import UUID
 
-from .execution import ACCOUNT_LOCK, INTENTS, PREFLIGHT, OpeningPlan
+from . import paper_coordination as coordination
+from .alpaca_paper import PAPER_BINDINGS, parse_paper_account_id
+from .execution import (
+    ACCOUNT_LOCK, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, has_opening_intents, require_close_mode,
+)
 from .planning import (
     ALPACA_CLOSE_SOURCE, VERSION, Amount, CloseInput, MarkedPosition, NetAssetValue,
     PlanningRefused, PriorState, SecurityID, Session, require_settled,
 )
-from .postgres import TABLE
+from .postgres import TABLE, alpaca_capture_id
 
 
 class SavedShadow(OpeningPlan):
@@ -17,27 +23,44 @@ class SavedShadow(OpeningPlan):
     holdings: dict[SecurityID, MarkedPosition]
 
 
-def resume_no_trade(connection, session: date, previous: date) -> tuple[str, PriorState]:
+def require_paper_receipt(dsn: str, session: date, saved: dict, opened: dict, bound_account: UUID | None) -> None:
+    account_id = parse_paper_account_id(os.getenv(PAPER_BINDINGS[2], ""))
+    if account_id is None:
+        raise PlanningRefused("PAPER_ACCOUNT_ID_INVALID", "Configure the dedicated PAPER account ID")
+    if bound_account != account_id:
+        raise PlanningRefused("PAPER_JOURNAL_ACCOUNT_MISMATCH", "The planning journal must be bound to the configured PAPER account")
+    approval_id = opened.get("plan_approval_id")
+    if (opened.get("paper_account_id") != str(account_id) or opened.get("plan_request_id") != saved["request_id"]
+            or not isinstance(approval_id, str)):
+        raise PlanningRefused("PAPER_OPEN_RECEIPT_MISMATCH", "The opening receipt must match the PAPER plan and account")
+    try:
+        with coordination.connect(dsn) as coordinator:
+            approval = coordination.find_approval(coordinator, approval_id)
+    except coordination.CoordinationUnavailable:
+        raise PlanningRefused("PAPER_COORDINATOR_UNAVAILABLE", "The PAPER approval could not be verified") from None
+    if approval is None or not coordination.approval_matches(approval, saved, account_id, session):
+        raise PlanningRefused("PAPER_PLAN_APPROVAL_MISMATCH", "The opening receipt must pin the exact approved PAPER plan")
+
+
+def resume_no_trade(connection, session: date, previous: date, *, paper_coordinator_dsn: str | None = None) -> tuple[str, PriorState]:
     # Keep the opening journal stable through publication of the next plan.
     connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
     row = connection.execute(f"""
         SELECT closed.request_id, closed.frozen_input, closed.result, opened.result,
-               EXISTS (
-                   SELECT 1 FROM {INTENTS} AS intent
-                   WHERE intent.kind = 'opening' AND (
-                       intent.plan_request_id = closed.request_id OR
-                       (intent.result->>'status' = 'unknown' AND intent.result->>'target_session' <= %s)
-                   )
-               )
+               (SELECT account_id FROM {PAPER_ACCOUNT}), {PAPER_INITIALIZED_SQL}
         FROM {TABLE} AS closed
         LEFT JOIN {PREFLIGHT} AS opened
             ON opened.target_session = closed.target_session AND opened.plan_request_id = closed.request_id
         WHERE closed.target_session = %s
-    """, (session.isoformat(), session)).fetchone()
+    """, (session,)).fetchone()
     if row is None:
         raise PlanningRefused("PRIOR_CLOSE_MISSING", "The immediately preceding close has no saved plan")
-    plan_id, frozen, saved, opened, outstanding = row
-    if outstanding:
+    plan_id, frozen, saved, opened, account_id, paper_initialized = row
+    paper = paper_coordinator_dsn is not None
+    if not paper:
+        paper_initialized = paper_initialized or account_id is not None or (isinstance(opened, dict) and "paper_account_id" in opened)
+    require_close_mode(paper_initialized, paper=paper)
+    if has_opening_intents(connection, session, plan_id, paper=paper):
         raise PlanningRefused("OPENING_NO_TRADE_REQUIRED", "Resolve opening orders before carrying the shadow state forward")
     if opened is None:
         raise PlanningRefused("OPENING_RESULT_MISSING", "The preceding plan needs a recorded opening outcome")
@@ -56,6 +79,12 @@ def resume_no_trade(connection, session: date, previous: date) -> tuple[str, Pri
             raise ValueError("Incompatible preceding plan")
     except ValueError:
         raise PlanningRefused("PRIOR_CLOSE_INVALID", "The preceding plan is not an eligible Alpaca shadow close") from None
+
+    if alpaca_capture_id(frozen) != plan_id:
+        raise PlanningRefused("PRIOR_CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the preceding plan's capture ID")
+
+    if paper_coordinator_dsn is not None:
+        require_paper_receipt(paper_coordinator_dsn, session, saved, opened, account_id)
 
     prior = source.prior
     require_settled(prior)
