@@ -3,10 +3,7 @@ from datetime import date
 from decimal import Decimal
 import hashlib
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 from threading import Event
 from time import monotonic, sleep
 from unittest.mock import Mock
@@ -19,28 +16,12 @@ import pytest
 from stocker_batch import execution, postgres, simulator
 from stocker_batch.planning import CloseInput, plan_close
 
-REBUILD = Path(__file__).resolve().parents[1]
-FIXTURES = REBUILD / "tests" / "fixtures"
+from cli_helpers import crash_morning, run
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 CASE = FIXTURES / "held-session.json"
 EXPECTED = FIXTURES / "legacy-held-session.expected.json"
 VARIANTS = json.loads((FIXTURES / "legacy-held-variants.expected.json").read_text())
-
-
-def run(
-    dsn: str, *args: str, exit_code: int | None = 0,
-    entrypoint: tuple[str, ...] = ("-m", "stocker_batch"),
-) -> subprocess.CompletedProcess:
-    result = subprocess.run(
-        [sys.executable, "-B", *entrypoint, *args],
-        cwd=REBUILD,
-        env={**os.environ, "STOCKER_PLANNING_DSN": dsn},
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    if exit_code is not None:
-        assert result.returncode == exit_code, (result.stdout, result.stderr)
-    return result
 
 
 @pytest.fixture
@@ -427,30 +408,6 @@ def test_simulated_exit_uses_a_committed_intent_and_reuses_the_result(database):
             (outcome["client_order_id"], "ALPHA", Decimal("4.5")),
         ]
         assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(outcome,)]
-
-
-def crash_morning(database, session, submission, *, commit_outcome=True):
-    crash = """
-import os
-import sys
-
-from stocker_batch import execution
-from stocker_batch.__main__ import main
-
-commit_outcome = sys.argv.pop(1) == 'True'
-submission = sys.argv.pop(1)
-submit = getattr(execution, submission)
-
-def crash_during_submission(*args):
-    if commit_outcome:
-        submit(*args)
-    os._exit(97)
-
-setattr(execution, submission, crash_during_submission)
-main()
-"""
-    run(database, str(commit_outcome), submission, "simulate-open", session.isoformat(),
-        exit_code=97, entrypoint=("-c", crash))
 
 
 @pytest.mark.parametrize(
