@@ -18,7 +18,7 @@ def main() -> int:
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
     close = commands.add_parser("plan-close", help="Plan from a frozen closing snapshot")
     close.add_argument("snapshot", type=Path)
-    morning = commands.add_parser("simulate-open", help="Execute a saved exit in the simulator")
+    morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     args = parser.parse_args()
     dsn = os.getenv("STOCKER_PLANNING_DSN")

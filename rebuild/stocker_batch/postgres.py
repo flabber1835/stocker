@@ -26,6 +26,16 @@ def initialize(connection) -> None:
     """)
 
 
+def add_notional_size(connection, table: str) -> None:
+    connection.execute(f"""
+        ALTER TABLE {table}
+            ALTER COLUMN shares DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS notional numeric
+                CHECK ((shares IS NULL) <> (notional IS NULL)
+                       AND (notional IS NULL OR (notional > 0 AND notional < 'Infinity'::numeric)))
+    """)
+
+
 def unique_keys(pairs: list) -> dict:
     obj = dict(pairs)
     if len(obj) != len(pairs):
