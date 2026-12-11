@@ -16,11 +16,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
+    commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
     close = commands.add_parser("plan-close", help="Plan from a frozen closing snapshot")
     close.add_argument("snapshot", type=Path)
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
+    paper = commands.add_parser("paper-buy", help="Submit or reconcile a one-time $100 PAPER buy")
+    paper.add_argument("session", type=date.fromisoformat)
+    paper.add_argument("symbol")
     args = parser.parse_args()
     if args.command == "observe-paper":
         from .alpaca_paper import observe_paper
@@ -29,9 +33,18 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] == "observed" else 1
 
-    dsn = os.getenv("STOCKER_PLANNING_DSN")
+    on_paper = args.command in {"init-paper-db", "paper-buy"}
+    dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
+    dsn = os.getenv(dsn_variable)
     if not dsn:
-        parser.error("set STOCKER_PLANNING_DSN to the isolated rebuild PostgreSQL database")
+        parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
+
+    if args.command == "paper-buy":
+        from .paper_buy import run_paper_buy
+
+        result = run_paper_buy(dsn, args.session, args.symbol)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "reconciled" else 1
 
     if args.command == "simulate-open":
         result = execution.run_simulated_open(dsn, args.session)
@@ -39,10 +52,11 @@ def main() -> int:
         return 0 if result["status"] in {"reconciled", "no_trade"} else 1
 
     with psycopg.connect(dsn) as connection:
-        if args.command == "init-db":
+        if args.command in {"init-db", "init-paper-db"}:
             initialize(connection)
             execution.initialize(connection)
-            simulator.initialize(connection)
+            if args.command == "init-db":
+                simulator.initialize(connection)
             return 0
         try:
             snapshot = args.snapshot.read_bytes()

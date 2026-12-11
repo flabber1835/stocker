@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import BaseHandler, ProxyHandler, build_opener
 from urllib.response import addinfourl
 
+import psycopg
 import pytest
 
 from stocker_batch import alpaca_paper
@@ -19,6 +20,10 @@ ACCOUNT = {"id": EXPECTED_ID, "account_number": "unused-private-field", "cash": 
 POSITION = {"symbol": "ALPHA", "qty": "1.250000001", "side": "long"}
 ORDER = {"id": "391d2e32-c67b-409a-8c17-712f7f3b3a55", "client_order_id": "stock-order-1",
          "symbol": "BRAVO", "side": "buy", "status": "partially_filled"}
+SESSION = "2026-11-27"
+TRADING_ACCOUNT = {**ACCOUNT, "trading_blocked": False, "account_blocked": False}
+CLOCK = {"timestamp": "2026-11-27T09:31:00-05:00", "is_open": True}
+ASSET = {"symbol": "SPY", "class": "us_equity", "status": "active", "tradable": True, "fractionable": True}
 
 
 @pytest.fixture
@@ -146,3 +151,153 @@ def test_paper_transport_refuses_redirects(paper_cli, monkeypatch, capsys):
     assert main() == 1
     assert json.loads(capsys.readouterr().out) == {"status": "blocked", "reason": "PAPER_BROKER_UNAVAILABLE"}
     assert requests == [f"{PAPER}/v2/account"]
+
+
+@pytest.fixture
+def paper_db(disposable_database, monkeypatch):
+    monkeypatch.setenv("STOCKER_PAPER_DSN", disposable_database)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "init-paper-db"])
+    assert main() == 0
+    return disposable_database
+
+
+def read_intents(dsn):
+    with psycopg.connect(dsn) as connection:
+        return connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall()
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_paper_buy_journals_before_submitting_and_recovers_original_order(paper_db, paper_cli, monkeypatch,
+                                                                        capsys, crash):
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
+    plan_checks = iter([
+        ("/v2/account", TRADING_ACCOUNT), ("/v2/clock", CLOCK), ("/v2/assets/SPY", ASSET),
+        ("/v2/positions", []), ("/v2/orders?status=open&limit=500", []),
+    ])
+    accepted = {}
+
+    def broker(request, *, timeout):
+        assert timeout == 10
+        if request.get_method() == "POST":
+            assert request.full_url == f"{PAPER}/v2/orders"
+            assert not accepted, "The same buy reached Alpaca twice"
+            ((pending,),) = read_intents(paper_db)
+            assert pending["status"] == "unknown"
+            payload = json.loads(request.data)
+            assert payload == {
+                "client_order_id": pending["client_order_id"], "symbol": "SPY", "side": "buy",
+                "notional": "100", "type": "market", "time_in_force": "day",
+            }
+            assert len(payload["client_order_id"]) <= 48
+            accepted.update(payload, id=ORDER["id"], status="filled", filled_qty="0.2", filled_avg_price="500")
+            if crash:
+                raise SystemExit(71)
+            return response(accepted)
+        path, payload = next(plan_checks)
+        assert request.full_url == f"{PAPER}{path}"
+        return response(payload)
+
+    paper_cli.side_effect = broker
+    if crash:
+        with pytest.raises(SystemExit, match="71"):
+            main()
+        assert read_intents(paper_db)[0][0]["status"] == "unknown"
+        paper_cli.reset_mock(side_effect=True)
+        lookup = f"{PAPER}/v2/orders:by_client_order_id?client_order_id={accepted['client_order_id']}"
+        paper_cli.side_effect = [response(ACCOUNT), response(accepted)]
+
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["client_order_id"] == accepted["client_order_id"]
+    assert result["status"] == "reconciled"
+    assert result["filled_shares"] == "0.2"
+    assert read_intents(paper_db) == [(result,)]
+    if crash:
+        assert requested_urls(paper_cli) == [f"{PAPER}/v2/account", lookup]
+        assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+    else:
+        assert paper_cli.call_count == 6
+    paper_cli.reset_mock()
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == result
+    paper_cli.assert_not_called()
+
+    monkeypatch.setenv("STOCKER_ALPACA_PAPER_ACCOUNT_ID", OTHER_ID)
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_JOURNAL_ACCOUNT_MISMATCH"
+    paper_cli.assert_not_called()
+
+    monkeypatch.setenv("STOCKER_PLANNING_DSN", paper_db)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "simulate-open", SESSION])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "JOURNAL_BOUND_TO_PAPER"
+    assert read_intents(paper_db) == [(result,)]
+
+
+def test_paper_buy_keeps_unknown_when_lookup_has_no_evidence(paper_db, paper_cli, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
+    paper_cli.side_effect = [response(item) for item in (TRADING_ACCOUNT, CLOCK, ASSET, [], [])] + [
+        URLError("connection lost during submission"),
+    ]
+    assert main() == 1
+    pending = read_intents(paper_db)[0][0]
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_BROKER_UNAVAILABLE"
+    paper_cli.reset_mock(side_effect=True)
+    paper_cli.side_effect = [response(ACCOUNT), HTTPError("", 404, "not found", None, None)]
+
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out) == {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
+    assert read_intents(paper_db) == [(pending,)]
+    assert [call.args[0].get_method() for call in paper_cli.call_args_list] == ["GET", "GET"]
+
+
+def test_paper_buy_keeps_partial_fill_when_the_remainder_is_canceled(paper_db, paper_cli, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
+    checks = iter([TRADING_ACCOUNT, CLOCK, ASSET, [], []])
+
+    def broker(request, *, timeout):
+        if request.get_method() == "POST":
+            return response({**json.loads(request.data), "id": ORDER["id"], "status": "partially_filled",
+                             "filled_qty": "0.1", "filled_avg_price": "500"})
+        return response(next(checks))
+
+    paper_cli.side_effect = broker
+    assert main() == 1
+    partial = json.loads(capsys.readouterr().out)
+    assert partial["status"] == "unknown"
+    assert partial["filled_shares"] == "0.1"
+    assert read_intents(paper_db) == [(partial,)]
+
+    edited_order = {"id": ORDER["id"], "client_order_id": partial["client_order_id"], "symbol": "SPY",
+                    "side": "buy", "status": "canceled", "filled_qty": "0.1", "filled_avg_price": "500",
+                    "type": "market", "time_in_force": "day", "notional": "100"}
+    paper_cli.side_effect = [response(ACCOUNT), response({**edited_order, "notional": "200"})]
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_ORDER_EVIDENCE_MISMATCH"
+    assert read_intents(paper_db) == [(partial,)]
+
+    paper_cli.side_effect = [response(ACCOUNT), response(edited_order)]
+    assert main() == 1
+    canceled = {**partial, "status": "partial", "reason": "PAPER_ORDER_CANCELED", "broker_status": "canceled"}
+    assert json.loads(capsys.readouterr().out) == canceled
+    assert read_intents(paper_db) == [(canceled,)]
+    paper_cli.reset_mock()
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out) == canceled
+    paper_cli.assert_not_called()
+
+
+@pytest.mark.parametrize(("account", "clock", "reason", "calls"), [
+    ({**TRADING_ACCOUNT, "id": OTHER_ID}, CLOCK, "PAPER_ACCOUNT_MISMATCH", 1),
+    ({**TRADING_ACCOUNT, "cash": "99.99"}, CLOCK, "INSUFFICIENT_CASH", 1),
+    (TRADING_ACCOUNT, {**CLOCK, "is_open": False}, "PAPER_MARKET_NOT_OPEN_FOR_SESSION", 2),
+])
+def test_paper_buy_checks_account_cash_and_session_before_order(paper_db, paper_cli, monkeypatch, capsys,
+                                                               account, clock, reason, calls):
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
+    paper_cli.side_effect = [response(account), response(clock)]
+
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == reason
+    assert paper_cli.call_count == calls
+    assert read_intents(paper_db) == []

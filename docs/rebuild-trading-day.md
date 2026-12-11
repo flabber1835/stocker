@@ -28,6 +28,32 @@ blocked outcome. This observation exits after one pass and requires no trading
 journal connection. CI uses synthetic HTTP responses and does not require
 Alpaca credentials.
 
+## First Alpaca PAPER buy
+
+Run `paper-buy YYYY-MM-DD SYMBOL` as an explicit, one-time integration test.
+It creates a single manual $100 buy plan for an active, fractionable US equity
+and submits a DAY market order with dollar notional. It uses the same dedicated
+PAPER account bindings as `observe-paper`. Set `STOCKER_PAPER_DSN` to a separate
+PostgreSQL database initialized with `init-paper-db`. The existing opening journal is
+bound to the verified PAPER account on the first order intent. Each journal
+allows one test order. A simulator journal cannot be adopted for this test, and
+the simulator refuses a journal already bound to PAPER.
+
+On the first invocation, check the account identity, trading status, at least
+$100 in cash, no short positions and no open orders. Use Alpaca's market clock
+to require the selected New York date and a regular open market. Commit the
+manual plan and original client order ID in the same database transaction
+before submission. An account lock spans the journal transaction and broker
+request. Use the current account, session and symbol to derive a stable ID.
+
+Reruns of a pending intent verify the account and look up that ID once, even
+after market close. A missing or inconclusive lookup leaves the intent UNKNOWN
+and never authorizes another submission. Match broker ID evidence against the
+client order ID, symbol, side, size and order type. Keep partial and pending fill
+evidence in the journal, and reuse terminal results without broker requests.
+CI exercises the command with a disposable PostgreSQL database and synthetic
+HTTP responses, including a crash after Alpaca accepts the order.
+
 ## The two jobs
 
 Use the exchange calendar to identify the closing session, the next trading
