@@ -6,12 +6,14 @@ from uuid import UUID
 
 from . import paper_coordination as coordination
 from .alpaca_paper import PAPER_BINDINGS, parse_paper_account_id
-from .execution import ACCOUNT_LOCK, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents
+from .execution import (
+    ACCOUNT_LOCK, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, has_opening_intents, require_close_mode,
+)
 from .planning import (
     ALPACA_CLOSE_SOURCE, VERSION, Amount, CloseInput, MarkedPosition, NetAssetValue,
     PlanningRefused, PriorState, SecurityID, Session, require_settled,
 )
-from .postgres import TABLE
+from .postgres import TABLE, alpaca_capture_id
 
 
 class SavedShadow(OpeningPlan):
@@ -45,7 +47,7 @@ def resume_no_trade(connection, session: date, previous: date, *, paper_coordina
     connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
     row = connection.execute(f"""
         SELECT closed.request_id, closed.frozen_input, closed.result, opened.result,
-               (SELECT account_id FROM {PAPER_ACCOUNT})
+               (SELECT account_id FROM {PAPER_ACCOUNT}), {PAPER_INITIALIZED_SQL}
         FROM {TABLE} AS closed
         LEFT JOIN {PREFLIGHT} AS opened
             ON opened.target_session = closed.target_session AND opened.plan_request_id = closed.request_id
@@ -53,10 +55,11 @@ def resume_no_trade(connection, session: date, previous: date, *, paper_coordina
     """, (session,)).fetchone()
     if row is None:
         raise PlanningRefused("PRIOR_CLOSE_MISSING", "The immediately preceding close has no saved plan")
-    plan_id, frozen, saved, opened, account_id = row
+    plan_id, frozen, saved, opened, account_id, paper_initialized = row
     paper = paper_coordinator_dsn is not None
-    if not paper and (account_id is not None or (isinstance(opened, dict) and "paper_account_id" in opened)):
-        raise PlanningRefused("JOURNAL_BOUND_TO_PAPER", "Use the PAPER close command for this journal")
+    if not paper:
+        paper_initialized = paper_initialized or account_id is not None or (isinstance(opened, dict) and "paper_account_id" in opened)
+    require_close_mode(paper_initialized, paper=paper)
     if has_opening_intents(connection, session, plan_id, paper=paper):
         raise PlanningRefused("OPENING_NO_TRADE_REQUIRED", "Resolve opening orders before carrying the shadow state forward")
     if opened is None:
@@ -76,6 +79,9 @@ def resume_no_trade(connection, session: date, previous: date, *, paper_coordina
             raise ValueError("Incompatible preceding plan")
     except ValueError:
         raise PlanningRefused("PRIOR_CLOSE_INVALID", "The preceding plan is not an eligible Alpaca shadow close") from None
+
+    if alpaca_capture_id(frozen) != plan_id:
+        raise PlanningRefused("PRIOR_CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the preceding plan's capture ID")
 
     if paper_coordinator_dsn is not None:
         require_paper_receipt(paper_coordinator_dsn, session, saved, opened, account_id)

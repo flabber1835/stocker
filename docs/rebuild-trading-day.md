@@ -460,8 +460,12 @@ second close.
 ### PAPER no-trade handoff
 
 Use `plan-alpaca-close --paper YYYY-MM-DD [PRIOR_STATE.json]` with
-`STOCKER_PAPER_DSN` and `STOCKER_PAPER_COORDINATOR_DSN`. Use the file only to
-seed an empty journal. Run the existing `paper-approve` and `paper-open`
+`STOCKER_PAPER_DSN` and `STOCKER_PAPER_COORDINATOR_DSN`. Initialize the PAPER
+journal with `init-paper-db`. Its approval schema identifies PAPER mode
+before the first broker account binding. Simulator opening and ordinary
+Alpaca closing commands block against that journal, and PAPER closes require
+the PAPER schema. Use the file only to seed an empty journal.
+Run the existing `paper-approve` and `paper-open`
 commands for the next session and exact plan. When the approved plan calls
 for no trade, `paper-open` verifies the PAPER account with a read-only
 account request. It commits the account binding and the no-trade receipt in
@@ -472,6 +476,8 @@ no-trade handoff.
 
 The next PAPER close uses the attached account and opening receipt. It
 verifies the exact plan and approval in the shared coordinator before
-reading market data. Simulator receipts and PAPER receipts belong to their
-own modes. Carry the frozen shadow state through the existing no-trade
+reading market data. Recompute the preceding capture ID from its stored
+frozen input and require it to match the plan request ID. A mismatched
+snapshot blocks before carry-forward. Simulator receipts and PAPER receipts
+belong to their own modes. Carry the frozen shadow state through the existing no-trade
 rules and reuse the published plan on a matching rerun.

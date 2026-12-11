@@ -56,6 +56,14 @@ def request_id(content: bytes, *, namespace: bytes = b"") -> str:
     return hashlib.sha256(namespace + VERSION.encode() + b"\0" + content).hexdigest()
 
 
+def canonical_json(payload: dict) -> bytes:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def alpaca_capture_id(payload: dict) -> str:
+    return request_id(canonical_json(payload), namespace=b"alpaca-close-capture\0")
+
+
 def load_result(connection, key: str) -> dict | None:
     row = connection.execute(
         f"SELECT result FROM {TABLE} WHERE request_id = %s", (key,),

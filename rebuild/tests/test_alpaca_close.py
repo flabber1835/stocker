@@ -286,6 +286,37 @@ def test_unresolved_order_blocks_carry_forward_even_with_the_correct_no_trade_re
     assert {target for target, _, _ in published(dsn)} == {SESSION, TARGET}
 
 
+def test_paper_journal_blocks_simulator_before_account_binding(capture, monkeypatch, capsys):
+    dsn, path, _, _, market = capture
+    monkeypatch.setenv("STOCKER_PAPER_DSN", dsn)
+    monkeypatch.setenv("STOCKER_PAPER_COORDINATOR_DSN", dsn)
+    assert command(monkeypatch, capsys, path, paper=True, exit_code=1)["reason"] == "PAPER_JOURNAL_NOT_INITIALIZED"
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "init-paper-db"])
+    assert main() == 0
+    assert command(monkeypatch, capsys, path, exit_code=1)["reason"] == "JOURNAL_BOUND_TO_PAPER"
+    market.open.assert_not_called()
+
+    first = command(monkeypatch, capsys, path, paper=True)
+    assert first["plan"]["target_session"] == TARGET and first["plan"]["exits"] == {}
+    simulator = json.loads(run(dsn, "simulate-open", TARGET, exit_code=1).stdout)
+    assert simulator["reason"] == "JOURNAL_BOUND_TO_PAPER"
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT * FROM stocker_rebuild.paper_account").fetchall() == []
+        assert connection.execute("SELECT * FROM stocker_rebuild.open_preflight").fetchall() == []
+
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_RESULT_MISSING"
+    # A pre-existing simulator receipt still cannot be used after initializing PAPER mode.
+    monkeypatch.setenv(PAPER_BINDINGS[2], "c1d88e19-b0a9-4f6e-9836-1643b6f2d21b")
+    with psycopg.connect(dsn) as connection:
+        execution.record_preflight(connection, date.fromisoformat(TARGET), first["request_id"],
+                                   {"status": "no_trade", "target_session": TARGET})
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "JOURNAL_BOUND_TO_PAPER"
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "PAPER_JOURNAL_ACCOUNT_MISMATCH"
+    assert market.open.call_count == 4
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+
+
 def test_paper_carry_forward_requires_the_exact_approved_receipt(capture, disposable_databases, monkeypatch, capsys):
     dsn, path, _, responses, market = capture
     coordinator = disposable_databases()
@@ -348,6 +379,19 @@ def test_paper_carry_forward_requires_the_exact_approved_receipt(capture, dispos
         assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "PAPER_PLAN_APPROVAL_MISMATCH"
         connection.execute(change_plan, (Jsonb(first), plan_id))
 
+        snapshot, = connection.execute("SELECT frozen_input FROM stocker_rebuild.close_runs WHERE request_id = %s",
+                                       (plan_id,)).fetchone()
+        tamper = """
+            UPDATE stocker_rebuild.close_runs
+            SET frozen_input = jsonb_set(frozen_input, '{prior,positions,SPY,review_completed}', 'true')
+            WHERE request_id = %s
+        """
+        connection.execute(tamper, (plan_id,))
+        blocked = command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)
+        assert blocked["reason"] == "PRIOR_CLOSE_FINGERPRINT_MISMATCH"
+        connection.execute("UPDATE stocker_rebuild.close_runs SET frozen_input = %s WHERE request_id = %s",
+                           (Jsonb(snapshot), plan_id))
+
     assert market.open.call_count == 4
     second = command(monkeypatch, capsys, session=TARGET, paper=True)
     assert second["plan"]["target_session"] == "2026-12-01"
@@ -399,9 +443,8 @@ def test_complete_refused_capture_reuses_its_snapshot_and_result(capture, monkey
 def test_concurrent_seeds_for_different_sessions_publish_only_once(capture, monkeypatch):
     dsn, path, prior, _, opener = capture
     monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
-    provider_started, second_at_gate, finish_first = Event(), Event(), Event()
+    provider_started, second_started, finish_first = Event(), Event(), Event()
     respond = opener.open.side_effect
-    bootstrap = postgres.require_empty_planning_journal
 
     def paused_provider(request, *, timeout):
         if not provider_started.is_set():
@@ -409,17 +452,13 @@ def test_concurrent_seeds_for_different_sessions_publish_only_once(capture, monk
             assert finish_first.wait(10)
         return respond(request, timeout=timeout)
 
-    def observe_bootstrap(connection):
-        if connection.info.parameter_status("application_name") == "later_seed":
-            second_at_gate.set()
-        bootstrap(connection)
-
     def close(session, raw, name):
         with psycopg.connect(dsn, application_name=name) as connection:
+            if name == "later_seed":
+                second_started.set()
             return alpaca_close.run_alpaca_close(connection, date.fromisoformat(session), raw)
 
     opener.open.side_effect = paused_provider
-    monkeypatch.setattr(alpaca_close, "require_empty_planning_journal", observe_bootstrap)
     later_seed = json.dumps({**prior, "session": SESSION}).encode()
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(close, SESSION, path.read_bytes(), "first_seed")
@@ -428,7 +467,7 @@ def test_concurrent_seeds_for_different_sessions_publish_only_once(capture, monk
             with psycopg.connect(dsn) as observer, pytest.raises(psycopg.errors.LockNotAvailable):
                 observer.execute("LOCK TABLE stocker_rebuild.close_runs IN ROW EXCLUSIVE MODE NOWAIT")
             second = pool.submit(close, TARGET, later_seed, "later_seed")
-            assert second_at_gate.wait(10)
+            assert second_started.wait(10)
         finally:
             finish_first.set()
         assert first.result(timeout=10)["status"] == "planned"

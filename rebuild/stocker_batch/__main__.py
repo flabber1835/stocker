@@ -90,6 +90,8 @@ def main() -> int:
 
     with psycopg.connect(dsn) as connection:
         if args.command in {"init-db", "init-paper-db"}:
+            if on_paper:
+                connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", execution.ACCOUNT_LOCK)
             initialize(connection)
             execution.initialize(connection)
             if args.command == "init-db":
