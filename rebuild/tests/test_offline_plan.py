@@ -78,20 +78,20 @@ def plan(dsn: str, path: Path, *, blocked: bool = False) -> dict:
     return json.loads(process.stdout)
 
 
-def wait_for_advisory_lock(dsn: str, application_name: str):
+def wait_for_lock(dsn: str, application_name: str, *, lock_type: str = "advisory"):
     deadline = monotonic() + 10
     with psycopg.connect(dsn, autocommit=True) as connection:
         while monotonic() < deadline:
             waiting = connection.execute("""
                 SELECT EXISTS (
                     SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
-                    WHERE application_name = %s AND locktype = 'advisory' AND NOT granted
+                    WHERE application_name = %s AND locktype = %s AND NOT granted
                 )
-            """, (application_name,)).fetchone()[0]
+            """, (application_name, lock_type)).fetchone()[0]
             if waiting:
                 return
             sleep(0.02)
-    pytest.fail(f"{application_name} did not wait for the advisory lock")
+    pytest.fail(f"{application_name} did not wait for a {lock_type} lock")
 
 
 def assert_legacy_numeric(actual, expected):
@@ -216,7 +216,7 @@ def test_parallel_reruns_run_the_strategy_once(database, monkeypatch, isolation)
         try:
             assert started.wait(timeout=10)
             second = pool.submit(close, second_dsn)
-            wait_for_advisory_lock(database, "closing-retry")
+            wait_for_lock(database, "closing-retry")
         finally:
             release.set()
         assert first.result(timeout=15) == second.result(timeout=15)
@@ -305,7 +305,9 @@ def seed_morning(database, exit_shares=Decimal("4.5")):
 
 
 def morning(dsn, session="2026-11-27", *, exit_code=0):
-    return json.loads(run(dsn, "simulate-open", session, exit_code=exit_code).stdout)
+    process = run(dsn, "simulate-open", session, exit_code=exit_code)
+    assert process.stdout.strip(), process.stderr
+    return json.loads(process.stdout)
 
 
 def preflight_results(dsn):
@@ -417,6 +419,30 @@ def test_simulated_exit_uses_a_committed_intent_and_reuses_the_result(database):
         assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(outcome,)]
 
 
+def crash_morning(database, session, submission, *, commit_outcome=True):
+    crash = """
+import os
+import sys
+
+from stocker_batch import execution
+from stocker_batch.__main__ import main
+
+commit_outcome = sys.argv.pop(1) == 'True'
+submission = sys.argv.pop(1)
+submit = getattr(execution, submission)
+
+def crash_during_submission(*args):
+    if commit_outcome:
+        submit(*args)
+    os._exit(97)
+
+setattr(execution, submission, crash_during_submission)
+main()
+"""
+    run(database, str(commit_outcome), submission, "simulate-open", session.isoformat(),
+        exit_code=97, entrypoint=("-c", crash))
+
+
 @pytest.mark.parametrize(
     ("commit_outcome", "holding", "expected_status"),
     [
@@ -431,26 +457,7 @@ def test_morning_recovers_by_original_order_id_after_crash(
     planned = seed_morning(database, exit_shares=Decimal(holding))
     order_id = f"sim-{planned['request_id']}"
     session = date.fromisoformat("2026-11-27")
-    crash = """
-import os
-import sys
-
-from stocker_batch import execution
-from stocker_batch.__main__ import main
-
-commit_outcome = sys.argv.pop(1) == 'True'
-submit = execution.sell_full_position
-
-def crash_during_submission(*args):
-    if commit_outcome:
-        submit(*args)
-    os._exit(97)
-
-execution.sell_full_position = crash_during_submission
-main()
-"""
-    run(database, str(commit_outcome), "simulate-open", session.isoformat(),
-        exit_code=97, entrypoint=("-c", crash))
+    crash_morning(database, session, "sell_full_position", commit_outcome=commit_outcome)
 
     with psycopg.connect(database) as connection:
         pending, = connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchone()
@@ -600,7 +607,7 @@ def test_open_uses_one_execution_writer_across_sessions(database, tmp_path, monk
         try:
             assert submitted.wait(timeout=10)
             later = pool.submit(execution.run_simulated_open, later_dsn, later_session)
-            wait_for_advisory_lock(database, "later-open")
+            wait_for_lock(database, "later-open")
         finally:
             release.set()
         assert first.result(timeout=15)["status"] == later.result(timeout=15)["status"] == "reconciled"
@@ -633,3 +640,185 @@ def test_later_open_waits_for_original_order_to_resolve(database, tmp_path, monk
     assert result["status"] == "reconciled"
     assert result["client_order_id"] == f"sim-{later_plan['request_id']}"
     assert execution.run_simulated_open(database, first_session)["reason"] == "POSITION_MISMATCH"
+
+
+def seed_buy(database, *, cash="150", quote="80"):
+    raw = (FIXTURES / "simulated-buy-plan.json").read_bytes()
+    saved_plan = json.loads(raw)
+    plan_id = postgres.request_id(raw, namespace=b"simulated-buy-fixture\0")
+    session = date.fromisoformat(saved_plan["target_session"])
+    result = {"status": "planned", "request_id": plan_id, "plan": saved_plan}
+    with psycopg.connect(database) as connection:
+        assert postgres.save_result(connection, plan_id, result, target=session, payload=saved_plan) == result
+        connection.execute("INSERT INTO stocker_sim.cash (balance) VALUES (%s)", (Decimal(cash),))
+        if quote is not None:
+            connection.execute("INSERT INTO stocker_sim.quotes VALUES ('CHARLIE', %s)", (Decimal(quote),))
+    return f"sim-{plan_id}", session
+
+
+def buy_state(database):
+    with psycopg.connect(database) as connection:
+        balance, = connection.execute("SELECT balance FROM stocker_sim.cash").fetchone()
+        holdings = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions"))
+        fills = connection.execute("""
+            SELECT client_order_id, security_id, shares, notional, price FROM stocker_sim.fills
+        """).fetchall()
+        return balance, holdings, fills
+
+
+def test_saved_dollar_buy_debits_cash_and_credits_fractional_shares(database):
+    order_id, session = seed_buy(database, cash="100")
+    outcome = morning(database, session.isoformat())
+    assert outcome == {
+        "status": "reconciled", "target_session": session.isoformat(), "client_order_id": order_id,
+        "plan_request_id": order_id.removeprefix("sim-"), "security_id": "CHARLIE", "notional": "100",
+        "filled_notional": "100", "fill_price": "80", "filled_shares": "1.25", "position_shares": "1.25",
+    }
+    assert buy_state(database) == (
+        Decimal(0), {"CHARLIE": Decimal("1.25")},
+        [(order_id, "CHARLIE", Decimal("1.25"), Decimal(100), Decimal(80))],
+    )
+    with psycopg.connect(database) as connection:
+        assert connection.execute("SELECT shares, notional, result FROM stocker_rebuild.open_intents").fetchall() == [
+            (None, Decimal(100), outcome),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("cash", "quote", "reason"),
+    [
+        pytest.param("99.99", "80", "INSUFFICIENT_CASH", id="insufficient-cash"),
+        pytest.param("150", None, "SIMULATED_QUOTE_MISSING", id="missing-quote"),
+        pytest.param("150", "3", "UNREPRESENTABLE_BUY_SHARES", id="unrepresentable-shares"),
+    ],
+)
+def test_dollar_buy_rejections_leave_cash_and_positions_intact(database, cash, quote, reason):
+    order_id, session = seed_buy(database, cash=cash, quote=quote)
+    rejected = morning(database, session.isoformat(), exit_code=1)
+    assert (rejected["status"], rejected["reason"], rejected["client_order_id"]) == ("blocked", reason, order_id)
+    read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert morning(read_only, session.isoformat(), exit_code=1) == rejected
+    assert buy_state(database) == (Decimal(cash), {}, [])
+    with psycopg.connect(database) as connection:
+        assert connection.execute("""
+            SELECT client_order_id, security_id, notional, reason FROM stocker_sim.rejections
+        """).fetchall() == [(order_id, "CHARLIE", Decimal(100), reason)]
+
+
+def test_dollar_buy_recovers_original_fill_without_submitting_again(database, monkeypatch):
+    order_id, session = seed_buy(database)
+    crash_morning(database, session, "buy_by_notional")
+    committed = (
+        Decimal(50), {"CHARLIE": Decimal("1.25")},
+        [(order_id, "CHARLIE", Decimal("1.25"), Decimal(100), Decimal(80))],
+    )
+    assert buy_state(database) == committed
+    with psycopg.connect(database) as connection:
+        assert connection.execute("""
+            SELECT client_order_id, shares, notional, result->>'status' FROM stocker_rebuild.open_intents
+        """).fetchall() == [(order_id, None, Decimal(100), "unknown")]
+
+    lookup = Mock(wraps=execution.find_outcome)
+    submit = Mock(side_effect=AssertionError("Recovery tried to submit an order"))
+    monkeypatch.setattr(execution, "find_outcome", lookup)
+    monkeypatch.setattr(execution, "buy_by_notional", submit)
+    monkeypatch.setattr(execution, "sell_full_position", submit)
+    recovered = execution.run_simulated_open(database, session)
+    assert recovered["status"] == "reconciled"
+    assert recovered["client_order_id"] == order_id
+    assert recovered["filled_shares"] == "1.25"
+    assert lookup.call_args.args[1] == order_id
+    read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert execution.run_simulated_open(read_only, session) == recovered
+    lookup.assert_called_once()
+    submit.assert_not_called()
+    assert buy_state(database) == committed
+
+
+@pytest.mark.parametrize(
+    ("cash", "reason"),
+    [pytest.param("150", None, id="after-fill"), pytest.param("99.99", "INSUFFICIENT_CASH", id="after-rejection")],
+)
+def test_duplicate_dollar_buy_preserves_the_first_outcome(database, cash, reason):
+    order_id, session = seed_buy(database, cash=cash)
+    crash_morning(database, session, "buy_by_notional")
+    with psycopg.connect(database) as connection:
+        first = simulator.find_outcome(connection, order_id)
+        assert first is not None and first.rejection == reason
+        if reason:
+            connection.execute("UPDATE stocker_sim.cash SET balance = 150")
+
+    before = buy_state(database)
+    with psycopg.connect(database) as connection:
+        simulator.buy_by_notional(connection, order_id, "CHARLIE", Decimal(100))
+        assert simulator.find_outcome(connection, order_id) == first
+    assert buy_state(database) == before
+
+    outcome = morning(database, session.isoformat(), exit_code=int(reason is not None))
+    assert outcome["client_order_id"] == order_id
+    if reason:
+        assert outcome["status"] == "blocked" and outcome["reason"] == reason
+    else:
+        assert outcome["status"] == "reconciled" and outcome["filled_shares"] == "1.25"
+
+
+def test_concurrent_duplicate_dollar_buy_keeps_one_outcome(database):
+    order_id, _ = seed_buy(database)
+    duplicate_dsn = make_conninfo(
+        database, application_name="duplicate-buy", options="-c default_transaction_isolation=serializable",
+    )
+
+    def duplicate_buy():
+        with psycopg.connect(duplicate_dsn) as connection:
+            simulator.buy_by_notional(connection, order_id, "CHARLIE", Decimal(100))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with psycopg.connect(database) as connection, connection.transaction():
+            simulator.buy_by_notional(connection, order_id, "CHARLIE", Decimal(100))
+            first = simulator.find_outcome(connection, order_id)
+            assert first is not None and first.rejection is None
+            duplicate = pool.submit(duplicate_buy)
+            wait_for_lock(database, "duplicate-buy", lock_type="transactionid")
+        duplicate.result(timeout=15)
+
+    with psycopg.connect(database) as connection:
+        assert simulator.find_outcome(connection, order_id) == first
+    assert buy_state(database) == (
+        Decimal(50), {"CHARLIE": Decimal("1.25")},
+        [(order_id, "CHARLIE", Decimal("1.25"), Decimal(100), Decimal(80))],
+    )
+
+
+def test_dollar_buy_rolls_back_cash_and_shares_when_the_fill_cannot_commit(database):
+    order_id, session = seed_buy(database)
+    with psycopg.connect(database) as connection:
+        connection.execute("ALTER TABLE stocker_sim.fills ADD CHECK (notional IS NULL)")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        execution.run_simulated_open(database, session)
+    assert buy_state(database) == (Decimal(150), {}, [])
+    with psycopg.connect(database) as connection:
+        assert connection.execute(
+            "SELECT 1 FROM stocker_sim.order_ids WHERE client_order_id = %s", (order_id,),
+        ).fetchone() is None
+    assert morning(database, session.isoformat(), exit_code=1)["status"] == "unknown"
+
+
+def test_initialization_preserves_a_saved_share_only_fill(database):
+    planned = seed_morning(database)
+    session = date.fromisoformat(planned["plan"]["target_session"])
+    order_id = f"sim-{planned['request_id']}"
+    crash_morning(database, session, "sell_full_position")
+    with psycopg.connect(database) as connection:
+        connection.execute("""
+            ALTER TABLE stocker_rebuild.open_intents DROP COLUMN notional, ALTER COLUMN shares SET NOT NULL;
+            ALTER TABLE stocker_sim.fills DROP COLUMN notional, DROP COLUMN price;
+            ALTER TABLE stocker_sim.rejections
+                DROP COLUMN notional, DROP COLUMN reason, ALTER COLUMN shares SET NOT NULL;
+            DROP TABLE stocker_sim.cash, stocker_sim.quotes, stocker_sim.order_ids;
+        """)
+    run(database, "init-db")
+    with psycopg.connect(database) as connection:
+        simulator.sell_full_position(connection, order_id, "ALPHA", Decimal("4.5"))
+    outcome = morning(database, session.isoformat())
+    assert outcome["status"] == "reconciled" and outcome["filled_shares"] == "4.5"
+    assert outcome["client_order_id"] == order_id

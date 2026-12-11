@@ -72,7 +72,7 @@ Document exact open/close cutoffs, tolerances and follow-up deadlines with the
 increment that needs them. Each increment adds regression tests alongside the
 behavior it delivers.
 
-## Simulated morning exit
+## Simulated morning orders
 
 The first morning job reads one committed single-exit plan for an explicitly
 selected session. One disposable PostgreSQL database represents one simulated
@@ -94,7 +94,7 @@ a retryable block with that order ID. Reuse an identical block on rerun. When
 evidence resolves the outstanding intent, the requested plan can proceed.
 
 Persist the order intent, exact share quantity and stable client order ID
-before submitting. The intent remains unique per plan and client order ID.
+before submitting a sell. The intent remains unique per plan and client order ID.
 The simulator commits the full fill and position update together in a separate
 transaction. It checks the current share balance against the planned full exit
 at that boundary. A mismatch commits rejection evidence under the original
@@ -110,6 +110,11 @@ recovery path never submits an order. New submissions use the same evidence
 check after the simulator commits, and a concurrent recovery returns the
 result recorded by the first worker to settle the intent.
 
+The simulator reserves the client order ID in the same transaction that writes
+its fill or rejection. A repeated buy or sell delivery keeps the first committed
+outcome and leaves cash and positions untouched, even if the quote or available
+cash has changed. On initialization, existing receipts reserve their IDs too.
+
 Run `python -B -m stocker_batch init-db` to add the journal and simulator
 tables to the planning database, including when upgrading an existing simulator
 database. The test runs
@@ -119,6 +124,30 @@ committed intent before accepting the sell, that the other holding is still
 present and that a second invocation makes no writes. Also stop the worker
 after the fill commits and before the outcome is saved. Verify that recovery
 looks up the original ID once and makes zero submission calls.
+
+### Dollar-denominated buy fixture
+
+The simulator also accepts one saved purchase for the selected session. The
+fixture's `buys` map binds a security ID to a positive dollar amount written as
+a decimal string. Existing exit-only plans may omit `buys`. Each plan in this
+slice contains at most one order. The fixture supplies a $100 buy independently
+of portfolio sizing and seeds the simulator's cash and $80 quote independently
+of the plan.
+
+Journal the buy's notional and original client order ID before submission. The
+simulator checks available cash where it debits the account. It commits the
+debit, 1.25-share credit and fill evidence together at the fixture price. A
+missing quote, insufficient cash or a quotient that cannot be represented
+exactly to nine share decimal places records a rejection without moving cash or
+shares. The simulated account cannot borrow cash. The existing full-exit
+fixture uses share-only sell settlement.
+
+Use the same account lock, journal and outcome lookup for buys and sells. A buy
+recovery checks the original ID, security, requested dollars and fill evidence
+before recording the outcome. A crash before evidence exists leaves the intent
+UNKNOWN. A rerun after the broker commits the fill reconciles without submitting
+an order. `init-db` adds the cash and quote tables and the notional fields to an
+existing simulator database. Saved share-only orders remain readable.
 
 ## Offline held-position replay
 
