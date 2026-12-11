@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from decimal import Decimal
 from io import BytesIO
 import json
 import sys
@@ -11,9 +12,11 @@ import psycopg
 from psycopg.conninfo import make_conninfo
 import pytest
 
-from stocker_batch import alpaca_close, alpaca_data, postgres
+from stocker_batch import alpaca_close, alpaca_data, execution, postgres, simulator
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
+
+from cli_helpers import crash_morning
 
 SESSION = "2026-11-27"
 TARGET = "2026-11-30"
@@ -120,6 +123,73 @@ def test_real_close_freezes_inputs_and_reuses_the_original(capture, monkeypatch,
     assert command(monkeypatch, capsys, path, exit_code=1)["reason"] == "SESSION_ALREADY_PLANNED"
     assert opener.open.call_count == 4
     assert published(dsn) == [(TARGET, expected, result)]
+
+
+def test_real_close_plan_survives_an_opening_worker_crash(capture, monkeypatch, capsys):
+    dsn, path, prior, _, opener = capture
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    path.write_text(json.dumps(prior))
+
+    with psycopg.connect(dsn) as connection:
+        execution.initialize(connection)
+        simulator.initialize(connection)
+        connection.execute("INSERT INTO stocker_sim.positions VALUES ('SPY', 0.5), ('QQQ', 0.5)")
+        connection.execute("INSERT INTO stocker_sim.quotes VALUES ('SPY', 701.20)")
+        connection.execute("INSERT INTO stocker_sim.cash (balance) VALUES (800)")
+
+    planned = command(monkeypatch, capsys, path)
+    assert planned["plan"]["target_session"] == TARGET
+    assert planned["plan"]["exits"] == {"SPY": "0.5"}
+    assert opener.open.call_count == 4
+    saved_close = published(dsn)
+    assert len(saved_close) == 1 and saved_close[0][2] == planned
+
+    plan_id = planned["request_id"]
+    order_id = f"sim-{plan_id}"
+    crash_morning(dsn, date.fromisoformat(TARGET), "sell_full_position")
+    fills = "SELECT client_order_id, security_id, shares, proceeds FROM stocker_sim.fills"
+    expected_fill = [(order_id, "SPY", Decimal("0.5"), Decimal("350.60"))]
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("""
+            SELECT plan_request_id, client_order_id, result->>'status' FROM stocker_rebuild.open_intents
+        """).fetchall() == [(plan_id, order_id, "unknown")]
+        assert connection.execute(fills).fetchall() == expected_fill
+
+    opener.open.side_effect = AssertionError("Close rerun requested Alpaca data")
+    monkeypatch.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("Close rerun recalculated the plan")))
+    assert command(monkeypatch, capsys, path) == planned
+    assert opener.open.call_count == 4
+
+    lookup = Mock(wraps=execution.find_outcome)
+    submit = Mock(side_effect=AssertionError("Restarted simulator submitted an order"))
+    monkeypatch.setattr(execution, "find_outcome", lookup)
+    monkeypatch.setattr(execution, "sell_full_position", submit)
+    monkeypatch.setattr(execution, "buy_by_notional", submit)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "simulate-open", TARGET])
+    assert main() == 0
+    recovered = json.loads(capsys.readouterr().out)
+    assert recovered == {
+        "status": "reconciled", "target_session": TARGET, "plan_request_id": plan_id,
+        "client_order_id": order_id, "security_id": "SPY", "shares": "0.5", "filled_shares": "0.5",
+        "remaining_shares": "0", "filled_proceeds": "350.6",
+    }
+
+    monkeypatch.setenv("STOCKER_PLANNING_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == recovered
+    lookup.assert_called_once()
+    assert lookup.call_args.args[1] == order_id
+    submit.assert_not_called()
+
+    assert published(dsn) == saved_close
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute(fills).fetchall() == expected_fill
+        assert connection.execute("SELECT client_order_id FROM stocker_sim.order_ids").fetchall() == [(order_id,)]
+        assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(recovered,)]
+        assert dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions")) == {
+            "SPY": Decimal(0), "QQQ": Decimal("0.5"),
+        }
+        assert connection.execute("SELECT balance FROM stocker_sim.cash").fetchall() == [(Decimal("1150.60"),)]
 
 
 @pytest.mark.parametrize(("initiator", "target"), [("SPY", ""), ("OTHER", "QQQ")])

@@ -406,3 +406,20 @@ a conflict. Commit the actual snapshot together with the plan under its
 content fingerprint. Blocked acquisitions keep a reason and can be retried
 when the data is complete. This qualification uses GET requests to the
 Alpaca market-data and PAPER announcements endpoints.
+
+## Close-to-open simulator qualification
+
+Run `plan-alpaca-close` with a settled test portfolio and a completed session
+whose SIP close triggers one fractional exit. Seed the simulator's positions,
+cash and opening quote independently. Run `simulate-open` for the next XNYS
+session using the same database. The simulator consumes the saved plan by
+session and journals the exact exit quantity and plan identity.
+
+Stop the opening worker after the simulator commits the fill and before the
+intent is reconciled. Repeating the close returns the original plan without
+Alpaca requests. The restarted opening worker looks up the original client
+order ID once and settles the intent without a submission. Verify one fill,
+one cash credit, a zero sold position and an unchanged retained holding.
+A settled rerun returns the stored outcome without another lookup or write.
+CI uses fixed Alpaca responses. The read-only Alpaca qualification uses real
+closing prices with test holdings and a simulated opening quote.
