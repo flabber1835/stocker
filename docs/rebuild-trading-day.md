@@ -404,8 +404,14 @@ published input and starting state return the saved plan before making any
 market-data request. A different request for the same target session returns
 a conflict. Commit the actual snapshot together with the plan under its
 content fingerprint. Blocked acquisitions keep a reason and can be retried
-when the data is complete. This qualification uses GET requests to the
-Alpaca market-data and PAPER announcements endpoints.
+when the data is complete. When the planner refuses a fully validated capture,
+save its frozen input and blocked result in one transaction. Key the lookup by
+closing session, starting state, predecessor and planner version. An identical
+retry returns the stored refusal before acquiring data or running the planner.
+A refusal leaves the target session without an executable plan. Run `init-db`
+when upgrading an existing planning database to create the rejection journal.
+This qualification uses GET requests to the Alpaca market-data and PAPER
+announcements endpoints.
 
 ## Close-to-open simulator qualification
 
@@ -423,3 +429,30 @@ one cash credit, a zero sold position and an unchanged retained holding.
 A settled rerun returns the stored outcome without another lookup or write.
 CI uses fixed Alpaca responses. The read-only Alpaca qualification uses real
 closing prices with test holdings and a simulated opening quote.
+
+## Carry the shadow portfolio through a no-trade session
+
+Bootstrap with `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` in a planning
+journal with no published close plans. Serialize the bootstrap check with
+close-plan writes. An exact rerun of a saved seed returns the original plan.
+On the next exchange session, run `simulate-open` for the saved plan, then use
+`plan-alpaca-close YYYY-MM-DD` after that session closes. The date-only form
+reads the immediately preceding qualified Alpaca close and the simulator's
+`no_trade` receipt for its exact plan and opening session. It blocks before
+any market-data request when the predecessor or receipt is missing, the
+opening performed or attempted an order for the plan, or a simulator order
+through that session is unresolved. The closing transaction shares the
+simulator's account lock during this check and publication.
+
+Advance from the committed shadow holdings, cash, price peaks and holding
+ages. Preserve the prior review flags and full-risk controller mode. Update
+the high-water NAV with the greater of the previous high-water NAV and the
+last marked shadow NAV. Retain the full precision of fractional shares times
+prices. Opening evidence gates the handoff and supplies no portfolio values.
+
+Store the preceding plan ID in the new frozen input and include it in the
+request fingerprint. A matching rerun returns the committed result before
+fetching market data or calculating a plan. A different published input
+continues to be a session conflict. CI runs two consecutive exchange sessions
+with fixed Alpaca responses and verifies that the opening journal gates the
+second close.
