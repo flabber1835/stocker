@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, save_intent
+from .paper_coordination import CoordinationUnavailable, SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     lookup_order, past_deadline, require_trading_enabled, run_paper_order,
@@ -31,6 +32,12 @@ class PaperExit:
     broker_key: str
     position_mismatch: str = "PAPER_POSITION_DIFFERS_FROM_BUY"
     bind_account: bool = False
+    claims: SubmissionClaims | None = None
+
+
+def exit_order_id(plan: PaperExit, previous_id: str | None) -> str:
+    key = f"paper-exit-v1:{previous_id}" if previous_id else plan.broker_key
+    return f"paper-{sha256(key.encode()).hexdigest()[:40]}"
 
 
 def position_shares(client: PaperClient, symbol: str) -> Decimal:
@@ -87,8 +94,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     day = session.isoformat()
     symbol = plan.symbol
     blocked = {"target_session": day, "status": "blocked"}
-    sell_key = f"paper-exit-v1:{resume_after}" if resume_after else plan.broker_key
-    order_id = unsent["client_order_id"] if unsent is not None else f"paper-{sha256(sell_key.encode()).hexdigest()[:40]}"
+    order_id = exit_order_id(plan, resume_after)
     outstanding = connection.execute(f"""
         SELECT client_order_id FROM {INTENTS}
         WHERE result->>'status' = 'unknown' AND client_order_id <> %s
@@ -122,6 +128,8 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
                   "client_order_id": order_id, "shares": decimal_text(shares)}
         if resume_after:
             intent["previous_client_order_id"] = resume_after
+        if plan.claims is not None:
+            intent["plan_approval_id"] = plan.claims.approval_id
         with connection.transaction() if plan.bind_account else nullcontext():
             if plan.bind_account:
                 connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
@@ -134,8 +142,19 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         """, (Jsonb(pending), order_id, Jsonb(unsent)))
         if updated.rowcount != 1:
             raise RuntimeError("The unsent exit changed before retry")
+    deadline_blocked = {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
     if past_deadline(deadline):
-        return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
+        return finish(connection, deadline_blocked)
+    if plan.claims is not None:
+        try:
+            owner = plan.claims.claim(order_id)
+            if owner is None:
+                return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
+            if past_deadline(deadline):
+                plan.claims.release_unsent(order_id, owner)
+                return finish(connection, deadline_blocked)
+        except CoordinationUnavailable:
+            return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
     return settle(connection, client, pending, submit=True)
 
 
@@ -158,12 +177,25 @@ def sell_once(connection, client: PaperClient, session: date, symbol: str, *, re
     return execute_exit(connection, client, session, plan, resume_after=resume_after)
 
 
+def confirmed_remainder(prior: dict, plan: PaperExit) -> Decimal | None:
+    if (prior["status"] not in {"partial", "blocked"} or not prior.get("broker_order_id")
+            or prior.get("broker_status") not in TERMINAL_WITHOUT_FULL_FILL
+            or (plan.claims is not None and prior.get("plan_approval_id") != plan.claims.approval_id)):
+        return None
+    expected = Decimal(prior["shares"]) - Decimal(prior.get("filled_shares", "0"))
+    if expected <= 0 or ("remaining_shares" in prior and Decimal(prior["remaining_shares"]) != expected):
+        return None
+    return expected
+
+
 def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit,
                  *, resume_after: str | None = None) -> dict:
     blocked = {"target_session": session.isoformat(), "status": "blocked"}
+    prior = None
     if resume_after is None:
         tails = connection.execute(f"""
-            SELECT exit.result FROM {INTENTS} AS exit
+            SELECT exit.result, prior.result FROM {INTENTS} AS exit
+            LEFT JOIN {INTENTS} AS prior ON prior.client_order_id = exit.previous_order_id
             WHERE exit.plan_request_id = %s AND exit.kind = 'paper_exit' AND NOT EXISTS (
                 SELECT 1 FROM {INTENTS} AS successor WHERE successor.plan_request_id = exit.plan_request_id
                     AND successor.kind = 'paper_exit' AND successor.previous_order_id = exit.client_order_id
@@ -171,8 +203,7 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
         """, (plan.plan_request_id,)).fetchall()
         if len(tails) > 1:
             return {**blocked, "reason": "PAPER_SELL_JOURNAL_AMBIGUOUS"}
-        existing = tails[0][0] if tails else None
-        expected = plan.shares
+        existing, prior = tails[0] if tails else (None, None)
     else:
         links = connection.execute(f"""
             SELECT prior.result, successor.result FROM {INTENTS} AS prior
@@ -183,19 +214,24 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
         if links is None:
             return {**blocked, "reason": "PAPER_SELL_PREDECESSOR_MISSING"}
         prior, existing = links
-        expected = Decimal(prior["shares"]) - Decimal(prior.get("filled_shares", "0"))
-        if (prior["status"] not in {"partial", "blocked"} or not prior.get("broker_order_id")
-                or prior.get("broker_status") not in TERMINAL_WITHOUT_FULL_FILL or expected <= 0
-                or ("remaining_shares" in prior and Decimal(prior["remaining_shares"]) != expected)):
+    if prior is not None:
+        resume_after = prior["client_order_id"]
+        expected = confirmed_remainder(prior, plan)
+        if expected is None:
             return {**blocked, "reason": "PAPER_SELL_REMAINDER_UNCONFIRMED"}
+    else:
+        expected = plan.shares
 
     if existing is not None:
+        if plan.claims is not None and (existing.get("plan_approval_id") != plan.claims.approval_id
+                or existing["client_order_id"] != exit_order_id(plan, resume_after)
+                or existing["security_id"] != plan.symbol or Decimal(existing["shares"]) != expected):
+            return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         if existing["status"] == "unknown":
             return settle(connection, client, existing)
         if (existing["status"] == "blocked" and existing["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
                 and "broker_order_id" not in existing):
-            return submit_exit(connection, client, session, plan, Decimal(existing["shares"]),
-                               resume_after=existing.get("previous_client_order_id"), unsent=existing)
+            return submit_exit(connection, client, session, plan, expected, resume_after=resume_after, unsent=existing)
         return existing
     return submit_exit(connection, client, session, plan, expected, resume_after=resume_after)
 
