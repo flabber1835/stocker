@@ -80,7 +80,10 @@ account. The broker fixture seeds its own share balances independently of the
 plan. Use the recorded plan's 4.5-share exit and retain the other holding.
 
 A missing plan records a blocked outcome for the requested session. An
-unsupported plan records its blocked outcome against that plan's identity.
+unsupported or malformed plan records its blocked outcome against that plan's
+identity. At the opening boundary, require a published plan with a valid
+session, order maps and positive decimal sizes. Verify that its target session
+matches the journal session before recording an order intent.
 Keep these outcomes and successful no-trade outcomes in the opening journal
 even when no intent exists.
 Retries return the saved outcome for the same session and plan identity.
@@ -88,18 +91,25 @@ A plan that arrives after a missing-plan outcome gets its own execution claim.
 
 Each simulator database represents one account. Hold its PostgreSQL session
 lock across the opening job, including the separate intent and simulator
-transactions. Before claiming a new order, resolve other UNKNOWN intents by
-their original client order IDs. If evidence leaves any intent UNKNOWN, record
-a retryable block with that order ID. Reuse an identical block on rerun. When
-evidence resolves the outstanding intent, the requested plan can proceed.
+transactions. On a new or quiet session, including one with no plan or no
+orders, make one pass over UNKNOWN intents by original client order ID. If an
+intent from an earlier replay session has no receipt, the simulator may close
+it as expired only by reserving its ID and saving a rejection atomically. This
+prevents a late delivery from executing that ID. A competing reservation or
+inconsistent evidence leaves the outcome UNKNOWN. A same-session rerun keeps
+an unresolved intent for later reconciliation. A new order with another
+UNKNOWN intent records a retryable block against that ID and reuses an identical
+block on rerun. This expiry rule relies on the simulator's database ownership
+and requires separate broker evidence before use with Alpaca.
 
 Persist the order intent, exact share quantity and stable client order ID
 before submitting a sell. The intent remains unique per plan and client order ID.
-The simulator commits the full fill and position update together in a separate
-transaction. It checks the current share balance against the planned full exit
-at that boundary. A mismatch commits rejection evidence under the original
-order ID and leaves the balances intact. Complete the intent after reading the
-matching rejection or verifying the matching fill and a zero position.
+The simulator commits the full fill, position update and cash credit together
+in a separate transaction. It uses the stored quote and exact share quantity
+to calculate proceeds. A missing quote or position mismatch commits rejection
+evidence under the original order ID and leaves the balances intact. Complete
+the intent after reading the matching rejection or verifying the matching fill
+and a zero position. Previously saved share-only sell receipts remain readable.
 
 Reruns of a settled intent return its saved result. For an UNKNOWN intent,
 look up the simulator outcome and any remaining position together by the
@@ -139,15 +149,15 @@ simulator checks available cash where it debits the account. It commits the
 debit, 1.25-share credit and fill evidence together at the fixture price. A
 missing quote, insufficient cash or a quotient that cannot be represented
 exactly to nine share decimal places records a rejection without moving cash or
-shares. The simulated account cannot borrow cash. The existing full-exit
-fixture uses share-only sell settlement.
+shares. The simulated account cannot borrow cash. A buy, full sell and later
+buy can share the account's proceeds across replay sessions.
 
 Use the same account lock, journal and outcome lookup for buys and sells. A buy
 recovery checks the original ID, security, requested dollars and fill evidence
-before recording the outcome. A crash before evidence exists leaves the intent
-UNKNOWN. A rerun after the broker commits the fill reconciles without submitting
-an order. `init-db` adds the cash and quote tables and the notional fields to an
-existing simulator database. Saved share-only orders remain readable.
+before recording the outcome. A same-session rerun after a crash before
+evidence exists leaves the intent UNKNOWN. A rerun after the broker commits the
+fill reconciles without submitting an order. `init-db` also upgrades existing
+simulator databases to store the proceeds from newly executed sells.
 
 ## Offline held-position replay
 
@@ -187,9 +197,10 @@ Identical requests reuse the stored result. For a new fingerprint, use a
 transaction lock and recheck the result after acquiring it. Closing commands
 use Read Committed for their own transaction so the recheck sees the winner's
 committed result, including when the database defaults to a stronger isolation
-level. This setting applies only to the closing transaction. This gives one
-worker the strategy calculation for that input. A different request for a session
-with a published plan records a conflict until a supersession policy is
+level. This setting applies only to the closing transaction. Once the input
+schema and adjacent exchange sessions validate, lock the target session and
+check for a published plan before running the strategy. A different request
+for a published session records a conflict until a supersession policy is
 implemented. Invalid inputs are recorded with the fingerprint and a reason.
 They publish no plan.
 
@@ -205,7 +216,8 @@ New runtime and CI imports are confined to the rebuild package and ordinary
 dependencies.
 
 Require the GitHub Actions `offline-planning` status check for pull requests
-into `rebuild` through a repository ruleset.
+into `rebuild` through a repository ruleset. Use the pinned Python patch and
+dependency versions in the rebuild workflow.
 
 
 To run the first checks, install `rebuild/requirements.txt` in a Python 3.12

@@ -8,9 +8,10 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from .planning import CloseInput, PlanningRefused, VERSION, plan_close
+from .planning import CloseInput, PlanningRefused, VERSION, next_trading_session, plan_close
 
 TABLE = "stocker_rebuild.close_runs"
+CLOSE_SESSION_LOCK = 0x5354434C
 
 
 def initialize(connection) -> None:
@@ -102,6 +103,10 @@ def record_unavailable_snapshot(connection, path_key: bytes, *, missing: bool) -
         return stored if stored is not None else block(connection, key, reason, detail)
 
 
+def session_conflict(connection, key: str, session) -> dict:
+    return block(connection, key, "SESSION_ALREADY_PLANNED", f"A different plan already exists for {session}")
+
+
 def run_close(connection, raw: bytes) -> dict:
     with read_committed_transaction(connection):
         try:
@@ -120,16 +125,28 @@ def run_close(connection, raw: bytes) -> dict:
             return stored
 
         try:
-            plan = plan_close(CloseInput.model_validate(payload))
+            inputs = CloseInput.model_validate(payload)
+            session = next_trading_session(inputs)
         except ValidationError as error:
             detail = repr([item["loc"] for item in error.errors(include_input=False)])
             return block(connection, key, "INVALID_INPUT", f"Check fields: {detail}")
         except PlanningRefused as error:
             return block(connection, key, error.reason, str(error))
 
+        connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", (CLOSE_SESSION_LOCK, session.toordinal()))
+        published = connection.execute(
+            f"SELECT 1 FROM {TABLE} WHERE target_session = %s", (session,),
+        ).fetchone()
+        if published is not None:
+            return session_conflict(connection, key, session)
+
+        try:
+            plan = plan_close(inputs, target_session=session)
+        except PlanningRefused as error:
+            return block(connection, key, error.reason, str(error))
+
         result = {"status": "planned", "request_id": key, "planner_version": VERSION, "plan": plan}
-        saved = save_result(connection, key, result, target=plan["target_session"], payload=payload)
+        saved = save_result(connection, key, result, target=session, payload=payload)
         if saved is not None:
             return saved
-        return block(connection, key, "SESSION_ALREADY_PLANNED",
-                     f"A different plan already exists for {plan['target_session']}")
+        return session_conflict(connection, key, session)

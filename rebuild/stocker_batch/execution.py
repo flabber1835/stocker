@@ -6,18 +6,23 @@ from fractions import Fraction
 
 import psycopg
 from psycopg.types.json import Jsonb
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
-from .planning import Positive, decimal_text
+from .planning import Positive, SecurityID, Session, decimal_text
 from .postgres import TABLE as PLANS
 from .postgres import add_notional_size
-from .simulator import buy_by_notional, find_outcome, sell_full_position
+from .simulator import buy_by_notional, expire_unsubmitted_order, find_outcome, sell_full_position
 
 INTENTS = "stocker_rebuild.open_intents"
 PREFLIGHT = "stocker_rebuild.open_preflight"
 ACCOUNT_LOCK = (1398033227, 1)  # One simulated account per database.
 ORDER_PENDING = "OUTSTANDING_ORDER_UNKNOWN"
-BUY_NOTIONAL = TypeAdapter(Positive)
+
+
+class OpeningPlan(BaseModel):
+    target_session: Session
+    exits: dict[SecurityID, Positive]
+    buys: dict[SecurityID, Positive] = Field(default_factory=dict)
 
 
 def initialize(connection) -> None:
@@ -31,6 +36,10 @@ def initialize(connection) -> None:
         )
     """)
     add_notional_size(connection, INTENTS)
+    connection.execute(f"""
+        CREATE INDEX IF NOT EXISTS open_unknown_intents ON {INTENTS} ((result->>'target_session'), client_order_id)
+            WHERE result->>'status' = 'unknown'
+    """)
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {PREFLIGHT} (
             target_session date NOT NULL,
@@ -62,18 +71,23 @@ def finish(connection, result: dict) -> dict:
     return row[0]
 
 
-def reconcile(connection, pending: dict) -> dict:
+def reconcile(connection, pending: dict, *, expire_if_absent: bool = False) -> dict:
     if pending["status"] != "unknown":
         return pending
 
-    evidence = find_outcome(connection, pending["client_order_id"])
-    if evidence is None or evidence.security_id != pending["security_id"]:
-        return pending
-
+    order_id = pending["client_order_id"]
+    security_id = pending["security_id"]
     notional = Decimal(pending["notional"]) if "notional" in pending else None
+    expected_shares = Decimal(pending["shares"]) if notional is None else None
+    evidence = find_outcome(connection, order_id)
+    if evidence is None and expire_if_absent:
+        evidence = expire_unsubmitted_order(connection, order_id, security_id, shares=expected_shares,
+                                            notional=notional)
+    if evidence is None or evidence.security_id != security_id:
+        return pending
     if evidence.notional != notional:
         return pending
-    if notional is None and evidence.shares != Decimal(pending["shares"]):
+    if notional is None and evidence.shares != expected_shares:
         return pending
     if evidence.rejection is not None:
         return finish(connection, {**pending, "status": "blocked", "reason": evidence.rejection})
@@ -83,6 +97,8 @@ def reconcile(connection, pending: dict) -> dict:
         if position != 0:
             return pending
         settlement = {"remaining_shares": decimal_text(position)}
+        if evidence.proceeds is not None:
+            settlement["filled_proceeds"] = decimal_text(evidence.proceeds)
     else:
         price = evidence.price
         if (shares is None or price is None or position is None or position < shares
@@ -96,12 +112,26 @@ def reconcile(connection, pending: dict) -> dict:
     return finish(connection, result)
 
 
+def reconcile_outstanding(connection, session: date) -> dict | None:
+    intents = connection.execute(
+        f"""SELECT result FROM {INTENTS} WHERE result->>'status' = 'unknown'
+            ORDER BY result->>'target_session', client_order_id""",
+    )
+    unresolved = None
+    for (intent,) in intents:
+        earlier = date.fromisoformat(intent["target_session"]) < session
+        result = reconcile(connection, intent, expire_if_absent=earlier)
+        if result["status"] == "unknown" and unresolved is None:
+            unresolved = result
+    return unresolved
+
+
 def run_simulated_open(dsn: str, session: date) -> dict:
     with psycopg.connect(dsn, autocommit=True) as connection:
         # A session lock spans both commits and is released when the worker disconnects.
         connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
-        plan_id, plan, previous = connection.execute(
-            f"""SELECT planned.request_id, planned.result->'plan',
+        plan_id, plan_status, plan, previous = connection.execute(
+            f"""SELECT planned.request_id, planned.result->>'status', planned.result->'plan',
                        COALESCE(intent.result, preflight.result)
                 FROM (VALUES (%s::date)) AS requested(target_session)
                 LEFT JOIN {PLANS} AS planned USING (target_session)
@@ -111,43 +141,43 @@ def run_simulated_open(dsn: str, session: date) -> dict:
                  AND preflight.plan_request_id IS NOT DISTINCT FROM planned.request_id""",
             (session,),
         ).fetchone()
-        if previous is not None and previous.get("reason") != ORDER_PENDING:
+        if previous is not None and "client_order_id" in previous:
             return reconcile(connection, previous)
+        outstanding = reconcile_outstanding(connection, session)
+        if previous is not None and (
+            previous.get("reason") != ORDER_PENDING
+            or (outstanding is not None and previous["outstanding_client_order_id"] == outstanding["client_order_id"])
+        ):
+            return previous
+
         day = {"target_session": session.isoformat()}
         if plan_id is None:
             return record_preflight(connection, session, None,
                                     {**day, "status": "blocked", "reason": "NO_SAVED_PLAN"})
-        exits = plan["exits"]
-        buys = plan.get("buys", {})
+        try:
+            saved = OpeningPlan.model_validate(plan if plan_status == "planned" else None)
+        except ValidationError:
+            return record_preflight(connection, session, plan_id,
+                                    {**day, "status": "blocked", "reason": "INVALID_SAVED_PLAN"})
+        if saved.target_session != session:
+            return record_preflight(connection, session, plan_id,
+                                    {**day, "status": "blocked", "reason": "PLAN_SESSION_MISMATCH"})
+
+        exits, buys = saved.exits, saved.buys
         if not exits and not buys:
             return record_preflight(connection, session, plan_id, {**day, "status": "no_trade"})
         if len(exits) + len(buys) != 1:
             reason = "EXPECTED_SINGLE_ORDER" if buys else "EXPECTED_SINGLE_EXIT"
             return record_preflight(connection, session, plan_id, {**day, "status": "blocked", "reason": reason})
 
-        outstanding = connection.execute(
-            f"""SELECT result FROM {INTENTS} WHERE result->>'status' = 'unknown'
-                ORDER BY result->>'target_session', client_order_id""",
-        )
-        for (intent,) in outstanding:
-            if reconcile(connection, intent)["status"] == "unknown":
-                blocked = {**day, "status": "blocked", "reason": ORDER_PENDING,
-                           "outstanding_client_order_id": intent["client_order_id"]}
-                return previous if previous == blocked else record_preflight(connection, session, plan_id, blocked)
+        if outstanding is not None:
+            blocked = {**day, "status": "blocked", "reason": ORDER_PENDING,
+                       "outstanding_client_order_id": outstanding["client_order_id"]}
+            return record_preflight(connection, session, plan_id, blocked)
 
         security_id, quantity = next(iter((buys or exits).items()))
-        if buys:
-            try:
-                notional = BUY_NOTIONAL.validate_python(quantity)
-            except ValidationError:
-                return record_preflight(connection, session, plan_id,
-                                        {**day, "status": "blocked", "reason": "INVALID_BUY_NOTIONAL"})
-            shares = None
-            size = {"notional": decimal_text(notional)}
-        else:
-            shares = Decimal(quantity)
-            notional = None
-            size = {"shares": decimal_text(shares)}
+        shares, notional = (None, quantity) if buys else (quantity, None)
+        size = {"notional" if buys else "shares": decimal_text(quantity)}
 
         client_order_id = f"sim-{plan_id}"
         order = {
