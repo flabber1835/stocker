@@ -3,7 +3,7 @@
 import argparse
 from dataclasses import asdict
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 import hashlib
 import json
 from pathlib import Path
@@ -38,9 +38,15 @@ def capture(legacy: Path, fixture: Path) -> dict:
     case = json.loads(payload)
     snapshot, starting = case["snapshot"], case["prior"]
     session, previous = snapshot["session"], starting["session"]
-    axis = calendar.previous_sessions(session, 300)
+    oldest = max(holding["sessions_held"] for holding in starting["positions"].values())
+    session_count = max(300, oldest + 3)
+    history_axis = calendar.previous_sessions(session, session_count)
+    if len(history_axis) < session_count:
+        raise ValueError("Legacy exchange calendar does not cover the starting state")
+    axis = history_axis[-300:]
     if axis[-2:] != [previous, session]:
         raise ValueError("Reference input does not describe adjacent exchange sessions")
+    previous_index = len(axis) - 2
 
     config, identity = production_strategy()
     prior = SessionState.fresh(starting_cash=float(starting["cash"]),
@@ -51,23 +57,23 @@ def capture(legacy: Path, fixture: Path) -> dict:
     prior.controller["last_session"] = previous
     prior.median5["last_session"] = previous
     prior.owned_impairment["last_session"] = previous
-    prior.feed.update(session_index=298, seen_sessions={previous: 298})
+    prior.feed.update(session_index=previous_index, seen_sessions={previous: previous_index})
     portfolio = PortfolioState.from_dict(prior.wealth_core)
-    portfolio.session_index = 298
+    portfolio.session_index = previous_index
     portfolio.median5["formation_started"] = True
-    portfolio.median5["last_index"] = 298
+    portfolio.median5["last_index"] = previous_index
     bars, metadata, histories, signals, anchors = [], {}, {}, [], {}
     for slot, (security, holding) in enumerate(sorted(starting["positions"].items())):
         ticker = security
         meta = SecurityMeta(security, ticker, "Domestic Common Stock",
-                            permaticker=security, first_session=axis[0])
+                            permaticker=security, first_session=history_axis[0])
         metadata[security] = meta
         issuer = meta.issuer_key()[0]
         age = holding["sessions_held"]
         peak, shares = float(holding["peak_signal_close"]), float(holding["shares"])
         portfolio.slots[slot].occupied_by = security
         portfolio.episodes[slot] = HoldingEpisode(
-            security, ticker, issuer, slot, axis[-3-age], axis[-2-age],
+            security, ticker, issuer, slot, history_axis[-3-age], history_axis[-2-age],
             peak, peak, shares, shares, episode_peak_split_adjusted_close=peak,
             market_sessions_held=age, review_completed=holding["review_completed"],
         )
@@ -80,7 +86,7 @@ def capture(legacy: Path, fixture: Path) -> dict:
         anchor = _vendor(history_bar)
         anchors[security] = anchor
         series = SecuritySeries(security, ticker, issuer)
-        series.append(anchor, 298, published_signal=True)
+        series.append(anchor, previous_index, published_signal=True)
         prior.feed["series"][security] = asdict(series)
         prior.last_known[security] = peak
         closing = snapshot["closes"][security]
@@ -120,7 +126,11 @@ def capture(legacy: Path, fixture: Path) -> dict:
         }
         for row in state.wealth_core["episodes"].values()
     }
-    weights = _shadow_weights(state, target, {s: Decimal(v["raw"]) for s, v in snapshot["closes"].items()})
+    marks = {security: Decimal(prices["raw"]) for security, prices in snapshot["closes"].items()}
+    weights = {
+        security: weight.quantize(Decimal("0.000000000001"), rounding=ROUND_DOWN)
+        for security, weight in _shadow_weights(state, target, marks).items()
+    }
     return {
         "reference_commit": revision,
         "reference_strategy": identity["strategy"],

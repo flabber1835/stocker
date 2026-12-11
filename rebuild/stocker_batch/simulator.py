@@ -3,10 +3,6 @@
 from decimal import Decimal
 
 
-class PositionMismatch(ValueError):
-    """The simulated holding differs from the planned full exit."""
-
-
 def initialize(connection) -> None:
     connection.execute("CREATE SCHEMA IF NOT EXISTS stocker_sim")
     connection.execute("""
@@ -19,6 +15,13 @@ def initialize(connection) -> None:
         CREATE TABLE IF NOT EXISTS stocker_sim.fills (
             client_order_id text PRIMARY KEY,
             security_id text NOT NULL REFERENCES stocker_sim.positions (security_id),
+            shares numeric NOT NULL CHECK (shares > 0 AND shares < 'Infinity'::numeric)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_sim.rejections (
+            client_order_id text PRIMARY KEY,
+            security_id text NOT NULL,
             shares numeric NOT NULL CHECK (shares > 0 AND shares < 'Infinity'::numeric)
         )
     """)
@@ -35,7 +38,12 @@ def sell_full_position(
             (security_id, shares),
         ).fetchone()
         if position is None:
-            raise PositionMismatch(security_id)
+            connection.execute(
+                """INSERT INTO stocker_sim.rejections (client_order_id, security_id, shares)
+                   VALUES (%s, %s, %s)""",
+                (client_order_id, security_id, shares),
+            )
+            return
         connection.execute(
             """INSERT INTO stocker_sim.fills (client_order_id, security_id, shares)
                VALUES (%s, %s, %s)""",
@@ -43,11 +51,15 @@ def sell_full_position(
         )
 
 
-def find_fill(connection, client_order_id: str) -> tuple[str, Decimal, Decimal] | None:
-    return connection.execute(
-        """SELECT fill.security_id, fill.shares, position.shares
+def find_outcome(connection, client_order_id: str) -> tuple[str, str, Decimal, Decimal | None] | None:
+    rows = connection.execute(
+        """SELECT 'filled', fill.security_id, fill.shares, position.shares
            FROM stocker_sim.fills AS fill
            JOIN stocker_sim.positions AS position USING (security_id)
-           WHERE fill.client_order_id = %s""",
-        (client_order_id,),
-    ).fetchone()
+           WHERE fill.client_order_id = %(order_id)s
+           UNION ALL
+           SELECT 'rejected', security_id, shares, NULL
+           FROM stocker_sim.rejections WHERE client_order_id = %(order_id)s""",
+        {"order_id": client_order_id},
+    ).fetchall()
+    return rows[0] if len(rows) == 1 else None

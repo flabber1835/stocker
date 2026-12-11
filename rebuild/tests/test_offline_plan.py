@@ -7,20 +7,25 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
+from time import monotonic, sleep
 from unittest.mock import Mock
 from uuid import uuid4
 
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
 import pytest
 
-from stocker_batch import execution
+from stocker_batch import execution, postgres, simulator
+from stocker_batch.planning import CloseInput, plan_close
 
 REBUILD = Path(__file__).resolve().parents[1]
 FIXTURES = REBUILD / "tests" / "fixtures"
 CASE = FIXTURES / "held-session.json"
 EXPECTED = FIXTURES / "legacy-held-session.expected.json"
+VARIANTS = json.loads((FIXTURES / "legacy-held-variants.expected.json").read_text())
 
 
 def run(
@@ -73,6 +78,60 @@ def plan(dsn: str, path: Path, *, blocked: bool = False) -> dict:
     return json.loads(process.stdout)
 
 
+def wait_for_advisory_lock(dsn: str, application_name: str):
+    deadline = monotonic() + 10
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        while monotonic() < deadline:
+            waiting = connection.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
+                    WHERE application_name = %s AND locktype = 'advisory' AND NOT granted
+                )
+            """, (application_name,)).fetchone()[0]
+            if waiting:
+                return
+            sleep(0.02)
+    pytest.fail(f"{application_name} did not wait for the advisory lock")
+
+
+def assert_legacy_numeric(actual, expected):
+    reference = Decimal(expected)
+    tolerance = max(Decimal("0.000000001"), abs(reference) * Decimal("0.000000000000001"))
+    assert abs(Decimal(actual) - reference) <= tolerance
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_offline_variants_match_the_legacy_reference(variant):
+    witness = VARIANTS[variant]
+    payload = json.loads(CASE.read_text())
+    for field, value in witness["overrides"].items():
+        *parents, key = field.split(".")
+        parent = payload
+        for item in parents:
+            parent = parent[item]
+        parent[key] = value
+
+    reference = witness["reference"]
+    assert reference["reference_commit"] == "1b965da16d7e4b2b40288bfec0593ab741c7b21b"
+    assert reference["fixture_sha256"] == hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    expected = reference["plan"]
+    actual = plan_close(CloseInput.model_validate(payload))
+    for key in ("close_session", "target_session", "target_core_exposure", "target_weights", "cash_weight"):
+        assert actual[key] == expected[key], key
+    for key in ("shadow_cash", "shadow_nav"):
+        assert_legacy_numeric(actual[key], expected[key])
+    assert actual["exits"].keys() == expected["exits"].keys()
+    for security, quantity in expected["exits"].items():
+        assert_legacy_numeric(actual["exits"][security], quantity)
+        assert Decimal(actual["exits"][security]) == Decimal(payload["prior"]["positions"][security]["shares"])
+    assert actual["holdings"].keys() == expected["holdings"].keys()
+    for security, holding in expected["holdings"].items():
+        new = actual["holdings"][security]
+        assert new["sessions_held"] == holding["sessions_held"]
+        for key in ("shares", "peak_signal_close"):
+            assert_legacy_numeric(new[key], holding[key])
+
+
 def test_saved_plan_matches_the_legacy_reference_and_is_idempotent(database, tmp_path):
     expected = json.loads(EXPECTED.read_text())
     assert expected["fixture_sha256"] == hashlib.sha256(CASE.read_bytes()).hexdigest()
@@ -119,12 +178,55 @@ def test_missing_snapshot_is_recorded_and_can_recover(database, tmp_path):
     assert [row[2] for row in saved_rows(database)] == [ready, blocked]
 
 
-def test_parallel_reruns_share_one_published_plan(database):
+def test_parallel_reruns_run_the_strategy_once(database, monkeypatch):
+    started = Event()
+    release = Event()
+
+    def run_strategy(inputs):
+        started.set()
+        assert release.wait(timeout=20)
+        return plan_close(inputs)
+
+    def close(dsn):
+        with psycopg.connect(dsn) as connection:
+            return postgres.run_close(connection, CASE.read_bytes())
+
+    strategy = Mock(side_effect=run_strategy)
+    monkeypatch.setattr(postgres, "plan_close", strategy)
+    second_dsn = make_conninfo(database, application_name="closing-retry")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(plan, database, CASE)
-        second = pool.submit(plan, database, CASE)
-        assert first.result() == second.result()
+        first = pool.submit(close, database)
+        try:
+            assert started.wait(timeout=10)
+            second = pool.submit(close, second_dsn)
+            wait_for_advisory_lock(database, "closing-retry")
+        finally:
+            release.set()
+        assert first.result(timeout=15) == second.result(timeout=15)
+    strategy.assert_called_once()
     assert len(saved_rows(database)) == 1
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [("malformed", "INVALID_JSON"), ("directory", "SNAPSHOT_UNREADABLE"), ("calendar", "INVALID_SESSION")],
+)
+def test_closing_failure_is_saved_and_retry_is_read_only(database, tmp_path, case, reason):
+    path = tmp_path / "snapshot.json"
+    if case == "malformed":
+        path.write_text("{")
+    elif case == "directory":
+        path.mkdir()
+    else:
+        payload = json.loads(CASE.read_text())
+        payload["snapshot"]["session"] = "9999-12-31"
+        save_payload(path, payload)
+
+    blocked = plan(database, path, blocked=True)
+    assert blocked["reason"] == reason
+    read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert plan(read_only, path, blocked=True) == blocked
+    assert saved_rows(database) == [(None, None, blocked)]
 
 
 def test_changed_snapshot_cannot_replace_an_existing_session_plan(database, tmp_path):
@@ -135,6 +237,26 @@ def test_changed_snapshot_cannot_replace_an_existing_session_plan(database, tmp_
 
     assert failure["reason"] == "SESSION_ALREADY_PLANNED"
     assert [row[2] for row in saved_rows(database)] == [baseline, failure]
+
+
+def test_a_prior_planner_version_keeps_its_committed_plan(database):
+    payload = json.loads(CASE.read_text())
+    prior_plan = json.loads(EXPECTED.read_text())["plan"]
+    session = prior_plan["target_session"]
+    content = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    old_id = hashlib.sha256(b"held-close-v1\0" + content).hexdigest()
+    prior = {"status": "planned", "request_id": old_id, "planner_version": "held-close-v1", "plan": prior_plan}
+    with psycopg.connect(database) as connection:
+        connection.execute("""
+            INSERT INTO stocker_rebuild.close_runs (request_id, target_session, frozen_input, result)
+            VALUES (%s, %s, %s, %s)
+        """, (old_id, session, Jsonb(payload), Jsonb(prior)))
+        connection.execute("INSERT INTO stocker_sim.positions VALUES ('ALPHA', 4.5)")
+
+    conflict = plan(database, CASE, blocked=True)
+    assert conflict["reason"] == "SESSION_ALREADY_PLANNED"
+    assert saved_rows(database) == [(session, payload, prior), (None, None, conflict)]
+    assert morning(database)["client_order_id"] == f"sim-{old_id}"
 
 
 def test_a_stressed_controller_case_is_recorded_as_outside_this_slice(database, tmp_path):
@@ -175,6 +297,30 @@ def preflight_results(dsn):
             SELECT target_session::text, plan_request_id, result
             FROM stocker_rebuild.open_preflight
         """).fetchall()
+
+
+def test_no_trade_is_saved_and_opening_skips_calendar_import(database, tmp_path):
+    payload = json.loads(CASE.read_text())
+    payload["snapshot"]["closes"]["ALPHA"]["signal"] = "7.01"
+    payload["prior"]["positions"]["ALPHA"]["review_completed"] = True
+    planned = plan(database, save_payload(tmp_path / "no-exits.json", payload))
+    assert planned["plan"]["exits"] == {}
+    outcome = morning(database)
+    assert outcome == {"status": "no_trade", "target_session": "2026-11-27"}
+    assert preflight_results(database) == [("2026-11-27", planned["request_id"], outcome)]
+
+    check_imports = """
+import sys
+from stocker_batch.__main__ import main
+
+code = main()
+assert 'exchange_calendars' not in sys.modules
+assert 'pandas' not in sys.modules
+raise SystemExit(code)
+"""
+    read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+    rerun = run(read_only, "simulate-open", "2026-11-27", entrypoint=("-c", check_imports))
+    assert json.loads(rerun.stdout) == outcome
 
 
 def test_morning_saves_missing_plan_and_accepts_the_late_plan(database):
@@ -254,9 +400,18 @@ def test_simulated_exit_uses_a_committed_intent_and_reuses_the_result(database):
         assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(outcome,)]
 
 
-@pytest.mark.parametrize("commit_fill", [True, False], ids=["after-fill", "before-fill"])
-def test_morning_recovers_by_original_order_id_after_crash(database, monkeypatch, commit_fill):
-    planned = seed_morning(database)
+@pytest.mark.parametrize(
+    ("commit_outcome", "holding", "expected_status"),
+    [
+        pytest.param(True, "4.5", "reconciled", id="after-fill"),
+        pytest.param(False, "4.5", "unknown", id="before-submission"),
+        pytest.param(True, "4.25", "blocked", id="after-rejection"),
+    ],
+)
+def test_morning_recovers_by_original_order_id_after_crash(
+    database, monkeypatch, commit_outcome, holding, expected_status,
+):
+    planned = seed_morning(database, exit_shares=Decimal(holding))
     order_id = f"sim-{planned['request_id']}"
     session = date.fromisoformat("2026-11-27")
     crash = """
@@ -266,31 +421,35 @@ import sys
 from stocker_batch import execution
 from stocker_batch.__main__ import main
 
-commit_fill = sys.argv.pop(1) == 'True'
+commit_outcome = sys.argv.pop(1) == 'True'
 submit = execution.sell_full_position
 
 def crash_during_submission(*args):
-    if commit_fill:
+    if commit_outcome:
         submit(*args)
     os._exit(97)
 
 execution.sell_full_position = crash_during_submission
 main()
 """
-    run(database, str(commit_fill), "simulate-open", session.isoformat(),
+    run(database, str(commit_outcome), "simulate-open", session.isoformat(),
         exit_code=97, entrypoint=("-c", crash))
 
     with psycopg.connect(database) as connection:
         pending, = connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchone()
         assert pending["status"] == "unknown"
         assert pending["client_order_id"] == order_id
-        original_fills = [(order_id, "ALPHA", Decimal("4.5"))] if commit_fill else []
+        order_evidence = [(order_id, "ALPHA", Decimal("4.5"))]
+        original_fills = order_evidence if expected_status == "reconciled" else []
+        original_rejections = order_evidence if expected_status == "blocked" else []
         fills_sql = "SELECT client_order_id, security_id, shares FROM stocker_sim.fills"
+        rejections_sql = "SELECT client_order_id, security_id, shares FROM stocker_sim.rejections"
         assert connection.execute(fills_sql).fetchall() == original_fills
+        assert connection.execute(rejections_sql).fetchall() == original_rejections
 
-    lookup = Mock(wraps=execution.find_fill)
+    lookup = Mock(wraps=execution.find_outcome)
     submit = Mock(side_effect=AssertionError("Recovery tried to submit an order"))
-    monkeypatch.setattr(execution, "find_fill", lookup)
+    monkeypatch.setattr(execution, "find_outcome", lookup)
     monkeypatch.setattr(execution, "sell_full_position", submit)
     recovered = execution.run_simulated_open(database, session)
     lookup.assert_called_once()
@@ -298,19 +457,24 @@ main()
     submit.assert_not_called()
 
     assert recovered["client_order_id"] == order_id
-    if commit_fill:
-        assert recovered["status"] == "reconciled"
+    assert recovered["status"] == expected_status
+    if expected_status == "reconciled":
         assert recovered["filled_shares"] == "4.5"
         assert recovered["remaining_shares"] == "0"
+    elif expected_status == "blocked":
+        assert recovered["reason"] == "POSITION_MISMATCH"
+    else:
+        assert recovered == pending
+
+    if expected_status != "unknown":
         read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
         assert execution.run_simulated_open(read_only, session) == recovered
         lookup.assert_called_once()
         submit.assert_not_called()
-    else:
-        assert recovered == pending
 
     with psycopg.connect(database) as connection:
         assert connection.execute(fills_sql).fetchall() == original_fills
+        assert connection.execute(rejections_sql).fetchall() == original_rejections
         assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(recovered,)]
 
 
@@ -383,3 +547,72 @@ def test_competing_morning_jobs_submit_only_one_sell(database):
     with psycopg.connect(database) as connection:
         assert connection.execute("SELECT COUNT(*) FROM stocker_sim.fills").fetchone() == (1,)
         assert connection.execute("SELECT COUNT(*) FROM stocker_rebuild.open_intents").fetchone() == (1,)
+
+
+def plan_later_session(database, tmp_path, *, exit_security):
+    payload = json.loads(CASE.read_text())
+    payload["prior"]["session"] = "2026-11-25"
+    payload["snapshot"]["session"] = "2026-11-27"
+    if exit_security == "BRAVO":
+        payload["prior"]["positions"]["ALPHA"]["review_completed"] = True
+        payload["snapshot"]["closes"]["ALPHA"]["signal"] = "7.01"
+        payload["snapshot"]["closes"]["BRAVO"]["signal"] = "7"
+    planned = plan(database, save_payload(tmp_path / "later.json", payload))
+    assert list(planned["plan"]["exits"]) == [exit_security]
+    return planned
+
+
+def test_open_uses_one_execution_writer_across_sessions(database, tmp_path, monkeypatch):
+    seed_morning(database)
+    plan_later_session(database, tmp_path, exit_security="BRAVO")
+    first_session, later_session = date(2026, 11, 27), date(2026, 11, 30)
+    submitted = Event()
+    release = Event()
+
+    def hold_first_submission(connection, order_id, security, shares):
+        if security == "ALPHA":
+            submitted.set()
+            assert release.wait(timeout=20)
+        return simulator.sell_full_position(connection, order_id, security, shares)
+
+    submit = Mock(side_effect=hold_first_submission)
+    monkeypatch.setattr(execution, "sell_full_position", submit)
+    later_dsn = make_conninfo(database, application_name="later-open")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(execution.run_simulated_open, database, first_session)
+        try:
+            assert submitted.wait(timeout=10)
+            later = pool.submit(execution.run_simulated_open, later_dsn, later_session)
+            wait_for_advisory_lock(database, "later-open")
+        finally:
+            release.set()
+        assert first.result(timeout=15)["status"] == later.result(timeout=15)["status"] == "reconciled"
+    assert [call.args[2] for call in submit.call_args_list] == ["ALPHA", "BRAVO"]
+
+
+def test_later_open_waits_for_original_order_to_resolve(database, tmp_path, monkeypatch):
+    first_plan = seed_morning(database, exit_shares=Decimal("4.25"))
+    later_plan = plan_later_session(database, tmp_path, exit_security="ALPHA")
+    first_session, later_session = date(2026, 11, 27), date(2026, 11, 30)
+    original_id = f"sim-{first_plan['request_id']}"
+    submit = Mock(side_effect=InterruptedError)
+    with monkeypatch.context() as handling:
+        handling.setattr(execution, "sell_full_position", submit)
+        with pytest.raises(InterruptedError):
+            execution.run_simulated_open(database, first_session)
+        blocked = execution.run_simulated_open(database, later_session)
+        assert blocked == {"target_session": "2026-11-30", "status": "blocked",
+                           "reason": "OUTSTANDING_ORDER_UNKNOWN", "outstanding_client_order_id": original_id}
+        assert preflight_results(database) == [("2026-11-30", later_plan["request_id"], blocked)]
+        read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+        assert execution.run_simulated_open(read_only, later_session) == blocked
+    submit.assert_called_once()
+
+    # Deliver the original order's delayed simulator response before the next attempt.
+    with psycopg.connect(database) as connection:
+        simulator.sell_full_position(connection, original_id, "ALPHA", Decimal("4.5"))
+        connection.execute("UPDATE stocker_sim.positions SET shares = 4.5 WHERE security_id = 'ALPHA'")
+    result = execution.run_simulated_open(database, later_session)
+    assert result["status"] == "reconciled"
+    assert result["client_order_id"] == f"sim-{later_plan['request_id']}"
+    assert execution.run_simulated_open(database, first_session)["reason"] == "POSITION_MISMATCH"

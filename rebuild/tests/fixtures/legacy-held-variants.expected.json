@@ -1,0 +1,190 @@
+{
+  "nonround-weight": {
+    "overrides": {
+      "snapshot.closes.BRAVO.raw": "11.97",
+      "snapshot.closes.BRAVO.signal": "11.97"
+    },
+    "reference": {
+      "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b",
+      "reference_strategy": "sentinel-compact-champion-owned55-v1",
+      "fixture_sha256": "be58bd3628129aad60a8e3a2a39dec1668f1ea637fd472a310987492fc89ae3c",
+      "plan": {
+        "close_session": "2026-11-25",
+        "target_session": "2026-11-27",
+        "shadow_cash": "878.5",
+        "shadow_nav": "999.775",
+        "holdings": {
+          "ALPHA": {
+            "shares": "4.5",
+            "peak_signal_close": "10",
+            "sessions_held": 119
+          },
+          "BRAVO": {
+            "shares": "7.5",
+            "peak_signal_close": "11.97",
+            "sessions_held": 21
+          }
+        },
+        "target_core_exposure": "1",
+        "target_weights": {
+          "BRAVO": "0.089795203920"
+        },
+        "cash_weight": "0.910204796080",
+        "exits": {
+          "ALPHA": "4.5"
+        }
+      }
+    }
+  },
+  "just-above-stop": {
+    "overrides": {
+      "snapshot.closes.ALPHA.signal": "7.000000001",
+      "prior.positions.ALPHA.review_completed": true
+    },
+    "reference": {
+      "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b",
+      "reference_strategy": "sentinel-compact-champion-owned55-v1",
+      "fixture_sha256": "cd8d0197ff88e1a75eb7c8bc4a3b2cf55792c139fe45bb1e0c0f144e252ec5a8",
+      "plan": {
+        "close_session": "2026-11-25",
+        "target_session": "2026-11-27",
+        "shadow_cash": "878.5",
+        "shadow_nav": "1000",
+        "holdings": {
+          "ALPHA": {
+            "shares": "4.5",
+            "peak_signal_close": "10",
+            "sessions_held": 119
+          },
+          "BRAVO": {
+            "shares": "7.5",
+            "peak_signal_close": "12",
+            "sessions_held": 21
+          }
+        },
+        "target_core_exposure": "1",
+        "target_weights": {
+          "ALPHA": "0.031500000000",
+          "BRAVO": "0.090000000000"
+        },
+        "cash_weight": "0.878500000000",
+        "exits": {}
+      }
+    }
+  },
+  "long-held": {
+    "overrides": {
+      "prior.positions.BRAVO.sessions_held": 350,
+      "prior.positions.BRAVO.review_completed": true
+    },
+    "reference": {
+      "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b",
+      "reference_strategy": "sentinel-compact-champion-owned55-v1",
+      "fixture_sha256": "0b126821ab87949cb238f99936e1b15364f91e570b4ab54d5868031e43245208",
+      "plan": {
+        "close_session": "2026-11-25",
+        "target_session": "2026-11-27",
+        "shadow_cash": "878.5",
+        "shadow_nav": "1000",
+        "holdings": {
+          "ALPHA": {
+            "shares": "4.5",
+            "peak_signal_close": "10",
+            "sessions_held": 119
+          },
+          "BRAVO": {
+            "shares": "7.5",
+            "peak_signal_close": "12",
+            "sessions_held": 351
+          }
+        },
+        "target_core_exposure": "1",
+        "target_weights": {
+          "BRAVO": "0.090000000000"
+        },
+        "cash_weight": "0.910000000000",
+        "exits": {
+          "ALPHA": "4.5"
+        }
+      }
+    }
+  },
+  "fractional-shares": {
+    "overrides": {
+      "prior.positions.BRAVO.shares": "7.123456789",
+      "snapshot.closes.BRAVO": {
+        "raw": "9.123456789",
+        "signal": "12.123456789"
+      }
+    },
+    "reference": {
+      "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b",
+      "reference_strategy": "sentinel-compact-champion-owned55-v1",
+      "fixture_sha256": "a6e4d9709c7a750d7a3f85b04e98363ccef77c393aecbcb53cf2f03488a4d4f7",
+      "plan": {
+        "close_session": "2026-11-25",
+        "target_session": "2026-11-27",
+        "shadow_cash": "878.5",
+        "shadow_nav": "974.9905502027502",
+        "holdings": {
+          "ALPHA": {
+            "shares": "4.5",
+            "peak_signal_close": "10",
+            "sessions_held": 119
+          },
+          "BRAVO": {
+            "shares": "7.123456789",
+            "peak_signal_close": "12.123456789",
+            "sessions_held": 21
+          }
+        },
+        "target_core_exposure": "1",
+        "target_weights": {
+          "BRAVO": "0.066657620619"
+        },
+        "cash_weight": "0.933342379381",
+        "exits": {
+          "ALPHA": "4.5"
+        }
+      }
+    }
+  },
+  "legacy-precision-at-stop": {
+    "overrides": {
+      "prior.positions.ALPHA.peak_signal_close": "98765432101.123456789",
+      "snapshot.closes.ALPHA.signal": "69135802470.786419753",
+      "prior.positions.ALPHA.review_completed": true
+    },
+    "reference": {
+      "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b",
+      "reference_strategy": "sentinel-compact-champion-owned55-v1",
+      "fixture_sha256": "558f7f5a6394d94e01fa888efb6e4cf7b513482d62b679ab5c454a9f6f39333b",
+      "plan": {
+        "close_session": "2026-11-25",
+        "target_session": "2026-11-27",
+        "shadow_cash": "878.5",
+        "shadow_nav": "1000",
+        "holdings": {
+          "ALPHA": {
+            "shares": "4.5",
+            "peak_signal_close": "98765432101.12346",
+            "sessions_held": 119
+          },
+          "BRAVO": {
+            "shares": "7.5",
+            "peak_signal_close": "12",
+            "sessions_held": 21
+          }
+        },
+        "target_core_exposure": "1",
+        "target_weights": {
+          "BRAVO": "0.090000000000"
+        },
+        "cash_weight": "0.910000000000",
+        "exits": {
+          "ALPHA": "4.5"
+        }
+      }
+    }
+  }
+}

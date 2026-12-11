@@ -9,7 +9,7 @@ from pathlib import Path
 import psycopg
 
 from . import execution, simulator
-from .postgres import initialize, record_missing_snapshot, run_close
+from .postgres import initialize, record_unavailable_snapshot, run_close
 
 
 def main() -> int:
@@ -38,9 +38,9 @@ def main() -> int:
             return 0
         try:
             snapshot = args.snapshot.read_bytes()
-        except FileNotFoundError:
+        except OSError as error:
             path_key = os.fsencode(os.path.abspath(args.snapshot))
-            result = record_missing_snapshot(connection, path_key)
+            result = record_unavailable_snapshot(connection, path_key, missing=isinstance(error, FileNotFoundError))
         else:
             result = run_close(connection, snapshot)
     print(json.dumps(result, sort_keys=True))
