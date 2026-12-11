@@ -162,6 +162,46 @@ def morning(dsn, session="2026-11-27", *, exit_code=0):
     return json.loads(run(dsn, "simulate-open", session, exit_code=exit_code).stdout)
 
 
+def preflight_results(dsn):
+    with psycopg.connect(dsn) as connection:
+        return connection.execute("""
+            SELECT target_session::text, plan_request_id, result
+            FROM stocker_rebuild.open_preflight
+        """).fetchall()
+
+
+def test_morning_saves_missing_plan_and_accepts_the_late_plan(database):
+    blocked = morning(database, exit_code=1)
+    assert blocked["reason"] == "NO_SAVED_PLAN"
+    assert preflight_results(database) == [("2026-11-27", None, blocked)]
+    readonly = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert morning(readonly, exit_code=1) == blocked
+
+    planned = seed_morning(database)
+    ready = morning(database)
+    assert ready["status"] == "reconciled"
+    assert ready["plan_request_id"] == planned["request_id"]
+    assert preflight_results(database) == [("2026-11-27", None, blocked)]
+    with psycopg.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM stocker_sim.fills").fetchone() == (1,)
+
+
+def test_morning_saves_unsupported_plan_once_without_creating_an_intent(database, tmp_path):
+    payload = json.loads(CASE.read_text())
+    payload["prior"]["positions"]["BRAVO"]["peak_signal_close"] = "20"
+    planned = plan(database, save_payload(tmp_path / "two-exits.json", payload))
+    assert set(planned["plan"]["exits"]) == {"ALPHA", "BRAVO"}
+
+    blocked = morning(database, exit_code=1)
+    assert blocked["reason"] == "EXPECTED_SINGLE_EXIT"
+    readonly = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert morning(readonly, exit_code=1) == blocked
+    assert preflight_results(database) == [("2026-11-27", planned["request_id"], blocked)]
+    with psycopg.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM stocker_rebuild.open_intents").fetchone() == (0,)
+        assert connection.execute("SELECT COUNT(*) FROM stocker_sim.fills").fetchone() == (0,)
+
+
 def test_simulated_exit_uses_a_committed_intent_and_reuses_the_result(database):
     planned = seed_morning(database)
     with psycopg.connect(database) as connection:
@@ -227,6 +267,8 @@ def test_competing_morning_jobs_submit_only_one_sell(database):
             for _ in range(2)
         ]
         processes = [first.result(), second.result()]
+    for process in processes:
+        assert process.stdout.strip(), process.stderr
     outcomes = [json.loads(process.stdout) for process in processes]
     assert {item["status"] for item in outcomes} <= {"reconciled", "unknown"}
     assert any(item["status"] == "reconciled" for item in outcomes)

@@ -79,6 +79,12 @@ selected session. One disposable PostgreSQL database represents one simulated
 account. The broker fixture seeds its own share balances independently of the
 plan. Use the recorded plan's 4.5-share exit and retain the other holding.
 
+A missing plan records a blocked outcome for the requested session. An
+unsupported plan records its blocked outcome against that plan's identity.
+Keep these outcomes in the opening journal even when no intent exists.
+Retries return the saved outcome for the same session and plan identity.
+A plan that arrives after a missing-plan outcome gets its own execution claim.
+
 Persist the order intent, exact share quantity and stable client order ID
 before submitting. A unique claim per plan gives submission to one worker.
 The simulator commits the full fill and position update together in a separate
