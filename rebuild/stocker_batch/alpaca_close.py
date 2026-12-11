@@ -6,9 +6,10 @@ import json
 from pydantic import ValidationError
 
 from .alpaca_data import MarketData, SIP_DELAY
+from .no_trade import resume_no_trade
 from .paper_orders import valid_paper_symbol
 from .planning import (
-    ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, PriorState, adjacent_target, closing_calendar, require_settled,
+    ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, PriorState, adjacent_sessions, closing_calendar, require_settled,
 )
 from .postgres import TABLE, block, lock_close_session, publish_close, read_committed_transaction, request_id, session_conflict, unique_keys
 
@@ -21,33 +22,43 @@ def canonical(payload: dict) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
 
 
-def run_alpaca_close(connection, session: date, raw_prior: bytes) -> dict:
+def run_alpaca_close(connection, session: date, raw_prior: bytes | None = None) -> dict:
     with read_committed_transaction(connection):
+        prior = None
         try:
-            prior = PriorState.model_validate(json.loads(raw_prior, object_pairs_hook=unique_keys))
+            if raw_prior is not None:
+                prior = PriorState.model_validate(json.loads(raw_prior, object_pairs_hook=unique_keys))
         except (ValueError, RecursionError):
             key = request_id(session.isoformat().encode() + b"\0" + raw_prior, namespace=b"alpaca-invalid-prior\0")
             return block(connection, key, "INVALID_PRIOR_STATE", "Read a settled prior state in the closing snapshot format")
 
-        state = prior.model_dump(mode="json")
+        state = prior.model_dump(mode="json") if prior is not None else None
         selection = canonical({"session": session.isoformat(), "prior": state})
         try:
-            require_settled(prior)
+            if prior is not None:
+                require_settled(prior)
             calendar = closing_calendar(session)
-            target = adjacent_target(calendar, session, prior.session)
+            previous, target = adjacent_sessions(calendar, session, prior.session if prior is not None else None)
             close_time = calendar.session_close(session.isoformat()).to_pydatetime()
             if utcnow() < close_time + SIP_DELAY:
                 raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Wait until 15 minutes after the regular close")
+
+            lock_close_session(connection, target)
+            prior_plan_id = None
+            if prior is None:
+                prior_plan_id, prior = resume_no_trade(connection, session, previous)
+                state = prior.model_dump(mode="json")
+                selection = canonical({"session": session.isoformat(), "prior_plan_id": prior_plan_id})
             if not all(valid_paper_symbol(symbol) for symbol in prior.positions):
                 raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use literal Alpaca equity symbols in the starting state")
 
-            lock_close_session(connection, target)
             published = connection.execute(
                 f"SELECT frozen_input, result FROM {TABLE} WHERE target_session = %s", (target,),
             ).fetchone()
             if published is not None:
                 frozen, result = published
-                if frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state:
+                if (frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state
+                        and frozen.get("prior_plan_id") == prior_plan_id):
                     return result
                 key = request_id(selection, namespace=b"alpaca-close-conflict\0")
                 return session_conflict(connection, key, target)
@@ -67,6 +78,8 @@ def run_alpaca_close(connection, session: date, raw_prior: bytes) -> dict:
                     "closes": {symbol: {"raw": str(raw[symbol]), "signal": str(signal[symbol])} for symbol in raw},
                 },
             }
+            if prior_plan_id is not None:
+                payload["prior_plan_id"] = prior_plan_id
             inputs = CloseInput.model_validate(payload)
         except PlanningRefused as error:
             key = request_id(selection, namespace=f"alpaca-close-blocked:{error.reason}\0".encode())

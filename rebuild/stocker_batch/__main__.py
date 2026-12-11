@@ -21,7 +21,7 @@ def main() -> int:
     close.add_argument("snapshot", type=Path)
     alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
     alpaca_close.add_argument("session", type=date.fromisoformat)
-    alpaca_close.add_argument("prior_state", type=Path)
+    alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
@@ -97,7 +97,7 @@ def main() -> int:
         capture = args.command == "plan-alpaca-close"
         input_path = args.prior_state if capture else args.snapshot
         try:
-            raw = input_path.read_bytes()
+            raw = input_path.read_bytes() if input_path is not None else None
         except OSError as error:
             path_key = os.fsencode(os.path.abspath(input_path))
             if capture:

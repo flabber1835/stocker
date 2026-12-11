@@ -16,7 +16,7 @@ from stocker_batch import alpaca_close, alpaca_data, execution, postgres, simula
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
 
-from cli_helpers import crash_morning
+from cli_helpers import crash_morning, run
 
 SESSION = "2026-11-27"
 TARGET = "2026-11-30"
@@ -66,8 +66,11 @@ def capture(disposable_database, monkeypatch, tmp_path):
     return disposable_database, path, prior, responses, opener
 
 
-def command(monkeypatch, capsys, path, *, session=SESSION, exit_code=0):
-    monkeypatch.setattr(sys, "argv", ["stocker_batch", "plan-alpaca-close", session, str(path)])
+def command(monkeypatch, capsys, path=None, *, session=SESSION, exit_code=0):
+    args = ["stocker_batch", "plan-alpaca-close", session]
+    if path is not None:
+        args.append(str(path))
+    monkeypatch.setattr(sys, "argv", args)
     assert main() == exit_code
     return json.loads(capsys.readouterr().out)
 
@@ -190,6 +193,92 @@ def test_real_close_plan_survives_an_opening_worker_crash(capture, monkeypatch, 
             "SPY": Decimal(0), "QQQ": Decimal("0.5"),
         }
         assert connection.execute("SELECT balance FROM stocker_sim.cash").fetchall() == [(Decimal("1150.60"),)]
+
+
+def closing_bars(responses, session, *, spy, qqq):
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {
+            symbol: [{"t": f"{session}T05:00:00Z", "c": price}]
+            for symbol, price in (("SPY", spy), ("QQQ", qqq))
+        }
+
+
+def test_two_sessions_carry_shadow_state_after_the_saved_no_trade_open(capture, monkeypatch, capsys):
+    dsn, path, prior, responses, opener = capture
+    run(dsn, "init-db")
+    prior.update(cash="902.125", peak_nav="1500")
+    prior["positions"]["SPY"].update(shares="0.500000001", sessions_held=118, review_completed=True)
+    path.write_text(json.dumps(prior))
+    closing_bars(responses, SESSION, spy=706.123456789, qqq=638.125)
+    first = command(monkeypatch, capsys, path)
+    assert first["plan"]["target_session"] == TARGET and first["plan"]["exits"] == {}
+    assert first["plan"]["shadow_nav"] == "1574.249229100623456789"
+    path.unlink()
+
+    next_open = "2026-12-01"
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    closing_bars(responses, TARGET, spy=699.4, qqq=641)
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_RESULT_MISSING"
+    assert opener.open.call_count == 4
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+
+    no_trade = {"status": "no_trade", "target_session": TARGET}
+    with psycopg.connect(dsn) as connection:
+        execution.record_preflight(connection, date.fromisoformat(TARGET), None, no_trade)
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_RESULT_MISSING"
+    assert opener.open.call_count == 4
+    assert json.loads(run(dsn, "simulate-open", TARGET).stdout) == no_trade
+
+    second = command(monkeypatch, capsys, session=TARGET)
+    assert second["plan"]["target_session"] == next_open and second["plan"]["exits"] == {}
+    assert second["plan"]["holdings"]["SPY"]["sessions_held"] == 120
+    rows = {target: (frozen, result) for target, frozen, result in published(dsn)}
+    assert rows[TARGET][1] == first and rows[next_open][1] == second
+    frozen, _ = rows[next_open]
+    assert frozen["prior_plan_id"] == first["request_id"]
+    assert frozen["prior"] == {
+        "session": SESSION, "cash": "902.125", "receivables": "0", "peak_nav": "1574.249229100623456789",
+        "controller_mode": "full-risk-no-episode", "pending_intents": [],
+        "positions": {
+            "SPY": {"shares": "0.500000001", "peak_signal_close": "706.123456789", "sessions_held": 119,
+                    "review_completed": True},
+            "QQQ": {"shares": "0.5", "peak_signal_close": "640", "sessions_held": 6, "review_completed": False},
+        },
+    }
+    assert json.loads(run(dsn, "simulate-open", next_open).stdout) == {"status": "no_trade", "target_session": next_open}
+    assert opener.open.call_count == 8
+
+    opener.open.side_effect = AssertionError("Carry-forward rerun requested Alpaca data")
+    monkeypatch.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("Carry-forward rerun recalculated")))
+    monkeypatch.setenv("STOCKER_PLANNING_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+    assert command(monkeypatch, capsys, session=TARGET) == second
+    assert opener.open.call_count == 8
+    assert len(published(dsn)) == 2
+
+
+def test_unresolved_order_blocks_carry_forward_even_with_the_correct_no_trade_receipt(capture, monkeypatch, capsys):
+    dsn, path, prior, responses, opener = capture
+    run(dsn, "init-db")
+    earlier_close = "2026-11-25"
+    earlier_seed = path.with_name("earlier-seed.json")
+    earlier_seed.write_text(json.dumps({**prior, "session": "2026-11-24", "positions": {
+        **prior["positions"], "SPY": {**prior["positions"]["SPY"], "peak_signal_close": "1010"},
+    }}))
+    closing_bars(responses, earlier_close, spy=700, qqq=632.5)
+    earlier = command(monkeypatch, capsys, earlier_seed, session=earlier_close)
+    assert earlier["plan"]["target_session"] == SESSION and earlier["plan"]["exits"] == {"SPY": "0.5"}
+    closing_bars(responses, SESSION, spy=700, qqq=632.5)
+    command(monkeypatch, capsys, path)
+    assert json.loads(run(dsn, "simulate-open", TARGET).stdout)["status"] == "no_trade"
+
+    crash_morning(dsn, date.fromisoformat(SESSION), "sell_full_position", commit_outcome=False)
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT result->>'status' FROM stocker_rebuild.open_intents").fetchall() == [("unknown",)]
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    opener.open.side_effect = AssertionError("An unresolved order should block acquisition")
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_NO_TRADE_REQUIRED"
+    assert opener.open.call_count == 8
+    assert {target for target, _, _ in published(dsn)} == {SESSION, TARGET}
 
 
 @pytest.mark.parametrize(("initiator", "target"), [("SPY", ""), ("OTHER", "QQQ")])

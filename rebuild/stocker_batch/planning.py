@@ -42,6 +42,9 @@ Amount = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9),
                    BeforeValidator(decimal_input), DECIMAL_JSON]
 Positive = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9),
                      BeforeValidator(decimal_input), DECIMAL_JSON]
+# Each mark multiplies two nine-place decimals. NAV sums up to twenty marks and cash.
+NetAssetValue = Annotated[Decimal, Field(gt=0, max_digits=42, decimal_places=18),
+                          BeforeValidator(decimal_input), DECIMAL_JSON]
 SecurityID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")]
 
 
@@ -49,10 +52,13 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class Position(Contract):
+class MarkedPosition(Contract):
     shares: Positive
     peak_signal_close: Positive
     sessions_held: Annotated[int, Field(strict=True, ge=0)]
+
+
+class Position(MarkedPosition):
     review_completed: Annotated[bool, Field(strict=True)]
 
 
@@ -72,7 +78,7 @@ class PriorState(Contract):
     session: Session
     cash: Amount
     receivables: Amount
-    peak_nav: Positive
+    peak_nav: NetAssetValue
     controller_mode: Literal["full-risk-no-episode"]
     pending_intents: tuple[()]
     positions: Annotated[dict[SecurityID, Position], Field(min_length=1, max_length=20)]
@@ -82,6 +88,7 @@ class CloseInput(Contract):
     schema_id: Literal["stocker.offline-close/1"] = Field(alias="schema")
     snapshot: Snapshot
     prior: PriorState
+    prior_plan_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
 
 
 class PlanningRefused(ValueError):
@@ -99,20 +106,21 @@ def closing_calendar(session: date):
     return get_calendar("XNYS", start=CALENDAR_START.isoformat(), end=CALENDAR_END.isoformat())
 
 
-def adjacent_target(calendar, session: date, prior_session: date) -> date:
+def adjacent_sessions(calendar, session: date, prior_session: date | None = None) -> tuple[date, date]:
     try:
         previous = calendar.previous_session(session.isoformat()).date()
         target = calendar.next_session(session.isoformat()).date()
     except ValueError as error:
         raise PlanningRefused("INVALID_SESSION", "Closing session must be on the XNYS calendar") from error
-    if previous != prior_session:
+    if prior_session is not None and previous != prior_session:
         raise PlanningRefused("SESSION_GAP", "Starting state must be from the previous exchange session")
-    return target
+    return previous, target
 
 
 def next_trading_session(inputs: CloseInput) -> date:
     session = inputs.snapshot.session
-    return adjacent_target(closing_calendar(session), session, inputs.prior.session)
+    _, target = adjacent_sessions(closing_calendar(session), session, inputs.prior.session)
+    return target
 
 
 def require_settled(prior: PriorState) -> None:
