@@ -314,6 +314,46 @@ main()
         assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(recovered,)]
 
 
+@pytest.mark.parametrize(
+    ("fill_order_id", "security_id", "filled_shares", "remaining_shares"),
+    [
+        pytest.param("another-order", "ALPHA", "4.5", "0", id="wrong-order"),
+        pytest.param(None, "BRAVO", "4.5", "0", id="wrong-security"),
+        pytest.param(None, "ALPHA", "4.25", "0", id="wrong-quantity"),
+        pytest.param(None, "ALPHA", "4.5", "0.25", id="nonzero-position"),
+    ],
+)
+def test_morning_keeps_unknown_when_fill_evidence_does_not_match(
+    database, monkeypatch, fill_order_id, security_id, filled_shares, remaining_shares,
+):
+    planned = seed_morning(database)
+    order_id = f"sim-{planned['request_id']}"
+    session = date.fromisoformat("2026-11-27")
+    with monkeypatch.context() as initial_run:
+        initial_run.setattr(execution, "sell_full_position", Mock(side_effect=InterruptedError))
+        with pytest.raises(InterruptedError):
+            execution.run_simulated_open(database, session)
+
+    with psycopg.connect(database) as connection:
+        pending, = connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchone()
+        assert pending["status"] == "unknown"
+        assert pending["client_order_id"] == order_id
+        connection.execute(
+            "UPDATE stocker_sim.positions SET shares = %s WHERE security_id = %s",
+            (Decimal(remaining_shares), security_id),
+        )
+        connection.execute(
+            "INSERT INTO stocker_sim.fills (client_order_id, security_id, shares) VALUES (%s, %s, %s)",
+            (fill_order_id or order_id, security_id, Decimal(filled_shares)),
+        )
+
+    submit = Mock(side_effect=AssertionError("Recovery tried to submit an order"))
+    monkeypatch.setattr(execution, "sell_full_position", submit)
+    read_only = make_conninfo(database, options="-c default_transaction_read_only=on")
+    assert execution.run_simulated_open(read_only, session) == pending
+    submit.assert_not_called()
+
+
 def test_morning_refuses_a_full_exit_when_the_broker_quantity_differs(database):
     seed_morning(database, exit_shares=Decimal("4.25"))
     outcome = morning(database, exit_code=1)
