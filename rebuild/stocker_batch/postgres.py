@@ -55,11 +55,11 @@ def load_result(connection, key: str) -> dict | None:
 
 
 @contextmanager
-def closing_transaction(connection):
+def read_committed_transaction(connection):
     starts_transaction = connection.info.transaction_status == TransactionStatus.IDLE
     with connection.transaction():
         if starts_transaction:
-            # The read after the advisory lock must see the previous worker's commit.
+            # Concurrent workers can observe the winning commit without a serialization failure.
             connection.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         yield
 
@@ -97,13 +97,13 @@ def record_unavailable_snapshot(connection, path_key: bytes, *, missing: bool) -
     reason = "SNAPSHOT_MISSING" if missing else "SNAPSHOT_UNREADABLE"
     detail = "Closing snapshot file is missing" if missing else "Closing snapshot file could not be read"
     key = request_id(path_key, namespace=namespace)
-    with closing_transaction(connection):
+    with read_committed_transaction(connection):
         stored = load_or_lock(connection, key)
         return stored if stored is not None else block(connection, key, reason, detail)
 
 
 def run_close(connection, raw: bytes) -> dict:
-    with closing_transaction(connection):
+    with read_committed_transaction(connection):
         try:
             payload = json.loads(raw, object_pairs_hook=unique_keys)
             content = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)

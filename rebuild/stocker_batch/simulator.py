@@ -4,7 +4,7 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import NamedTuple
 
-from .postgres import add_notional_size
+from .postgres import add_notional_size, read_committed_transaction
 
 SHARE_DECIMAL_PLACES = 9
 
@@ -64,12 +64,36 @@ def initialize(connection) -> None:
         ALTER TABLE stocker_sim.rejections
             ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT 'POSITION_MISMATCH'
     """)
+    connection.execute("""
+        DO $$
+        BEGIN
+            IF to_regclass('stocker_sim.order_ids') IS NULL THEN
+                CREATE TABLE stocker_sim.order_ids (client_order_id text PRIMARY KEY);
+                INSERT INTO stocker_sim.order_ids (client_order_id)
+                    SELECT client_order_id FROM stocker_sim.fills
+                    UNION SELECT client_order_id FROM stocker_sim.rejections;
+            END IF;
+        END
+        $$
+    """)
+
+
+def claim_order(connection, client_order_id: str) -> bool:
+    claim = connection.execute(
+        """INSERT INTO stocker_sim.order_ids (client_order_id) VALUES (%s)
+           ON CONFLICT DO NOTHING""",
+        (client_order_id,),
+    )
+    return claim.rowcount == 1
 
 
 def sell_full_position(
     connection, client_order_id: str, security_id: str, shares: Decimal,
 ) -> None:
-    with connection.transaction():
+    with read_committed_transaction(connection):
+        if not claim_order(connection, client_order_id):
+            return
+
         position = connection.execute(
             """UPDATE stocker_sim.positions SET shares = 0
                WHERE security_id = %s AND shares = %s
@@ -91,7 +115,10 @@ def sell_full_position(
 
 
 def buy_by_notional(connection, client_order_id: str, security_id: str, notional: Decimal) -> None:
-    with connection.transaction():
+    with read_committed_transaction(connection):
+        if not claim_order(connection, client_order_id):
+            return
+
         quote = connection.execute(
             "SELECT price FROM stocker_sim.quotes WHERE security_id = %s", (security_id,),
         ).fetchone()

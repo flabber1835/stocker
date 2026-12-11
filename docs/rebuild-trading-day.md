@@ -110,6 +110,11 @@ recovery path never submits an order. New submissions use the same evidence
 check after the simulator commits, and a concurrent recovery returns the
 result recorded by the first worker to settle the intent.
 
+The simulator reserves the client order ID in the same transaction that writes
+its fill or rejection. A repeated buy or sell delivery keeps the first committed
+outcome and leaves cash and positions untouched, even if the quote or available
+cash has changed. On initialization, existing receipts reserve their IDs too.
+
 Run `python -B -m stocker_batch init-db` to add the journal and simulator
 tables to the planning database, including when upgrading an existing simulator
 database. The test runs
