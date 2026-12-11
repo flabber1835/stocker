@@ -488,7 +488,7 @@ Resume from one reconciled simulated sell when another holding remains in
 the shadow portfolio. Require the preceding frozen plan, its original
 simulator order ID, a matching full-share fill and a recorded zero position
 at reconciliation. A missing, partial, conflicting or unresolved result
-blocks before data acquisition. PAPER continues to use the no-trade handoff.
+blocks before data acquisition.
 
 Keep the previous shadow book intact in the frozen input. Capture the sold
 symbol's raw open from the same SIP daily response as the closes. Require
@@ -507,3 +507,21 @@ admission and cooldown logic. Confirm that the saved post-sale cash equals the
 frozen prior cash plus the modeled proceeds before carrying it forward. Check
 the stored input fingerprint before a matching rerun returns the original
 result without requesting data again.
+
+### PAPER full-exit handoff
+
+After a saved Alpaca close calls for one full exit and keeps another holding,
+use `paper-approve` and `paper-open` as usual. The next
+`plan-alpaca-close --paper` requires the original planned sell to have filled
+the exact approved share quantity with a broker order ID and a confirmed zero
+position. Require the broker's `filled` status and a timezone-aware `filled_at`
+that falls on the approved New York trading date. A sell recovered by its
+original ID after a restart qualifies once reconciled. Partial, rejected,
+wrong-session and replacement sells block this handoff.
+
+Use the local PAPER account binding and journal, the exact approved plan and
+its input fingerprint, and the coordinator's claim for the original order.
+Check them before accessing market data. The close only reads execution
+evidence. It does not call the broker's order or position endpoints. Use the
+same SIP opening price, volume requirement and modeled sale proceeds as the
+simulator handoff. A saved rerun reuses the frozen capture.

@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 from functools import partial
 from hashlib import sha256
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
@@ -15,13 +16,14 @@ from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, save_inten
 from .paper_coordination import CoordinationUnavailable, SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
-    lookup_order, past_deadline, require_trading_enabled, run_paper_order,
+    fill_matches_session, lookup_order, past_deadline, require_trading_enabled, run_paper_order,
 )
 from .planning import decimal_text
 
 
 class SellOrder(MarketOrder):
     qty: FillDecimal
+    filled_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,8 +37,12 @@ class PaperExit:
     claims: SubmissionClaims | None = None
 
 
-def exit_order_id(plan: PaperExit, previous_id: str | None) -> str:
-    key = f"paper-exit-v1:{previous_id}" if previous_id else plan.broker_key
+def planned_exit_key(account_id: UUID, session: date) -> str:
+    return f"paper-open-v1:{account_id}:{session.isoformat()}"
+
+
+def exit_order_id(broker_key: str, previous_id: str | None = None) -> str:
+    key = f"paper-exit-v1:{previous_id}" if previous_id else broker_key
     return f"paper-{sha256(key.encode()).hexdigest()[:40]}"
 
 
@@ -54,19 +60,26 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = SellOrder.model_validate(raw_order)
     shares = Decimal(pending["shares"])
+    filled = order.status == "filled"
+    terminal = order.status in TERMINAL_WITHOUT_FULL_FILL
     if (not order.matches(pending, "sell") or order.qty != shares or order.filled_qty > shares
-            or (order.status == "filled" and order.filled_qty != shares)):
+            or (filled and order.filled_qty != shares) or (terminal and order.filled_qty == shares)
+            or (order.status == "rejected" and order.filled_qty > 0)):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+    if filled and not fill_matches_session(order.filled_at, pending["target_session"]):
+        return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
 
     result = order.evidence(pending)
-    if order.status == "filled" or order.status in TERMINAL_WITHOUT_FULL_FILL:
+    if filled:
+        result["filled_at"] = order.filled_at
+    if filled or terminal:
         remaining = position_shares(client, pending["security_id"])
         result["remaining_shares"] = decimal_text(remaining)
         expected = shares - order.filled_qty
         if remaining != expected:
             result["status"] = "unknown"
             result["reason"] = "PAPER_POSITION_STILL_OPEN" if expected == 0 else "PAPER_POSITION_EVIDENCE_MISMATCH"
-        elif remaining == 0:
+        elif filled:
             result["status"] = "reconciled"
             del result["reason"]
     return finish(connection, result) if result != pending else pending
@@ -94,7 +107,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     day = session.isoformat()
     symbol = plan.symbol
     blocked = {"target_session": day, "status": "blocked"}
-    order_id = exit_order_id(plan, resume_after)
+    order_id = exit_order_id(plan.broker_key, resume_after)
     outstanding = connection.execute(f"""
         SELECT client_order_id FROM {INTENTS}
         WHERE result->>'status' = 'unknown' AND client_order_id <> %s
@@ -224,7 +237,7 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
 
     if existing is not None:
         if plan.claims is not None and (existing.get("plan_approval_id") != plan.claims.approval_id
-                or existing["client_order_id"] != exit_order_id(plan, resume_after)
+                or existing["client_order_id"] != exit_order_id(plan.broker_key, resume_after)
                 or existing["security_id"] != plan.symbol or Decimal(existing["shares"]) != expected):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         if existing["status"] == "unknown":
