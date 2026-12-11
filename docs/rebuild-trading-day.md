@@ -138,10 +138,12 @@ entering those regimes. Compare the session, shadow cash, net asset value,
 share counts, updated peaks and ages, pending exits, intended weights and
 Sentinel exposure to the separate legacy run. Round target weights down to
 12 decimal places and leave the residual in cash. Apply the same rounding to
-the legacy witness for comparison. Compare legacy numeric values with absolute
-tolerance of 0.000000001 or relative tolerance of 0.000000000000001, whichever
-is larger. Compare exit membership, sessions, and holding ages exactly. Extend
-the reference history to cover the age of the oldest holding.
+the legacy witness for comparison. Compare legacy numeric values, including
+weights and cash weight, with absolute tolerance of 0.000000001 or relative
+tolerance of 0.000000000000001, whichever is larger. Check flooring and cash
+conservation separately on the rebuild output. Compare holding and weight
+membership, exit membership, sessions, and holding ages exactly. Extend the
+reference history to cover the age of the oldest holding.
 
 For the offline compatibility slice, project the peak and current signal
 price to the pinned legacy float representation for the inclusive stop
@@ -153,7 +155,10 @@ is offline evidence.
 Store the frozen input and plan together in one PostgreSQL transaction.
 A fingerprint binds the input and starting state to the planner version.
 Identical requests reuse the stored result. For a new fingerprint, use a
-transaction lock and recheck the result after acquiring it. This gives one
+transaction lock and recheck the result after acquiring it. Closing commands
+use Read Committed for their own transaction so the recheck sees the winner's
+committed result, including when the database defaults to a stronger isolation
+level. This setting applies only to the closing transaction. This gives one
 worker the strategy calculation for that input. A different request for a session
 with a published plan records a conflict until a supersession policy is
 implemented. Invalid inputs are recorded with the fingerprint and a reason.

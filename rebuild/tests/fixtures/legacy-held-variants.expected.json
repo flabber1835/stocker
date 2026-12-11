@@ -186,5 +186,44 @@
         }
       }
     }
+  },
+  "weight-rounding-boundary": {
+    "overrides": {
+      "snapshot.closes.ALPHA.raw": "7.02",
+      "snapshot.closes.BRAVO.raw": "12.01",
+      "prior.cash": "779.085",
+      "prior.peak_nav": "900.75"
+    },
+    "reference": {
+      "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b",
+      "reference_strategy": "sentinel-compact-champion-owned55-v1",
+      "fixture_sha256": "a9c9acfc3bf27aed9d5b657290de2edf3c422652717c778f928048d66b7d1bd7",
+      "plan": {
+        "close_session": "2026-11-25",
+        "target_session": "2026-11-27",
+        "shadow_cash": "779.085",
+        "shadow_nav": "900.7500000000001",
+        "holdings": {
+          "ALPHA": {
+            "shares": "4.5",
+            "peak_signal_close": "10",
+            "sessions_held": 119
+          },
+          "BRAVO": {
+            "shares": "7.5",
+            "peak_signal_close": "12",
+            "sessions_held": 21
+          }
+        },
+        "target_core_exposure": "1",
+        "target_weights": {
+          "BRAVO": "0.099999999999"
+        },
+        "cash_weight": "0.900000000001",
+        "exits": {
+          "ALPHA": "4.5"
+        }
+      }
+    }
   }
 }

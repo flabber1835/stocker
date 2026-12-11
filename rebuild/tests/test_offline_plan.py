@@ -116,10 +116,22 @@ def test_offline_variants_match_the_legacy_reference(variant):
     assert reference["fixture_sha256"] == hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     expected = reference["plan"]
     actual = plan_close(CloseInput.model_validate(payload))
-    for key in ("close_session", "target_session", "target_core_exposure", "target_weights", "cash_weight"):
+    for key in ("close_session", "target_session"):
         assert actual[key] == expected[key], key
-    for key in ("shadow_cash", "shadow_nav"):
+    for key in ("shadow_cash", "shadow_nav", "target_core_exposure", "cash_weight"):
         assert_legacy_numeric(actual[key], expected[key])
+
+    weights = actual["target_weights"]
+    assert weights.keys() == expected["target_weights"].keys()
+    nav = Decimal(actual["shadow_nav"])
+    for security, value in weights.items():
+        assert_legacy_numeric(value, expected["target_weights"][security])
+        shares = Decimal(payload["prior"]["positions"][security]["shares"])
+        mark = Decimal(payload["snapshot"]["closes"][security]["raw"])
+        weight = Decimal(value)
+        assert weight * nav <= shares * mark < (weight + Decimal("0.000000000001")) * nav
+    assert Decimal(actual["cash_weight"]) + sum(map(Decimal, weights.values())) == 1
+
     assert actual["exits"].keys() == expected["exits"].keys()
     for security, quantity in expected["exits"].items():
         assert_legacy_numeric(actual["exits"][security], quantity)
@@ -178,7 +190,8 @@ def test_missing_snapshot_is_recorded_and_can_recover(database, tmp_path):
     assert [row[2] for row in saved_rows(database)] == [ready, blocked]
 
 
-def test_parallel_reruns_run_the_strategy_once(database, monkeypatch):
+@pytest.mark.parametrize("isolation", ["read committed", "repeatable read", "serializable"])
+def test_parallel_reruns_run_the_strategy_once(database, monkeypatch, isolation):
     started = Event()
     release = Event()
 
@@ -189,13 +202,17 @@ def test_parallel_reruns_run_the_strategy_once(database, monkeypatch):
 
     def close(dsn):
         with psycopg.connect(dsn) as connection:
-            return postgres.run_close(connection, CASE.read_bytes())
+            result = postgres.run_close(connection, CASE.read_bytes())
+            assert connection.execute("SHOW transaction_isolation").fetchone() == (isolation,)
+            return result
 
     strategy = Mock(side_effect=run_strategy)
     monkeypatch.setattr(postgres, "plan_close", strategy)
-    second_dsn = make_conninfo(database, application_name="closing-retry")
+    setting = isolation.replace(" ", "\\ ")
+    first_dsn = make_conninfo(database, options=f"-c default_transaction_isolation={setting}")
+    second_dsn = make_conninfo(first_dsn, application_name="closing-retry")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(close, database)
+        first = pool.submit(close, first_dsn)
         try:
             assert started.wait(timeout=10)
             second = pool.submit(close, second_dsn)
