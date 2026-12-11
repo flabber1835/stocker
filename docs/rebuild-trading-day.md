@@ -93,18 +93,23 @@ at that boundary. A mismatch records a blocked result and leaves the balances
 intact. Complete the intent after reading the recorded fill and verifying that
 the simulator reports a zero position.
 
-Reruns of a known intent return its saved result. An intent whose outcome is
-still UNKNOWN stays on the original ID and returns that state. Recovery by
-order ID after an interrupted submission is the next milestone. The command
-uses the simulated account and an explicit replay session. It reads the
-post-fill position once, records the outcome and exits.
+Reruns of a settled intent return its saved result. For an UNKNOWN intent,
+look up the simulator fill and remaining position together by the original
+client order ID. Record reconciliation only when the fill matches the
+intent's security and full quantity and the simulator reports a zero
+position. Missing or inconsistent evidence leaves the intent UNKNOWN. This
+recovery path never submits an order. New submissions use the same evidence
+check after the simulator commits, and a concurrent recovery returns the
+result recorded by the first worker to settle the intent.
 
 Run `python -B -m stocker_batch init-db` to add the journal and simulator
 tables to the planning database. The test runs
 `python -B -m stocker_batch simulate-open 2026-11-27` against the
 seeded test database after planning. Verify that the simulator can see the
 committed intent before accepting the sell, that the other holding is still
-present and that a second invocation makes no writes.
+present and that a second invocation makes no writes. Also stop the worker
+after the fill commits and before the outcome is saved. Verify that recovery
+looks up the original ID once and makes zero submission calls.
 
 ## Offline held-position replay
 

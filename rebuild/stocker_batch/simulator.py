@@ -26,7 +26,7 @@ def initialize(connection) -> None:
 
 def sell_full_position(
     connection, client_order_id: str, security_id: str, shares: Decimal,
-) -> Decimal:
+) -> None:
     with connection.transaction():
         position = connection.execute(
             """UPDATE stocker_sim.positions SET shares = 0
@@ -36,17 +36,18 @@ def sell_full_position(
         ).fetchone()
         if position is None:
             raise PositionMismatch(security_id)
-        row = connection.execute(
+        connection.execute(
             """INSERT INTO stocker_sim.fills (client_order_id, security_id, shares)
-               VALUES (%s, %s, %s) RETURNING shares""",
+               VALUES (%s, %s, %s)""",
             (client_order_id, security_id, shares),
-        ).fetchone()
-    return row[0]
+        )
 
 
-def position_shares(connection, security_id: str) -> Decimal | None:
-    row = connection.execute(
-        "SELECT shares FROM stocker_sim.positions WHERE security_id = %s",
-        (security_id,),
+def find_fill(connection, client_order_id: str) -> tuple[str, Decimal, Decimal] | None:
+    return connection.execute(
+        """SELECT fill.security_id, fill.shares, position.shares
+           FROM stocker_sim.fills AS fill
+           JOIN stocker_sim.positions AS position USING (security_id)
+           WHERE fill.client_order_id = %s""",
+        (client_order_id,),
     ).fetchone()
-    return row[0] if row else None
