@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 from functools import partial
 from hashlib import sha256
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
@@ -35,8 +36,12 @@ class PaperExit:
     claims: SubmissionClaims | None = None
 
 
-def exit_order_id(plan: PaperExit, previous_id: str | None) -> str:
-    key = f"paper-exit-v1:{previous_id}" if previous_id else plan.broker_key
+def planned_exit_key(account_id: UUID, session: date) -> str:
+    return f"paper-open-v1:{account_id}:{session.isoformat()}"
+
+
+def exit_order_id(broker_key: str, previous_id: str | None = None) -> str:
+    key = f"paper-exit-v1:{previous_id}" if previous_id else broker_key
     return f"paper-{sha256(key.encode()).hexdigest()[:40]}"
 
 
@@ -94,7 +99,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     day = session.isoformat()
     symbol = plan.symbol
     blocked = {"target_session": day, "status": "blocked"}
-    order_id = exit_order_id(plan, resume_after)
+    order_id = exit_order_id(plan.broker_key, resume_after)
     outstanding = connection.execute(f"""
         SELECT client_order_id FROM {INTENTS}
         WHERE result->>'status' = 'unknown' AND client_order_id <> %s
@@ -224,7 +229,7 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
 
     if existing is not None:
         if plan.claims is not None and (existing.get("plan_approval_id") != plan.claims.approval_id
-                or existing["client_order_id"] != exit_order_id(plan, resume_after)
+                or existing["client_order_id"] != exit_order_id(plan.broker_key, resume_after)
                 or existing["security_id"] != plan.symbol or Decimal(existing["shares"]) != expected):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         if existing["status"] == "unknown":

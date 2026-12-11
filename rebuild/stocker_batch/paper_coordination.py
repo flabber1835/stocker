@@ -96,6 +96,15 @@ def find_approval(connection, approval_id: str) -> Approval | None:
     return Approval(*row) if row is not None else None
 
 
+def has_claim(connection, order_id: str, approval_id: str) -> bool:
+    try:
+        return connection.execute(f"""
+            SELECT 1 FROM {CLAIMS} WHERE client_order_id = %s AND approval_id = %s
+        """, (order_id, approval_id)).fetchone() is not None
+    except psycopg.Error:
+        raise CoordinationUnavailable from None
+
+
 @dataclass(frozen=True)
 class SubmissionClaims:
     connection: psycopg.Connection

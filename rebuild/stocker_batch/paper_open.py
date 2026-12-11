@@ -10,7 +10,7 @@ from . import paper_coordination as coordination
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents, record_preflight
 from .paper_orders import run_paper_session, valid_paper_symbol
-from .paper_sell import PaperExit, execute_exit
+from .paper_sell import PaperExit, execute_exit, planned_exit_key
 from .postgres import TABLE as PLANS
 
 PAPER_PLAN_VERSION = "held-close-v2"
@@ -122,7 +122,7 @@ def open_once(connection, client: PaperClient, coordinator_dsn: str, session: da
             if not selected.plan.exits:
                 return record_no_trade(connection, client, session, day, bind_account=selected.bind_account)
             symbol, shares = next(iter(selected.plan.exits.items()))
-            exit_plan = PaperExit(plan_id, symbol, shares, f"paper-open-v1:{client.account_id}:{session.isoformat()}",
+            exit_plan = PaperExit(plan_id, symbol, shares, planned_exit_key(client.account_id, session),
                                   position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN", bind_account=selected.bind_account,
                                   claims=coordination.SubmissionClaims(coordinator, approval_id))
             return {**day, **execute_exit(connection, client, session, exit_plan, resume_after=resume_after)}

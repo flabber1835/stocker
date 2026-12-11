@@ -460,11 +460,11 @@ def test_paper_journal_blocks_simulator_before_account_binding(capture, monkeypa
     assert [target for target, _, _ in published(dsn)] == [TARGET]
 
 
-def test_paper_carry_forward_requires_the_exact_approved_receipt(capture, disposable_databases, monkeypatch, capsys):
-    dsn, path, _, responses, market = capture
+@pytest.fixture
+def paper_capture(capture, disposable_databases, monkeypatch):
+    dsn = capture[0]
     coordinator = disposable_databases()
     account = "c1d88e19-b0a9-4f6e-9836-1643b6f2d21b"
-    other_account = "c92d4912-3929-4bba-8124-be994ccfc082"
     monkeypatch.setenv(PAPER_BINDINGS[2], account)
     monkeypatch.setenv("STOCKER_PAPER_DSN", dsn)
     monkeypatch.setenv("STOCKER_PAPER_COORDINATOR_DSN", coordinator)
@@ -473,6 +473,12 @@ def test_paper_carry_forward_requires_the_exact_approved_receipt(capture, dispos
             env.setenv("STOCKER_PAPER_DSN", database)
             env.setattr(sys, "argv", ["stocker_batch", "init-paper-db"])
             assert main() == 0
+    return (*capture, coordinator, account)
+
+
+def test_paper_carry_forward_requires_the_exact_approved_receipt(paper_capture, monkeypatch, capsys):
+    dsn, path, _, responses, market, _, account = paper_capture
+    other_account = "c92d4912-3929-4bba-8124-be994ccfc082"
 
     provider = Mock()
     provider.open.side_effect = [BytesIO(json.dumps({"id": account, "currency": "USD", "cash": "456"}).encode())]
@@ -549,6 +555,143 @@ def test_paper_carry_forward_requires_the_exact_approved_receipt(capture, dispos
     assert command(monkeypatch, capsys, session=TARGET, paper=True) == second
     assert market.open.call_count == 8
     provider.open.assert_called_once()
+
+
+@pytest.fixture
+def recovered_paper_exit(paper_capture, monkeypatch, capsys):
+    _, path, prior, responses, market, _, account = paper_capture
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    path.write_text(json.dumps(prior))
+    first = command(monkeypatch, capsys, path, paper=True)
+    assert first["plan"]["exits"] == {"SPY": "0.5"}
+
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    closing_bars(responses, TARGET, spy=699.4, qqq=641)
+    responses["raw"]["bars"]["SPY"][0].update(o=701.2, v=1000)
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+
+    accepted = {}
+    broker = Mock()
+    account_response = {"id": account, "currency": "USD", "cash": "456", "trading_blocked": False,
+                        "account_blocked": False}
+    presubmit = {
+        "/v2/account": account_response,
+        "/v2/clock": {"timestamp": f"{TARGET}T09:31:00-05:00", "is_open": True, "next_close": f"{TARGET}T16:00:00-05:00"},
+        "/v2/assets/SPY": {"symbol": "SPY", "class": "us_equity", "status": "active", "tradable": True,
+                           "fractionable": True},
+        "/v2/orders?status=open&limit=500": [],
+        "/v2/positions": [{"symbol": "SPY", "qty": "0.5", "side": "long"}],
+    }
+
+    def respond(endpoint, *, order=None, allow_missing=False):
+        if order is not None:
+            assert (endpoint, order["symbol"], order["side"], order["qty"]) == ("/v2/orders", "SPY", "sell", "0.5")
+            assert not accepted, "The PAPER sell was submitted twice"
+            accepted.update(order, id="e4a2896d-d7c0-4102-94e6-48c5c11b84b0", status="filled",
+                            filled_qty="0.5", filled_avg_price="680")
+            raise SystemExit(74)
+        if endpoint.startswith("/v2/orders:by_client_order_id?"):
+            assert allow_missing
+            if not accepted:
+                return None
+            assert endpoint == f"/v2/orders:by_client_order_id?client_order_id={accepted['client_order_id']}"
+            return accepted
+        if accepted and endpoint == "/v2/positions":
+            return []
+        return presubmit[endpoint]
+
+    broker.side_effect = respond
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-approve", TARGET, first["request_id"]])
+    assert main() == 0
+    approval_id = json.loads(capsys.readouterr().out)["plan_approval_id"]
+    opening = ["stocker_batch", "paper-open", TARGET, approval_id]
+    monkeypatch.setattr(sys, "argv", opening)
+    with pytest.raises(SystemExit, match="74"):
+        main()
+    calls = broker.call_count
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+    assert broker.call_count == calls and market.open.call_count == 4
+
+    monkeypatch.setattr(sys, "argv", opening)
+    assert main() == 0
+    settled = json.loads(capsys.readouterr().out)
+    assert settled["status"] == "reconciled" and settled["remaining_shares"] == "0"
+    assert settled["client_order_id"] == accepted["client_order_id"]
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+    assert broker.call_count == calls + 3
+    return first, settled, broker
+
+
+def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered_paper_exit, monkeypatch, capsys):
+    dsn, _, _, responses, market, _, _ = paper_capture
+    first, settled, broker = recovered_paper_exit
+    calls = broker.call_count
+    second = command(monkeypatch, capsys, session=TARGET, paper=True)
+    next_open = "2026-12-01"
+    assert second["plan"]["target_session"] == next_open and second["plan"]["exits"] == {}
+    assert second["plan"]["shadow_cash"] == "1350.2494" and second["plan"]["shadow_nav"] == "1670.7494"
+    assert set(second["plan"]["holdings"]) == {"QQQ"}
+    frozen = {target: snapshot for target, snapshot, _ in published(dsn)}[next_open]
+    assert frozen["prior_plan_id"] == first["request_id"] and frozen["opening_exit"] == {"security_id": "SPY", "raw_open": "701.2"}
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT result FROM stocker_rebuild.open_intents").fetchall() == [(settled,)]
+
+    with monkeypatch.context() as guard:
+        guard.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("PAPER close rerun replanned")))
+        guard.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+        assert command(guard, capsys, session=TARGET, paper=True) == second
+    assert broker.call_count == calls and market.open.call_count == 8
+
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-approve", next_open, second["request_id"]])
+    assert main() == 0
+    approval_id = json.loads(capsys.readouterr().out)["plan_approval_id"]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", next_open, approval_id])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_trade"
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-12-01T21:15:00Z"))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {"QQQ": [{"t": "2026-12-01T05:00:00Z", "c": 642}]}
+    assert command(monkeypatch, capsys, session=next_open, paper=True)["plan"]["shadow_cash"] == "1350.2494"
+    assert broker.call_count == calls + 1 and market.open.call_count == 12
+
+
+def test_paper_close_blocks_mismatched_exit_evidence_before_acquiring_data(paper_capture, recovered_paper_exit, monkeypatch, capsys):
+    dsn, _, _, _, market, coordinator, _ = paper_capture
+    first, settled, broker = recovered_paper_exit
+    order_id = settled["client_order_id"]
+    broker.reset_mock()
+    with monkeypatch.context() as env:
+        env.setenv(PAPER_BINDINGS[2], "c92d4912-3929-4bba-8124-be994ccfc082")
+        assert command(env, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "PAPER_JOURNAL_ACCOUNT_MISMATCH"
+
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        update = "UPDATE stocker_rebuild.open_intents SET result = %s WHERE client_order_id = %s"
+        for change, reason in (
+            ({"status": "partial", "filled_shares": "0.25", "remaining_shares": "0.25"}, "OPENING_EXIT_UNCONFIRMED"),
+            ({"remaining_shares": "0.1"}, "OPENING_EXIT_UNCONFIRMED"),
+            ({"broker_order_id": ""}, "OPENING_EXIT_UNCONFIRMED"),
+            ({"plan_approval_id": f"{first['request_id']}.{'0' * 64}"}, "PAPER_PLAN_APPROVAL_MISMATCH"),
+        ):
+            connection.execute(update, (Jsonb({**settled, **change}), order_id))
+            assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == reason
+        connection.execute(update, (Jsonb(settled), order_id))
+        change_kind = "UPDATE stocker_rebuild.open_intents SET kind = %s WHERE client_order_id = %s"
+        connection.execute(change_kind, ("opening", order_id))
+        assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+        connection.execute(change_kind, ("paper_exit", order_id))
+        other = {**settled, "client_order_id": "replacement", "shares": "0.25"}
+        execution.save_intent(connection, other, shares=Decimal("0.25"), notional=None, kind="paper_exit",
+                              previous_order_id=order_id)
+        assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+        connection.execute("DELETE FROM stocker_rebuild.open_intents WHERE client_order_id = 'replacement'")
+
+    with psycopg.connect(coordinator) as connection:
+        connection.execute("DELETE FROM stocker_rebuild.paper_submission_claims WHERE client_order_id = %s", (order_id,))
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "PAPER_EXIT_CLAIM_MISSING"
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+    assert market.open.call_count == 4
+    broker.assert_not_called()
 
 
 def test_complete_refused_capture_reuses_its_snapshot_and_result(capture, monkeypatch, capsys):

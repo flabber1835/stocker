@@ -103,6 +103,14 @@ def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool,
     return found
 
 
+def full_exit_matches(result: object, session: date, plan_id: str, order_id: str, symbol: str, shares: Decimal) -> bool:
+    size = decimal_text(shares)
+    expected = {"status": "reconciled", "target_session": session.isoformat(), "plan_request_id": plan_id,
+                "client_order_id": order_id, "security_id": symbol, "shares": size,
+                "filled_shares": size, "remaining_shares": "0"}
+    return isinstance(result, dict) and all(result.get(key) == value for key, value in expected.items())
+
+
 def require_reconciled_exit(connection, session: date, plan_id: str, symbol: str, shares: Decimal) -> None:
     order_id = f"sim-{plan_id}"
     if has_opening_intents(connection, session, plan_id, paper=False, except_order_id=order_id):
@@ -115,11 +123,7 @@ def require_reconciled_exit(connection, session: date, plan_id: str, symbol: str
           AND (fill.security_id, fill.shares) = (intent.security_id, intent.shares) AND fill.notional IS NULL
           AND NOT EXISTS (SELECT 1 FROM stocker_sim.rejections WHERE client_order_id = intent.client_order_id)
     """, (order_id, plan_id, symbol, shares)).fetchone()
-    size = decimal_text(shares)
-    expected = {"status": "reconciled", "target_session": session.isoformat(), "plan_request_id": plan_id,
-                "client_order_id": order_id, "security_id": symbol, "shares": size,
-                "filled_shares": size, "remaining_shares": "0"}
-    if row is None or not isinstance(row[0], dict) or any(row[0].get(key) != value for key, value in expected.items()):
+    if row is None or not full_exit_matches(row[0], session, plan_id, order_id, symbol, shares):
         raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "The original simulated sell must be fully reconciled with a zero position")
 
 
