@@ -208,6 +208,70 @@ def closing_bars(responses, session, *, spy, qqq):
         }
 
 
+def test_simulated_full_exit_carries_canonical_proceeds_into_the_next_close(capture, monkeypatch, capsys):
+    dsn, path, prior, responses, market = capture
+    run(dsn, "init-db")
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    path.write_text(json.dumps(prior))
+    first = command(monkeypatch, capsys, path)
+    assert first["plan"]["exits"] == {"SPY": "0.5"}
+    assert first["plan"]["target_session"] == TARGET
+    with psycopg.connect(dsn) as connection:
+        connection.execute("INSERT INTO stocker_sim.positions VALUES ('SPY', 0.5), ('QQQ', 0.5)")
+        connection.execute("INSERT INTO stocker_sim.quotes VALUES ('SPY', 680)")
+        connection.execute("INSERT INTO stocker_sim.cash (balance) VALUES (800)")
+
+    next_open = "2026-12-01"
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
+    closing_bars(responses, TARGET, spy=699.4, qqq=641)
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+    crash_morning(dsn, date.fromisoformat(TARGET), "sell_full_position")
+    assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+
+    settled = json.loads(run(dsn, "simulate-open", TARGET).stdout)
+    assert settled["status"] == "reconciled" and settled["client_order_id"] == f"sim-{first['request_id']}"
+    assert settled["filled_proceeds"] == "340"
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        set_intent = "UPDATE stocker_rebuild.open_intents SET result = %s WHERE client_order_id = %s"
+        partial = {**settled, "status": "partial", "filled_shares": "0.25", "remaining_shares": "0.25"}
+        connection.execute(set_intent, (Jsonb(partial), settled["client_order_id"]))
+        assert command(monkeypatch, capsys, session=TARGET, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+        connection.execute(set_intent, (Jsonb(settled), settled["client_order_id"]))
+    assert market.open.call_count == 4
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+
+    missing_open = command(monkeypatch, capsys, session=TARGET, exit_code=1)
+    assert missing_open["reason"] == "ALPACA_DATA_INVALID_RESPONSE"
+    assert market.open.call_count == 7
+    responses["raw"]["bars"]["SPY"][0]["o"] = 701.20
+    second = command(monkeypatch, capsys, session=TARGET)
+    assert second["plan"]["target_session"] == next_open and second["plan"]["exits"] == {}
+    # legacy-paper-v1 apply_exit and the SELL ledger event, Owned55 configuration.
+    assert second["plan"]["shadow_cash"] == "1350.2494"
+    assert second["plan"]["shadow_nav"] == "1670.7494"
+    assert second["plan"]["holdings"] == {"QQQ": {"shares": "0.5", "peak_signal_close": "641", "sessions_held": 7}}
+    saved = {target: snapshot for target, snapshot, _ in published(dsn)}[next_open]
+    assert saved["prior_plan_id"] == first["request_id"]
+    assert saved["opening_exit"] == {"security_id": "SPY", "raw_open": "701.2"}
+    assert saved["prior"]["cash"] == "1000" and saved["prior"]["receivables"] == "0"
+
+    with monkeypatch.context() as guard:
+        guard.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("Rerun recalculated the sale")))
+        guard.setenv("STOCKER_PLANNING_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+        assert command(guard, capsys, session=TARGET) == second
+    assert market.open.call_count == 11
+
+    # The following no-trade close retains the credited cash exactly once.
+    assert json.loads(run(dsn, "simulate-open", next_open).stdout)["status"] == "no_trade"
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-12-01T21:15:00Z"))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {"QQQ": [{"t": "2026-12-01T05:00:00Z", "c": 642}]}
+    third = command(monkeypatch, capsys, session=next_open)
+    assert third["plan"]["shadow_cash"] == "1350.2494" and set(third["plan"]["holdings"]) == {"QQQ"}
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM stocker_sim.fills").fetchone() == (1,)
+
+
 def test_two_sessions_carry_shadow_state_after_the_saved_no_trade_open(capture, monkeypatch, capsys):
     dsn, path, prior, responses, opener = capture
     run(dsn, "init-db")

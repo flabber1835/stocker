@@ -481,3 +481,26 @@ frozen input and require it to match the plan request ID. A mismatched
 snapshot blocks before carry-forward. Simulator receipts and PAPER receipts
 belong to their own modes. Carry the frozen shadow state through the existing no-trade
 rules and reuse the published plan on a matching rerun.
+
+### Simulator full-exit handoff
+
+Resume from one reconciled simulated sell when another holding remains in
+the shadow portfolio. Require the preceding frozen plan, its original
+simulator order ID, a matching full-share fill and a recorded zero position
+at reconciliation. A missing, partial, conflicting or unresolved result
+blocks before data acquisition. PAPER continues to use the no-trade handoff.
+
+Keep the previous shadow book intact in the frozen input. Capture the sold
+symbol's raw open from the same SIP daily response as the closes. Include all
+previous holdings in the action and price checks because the sale occurs
+after the previous close. Record the opening price and sold symbol with the
+preceding plan ID before computing the next plan. Use simulator evidence to
+confirm the exit and use market data for its modeled economics.
+
+The pinned `legacy-paper-v1` replay credits sale proceeds to shadow cash on
+the modeled sale session at the raw open less 10 basis points. The sale
+creates no dividend receivable. Retain fractional precision and remove the
+exited holding before valuing the remaining portfolio at the close. This
+held-position slice carries the exit in its saved history for future
+admission and cooldown logic. A matching rerun reuses the original result and
+opening price without requesting the data again.

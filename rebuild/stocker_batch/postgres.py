@@ -183,7 +183,7 @@ def run_close(connection, raw: bytes) -> dict:
             inputs = CloseInput.model_validate(payload)
             if inputs.snapshot.source != "synthetic":
                 return block(connection, key, "ALPACA_ACQUISITION_REQUIRED", "Capture SIP inputs with plan-alpaca-close")
-            if inputs.prior_plan_id is not None:
+            if inputs.prior_plan_id is not None or inputs.opening_exit is not None:
                 return block(connection, key, "AUTOMATIC_PRIOR_REQUIRED", "Only a resumed Alpaca close can bind a prior plan")
             session = next_trading_session(inputs)
         except ValidationError as error:

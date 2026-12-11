@@ -1,4 +1,4 @@
-"""Resume the shadow portfolio using a committed no-trade opening."""
+"""Load the previous shadow book and verify the opening journal."""
 
 from datetime import date
 import os
@@ -7,18 +7,19 @@ from uuid import UUID
 from . import paper_coordination as coordination
 from .alpaca_paper import PAPER_BINDINGS, parse_paper_account_id
 from .execution import (
-    ACCOUNT_LOCK, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, has_opening_intents, require_close_mode,
+    ACCOUNT_LOCK, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, has_opening_intents,
+    require_close_mode, require_reconciled_exit,
 )
 from .planning import (
-    ALPACA_CLOSE_SOURCE, VERSION, Amount, CloseInput, MarkedPosition, NetAssetValue,
-    PlanningRefused, PriorState, SecurityID, Session, require_settled,
+    ALPACA_CLOSE_SOURCE, VERSION, CloseInput, MarkedPosition, NetAssetValue,
+    PlanningRefused, PriorState, SecurityID, Session, ShadowCash, require_settled,
 )
 from .postgres import TABLE, alpaca_capture_id
 
 
 class SavedShadow(OpeningPlan):
     close_session: Session
-    shadow_cash: Amount
+    shadow_cash: ShadowCash
     shadow_nav: NetAssetValue
     holdings: dict[SecurityID, MarkedPosition]
 
@@ -42,7 +43,9 @@ def require_paper_receipt(dsn: str, session: date, saved: dict, opened: dict, bo
         raise PlanningRefused("PAPER_PLAN_APPROVAL_MISMATCH", "The opening receipt must pin the exact approved PAPER plan")
 
 
-def resume_no_trade(connection, session: date, previous: date, *, paper_coordinator_dsn: str | None = None) -> tuple[str, PriorState]:
+def resume_close(
+    connection, session: date, previous: date, *, paper_coordinator_dsn: str | None = None,
+) -> tuple[str, PriorState, str | None]:
     # Keep the opening journal stable through publication of the next plan.
     connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
     row = connection.execute(f"""
@@ -60,22 +63,18 @@ def resume_no_trade(connection, session: date, previous: date, *, paper_coordina
     if not paper:
         paper_initialized = paper_initialized or account_id is not None or (isinstance(opened, dict) and "paper_account_id" in opened)
     require_close_mode(paper_initialized, paper=paper)
-    if has_opening_intents(connection, session, plan_id, paper=paper):
-        raise PlanningRefused("OPENING_NO_TRADE_REQUIRED", "Resolve opening orders before carrying the shadow state forward")
-    if opened is None:
-        raise PlanningRefused("OPENING_RESULT_MISSING", "The preceding plan needs a recorded opening outcome")
-    if not isinstance(opened, dict) or opened.get("status") != "no_trade" or opened.get("target_session") != session.isoformat():
-        raise PlanningRefused("OPENING_NO_TRADE_REQUIRED", "Carry-forward requires a no-trade opening for the preceding plan")
-
     try:
         if (not isinstance(saved, dict) or saved.get("status") != "planned" or saved.get("planner_version") != VERSION
                 or saved.get("request_id") != plan_id):
             raise ValueError("Invalid preceding result")
         source = CloseInput.model_validate(frozen)
         plan = SavedShadow.model_validate(saved.get("plan"))
+        expected_holdings = source.prior.positions.keys()
+        if source.opening_exit is not None:
+            expected_holdings = expected_holdings - {source.opening_exit.security_id}
         if (source.snapshot.source != ALPACA_CLOSE_SOURCE or source.snapshot.session != previous
                 or plan.close_session != previous or plan.target_session != session
-                or plan.exits or plan.buys or plan.holdings.keys() != source.prior.positions.keys()):
+                or plan.buys or plan.holdings.keys() != expected_holdings):
             raise ValueError("Incompatible preceding plan")
     except ValueError:
         raise PlanningRefused("PRIOR_CLOSE_INVALID", "The preceding plan is not an eligible Alpaca shadow close") from None
@@ -83,13 +82,32 @@ def resume_no_trade(connection, session: date, previous: date, *, paper_coordina
     if alpaca_capture_id(frozen) != plan_id:
         raise PlanningRefused("PRIOR_CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the preceding plan's capture ID")
 
-    if paper_coordinator_dsn is not None:
-        require_paper_receipt(paper_coordinator_dsn, session, saved, opened, account_id)
+    opening_symbol = None
+    if plan.exits:
+        if paper or len(plan.exits) != 1 or len(plan.holdings) < 2:
+            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "Resume from one simulated full exit with a retained holding")
+        opening_symbol, shares = next(iter(plan.exits.items()))
+        holding = plan.holdings.get(opening_symbol)
+        if holding is None or shares != holding.shares or shares != source.prior.positions[opening_symbol].shares:
+            raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "The exit plan must cover the entire shadow holding")
+        if isinstance(opened, dict) and opened.get("status") == "no_trade":
+            raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "A no-trade receipt conflicts with the planned sell")
+        require_reconciled_exit(connection, session, plan_id, opening_symbol, shares)
+    else:
+        if has_opening_intents(connection, session, plan_id, paper=paper):
+            raise PlanningRefused("OPENING_NO_TRADE_REQUIRED", "Resolve opening orders before carrying the shadow state forward")
+        if opened is None:
+            raise PlanningRefused("OPENING_RESULT_MISSING", "The preceding plan needs a recorded opening outcome")
+        if not isinstance(opened, dict) or opened.get("status") != "no_trade" or opened.get("target_session") != session.isoformat():
+            raise PlanningRefused("OPENING_NO_TRADE_REQUIRED", "Carry-forward requires a no-trade opening for the preceding plan")
+        if paper_coordinator_dsn is not None:
+            require_paper_receipt(paper_coordinator_dsn, session, saved, opened, account_id)
 
     prior = source.prior
     require_settled(prior)
-    return plan_id, prior.model_copy(update={
+    marked = prior.model_copy(update={
         "session": previous, "cash": plan.shadow_cash, "peak_nav": max(prior.peak_nav, plan.shadow_nav),
         "positions": {symbol: prior.positions[symbol].model_copy(update=holding.model_dump())
                       for symbol, holding in plan.holdings.items()},
     })
+    return plan_id, marked, opening_symbol
