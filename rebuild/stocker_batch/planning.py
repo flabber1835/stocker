@@ -88,7 +88,7 @@ class PlanningRefused(ValueError):
         self.reason = reason
 
 
-def plan_close(inputs: CloseInput) -> dict:
+def next_trading_session(inputs: CloseInput) -> date:
     snapshot, prior = inputs.snapshot, inputs.prior
     if not CALENDAR_START < snapshot.session < CALENDAR_END:
         raise PlanningRefused("INVALID_SESSION", "Closing session is outside the supported XNYS calendar")
@@ -103,6 +103,12 @@ def plan_close(inputs: CloseInput) -> dict:
         raise PlanningRefused("INVALID_SESSION", "Closing session must be on the XNYS calendar") from error
     if previous != prior.session:
         raise PlanningRefused("SESSION_GAP", "Starting state must be from the previous exchange session")
+    return target
+
+
+def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
+    snapshot, prior = inputs.snapshot, inputs.prior
+    target = target_session if target_session is not None else next_trading_session(inputs)
     if snapshot.closes.keys() != prior.positions.keys():
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover exactly the owned universe")
     if prior.receivables:

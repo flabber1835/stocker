@@ -16,6 +16,7 @@ class Outcome(NamedTuple):
     price: Decimal | None
     position_shares: Decimal | None
     rejection: str | None
+    proceeds: Decimal | None
 
 
 def initialize(connection) -> None:
@@ -57,7 +58,9 @@ def initialize(connection) -> None:
             ADD COLUMN IF NOT EXISTS price numeric CHECK (price > 0 AND price < 'Infinity'::numeric),
             ADD COLUMN IF NOT EXISTS notional numeric
                 CHECK ((price IS NULL) = (notional IS NULL)
-                       AND (notional IS NULL OR (notional > 0 AND notional < 'Infinity'::numeric)))
+                       AND (notional IS NULL OR (notional > 0 AND notional < 'Infinity'::numeric))),
+            ADD COLUMN IF NOT EXISTS proceeds numeric
+                CHECK (proceeds IS NULL OR (notional IS NULL AND proceeds > 0 AND proceeds < 'Infinity'::numeric))
     """)
     add_notional_size(connection, "stocker_sim.rejections")
     connection.execute("""
@@ -94,23 +97,30 @@ def sell_full_position(
         if not claim_order(connection, client_order_id):
             return
 
-        position = connection.execute(
-            """UPDATE stocker_sim.positions SET shares = 0
-               WHERE security_id = %s AND shares = %s
-               RETURNING security_id""",
-            (security_id, shares),
+        settlement = connection.execute(
+            """UPDATE stocker_sim.positions AS position SET shares = 0
+               FROM stocker_sim.quotes AS quote
+               WHERE position.security_id = %s AND position.shares = %s
+                 AND quote.security_id = position.security_id
+               RETURNING quote.price * %s""",
+            (security_id, shares, shares),
         ).fetchone()
-        if position is None:
-            connection.execute(
-                """INSERT INTO stocker_sim.rejections (client_order_id, security_id, shares)
-                   VALUES (%s, %s, %s)""",
-                (client_order_id, security_id, shares),
-            )
-            return
+        if settlement is None:
+            priced = connection.execute(
+                "SELECT 1 FROM stocker_sim.quotes WHERE security_id = %s", (security_id,),
+            ).fetchone()
+            reason = "POSITION_MISMATCH" if priced is not None else "SIMULATED_QUOTE_MISSING"
+            return record_rejection(connection, client_order_id, security_id, reason, shares=shares)
+        proceeds, = settlement
         connection.execute(
-            """INSERT INTO stocker_sim.fills (client_order_id, security_id, shares)
-               VALUES (%s, %s, %s)""",
-            (client_order_id, security_id, shares),
+            """INSERT INTO stocker_sim.cash (balance) VALUES (%s)
+               ON CONFLICT (account) DO UPDATE SET balance = cash.balance + excluded.balance""",
+            (proceeds,),
+        )
+        connection.execute(
+            """INSERT INTO stocker_sim.fills (client_order_id, security_id, shares, proceeds)
+               VALUES (%s, %s, %s, %s)""",
+            (client_order_id, security_id, shares, proceeds),
         )
 
 
@@ -123,18 +133,20 @@ def buy_by_notional(connection, client_order_id: str, security_id: str, notional
             "SELECT price FROM stocker_sim.quotes WHERE security_id = %s", (security_id,),
         ).fetchone()
         if quote is None:
-            return reject_buy(connection, client_order_id, security_id, notional, "SIMULATED_QUOTE_MISSING")
+            return record_rejection(connection, client_order_id, security_id, "SIMULATED_QUOTE_MISSING",
+                                    notional=notional)
         price, = quote
         share_units = Fraction(notional) * 10**SHARE_DECIMAL_PLACES / Fraction(price)
         if share_units.denominator != 1:
-            return reject_buy(connection, client_order_id, security_id, notional, "UNREPRESENTABLE_BUY_SHARES")
+            return record_rejection(connection, client_order_id, security_id, "UNREPRESENTABLE_BUY_SHARES",
+                                    notional=notional)
 
         debit = connection.execute(
             "UPDATE stocker_sim.cash SET balance = balance - %s WHERE account AND balance >= %s",
             (notional, notional),
         )
         if debit.rowcount == 0:
-            return reject_buy(connection, client_order_id, security_id, notional, "INSUFFICIENT_CASH")
+            return record_rejection(connection, client_order_id, security_id, "INSUFFICIENT_CASH", notional=notional)
         shares = Decimal(f"{share_units.numerator}e-{SHARE_DECIMAL_PLACES}")
         connection.execute(
             """INSERT INTO stocker_sim.positions (security_id, shares) VALUES (%s, %s)
@@ -148,22 +160,46 @@ def buy_by_notional(connection, client_order_id: str, security_id: str, notional
         )
 
 
-def reject_buy(connection, client_order_id: str, security_id: str, notional: Decimal, reason: str) -> None:
+def record_rejection(
+    connection, client_order_id: str, security_id: str, reason: str,
+    *, shares: Decimal | None = None, notional: Decimal | None = None,
+) -> None:
     connection.execute(
-        """INSERT INTO stocker_sim.rejections (client_order_id, security_id, notional, reason)
-           VALUES (%s, %s, %s, %s)""",
-        (client_order_id, security_id, notional, reason),
+        """INSERT INTO stocker_sim.rejections (client_order_id, security_id, shares, notional, reason)
+           VALUES (%s, %s, %s, %s, %s)""",
+        (client_order_id, security_id, shares, notional, reason),
     )
+
+
+def expire_unsubmitted_order(
+    connection, client_order_id: str, security_id: str, *, shares: Decimal | None, notional: Decimal | None,
+) -> Outcome | None:
+    with read_committed_transaction(connection):
+        # The unique ID also fences any delivery racing this expiry.
+        claim = connection.execute(
+            """INSERT INTO stocker_sim.order_ids (client_order_id)
+               SELECT %(order_id)s WHERE NOT EXISTS (
+                   SELECT 1 FROM stocker_sim.fills WHERE client_order_id = %(order_id)s
+                   UNION ALL
+                   SELECT 1 FROM stocker_sim.rejections WHERE client_order_id = %(order_id)s
+               ) ON CONFLICT DO NOTHING""",
+            {"order_id": client_order_id},
+        )
+        if claim.rowcount == 0:
+            return None
+        reason = "SIMULATED_ORDER_EXPIRED"
+        record_rejection(connection, client_order_id, security_id, reason, shares=shares, notional=notional)
+        return Outcome(security_id, shares, notional, None, None, reason, None)
 
 
 def find_outcome(connection, client_order_id: str) -> Outcome | None:
     rows = connection.execute(
-        """SELECT fill.security_id, fill.shares, fill.notional, fill.price, position.shares, NULL
+        """SELECT fill.security_id, fill.shares, fill.notional, fill.price, position.shares, NULL, fill.proceeds
            FROM stocker_sim.fills AS fill
            JOIN stocker_sim.positions AS position USING (security_id)
            WHERE fill.client_order_id = %(order_id)s
            UNION ALL
-           SELECT security_id, shares, notional, NULL, NULL, reason
+           SELECT security_id, shares, notional, NULL, NULL, reason, NULL
            FROM stocker_sim.rejections WHERE client_order_id = %(order_id)s""",
         {"order_id": client_order_id},
     ).fetchall()
