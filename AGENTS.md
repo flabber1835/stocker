@@ -1,24 +1,28 @@
 # AGENTS.md
 
-## Owner instruction: restore backed-up PAPER releases (2026-10-24)
+## Repository scope
 
-The owner has reinstated backups, WAL archiving, maintenance, backup verification,
-private restore qualification, CI and PR delivery. Required CI must pass before
-the authorized merge and full PAPER installation of PR 538. This supersedes the
-dated function-first delivery/backup suspension. Preserve its distinct PAPER
-financial authority while restoring durability through the separately selected,
-qualified policy in docs/paper-backed-release-20261024.md. Keep LIVE forbidden,
-the canonical book and command journal intact, UNKNOWN outcomes explicit and
-long-only/unlevered guards enforced. The backtest remains protected.
+- `main` is the maintenance line for the existing Sentinel PAPER deployment on
+  the Dell. Preserve its operating contract, including backups, WAL archiving,
+  maintenance, backup verification, private restore qualification and CI. The
+  [October backed PAPER release](docs/paper-backed-release-20261024.md)
+  records the PR 538 decision and its release history.
+- `rebuild` is the integration branch for the batch-driven Stocker rebuild.
+  Follow the [trading-day contract](docs/rebuild-trading-day.md). Start with the
+  offline milestone and add tests alongside each increment. Broker tests use
+  the dedicated Codex Cloud Alpaca PAPER account. Keep account bindings,
+  credentials and journals separate from the Dell deployment.
 
-# Sentinel
+Both lines protect the backtest, preserve explicit UNKNOWN broker outcomes and
+enforce long-only, unlevered execution. LIVE activation requires a separately
+reviewed owner decision.
 
-This repository contains one production architecture. Stocker is gone.
+## Strategy and execution boundaries
 
 ```text
 Wealth Core   the deterministic alpha engine and its immutable shadow book
 Sentinel      a deterministic exposure controller wrapped around it. It decides
-              HOW MUCH of the live account is exposed to Wealth Core versus a
+              HOW MUCH of the broker account is exposed to Wealth Core versus a
               T-bill sleeve. It never decides WHAT Wealth Core holds
 ```
 
@@ -28,8 +32,11 @@ These rules apply to Codex and other coding agents working in this repository.
 They are release-safety rules, not style preferences.
 
 1. **The authoritative repository is `flabber1835/stocker`.**
-2. **Never develop directly on `main` and never push directly to `main`.** All
-   delivered changes must arrive through a pull request targeting `main`.
+2. **Deliver changes through reviewed pull requests.** Target `main` for
+   legacy maintenance and shared repository guidance. Target `rebuild` for
+   rebuild implementation and its design documents after the initial setup.
+   Promotion of the rebuild to `main` requires a separately reviewed pull
+   request. Develop on feature branches and keep required CI in place.
 3. **Before editing, identify both the base-verification method and the delivery
    channel.** Use exactly one of the workflows below. If the workspace has
    neither a working GitHub/PR path nor a way to export a downloadable patch,
@@ -49,21 +56,18 @@ They are release-safety rules, not style preferences.
    Before changing anything, run and report:
 
    ```bash
+   target_branch=main  # Use rebuild for a rebuild pull request.
    git remote -v
    git branch --show-current
    git rev-parse HEAD
-   git fetch origin main
-   git rev-parse origin/main
+   git fetch origin "$target_branch"
+   git rev-parse "origin/$target_branch"
    ```
 
-   If `origin` is unavailable, `origin/main` cannot be resolved, or the local
-   base is not current with `origin/main`, STOP and report the problem. Do not
-   implement changes in a disconnected or stale checkout and present them as
-   published repository work.
-
-   Create a feature branch from current `origin/main`, preferably
-   `codex/<short-task-name>`, push only that feature branch, and open a pull
-   request against `main`.
+   If the target branch cannot be verified, report the blocker before editing.
+   Create a feature branch from the current remote target, preferably
+   `codex/<short-task-name>`, push the feature branch and open a pull request
+   against the verified target.
 
    ### B. Managed coding workspace with a built-in PR handoff
 
@@ -82,8 +86,8 @@ They are release-safety rules, not style preferences.
      git status --short
      ```
 
-   - Proceed only when the local `HEAD` equals an authoritative `main` SHA that
-     was independently supplied by the managed platform, the user, or a
+   - Proceed only when the local `HEAD` equals the authoritative target branch
+     SHA independently supplied by the managed platform, the user or a
      connected GitHub verification. A SHA observed only inside the same
      disconnected checkout is not independent verification. If no trusted base
      SHA is available, or it does not match, STOP before editing.
@@ -91,8 +95,8 @@ They are release-safety rules, not style preferences.
      not require a shell-created remote feature branch when the platform itself
      publishes the PR.
    - Commit changes locally, then use the platform's built-in PR handoff to open
-     a pull request against `flabber1835/stocker:main`. Include the verified base
-     SHA in the PR description.
+     a pull request against the verified target in `flabber1835/stocker`.
+     Include the target branch and verified base SHA in the PR description.
    - Shell `git push` is not required in this path. The PR handoff is the
      publication step.
    - Do not report delivery until the platform confirms a GitHub PR number or
@@ -114,7 +118,7 @@ They are release-safety rules, not style preferences.
      portable patch, including binary changes if any:
 
      ```bash
-     BASE_SHA=<independently-verified-main-sha>
+     BASE_SHA=<independently-verified-target-branch-sha>
      HEAD_SHA=$(git rev-parse HEAD)
      git format-patch --binary --stdout "$BASE_SHA..$HEAD_SHA" \
        > /tmp/<task-name>.patch
@@ -128,9 +132,9 @@ They are release-safety rules, not style preferences.
    - Report the verified base SHA, local head SHA, artifact SHA256 and size,
      changed-file list, and exact tests. Keep the working tree clean.
    - Label the result **UNDELIVERED LOCAL WORK** until another GitHub-connected
-     agent or developer applies the artifact to current `main`, pushes a feature
-     branch, and opens a PR. Do not describe a local commit or exported artifact
-     as a pull request or as repository delivery.
+     agent or developer applies the artifact to the current target branch,
+     pushes a feature branch and opens a PR. Do not describe a local commit
+     or exported artifact as a pull request or as repository delivery.
    - If the artifact cannot be exposed after implementation, print a complete
      `git format-patch --binary --stdout "$BASE_SHA..$HEAD_SHA"` in numbered,
      lossless chunks as the last-resort recovery and state that reassembly is
@@ -143,12 +147,12 @@ They are release-safety rules, not style preferences.
 5. **Do not merge your own pull request unless the user explicitly asks you to.**
    The default handoff is: agent codes -> agent tests -> agent opens PR -> user
    reviews/merges.
-6. **Never force-push `main`, rewrite published history, or bypass repository
-   protections.**
+6. **Never force-push `main` or `rebuild`, rewrite published history or bypass
+   repository protections.**
 7. If a feature-branch push, PR creation, or artifact export fails, report the
    exact error and stop rather than silently continuing or claiming completion.
 8. Before reporting repository delivery, verify that the pull request exists on
-   GitHub and targets `main`.
+   GitHub and targets the verified branch.
 
 ## Avoid repeated ceremony
 
@@ -202,6 +206,10 @@ controller.
 
 ## Required reading before coding
 
+For rebuild work, read the [trading-day contract](docs/rebuild-trading-day.md)
+first. Consult the legacy documents below for the behavior being carried
+forward. For legacy changes, use these documents as the operating contract.
+
 ```text
 docs/sentinel-deployment.md            operational ground truth. READ FIRST
 docs/sentinel-architecture.md          strategy/controller architecture
@@ -225,7 +233,10 @@ docs/wealth-core-test-rewrite.md
 
 ## Standing architecture and safety constraints
 
-- Reuse the canonical Wealth Core implementation; do not create a parallel book.
+- Legacy maintenance uses the canonical Wealth Core implementation and book.
+  The rebuild may replace the implementation. Preserve the pinned canonical
+  implementation and backtests as the reference, compare behavior session by
+  session and document intentional economic changes before accepting them.
 - Wealth Core remains independent of broker state.
 - Sentinel controls exposure only; it does not choose Wealth Core holdings.
 - Execution is the only broker-facing layer.
@@ -234,7 +245,7 @@ docs/wealth-core-test-rewrite.md
   identifiers retain compatibility names; those names do not select the live
   source. See `docs/alpaca-go-cold-start.md` for this scoped source transition.
 - Preserve the price-domain rules documented in the repository.
-- No live credentials in the repo.
+- Keep credentials out of the repository.
 - Paper trading only unless the repository's explicit safety contract is changed
   through a separately reviewed design decision.
 - UNKNOWN broker outcomes are never silently treated as FAILED.
@@ -244,13 +255,18 @@ docs/wealth-core-test-rewrite.md
 
 ## Testing — targeted by default
 
-Use the narrowest test set that covers the changed behavior.
+Use the narrowest test set that covers the changed behavior. For rebuild
+changes, add regression tests with each increment and carry forward cases that
+protect the existing strategy and execution behavior. Verify the offline
+milestone before adding broker submissions. At later integration milestones,
+exercise complete batch and recovery scenarios with the simulated broker and,
+when appropriate, the isolated PAPER account.
 
 - **Do not run `make test` unless the user explicitly asks for the full suite or
   an irreversible release/certification decision requires it.**
 - **Do not run `tests/wealth_core` when Wealth Core was not touched.**
-- Run syntax/static checks and directly relevant Sentinel tests for the files and
-  contracts changed.
+- Run syntax/static checks and the tests covering the files and contracts
+  changed.
 - When adding a guard or invariant, add a falsifier and verify that the test
   actually fails when the guard is removed or broken.
 - Do not re-pin golden fixtures merely to make tests green.
