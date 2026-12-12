@@ -1606,7 +1606,7 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
                                   "ca_sub_type": "cash", "cash": "0.27", "old_rate": "1", "new_rate": "1",
                                   "initiating_symbol": "SPY", "target_symbol": "SPY", "ex_date": TARGET,
                                   "initiating_original_cusip": "78462F103", "target_original_cusip": "78462F103",
-                                  "payable_date": "2026-12-15"}]
+                                  "payable_date": "2026-12-02"}]
     assert main() == 0
     first = json.loads(capsys.readouterr().out)
     assert first["plan"].get("buys", {}) == {} and first["plan"]["exits"] == {}
@@ -1673,16 +1673,31 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
     closing_bars(responses, after_gap, spy=700, qqq=640)
     monkeypatch.delenv("STOCKER_PAPER_RANKING_DIR")
     monkeypatch.delenv("STOCKER_PAPER_REFRESH_WINDOWS", raising=False)
+    processing = {"symbol": "SPY", "cusip": "78462F103", "rate": 0.26, "payable_date": after_gap, "ex_date": TARGET}
+    responses["actions"]["corporate_actions"] = {"cash_dividends": [processing]}
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_DIVIDEND_EVIDENCE_INCOMPLETE"
+    processing["rate"] = 0.27
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        query = f"UPDATE {postgres.TABLE} SET frozen_input = %s WHERE request_id = %s"
+        ex_date_capture = next(frozen for day, frozen, _ in published(dsn) if day == following)
+        corrupted = deepcopy(ex_date_capture)
+        corrupted["snapshot"]["corporate_actions"][0]["cash_per_share"] = "0.30"
+        connection.execute(query, (Jsonb(corrupted), first["request_id"]))
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_DIVIDEND_HISTORY_INVALID"
+        connection.execute(query, (Jsonb(ex_date_capture), first["request_id"]))
     assert main() == 0
     after_payment = json.loads(capsys.readouterr().out)
-    assert after_payment["plan"]["shadow_cash"] == "1000.135"
+    assert after_payment["plan"]["shadow_cash"] == "1000.135" and "shadow_receivables" not in after_payment["plan"]
+    assert main() == 0 and json.loads(capsys.readouterr().out) == after_payment
     following_gap = "2026-12-03"
     open_no_trade(following_gap)
     evening(following_gap)
     monkeypatch.setenv("STOCKER_PAPER_RANKING_DIR", str(directory))
     assert main() == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_RANKING_HISTORY_GAP"
-    assert market.open.call_count == 16
+    assert market.open.call_count == 20
 
 
 def test_scheduled_open_blocks_fresh_orders_at_the_cutoff(paper_capture, monkeypatch, capsys):

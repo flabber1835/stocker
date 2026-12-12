@@ -764,6 +764,12 @@ target symbol and CUSIP, a positive USD cash amount, an unchanged share ratio,
 and a provider announcement ID and payable date. If a processing-date row is
 also present on the ex-date, its terms must agree. Ambiguous, unidentifiable,
 structural, and unproven earlier claims stop the close before publication.
+Alpaca can publish a processing-date record on the actual payable date.
+When the ex-date is earlier, check the immutable PAPER close for that exact
+ex-date. Only a row with the same ticker, CUSIP, payable date, and amount as
+the saved ordinary announcement can pass. It supplies evidence about the
+existing entitlement and never accrues a second one. Load the capture once
+per ex-date per run. A missing capture or revised term stops the close.
 
 Freeze the confirmed evidence with the close. Credit entitlement on the
 prior-close shadow shares, including a holding sold that morning. Add the

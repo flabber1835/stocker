@@ -2,13 +2,14 @@
 
 from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
+from functools import partial
 import json
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from .alpaca_data import MarketData, SIP_DELAY
-from .close_carry import rank_cooldown, resume_close
+from .close_carry import rank_cooldown, resume_close, saved_dividend_terms
 from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, require_close_mode
 from .paper_orders import valid_paper_symbol
 from .paper_price_refresh import publish_window
@@ -258,7 +259,8 @@ def run_alpaca_close(
                     unchecked = required_symbols - checked_dividends
                     if unchecked:
                         dividends.update(market.paper_dividend_announcements(unchecked, prior.session, session))
-                    market.verify_paper_dividends(required_symbols, prior.session, session, dividends)
+                    market.verify_paper_dividends(required_symbols, prior.session, session, dividends,
+                                                  retained=partial(saved_dividend_terms, connection, calendar))
                 else:
                     market.check_actions(symbols, prior.session, session)
                 missing_raw = required_symbols - raw.keys()

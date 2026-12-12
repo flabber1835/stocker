@@ -174,3 +174,22 @@ def test_paper_dividend_blocks_incomplete_or_structural_evidence(cash_dividend, 
         events = market.paper_dividend_announcements({"AAA", "BBB"}, PREVIOUS, SESSION)
         market.verify_paper_dividends({"AAA", "BBB"}, PREVIOUS, SESSION, events)
     assert refused.value.reason == reason
+
+
+def test_same_ex_date_processing_rows_share_one_capture_lookup(cash_dividend):
+    _, _, market, flags, announcement, processed = cash_dividend
+    old = {**announcement, "ex_date": PREVIOUS.isoformat()}
+    alternate = {**old, "id": "be3c368a-4c7c-4384-808e-f02c9f5a8afe", "initiating_symbol": "AAA",
+                 "target_symbol": "AAA", "initiating_original_cusip": "876543219", "target_original_cusip": "876543219"}
+    earlier = date(2026, 11, 25)
+    flags["announcements"] = [old, alternate]
+    captured = market.paper_dividend_announcements({"AAA", "BBB"}, earlier, PREVIOUS)
+    flags["announcements"] = []
+    old_row = {**processed, "ex_date": PREVIOUS.isoformat()}
+    alternate_row = {**old_row, "symbol": "AAA", "cusip": "876543219"}
+    flags["actions"] = {"cash_dividends": [old_row, alternate_row]}
+    lookup = Mock(return_value=captured)
+    current = market.paper_dividend_announcements({"AAA", "BBB"}, PREVIOUS, SESSION)
+    market.verify_paper_dividends({"AAA", "BBB"}, PREVIOUS, SESSION, current, retained=lookup)
+    lookup.assert_called_once_with(PREVIOUS)
+    assert current == {}
