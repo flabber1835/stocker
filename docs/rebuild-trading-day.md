@@ -404,6 +404,33 @@ issuer conflict and an ineligible row. Regenerate it with
 `python -B tools/capture_legacy_ranking.py "$LEGACY_CHECKOUT"` from
 `rebuild/`. The frozen features are inputs to this selection slice.
 
+### Generate the ranking from retained prices
+
+`python -B -m stocker_batch generate-ranking WINDOW.json > ranking.json`
+compiles the ranking for one close without a database or broker connection.
+The window uses `stocker.v5-ranking-window/1` and declares the closing
+session, the prior four XNYS sessions' durable orders, the prior formation
+flag, the held ticker-to-issuer map, and the security-ID keyed listings.
+Include session-effective ticker, issuer, category, first and optional last
+listing session, cooldown, and dated bars for each listing. Supply raw closes
+as decimal strings, split-adjusted dividend-unadjusted signal closes as
+numbers, and reported volume. A missing signal close or volume can be null.
+
+Compute the production current-window signals from the 127 consecutive XNYS
+closes ending at the declared session. Use the first 106 closes for momentum
+and annualized sample log-return volatility. Use the last 20 sessions' raw
+close times volume for liquidity. A history gap makes the listing ineligible.
+Only listings with a current raw close are included in the ranking.
+The output carries the same `stocker.v5-ranking/1` schema consumed by the
+PAPER close. Keep the durable order even on a no-trade session when supplying
+history to the next run.
+
+The replay compares seven consecutive sessions with the pinned production
+feature function and Wealth Core decisions. It extends the retained
+production test's synthetic market and includes a short observed listing
+history from its diagnostic fixture. Regenerate the reference with
+`python -B tools/capture_legacy_ranking_window.py "$LEGACY_CHECKOUT"`.
+
 ## First real-data close
 
 Run `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` against the isolated
