@@ -297,6 +297,11 @@ historical references and explain discrepancies against the intended rules.
 Passing recovery fixtures alone does not qualify the strategy or authorize
 LIVE operation.
 
+Use the [economic qualification plan](rebuild-economic-qualification.md) to
+separate historical reproduction, validation of the intended rules and
+robustness of returns. It records the evidence still needed before a full
+backtest can support a decision.
+
 ## First implementation milestone
 
 Take one frozen, versioned market-data snapshot and the required starting
