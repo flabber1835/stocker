@@ -1,4 +1,4 @@
-"""Advance one settled shadow book using a frozen closing snapshot."""
+"""Advance one shadow book using a frozen closing snapshot."""
 
 from dataclasses import dataclass
 from datetime import date
@@ -47,13 +47,12 @@ def session_input(value: object) -> date:
 
 Session = Annotated[date, BeforeValidator(session_input)]
 DECIMAL_JSON = PlainSerializer(lambda value: decimal_text(value) if value else "0", return_type=str, when_used="json")
-Amount = Annotated[Decimal, Field(ge=0, max_digits=20, decimal_places=9),
-                   BeforeValidator(decimal_input), DECIMAL_JSON]
 Positive = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9),
                      BeforeValidator(decimal_input), DECIMAL_JSON]
 # A sale multiplies two nine-place decimals and the three-place cost factor.
 ShadowCash = Annotated[Decimal, Field(ge=0, max_digits=45, decimal_places=21),
                        BeforeValidator(decimal_input), DECIMAL_JSON]
+DividendAmount = Annotated[ShadowCash, Field(gt=0)]
 NetAssetValue = Annotated[Decimal, Field(gt=0, max_digits=45, decimal_places=21),
                           BeforeValidator(decimal_input), DECIMAL_JSON]
 SecurityID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")]
@@ -117,26 +116,46 @@ class ClosingPrice(Contract):
     signal: Positive
 
 
+class CashDividend(Contract):
+    kind: Literal["cash_dividend"]
+    security_id: SecurityID
+    cash_per_share: Positive
+
+
 class Snapshot(Contract):
     session: Session
     source: Literal["synthetic", "alpaca-sip-close-v2"]
-    corporate_actions: tuple[()]
+    corporate_actions: tuple[CashDividend, ...]
     closes: dict[SecurityID, ClosingPrice]
+
+    @model_validator(mode="after")
+    def check_dividend_actions(self):
+        symbols = {event.security_id for event in self.corporate_actions}
+        if symbols and (self.source != "synthetic" or len(symbols) != len(self.corporate_actions)
+                        or not symbols <= self.closes.keys()):
+            raise ValueError("Provide one offline dividend per marked security")
+        return self
 
 
 class PriorState(Contract):
     session: Session
     cash: ShadowCash
-    receivables: Amount
+    receivables: ShadowCash
+    pending_dividends: dict[SecurityID, DividendAmount] = Field(default_factory=dict, exclude_if=lambda pending: not pending)
     peak_nav: NetAssetValue
     controller_mode: Literal["full-risk-no-episode"]
     pending_intents: tuple[()]
     positions: Annotated[dict[SecurityID, Position], Field(max_length=20)]
 
     @model_validator(mode="after")
-    def check_cash_only(self):
-        if not self.positions and not self.cash:
-            raise ValueError("A cash-only shadow book requires positive cash")
+    def check_opening_state(self):
+        if not self.positions and not self.cash and not self.pending_dividends:
+            raise ValueError("An empty shadow book requires cash or a dividend receivable")
+        if self.pending_dividends:
+            with localcontext() as context:
+                context.prec = 64
+                if sum(self.pending_dividends.values()) != self.receivables:
+                    raise ValueError("Dividend claims do not match the previous close's receivables")
         return self
 
 
@@ -186,6 +205,8 @@ class CloseInput(Contract):
     def check_exit_format(self):
         if self.opening_exit is not None and self.opening_exits:
             raise ValueError("Use one opening exit representation")
+        if self.prior.pending_dividends and self.snapshot.source != "synthetic":
+            raise ValueError("Pending dividends require an offline replay")
         if (self.ranking is not None or self.plan_digest is not None) and self.snapshot.source != ALPACA_CLOSE_SOURCE:
             raise ValueError("This capture metadata requires an Alpaca snapshot")
         if self.rank_history is not None and (self.ranking is None
@@ -297,12 +318,22 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
         expected_symbols.add(opening_buy.security_id)
     if snapshot.closes.keys() != expected_symbols:
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover the owned and selected securities")
-    require_settled(prior)
+    if not prior.pending_dividends:
+        require_settled(prior)
+    elif opening is not None:
+        raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "Settle offline dividends before calculating opening fills")
     if opening_buy is not None and candidate is not None and inputs.ranking is None:
         raise PlanningRefused("UNSUPPORTED_OPENING_BUY", "A new admission after an opening buy requires a frozen ranking")
     if opening is None:
+        if prior.pending_dividends:
+            with localcontext() as context:
+                context.prec = 64
+                funded_prior = prior.model_copy(update={"cash": prior.cash + prior.receivables,
+                                                       "receivables": Decimal(0), "pending_dividends": {}})
+        else:
+            funded_prior = prior
         buy_signal_close = snapshot.closes[opening_buy.security_id].signal if opening_buy is not None else None
-        opening = apply_opening(prior, opening_prices, opening_buy, prior_plan_id=inputs.prior_plan_id,
+        opening = apply_opening(funded_prior, opening_prices, opening_buy, prior_plan_id=inputs.prior_plan_id,
                                 buy_signal_close=buy_signal_close)
     cash, positions, entered = opening.cash, opening.positions, opening.entered
 
@@ -312,7 +343,10 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
             security: holding.shares * snapshot.closes[security].raw
             for security, holding in positions.items()
         }
-        nav = cash + sum(marked_values.values())
+        dividends = {event.security_id: prior.positions[event.security_id].shares * event.cash_per_share
+                     for event in snapshot.corporate_actions if event.security_id in prior.positions}
+        receivables = sum(dividends.values(), Decimal(0))
+        nav = cash + sum(marked_values.values()) + receivables
         if nav <= prior.peak_nav * STRESS_BOUNDARY:
             raise PlanningRefused("UNSUPPORTED_EXPOSURE",
                                   "This replay requires full exposure above the stress threshold")
@@ -348,6 +382,9 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
             "cash_weight": f"{cash_weight:.12f}",
             "exits": exits,
         }
+        if snapshot.corporate_actions or prior.pending_dividends:
+            result["shadow_receivables"] = decimal_text(receivables)
+            result["pending_dividends"] = {symbol: decimal_text(amount) for symbol, amount in dividends.items()}
         if candidate is not None:
             occupied = len(positions) + len(opening_prices)
             if candidate in positions or candidate in opening_prices or occupied >= V5_SLOTS or exits:

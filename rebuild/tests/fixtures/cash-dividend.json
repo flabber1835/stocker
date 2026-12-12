@@ -1,0 +1,12 @@
+{
+  "symbol": "ALPHA",
+  "shares": "2.5",
+  "starting_cash": "10",
+  "prior_session": "2026-11-25",
+  "prior_close": "100",
+  "ex_date": "2026-11-27",
+  "next_session": "2026-11-30",
+  "ex_date_close": "95",
+  "cash_per_share": "5",
+  "candidate_price": "12"
+}
