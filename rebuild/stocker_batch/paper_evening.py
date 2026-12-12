@@ -10,17 +10,18 @@ from .paper_recovery import recover_oldest_order
 from .planning import PlanningRefused, closing_calendar
 
 
-def close_evening(connection, client, coordinator_dsn, session, ranking_directory):
+def close_evening(connection, client, coordinator_dsn, session, ranking_directory, refresh_ranking):
     initialized, = connection.execute(f"SELECT {PAPER_INITIALIZED_SQL}").fetchone()
     if not initialized:
         return {"close_session": session.isoformat(), "status": "blocked", "reason": "PAPER_JOURNAL_NOT_INITIALIZED"}
     recovered = recover_oldest_order(connection, client, coordinator_dsn, session)
     if recovered is not None and recovered["status"] != "reconciled":
         return recovered
-    return run_alpaca_close(connection, session, paper_coordinator_dsn=coordinator_dsn, ranking_directory=ranking_directory)
+    return run_alpaca_close(connection, session, paper_coordinator_dsn=coordinator_dsn,
+                            ranking_directory=ranking_directory, refresh_ranking=refresh_ranking)
 
 
-def run_paper_evening(dsn: str, coordinator_dsn: str, *, ranking_directory: Path | None = None) -> dict:
+def run_paper_evening(dsn: str, coordinator_dsn: str, *, ranking_directory: Path | None = None, refresh_ranking: bool = False) -> dict:
     now = utcnow()
     session = now.astimezone(MARKET_ZONE).date()
     day = {"close_session": session.isoformat()}
@@ -32,4 +33,4 @@ def run_paper_evening(dsn: str, coordinator_dsn: str, *, ranking_directory: Path
         return {**day, "status": "skipped", "reason": "NON_TRADING_DAY"}
     if now < calendar.session_close(session).to_pydatetime() + SIP_DELAY:
         return {**day, "status": "skipped", "reason": "ALPACA_CLOSE_NOT_READY"}
-    return run_paper_session(dsn, close_evening, coordinator_dsn, session, ranking_directory)
+    return run_paper_session(dsn, close_evening, coordinator_dsn, session, ranking_directory, refresh_ranking)

@@ -11,6 +11,7 @@ from .alpaca_data import MarketData, SIP_DELAY
 from .close_carry import resume_close
 from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, require_close_mode
 from .paper_orders import valid_paper_symbol
+from .paper_price_refresh import publish_window
 from .planning import (
     ALPACA_CLOSE_SOURCE, CloseInput, OpeningBuy, PlanningRefused, PriorState, ShadowOpening, V5_SLOTS, adjacent_sessions,
     admission_notional, apply_opening, closing_calendar, intended_admission, require_settled, stop_triggered,
@@ -20,7 +21,7 @@ from .postgres import (
     publish_close, read_committed_transaction, request_id, require_empty_planning_journal, session_conflict, unique_keys,
 )
 from .ranking import FrozenRanking, MINIMUM_LEADERS, RankDay, RankHistory, select_candidate
-from .ranking_window import load_scheduled_ranking
+from .ranking_window import compile_scheduled_ranking, load_scheduled_ranking
 
 
 def utcnow() -> datetime:
@@ -69,6 +70,7 @@ def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[s
 def run_alpaca_close(
     connection, session: date, raw_prior: bytes | None = None, *, paper_coordinator_dsn: str | None = None,
     admission_candidate: str | None = None, raw_ranking: bytes | None = None, ranking_directory: Path | None = None,
+    refresh_ranking: bool = False,
 ) -> dict:
     with read_committed_transaction(connection):
         prior = None
@@ -99,7 +101,8 @@ def run_alpaca_close(
             calendar = closing_calendar(session)
             previous, target = adjacent_sessions(calendar, session, prior.session if prior is not None else None)
             close_time = calendar.session_close(session.isoformat()).to_pydatetime()
-            if utcnow() < close_time + SIP_DELAY:
+            now = utcnow()
+            if now < close_time + SIP_DELAY:
                 raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Wait until 15 minutes after the regular close")
             if admission_candidate is not None and (paper_coordinator_dsn is None or not valid_paper_symbol(admission_candidate)):
                 raise PlanningRefused("PAPER_ADMISSION_INVALID", "Select one literal equity symbol on a PAPER close")
@@ -108,6 +111,8 @@ def run_alpaca_close(
             if ranking_directory is not None and (paper_coordinator_dsn is None or admission_candidate is not None
                                                  or ranking is not None or prior is not None):
                 raise PlanningRefused("PAPER_RANKING_INVALID", "Use the dated ranking window with a resumed PAPER journal")
+            if refresh_ranking and ranking_directory is None:
+                raise PlanningRefused("PAPER_RANKING_DIRECTORY_REQUIRED", "Set the price window directory for automatic refresh")
 
             # The scheduled evening worker already holds the account lock.
             connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
@@ -168,6 +173,7 @@ def run_alpaca_close(
             if not all(valid_paper_symbol(symbol) for symbol in required_symbols):
                 raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use literal Alpaca equity symbols in the starting state")
             held = required_symbols.difference(opening_symbols)
+            market = None
             if ranking_directory is not None:
                 if prior_ranks is None:
                     had_ranks, = connection.execute(
@@ -176,7 +182,15 @@ def run_alpaca_close(
                     ).fetchone()
                     if had_ranks:
                         raise PlanningRefused("PAPER_RANKING_HISTORY_GAP", "Backfill the missing ranked close before resuming")
-                ranking = load_scheduled_ranking(ranking_directory, session, prior_ranks, held, calendar)
+                if refresh_ranking:
+                    market = MarketData()
+                    try:
+                        window, _ = publish_window(ranking_directory, session, calendar, now, market=market)
+                    except OSError:
+                        raise PlanningRefused("PAPER_RANKING_WINDOW_UNWRITABLE", "Publish the dated window in the price directory") from None
+                    ranking = compile_scheduled_ranking(window, prior_ranks, held, calendar)
+                else:
+                    ranking = load_scheduled_ranking(ranking_directory, session, prior_ranks, held, calendar)
                 chosen["ranking"] = selection["ranking"] = canonical_json(ranking.model_dump(mode="json", by_alias=True)).decode()
 
             selection_id = request_id(canonical_json(selection), namespace=b"alpaca-close-selection\0")
@@ -187,12 +201,11 @@ def run_alpaca_close(
                 require_empty_planning_journal(connection)
 
             raw, opening_prices, expected_marks = {}, {}, {}
-            market = None
             opening = None
             if ranking is not None:
                 marks = ranking_prices(ranking, held, session, calendar)
                 if execution_opens:
-                    market = MarketData()
+                    market = market if market is not None else MarketData()
                     # A confirmed order still needs the canonical SIP open for shadow sizing.
                     raw, opening_prices = market.session_prices(
                         ",".join(execution_opens), session, "raw", close_time=close_time, opening_symbols=execution_opens,

@@ -664,6 +664,11 @@ and reported volume per active symbol. Use a last listing session only when
 the listing has actually ended. A missing symbol, incomplete response or
 corporate action requiring a basis check blocks the refresh. An existing
 dated file is read and returned before contacting the provider.
+Set `STOCKER_PAPER_REFRESH_WINDOWS=1` in the same PAPER environment to
+refresh a missing window inside the evening job. It starts after opening
+reconciliation and reuses its SIP responses for the close's quote checks.
+Seed the first ranked close with a dated file before enabling refresh.
+The inherited universe must represent the intended paper strategy.
 
 ### Saved-plan PAPER order batches
 

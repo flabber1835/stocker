@@ -119,7 +119,11 @@ def main() -> int:
         from .paper_recovery import retry_exit_code
 
         ranking_directory = os.getenv("STOCKER_PAPER_RANKING_DIR")
-        result = run_paper_evening(dsn, coordinator, ranking_directory=Path(ranking_directory) if ranking_directory else None)
+        refresh = os.getenv("STOCKER_PAPER_REFRESH_WINDOWS", "0")
+        if refresh not in {"0", "1"} or (refresh == "1" and not ranking_directory):
+            parser.error("STOCKER_PAPER_REFRESH_WINDOWS must be 0 or 1 and requires STOCKER_PAPER_RANKING_DIR when enabled")
+        result = run_paper_evening(dsn, coordinator, ranking_directory=Path(ranking_directory) if ranking_directory else None,
+                                   refresh_ranking=refresh == "1")
         print(json.dumps(result, sort_keys=True))
         return retry_exit_code(result, {"planned", "skipped"})
 
