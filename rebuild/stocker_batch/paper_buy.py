@@ -29,6 +29,20 @@ class BuyOrder(MarketOrder):
     filled_at: str | None = None
 
 
+def realized_buy_cost(shares: Decimal, price: Decimal) -> Fraction:
+    return round(Fraction(shares) * Fraction(price), 2)
+
+
+def full_buy_cost_matches(notional: Decimal, realized: Fraction) -> bool:
+    return abs(realized - Fraction(notional)) <= Fraction(FILL_TOLERANCE)
+
+
+def filled_buy_matches(notional: Decimal, shares: Decimal, price: Decimal) -> bool:
+    if any(not value.is_finite() or value <= 0 for value in (shares, price)):
+        return False
+    return full_buy_cost_matches(notional, realized_buy_cost(shares, price))
+
+
 def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal) -> float:
     require_trading_enabled(account)
     if account.cash < notional:
@@ -52,9 +66,9 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
             or (approved and order.status == "rejected" and order.filled_qty > 0)):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if order.filled_qty and price is not None:
-        realized = round(Fraction(order.filled_qty) * Fraction(price), 2)
+        realized = realized_buy_cost(order.filled_qty, price)
         if (realized > notional + FILL_TOLERANCE
-                or (order.status == "filled" and realized < notional - FILL_TOLERANCE)
+                or (order.status == "filled" and not full_buy_cost_matches(notional, realized))
                 or (approved and order.status in TERMINAL_WITHOUT_FULL_FILL and realized >= notional)):
             return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
 

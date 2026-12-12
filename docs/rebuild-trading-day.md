@@ -568,8 +568,25 @@ submission claim and original order lookup used for a planned sell. A full
 fill must belong to the approved New York trading date before it reconciles.
 A partial or uncertain buy remains in the execution journal and blocks
 continuation. This increment qualifies execution with a saved buy fixture.
-The held-position planner still needs an admissions slice and a corresponding
-shadow buy handoff before a buy can flow through consecutive closes.
+
+### PAPER admission and shadow buy handoff
+
+Use `plan-alpaca-close --paper YYYY-MM-DD --admission SYMBOL` for one
+preselected, eligible equity. A starting file can still seed an empty journal.
+The selection is explicit and part of the frozen capture. A rerun without a
+new selection reuses the published choice. The settled book
+must have a vacant V5 slot, no exit in the new plan, and enough cash for the
+canonical admission. Cap the PAPER order at available shadow cash and round
+down to cents. Preserve full decimal intent for the shadow calculation.
+
+The next PAPER close checks the original order, exact approval and claim,
+full notional evidence and fill date before acquiring SIP prices. Size the
+shadow purchase at the raw open using V5 whole-share sizing and the modeled
+10 basis point cost. Seed its peak from the signal close and record age zero.
+The following close advances that age normally. An unresolved, partial or
+wrong-session fill blocks the handoff. An opening price that cannot fund one
+modeled share also blocks this slice. Candidate selection and ranking remain
+separate strategy work.
 
 ### Saved-plan PAPER order batches
 
