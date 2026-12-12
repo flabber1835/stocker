@@ -40,7 +40,7 @@ def advance_window(previous: ScheduledWindow, session: date, market: MarketData,
 
     symbols = set(active)
     close_time = calendar.session_close(session).to_pydatetime()
-    market.check_actions(",".join(sorted(symbols)), previous.session, session)
+    market.check_actions(",".join(sorted(symbols)), previous.session, session, price_window=True)
     raw = market.daily_rows(symbols, session, "raw", close_time)
     signal = market.daily_rows(symbols, session, "split", close_time)
     for symbol, sid in active.items():
