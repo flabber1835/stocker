@@ -67,6 +67,8 @@ def main() -> int:
     paper_approve.add_argument("plan_request_id")
     commands.add_parser("paper-morning", help="Run one scheduled PAPER opening for the current exchange session")
     commands.add_parser("paper-evening", help="Run one scheduled PAPER close for the current exchange session")
+    paper_status = commands.add_parser("paper-status", help="Inspect the saved PAPER plan and opening evidence for a session")
+    paper_status.add_argument("session", type=date.fromisoformat)
     args = parser.parse_args()
     if args.command == "seed-paper-prices":
         from decimal import DecimalException
@@ -142,12 +144,19 @@ def main() -> int:
     paper_close = args.command == "plan-alpaca-close" and args.paper
     scheduled = args.command in {"paper-morning", "paper-evening"}
     on_paper = paper_close or scheduled or args.command in {
-        "init-paper-db", "bootstrap-paper", "paper-buy", "paper-sell", "paper-approve", "paper-open",
+        "init-paper-db", "bootstrap-paper", "paper-buy", "paper-sell", "paper-approve", "paper-open", "paper-status",
     }
     dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
     dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
+
+    if args.command == "paper-status":
+        from .paper_status import paper_session_status
+
+        result = paper_session_status(dsn, args.session)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "observed" else 1
 
     coordinator = None
     if paper_close or scheduled or args.command in {"bootstrap-paper", "paper-approve", "paper-open"}:
