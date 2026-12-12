@@ -20,6 +20,7 @@ from .planning import (
     intended_admission, require_settled, shadow_admission, shadow_cash_after_sales,
 )
 from .postgres import TABLE, alpaca_capture_id, captured_plan_matches
+from .ranking import RankHistory
 
 
 class SavedShadow(OpeningPlan):
@@ -151,7 +152,7 @@ def require_paper_buy(connection, dsn: str, session: date, saved: dict, bound_ac
 
 def resume_close(
     connection, session: date, previous: date, *, paper_coordinator_dsn: str | None = None,
-) -> tuple[str, PriorState, tuple[str, ...], AdmissionIntent | None]:
+) -> tuple[str, PriorState, tuple[str, ...], AdmissionIntent | None, RankHistory | None]:
     # The caller holds the account lock through publication of the next plan.
     row = connection.execute(f"""
         SELECT closed.request_id, closed.frozen_input, closed.result, opened.result,
@@ -258,4 +259,4 @@ def resume_close(
         "positions": {symbol: prior_positions[symbol].model_copy(update=holding.model_dump())
                       for symbol, holding in plan.holdings.items()},
     })
-    return plan_id, marked, opening_symbols, opening_buy
+    return plan_id, marked, opening_symbols, opening_buy, source.rank_history

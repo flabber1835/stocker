@@ -99,7 +99,8 @@ def main() -> int:
         from .paper_evening import run_paper_evening
         from .paper_recovery import retry_exit_code
 
-        result = run_paper_evening(dsn, coordinator)
+        ranking_directory = os.getenv("STOCKER_PAPER_RANKING_DIR")
+        result = run_paper_evening(dsn, coordinator, ranking_directory=Path(ranking_directory) if ranking_directory else None)
         print(json.dumps(result, sort_keys=True))
         return retry_exit_code(result, {"planned", "skipped"})
 

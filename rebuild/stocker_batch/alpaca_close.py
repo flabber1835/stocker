@@ -3,6 +3,7 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
 import json
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -19,6 +20,7 @@ from .postgres import (
     publish_close, read_committed_transaction, request_id, require_empty_planning_journal, session_conflict, unique_keys,
 )
 from .ranking import FrozenRanking, MINIMUM_LEADERS, RankDay, RankHistory, select_candidate
+from .ranking_window import load_scheduled_ranking
 
 
 def utcnow() -> datetime:
@@ -66,7 +68,7 @@ def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[s
 
 def run_alpaca_close(
     connection, session: date, raw_prior: bytes | None = None, *, paper_coordinator_dsn: str | None = None,
-    admission_candidate: str | None = None, raw_ranking: bytes | None = None,
+    admission_candidate: str | None = None, raw_ranking: bytes | None = None, ranking_directory: Path | None = None,
 ) -> dict:
     with read_committed_transaction(connection):
         prior = None
@@ -103,6 +105,9 @@ def run_alpaca_close(
                 raise PlanningRefused("PAPER_ADMISSION_INVALID", "Select one literal equity symbol on a PAPER close")
             if ranking is not None and (paper_coordinator_dsn is None or admission_candidate is not None):
                 raise PlanningRefused("PAPER_RANKING_INVALID", "Use a frozen ranking as the only selection on a PAPER close")
+            if ranking_directory is not None and (paper_coordinator_dsn is None or admission_candidate is not None
+                                                 or ranking is not None or prior is not None):
+                raise PlanningRefused("PAPER_RANKING_INVALID", "Use the dated ranking window with a resumed PAPER journal")
 
             # The scheduled evening worker already holds the account lock.
             connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
@@ -111,8 +116,9 @@ def run_alpaca_close(
             opening_symbols = ()
             opening_buy = None
             buy_intent = None
+            prior_ranks = None
             if prior is None:
-                prior_plan_id, prior, opening_symbols, opening_buy = resume_close(
+                prior_plan_id, prior, opening_symbols, opening_buy, prior_ranks = resume_close(
                     connection, session, previous, paper_coordinator_dsn=paper_coordinator_dsn,
                 )
                 state = prior.model_dump(mode="json")
@@ -143,6 +149,7 @@ def run_alpaca_close(
                 if (frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state
                         and frozen.get("prior_plan_id") == prior_plan_id
                         and saved_symbols == opening_symbols and saved_buy == buy_intent
+                        and (ranking_directory is None or frozen.get("rank_history") is not None)
                         and (ranking is None or frozen.get("ranking") == chosen["ranking"])
                         and (admission_candidate is None or frozen.get("admission_candidate") == admission_candidate)):
                     if alpaca_capture_id(frozen) != capture_id:
@@ -153,13 +160,6 @@ def run_alpaca_close(
                 key = request_id(canonical_json(selection), namespace=b"alpaca-close-conflict\0")
                 return session_conflict(connection, key, target)
 
-            selection_id = request_id(canonical_json(selection), namespace=b"alpaca-close-selection\0")
-            rejected = load_rejected_capture(connection, selection_id)
-            if rejected is not None:
-                return rejected
-            if prior_plan_id is None:
-                require_empty_planning_journal(connection)
-
             required_symbols = set(prior.positions)
             execution_opens = opening_symbols
             if opening_buy is not None:
@@ -167,12 +167,29 @@ def run_alpaca_close(
                 execution_opens = (*opening_symbols, opening_buy.security_id)
             if not all(valid_paper_symbol(symbol) for symbol in required_symbols):
                 raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use literal Alpaca equity symbols in the starting state")
+            held = required_symbols.difference(opening_symbols)
+            if ranking_directory is not None:
+                if prior_ranks is None:
+                    had_ranks, = connection.execute(
+                        f"SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE target_session < %s AND frozen_input ? 'rank_history')",
+                        (session,),
+                    ).fetchone()
+                    if had_ranks:
+                        raise PlanningRefused("PAPER_RANKING_HISTORY_GAP", "Backfill the missing ranked close before resuming")
+                ranking = load_scheduled_ranking(ranking_directory, session, prior_ranks, held, calendar)
+                chosen["ranking"] = selection["ranking"] = canonical_json(ranking.model_dump(mode="json", by_alias=True)).decode()
+
+            selection_id = request_id(canonical_json(selection), namespace=b"alpaca-close-selection\0")
+            rejected = load_rejected_capture(connection, selection_id)
+            if rejected is not None:
+                return rejected
+            if prior_plan_id is None:
+                require_empty_planning_journal(connection)
 
             raw, opening_prices, expected_marks = {}, {}, {}
             market = None
             opening = None
             if ranking is not None:
-                held = required_symbols.difference(opening_symbols)
                 marks = ranking_prices(ranking, held, session, calendar)
                 if execution_opens:
                     market = MarketData()
