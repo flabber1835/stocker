@@ -108,13 +108,13 @@ def test_refresh_waits_for_sip_and_requires_the_previous_exchange_session(baseli
     market._get_json.assert_not_called()
 
 
-@pytest.mark.parametrize("source", ["bars-actions", "announcement"])
+@pytest.mark.parametrize("source", ["bars-actions", "Dividend", "dividend"])
 def test_unrelated_cash_dividend_updates_prices_but_blocks_affected_book(baseline, source):
     calendar, _, previous, market, flags = baseline
     if source == "bars-actions":
         flags["actions"] = {"cash_dividends": [{"symbol": "BBB"}]}
     else:
-        flags["announcements"] = [{"ca_type": "Dividend", "ca_sub_type": "cash", "cash": "0.10",
+        flags["announcements"] = [{"ca_type": source, "ca_sub_type": "cash", "cash": "0.27",
                                   "old_rate": "1", "new_rate": "1", "initiating_symbol": "BBB",
                                   "target_symbol": "BBB"}]
     _, created = publish_window(previous.parent, SESSION, calendar, AFTER_CLOSE, market=market)
