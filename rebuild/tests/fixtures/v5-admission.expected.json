@@ -1,0 +1,41 @@
+{
+  "decision": {
+    "buy": {
+      "intended_dollars": "5000",
+      "security_id": "A"
+    },
+    "cash": "100000",
+    "holdings": {},
+    "nav": "100000",
+    "session": "2026-11-25"
+  },
+  "entry": {
+    "cash": "95045.05",
+    "holdings": {
+      "A": {
+        "peak_signal_close": "50",
+        "review_completed": false,
+        "sessions_held": 0,
+        "shares": "99"
+      }
+    },
+    "nav": "99995.05",
+    "session": "2026-11-27"
+  },
+  "fixture_sha256": "6ce76378f236a3d04f22549f22c6c04b743bd054140cbc7cde4b6cadcf95712a",
+  "following": {
+    "cash": "95045.05",
+    "holdings": {
+      "A": {
+        "peak_signal_close": "52",
+        "review_completed": false,
+        "sessions_held": 1,
+        "shares": "99"
+      }
+    },
+    "nav": "100193.05",
+    "session": "2026-11-30"
+  },
+  "reference_case": "tests/v5/test_v5.py::test_close_admission_has_no_bound_quantity_and_open_reprices",
+  "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b"
+}

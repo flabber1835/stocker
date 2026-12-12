@@ -371,6 +371,23 @@ python -B tools/capture_legacy_held_session.py "$LEGACY_CHECKOUT" \
   tests/fixtures/held-session.json
 ```
 
+### Offline admission witness
+
+Use the retained V5 close-admission and opening-reprice case from the pinned
+`tests/v5/test_v5.py`, with one eligible candidate and a settled $100,000
+shadow balance. The candidate selection is an input. At the close, the V5
+cash reserve and one-share feasibility checks admit a dollar intent of one
+twentieth of equity. At the next open, size whole shadow shares from the
+smaller of the dollar intent and settled cash at the raw open plus 10 basis
+points. Seed the episode peak from the entry session's signal close. Its held
+age is zero until the following close.
+
+The pinned witness records the decision, the opening fill and the subsequent
+close. Regenerate it from the separate legacy checkout with
+`python -B tools/capture_legacy_admission.py "$LEGACY_CHECKOUT"` from `rebuild/`.
+This is the retained synthetic V5 case. Historical selection, ranking and
+the broader backtest remain separate qualification work.
+
 ## First real-data close
 
 Run `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` against the isolated

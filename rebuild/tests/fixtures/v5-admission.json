@@ -1,0 +1,7 @@
+{
+  "starting_cash": "100000",
+  "candidate": "A",
+  "decision": {"session": "2026-11-25", "raw": "100", "signal": "100"},
+  "entry": {"session": "2026-11-27", "raw_open": "50", "raw": "50", "signal": "50"},
+  "following": {"session": "2026-11-30", "raw": "52", "signal": "52"}
+}
