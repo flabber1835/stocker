@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .alpaca_data import MarketData, SIP_DELAY
-from .close_carry import resume_close
+from .close_carry import rank_cooldown, resume_close
 from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, require_close_mode
 from .paper_orders import valid_paper_symbol
 from .paper_price_refresh import publish_window
@@ -43,7 +43,7 @@ def ranking_prices(frame: FrozenRanking, held: set[str], session: date, calendar
 
 
 def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[str, Decimal],
-                     sold: tuple[str, ...]) -> tuple[str | None, RankHistory]:
+                     sold: tuple[str, ...], *, cooling_ids: tuple[str, ...] = ()) -> tuple[str | None, RankHistory]:
     cash, positions = opening.cash, opening.positions
     admit = len(positions) + len(sold) < V5_SLOTS and not any(
         stop_triggered(marks[symbol], holding.peak_signal_close) for symbol, holding in positions.items()
@@ -58,7 +58,7 @@ def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[s
         intended = intended_admission(nav, cash, raw_close)
         return intended is not None and admission_notional(intended, cash) > 0
 
-    decision = select_candidate(frame, affordable=affordable, sold_tickers=sold, admit=admit)
+    decision = select_candidate(frame, affordable=affordable, sold_tickers=sold, cooling_ids=cooling_ids, admit=admit)
     selected = frame.securities[decision.selected].ticker if decision.selected is not None else None
     history = RankHistory(
         orders=(*frame.previous[1:], RankDay(session=frame.session, order=decision.durable_order)),
@@ -219,7 +219,10 @@ def run_alpaca_close(
                     opening = apply_opening(prior, sale_prices, opening_fill, prior_plan_id=prior_plan_id,
                                             buy_signal_close=buy_signal_close)
                 shadow = opening if opening is not None else ShadowOpening(prior.cash, prior.positions)
-                admission_candidate, history = ranked_admission(ranking, shadow, marks, opening_symbols)
+                cooldown = rank_cooldown(connection, session, calendar, opening_symbols)
+                admission_candidate, history = ranked_admission(
+                    ranking, shadow, marks, cooldown.tickers, cooling_ids=cooldown.security_ids,
+                )
                 expected_marks = {symbol: marks[symbol] for symbol in held}
                 if admission_candidate is not None:
                     expected_marks[admission_candidate] = marks[admission_candidate]
@@ -259,6 +262,8 @@ def run_alpaca_close(
             if ranking is not None:
                 payload["ranking"] = chosen["ranking"]
                 payload["rank_history"] = history.model_dump(mode="json")
+                if cooldown.tickers:
+                    payload["rank_cooldown"] = cooldown.model_dump(mode="json")
             if opening_buy is not None:
                 payload["opening_buy"] = {**buy_intent, "raw_open": str(opening_prices[opening_buy.security_id])}
             if len(opening_symbols) == 1:

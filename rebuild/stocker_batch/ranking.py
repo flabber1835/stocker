@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 MINIMUM_LEADERS = 25
+COOLDOWN_SESSIONS = 21
 Name = Annotated[str, Field(strict=True, min_length=1, max_length=80)]
 DateText = Annotated[str, Field(strict=True, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
 Finite = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -62,6 +63,11 @@ class RankHistory(FrozenInput):
         return self
 
 
+class RankCooldown(FrozenInput):
+    tickers: tuple[Name, ...] = ()
+    security_ids: tuple[Name, ...] = ()
+
+
 class FrozenRanking(FrozenInput):
     schema_id: Literal["stocker.v5-ranking/1"] = Field(alias="schema")
     session: DateText
@@ -92,7 +98,7 @@ class Selection:
 
 
 def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None,
-                     sold_tickers: Collection[str] = (), admit: bool = True) -> Selection:
+                     sold_tickers: Collection[str] = (), cooling_ids: Collection[str] = (), admit: bool = True) -> Selection:
     eligible = {sid: row for sid, row in frame.securities.items() if row.signals is not None}
     count = max(MINIMUM_LEADERS, (len(eligible) + 9) // 10)
     leaders = sorted(eligible, key=lambda sid: (-eligible[sid].signals.momentum, sid))[:count]
@@ -114,7 +120,7 @@ def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bo
             reason = "REJECT_ALREADY_HELD"
         elif row.issuer_id in held_issuers:
             reason = "ISSUER_CONFLICT"
-        elif row.cooling_down or row.ticker in sold_tickers:
+        elif row.cooling_down or row.ticker in sold_tickers or sid in cooling_ids:
             reason = "REJECT_SECURITY_COOLDOWN"
         elif affordable is not None and not affordable(row.raw_close):
             reason = "REJECT_INSUFFICIENT_CASH"
