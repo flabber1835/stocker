@@ -1149,10 +1149,11 @@ def test_scheduled_evening_uses_the_exchange_close_and_data_delay(paper_capture,
     now = datetime.fromisoformat(instant)
     monkeypatch.setattr(paper_evening, "utcnow", lambda: now)
 
-    def plan(connection, session, *, paper_coordinator_dsn, ranking_directory):
+    def plan(connection, session, *, paper_coordinator_dsn, ranking_directory, refresh_ranking):
         assert connection.info.dbname == conninfo_to_dict(dsn)["dbname"]
         assert session == now.date() and paper_coordinator_dsn == coordinator
         assert ranking_directory is None
+        assert not refresh_ranking
         return {"status": "planned"}
 
     close = Mock(side_effect=plan)
@@ -1167,7 +1168,8 @@ def test_scheduled_evening_uses_the_exchange_close_and_data_delay(paper_capture,
         close.assert_not_called()
 
 
-def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(paper_capture, monkeypatch, capsys):
+@pytest.mark.parametrize("refresh", [False, True], ids=["supplied", "automatic"])
+def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(paper_capture, monkeypatch, capsys, refresh):
     dsn, prior, _, responses, market, _, account = paper_capture
     command(monkeypatch, capsys, prior, paper=True)
     directory = prior.with_name("daily-ranking")
@@ -1233,6 +1235,9 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
         assert main() == 0
         assert json.loads(capsys.readouterr().out) == first
     assert market.open.call_count == 8
+    if refresh:
+        file.write_text(json.dumps(start))
+        monkeypatch.setenv("STOCKER_PAPER_REFRESH_WINDOWS", "1")
 
     following = "2026-12-01"
     open_no_trade(following)
@@ -1245,19 +1250,38 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
     assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_RANKING_HISTORY_CONFLICT"
     assert market.open.call_count == 8
 
-    file.write_text(json.dumps(later))
+    if refresh:
+        file.unlink()
+        for adjustment in ("raw", "split"):
+            bars = responses[adjustment]["bars"]
+            bars["GROW"] = [{"t": f"{following}T05:00:00Z", "c": 228}]
+            for row in bars.values():
+                row[0]["v"] = 1000000
+        scope_market_bars(market)
+    else:
+        file.write_text(json.dumps(later))
     assert main() == 0
     next_close = json.loads(capsys.readouterr().out)
     assert next_close["plan"].get("buys", {}) == {}
     frozen = {target: payload for target, payload, _ in published(dsn)}["2026-12-02"]
     assert json.loads(frozen["ranking"])["previous"][-1] == {"session": TARGET, "order": ["GROW"]}
     assert market.open.call_count == 12
+    if refresh:
+        assert price_requests(market, 8) == [("raw", "GROW,QQQ,SPY"), ("split", "GROW,QQQ,SPY")]
+        assert json.loads(file.read_text())["securities"]["GROW"]["bars"][-1]["session"] == following
+        file.unlink()
+        with monkeypatch.context() as guard:
+            guard.setattr(alpaca_close, "publish_window", Mock(side_effect=AssertionError("refreshed a published window")))
+            assert main() == 0
+            assert json.loads(capsys.readouterr().out) == next_close
+        assert market.open.call_count == 12
 
     after_gap = "2026-12-02"
     open_no_trade(after_gap)
     evening(after_gap)
     closing_bars(responses, after_gap, spy=700, qqq=640)
     monkeypatch.delenv("STOCKER_PAPER_RANKING_DIR")
+    monkeypatch.delenv("STOCKER_PAPER_REFRESH_WINDOWS", raising=False)
     assert main() == 0
     capsys.readouterr()
     following_gap = "2026-12-03"
