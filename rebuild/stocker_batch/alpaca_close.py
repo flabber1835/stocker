@@ -18,7 +18,7 @@ from .postgres import (
     TABLE, alpaca_capture_id, block, canonical_json, captured_plan_matches, load_rejected_capture, lock_close_session,
     publish_close, read_committed_transaction, request_id, require_empty_planning_journal, session_conflict, unique_keys,
 )
-from .ranking import FrozenRanking, select_candidate
+from .ranking import FrozenRanking, MINIMUM_LEADERS, RankDay, RankHistory, select_candidate
 
 
 def utcnow() -> datetime:
@@ -40,23 +40,28 @@ def ranking_prices(frame: FrozenRanking, held: set[str], session: date, calendar
 
 
 def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[str, Decimal],
-                     sold: tuple[str, ...]) -> str | None:
+                     sold: tuple[str, ...]) -> tuple[str | None, RankHistory]:
     cash, positions = opening.cash, opening.positions
-    if len(positions) + len(sold) >= V5_SLOTS or any(
+    admit = len(positions) + len(sold) < V5_SLOTS and not any(
         stop_triggered(marks[symbol], holding.peak_signal_close) for symbol, holding in positions.items()
-    ):
-        return None
-
-    with localcontext() as context:
-        context.prec = 64
-        nav = cash + sum(holding.shares * marks[symbol] for symbol, holding in positions.items())
+    )
+    nav = None
+    if admit:
+        with localcontext() as context:
+            context.prec = 64
+            nav = cash + sum(holding.shares * marks[symbol] for symbol, holding in positions.items())
 
     def affordable(raw_close: Decimal) -> bool:
         intended = intended_admission(nav, cash, raw_close)
         return intended is not None and admission_notional(intended, cash) > 0
 
-    decision = select_candidate(frame, affordable=affordable, sold_tickers=sold)
-    return frame.securities[decision.selected].ticker if decision.selected is not None else None
+    decision = select_candidate(frame, affordable=affordable, sold_tickers=sold, admit=admit)
+    selected = frame.securities[decision.selected].ticker if decision.selected is not None else None
+    history = RankHistory(
+        orders=(*frame.previous[1:], RankDay(session=frame.session, order=decision.durable_order)),
+        formation_started=frame.formation_started or len(decision.durable_order) >= MINIMUM_LEADERS,
+    )
+    return selected, history
 
 
 def run_alpaca_close(
@@ -184,7 +189,7 @@ def run_alpaca_close(
                     opening = apply_opening(prior, sale_prices, opening_fill, prior_plan_id=prior_plan_id,
                                             buy_signal_close=buy_signal_close)
                 shadow = opening if opening is not None else ShadowOpening(prior.cash, prior.positions)
-                admission_candidate = ranked_admission(ranking, shadow, marks, opening_symbols)
+                admission_candidate, history = ranked_admission(ranking, shadow, marks, opening_symbols)
                 expected_marks = {symbol: marks[symbol] for symbol in held}
                 if admission_candidate is not None:
                     expected_marks[admission_candidate] = marks[admission_candidate]
@@ -223,6 +228,7 @@ def run_alpaca_close(
                 payload["admission_candidate"] = admission_candidate
             if ranking is not None:
                 payload["ranking"] = chosen["ranking"]
+                payload["rank_history"] = history.model_dump(mode="json")
             if opening_buy is not None:
                 payload["opening_buy"] = {**buy_intent, "raw_open": str(opening_prices[opening_buy.security_id])}
             if len(opening_symbols) == 1:

@@ -50,6 +50,18 @@ class RankDay(FrozenInput):
         return self
 
 
+class RankHistory(FrozenInput):
+    formation_started: StrictBool
+    orders: Annotated[tuple[RankDay, ...], Field(min_length=4, max_length=4)]
+
+    @model_validator(mode="after")
+    def check_dates(self):
+        days = [day.session for day in self.orders]
+        if days != sorted(set(days)):
+            raise ValueError("Rank history requires distinct sessions in order")
+        return self
+
+
 class FrozenRanking(FrozenInput):
     schema_id: Literal["stocker.v5-ranking/1"] = Field(alias="schema")
     session: DateText
@@ -80,11 +92,13 @@ class Selection:
 
 
 def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None,
-                     sold_tickers: Collection[str] = ()) -> Selection:
+                     sold_tickers: Collection[str] = (), admit: bool = True) -> Selection:
     eligible = {sid: row for sid, row in frame.securities.items() if row.signals is not None}
     count = max(MINIMUM_LEADERS, (len(eligible) + 9) // 10)
     leaders = sorted(eligible, key=lambda sid: (-eligible[sid].signals.momentum, sid))[:count]
     durable = sorted(leaders, key=lambda sid: (-eligible[sid].signals.score, sid))
+    if not admit:
+        return Selection(tuple(durable), (), (), None)
     history = (*[day.order for day in frame.previous], durable)
     positions = [{sid: index for index, sid in enumerate(order)} for order in history]
     front = sorted(durable[:3], key=lambda sid: median([p.get(sid, len(p) + 1000) for p in positions]))

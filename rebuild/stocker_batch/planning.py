@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, model_validator
 
+from .ranking import RankHistory
+
 VERSION = "held-close-v2"
 ALPACA_CLOSE_SOURCE = "alpaca-sip-close-v2"
 CALENDAR_START = date(1997, 1, 1)
@@ -162,6 +164,7 @@ class CloseInput(Contract):
     admission_candidate: SecurityID | None = None
     opening_buy: OpeningBuy | None = None
     ranking: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    rank_history: RankHistory | None = None
     plan_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
 
     @model_validator(mode="after")
@@ -170,6 +173,9 @@ class CloseInput(Contract):
             raise ValueError("Use one opening exit representation")
         if (self.ranking is not None or self.plan_digest is not None) and self.snapshot.source != ALPACA_CLOSE_SOURCE:
             raise ValueError("This capture metadata requires an Alpaca snapshot")
+        if self.rank_history is not None and (self.ranking is None
+                                             or self.rank_history.orders[-1].session != self.snapshot.session.isoformat()):
+            raise ValueError("Rank history must end at its ranked close")
         return self
 
     def opening_prices(self) -> dict[str, Decimal]:
