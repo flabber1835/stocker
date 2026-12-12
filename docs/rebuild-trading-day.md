@@ -508,6 +508,17 @@ frozen prior cash plus the modeled proceeds before carrying it forward. Check
 the stored input fingerprint before a matching rerun returns the original
 result without requesting data again.
 
+### One-shot PAPER morning
+
+Run `paper-morning` with the dedicated PAPER journal and coordinator. It uses
+the current New York date and the XNYS calendar. It selects the published
+Alpaca close for that opening, checks the frozen capture, and uses the
+existing exact-plan approval and sell executor under the account lock.
+The first 15 minutes of regular trading are the automated submission window.
+After that window the command may reconcile an existing sell or record a
+no-trade plan. It exits after one pass and reuses stored approvals and
+completed opening outcomes on a rerun.
+
 ### PAPER full-exit handoff
 
 After a saved Alpaca close calls for one full exit and keeps another holding,

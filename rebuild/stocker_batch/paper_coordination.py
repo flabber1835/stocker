@@ -96,6 +96,17 @@ def find_approval(connection, approval_id: str) -> Approval | None:
     return Approval(*row) if row is not None else None
 
 
+def find_session_approval(connection, account_id: UUID, session: date) -> Approval | None:
+    try:
+        row = connection.execute(f"""
+            SELECT approval_id, plan_request_id, account_id, target_session, nonce
+            FROM {APPROVALS} WHERE account_id = %s AND target_session = %s
+        """, (account_id, session)).fetchone()
+    except psycopg.Error:
+        raise CoordinationUnavailable from None
+    return Approval(*row) if row is not None else None
+
+
 def has_claim(connection, order_id: str, approval_id: str) -> bool:
     try:
         return connection.execute(f"""

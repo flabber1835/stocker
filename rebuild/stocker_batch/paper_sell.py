@@ -35,6 +35,7 @@ class PaperExit:
     position_mismatch: str = "PAPER_POSITION_DIFFERS_FROM_BUY"
     bind_account: bool = False
     claims: SubmissionClaims | None = None
+    submission_deadline: float | None = None
 
 
 def planned_exit_key(account_id: UUID, session: date) -> str:
@@ -108,6 +109,8 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     symbol = plan.symbol
     blocked = {"target_session": day, "status": "blocked"}
     order_id = exit_order_id(plan.broker_key, resume_after)
+    if plan.submission_deadline is not None and past_deadline(plan.submission_deadline):
+        return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
     outstanding = connection.execute(f"""
         SELECT client_order_id FROM {INTENTS}
         WHERE result->>'status' = 'unknown' AND client_order_id <> %s
@@ -123,6 +126,8 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
             return {**blocked, "reason": "PAPER_SELL_ALREADY_AT_BROKER", "client_order_id": order_id,
                     "broker_order_id": str(found.id)}
         deadline = check_market_and_asset(client, session, symbol)
+        if plan.submission_deadline is not None:
+            deadline = min(deadline, plan.submission_deadline)
         if client.open_orders():
             return {**blocked, "reason": "PAPER_OPEN_ORDERS_EXIST"}
         shares = position_shares(client, symbol)
