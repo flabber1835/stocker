@@ -41,6 +41,7 @@ def rank_cooldown(connection, session: date, calendar, opening_symbols: tuple[st
         ORDER BY target_session
     """, (earliest, session)).fetchall()
     tickers = list(opening_symbols)
+    fallback = set(opening_symbols)
     ids = set()
     for capture_id, frozen in rows:
         try:
@@ -48,13 +49,16 @@ def rank_cooldown(connection, session: date, calendar, opening_symbols: tuple[st
             if capture.snapshot.source != ALPACA_CLOSE_SOURCE or alpaca_capture_id(frozen) != capture_id:
                 raise ValueError("Invalid sale capture")
             sold = capture.opening_prices()
+            known = {}
             if capture.ranking is not None:
                 frame = FrozenRanking.model_validate_json(capture.ranking)
-                ids.update(sid for sid, row in frame.securities.items() if row.ticker in sold)
+                known = {row.ticker: sid for sid, row in frame.securities.items() if row.ticker in sold}
         except ValueError:
             raise PlanningRefused("PAPER_COOLDOWN_CAPTURE_INVALID", "Verify the recent sale capture before ranking") from None
+        ids.update(known.values())
+        fallback.update(sold.keys() - known.keys())
         tickers.extend(sorted(sold))
-    return RankCooldown(tickers=tuple(tickers), security_ids=tuple(sorted(ids)))
+    return RankCooldown(tickers=tuple(tickers), security_ids=tuple(sorted(ids)), fallback_tickers=tuple(sorted(fallback)))
 
 
 def require_paper_account(bound_account: UUID | None) -> UUID:

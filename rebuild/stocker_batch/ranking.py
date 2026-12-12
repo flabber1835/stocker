@@ -66,6 +66,7 @@ class RankHistory(FrozenInput):
 class RankCooldown(FrozenInput):
     tickers: tuple[Name, ...] = ()
     security_ids: tuple[Name, ...] = ()
+    fallback_tickers: tuple[Name, ...] = ()
 
 
 class FrozenRanking(FrozenInput):

@@ -807,7 +807,10 @@ def test_ranked_close_uses_reconciled_sale_proceeds_and_excludes_the_sold_symbol
     assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
 
 
-def test_ranked_close_retains_sale_cooldown_across_a_no_trade_open(paper_capture, recovered_paper_exit, monkeypatch, capsys):
+@pytest.mark.parametrize("next_candidate", ["DIA", "SPY"], ids=["distinct-ticker", "reused-ticker"])
+def test_ranked_close_retains_sale_cooldown_across_a_no_trade_open(
+    paper_capture, recovered_paper_exit, monkeypatch, capsys, next_candidate,
+):
     dsn, path, _, responses, market, _, _ = paper_capture
     _, _, broker = recovered_paper_exit
     frame = next_ranking(json.loads((Path(__file__).with_name("fixtures") / "v5-ranking.json").read_bytes()))
@@ -833,20 +836,20 @@ def test_ranked_close_retains_sale_cooldown_across_a_no_trade_open(paper_capture
     for adjustment in ("raw", "split"):
         responses[adjustment]["bars"] = {
             ticker: [{"t": f"{next_open}T05:00:00Z", "c": price}]
-            for ticker, price in (("QQQ", 642), ("SPYX", 20), ("DIA", 20))
+            for ticker, price in (("QQQ", 642), ("SPYX", 20), (next_candidate, 20))
         }
     frame["session"] = next_open
     frame["previous"] = [*frame["previous"][1:], {"session": TARGET, "order": list("ABCD")}]
     frame["securities"]["H"]["raw_close"] = "642"
     frame["securities"]["A"].update(ticker="SPYX", raw_close="20")
     frame["securities"]["A"]["signals"]["recent"] = 0.1
-    frame["securities"]["C"].update(ticker="DIA", raw_close="20")
+    frame["securities"]["C"].update(ticker=next_candidate, raw_close="20")
     frame["securities"]["C"]["signals"]["recent"] = 0.1
     file.write_text(json.dumps(frame))
     ranked = command(monkeypatch, capsys, session=next_open, paper=True, ranking=file)
-    assert ranked["plan"]["buys"] == {"DIA": "83.56"}
+    assert ranked["plan"]["buys"] == {next_candidate: "83.56"}
     payload = {target: frozen for target, frozen, _ in published(dsn)}["2026-12-02"]
-    assert payload["rank_cooldown"] == {"tickers": ["SPY"], "security_ids": ["A"]}
+    assert payload["rank_cooldown"] == {"tickers": ["SPY"], "security_ids": ["A"], "fallback_tickers": []}
     assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
 
     calendar = planning.closing_calendar(date.fromisoformat(TARGET))
