@@ -98,25 +98,29 @@ class Selection:
     selected: str | None
 
 
-def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None,
-                     sold_tickers: Collection[str] = (), cooling_ids: Collection[str] = (), admit: bool = True) -> Selection:
-    eligible = {sid: row for sid, row in frame.securities.items() if row.signals is not None}
+def durable_leadership(securities: dict[str, RankedSecurity]) -> tuple[str, ...]:
+    eligible = {sid: row for sid, row in securities.items() if row.signals is not None}
     count = max(MINIMUM_LEADERS, (len(eligible) + 9) // 10)
     leaders = sorted(eligible, key=lambda sid: (-eligible[sid].signals.momentum, sid))[:count]
-    durable = sorted(leaders, key=lambda sid: (-eligible[sid].signals.score, sid))
+    return tuple(sorted(leaders, key=lambda sid: (-eligible[sid].signals.score, sid)))
+
+
+def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None,
+                     sold_tickers: Collection[str] = (), cooling_ids: Collection[str] = (), admit: bool = True) -> Selection:
+    durable = durable_leadership(frame.securities)
     if not admit:
-        return Selection(tuple(durable), (), (), None)
+        return Selection(durable, (), (), None)
     history = (*[day.order for day in frame.previous], durable)
     positions = [{sid: index for index, sid in enumerate(order)} for order in history]
     front = sorted(durable[:3], key=lambda sid: median([p.get(sid, len(p) + 1000) for p in positions]))
-    fresh = tuple(sid for sid in (*front, *durable[3:]) if eligible[sid].signals.recent >= 0)
-    if not frame.formation_started and len(eligible) < MINIMUM_LEADERS:
-        return Selection(tuple(durable), fresh, (), None)
+    fresh = tuple(sid for sid in (*front, *durable[3:]) if frame.securities[sid].signals.recent >= 0)
+    if not frame.formation_started and len(durable) < MINIMUM_LEADERS:
+        return Selection(durable, fresh, (), None)
 
     held_issuers = set(frame.held_issuers.values())
     rejected = []
     for sid in fresh:
-        row = eligible[sid]
+        row = frame.securities[sid]
         if row.ticker in frame.held_issuers:
             reason = "REJECT_ALREADY_HELD"
         elif row.issuer_id in held_issuers:
@@ -126,6 +130,6 @@ def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bo
         elif affordable is not None and not affordable(row.raw_close):
             reason = "REJECT_INSUFFICIENT_CASH"
         else:
-            return Selection(tuple(durable), fresh, tuple(rejected), sid)
+            return Selection(durable, fresh, tuple(rejected), sid)
         rejected.append((sid, reason))
-    return Selection(tuple(durable), fresh, tuple(rejected), None)
+    return Selection(durable, fresh, tuple(rejected), None)
