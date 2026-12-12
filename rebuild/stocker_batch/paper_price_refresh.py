@@ -90,16 +90,24 @@ def write_new_window(path: Path, window: ScheduledWindow) -> None:
         os.close(fd)
 
 
+def matches_bootstrap_window(path: Path, window: ScheduledWindow) -> bool:
+    try:
+        existing = read_scheduled_window(path, window.session)
+    except PlanningRefused as error:
+        if error.reason == "PAPER_RANKING_WINDOW_MISSING":
+            return False
+        raise
+    if existing.seed is None:
+        existing = existing.model_copy(update={"seed": window.seed})
+    if existing != window:
+        raise PlanningRefused("PAPER_BOOTSTRAP_WINDOW_CONFLICT", "The installed price window differs from the bootstrap package")
+    return True
+
+
 def install_bootstrap_window(directory: Path, window: ScheduledWindow) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{window.session.isoformat()}.json"
     with (directory / ".refresh.lock").open("ab") as lock:
         flock(lock, LOCK_EX)
-        if not path.exists():
+        if not matches_bootstrap_window(path, window):
             write_new_window(path, window)
-            return
-        existing = read_scheduled_window(path, window.session)
-        if existing.seed is None:
-            existing = existing.model_copy(update={"seed": window.seed})
-        if existing != window:
-            raise PlanningRefused("PAPER_BOOTSTRAP_WINDOW_CONFLICT", "The installed price window differs from the bootstrap package")

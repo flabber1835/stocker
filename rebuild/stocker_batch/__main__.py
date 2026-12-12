@@ -27,12 +27,14 @@ def main() -> int:
     refresh.add_argument("directory", type=Path)
     prepare = commands.add_parser("prepare-paper-bootstrap", help="Prepare the first PAPER close from retained windows")
     prepare.add_argument("session", type=date.fromisoformat)
-    prepare.add_argument("starting_state", type=Path)
+    prepare.add_argument("starting_state", type=Path, nargs="?")
     prepare.add_argument("directory", type=Path)
+    prepare.add_argument("--cash-usd", help="Seed an empty shadow book with this cash allocation")
     prepare.add_argument("--formation-started", action="store_true", help="Carry formation known to precede the retained windows")
     launch = commands.add_parser("bootstrap-paper", help="Verify a prepared PAPER book and publish its first close")
     launch.add_argument("package", type=Path)
     launch.add_argument("directory", type=Path)
+    launch.add_argument("--check", action="store_true", help="Verify the bootstrap prerequisites without publishing")
     alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
@@ -68,7 +70,7 @@ def main() -> int:
 
         try:
             prepared = prepare_bootstrap(args.session, args.starting_state, args.directory,
-                                         formation_started=args.formation_started)
+                                         formation_started=args.formation_started, cash_usd=args.cash_usd)
         except PlanningRefused as error:
             print(json.dumps({"status": "blocked", "reason": error.reason, "detail": str(error)}), file=sys.stderr)
             return 1
@@ -135,9 +137,9 @@ def main() -> int:
         from .paper_bootstrap_start import start_paper
         from .paper_recovery import retry_exit_code
 
-        result = start_paper(dsn, coordinator, args.package, args.directory)
+        result = start_paper(dsn, coordinator, args.package, args.directory, check_only=args.check)
         print(json.dumps(result, sort_keys=True))
-        return retry_exit_code(result, {"planned"})
+        return retry_exit_code(result, {"ready", "planned"})
 
     if args.command == "paper-morning":
         from .paper_morning import run_paper_morning

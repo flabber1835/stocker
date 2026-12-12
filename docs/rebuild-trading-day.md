@@ -440,6 +440,9 @@ The command rebuilds the durable rank orders, including any no-trade dates,
 and emits a versioned `stocker.paper-bootstrap/1` package on stdout.
 Pass `--formation-started` when the retained book had already formed before
 the four replayed dates. The command runs offline.
+For an empty account, use `prepare-paper-bootstrap YYYY-MM-DD PRICE_DIRECTORY
+--cash-usd 125000` with the intended cash allocation in place of a starting
+book file.
 
 Run `bootstrap-paper BOOTSTRAP.json PRICE_DIRECTORY` with the dedicated
 PAPER journal and coordinator after the SIP delay and before the package's
@@ -449,6 +452,10 @@ must have zero open orders. The command binds the account and first plan in
 one journal transaction, then subsequent runs reuse that close. It installs
 the dated price window for the following evening's refresh. A matching
 existing window is reused, and a conflicting one blocks publication.
+Use `bootstrap-paper BOOTSTRAP.json PRICE_DIRECTORY --check` to verify the
+account, journal, coordinator, timing and any existing dated window before
+launching. The check leaves the journal and directory untouched. Launch
+rechecks the prerequisites.
 
 ## First real-data close
 

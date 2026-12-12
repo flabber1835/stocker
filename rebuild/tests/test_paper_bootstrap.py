@@ -46,6 +46,23 @@ def test_prepare_bootstrap_replays_the_pinned_orders_and_keeps_the_shadow_start(
     assert capsys.readouterr().out == output.out
 
 
+def test_prepare_bootstrap_builds_an_explicit_cash_only_seed(retained, monkeypatch, capsys):
+    directory, prior = retained
+    command = ["stocker_batch", "prepare-paper-bootstrap", "2026-09-30"]
+    monkeypatch.setattr(sys, "argv", [*command, str(directory), "--cash-usd", "125000"])
+    assert main() == 0
+    prepared = PaperBootstrap.model_validate_json(capsys.readouterr().out)
+    assert prepared.prior.model_dump(mode="json") == {
+        "session": "2026-09-29", "cash": "125000", "peak_nav": "125000", "receivables": "0",
+        "controller_mode": "full-risk-no-episode", "pending_intents": [], "positions": {},
+    }
+    for args in ([str(directory), "--cash-usd", "0"], [str(prior), str(directory), "--cash-usd", "125000"]):
+        monkeypatch.setattr(sys, "argv", [*command, *args])
+        assert main() == 1
+        output = capsys.readouterr()
+        assert not output.out and json.loads(output.err)["reason"] == "PAPER_BOOTSTRAP_PRIOR_INVALID"
+
+
 @pytest.mark.parametrize(("change", "reason"), [
     ("gap", "PAPER_RANKING_WINDOW_MISSING"),
     ("stale", "PAPER_RANKING_SESSION_MISMATCH"),
