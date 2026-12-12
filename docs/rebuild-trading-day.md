@@ -643,6 +643,8 @@ and selected candidate prices against SIP and publishes at most one admission.
 An exit, a full book, or no eligible and affordable candidate leaves the
 plan without a buy. The published capture binds the supplied ranking and
 the exact order plan before PAPER approval.
+It also keeps the four most recent durable orders and the formation flag.
+Every ranked close advances this history, including exits and no-trade days.
 Reruns reuse that decision before ranking or market-data acquisition.
 The host timer still needs a source for the daily ranking inputs.
 

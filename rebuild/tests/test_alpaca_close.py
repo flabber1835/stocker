@@ -1096,7 +1096,12 @@ def test_paper_ranked_close_without_an_admission(admission_capture, monkeypatch,
     result = command(monkeypatch, capsys, path, paper=True, ranking=ranking)
     assert result["plan"].get("buys", {}) == {}
     assert result["plan"]["exits"] == ({"QQQ": "1"} if exit_due else {})
-    assert "admission_candidate" not in published(dsn)[0][1]
+    frozen = published(dsn)[0][1]
+    assert "admission_candidate" not in frozen
+    assert frozen["rank_history"] == {
+        "formation_started": True,
+        "orders": [*frame["previous"][1:], {"session": SESSION, "order": list("ABCD") if exit_due else []}],
+    }
     assert parse_qs(urlparse(market.open.call_args_list[0].args[0].full_url).query)["symbols"] == ["QQQ"]
     assert market.open.call_count == 4
 

@@ -70,6 +70,7 @@ def test_the_slot_vacated_at_this_open_is_still_in_cooldown():
     marks = dict.fromkeys(retained, Decimal("100"))
     cash = Decimal("25000")
 
-    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",)) is None
+    candidate, history = ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",))
+    assert candidate is None and history.orders[-1].order == tuple("ABCD")
     retained.pop("S00")
-    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",)) == "CHARLIE"
+    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",))[0] == "CHARLIE"
