@@ -112,9 +112,9 @@ def test_dividend_inputs_refuse_duplicates_and_unbound_cash(dividend):
     _, _, payload = dividend
     event = payload["snapshot"]["corporate_actions"][0]
     invalid = {**payload, "snapshot": {**payload["snapshot"], "corporate_actions": [event, event]}}
-    with pytest.raises(ValidationError, match="one offline dividend per marked security"):
+    with pytest.raises(ValidationError, match="one dividend per marked security"):
         CloseInput.model_validate(invalid)
-    with pytest.raises(ValidationError, match="one offline dividend per marked security"):
+    with pytest.raises(ValidationError, match="requires current announcement evidence"):
         CloseInput.model_validate({**payload, "snapshot": {**payload["snapshot"], "source": "alpaca-sip-close-v2"}})
 
     ex_date = plan_close(CloseInput.model_validate(payload))

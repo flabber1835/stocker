@@ -14,7 +14,8 @@ from .paper_orders import valid_paper_symbol
 from .paper_price_refresh import publish_window
 from .planning import (
     ALPACA_CLOSE_SOURCE, BootstrapBinding, CloseInput, OpeningBuy, PlanningRefused, PriorState, ShadowOpening, V5_SLOTS, adjacent_sessions,
-    admission_notional, apply_opening, closing_calendar, decimal_text, intended_admission, require_settled, stop_triggered,
+    admission_notional, apply_opening, closing_calendar, decimal_text, dividend_claims, intended_admission, require_settled,
+    settle_dividend_cash, stop_triggered,
 )
 from .postgres import (
     TABLE, alpaca_capture_id, block, canonical_json, captured_plan_matches, load_rejected_capture, lock_close_session,
@@ -43,7 +44,7 @@ def ranking_prices(frame: FrozenRanking, held: set[str], session: date, calendar
 
 
 def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[str, Decimal],
-                     cooldown: RankCooldown) -> tuple[str | None, RankHistory]:
+                     cooldown: RankCooldown, claims: dict[str, Decimal]) -> tuple[str | None, RankHistory]:
     cash, positions = opening.cash, opening.positions
     admit = len(positions) + len(cooldown.tickers) < V5_SLOTS and not any(
         stop_triggered(marks[symbol], holding.peak_signal_close) for symbol, holding in positions.items()
@@ -52,7 +53,7 @@ def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[s
     if admit:
         with localcontext() as context:
             context.prec = 64
-            nav = cash + sum(holding.shares * marks[symbol] for symbol, holding in positions.items())
+            nav = cash + sum(holding.shares * marks[symbol] for symbol, holding in positions.items()) + sum(claims.values())
 
     def affordable(raw_close: Decimal) -> bool:
         intended = intended_admission(nav, cash, raw_close)
@@ -213,8 +214,12 @@ def run_alpaca_close(
 
             raw, opening_prices, expected_marks = {}, {}, {}
             opening = None
+            resumed_paper = paper_coordinator_dsn is not None and prior_plan_id is not None
+            dividends = {}
+            checked_dividends = set()
             if ranking is not None:
                 marks = ranking_prices(ranking, held, session, calendar)
+                funded_prior = settle_dividend_cash(prior)
                 if execution_opens:
                     market = market if market is not None else MarketData()
                     # A confirmed order still needs the canonical SIP open for shadow sizing.
@@ -227,11 +232,16 @@ def run_alpaca_close(
                         opening_fill = OpeningBuy(**buy_intent, raw_open=str(opening_prices[symbol]))
                         buy_signal_close = raw[symbol]
                     sale_prices = {symbol: opening_prices[symbol] for symbol in opening_symbols}
-                    opening = apply_opening(prior, sale_prices, opening_fill, prior_plan_id=prior_plan_id,
+                    opening = apply_opening(funded_prior, sale_prices, opening_fill, prior_plan_id=prior_plan_id,
                                             buy_signal_close=buy_signal_close)
-                shadow = opening if opening is not None else ShadowOpening(prior.cash, prior.positions)
+                if resumed_paper and required_symbols:
+                    market = market if market is not None else MarketData()
+                    dividends = market.paper_dividend_announcements(required_symbols, prior.session, session)
+                    checked_dividends = required_symbols.copy()
+                shadow = opening if opening is not None else ShadowOpening(funded_prior.cash, funded_prior.positions)
                 cooldown = rank_cooldown(connection, session, calendar, opening_symbols)
-                admission_candidate, history = ranked_admission(ranking, shadow, marks, cooldown)
+                claims = dividend_claims(prior, tuple(dividends.values()))
+                admission_candidate, history = ranked_admission(ranking, shadow, marks, cooldown, claims)
                 expected_marks = {symbol: marks[symbol] for symbol in held}
                 if admission_candidate is not None:
                     expected_marks[admission_candidate] = marks[admission_candidate]
@@ -244,7 +254,13 @@ def run_alpaca_close(
             if required_symbols:
                 symbols = ",".join(sorted(required_symbols))
                 market = market if market is not None else MarketData()
-                market.check_actions(symbols, prior.session, session)
+                if resumed_paper:
+                    unchecked = required_symbols - checked_dividends
+                    if unchecked:
+                        dividends.update(market.paper_dividend_announcements(unchecked, prior.session, session))
+                    market.verify_paper_dividends(required_symbols, prior.session, session, dividends)
+                else:
+                    market.check_actions(symbols, prior.session, session)
                 missing_raw = required_symbols - raw.keys()
                 if missing_raw:
                     prices, opens = market.session_prices(
@@ -262,7 +278,8 @@ def run_alpaca_close(
                 "schema": "stocker.offline-close/1",
                 "prior": state,
                 "snapshot": {
-                    "session": session.isoformat(), "source": ALPACA_CLOSE_SOURCE, "corporate_actions": [],
+                    "session": session.isoformat(), "source": ALPACA_CLOSE_SOURCE,
+                    "corporate_actions": [dividends[symbol].model_dump(mode="json") for symbol in sorted(dividends)],
                     "closes": {symbol: {"raw": str(raw[symbol]), "signal": str(signal[symbol])} for symbol in raw},
                 },
             }
@@ -297,5 +314,6 @@ def run_alpaca_close(
             return block(connection, key, "ALPACA_DATA_INVALID_RESPONSE", "Closing marks must fit the frozen snapshot format")
 
         return publish_close(connection, None, inputs, payload, target, selection_id=selection_id,
-                             pin_plan=ranking is not None or admission_candidate is not None or bool(paper_share_balances),
+                             pin_plan=ranking is not None or admission_candidate is not None
+                             or bool(paper_share_balances or dividends or prior.pending_dividends),
                              opening=opening)

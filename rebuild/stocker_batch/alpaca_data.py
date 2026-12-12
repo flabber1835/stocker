@@ -10,8 +10,10 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
+
 from .alpaca_paper import PAPER_BINDINGS, PAPER_ORIGIN, REQUEST_TIMEOUT, RefuseRedirects
-from .planning import PlanningRefused
+from .planning import AlpacaDividend, PlanningRefused
 from .postgres import unique_keys
 
 DATA_ORIGIN = "https://data.alpaca.markets"
@@ -52,6 +54,38 @@ def is_cash_dividend(announcement: dict, participants: set[str]) -> bool:
     except InvalidOperation:
         return False
     return cash.is_finite() and cash > 0 and old.is_finite() and new.is_finite() and old == new and old > 0
+
+
+def confirmed_dividend(symbol: str, day: date, announcement: dict) -> AlpacaDividend:
+    cusip = announcement.get("initiating_original_cusip")
+    refused = PlanningRefused("PAPER_DIVIDEND_EVIDENCE_INCOMPLETE", f"Verify the current cash dividend for {symbol}")
+    if (announcement.get("initiating_symbol") != symbol or announcement.get("target_symbol") != symbol
+            or announcement.get("ex_date") != day.isoformat() or announcement.get("target_original_cusip") != cusip
+            or announcement.get("currency") not in (None, "USD")
+            or Decimal(str(announcement["old_rate"])) != Decimal(1)):
+        raise refused
+    try:
+        event = AlpacaDividend(kind="cash_dividend", security_id=symbol,
+                               cash_per_share=str(announcement["cash"]),
+                               announcement_id=announcement.get("id"), cusip=cusip,
+                               payable_date=announcement.get("payable_date"))
+    except ValidationError:
+        raise refused from None
+    if not event.announcement_id.int or event.payable_date < day:
+        raise refused
+    return event
+
+
+def processed_dividend_matches(row: dict, event: AlpacaDividend, ex_date: date) -> bool:
+    try:
+        rate = Decimal(str(row.get("rate")))
+    except InvalidOperation:
+        return False
+    return (row.get("symbol") == event.security_id and row.get("ex_date") == ex_date.isoformat() and row.get("cusip") == event.cusip
+            and row.get("payable_date") == event.payable_date.isoformat()
+            and row.get("currency") in (None, "USD") and row.get("foreign") in (None, False)
+            and row.get("special") in (None, False) and not row.get("due_bill_on_date") and not row.get("due_bill_off_date")
+            and rate.is_finite() and rate == event.cash_per_share)
 
 
 class MarketData:
@@ -95,7 +129,7 @@ class MarketData:
         start, end = (prior + timedelta(days=1)).isoformat(), session.isoformat()
         interval = (start, end)
         checked = self._checked_actions.setdefault(interval, set())
-        cash_dividends = self._cash_dividends.setdefault(interval, set())
+        cash_dividends = self._cash_dividends.setdefault(interval, [])
         requested = set(symbols.split(","))
         unchecked = requested - checked
         for batch in symbol_batches(unchecked):
@@ -110,12 +144,18 @@ class MarketData:
             for dividend in actions.get("cash_dividends", ()):
                 if not isinstance(dividend, dict) or dividend.get("symbol") not in batch:
                     raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Cash dividend lacks a requested symbol")
-                cash_dividends.add(dividend["symbol"])
+                cash_dividends.append(dividend)
             checked.update(batch)
 
-        if not price_window and not requested.isdisjoint(cash_dividends):
+        if not price_window and any(row["symbol"] in requested for row in cash_dividends):
             raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The shadow book requires a clear action interval")
+        for participants, cash_only, _ in self.announcements(interval):
+            if not requested.isdisjoint(participants) and not (price_window and cash_only):
+                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The price basis requires a clear ex-date interval")
+
+    def announcements(self, interval: tuple[str, str]) -> list[tuple[set[str], bool, dict]]:
         if interval not in self._announced_actions:
+            start, end = interval
             # The market data route can publish by processing date after the ex-date.
             announcements = self._get_json(PAPER_ORIGIN, "/v2/corporate_actions/announcements", {
                 "ca_types": "dividend,split,merger,spinoff", "since": start, "until": end, "date_type": "ex_date",
@@ -130,12 +170,40 @@ class MarketData:
                 if not any(names) or any(symbol is not None and not isinstance(symbol, str) for symbol in names):
                     raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
                 participants = {name for name in names if name is not None}
-                seen.append((participants, is_cash_dividend(announcement, participants)))
+                seen.append((participants, is_cash_dividend(announcement, participants), announcement))
             self._announced_actions[interval] = seen
-        for participants, cash_only in self._announced_actions[interval]:
-            if not requested.isdisjoint(participants) and not (price_window and cash_only):
-                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The price basis requires a clear ex-date interval")
+        return self._announced_actions[interval]
 
+    def paper_dividend_announcements(self, symbols: set[str], prior: date, session: date) -> dict[str, AlpacaDividend]:
+        interval = ((prior + timedelta(days=1)).isoformat(), session.isoformat())
+        events = {}
+        for names, cash_only, announcement in self.announcements(interval):
+            if symbols.isdisjoint(names):
+                continue
+            if not cash_only:
+                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The price basis requires a clear ex-date interval")
+            symbol, = names
+            event = confirmed_dividend(symbol, session, announcement)
+            if symbol in events:
+                raise PlanningRefused("PAPER_DIVIDEND_EVIDENCE_INCOMPLETE", f"Ambiguous cash dividend for {symbol}")
+            events[symbol] = event
+        return events
+
+    def verify_paper_dividends(self, symbols: set[str], prior: date, session: date,
+                               events: dict[str, AlpacaDividend]) -> None:
+        self.check_actions(",".join(sorted(symbols)), prior, session, price_window=True)
+        interval = ((prior + timedelta(days=1)).isoformat(), session.isoformat())
+        if len({event.announcement_id for event in events.values()}) != len(events):
+            raise PlanningRefused("PAPER_DIVIDEND_EVIDENCE_INCOMPLETE", "The dividend announcement IDs must be unique")
+        processed = set()
+        for row in self._cash_dividends[interval]:
+            symbol = row["symbol"]
+            if symbol not in symbols:
+                continue
+            event = events.get(symbol)
+            if event is None or symbol in processed or not processed_dividend_matches(row, event, session):
+                raise PlanningRefused("PAPER_DIVIDEND_EVIDENCE_INCOMPLETE", f"Unmatched processing-date dividend for {symbol}")
+            processed.add(symbol)
     def daily_rows(self, symbols: set[str], session: date, adjustment: str, close_time: datetime) -> dict[str, dict]:
         start = datetime.combine(session, time.min, MARKET_ZONE)
         cached = self._bars.setdefault((session, adjustment, close_time), {})
