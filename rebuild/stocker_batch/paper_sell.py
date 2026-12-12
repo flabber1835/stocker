@@ -38,8 +38,9 @@ class PaperExit:
     submission_deadline: float | None = None
 
 
-def planned_exit_key(account_id: UUID, session: date) -> str:
-    return f"paper-open-v1:{account_id}:{session.isoformat()}"
+def planned_order_key(account_id: UUID, session: date, leg: str | None = None) -> str:
+    base = f"paper-open-v1:{account_id}:{session.isoformat()}"
+    return f"{base}:{leg}" if leg is not None else base
 
 
 def exit_order_id(broker_key: str, previous_id: str | None = None) -> str:
@@ -210,11 +211,11 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
         tails = connection.execute(f"""
             SELECT exit.result, prior.result FROM {INTENTS} AS exit
             LEFT JOIN {INTENTS} AS prior ON prior.client_order_id = exit.previous_order_id
-            WHERE exit.plan_request_id = %s AND exit.kind = 'paper_exit' AND NOT EXISTS (
+            WHERE exit.plan_request_id = %s AND exit.kind = 'paper_exit' AND exit.security_id = %s AND NOT EXISTS (
                 SELECT 1 FROM {INTENTS} AS successor WHERE successor.plan_request_id = exit.plan_request_id
                     AND successor.kind = 'paper_exit' AND successor.previous_order_id = exit.client_order_id
             ) LIMIT 2
-        """, (plan.plan_request_id,)).fetchall()
+        """, (plan.plan_request_id, plan.symbol)).fetchall()
         if len(tails) > 1:
             return {**blocked, "reason": "PAPER_SELL_JOURNAL_AMBIGUOUS"}
         existing, prior = tails[0] if tails else (None, None)
@@ -223,8 +224,8 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
             SELECT prior.result, successor.result FROM {INTENTS} AS prior
             LEFT JOIN {INTENTS} AS successor ON successor.plan_request_id = prior.plan_request_id
                 AND successor.kind = 'paper_exit' AND successor.previous_order_id = prior.client_order_id
-            WHERE prior.plan_request_id = %s AND prior.kind = 'paper_exit' AND prior.client_order_id = %s
-        """, (plan.plan_request_id, resume_after)).fetchone()
+            WHERE prior.plan_request_id = %s AND prior.kind = 'paper_exit' AND prior.security_id = %s AND prior.client_order_id = %s
+        """, (plan.plan_request_id, plan.symbol, resume_after)).fetchone()
         if links is None:
             return {**blocked, "reason": "PAPER_SELL_PREDECESSOR_MISSING"}
         prior, existing = links

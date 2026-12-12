@@ -752,6 +752,102 @@ def test_paper_open_runs_one_approved_fractional_buy(paper_db, paper_coordinator
     paper_cli.assert_not_called()
 
 
+@pytest.mark.parametrize(("cash_short", "resume_sale"), [
+    pytest.param(False, False, id="restart-during-final-buy"),
+    pytest.param(True, False, id="stale-broker-cash"),
+    pytest.param(False, True, id="confirmed-sell-remainder"),
+])
+def test_paper_open_orders_a_batch_and_reserves_previous_buy_cost(paper_db, paper_coordinator, paper_cli, tmp_path,
+                                                             monkeypatch, capsys, cash_short, resume_sale):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    saved["plan"]["exits"] = {"SPY": "0.5", "QQQ": "0.5"}
+    saved["plan"]["buys"] = {"IWM": "50", "DIA": "60"}
+    with psycopg.connect(paper_db) as connection:
+        connection.execute("UPDATE stocker_rebuild.close_runs SET result = %s WHERE request_id = %s",
+                           (json.dumps(saved), saved["request_id"]))
+    approval = approve_held_plan(saved, monkeypatch, capsys)
+    opening = ["stocker_batch", "paper-open", SESSION, approval["plan_approval_id"]]
+    monkeypatch.setattr(sys, "argv", opening)
+
+    positions = {"SPY": "0.5", "QQQ": "0.5"}
+    submitted = {}
+    order_ids = iter(("f8bfca86-29bf-4ce8-9731-9dd1f4da5264", "e4a2896d-d7c0-4102-94e6-48c5c11b84b0",
+                      OTHER_ID, EXIT_BROKER_ID, ORDER["id"]))
+    sequence = []
+
+    def broker(request, *, timeout):
+        path = urlsplit(request.full_url)
+        if request.get_method() == "POST":
+            order = json.loads(request.data)
+            order_id, symbol = order["client_order_id"], order["symbol"]
+            assert order_id not in submitted, "A batch leg was submitted twice"
+            sequence.append((order["side"], symbol))
+            if order["side"] == "sell":
+                quantity = positions.pop(symbol)
+                assert order["qty"] == quantity
+                if resume_sale and symbol == "QQQ" and quantity == "0.5":
+                    positions[symbol] = "0.3"
+                    submitted[order_id] = {**order, "id": next(order_ids), "status": "canceled", "filled_qty": "0.2",
+                                           "filled_avg_price": "100", "filled_at": None}
+                    return response(submitted[order_id])
+            else:
+                quantity = {"DIA": "0.6", "IWM": "0.5"}[symbol]
+                positions[symbol] = quantity
+            submitted[order_id] = {**order, "id": next(order_ids), "status": "filled", "filled_qty": quantity,
+                                   "filled_avg_price": "100", "filled_at": CLOCK["timestamp"]}
+            if symbol == "IWM":
+                raise SystemExit(74)
+            return response(submitted[order_id])
+        if path.path == "/v2/orders:by_client_order_id":
+            found = submitted.get(parse_qs(path.query)["client_order_id"][0])
+            if found is None:
+                raise order_not_found()
+            return response(found)
+        if path.path == "/v2/account":
+            return response({**TRADING_ACCOUNT, "cash": "100" if cash_short else "150"})
+        if path.path == "/v2/positions":
+            return response([{"symbol": symbol, "qty": qty, "side": "long"} for symbol, qty in positions.items()])
+        if path.path == "/v2/clock":
+            return response(CLOCK)
+        if path.path.startswith("/v2/assets/"):
+            return response({**ASSET, "symbol": path.path.rsplit("/", 1)[-1]})
+        assert path.path == "/v2/orders"
+        return response([])
+
+    paper_cli.side_effect = broker
+    expected = [("sell", "QQQ"), ("sell", "SPY"), ("buy", "DIA")]
+    if resume_sale:
+        assert main() == 1
+        partial = json.loads(capsys.readouterr().out)
+        assert partial["status"] == "partial" and partial["remaining_shares"] == "0.3"
+        assert sequence == expected[:1]
+        expected.insert(0, ("sell", "QQQ"))
+        monkeypatch.setattr(sys, "argv", [*opening, "--resume-after", partial["client_order_id"]])
+    if cash_short:
+        assert main() == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["reason"] == "INSUFFICIENT_CASH"
+        assert sequence == expected
+    else:
+        with pytest.raises(SystemExit, match="74"):
+            main()
+        expected.append(("buy", "IWM"))
+        assert sequence == expected and len(read_intents(paper_db)) == len(expected)
+        paper_cli.reset_mock()
+        monkeypatch.setattr(sys, "argv", opening)
+        assert main() == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["status"] == "reconciled"
+        assert [order["security_id"] for order in result["orders"]] == ["QQQ", "SPY", "DIA", "IWM"]
+        assert [call.args[0].get_method() for call in paper_cli.call_args_list] == ["GET", "GET"]
+
+    assert sequence == expected and len(submitted) == len(expected)
+    paper_cli.reset_mock()
+    assert main() == int(cash_short)
+    assert json.loads(capsys.readouterr().out) == result
+    paper_cli.assert_not_called()
+
+
 @pytest.mark.parametrize("crash", [False, True], ids=["full-exit", "crash-recovery"])
 def test_paper_open_executes_the_committed_plan_once(paper_db, paper_coordinator, make_paper_db, paper_cli,
                                                      tmp_path, monkeypatch, capsys, crash):

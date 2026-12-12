@@ -12,7 +12,7 @@ from .execution import (
     require_close_mode, require_reconciled_exit,
 )
 from .paper_orders import fill_matches_session
-from .paper_sell import exit_order_id, planned_exit_key
+from .paper_sell import exit_order_id, planned_order_key
 from .planning import (
     ALPACA_CLOSE_SOURCE, VERSION, CloseInput, MarkedPosition, NetAssetValue,
     PlanningRefused, PriorState, SecurityID, Session, ShadowCash, require_settled, shadow_cash_after_sale,
@@ -61,7 +61,7 @@ def require_paper_exit(connection, dsn: str, session: date, saved: dict, bound_a
     if row is None:
         raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "The opening requires the original approved PAPER sell")
     account_id = require_paper_account(bound_account)
-    order_id = exit_order_id(planned_exit_key(account_id, session))
+    order_id = exit_order_id(planned_order_key(account_id, session))
     stored_id, result = row
     if (stored_id != order_id or not full_exit_matches(result, session, plan_id, order_id, symbol, shares)
             or result.get("broker_status") != "filled" or parse_nonzero_uuid(result.get("broker_order_id")) is None

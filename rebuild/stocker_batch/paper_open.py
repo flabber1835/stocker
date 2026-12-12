@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, DecimalException, localcontext
 import re
 
 from pydantic import ValidationError
@@ -12,7 +12,7 @@ from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents, record_preflight
 from .paper_buy import execute_planned_buy
 from .paper_orders import run_paper_session, valid_paper_symbol
-from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_exit_key
+from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_order_key
 from .planning import decimal_text
 from .postgres import TABLE as PLANS
 
@@ -46,8 +46,8 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str) -> Q
         return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
     if account_id is not None and account_id != client.account_id:
         return {**blocked, "reason": "PAPER_JOURNAL_ACCOUNT_MISMATCH"}
-    if len(plan.buys) + len(plan.exits) > 1:
-        return {**blocked, "reason": "EXPECTED_SINGLE_ORDER"}
+    if plan.buys.keys() & plan.exits.keys():
+        return {**blocked, "reason": "PAPER_PLAN_SIDE_CONFLICT"}
     if any(not valid_paper_symbol(symbol) for symbol in plan.buys.keys() | plan.exits.keys()):
         return {**blocked, "reason": "PAPER_SYMBOL_INVALID"}
     if any(notional % Decimal("0.01") for notional in plan.buys.values()):
@@ -108,30 +108,80 @@ def approve_once(connection, client: PaperClient, coordinator_dsn: str, session:
     return result
 
 
+def cash_after_buy(limit: Decimal | None, result: dict) -> Decimal | None:
+    try:
+        before, shares, price, notional = (Decimal(result[key]) for key in ("cash_before", "filled_shares", "fill_price", "notional"))
+        if any(not value.is_finite() or value <= 0 for value in (before, shares, price, notional)):
+            return None
+        with localcontext() as context:
+            context.prec = 64
+            return (before if limit is None else min(before, limit)) - max(notional, shares * price)
+    except (KeyError, DecimalException, TypeError, ValueError):
+        return None
+
+
 def execute_approved(connection, client: PaperClient, coordinator, session: date, selected: QualificationPlan,
-                     approval_id: str, *, resume_after: str | None = None, submission_deadline: float | None = None) -> dict:
+                     approval_id: str, *, resume_after: str | None = None, submission_deadline: float | None = None,
+                     recovery_symbol: str | None = None) -> dict:
     plan_id = selected.saved["request_id"]
     day = {"target_session": session.isoformat(), "plan_request_id": plan_id, "plan_approval_id": approval_id}
-    if selected.plan.buys:
-        if resume_after is not None:
-            return {**day, "status": "blocked", "reason": "PAPER_SELL_PREDECESSOR_MISSING"}
-        symbol, notional = next(iter(selected.plan.buys.items()))
-        intent = {**day, "security_id": symbol, "notional": decimal_text(notional),
-                  "client_order_id": exit_order_id(planned_exit_key(client.account_id, session))}
-        return execute_planned_buy(connection, client, session, intent, coordination.SubmissionClaims(coordinator, approval_id),
-                                   bind_account=selected.bind_account, submission_deadline=submission_deadline)
-    if not selected.plan.exits:
+    exits, buys = selected.plan.exits, selected.plan.buys
+    count = len(exits) + len(buys)
+    if recovery_symbol is not None and recovery_symbol not in exits and recovery_symbol not in buys:
+        return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
+    if count == 0:
         return record_no_trade(connection, client, session, day, bind_account=selected.bind_account)
-    symbol, shares = next(iter(selected.plan.exits.items()))
-    exit_plan = PaperExit(plan_id, symbol, shares, planned_exit_key(client.account_id, session),
-                          position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN", bind_account=selected.bind_account,
-                          claims=coordination.SubmissionClaims(coordinator, approval_id),
-                          submission_deadline=submission_deadline)
-    return {**day, **execute_exit(connection, client, session, exit_plan, resume_after=resume_after)}
+
+    resume_symbol = None
+    if resume_after is not None:
+        prior = connection.execute(f"""
+            SELECT security_id FROM {INTENTS} WHERE client_order_id = %s AND plan_request_id = %s AND kind = 'paper_exit'
+        """, (resume_after, plan_id)).fetchone()
+        if prior is None or prior[0] not in exits:
+            return {**day, "status": "blocked", "reason": "PAPER_SELL_PREDECESSOR_MISSING"}
+        resume_symbol = prior[0]
+
+    results = []
+    bind_account = selected.bind_account
+    claims = coordination.SubmissionClaims(coordinator, approval_id)
+    for symbol, shares in sorted(exits.items()):
+        if recovery_symbol is not None and symbol != recovery_symbol:
+            continue
+        key = planned_order_key(client.account_id, session, f"sell:{symbol}" if count > 1 else None)
+        exit_plan = PaperExit(plan_id, symbol, shares, key, position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN",
+                              bind_account=bind_account, claims=claims, submission_deadline=submission_deadline)
+        outcome = execute_exit(connection, client, session, exit_plan,
+                               resume_after=resume_after if resume_symbol == symbol else None)
+        if count == 1 or recovery_symbol is not None:
+            return {**day, **outcome}
+        results.append(outcome)
+        if outcome["status"] != "reconciled":
+            return {**day, **outcome, "orders": results}
+        bind_account = False
+
+    cash_limit = None
+    for index, (symbol, notional) in enumerate(sorted(buys.items()), 1):
+        if recovery_symbol is not None and symbol != recovery_symbol:
+            continue
+        key = planned_order_key(client.account_id, session, f"buy:{symbol}" if count > 1 else None)
+        intent = {**day, "security_id": symbol, "notional": decimal_text(notional), "client_order_id": exit_order_id(key)}
+        outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
+                                      submission_deadline=submission_deadline, cash_limit=cash_limit)
+        if count == 1 or recovery_symbol is not None:
+            return outcome
+        results.append(outcome)
+        if outcome["status"] != "reconciled":
+            return {**day, **outcome, "orders": results}
+        if index < len(buys):
+            cash_limit = cash_after_buy(cash_limit, outcome)
+            if cash_limit is None:
+                return {**day, "status": "blocked", "reason": "PAPER_BUY_BUDGET_UNCONFIRMED", "orders": results}
+        bind_account = False
+    return {**day, "status": "reconciled", "orders": results}
 
 
 def open_once(connection, client: PaperClient, coordinator_dsn: str, session: date, approval_id: str,
-              resume_after: str | None, *, submission_deadline: float | None = None) -> dict:
+              resume_after: str | None, *, submission_deadline: float | None = None, recovery_symbol: str | None = None) -> dict:
     day = {"target_session": session.isoformat()}
     match = re.fullmatch(r"([0-9a-f]{64})\.[0-9a-f]{64}", approval_id)
     if match is None:
@@ -150,7 +200,8 @@ def open_once(connection, client: PaperClient, coordinator_dsn: str, session: da
             if not coordination.approval_matches(approval, selected.saved, client.account_id, session):
                 return {**blocked, "reason": "PAPER_PLAN_APPROVAL_MISMATCH"}
             return execute_approved(connection, client, coordinator, session, selected, approval_id,
-                                    resume_after=resume_after, submission_deadline=submission_deadline)
+                                    resume_after=resume_after, submission_deadline=submission_deadline,
+                                    recovery_symbol=recovery_symbol)
     except coordination.CoordinationUnavailable:
         return {**blocked, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
 

@@ -52,9 +52,15 @@ def initialize(connection) -> None:
             CHECK (previous_order_id IS NULL OR kind = 'paper_exit')
     """)
     connection.execute(f"""
-        CREATE UNIQUE INDEX IF NOT EXISTS open_intents_plan_order ON {INTENTS} (plan_request_id, kind, previous_order_id)
+        CREATE UNIQUE INDEX IF NOT EXISTS open_intents_plan_symbol_order
+            ON {INTENTS} (plan_request_id, kind, security_id, previous_order_id)
             NULLS NOT DISTINCT
     """)
+    connection.execute(f"""
+        CREATE UNIQUE INDEX IF NOT EXISTS open_intents_opening_plan
+            ON {INTENTS} (plan_request_id) WHERE kind = 'opening'
+    """)
+    connection.execute("DROP INDEX IF EXISTS stocker_rebuild.open_intents_plan_order")
     connection.execute("DROP INDEX IF EXISTS stocker_rebuild.open_intents_plan_kind")
     connection.execute(f"ALTER TABLE {INTENTS} DROP CONSTRAINT IF EXISTS open_intents_plan_request_id_key")
     connection.execute(f"""
