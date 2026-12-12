@@ -1,0 +1,109 @@
+"""Select one V5 admission from an already certified Median-5 cross-section."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from decimal import Decimal
+from statistics import median
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+
+MINIMUM_LEADERS = 25
+Name = Annotated[str, Field(strict=True, min_length=1, max_length=80)]
+DateText = Annotated[str, Field(strict=True, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
+Finite = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+
+
+class FrozenInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CertifiedSignals(FrozenInput):
+    momentum: Finite
+    recent: Finite
+    volatility: Annotated[Finite, Field(gt=0)]
+    score: Finite
+
+
+class RankedSecurity(FrozenInput):
+    ticker: Name
+    issuer_id: Name
+    raw_close: Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9)] | None = None
+    signals: CertifiedSignals | None = None
+    cooling_down: StrictBool = False
+
+    @model_validator(mode="after")
+    def check_eligible_close(self):
+        if self.signals is not None and (self.raw_close is None or self.raw_close < 1):
+            raise ValueError("An eligible security requires its certified raw close")
+        return self
+
+
+class RankDay(FrozenInput):
+    session: DateText
+    order: tuple[Name, ...]
+
+    @model_validator(mode="after")
+    def check_unique_order(self):
+        if len(set(self.order)) != len(self.order):
+            raise ValueError("A leadership order cannot repeat a security")
+        return self
+
+
+class FrozenRanking(FrozenInput):
+    schema_id: Literal["stocker.v5-ranking/1"] = Field(alias="schema")
+    session: DateText
+    formation_started: StrictBool
+    previous: Annotated[tuple[RankDay, ...], Field(max_length=4)]
+    held_issuers: dict[Name, Name]
+    securities: dict[Name, RankedSecurity]
+
+    @model_validator(mode="after")
+    def check_frame(self):
+        days = [day.session for day in self.previous]
+        if days != sorted(set(days)) or any(day >= self.session for day in days):
+            raise ValueError("Rank history must contain distinct earlier sessions in order")
+        tickers = {row.ticker: row.issuer_id for row in self.securities.values()}
+        if len(tickers) != len(self.securities):
+            raise ValueError("The frozen cross-section cannot repeat a ticker")
+        if any(ticker in tickers and tickers[ticker] != issuer for ticker, issuer in self.held_issuers.items()):
+            raise ValueError("The frozen issuer identity must agree with the held book")
+        return self
+
+
+@dataclass(frozen=True)
+class Selection:
+    durable_order: tuple[str, ...]
+    fresh_order: tuple[str, ...]
+    rejected: tuple[tuple[str, str], ...]
+    selected: str | None
+
+
+def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None) -> Selection:
+    eligible = {sid: row for sid, row in frame.securities.items() if row.signals is not None}
+    count = max(MINIMUM_LEADERS, (len(eligible) + 9) // 10)
+    leaders = sorted(eligible, key=lambda sid: (-eligible[sid].signals.momentum, sid))[:count]
+    durable = sorted(leaders, key=lambda sid: (-eligible[sid].signals.score, sid))
+    history = (*[day.order for day in frame.previous], durable)
+    positions = [{sid: index for index, sid in enumerate(order)} for order in history]
+    front = sorted(durable[:3], key=lambda sid: median([p.get(sid, len(p) + 1000) for p in positions]))
+    fresh = tuple(sid for sid in (*front, *durable[3:]) if eligible[sid].signals.recent >= 0)
+    if not frame.formation_started and len(eligible) < MINIMUM_LEADERS:
+        return Selection(tuple(durable), fresh, (), None)
+
+    held_issuers = set(frame.held_issuers.values())
+    rejected = []
+    for sid in fresh:
+        row = eligible[sid]
+        if row.ticker in frame.held_issuers:
+            reason = "REJECT_ALREADY_HELD"
+        elif row.issuer_id in held_issuers:
+            reason = "ISSUER_CONFLICT"
+        elif row.cooling_down:
+            reason = "REJECT_SECURITY_COOLDOWN"
+        elif affordable is not None and not affordable(row.raw_close):
+            reason = "REJECT_INSUFFICIENT_CASH"
+        else:
+            return Selection(tuple(durable), fresh, tuple(rejected), sid)
+        rejected.append((sid, reason))
+    return Selection(tuple(durable), fresh, tuple(rejected), None)

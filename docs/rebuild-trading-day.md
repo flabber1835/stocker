@@ -388,6 +388,22 @@ close. Regenerate it from the separate legacy checkout with
 This is the retained synthetic V5 case. Historical selection, ranking and
 the broader backtest remain separate qualification work.
 
+### Offline Median-5 selection witness
+
+Use a dated frozen cross-section with the canonical eligibility outcome,
+certified momentum, recent return, volatility and durable score. Include
+the previous four leadership score orders and the issuer keys of the held
+book. Preserve the security-ID tie breaks. Select the raw-momentum leadership
+set using the pinned top-decile rule, then apply the Median-5 reorder to the
+first three names before filtering negative recent returns. Check issuer
+conflicts and cooldowns at admission so excluded holdings and other listings
+keep their place in the rank history. Select at most one security.
+
+The witness extends the retained Median-5 rank-history case with an
+issuer conflict and an ineligible row. Regenerate it with
+`python -B tools/capture_legacy_ranking.py "$LEGACY_CHECKOUT"` from
+`rebuild/`. The frozen features are inputs to this selection slice.
+
 ## First real-data close
 
 Run `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` against the isolated
