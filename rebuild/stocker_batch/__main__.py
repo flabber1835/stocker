@@ -22,6 +22,10 @@ def main() -> int:
     close.add_argument("snapshot", type=Path)
     generate = commands.add_parser("generate-ranking", help="Compile a frozen V5 ranking from a retained price window")
     generate.add_argument("window", type=Path)
+    seed = commands.add_parser("seed-paper-prices", help="Download the initial historical SIP windows")
+    seed.add_argument("session", type=date.fromisoformat)
+    seed.add_argument("universe", type=Path)
+    seed.add_argument("directory", type=Path)
     refresh = commands.add_parser("update-paper-prices", help="Publish the next completed session's PAPER price window")
     refresh.add_argument("session", type=date.fromisoformat)
     refresh.add_argument("directory", type=Path)
@@ -64,6 +68,24 @@ def main() -> int:
     commands.add_parser("paper-morning", help="Run one scheduled PAPER opening for the current exchange session")
     commands.add_parser("paper-evening", help="Run one scheduled PAPER close for the current exchange session")
     args = parser.parse_args()
+    if args.command == "seed-paper-prices":
+        from decimal import DecimalException
+
+        from .alpaca_close import utcnow
+        from .paper_price_seed import publish_seed
+        from .planning import PlanningRefused
+
+        try:
+            published = publish_seed(args.session, args.universe, args.directory, utcnow())
+            result = {"session": args.session.isoformat(), "status": "published" if published else "reused"}
+        except PlanningRefused as error:
+            print(json.dumps({"status": "blocked", "reason": error.reason, "detail": str(error)}), file=sys.stderr)
+            return 1
+        except (OSError, ValueError, DecimalException, RecursionError):
+            print(json.dumps({"status": "blocked", "reason": "PAPER_SEED_INPUT_INVALID"}), file=sys.stderr)
+            return 1
+        print(json.dumps(result, sort_keys=True))
+        return 0
     if args.command == "prepare-paper-bootstrap":
         from .paper_bootstrap import prepare_bootstrap
         from .planning import PlanningRefused
