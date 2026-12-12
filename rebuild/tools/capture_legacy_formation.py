@@ -29,9 +29,6 @@ def capture(legacy: Path) -> dict:
     frame = bootstrap_ranking(prepared)
     _, identity = production_strategy()
     cfg = v5.config()
-    state = PortfolioState.fresh(float(prepared.prior.cash), cfg.n_slots, entry_sizing_profile=v5.PROFILE)
-    state.median5 = median5.fresh()
-    state.median5.update(formation_started=frame.formation_started, rank_history=[list(day.order) for day in frame.previous])
     bars, marks = [], {}
     for sid, security in frame.securities.items():
         signals = security.signals
@@ -40,12 +37,20 @@ def capture(legacy: Path) -> dict:
         bars.append(SecurityBar(sid, security.ticker, security.issuer_id, [price], price,
                                 scores is not None, "" if scores else "INELIGIBLE", scores))
         marks[sid] = Mark(sid, MarkStatus.CURRENT, price)
-    decision = decide(session=frame.session, state=state, bars=bars, marks=marks, cfg=cfg,
-                      strategy_id=identity["strategy"], strategy_version=1)
-    entries = [{"slot_id": op.slot_id, "security_id": op.security_id, "ticker": op.ticker,
-                "intended_dollars": format(op.detail["intended_dollars"], "g")}
-               for op in decision.operations if op.operation == Operation.OPEN_SLOT_POSITION]
-    return {"reference_commit": revision, "entries": entries}
+
+    def admissions(initialized):
+        state = PortfolioState.fresh(float(prepared.prior.cash), cfg.n_slots, entry_sizing_profile=v5.PROFILE)
+        state.initialized = initialized
+        state.median5 = median5.fresh()
+        state.median5.update(formation_started=frame.formation_started,
+                             rank_history=[list(day.order) for day in frame.previous])
+        decision = decide(session=frame.session, state=state, bars=bars, marks=marks, cfg=cfg,
+                          strategy_id=identity["strategy"], strategy_version=1)
+        return [{"slot_id": op.slot_id, "security_id": op.security_id, "ticker": op.ticker,
+                 "intended_dollars": format(op.detail["intended_dollars"], "g")}
+                for op in decision.operations if op.operation == Operation.OPEN_SLOT_POSITION]
+
+    return {"reference_commit": revision, "entries": admissions(False), "formed_entries": admissions(True)}
 
 
 if __name__ == "__main__":

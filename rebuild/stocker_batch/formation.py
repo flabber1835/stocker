@@ -1,4 +1,4 @@
-"""Plan the first Wealth Core formation cohort without broker access."""
+"""Plan Wealth Core admissions from a settled cash-only book."""
 
 from decimal import Decimal
 
@@ -9,8 +9,11 @@ from .ranking import select_candidates
 
 def plan_initial_formation(prepared: PaperBootstrap) -> dict:
     prior = prepared.prior
-    if prior.positions or prior.pending_dividends or prior.receivables or prior.peak_nav != prior.cash:
-        raise PlanningRefused("FORMATION_PRIOR_INVALID", "Initial formation requires a fresh cash-only shadow book")
+    initialized = prepared.portfolio_initialized
+    if initialized is None:
+        raise PlanningRefused("FORMATION_INITIALIZATION_UNKNOWN", "Prepare the package with the portfolio's initialization state")
+    if prior.positions or prior.pending_dividends or prior.receivables or (not initialized and prior.peak_nav != prior.cash):
+        raise PlanningRefused("FORMATION_PRIOR_INVALID", "Use a settled cash-only book with a consistent starting NAV")
 
     frame = bootstrap_ranking(prepared)
     cash = prior.cash
@@ -18,7 +21,7 @@ def plan_initial_formation(prepared: PaperBootstrap) -> dict:
     def affordable(raw_close: Decimal) -> bool:
         return intended_admission(cash, cash, raw_close) is not None
 
-    decision = select_candidates(frame, limit=V5_SLOTS, affordable=affordable)
+    decision = select_candidates(frame, limit=1 if initialized else V5_SLOTS, affordable=affordable)
     entries = []
     if decision.selected:
         first = frame.securities[decision.selected[0]]

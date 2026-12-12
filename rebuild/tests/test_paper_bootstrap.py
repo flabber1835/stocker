@@ -52,11 +52,13 @@ def test_prepare_bootstrap_builds_an_explicit_cash_only_seed(retained, monkeypat
     monkeypatch.setattr(sys, "argv", [*command, str(directory), "--cash-usd", "125000"])
     assert main() == 0
     prepared = PaperBootstrap.model_validate_json(capsys.readouterr().out)
+    assert prepared.portfolio_initialized is False
     assert prepared.prior.model_dump(mode="json") == {
         "session": "2026-09-29", "cash": "125000", "peak_nav": "125000", "receivables": "0",
         "controller_mode": "full-risk-no-episode", "pending_intents": [], "positions": {},
     }
-    for args in ([str(directory), "--cash-usd", "0"], [str(prior), str(directory), "--cash-usd", "125000"]):
+    for args in ([str(directory), "--cash-usd", "0"], [str(prior), str(directory), "--cash-usd", "125000"],
+                 [str(directory), "--cash-usd", "125000", "--portfolio-initialized"]):
         monkeypatch.setattr(sys, "argv", [*command, *args])
         assert main() == 1
         output = capsys.readouterr()
