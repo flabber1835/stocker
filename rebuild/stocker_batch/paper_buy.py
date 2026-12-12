@@ -87,14 +87,14 @@ def settle(connection, client: PaperClient, pending: dict, *, submit: bool = Fal
 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
-                        *, bind_account: bool, submission_deadline: float | None) -> dict:
+                        *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
     blocked = {**intent, "status": "blocked"}
     stored = connection.execute(f"""
         SELECT client_order_id, security_id, notional, result FROM {INTENTS}
-        WHERE plan_request_id = %s AND kind = 'paper_entry'
-    """, (plan_id,)).fetchone()
+        WHERE plan_request_id = %s AND kind = 'paper_entry' AND security_id = %s
+    """, (plan_id, symbol)).fetchone()
     if stored is not None:
         pending = stored[3]
         if (stored[:3] != (order_id, symbol, notional) or not isinstance(pending, dict)
@@ -104,6 +104,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
 
     if submission_deadline is not None and past_deadline(submission_deadline):
         return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+    if cash_limit is not None and cash_limit < notional:
+        return {**blocked, "reason": "INSUFFICIENT_CASH"}
     outstanding = outstanding_order_id(connection, order_id)
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
@@ -122,7 +124,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
     with connection.transaction() if bind_account else nullcontext():
         if bind_account:
             connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-        pending = save_intent(connection, intent, shares=None, notional=notional, kind="paper_entry")
+        pending = save_intent(connection, {**intent, "cash_before": decimal_text(account.cash)},
+                              shares=None, notional=notional, kind="paper_entry")
     try:
         owner = claims.claim(order_id)
         if owner is None:

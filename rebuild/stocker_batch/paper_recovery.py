@@ -22,14 +22,14 @@ def retry_exit_code(result: dict, success: set[str]) -> int:
 
 def recover_oldest_order(connection, client, coordinator_dsn: str, through: date) -> dict | None:
     row = connection.execute(f"""
-        SELECT client_order_id, result->>'target_session', result->>'plan_approval_id'
+        SELECT client_order_id, security_id, result->>'target_session', result->>'plan_approval_id'
         FROM {INTENTS} WHERE result->>'status' = 'unknown' AND kind IN ('paper_exit', 'paper_entry')
           AND result->>'target_session' <= %s
         ORDER BY result->>'target_session', client_order_id LIMIT 1
     """, (through.isoformat(),)).fetchone()
     if row is None:
         return None
-    order_id, target, approval_id = row
+    order_id, symbol, target, approval_id = row
     if approval_id is None:
         return {"target_session": target, "client_order_id": order_id, "status": "blocked",
                 "reason": "PAPER_RECOVERY_APPROVAL_MISSING"}
@@ -38,7 +38,7 @@ def recover_oldest_order(connection, client, coordinator_dsn: str, through: date
     except ValueError:
         return {"client_order_id": order_id, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
     result = open_once(connection, client, coordinator_dsn, session, approval_id, None,
-                       submission_deadline=float("-inf"))
+                       submission_deadline=float("-inf"), recovery_symbol=symbol)
     if result.get("client_order_id", order_id) != order_id:
         return {"target_session": target, "client_order_id": order_id, "status": "blocked",
                 "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}

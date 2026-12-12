@@ -554,6 +554,17 @@ continuation. This increment qualifies execution with a saved buy fixture.
 The held-position planner still needs an admissions slice and a corresponding
 shadow buy handoff before a buy can flow through consecutive closes.
 
+### Saved-plan PAPER order batches
+
+Execute approved sells in symbol order, followed by approved buys in symbol
+order. Each leg has a stable client order ID. A restart skips terminal legs
+and looks up the first unresolved leg by its original ID. A known partial
+sell can resume its confirmed remainder with `--resume-after` before the
+worker advances to the following leg. An unresolved or blocked leg pauses
+the batch. Keep a buy cash limit based on the balance seen before the first
+buy and the cost of prior fills, even if a later broker read returns an older
+cash balance. Use current broker cash as an additional cap for each buy.
+
 The units expect the checkout at `~/stocker-paper`, Python with the rebuild
 dependencies at `~/stocker-paper/.venv/bin/python`, and the dedicated PAPER
 bindings and database DSNs in `~/.config/stocker-paper/paper.env`. Keep the
