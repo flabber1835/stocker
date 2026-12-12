@@ -1343,6 +1343,11 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(admissio
         assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_CAPTURE_PLAN_MISMATCH"
         broker.assert_not_called()
         connection.execute(overwrite, (Jsonb(first), first["request_id"]))
+        presubmit["/v2/positions"] = [{"symbol": "DIA", "qty": "0.25", "side": "long"}]
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_ADMISSION_POSITION_EXISTS"
+        assert connection.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() == (0,)
+        presubmit["/v2/positions"] = [{"symbol": "QQQ", "qty": "1", "side": "long"}]
     with pytest.raises(SystemExit, match="74"):
         main()
 
@@ -1365,6 +1370,7 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(admissio
             responses[adjustment]["bars"]["XLI"] = [{"t": f"{TARGET}T05:00:00Z", "c": 100}]
     assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1,
                    **following_selection)["reason"] == "OPENING_BUY_UNCONFIRMED"
+    presubmit["/v2/positions"].append({"symbol": "DIA", "qty": "20", "side": "long"})
     monkeypatch.setattr(sys, "argv", morning)
     assert main() == EX_TEMPFAIL
     assert json.loads(capsys.readouterr().out)["filled_shares"] == "20"
