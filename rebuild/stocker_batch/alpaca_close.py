@@ -280,6 +280,8 @@ def run_alpaca_close(
             elif opening_symbols:
                 payload["opening_exits"] = {symbol: str(price) for symbol, price in opening_prices.items()}
             inputs = CloseInput.model_validate(payload)
+            if bootstrap is not None and utcnow() >= calendar.session_open(target).to_pydatetime():
+                raise PlanningRefused("PAPER_BOOTSTRAP_TARGET_OPENED", "Publish the first plan before its target session opens")
         except PlanningRefused as error:
             key = request_id(canonical_json(selection), namespace=f"alpaca-close-blocked:{error.reason}\0".encode())
             return block(connection, key, error.reason, str(error))

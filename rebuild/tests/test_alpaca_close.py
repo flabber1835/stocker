@@ -965,6 +965,104 @@ def test_bootstrap_check_is_read_only_and_launch_checks_the_account_again(first_
     market.open.assert_not_called()
 
 
+def test_bootstrap_blocks_if_the_target_opens_during_preflight(first_package, monkeypatch, capsys):
+    (dsn, _, _, _, market, _, _), _, _, _, _, broker = first_package
+    advanced = iter((datetime.fromisoformat("2026-11-27T18:15:00Z"),
+                     datetime.fromisoformat(f"{TARGET}T14:30:00Z")))
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: next(advanced))
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_BOOTSTRAP_TARGET_OPENED"
+    assert published(dsn) == []
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.paper_account").fetchone() == (0,)
+    assert broker.call_count == 3
+    market.open.assert_not_called()
+
+
+def test_prepared_empty_paper_book_enters_the_scheduled_cycle(paper_capture, monkeypatch, capsys):
+    dsn, input_path, _, quotes, market, _, account = paper_capture
+    retained = input_path.with_name("retained-prices")
+    retained.mkdir()
+    directory = input_path.with_name("published-prices")
+    package = input_path.with_name("first-close.json")
+    dates = planning.closing_calendar(date.fromisoformat(SESSION)).sessions_window(SESSION, -131)
+    days = list(dates.strftime("%Y-%m-%d"))
+    bars = [{"session": day, "raw_close": str(100 + i // 3 + i % 2),
+             "signal_close": 100 + i // 3 + i % 2, "volume": 1_000_000} for i, day in enumerate(days)]
+    for index in range(126, len(days)):
+        session = days[index]
+        (retained / f"{session}.json").write_text(json.dumps({
+            "schema": "stocker.paper-price-window/1", "session": session,
+            "securities": {"D": {"ticker": "DIA", "issuer_id": "ISSUER-D", "category": "Domestic Common Stock",
+                                 "first_session": days[0], "bars": bars[index-126:index+1]}},
+        }))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "prepare-paper-bootstrap", SESSION, str(retained),
+                                     "--cash-usd", "125000", "--formation-started"])
+    assert main() == 0
+    package.write_text(capsys.readouterr().out)
+
+    filled = {}
+    responses = {
+        "/v2/account": {"id": account, "currency": "USD", "cash": "125000", "trading_blocked": False, "account_blocked": False},
+        "/v2/positions": [],
+        "/v2/orders?status=open&limit=500": [],
+        "/v2/assets/DIA": {"symbol": "DIA", "class": "us_equity", "status": "active", "tradable": True, "fractionable": True},
+        "/v2/clock": {"timestamp": f"{TARGET}T09:31:00-05:00", "is_open": True, "next_close": f"{TARGET}T16:00:00-05:00"},
+    }
+
+    def respond(endpoint, *, order=None, allow_missing=False):
+        if order is not None:
+            assert not filled, "The first scheduled buy was submitted twice"
+            assert (endpoint, order["symbol"], order["side"], order["notional"]) == ("/v2/orders", "DIA", "buy", "6250")
+            filled.update(order, id="ea6c93df-d8f5-48f6-8388-b28b563ced18", status="filled",
+                          filled_qty="125", filled_avg_price="50", filled_at=PAPER_FILLED_AT)
+            return filled
+        if endpoint.startswith("/v2/orders:by_client_order_id?"):
+            assert allow_missing
+            return filled or None
+        return responses[endpoint]
+
+    broker = Mock(side_effect=respond)
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(paper_bootstrap_start, "utcnow", lambda: datetime.fromisoformat("2026-11-27T18:15:00Z"))
+    command = ["stocker_batch", "bootstrap-paper", str(package), str(directory)]
+    monkeypatch.setattr(sys, "argv", [*command, "--check"])
+    assert main() == 0 and json.loads(capsys.readouterr().out)["status"] == "ready"
+    assert market.open.call_count == 0 and published(dsn) == []
+
+    monkeypatch.setattr(sys, "argv", command)
+    for adjustment in ("raw", "split"):
+        quotes[adjustment]["bars"] = {"DIA": [{"t": BAR_TIME, "c": bars[-1]["signal_close"], "v": 1000000}]}
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["plan"]["buys"] == {"DIA": "6250"}
+    assert price_requests(market, 0) == [("raw", "DIA"), ("split", "DIA")]
+
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["client_order_id"] == filled["client_order_id"] and receipt["status"] == "reconciled"
+    assert main() == 0 and json.loads(capsys.readouterr().out) == receipt
+
+    for adjustment in ("raw", "split"):
+        quotes[adjustment]["bars"] = {"DIA": [{"t": f"{TARGET}T05:00:00Z", "c": 50, "o": 50, "v": 1000000}]}
+    evening = datetime.fromisoformat(f"{TARGET}T21:16:00Z")
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: evening)
+    monkeypatch.setattr(paper_evening, "utcnow", lambda: evening)
+    monkeypatch.setenv("STOCKER_PAPER_RANKING_DIR", str(directory))
+    monkeypatch.setenv("STOCKER_PAPER_REFRESH_WINDOWS", "1")
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-evening"])
+    assert main() == 0
+    close = json.loads(capsys.readouterr().out)
+    assert close["plan"]["holdings"]["DIA"] == {"shares": "124", "sessions_held": 0, "peak_signal_close": "50"}
+    assert close["plan"]["shadow_cash"] == "118793.8" and close["plan"].get("buys", {}) == {}
+    assert price_requests(market, 4) == [("raw", "DIA"), ("split", "DIA")]
+    assert market.open.call_count == 8 and (directory / f"{TARGET}.json").exists()
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+    assert main() == 0 and json.loads(capsys.readouterr().out) == close
+    assert market.open.call_count == 8
+
+
 @pytest.mark.parametrize("next_candidate", ["DIA", "SPY"], ids=["distinct-ticker", "reused-ticker"])
 def test_ranked_close_retains_sale_cooldown_across_a_no_trade_open(
     paper_capture, recovered_paper_exit, monkeypatch, capsys, next_candidate,
