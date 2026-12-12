@@ -1,8 +1,13 @@
 [Unit]
 Description=Stocker PAPER morning batch
+StartLimitIntervalSec=45min
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
 WorkingDirectory=%h/stocker-paper/rebuild
 EnvironmentFile=%h/.config/stocker-paper/paper.env
 ExecStart=%h/stocker-paper/.venv/bin/python -B -m stocker_batch paper-morning
+Restart=on-failure
+RestartSec=5min
+RestartPreventExitStatus=1 2

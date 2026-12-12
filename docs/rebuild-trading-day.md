@@ -529,6 +529,20 @@ also runs after the delay on early-close days. Both commands skip exchange
 holidays and exit after the batch. A missed timer can start a recovery pass
 when the host returns.
 
+### Bounded PAPER recovery
+
+The scheduled opening reconciles an earlier unknown approved sell before
+considering today's plan. The scheduled close checks for an unknown approved
+sell through its closing session. Both look up the original order and block
+further work while its outcome is uncertain. A confirmed partial fill still
+requires operator action in this slice.
+
+The timers allow at most three attempts in 45 minutes, five minutes apart,
+when a worker crashes or a transient failure needs another pass. A known
+blocked or partial outcome ends the retry sequence. Late or incomplete SIP
+bars can be retried before publication. A missed session that leaves a gap in
+the journal requires a deliberate backfill of the missing close.
+
 The units expect the checkout at `~/stocker-paper`, Python with the rebuild
 dependencies at `~/stocker-paper/.venv/bin/python`, and the dedicated PAPER
 bindings and database DSNs in `~/.config/stocker-paper/paper.env`. Keep the

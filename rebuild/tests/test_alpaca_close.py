@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
 import json
+from os import EX_TEMPFAIL
 from pathlib import Path
 import sys
 from threading import Event
@@ -642,7 +643,7 @@ def test_paper_close_blocks_unverified_full_fill(paper_capture, interrupted_pape
     accepted.update(change)
     calls = broker.call_count
     monkeypatch.setattr(sys, "argv", opening)
-    assert main() == 1
+    assert main() == EX_TEMPFAIL
     refused = json.loads(capsys.readouterr().out)
     assert (refused["status"], refused["reason"], refused["client_order_id"]) == (
         "unknown", reason, accepted["client_order_id"],
@@ -652,6 +653,46 @@ def test_paper_close_blocks_unverified_full_fill(paper_capture, interrupted_pape
     assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
     assert market.open.call_count == 4
     assert [target for target, _, _ in published(dsn)] == [TARGET]
+
+
+def test_scheduled_evening_retries_then_recovers_the_original_sell(paper_capture, interrupted_paper_exit, monkeypatch, capsys):
+    dsn, _, _, _, market, _, _ = paper_capture
+    _, accepted, broker, _ = interrupted_paper_exit
+    filled = dict(accepted)
+    accepted.update(status="accepted", filled_qty="0", filled_avg_price=None, filled_at=None)
+    monkeypatch.setattr(paper_evening, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T21:16:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-evening"])
+    assert main() == EX_TEMPFAIL
+    outcome = json.loads(capsys.readouterr().out)
+    assert (outcome["status"], outcome["client_order_id"]) == ("unknown", accepted["client_order_id"])
+    assert market.open.call_count == 4
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+
+    accepted.update(filled)
+    assert main() == 0
+    planned = json.loads(capsys.readouterr().out)
+    assert planned["plan"]["shadow_cash"] == "1350.2494"
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+
+    calls = broker.call_count
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == planned
+    assert broker.call_count == calls and market.open.call_count == 8
+
+
+def test_scheduled_morning_reconciles_an_earlier_sell_under_its_original_id(paper_capture, interrupted_paper_exit, monkeypatch, capsys):
+    dsn, _, _, _, market, _, _ = paper_capture
+    _, accepted, broker, opening = interrupted_paper_exit
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat("2026-12-01T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", opening)
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "NO_SAVED_PLAN"
+    assert market.open.call_count == 4
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT client_order_id, result->>'status' FROM stocker_rebuild.open_intents").fetchall() == [
+            (accepted["client_order_id"], "reconciled"),
+        ]
 
 
 def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered_paper_exit, monkeypatch, capsys):

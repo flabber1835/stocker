@@ -8,6 +8,7 @@ from .alpaca_paper import PaperClient
 from .execution import PAPER_INITIALIZED_SQL
 from .paper_open import execute_approved, load_plan
 from .paper_orders import MARKET_ZONE, past_deadline, run_paper_session
+from .paper_recovery import recover_oldest_sell
 from .planning import ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, closing_calendar
 from .postgres import TABLE, alpaca_capture_id
 
@@ -24,6 +25,9 @@ def open_morning(connection, client: PaperClient, coordinator_dsn: str, session:
     initialized, = connection.execute(f"SELECT {PAPER_INITIALIZED_SQL}").fetchone()
     if not initialized:
         return {**blocked, "reason": "PAPER_JOURNAL_NOT_INITIALIZED"}
+    recovered = recover_oldest_sell(connection, client, coordinator_dsn, previous)
+    if recovered is not None and recovered["status"] != "reconciled":
+        return recovered
     row = connection.execute(f"SELECT request_id, frozen_input FROM {TABLE} WHERE target_session = %s", (session,)).fetchone()
     if row is None:
         return {**blocked, "reason": "NO_SAVED_PLAN"}

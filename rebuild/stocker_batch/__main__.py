@@ -68,17 +68,19 @@ def main() -> int:
 
     if args.command == "paper-morning":
         from .paper_morning import run_paper_morning
+        from .paper_recovery import retry_exit_code
 
         result = run_paper_morning(dsn, coordinator)
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] in {"reconciled", "no_trade", "skipped"} else 1
+        return retry_exit_code(result, {"reconciled", "no_trade", "skipped"})
 
     if args.command == "paper-evening":
         from .paper_evening import run_paper_evening
+        from .paper_recovery import retry_exit_code
 
         result = run_paper_evening(dsn, coordinator)
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] in {"planned", "skipped"} else 1
+        return retry_exit_code(result, {"planned", "skipped"})
 
     if args.command in {"paper-buy", "paper-sell", "paper-approve", "paper-open"}:
         if args.command == "paper-buy":
