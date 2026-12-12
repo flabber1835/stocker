@@ -441,6 +441,15 @@ and emits a versioned `stocker.paper-bootstrap/1` package on stdout.
 Pass `--formation-started` when the retained book had already formed before
 the four replayed dates. The command runs offline.
 
+Run `bootstrap-paper BOOTSTRAP.json PRICE_DIRECTORY` with the dedicated
+PAPER journal and coordinator after the SIP delay and before the package's
+target opening. The package's shadow positions must match the broker's
+starting shares, the available cash must cover the seed, and the account
+must have zero open orders. The command binds the account and first plan in
+one journal transaction, then subsequent runs reuse that close. It installs
+the dated price window for the following evening's refresh. A matching
+existing window is reused, and a conflicting one blocks publication.
+
 ## First real-data close
 
 Run `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` against the isolated

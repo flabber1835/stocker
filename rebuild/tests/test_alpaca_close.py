@@ -17,7 +17,8 @@ from psycopg.types.json import Jsonb
 import pytest
 
 from stocker_batch import (
-    alpaca_close, alpaca_data, alpaca_paper, close_carry, execution, paper_evening, paper_morning, planning, postgres, simulator,
+    alpaca_close, alpaca_data, alpaca_paper, close_carry, execution, paper_bootstrap_start, paper_evening,
+    paper_morning, planning, postgres, simulator,
 )
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
@@ -831,6 +832,115 @@ def test_cash_only_paper_seed_without_admission_needs_no_market_quotes(paper_cap
         guard.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
         assert command(guard, capsys, path, paper=True) == result
     market.open.assert_not_called()
+
+
+@pytest.fixture
+def first_package(paper_capture, monkeypatch):
+    _, input_path, prior, _, _, _, account = paper_capture
+    prior.update(cash="125000", peak_nav="125000", positions={})
+    dates = planning.closing_calendar(date.fromisoformat(SESSION)).sessions_window(SESSION, -5).strftime("%Y-%m-%d")
+    bundle = {"schema": "stocker.paper-bootstrap/1", "prior": prior, "window": {
+        "schema": "stocker.paper-price-window/1", "session": SESSION, "securities": {},
+        "seed": {"formation_started": False, "orders": [{"session": day, "order": []} for day in dates[:-1]]},
+    }}
+    path = input_path.with_name("bootstrap.json")
+    directory = input_path.with_name("prices")
+    path.write_text(json.dumps(bundle))
+    responses = {
+        "/v2/account": {"id": account, "currency": "USD", "cash": "125000",
+                        "trading_blocked": False, "account_blocked": False},
+        "/v2/positions": [],
+        "/v2/orders?status=open&limit=500": [],
+    }
+
+    def read_only(endpoint, *, order=None, allow_missing=False):
+        assert order is None
+        return responses[endpoint]
+
+    broker = Mock(side_effect=read_only)
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(paper_bootstrap_start, "utcnow", lambda: datetime.fromisoformat("2026-11-27T18:15:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "bootstrap-paper", str(path), str(directory)])
+    return paper_capture, path, directory, bundle, responses, broker
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["install", "reuse-matching-window"])
+def test_bootstrap_binds_and_replays_the_first_close_once(first_package, monkeypatch, capsys, existing):
+    (dsn, _, _, _, market, _, account), path, directory, bundle, _, broker = first_package
+    window = directory / f"{SESSION}.json"
+    initial = None
+    if existing:
+        directory.mkdir()
+        retained = {key: value for key, value in bundle["window"].items() if key != "seed"}
+        initial = json.dumps(retained)
+        window.write_text(initial)
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["plan"]["shadow_cash"] == "125000" and result["plan"]["holdings"] == {}
+    assert broker.call_count == 3 and market.open.call_count == 0
+    if initial is not None:
+        assert window.read_text() == initial
+    else:
+        assert json.loads(window.read_text()) == bundle["window"]
+    with psycopg.connect(dsn) as connection:
+        assert str(connection.execute("SELECT account_id FROM stocker_rebuild.paper_account").fetchone()[0]) == account
+    assert published(dsn)[0][1]["bootstrap"]["account_id"] == account
+
+    with monkeypatch.context() as guard:
+        guard.setattr(paper_bootstrap_start, "bootstrap_ranking", Mock(side_effect=AssertionError("recompiled the first close")))
+        assert main() == 0
+        assert json.loads(capsys.readouterr().out) == result
+    assert broker.call_count == 3 and market.open.call_count == 0
+
+    bundle["prior"]["cash"] = "120000"
+    path.write_text(json.dumps(bundle))
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_BOOTSTRAP_JOURNAL_IN_USE"
+    assert broker.call_count == 3
+
+    monkeypatch.setenv(PAPER_BINDINGS[2], "c92d4916-430d-48f1-aba6-a80e4985119b")
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_JOURNAL_ACCOUNT_MISMATCH"
+    assert broker.call_count == 3
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("insufficient-cash", "PAPER_BOOTSTRAP_CASH_MISMATCH"),
+    ("book-mismatch", "PAPER_BOOTSTRAP_BOOK_MISMATCH"),
+    ("order-pending", "PAPER_OPEN_ORDERS_EXIST"),
+    ("late", "PAPER_BOOTSTRAP_TARGET_OPENED"),
+    ("window-conflict", "PAPER_BOOTSTRAP_WINDOW_CONFLICT"),
+])
+def test_bootstrap_blocks_before_publishing_an_inconsistent_first_plan(first_package, monkeypatch, capsys, change, reason):
+    (dsn, _, _, _, market, _, _), _, directory, bundle, responses, broker = first_package
+    window = directory / f"{SESSION}.json"
+    original = None
+    if change == "insufficient-cash":
+        responses["/v2/account"]["cash"] = "124999"
+    elif change == "book-mismatch":
+        responses["/v2/positions"] = [{"symbol": "SPY", "qty": "0.1", "side": "long"}]
+    elif change == "order-pending":
+        responses["/v2/orders?status=open&limit=500"] = [{
+            "id": "ea6c93df-d8f5-48f6-8388-b28b563ced18", "client_order_id": "existing", "symbol": "SPY",
+            "side": "buy", "status": "accepted",
+        }]
+    elif change == "late":
+        monkeypatch.setattr(paper_bootstrap_start, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:30:00Z"))
+    else:
+        directory.mkdir()
+        resident = deepcopy(bundle["window"])
+        resident["seed"]["formation_started"] = True
+        original = json.dumps(resident)
+        window.write_text(original)
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == reason
+    assert published(dsn) == []
+    assert (window.read_text() if window.exists() else None) == original
+    market.open.assert_not_called()
+    if change == "late":
+        broker.assert_not_called()
 
 
 @pytest.mark.parametrize("next_candidate", ["DIA", "SPY"], ids=["distinct-ticker", "reused-ticker"])

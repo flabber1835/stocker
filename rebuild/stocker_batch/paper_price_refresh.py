@@ -73,14 +73,33 @@ def publish_window(directory: Path, session: date, calendar, now: datetime,
         previous_session = calendar.previous_session(session).date()
         previous = read_scheduled_window(directory / f"{previous_session.isoformat()}.json", previous_session)
         window = advance_window(previous, session, market if market is not None else MarketData(), calendar)
-        with NamedTemporaryFile(dir=directory) as draft:
-            draft.write(canonical_json(window.model_dump(mode="json", by_alias=True)) + b"\n")
-            draft.flush()
-            os.fsync(draft.fileno())
-            os.link(draft.name, path)
-        fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        write_new_window(path, window)
     return window, True
+
+
+def write_new_window(path: Path, window: ScheduledWindow) -> None:
+    with NamedTemporaryFile(dir=path.parent) as draft:
+        draft.write(canonical_json(window.model_dump(mode="json", by_alias=True)) + b"\n")
+        draft.flush()
+        os.fsync(draft.fileno())
+        os.link(draft.name, path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def install_bootstrap_window(directory: Path, window: ScheduledWindow) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{window.session.isoformat()}.json"
+    with (directory / ".refresh.lock").open("ab") as lock:
+        flock(lock, LOCK_EX)
+        if not path.exists():
+            write_new_window(path, window)
+            return
+        existing = read_scheduled_window(path, window.session)
+        if existing.seed is None:
+            existing = existing.model_copy(update={"seed": window.seed})
+        if existing != window:
+            raise PlanningRefused("PAPER_BOOTSTRAP_WINDOW_CONFLICT", "The installed price window differs from the bootstrap package")
