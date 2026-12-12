@@ -267,6 +267,34 @@ buying, use the confirmed fractional balance for a full exit and cap dollar
 buys by available funds after reservations. Record any residual and its
 reason. Never borrow or sell an unrelated winner to force convergence.
 
+### Offline Sentinel replay after a breadth correction
+
+The first exposure regression uses the compact champion with Owned55 from
+the [formed study](https://github.com/flabber1835/stocker/tree/769230484355b7a8b8c77c748956b6cbd930ee41/research/formed_20y).
+Replay one XNYS close at a time from a fresh research origin or its preceding
+in-memory checkpoint. Accept the measured stock and leadership observations.
+Compute the five-session change in damaged holdings from the last five
+fractions in the checkpoint. Preserve historical floating-point comparisons
+for this reproduction, including the below-threshold float difference from
+13/20 to 19/20. Require every available close of the five-session history
+on restart. Never accept a saved change, trigger or target as input.
+An explicit missing trailing return can supply no positive evidence during
+warmup. Require each shadow return after its full lookback and leadership
+returns from the 20th and 40th observations in the retained profiles.
+Keep the native stress state, leadership recovery and independent Owned55
+ceiling separate. A zero target takes precedence over both 55% ceilings.
+The result applies at the following open. This offline calculation produces
+no plan and changes no PAPER command.
+
+Use synthetic observations in CI. On 15 January 2008 substitute 9 damaged
+holdings out of 13 for 10 out of 13. At 100% damage on 23 January the rise
+crosses 30 percentage points only on the altered path. Check the 78 divergent
+close targets through 13 May, agreement on 14 May for the 15 May open, and
+replay of the corrected observations from the 14 January checkpoint. Retain
+the original path. Agreement of targets cannot restore a past wealth gap.
+Keep private research inputs out of CI. The fixture qualifies this controller
+case only, leaving stock selection and account execution to separate tests.
+
 ### Recovery qualification
 
 Add small deterministic fixtures to required `offline-planning` CI alongside
