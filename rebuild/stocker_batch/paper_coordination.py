@@ -107,11 +107,12 @@ def find_session_approval(connection, account_id: UUID, session: date) -> Approv
     return Approval(*row) if row is not None else None
 
 
-def has_claim(connection, order_id: str, approval_id: str) -> bool:
+def has_claims(connection, order_ids: tuple[str, ...], approval_id: str) -> bool:
     try:
-        return connection.execute(f"""
-            SELECT 1 FROM {CLAIMS} WHERE client_order_id = %s AND approval_id = %s
-        """, (order_id, approval_id)).fetchone() is not None
+        count, = connection.execute(f"""
+            SELECT count(*) FROM {CLAIMS} WHERE client_order_id = ANY(%s::text[]) AND approval_id = %s
+        """, (list(order_ids), approval_id)).fetchone()
+        return count == len(order_ids)
     except psycopg.Error:
         raise CoordinationUnavailable from None
 

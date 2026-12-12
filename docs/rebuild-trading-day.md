@@ -565,6 +565,13 @@ the batch. Keep a buy cash limit based on the balance seen before the first
 buy and the cost of prior fills, even if a later broker read returns an older
 cash balance. Use current broker cash as an additional cap for each buy.
 
+For sell-only batches with a retained holding, the next close verifies all
+approved sell legs and any confirmed terminal remainders through the final
+zero positions. Each client order must have a claim for the same approval.
+Capture the sold symbols' raw SIP opens in the same market-data response and
+credit each planned full-position sale once. A missing or unresolved leg
+blocks the close before market-data acquisition.
+
 The units expect the checkout at `~/stocker-paper`, Python with the rebuild
 dependencies at `~/stocker-paper/.venv/bin/python`, and the dedicated PAPER
 bindings and database DSNs in `~/.config/stocker-paper/paper.env`. Keep the
@@ -589,7 +596,9 @@ the exact approved share quantity with a broker order ID and a confirmed zero
 position. Require the broker's `filled` status and a timezone-aware `filled_at`
 that falls on the approved New York trading date. A sell recovered by its
 original ID after a restart qualifies once reconciled. Partial, rejected,
-wrong-session and replacement sells block this handoff.
+wrong-session and mismatched sells block this handoff. A verified terminal
+remainder qualifies once the linked orders prove the whole sale and zero
+remaining shares.
 
 Use the local PAPER account binding and journal, the exact approved plan and
 its input fingerprint, and the coordinator's claim for the original order.
