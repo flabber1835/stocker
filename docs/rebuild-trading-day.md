@@ -666,6 +666,9 @@ and reported volume per active symbol. Use a last listing session only when
 the listing has actually ended. A missing symbol, incomplete response or
 corporate action requiring a basis check blocks the refresh. An existing
 dated file is read and returned before contacting the provider.
+Confirmed cash dividends preserve the dividend-unadjusted price window.
+The close still blocks cash distributions affecting a holding or the
+selected admission while the shadow book lacks their accounting treatment.
 Set `STOCKER_PAPER_REFRESH_WINDOWS=1` in the same PAPER environment to
 refresh a missing window inside the evening job. It starts after opening
 reconciliation and reuses its SIP responses for the close's quote checks.

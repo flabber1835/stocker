@@ -39,7 +39,7 @@ def baseline(tmp_path, monkeypatch):
 
     def provider(origin, path, params):
         if path == "/v2/corporate_actions/announcements":
-            return []
+            return flags.get("announcements", [])
         if path == "/v1/corporate-actions":
             assert params["symbols"] == "AAA,BBB"
             return {"corporate_actions": flags.get("actions", {}), "next_page_token": None}
@@ -106,3 +106,21 @@ def test_refresh_waits_for_sip_and_requires_the_previous_exchange_session(baseli
         publish_window(previous.parent, SESSION, calendar, AFTER_CLOSE, market=market)
     assert no_previous.value.reason == "PAPER_RANKING_WINDOW_MISSING"
     market._get_json.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["bars-actions", "announcement"])
+def test_unrelated_cash_dividend_updates_prices_but_blocks_affected_book(baseline, source):
+    calendar, _, previous, market, flags = baseline
+    if source == "bars-actions":
+        flags["actions"] = {"cash_dividends": [{"symbol": "BBB"}]}
+    else:
+        flags["announcements"] = [{"ca_type": "Dividend", "ca_sub_type": "cash", "cash": "0.10",
+                                  "old_rate": "1", "new_rate": "1", "initiating_symbol": "BBB",
+                                  "target_symbol": "BBB"}]
+    _, created = publish_window(previous.parent, SESSION, calendar, AFTER_CLOSE, market=market)
+    assert created
+    market.check_actions("AAA", PREVIOUS, SESSION)
+    with pytest.raises(PlanningRefused) as refused:
+        market.check_actions("AAA,BBB", PREVIOUS, SESSION)
+    assert refused.value.reason == "CORPORATE_ACTIONS_UNSUPPORTED"
+    assert market._get_json.call_count == 4

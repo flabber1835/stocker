@@ -33,6 +33,19 @@ def positive_bar_value(bar: dict, field: str, name: str, symbol: str) -> Decimal
     return value
 
 
+def is_cash_dividend(announcement: dict, participants: set[str]) -> bool:
+    if (announcement.get("ca_type") != "Dividend" or str(announcement.get("ca_sub_type")).casefold() not in {"cash", "div"}
+            or len(participants) != 1):
+        return False
+    try:
+        cash = Decimal(str(announcement.get("cash")))
+        old = Decimal(str(announcement.get("old_rate")))
+        new = Decimal(str(announcement.get("new_rate")))
+    except InvalidOperation:
+        return False
+    return cash.is_finite() and cash > 0 and old.is_finite() and new.is_finite() and old == new and old > 0
+
+
 class MarketData:
     def __init__(self):
         key_id, secret = (os.getenv(name, "").strip() for name in PAPER_BINDINGS[:2])
@@ -42,7 +55,9 @@ class MarketData:
         self._secret = secret
         self._opener = build_opener(RefuseRedirects)
         self._bars = {}
-        self._clear_actions = {}
+        self._checked_actions = {}
+        self._cash_dividends = {}
+        self._announced_actions = {}
 
     def _get_json(self, origin: str, path: str, params: dict) -> object:
         request = Request(f"{origin}{path}?{urlencode(params)}", headers={"Accept": "application/json"}, method="GET")
@@ -68,12 +83,13 @@ class MarketData:
             raise PlanningRefused("ALPACA_DATA_INCOMPLETE", "Additional Alpaca market-data pages are required")
         return payload
 
-    def check_actions(self, symbols: str, prior: date, session: date) -> None:
+    def check_actions(self, symbols: str, prior: date, session: date, *, price_window: bool = False) -> None:
         start, end = (prior + timedelta(days=1)).isoformat(), session.isoformat()
-        checked = self._clear_actions.setdefault((start, end), set())
-        unchecked = set(symbols.split(",")) - checked
-        if not unchecked:
-            return
+        interval = (start, end)
+        checked = self._checked_actions.setdefault(interval, set())
+        cash_dividends = self._cash_dividends.setdefault(interval, set())
+        requested = set(symbols.split(","))
+        unchecked = requested - checked
         for batch in symbol_batches(unchecked):
             payload = self.get("/v1/corporate-actions", {
                 "symbols": ",".join(batch), "start": start, "end": end, "data_quality": "all",
@@ -81,25 +97,36 @@ class MarketData:
             actions = payload.get("corporate_actions")
             if not isinstance(actions, dict) or any(not isinstance(items, list) for items in actions.values()):
                 raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing corporate-action coverage")
-            if any(actions.values()):
+            if any(items for kind, items in actions.items() if kind != "cash_dividends"):
                 raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The price basis requires a clear action interval")
+            for dividend in actions.get("cash_dividends", ()):
+                if not isinstance(dividend, dict) or dividend.get("symbol") not in batch:
+                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Cash dividend lacks a requested symbol")
+                cash_dividends.add(dividend["symbol"])
+            checked.update(batch)
 
-        # The market-data route filters by processing date, which can fall after the ex-date.
-        # Include all announcements so a holding can match either participant.
-        announcements = self._get_json(PAPER_ORIGIN, "/v2/corporate_actions/announcements", {
-            "ca_types": "dividend,split,merger,spinoff", "since": start, "until": end, "date_type": "ex_date",
-        })
-        if not isinstance(announcements, list):
-            raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing ex-date announcement coverage")
-        for announcement in announcements:
-            if not isinstance(announcement, dict):
-                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid corporate-action announcement")
-            participants = (announcement.get("initiating_symbol"), announcement.get("target_symbol"))
-            if not any(participants) or any(symbol is not None and not isinstance(symbol, str) for symbol in participants):
-                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
-            if not unchecked.isdisjoint(participants):
+        if not price_window and not requested.isdisjoint(cash_dividends):
+            raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The shadow book requires a clear action interval")
+        if interval not in self._announced_actions:
+            # The market data route can publish by processing date after the ex-date.
+            announcements = self._get_json(PAPER_ORIGIN, "/v2/corporate_actions/announcements", {
+                "ca_types": "dividend,split,merger,spinoff", "since": start, "until": end, "date_type": "ex_date",
+            })
+            if not isinstance(announcements, list):
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing ex-date announcement coverage")
+            seen = []
+            for announcement in announcements:
+                if not isinstance(announcement, dict):
+                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid corporate-action announcement")
+                names = (announcement.get("initiating_symbol"), announcement.get("target_symbol"))
+                if not any(names) or any(symbol is not None and not isinstance(symbol, str) for symbol in names):
+                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
+                participants = {name for name in names if name is not None}
+                seen.append((participants, is_cash_dividend(announcement, participants)))
+            self._announced_actions[interval] = seen
+        for participants, cash_only in self._announced_actions[interval]:
+            if not requested.isdisjoint(participants) and not (price_window and cash_only):
                 raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The price basis requires a clear ex-date interval")
-        checked.update(unchecked)
 
     def daily_rows(self, symbols: set[str], session: date, adjustment: str, close_time: datetime) -> dict[str, dict]:
         start = datetime.combine(session, time.min, MARKET_ZONE)
