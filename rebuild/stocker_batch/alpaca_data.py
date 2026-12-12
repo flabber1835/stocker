@@ -41,7 +41,8 @@ def daily_bar_time(bar: dict, symbol: str) -> datetime:
 
 
 def is_cash_dividend(announcement: dict, participants: set[str]) -> bool:
-    if (announcement.get("ca_type") != "Dividend" or str(announcement.get("ca_sub_type")).casefold() not in {"cash", "div"}
+    if (str(announcement.get("ca_type")).casefold() != "dividend"
+            or str(announcement.get("ca_sub_type")).casefold() not in {"cash", "div"}
             or len(participants) != 1):
         return False
     try:
