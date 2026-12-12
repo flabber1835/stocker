@@ -672,7 +672,10 @@ continuation. This increment qualifies execution with a saved buy fixture.
 
 Use `plan-alpaca-close --paper YYYY-MM-DD --admission SYMBOL` for one
 preselected, eligible equity. A starting file can still seed an empty journal.
-The selection is explicit and part of the frozen capture. A rerun without a
+The selection is explicit and part of the frozen capture. Check that the
+admitted symbol has no broker position before sending a new buy. An existing
+position blocks submission. Recovery still uses the original order ID.
+A rerun without a
 new selection reuses the published choice. The settled book
 must have a vacant V5 slot, no exit in the new plan, and enough cash for the
 canonical admission. Cap the PAPER order at available shadow cash and round

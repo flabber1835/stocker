@@ -43,13 +43,17 @@ def filled_buy_matches(notional: Decimal, shares: Decimal, price: Decimal) -> bo
     return full_buy_cost_matches(notional, realized_buy_cost(shares, price))
 
 
-def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal) -> float:
+def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal,
+                    *, new_position: bool = False) -> float:
     require_trading_enabled(account)
     if account.cash < notional:
         raise PaperReadBlocked("INSUFFICIENT_CASH")
     deadline = check_market_and_asset(client, session, symbol)
-    if any(position.side == "short" or position.shares < 0 for position in client.positions()):
+    positions = client.positions()
+    if any(position.side == "short" or position.shares < 0 for position in positions):
         raise PaperReadBlocked("PAPER_SHORT_POSITION")
+    if new_position and any(position.symbol == symbol and position.shares > 0 for position in positions):
+        raise PaperReadBlocked("PAPER_ADMISSION_POSITION_EXISTS")
     if client.open_orders():
         raise PaperReadBlocked("PAPER_OPEN_ORDERS_EXIST")
     return deadline
@@ -101,7 +105,8 @@ def settle(connection, client: PaperClient, pending: dict, *, submit: bool = Fal
 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
-                        *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None) -> dict:
+                        *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
+                        new_position: bool = False) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
     blocked = {**intent, "status": "blocked"}
@@ -128,7 +133,7 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         previous = existing_order(client, order_id)
         if previous is not None:
             return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "broker_order_id": str(previous.id)}
-        deadline = check_new_order(client, account, session, symbol, notional)
+        deadline = check_new_order(client, account, session, symbol, notional, new_position=new_position)
     except (PaperReadBlocked, ValidationError) as error:
         return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
     if submission_deadline is not None:

@@ -24,6 +24,7 @@ class QualificationPlan:
     saved: dict
     plan: OpeningPlan
     bind_account: bool
+    admission_candidate: str | None
 
 
 def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
@@ -45,22 +46,24 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
         return {**blocked, "reason": "INVALID_SAVED_PLAN"}
     if target != session or plan.target_session != session:
         return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
-    has_paper_shares = isinstance(frozen, dict) and "paper_share_balances" in frozen
-    if alpaca_close_session is not None or has_paper_shares:
+    has_paper_metadata = isinstance(frozen, dict) and ("paper_share_balances" in frozen or "admission_candidate" in frozen)
+    candidate = None
+    if alpaca_close_session is not None or has_paper_metadata:
         try:
             capture = CloseInput.model_validate(frozen)
         except ValueError:
             return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
-        if alpaca_close_session is not None:
-            if capture.snapshot.source != ALPACA_CLOSE_SOURCE or capture.snapshot.session != alpaca_close_session:
-                return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
-            candidate = capture.admission_candidate
-            if plan.buys.keys() != ({candidate} if candidate is not None else set()):
-                return {**blocked, "reason": "PAPER_ADMISSION_CAPTURE_MISMATCH"}
-        if has_paper_shares:
+        if (capture.snapshot.source != ALPACA_CLOSE_SOURCE
+                or (alpaca_close_session is not None and capture.snapshot.session != alpaca_close_session)):
+            return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
+        candidate = capture.admission_candidate
+        expected_buy = {candidate} if candidate is not None else set()
+        if (candidate is not None or alpaca_close_session is not None) and plan.buys.keys() != expected_buy:
+            return {**blocked, "reason": "PAPER_ADMISSION_CAPTURE_MISMATCH"}
+        if capture.paper_share_balances:
             plan = plan.model_copy(update={"exits": capture.paper_exit_sizes(plan.exits)})
     pinned = isinstance(frozen, dict) and ("plan_digest" in frozen or "ranking" in frozen)
-    if alpaca_close_session is not None or pinned or has_paper_shares:
+    if alpaca_close_session is not None or pinned or has_paper_metadata:
         if alpaca_capture_id(frozen) != plan_id:
             return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
         if not captured_plan_matches(frozen, saved["plan"]):
@@ -80,7 +83,7 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
         if used:
             return {**blocked, "reason": "PAPER_JOURNAL_ALREADY_IN_USE"}
 
-    return QualificationPlan(saved, plan, account_id is None)
+    return QualificationPlan(saved, plan, account_id is None, candidate)
 
 
 def record_no_trade(connection, client: PaperClient, session: date, day: dict, *, bind_account: bool) -> dict:
@@ -188,7 +191,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         key = planned_order_key(client.account_id, session, f"buy:{symbol}" if count > 1 else None)
         intent = {**day, "security_id": symbol, "notional": decimal_text(notional), "client_order_id": exit_order_id(key)}
         outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
-                                      submission_deadline=submission_deadline, cash_limit=cash_limit)
+                                      submission_deadline=submission_deadline, cash_limit=cash_limit,
+                                      new_position=symbol == selected.admission_candidate)
         if count == 1 or recovery_symbol is not None:
             return outcome
         results.append(outcome)
