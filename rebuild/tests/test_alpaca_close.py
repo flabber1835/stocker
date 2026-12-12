@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
@@ -15,7 +16,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import Jsonb
 import pytest
 
-from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, paper_evening, paper_morning, postgres, simulator
+from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, paper_evening, paper_morning, planning, postgres, simulator
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
 
@@ -92,6 +93,35 @@ def published(dsn):
             SELECT target_session::text, frozen_input, result
             FROM stocker_rebuild.close_runs WHERE target_session IS NOT NULL
         """).fetchall()
+
+
+def next_ranking(frame):
+    updated = deepcopy(frame)
+    updated["session"] = TARGET
+    updated["previous"] = [*updated["previous"][1:], {"session": SESSION, "order": ["A", "B", "C", "D"]}]
+    return updated
+
+
+def scope_market_bars(market):
+    respond = market.open.side_effect
+
+    def scoped(request, *, timeout):
+        response = respond(request, timeout=timeout)
+        url = urlparse(request.full_url)
+        if url.path != "/v2/stocks/bars":
+            return response
+        payload = json.load(response)
+        symbols = parse_qs(url.query)["symbols"][0].split(",")
+        payload["bars"] = {symbol: payload["bars"][symbol] for symbol in symbols}
+        return BytesIO(json.dumps(payload).encode())
+
+    market.open.side_effect = scoped
+
+
+def price_requests(market, first_call):
+    requests = [urlparse(call.args[0].full_url) for call in market.open.call_args_list[first_call:]]
+    params = [parse_qs(url.query) for url in requests if url.path == "/v2/stocks/bars"]
+    return [(values["adjustment"][0], values["symbols"][0]) for values in params]
 
 
 def test_real_close_freezes_inputs_and_reuses_the_original(capture, monkeypatch, capsys):
@@ -730,6 +760,51 @@ def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered
     assert broker.call_count == calls + 1 and market.open.call_count == 12
 
 
+def test_ranked_close_uses_reconciled_sale_proceeds_and_excludes_the_sold_symbol(
+    paper_capture, interrupted_paper_exit, monkeypatch, capsys,
+):
+    dsn, path, _, responses, market, _, _ = paper_capture
+    _, accepted, broker, morning = interrupted_paper_exit
+    frame = next_ranking(json.loads((Path(__file__).with_name("fixtures") / "v5-ranking.json").read_bytes()))
+    frame["held_issuers"] = {"QQQ": "ISSUER-A"}
+    frame["securities"]["H"].update(ticker="QQQ", raw_close="641")
+    frame["securities"]["A"].update(ticker="SPY", raw_close="699.4", issuer_id="ISSUER-SOLD")
+    frame["securities"]["C"].update(ticker="DIA", raw_close="20", issuer_id="ISSUER-SOLD")
+    ranking = path.with_name("post-sale-ranking.json")
+    ranking.write_text(json.dumps(frame))
+    with monkeypatch.context() as guard:
+        guard.setattr(alpaca_close, "select_candidate", Mock(side_effect=AssertionError("an unresolved sell ran ranking")))
+        assert command(guard, capsys, session=TARGET, paper=True, ranking=ranking,
+                       exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+    assert market.open.call_count == 4
+    assert [target for target, _, _ in published(dsn)] == [TARGET]
+
+    monkeypatch.setattr(sys, "argv", morning)
+    assert main() == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["client_order_id"] == accepted["client_order_id"] and receipt["status"] == "reconciled"
+    scope_market_bars(market)
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"]["DIA"] = [{"t": f"{TARGET}T05:00:00Z", "c": 20}]
+
+    opening = Mock(wraps=alpaca_close.apply_opening)
+    monkeypatch.setattr(alpaca_close, "apply_opening", opening)
+    monkeypatch.setattr(planning, "apply_opening", Mock(side_effect=AssertionError("ranked close reapplied the sale")))
+    calls = broker.call_count
+    result = command(monkeypatch, capsys, session=TARGET, paper=True, ranking=ranking)
+    assert result["plan"]["buys"] == {"DIA": "83.53"} and result["plan"]["exits"] == {}
+    assert result["plan"]["shadow_cash"] == "1350.2494" and result["plan"]["shadow_nav"] == "1670.7494"
+    assert result["plan"]["holdings"].keys() == {"QQQ"}
+    assert price_requests(market, 4) == [("raw", "SPY"), ("raw", "DIA,QQQ"), ("split", "DIA,QQQ,SPY")]
+    assert market.open.call_count == 9 and broker.call_count == calls
+
+    with monkeypatch.context() as guard:
+        guard.setattr(alpaca_close, "select_candidate", Mock(side_effect=AssertionError("published close ranked again")))
+        assert command(guard, capsys, session=TARGET, paper=True, ranking=ranking) == result
+    assert opening.call_count == 1 and market.open.call_count == 9
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+
+
 def test_scheduled_close_credits_a_sell_batch_with_a_verified_remainder_once(paper_capture, monkeypatch, capsys):
     dsn, path, prior, responses, market, _, account = paper_capture
     prior["positions"]["SPY"]["peak_signal_close"] = "1010"
@@ -904,11 +979,27 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(admissio
         responses[adjustment]["bars"] = {symbol: [{"t": f"{TARGET}T05:00:00Z", "c": price}]
                                            for symbol, price in (("QQQ", 100), ("DIA", 50))}
     responses["raw"]["bars"]["DIA"][0].update(o=50, v=1000)
-    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_BUY_UNCONFIRMED"
+    following_selection = {}
+    if ranked:
+        close_frame = next_ranking(frame)
+        close_frame["held_issuers"]["DIA"] = "ISSUER-C"
+        close_frame["securities"]["C"]["raw_close"] = "50"
+        close_frame["securities"]["D"]["ticker"] = "XLI"
+        ranking = path.with_name("post-buy-ranking.json")
+        ranking.write_text(json.dumps(close_frame))
+        following_selection = {"ranking": ranking}
+        scope_market_bars(market)
+        for adjustment in ("raw", "split"):
+            responses[adjustment]["bars"]["XLI"] = [{"t": f"{TARGET}T05:00:00Z", "c": 100}]
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1,
+                   **following_selection)["reason"] == "OPENING_BUY_UNCONFIRMED"
     monkeypatch.setattr(sys, "argv", morning)
     assert main() == EX_TEMPFAIL
     assert json.loads(capsys.readouterr().out)["filled_shares"] == "20"
-    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_BUY_UNCONFIRMED"
+    with monkeypatch.context() as guard:
+        guard.setattr(alpaca_close, "select_candidate", Mock(side_effect=AssertionError("a partial buy ran ranking")))
+        assert command(guard, capsys, session=TARGET, paper=True, exit_code=1,
+                       **following_selection)["reason"] == "OPENING_BUY_UNCONFIRMED"
     assert market.open.call_count == 4
 
     accepted.update(status="filled", filled_qty="100", filled_at=PAPER_FILLED_AT)
@@ -921,17 +1012,33 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(admissio
         update_receipt = "UPDATE stocker_rebuild.open_intents SET result = %s WHERE client_order_id = %s"
         for mismatch in ({"filled_at": "2026-12-01T14:31:30Z"}, {"filled_shares": "20"}):
             connection.execute(update_receipt, (Jsonb({**receipt, **mismatch}), receipt["client_order_id"]))
-            assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_BUY_UNCONFIRMED"
+            assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1,
+                           **following_selection)["reason"] == "OPENING_BUY_UNCONFIRMED"
         connection.execute(update_receipt, (Jsonb(receipt), receipt["client_order_id"]))
 
     broker_calls = broker.call_count
-    second = command(monkeypatch, capsys, session=TARGET, paper=True)
+    if ranked:
+        stale = {**close_frame, "held_issuers": frame["held_issuers"]}
+        ranking.write_text(json.dumps(stale))
+        assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1,
+                       **following_selection)["reason"] == "PAPER_RANKING_BOOK_MISMATCH"
+        assert market.open.call_count == 4
+        ranking.write_text(json.dumps(close_frame))
+    second = command(monkeypatch, capsys, session=TARGET, paper=True, **following_selection)
     assert second["plan"]["shadow_cash"] == "94945.05" and second["plan"]["shadow_nav"] == "99995.05"
     assert second["plan"]["holdings"]["DIA"] == {"shares": "99", "peak_signal_close": "50", "sessions_held": 0}
     with monkeypatch.context() as guard:
         guard.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("PAPER buy rerun recalculated the shadow fill")))
         guard.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
-        assert command(guard, capsys, session=TARGET, paper=True) == second
+        assert command(guard, capsys, session=TARGET, paper=True, **following_selection) == second
+    if ranked:
+        assert second["plan"]["buys"] == {"XLI": "4999.75"}
+        assert price_requests(market, 4) == [("raw", "DIA"), ("raw", "QQQ,XLI"), ("split", "DIA,QQQ,XLI")]
+        assert broker.call_count == broker_calls and market.open.call_count == 9
+        monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-12-01T21:15:00Z"))
+        assert command(monkeypatch, capsys, session="2026-12-01", paper=True, exit_code=1)["reason"] == "OPENING_BUY_UNCONFIRMED"
+        assert market.open.call_count == 9
+        return
     assert broker.call_count == broker_calls and market.open.call_count == 8
 
     following = "2026-12-01"
@@ -1325,8 +1432,9 @@ def test_concurrent_capture_reads_each_endpoint_once(capture, monkeypatch):
         return respond(request, timeout=timeout)
 
     def observe_lock(connection, target):
-        if connection.info.parameter_status("application_name") == "second":
-            second_worker_arrived.set()
+        with psycopg.connect(dsn) as observer:
+            grabbed = observer.execute("SELECT pg_try_advisory_xact_lock(%s, %s)", execution.ACCOUNT_LOCK).fetchone()[0]
+            assert not grabbed, "The account lock must precede the close lock"
         real_lock(connection, target)
 
     opener.open.side_effect = paused_provider
@@ -1334,6 +1442,8 @@ def test_concurrent_capture_reads_each_endpoint_once(capture, monkeypatch):
 
     def run(name):
         with psycopg.connect(dsn, application_name=name) as connection:
+            if name == "second":
+                second_worker_arrived.set()
             return alpaca_close.run_alpaca_close(connection, date.fromisoformat(SESSION), path.read_bytes())
 
     with ThreadPoolExecutor(2) as pool:

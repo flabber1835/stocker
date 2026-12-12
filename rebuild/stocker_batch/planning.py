@@ -145,6 +145,13 @@ class OpeningBuy(AdmissionIntent):
     raw_open: Positive
 
 
+@dataclass(frozen=True)
+class ShadowOpening:
+    cash: Decimal
+    positions: dict[str, Position]
+    entered: str | None = None
+
+
 class CloseInput(Contract):
     schema_id: Literal["stocker.offline-close/1"] = Field(alias="schema")
     snapshot: Snapshot
@@ -221,11 +228,34 @@ def shadow_cash_after_sales(prior: PriorState, opening_prices: dict[str, Decimal
     return cash
 
 
-def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
+def apply_opening(
+    prior: PriorState, opening_prices: dict[str, Decimal], opening_buy: OpeningBuy | None,
+    *, prior_plan_id: str | None, buy_signal_close: Decimal | None,
+) -> ShadowOpening:
+    cash, positions = prior.cash, prior.positions
+    if opening_prices:
+        if prior_plan_id is None or not opening_prices.keys() < positions.keys():
+            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exits require a preceding plan and a retained holding")
+        cash = shadow_cash_after_sales(prior, opening_prices)
+        positions = {security: holding for security, holding in positions.items() if security not in opening_prices}
+    if opening_buy is not None:
+        entered = opening_buy.security_id
+        if (prior_plan_id is None or opening_prices or buy_signal_close is None
+                or entered in positions or len(positions) >= V5_SLOTS):
+            raise PlanningRefused("UNSUPPORTED_OPENING_BUY", "The opening buy requires one new holding and a preceding plan")
+        fill = shadow_admission(cash, opening_buy.intended_dollars, opening_buy.raw_open, buy_signal_close)
+        if fill is None:
+            raise PlanningRefused("UNAFFORDABLE_AT_OPEN", "The shadow admission could not buy one modeled share")
+        return ShadowOpening(fill.cash, {**positions, entered: fill.position}, entered)
+    return ShadowOpening(cash, positions)
+
+
+def plan_close(inputs: CloseInput, *, target_session: date | None = None, opening: ShadowOpening | None = None) -> dict:
     snapshot, prior = inputs.snapshot, inputs.prior
     target = target_session if target_session is not None else next_trading_session(inputs)
     candidate = inputs.admission_candidate
     opening_buy = inputs.opening_buy
+    opening_prices = inputs.opening_prices()
     expected_symbols = set(prior.positions)
     if candidate is not None:
         expected_symbols.add(candidate)
@@ -234,24 +264,13 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
     if snapshot.closes.keys() != expected_symbols:
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover the owned and selected securities")
     require_settled(prior)
-
-    cash, positions = prior.cash, prior.positions
-    opening_prices = inputs.opening_prices()
-    if opening_prices:
-        if inputs.prior_plan_id is None or not opening_prices.keys() < positions.keys():
-            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exits require a preceding plan and a retained holding")
-        cash = shadow_cash_after_sales(prior, opening_prices)
-        positions = {security: holding for security, holding in positions.items() if security not in opening_prices}
-    entered = None
-    if opening_buy is not None:
-        entered = opening_buy.security_id
-        if (inputs.prior_plan_id is None or opening_prices or candidate is not None
-                or entered in positions or len(positions) >= V5_SLOTS):
-            raise PlanningRefused("UNSUPPORTED_OPENING_BUY", "The opening buy requires one new holding and a preceding plan")
-        fill = shadow_admission(cash, opening_buy.intended_dollars, opening_buy.raw_open, snapshot.closes[entered].signal)
-        if fill is None:
-            raise PlanningRefused("UNAFFORDABLE_AT_OPEN", "The shadow admission could not buy one modeled share")
-        cash, positions = fill.cash, {**positions, entered: fill.position}
+    if opening_buy is not None and candidate is not None and inputs.ranking is None:
+        raise PlanningRefused("UNSUPPORTED_OPENING_BUY", "A new admission after an opening buy requires a frozen ranking")
+    if opening is None:
+        buy_signal_close = snapshot.closes[opening_buy.security_id].signal if opening_buy is not None else None
+        opening = apply_opening(prior, opening_prices, opening_buy, prior_plan_id=inputs.prior_plan_id,
+                                buy_signal_close=buy_signal_close)
+    cash, positions, entered = opening.cash, opening.positions, opening.entered
 
     with localcontext() as context:
         context.prec = 64
@@ -296,7 +315,8 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
             "exits": exits,
         }
         if candidate is not None:
-            if candidate in positions or len(positions) >= V5_SLOTS or exits:
+            occupied = len(positions) + len(opening_prices)
+            if candidate in positions or candidate in opening_prices or occupied >= V5_SLOTS or exits:
                 raise PlanningRefused("UNSUPPORTED_ADMISSION", "The selected admission requires a vacant slot and a buy-only plan")
             intended = intended_admission(nav, cash, snapshot.closes[candidate].raw)
             if intended is None or (notional := admission_notional(intended, cash)) <= 0:
