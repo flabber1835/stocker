@@ -979,7 +979,7 @@ def test_bootstrap_blocks_if_the_target_opens_during_preflight(first_package, mo
     market.open.assert_not_called()
 
 
-def test_prepared_empty_paper_book_enters_the_scheduled_cycle(paper_capture, monkeypatch, capsys):
+def test_prepared_empty_paper_book_buys_then_exits_its_actual_paper_position(paper_capture, monkeypatch, capsys):
     dsn, input_path, _, quotes, market, _, account = paper_capture
     retained = input_path.with_name("retained-prices")
     retained.mkdir()
@@ -1001,7 +1001,8 @@ def test_prepared_empty_paper_book_enters_the_scheduled_cycle(paper_capture, mon
     assert main() == 0
     package.write_text(capsys.readouterr().out)
 
-    filled = {}
+    sell_day = "2026-12-02"
+    filled, sold = {}, {}
     responses = {
         "/v2/account": {"id": account, "currency": "USD", "cash": "125000", "trading_blocked": False, "account_blocked": False},
         "/v2/positions": [],
@@ -1012,14 +1013,20 @@ def test_prepared_empty_paper_book_enters_the_scheduled_cycle(paper_capture, mon
 
     def respond(endpoint, *, order=None, allow_missing=False):
         if order is not None:
+            if order["side"] == "sell":
+                assert not sold, "The recovered sell was submitted twice"
+                assert (endpoint, order["symbol"], order["qty"]) == ("/v2/orders", "DIA", "125")
+                sold.update(order, id="c1d993af-f7b8-4bd5-a74a-329a0420ea92", status="accepted", filled_qty="0")
+                raise SystemExit(74)
             assert not filled, "The first scheduled buy was submitted twice"
             assert (endpoint, order["symbol"], order["side"], order["notional"]) == ("/v2/orders", "DIA", "buy", "6250")
             filled.update(order, id="ea6c93df-d8f5-48f6-8388-b28b563ced18", status="filled",
                           filled_qty="125", filled_avg_price="50", filled_at=PAPER_FILLED_AT)
+            responses["/v2/positions"] = [{"symbol": "DIA", "qty": "125", "side": "long"}]
             return filled
         if endpoint.startswith("/v2/orders:by_client_order_id?"):
             assert allow_missing
-            return filled or None
+            return next((trade for trade in (filled, sold) if trade and endpoint.endswith(trade["client_order_id"])), None)
         return responses[endpoint]
 
     broker = Mock(side_effect=respond)
@@ -1061,6 +1068,60 @@ def test_prepared_empty_paper_book_enters_the_scheduled_cycle(paper_capture, mon
     assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
     assert main() == 0 and json.loads(capsys.readouterr().out) == close
     assert market.open.call_count == 8
+
+    stop_day = "2026-12-01"
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{stop_day}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 0 and json.loads(capsys.readouterr().out)["status"] == "no_trade"
+
+    def evening_close(day):
+        for adjustment in ("raw", "split"):
+            quotes[adjustment]["bars"] = {"DIA": [{"t": f"{day}T05:00:00Z", "c": 34, "o": 34, "v": 1000000}]}
+        instant = datetime.fromisoformat(f"{day}T21:16:00Z")
+        monkeypatch.setattr(alpaca_close, "utcnow", lambda: instant)
+        monkeypatch.setattr(paper_evening, "utcnow", lambda: instant)
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-evening"])
+
+    evening_close(stop_day)
+    assert main() == 0
+    stopped = json.loads(capsys.readouterr().out)
+    assert stopped["plan"]["exits"] == {"DIA": "124"}
+    frozen = next(row[1] for row in published(dsn) if row[0] == sell_day)
+    assert frozen["paper_share_balances"] == {"DIA": "125"}
+
+    responses["/v2/clock"] = {"timestamp": f"{sell_day}T09:31:00-05:00", "is_open": True,
+                              "next_close": f"{sell_day}T16:00:00-05:00"}
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{sell_day}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        query = f"UPDATE {postgres.TABLE} SET frozen_input = %s WHERE request_id = %s"
+        changed = {**frozen, "paper_share_balances": {"DIA": "124"}}
+        connection.execute(query, (Jsonb(changed), stopped["request_id"]))
+        previous_calls = broker.call_count
+        assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "PAPER_MORNING_CAPTURE_INVALID"
+        assert broker.call_count == previous_calls
+        connection.execute(query, (Jsonb(frozen), stopped["request_id"]))
+    responses["/v2/positions"][0]["qty"] = "126"
+    assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "PAPER_POSITION_DIFFERS_FROM_PLAN"
+    assert not sold
+    responses["/v2/positions"][0]["qty"] = "125"
+    with pytest.raises(SystemExit, match="74"):
+        main()
+
+    evening_close(sell_day)
+    stock_calls = market.open.call_count
+    assert main() == EX_TEMPFAIL
+    assert json.loads(capsys.readouterr().out)["client_order_id"] == sold["client_order_id"]
+    assert market.open.call_count == stock_calls and not (directory / f"{sell_day}.json").exists()
+
+    sold.update(status="filled", filled_qty="125", filled_avg_price="34", filled_at=f"{sell_day}T14:32:00Z")
+    responses["/v2/positions"] = []
+    assert main() == 0
+    final = json.loads(capsys.readouterr().out)
+    assert final["plan"]["holdings"] == {} and final["plan"]["shadow_cash"] == "123005.584"
+    assert main() == 0 and json.loads(capsys.readouterr().out) == final
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 2
+    assert "paper_share_balances" not in published(dsn)[-1][1]
 
 
 @pytest.mark.parametrize("next_candidate", ["DIA", "SPY"], ids=["distinct-ticker", "reused-ticker"])
@@ -1364,7 +1425,7 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(admissio
     with psycopg.connect(dsn, autocommit=True) as connection:
         changed = {**second, "plan": {**second["plan"], "shadow_cash": "89990.1"}}
         connection.execute(overwrite, (Jsonb(changed), second["request_id"]))
-        assert command(monkeypatch, capsys, session=following, paper=True, exit_code=1)["reason"] == "PRIOR_CLOSE_CASH_MISMATCH"
+        assert command(monkeypatch, capsys, session=following, paper=True, exit_code=1)["reason"] == "PRIOR_CLOSE_PLAN_FINGERPRINT_MISMATCH"
         assert market.open.call_count == 8
         connection.execute(overwrite, (Jsonb(second), second["request_id"]))
     third = command(monkeypatch, capsys, session=following, paper=True)

@@ -14,7 +14,7 @@ from .paper_orders import valid_paper_symbol
 from .paper_price_refresh import publish_window
 from .planning import (
     ALPACA_CLOSE_SOURCE, BootstrapBinding, CloseInput, OpeningBuy, PlanningRefused, PriorState, ShadowOpening, V5_SLOTS, adjacent_sessions,
-    admission_notional, apply_opening, closing_calendar, intended_admission, require_settled, stop_triggered,
+    admission_notional, apply_opening, closing_calendar, decimal_text, intended_admission, require_settled, stop_triggered,
 )
 from .postgres import (
     TABLE, alpaca_capture_id, block, canonical_json, captured_plan_matches, load_rejected_capture, lock_close_session,
@@ -127,8 +127,9 @@ def run_alpaca_close(
             opening_buy = None
             buy_intent = None
             prior_ranks = None
+            paper_share_balances = {}
             if prior is None:
-                prior_plan_id, prior, opening_symbols, opening_buy, prior_ranks = resume_close(
+                prior_plan_id, prior, opening_symbols, opening_buy, prior_ranks, paper_balances = resume_close(
                     connection, session, previous, paper_coordinator_dsn=paper_coordinator_dsn,
                 )
                 state = prior.model_dump(mode="json")
@@ -140,6 +141,9 @@ def run_alpaca_close(
                 if opening_buy is not None:
                     buy_intent = opening_buy.model_dump(mode="json")
                     selection["opening_buy"] = buy_intent
+                if paper_balances:
+                    paper_share_balances = {symbol: decimal_text(shares) for symbol, shares in paper_balances.items()}
+                    selection["paper_share_balances"] = paper_share_balances
             else:
                 paper_initialized, = connection.execute(f"SELECT {PAPER_INITIALIZED_SQL}").fetchone()
                 require_close_mode(paper_initialized, paper=paper_coordinator_dsn is not None)
@@ -159,6 +163,7 @@ def run_alpaca_close(
                 if (frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state
                         and frozen.get("prior_plan_id") == prior_plan_id
                         and saved_symbols == opening_symbols and saved_buy == buy_intent
+                        and ("paper_share_balances" not in frozen or frozen["paper_share_balances"] == paper_share_balances)
                         and (bootstrap is None or frozen.get("bootstrap") == chosen["bootstrap"])
                         and (ranking_directory is None or frozen.get("rank_history") is not None)
                         and (ranking is None or frozen.get("ranking") == chosen["ranking"])
@@ -265,6 +270,8 @@ def run_alpaca_close(
                 payload["prior_plan_id"] = prior_plan_id
             if bootstrap is not None:
                 payload["bootstrap"] = chosen["bootstrap"]
+            if paper_share_balances:
+                payload["paper_share_balances"] = paper_share_balances
             if admission_candidate is not None:
                 payload["admission_candidate"] = admission_candidate
             if ranking is not None:
@@ -290,4 +297,5 @@ def run_alpaca_close(
             return block(connection, key, "ALPACA_DATA_INVALID_RESPONSE", "Closing marks must fit the frozen snapshot format")
 
         return publish_close(connection, None, inputs, payload, target, selection_id=selection_id,
-                             pin_plan=ranking is not None or admission_candidate is not None, opening=opening)
+                             pin_plan=ranking is not None or admission_candidate is not None or bool(paper_share_balances),
+                             opening=opening)

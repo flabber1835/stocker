@@ -45,18 +45,22 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
         return {**blocked, "reason": "INVALID_SAVED_PLAN"}
     if target != session or plan.target_session != session:
         return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
-    if alpaca_close_session is not None:
+    has_paper_shares = isinstance(frozen, dict) and "paper_share_balances" in frozen
+    if alpaca_close_session is not None or has_paper_shares:
         try:
             capture = CloseInput.model_validate(frozen)
         except ValueError:
             return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
-        if capture.snapshot.source != ALPACA_CLOSE_SOURCE or capture.snapshot.session != alpaca_close_session:
-            return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
-        candidate = capture.admission_candidate
-        if plan.buys.keys() != ({candidate} if candidate is not None else set()):
-            return {**blocked, "reason": "PAPER_ADMISSION_CAPTURE_MISMATCH"}
+        if alpaca_close_session is not None:
+            if capture.snapshot.source != ALPACA_CLOSE_SOURCE or capture.snapshot.session != alpaca_close_session:
+                return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
+            candidate = capture.admission_candidate
+            if plan.buys.keys() != ({candidate} if candidate is not None else set()):
+                return {**blocked, "reason": "PAPER_ADMISSION_CAPTURE_MISMATCH"}
+        if has_paper_shares:
+            plan = plan.model_copy(update={"exits": capture.paper_exit_sizes(plan.exits)})
     pinned = isinstance(frozen, dict) and ("plan_digest" in frozen or "ranking" in frozen)
-    if alpaca_close_session is not None or pinned:
+    if alpaca_close_session is not None or pinned or has_paper_shares:
         if alpaca_capture_id(frozen) != plan_id:
             return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
         if not captured_plan_matches(frozen, saved["plan"]):
@@ -119,7 +123,8 @@ def approve_once(connection, client: PaperClient, coordinator_dsn: str, session:
         return {**day, "status": "blocked", "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
     if approval_id is None:
         return {**day, "status": "blocked", "reason": "PAPER_APPROVAL_CONFLICT"}
-    result = {**day, "status": "approved", "plan_approval_id": approval_id, "exits": selected.saved["plan"]["exits"]}
+    exits = {symbol: decimal_text(shares) for symbol, shares in selected.plan.exits.items()}
+    result = {**day, "status": "approved", "plan_approval_id": approval_id, "exits": exits}
     if selected.plan.buys:
         result["buys"] = selected.saved["plan"]["buys"]
     return result
