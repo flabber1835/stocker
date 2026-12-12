@@ -44,13 +44,18 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
         plan = OpeningPlan.model_validate(saved.get("plan"))
     except ValidationError:
         return {**blocked, "reason": "INVALID_SAVED_PLAN"}
-    if "shadow_receivables" in saved["plan"]:
+    snapshot = frozen.get("snapshot") if isinstance(frozen, dict) else None
+    prior = frozen.get("prior") if isinstance(frozen, dict) else None
+    dividend_plan = ("shadow_receivables" in saved["plan"]
+                     or (isinstance(snapshot, dict) and bool(snapshot.get("corporate_actions")))
+                     or (isinstance(prior, dict) and bool(prior.get("pending_dividends"))))
+    if dividend_plan and (not isinstance(snapshot, dict) or snapshot.get("source") != ALPACA_CLOSE_SOURCE):
         return {**blocked, "reason": "OFFLINE_DIVIDEND_PLAN"}
     if target != session or plan.target_session != session:
         return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
     has_paper_metadata = isinstance(frozen, dict) and ("paper_share_balances" in frozen or "admission_candidate" in frozen)
     candidate = None
-    if alpaca_close_session is not None or has_paper_metadata:
+    if alpaca_close_session is not None or has_paper_metadata or dividend_plan:
         try:
             capture = CloseInput.model_validate(frozen)
         except ValueError:
@@ -65,10 +70,10 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
         if capture.paper_share_balances:
             plan = plan.model_copy(update={"exits": capture.paper_exit_sizes(plan.exits)})
     pinned = isinstance(frozen, dict) and ("plan_digest" in frozen or "ranking" in frozen)
-    if alpaca_close_session is not None or pinned or has_paper_metadata:
+    if alpaca_close_session is not None or pinned or has_paper_metadata or dividend_plan:
         if alpaca_capture_id(frozen) != plan_id:
             return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
-        if not captured_plan_matches(frozen, saved["plan"]):
+        if (dividend_plan and "plan_digest" not in frozen) or not captured_plan_matches(frozen, saved["plan"]):
             return {**blocked, "reason": "PAPER_CAPTURE_PLAN_MISMATCH"}
     if account_id is not None and account_id != client.account_id:
         return {**blocked, "reason": "PAPER_JOURNAL_ACCOUNT_MISMATCH"}

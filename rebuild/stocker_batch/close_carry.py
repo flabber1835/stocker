@@ -1,9 +1,11 @@
 """Load the previous shadow book and verify the opening journal."""
 
 from datetime import date
-from decimal import Decimal, DecimalException
+from decimal import Decimal, DecimalException, localcontext
 import os
 from uuid import UUID
+
+from pydantic import Field
 
 from . import paper_coordination as coordination
 from .alpaca_paper import PAPER_BINDINGS, parse_nonzero_uuid
@@ -15,9 +17,9 @@ from .paper_buy import filled_buy_matches
 from .paper_orders import fill_matches_session
 from .paper_sell import PaperExit, confirmed_remainder, exit_order_id, planned_order_key
 from .planning import (
-    ALPACA_CLOSE_SOURCE, VERSION, AdmissionIntent, CloseInput, MarkedPosition, NetAssetValue,
-    PlanningRefused, PriorState, SecurityID, Session, ShadowCash, admission_notional, decimal_text,
-    intended_admission, require_settled, shadow_admission, shadow_cash_after_sales,
+    ALPACA_CLOSE_SOURCE, VERSION, AdmissionIntent, CloseInput, DividendAmount, MarkedPosition, NetAssetValue,
+    PlanningRefused, PriorState, SecurityID, Session, ShadowCash, admission_notional, decimal_text, dividend_claims,
+    intended_admission, settle_dividend_cash, shadow_admission, shadow_cash_after_sales,
 )
 from .postgres import TABLE, alpaca_capture_id, captured_plan_matches
 from .ranking import COOLDOWN_SESSIONS, FrozenRanking, RankCooldown, RankHistory
@@ -27,6 +29,8 @@ class SavedShadow(OpeningPlan):
     close_session: Session
     shadow_cash: ShadowCash
     shadow_nav: NetAssetValue
+    shadow_receivables: ShadowCash = Decimal(0)
+    pending_dividends: dict[SecurityID, DividendAmount] = Field(default_factory=dict)
     holdings: dict[SecurityID, MarkedPosition]
 
 
@@ -219,7 +223,9 @@ def resume_close(
         if (source.snapshot.source != ALPACA_CLOSE_SOURCE or source.snapshot.session != previous
                 or plan.close_session != previous or plan.target_session != session
                 or plan.buys.keys() != expected_buys or not opening_prices.keys() <= source.prior.positions.keys()
-                or plan.holdings.keys() != expected_holdings or (source.paper_share_balances and not paper)):
+                or plan.holdings.keys() != expected_holdings
+                or (not paper and (source.paper_share_balances or source.snapshot.corporate_actions
+                                   or source.prior.pending_dividends))):
             raise ValueError("Incompatible preceding plan")
     except ValueError:
         raise PlanningRefused("PRIOR_CLOSE_INVALID", "The preceding plan is not an eligible Alpaca shadow close") from None
@@ -230,13 +236,19 @@ def resume_close(
         raise PlanningRefused("PRIOR_CLOSE_PLAN_FINGERPRINT_MISMATCH", "The plan differs from the preceding capture")
 
     prior = source.prior
+    dividends = dividend_claims(prior, source.snapshot.corporate_actions)
+    with localcontext() as context:
+        context.prec = 64
+        if plan.pending_dividends != dividends or plan.shadow_receivables != sum(dividends.values(), Decimal(0)):
+            raise PlanningRefused("PRIOR_CLOSE_DIVIDEND_MISMATCH", "Saved claims must match the frozen ex-date holdings and terms")
+    funded_prior = settle_dividend_cash(prior)
     prior_positions = prior.positions
-    if opening_prices and plan.shadow_cash != shadow_cash_after_sales(prior, opening_prices):
+    if opening_prices and plan.shadow_cash != shadow_cash_after_sales(funded_prior, opening_prices):
         raise PlanningRefused("PRIOR_CLOSE_CASH_MISMATCH", "Saved shadow cash must include the frozen sale proceeds exactly once")
     if recorded_buy is not None:
         symbol = recorded_buy.security_id
         prices = source.snapshot.closes.get(symbol)
-        fill = shadow_admission(prior.cash, recorded_buy.intended_dollars, recorded_buy.raw_open, prices.signal) if prices is not None else None
+        fill = shadow_admission(funded_prior.cash, recorded_buy.intended_dollars, recorded_buy.raw_open, prices.signal) if prices is not None else None
         if fill is None or fill.cash != plan.shadow_cash:
             raise PlanningRefused("PRIOR_CLOSE_CASH_MISMATCH", "Saved shadow cash must include the frozen buy cost exactly once")
         holding = plan.holdings[symbol]
@@ -244,6 +256,9 @@ def resume_close(
                 fill.position.shares, fill.position.peak_signal_close, fill.position.sessions_held):
             raise PlanningRefused("PRIOR_CLOSE_INVALID", "The saved admission holding differs from the frozen opening")
         prior_positions = {**prior_positions, symbol: fill.position}
+    if (not opening_prices and recorded_buy is None and (dividends or prior.pending_dividends)
+            and plan.shadow_cash != funded_prior.cash):
+        raise PlanningRefused("PRIOR_CLOSE_CASH_MISMATCH", "Saved shadow cash must include only settled dividends")
 
     opening_symbols = tuple(sorted(plan.exits))
     opening_buy = None
@@ -288,9 +303,9 @@ def resume_close(
                 raise PlanningRefused("PAPER_OPEN_RECEIPT_MISMATCH", "The opening receipt must match the PAPER plan and account")
             require_paper_approval(paper_coordinator_dsn, session, saved, paper_account, opened.get("plan_approval_id"))
 
-    require_settled(prior)
     marked = prior.model_copy(update={
         "session": previous, "cash": plan.shadow_cash, "peak_nav": max(prior.peak_nav, plan.shadow_nav),
+        "receivables": plan.shadow_receivables, "pending_dividends": plan.pending_dividends,
         "positions": {symbol: prior_positions[symbol].model_copy(update=holding.model_dump())
                       for symbol, holding in plan.holdings.items()},
     })

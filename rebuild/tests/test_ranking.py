@@ -71,7 +71,20 @@ def test_the_slot_vacated_at_this_open_is_still_in_cooldown():
     cash = Decimal("25000")
 
     cooldown = RankCooldown(tickers=("SOLD",), fallback_tickers=("SOLD",))
-    candidate, history = ranked_admission(frame, ShadowOpening(cash, retained), marks, cooldown)
+    candidate, history = ranked_admission(frame, ShadowOpening(cash, retained), marks, cooldown, {})
     assert candidate is None and history.orders[-1].order == tuple("ABCD")
     retained.pop("S00")
-    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, cooldown)[0] == "CHARLIE"
+    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, cooldown, {})[0] == "CHARLIE"
+
+
+def test_ranked_admission_counts_unsettled_dividends_in_nav_and_not_in_cash():
+    data = frame_data()
+    data["securities"]["C"]["raw_close"] = "50"
+    frame = FrozenRanking.model_validate(data)
+    holding = Position(shares="999", peak_signal_close="100", sessions_held=5, review_completed=False)
+    opening = ShadowOpening(Decimal("100.01"), {"HELD": holding})
+    marks = {"HELD": Decimal("100")}
+    cooldown = RankCooldown()
+    assert ranked_admission(frame, opening, marks, cooldown, {})[0] == "CHARLIE"
+    candidate, history = ranked_admission(frame, opening, marks, cooldown, {"HELD": Decimal(20)})
+    assert candidate is None and history.orders[-1].order == tuple("ABCD")

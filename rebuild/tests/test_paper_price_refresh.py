@@ -124,3 +124,53 @@ def test_unrelated_cash_dividend_updates_prices_but_blocks_affected_book(baselin
         market.check_actions("AAA,BBB", PREVIOUS, SESSION)
     assert refused.value.reason == "CORPORATE_ACTIONS_UNSUPPORTED"
     assert market._get_json.call_count == 4
+
+
+@pytest.fixture
+def cash_dividend(baseline):
+    calendar, _, previous, market, flags = baseline
+    announcement = {"id": "cf5cf094-8728-45e3-a8e2-1250744fa0a3", "ex_date": str(SESSION), "payable_date": "2026-12-15",
+                    "ca_type": "dividend", "ca_sub_type": "cash", "cash": "0.27", "old_rate": "1", "new_rate": "1",
+                    "initiating_symbol": "BBB", "target_symbol": "BBB", "initiating_original_cusip": "037833100",
+                    "target_original_cusip": "037833100"}
+    processed = {"symbol": "BBB", "cusip": "037833100", "rate": Decimal("0.27"), "ex_date": str(SESSION),
+                 "payable_date": "2026-12-15"}
+    flags["announcements"] = [announcement]
+    flags["actions"] = {"cash_dividends": [processed]}
+    return calendar, previous, market, flags, announcement, processed
+
+
+def test_paper_dividend_reuses_both_sources_from_price_refresh(cash_dividend):
+    calendar, previous, market, _, _, _ = cash_dividend
+    publish_window(previous.parent, SESSION, calendar, AFTER_CLOSE, market=market)
+    events = market.paper_dividend_announcements({"AAA", "BBB"}, PREVIOUS, SESSION)
+    market.verify_paper_dividends({"AAA", "BBB"}, PREVIOUS, SESSION, events)
+    assert set(events) == {"BBB"} and events["BBB"].cash_per_share == Decimal("0.27")
+    assert events["BBB"].cusip == "037833100" and market._get_json.call_count == 4
+
+
+@pytest.mark.parametrize("defect", ["rate", "cusip", "duplicate", "currency", "past", "structural", "anonymous"])
+def test_paper_dividend_blocks_incomplete_or_structural_evidence(cash_dividend, defect):
+    _, _, market, flags, announcement, processed = cash_dividend
+    reason = "PAPER_DIVIDEND_EVIDENCE_INCOMPLETE"
+    if defect == "rate":
+        processed["rate"] = Decimal("0.28")
+    elif defect == "cusip":
+        announcement["target_original_cusip"] = "123456789"
+    elif defect == "duplicate":
+        flags["announcements"].append(announcement.copy())
+    elif defect == "currency":
+        processed["currency"] = "EUR"
+    elif defect == "past":
+        processed["ex_date"] = PREVIOUS.isoformat()
+        flags["announcements"] = []
+    elif defect == "structural":
+        announcement.update(ca_type="split", ca_sub_type="reverse_split")
+        reason = "CORPORATE_ACTIONS_UNSUPPORTED"
+    else:
+        announcement.update(initiating_symbol="", target_symbol=None, ca_type="spinoff")
+        reason = "ALPACA_DATA_INVALID_RESPONSE"
+    with pytest.raises(PlanningRefused) as refused:
+        events = market.paper_dividend_announcements({"AAA", "BBB"}, PREVIOUS, SESSION)
+        market.verify_paper_dividends({"AAA", "BBB"}, PREVIOUS, SESSION, events)
+    assert refused.value.reason == reason

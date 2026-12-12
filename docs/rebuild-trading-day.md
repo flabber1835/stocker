@@ -758,8 +758,23 @@ the listing has actually ended. A missing symbol, incomplete response or
 corporate action requiring a basis check blocks the refresh. An existing
 dated file is read and returned before contacting the provider.
 Confirmed cash dividends preserve the dividend-unadjusted price window.
-The close still blocks cash distributions affecting a holding or the
-selected admission while the shadow book lacks their accounting treatment.
+A resumed PAPER close admits one ordinary cash dividend per symbol and
+ex-date from Alpaca's ex-date announcements. Require the same initiating and
+target symbol and CUSIP, a positive USD cash amount, an unchanged share ratio,
+and a provider announcement ID and payable date. If a processing-date row is
+also present on the ex-date, its terms must agree. Ambiguous, unidentifiable,
+structural, and unproven earlier claims stop the close before publication.
+
+Freeze the confirmed evidence with the close. Credit entitlement on the
+prior-close shadow shares, including a holding sold that morning. Add the
+claim to NAV immediately and use the canonical one-exchange-session settlement
+lag for shadow cash. Value and rank the book after the morning handoff with
+that same cash and receivable treatment. Broker buying power still comes from
+the existing settled cash check. On the next close, verify the exact saved plan,
+reconciled opening result, and claims before carrying or settling them. A rerun
+uses the already published plan without another data fetch or cash credit.
+The settled bootstrap and simulator acquisition retain their existing action
+guards.
 Set `STOCKER_PAPER_REFRESH_WINDOWS=1` in the same PAPER environment to
 refresh a missing window inside the evening job. It starts after opening
 reconciliation and reuses its SIP responses for the close's quote checks.

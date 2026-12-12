@@ -1602,9 +1602,16 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
     file = directory / f"{TARGET}.json"
     file.write_text(json.dumps(start))
     closing_bars(responses, TARGET, spy=700, qqq=640)
+    responses["announcements"] = [{"id": "cf5cf094-8728-45e3-a8e2-1250744fa0a3", "ca_type": "dividend",
+                                  "ca_sub_type": "cash", "cash": "0.27", "old_rate": "1", "new_rate": "1",
+                                  "initiating_symbol": "SPY", "target_symbol": "SPY", "ex_date": TARGET,
+                                  "initiating_original_cusip": "78462F103", "target_original_cusip": "78462F103",
+                                  "payable_date": "2026-12-15"}]
     assert main() == 0
     first = json.loads(capsys.readouterr().out)
     assert first["plan"].get("buys", {}) == {} and first["plan"]["exits"] == {}
+    assert first["plan"]["shadow_cash"] == "1000" and first["plan"]["shadow_nav"] == "1670.135"
+    assert first["plan"]["pending_dividends"] == {"SPY": "0.135"}
     assert market.open.call_count == 8
 
     file.unlink()
@@ -1618,8 +1625,12 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
         monkeypatch.setenv("STOCKER_PAPER_REFRESH_WINDOWS", "1")
 
     following = "2026-12-01"
+    evening(following)
+    assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "OPENING_RESULT_MISSING"
+    assert market.open.call_count == 8
     open_no_trade(following)
     evening(following)
+    responses["announcements"] = []
     closing_bars(responses, following, spy=700, qqq=640)
     file = directory / f"{following}.json"
     later = window(following)
@@ -1641,6 +1652,8 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
     assert main() == 0
     next_close = json.loads(capsys.readouterr().out)
     assert next_close["plan"].get("buys", {}) == {}
+    assert next_close["plan"]["shadow_cash"] == "1000.135" and next_close["plan"]["shadow_receivables"] == "0"
+    assert next_close["plan"]["pending_dividends"] == {}
     frozen = {target: payload for target, payload, _ in published(dsn)}["2026-12-02"]
     assert json.loads(frozen["ranking"])["previous"][-1] == {"session": TARGET, "order": ["GROW"]}
     assert market.open.call_count == 12
@@ -1661,7 +1674,8 @@ def test_scheduled_ranked_close_carries_no_trade_history_and_reuses_the_plan(pap
     monkeypatch.delenv("STOCKER_PAPER_RANKING_DIR")
     monkeypatch.delenv("STOCKER_PAPER_REFRESH_WINDOWS", raising=False)
     assert main() == 0
-    capsys.readouterr()
+    after_payment = json.loads(capsys.readouterr().out)
+    assert after_payment["plan"]["shadow_cash"] == "1000.135"
     following_gap = "2026-12-03"
     open_no_trade(following_gap)
     evening(following_gap)

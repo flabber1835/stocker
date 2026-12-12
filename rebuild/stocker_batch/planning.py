@@ -122,18 +122,29 @@ class CashDividend(Contract):
     cash_per_share: Positive
 
 
+class AlpacaDividend(CashDividend):
+    announcement_id: UUID
+    cusip: Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")]
+    payable_date: Session
+
+
 class Snapshot(Contract):
     session: Session
     source: Literal["synthetic", "alpaca-sip-close-v2"]
-    corporate_actions: tuple[CashDividend, ...]
+    corporate_actions: tuple[AlpacaDividend | CashDividend, ...]
     closes: dict[SecurityID, ClosingPrice]
 
     @model_validator(mode="after")
     def check_dividend_actions(self):
         symbols = {event.security_id for event in self.corporate_actions}
-        if symbols and (self.source != "synthetic" or len(symbols) != len(self.corporate_actions)
-                        or not symbols <= self.closes.keys()):
-            raise ValueError("Provide one offline dividend per marked security")
+        if len(symbols) != len(self.corporate_actions) or not symbols <= self.closes.keys():
+            raise ValueError("Provide one dividend per marked security")
+        for action in self.corporate_actions:
+            if self.source == ALPACA_CLOSE_SOURCE:
+                if not isinstance(action, AlpacaDividend) or action.payable_date < self.session or not action.announcement_id.int:
+                    raise ValueError("An Alpaca dividend requires current announcement evidence")
+            elif isinstance(action, AlpacaDividend):
+                raise ValueError("Alpaca announcement evidence requires the Alpaca source")
         return self
 
 
@@ -205,8 +216,9 @@ class CloseInput(Contract):
     def check_exit_format(self):
         if self.opening_exit is not None and self.opening_exits:
             raise ValueError("Use one opening exit representation")
-        if self.prior.pending_dividends and self.snapshot.source != "synthetic":
-            raise ValueError("Pending dividends require an offline replay")
+        if (self.snapshot.source == ALPACA_CLOSE_SOURCE and (self.snapshot.corporate_actions or self.prior.pending_dividends)
+                and self.prior_plan_id is None):
+            raise ValueError("Alpaca dividends require a resumed PAPER capture")
         if (self.ranking is not None or self.plan_digest is not None) and self.snapshot.source != ALPACA_CLOSE_SOURCE:
             raise ValueError("This capture metadata requires an Alpaca snapshot")
         if self.rank_history is not None and (self.ranking is None
@@ -270,6 +282,23 @@ def require_settled(prior: PriorState) -> None:
         raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "This replay requires settled cash")
 
 
+def settle_dividend_cash(prior: PriorState) -> PriorState:
+    if not prior.pending_dividends:
+        require_settled(prior)
+        return prior
+    with localcontext() as context:
+        context.prec = 64
+        return prior.model_copy(update={"cash": prior.cash + prior.receivables,
+                                        "receivables": Decimal(0), "pending_dividends": {}})
+
+
+def dividend_claims(prior: PriorState, actions: tuple[CashDividend, ...]) -> dict[str, Decimal]:
+    with localcontext() as context:
+        context.prec = 64
+        return {event.security_id: prior.positions[event.security_id].shares * event.cash_per_share
+                for event in actions if event.security_id in prior.positions}
+
+
 def shadow_cash_after_sale(cash: Decimal, shares: Decimal, raw_open: Decimal) -> Decimal:
     with localcontext() as context:
         context.prec = 64
@@ -318,22 +347,11 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
         expected_symbols.add(opening_buy.security_id)
     if snapshot.closes.keys() != expected_symbols:
         raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover the owned and selected securities")
-    if not prior.pending_dividends:
-        require_settled(prior)
-    elif opening is not None:
-        raise PlanningRefused("UNSUPPORTED_RECEIVABLE", "Settle offline dividends before calculating opening fills")
     if opening_buy is not None and candidate is not None and inputs.ranking is None:
         raise PlanningRefused("UNSUPPORTED_OPENING_BUY", "A new admission after an opening buy requires a frozen ranking")
     if opening is None:
-        if prior.pending_dividends:
-            with localcontext() as context:
-                context.prec = 64
-                funded_prior = prior.model_copy(update={"cash": prior.cash + prior.receivables,
-                                                       "receivables": Decimal(0), "pending_dividends": {}})
-        else:
-            funded_prior = prior
         buy_signal_close = snapshot.closes[opening_buy.security_id].signal if opening_buy is not None else None
-        opening = apply_opening(funded_prior, opening_prices, opening_buy, prior_plan_id=inputs.prior_plan_id,
+        opening = apply_opening(settle_dividend_cash(prior), opening_prices, opening_buy, prior_plan_id=inputs.prior_plan_id,
                                 buy_signal_close=buy_signal_close)
     cash, positions, entered = opening.cash, opening.positions, opening.entered
 
@@ -343,8 +361,7 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
             security: holding.shares * snapshot.closes[security].raw
             for security, holding in positions.items()
         }
-        dividends = {event.security_id: prior.positions[event.security_id].shares * event.cash_per_share
-                     for event in snapshot.corporate_actions if event.security_id in prior.positions}
+        dividends = dividend_claims(prior, snapshot.corporate_actions)
         receivables = sum(dividends.values(), Decimal(0))
         nav = cash + sum(marked_values.values()) + receivables
         if nav <= prior.peak_nav * STRESS_BOUNDARY:
