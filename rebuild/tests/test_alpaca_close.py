@@ -943,6 +943,28 @@ def test_bootstrap_blocks_before_publishing_an_inconsistent_first_plan(first_pac
         broker.assert_not_called()
 
 
+def test_bootstrap_check_is_read_only_and_launch_checks_the_account_again(first_package, monkeypatch, capsys):
+    (dsn, _, _, _, market, _, _), path, directory, _, responses, broker = first_package
+    command = ["stocker_batch", "bootstrap-paper", str(path), str(directory)]
+    with monkeypatch.context() as check:
+        check.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+        check.setattr(sys, "argv", [*command, "--check"])
+        assert main() == 0
+        ready = json.loads(capsys.readouterr().out)
+    assert ready["status"] == "ready" and ready["target_session"] == TARGET and not ready["window_installed"]
+    assert not directory.exists() and published(dsn) == []
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.paper_account").fetchone() == (0,)
+    assert broker.call_count == 3
+
+    responses["/v2/account"]["cash"] = "0"
+    monkeypatch.setattr(sys, "argv", command)
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_BOOTSTRAP_CASH_MISMATCH"
+    assert broker.call_count == 4 and not directory.exists() and published(dsn) == []
+    market.open.assert_not_called()
+
+
 @pytest.mark.parametrize("next_candidate", ["DIA", "SPY"], ids=["distinct-ticker", "reused-ticker"])
 def test_ranked_close_retains_sale_cooldown_across_a_no_trade_open(
     paper_capture, recovered_paper_exit, monkeypatch, capsys, next_candidate,

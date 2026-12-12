@@ -14,7 +14,7 @@ from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT
 from .paper_bootstrap import PaperBootstrap, bootstrap_ranking
 from .paper_orders import TradingAccount, require_trading_enabled, run_paper_session
-from .paper_price_refresh import install_bootstrap_window
+from .paper_price_refresh import install_bootstrap_window, matches_bootstrap_window
 from .planning import BootstrapBinding, PlanningRefused, adjacent_sessions, closing_calendar
 from .postgres import TABLE, alpaca_capture_id, canonical_json, captured_plan_matches, read_committed_transaction, unique_keys
 
@@ -36,7 +36,7 @@ def verify_starting_account(client: PaperClient, prepared: PaperBootstrap) -> No
         raise PaperReadBlocked("PAPER_OPEN_ORDERS_EXIST")
 
 
-def start_once(connection, client, coordinator_dsn: str, prepared: PaperBootstrap, directory: Path) -> dict:
+def start_once(connection, client, coordinator_dsn: str, prepared: PaperBootstrap, directory: Path, check_only: bool) -> dict:
     binding = BootstrapBinding(package_sha256=sha256(canonical_json(prepared.model_dump(mode="json", by_alias=True))).hexdigest(),
                                account_id=client.account_id)
     window = prepared.window
@@ -89,6 +89,10 @@ def start_once(connection, client, coordinator_dsn: str, prepared: PaperBootstra
             if approval is not None:
                 raise PlanningRefused("PAPER_BOOTSTRAP_APPROVAL_EXISTS", "The account already has an approval for this target session")
         verify_starting_account(client, prepared)
+        if check_only:
+            present = matches_bootstrap_window(directory / f"{session.isoformat()}.json", window)
+            return {**day, "status": "ready", "target_session": target.isoformat(),
+                    "bootstrap_sha256": binding.package_sha256, "window_installed": present}
         install_bootstrap_window(directory, window)
         with read_committed_transaction(connection):
             result = run_alpaca_close(
@@ -107,9 +111,9 @@ def start_once(connection, client, coordinator_dsn: str, prepared: PaperBootstra
         return {**day, "reason": "PAPER_BOOTSTRAP_INPUT_UNAVAILABLE"}
 
 
-def start_paper(dsn: str, coordinator_dsn: str, package: Path, directory: Path) -> dict:
+def start_paper(dsn: str, coordinator_dsn: str, package: Path, directory: Path, *, check_only: bool = False) -> dict:
     try:
         prepared = PaperBootstrap.model_validate(json.loads(package.read_bytes(), object_pairs_hook=unique_keys))
     except (OSError, ValueError, RecursionError):
         return {"status": "blocked", "reason": "PAPER_BOOTSTRAP_INVALID"}
-    return run_paper_session(dsn, start_once, coordinator_dsn, prepared, directory)
+    return run_paper_session(dsn, start_once, coordinator_dsn, prepared, directory, check_only)

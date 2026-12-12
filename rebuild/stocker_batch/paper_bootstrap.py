@@ -27,13 +27,22 @@ def bootstrap_ranking(settings: PaperBootstrap) -> FrozenRanking:
     return compile_scheduled_ranking(window, None, set(prior.positions), calendar)
 
 
-def prepare_bootstrap(session: date, starting_state: Path, directory: Path, *, formation_started: bool = False) -> PaperBootstrap:
-    try:
-        prior = PriorState.model_validate(json.loads(starting_state.read_bytes(), object_pairs_hook=unique_keys))
-    except (OSError, ValueError, RecursionError):
-        raise PlanningRefused("PAPER_BOOTSTRAP_PRIOR_INVALID", "Supply a settled starting-book file") from None
+def prepare_bootstrap(session: date, starting_state: Path | None, directory: Path, *,
+                      formation_started: bool = False, cash_usd: str | None = None) -> PaperBootstrap:
     calendar = closing_calendar(session)
-    adjacent_sessions(calendar, session, prior.session)
+    previous, _ = adjacent_sessions(calendar, session)
+    if (starting_state is None) == (cash_usd is None):
+        raise PlanningRefused("PAPER_BOOTSTRAP_PRIOR_INVALID", "Supply either a starting-book file or a cash amount")
+    try:
+        if starting_state is not None:
+            prior = PriorState.model_validate(json.loads(starting_state.read_bytes(), object_pairs_hook=unique_keys))
+        else:
+            prior = PriorState(session=previous.isoformat(), cash=cash_usd, peak_nav=cash_usd, receivables="0",
+                               controller_mode="full-risk-no-episode", pending_intents=(), positions={})
+    except (OSError, ValueError, RecursionError):
+        raise PlanningRefused("PAPER_BOOTSTRAP_PRIOR_INVALID", "Supply positive starting cash or a valid settled book") from None
+    if prior.session != previous:
+        raise PlanningRefused("SESSION_GAP", "Starting state must be from the previous exchange session")
     require_settled(prior)
     current = read_scheduled_window(directory / f"{session.isoformat()}.json", session)
     orders = []
