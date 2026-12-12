@@ -726,6 +726,88 @@ def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered
     assert broker.call_count == calls + 1 and market.open.call_count == 12
 
 
+def test_scheduled_close_credits_a_sell_batch_with_a_verified_remainder_once(paper_capture, monkeypatch, capsys):
+    dsn, path, prior, responses, market, _, account = paper_capture
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    prior["positions"]["DIA"] = {**prior["positions"]["SPY"], "peak_signal_close": "120"}
+    path.write_text(json.dumps(prior))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"]["DIA"] = [{"t": BAR_TIME, "c": 80}]
+    first = command(monkeypatch, capsys, path, paper=True)
+    assert first["plan"]["exits"] == {"DIA": "0.5", "SPY": "0.5"}
+
+    positions = {"DIA": "0.5", "SPY": "0.5"}
+    orders = {}
+    broker_ids = iter(("29404abb-562e-491a-8541-e669bbfa4b2f", "5644cc56-3096-4098-8d08-d877db2684cf",
+                       "b44cc617-960e-4106-9033-7b00ffdf8207"))
+
+    def broker(endpoint, *, order=None, allow_missing=False):
+        if order is not None:
+            client_id, symbol, shares = (order[key] for key in ("client_order_id", "symbol", "qty"))
+            assert client_id not in orders and positions[symbol] == shares and order["side"] == "sell"
+            if not orders:
+                positions[symbol] = "0.3"
+                fill = {"status": "canceled", "filled_qty": "0.2", "filled_at": None}
+            else:
+                del positions[symbol]
+                fill = {"status": "filled", "filled_qty": shares, "filled_at": PAPER_FILLED_AT}
+            orders[client_id] = {**order, **fill, "id": next(broker_ids), "filled_avg_price": "100"}
+            return orders[client_id]
+        if endpoint.startswith("/v2/orders:by_client_order_id?"):
+            assert allow_missing
+            return orders.get(endpoint.split("=")[-1])
+        if endpoint.startswith("/v2/assets/"):
+            return {"symbol": endpoint.rsplit("/", 1)[-1], "class": "us_equity", "status": "active",
+                    "tradable": True, "fractionable": True}
+        return {
+            "/v2/account": {"id": account, "currency": "USD", "cash": "456", "trading_blocked": False, "account_blocked": False},
+            "/v2/clock": {"timestamp": f"{TARGET}T09:31:00-05:00", "is_open": True, "next_close": f"{TARGET}T16:00:00-05:00"},
+            "/v2/positions": [{"symbol": symbol, "qty": qty, "side": "long"} for symbol, qty in positions.items()],
+            "/v2/orders?status=open&limit=500": [],
+        }[endpoint]
+
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", Mock(side_effect=broker))
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 1
+    partial = json.loads(capsys.readouterr().out)
+    assert partial["status"] == "partial" and partial["security_id"] == "DIA"
+
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T21:16:00Z"))
+    closing_bars(responses, TARGET, spy=699.4, qqq=641)
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"]["DIA"] = [{"t": f"{TARGET}T05:00:00Z", "c": 81}]
+    responses["raw"]["bars"]["DIA"][0].update(o=80, v=1000)
+    responses["raw"]["bars"]["SPY"][0].update(o=701.2, v=1000)
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+    assert market.open.call_count == 4
+
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", TARGET, partial["plan_approval_id"],
+                                      "--resume-after", partial["client_order_id"]])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "reconciled"
+    assert [(order["symbol"], order["qty"]) for order in orders.values()] == [("DIA", "0.5"), ("DIA", "0.3"), ("SPY", "0.5")]
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        change = """
+            UPDATE stocker_rebuild.open_intents SET result = jsonb_set(result, '{remaining_shares}', %s)
+            WHERE client_order_id = %s
+        """
+        connection.execute(change, (Jsonb("0.2"), partial["client_order_id"]))
+        assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
+        assert market.open.call_count == 4
+        connection.execute(change, (Jsonb("0.3"), partial["client_order_id"]))
+    second = command(monkeypatch, capsys, session=TARGET, paper=True)
+    assert second["plan"]["shadow_cash"] == "1390.2094"
+    assert second["plan"]["shadow_nav"] == "1710.7094"
+    assert second["plan"]["holdings"].keys() == {"QQQ"}
+    frozen = {target: snapshot for target, snapshot, _ in published(dsn)}["2026-12-01"]
+    assert frozen["opening_exits"] == {"DIA": "80", "SPY": "701.2"}
+
+    monkeypatch.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("Close rerun recalculated the sales")))
+    assert command(monkeypatch, capsys, session=TARGET, paper=True) == second
+    assert market.open.call_count == 8
+
+
 def test_scheduled_open_skips_holidays_and_refuses_a_missing_plan(paper_capture, monkeypatch, capsys):
     dsn, _, _, _, market, coordinator, _ = paper_capture
     broker = Mock(side_effect=AssertionError("Unexpected broker request"))

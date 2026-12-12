@@ -47,15 +47,17 @@ def run_alpaca_close(
 
             lock_close_session(connection, target)
             prior_plan_id = None
-            opening_symbol = None
+            opening_symbols = ()
             if prior is None:
-                prior_plan_id, prior, opening_symbol = resume_close(
+                prior_plan_id, prior, opening_symbols = resume_close(
                     connection, session, previous, paper_coordinator_dsn=paper_coordinator_dsn,
                 )
                 state = prior.model_dump(mode="json")
                 selected = {"session": session.isoformat(), "prior": state, "prior_plan_id": prior_plan_id}
-                if opening_symbol is not None:
-                    selected["opening_exit"] = opening_symbol
+                if len(opening_symbols) == 1:
+                    selected["opening_exit"] = opening_symbols[0]
+                elif opening_symbols:
+                    selected["opening_exits"] = opening_symbols
                 selection = canonical_json(selected)
             else:
                 connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
@@ -69,9 +71,11 @@ def run_alpaca_close(
             ).fetchone()
             if published is not None:
                 capture_id, frozen, result = published
+                first_exit = (frozen.get("opening_exit") or {}).get("security_id")
+                saved_symbols = (first_exit,) if first_exit is not None else tuple(sorted(frozen.get("opening_exits") or {}))
                 if (frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state
                         and frozen.get("prior_plan_id") == prior_plan_id
-                        and (frozen.get("opening_exit") or {}).get("security_id") == opening_symbol):
+                        and saved_symbols == opening_symbols):
                     if alpaca_capture_id(frozen) != capture_id:
                         raise PlanningRefused("CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the published capture ID")
                     return result
@@ -88,8 +92,8 @@ def run_alpaca_close(
             symbols = ",".join(sorted(prior.positions))
             market = MarketData()
             market.check_actions(symbols, prior.session, session)
-            raw, opening_price = market.session_prices(
-                symbols, session, "raw", close_time=close_time, opening_symbol=opening_symbol,
+            raw, opening_prices = market.session_prices(
+                symbols, session, "raw", close_time=close_time, opening_symbols=opening_symbols,
             )
             signal, _ = market.session_prices(symbols, session, "split", close_time=close_time)
             if raw != signal:
@@ -104,8 +108,11 @@ def run_alpaca_close(
             }
             if prior_plan_id is not None:
                 payload["prior_plan_id"] = prior_plan_id
-            if opening_symbol is not None:
-                payload["opening_exit"] = {"security_id": opening_symbol, "raw_open": str(opening_price)}
+            if len(opening_symbols) == 1:
+                symbol = opening_symbols[0]
+                payload["opening_exit"] = {"security_id": symbol, "raw_open": str(opening_prices[symbol])}
+            elif opening_symbols:
+                payload["opening_exits"] = {symbol: str(price) for symbol, price in opening_prices.items()}
             inputs = CloseInput.model_validate(payload)
         except PlanningRefused as error:
             key = request_id(selection, namespace=f"alpaca-close-blocked:{error.reason}\0".encode())

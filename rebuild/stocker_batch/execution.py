@@ -100,16 +100,16 @@ def require_close_mode(paper_initialized: bool, *, paper: bool) -> None:
         raise PlanningRefused("PAPER_JOURNAL_NOT_INITIALIZED", "Initialize the PAPER journal with init-paper-db")
 
 
-def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool, except_order_id: str | None = None) -> bool:
+def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool, accepted_ids: tuple[str, ...] = ()) -> bool:
     found, = connection.execute(f"""
         SELECT EXISTS (
             SELECT 1 FROM {INTENTS}
-            WHERE (%s OR kind = 'opening') AND client_order_id IS DISTINCT FROM %s AND (
+            WHERE (%s OR kind = 'opening') AND client_order_id <> ALL(%s::text[]) AND (
                 plan_request_id = %s OR
                 (result->>'status' = 'unknown' AND result->>'target_session' <= %s)
             )
         )
-    """, (paper, except_order_id, plan_id, session.isoformat())).fetchone()
+    """, (paper, list(accepted_ids), plan_id, session.isoformat())).fetchone()
     return found
 
 
@@ -132,7 +132,7 @@ def full_exit_matches(result: object, session: date, plan_id: str, order_id: str
 
 def require_reconciled_exit(connection, session: date, plan_id: str, symbol: str, shares: Decimal) -> None:
     order_id = f"sim-{plan_id}"
-    if has_opening_intents(connection, session, plan_id, paper=False, except_order_id=order_id):
+    if has_opening_intents(connection, session, plan_id, paper=False, accepted_ids=(order_id,)):
         raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "Resolve the other opening orders before resuming the close")
     row = connection.execute(f"""
         SELECT intent.result FROM {INTENTS} AS intent

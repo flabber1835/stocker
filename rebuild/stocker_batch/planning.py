@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal, ROUND_DOWN, localcontext
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, model_validator
 
 VERSION = "held-close-v2"
 ALPACA_CLOSE_SOURCE = "alpaca-sip-close-v2"
@@ -98,6 +98,18 @@ class CloseInput(Contract):
     prior: PriorState
     prior_plan_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     opening_exit: OpeningExit | None = None
+    opening_exits: dict[SecurityID, Positive] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_exit_format(self):
+        if self.opening_exit is not None and self.opening_exits:
+            raise ValueError("Use one opening exit representation")
+        return self
+
+    def opening_prices(self) -> dict[str, Decimal]:
+        if self.opening_exit is not None:
+            return {self.opening_exit.security_id: self.opening_exit.raw_open}
+        return self.opening_exits
 
 
 class PlanningRefused(ValueError):
@@ -143,6 +155,13 @@ def shadow_cash_after_sale(cash: Decimal, shares: Decimal, raw_open: Decimal) ->
         return cash + shares * raw_open * SHADOW_SALE_FACTOR
 
 
+def shadow_cash_after_sales(prior: PriorState, opening_prices: dict[str, Decimal]) -> Decimal:
+    cash = prior.cash
+    for symbol, raw_open in opening_prices.items():
+        cash = shadow_cash_after_sale(cash, prior.positions[symbol].shares, raw_open)
+    return cash
+
+
 def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
     snapshot, prior = inputs.snapshot, inputs.prior
     target = target_session if target_session is not None else next_trading_session(inputs)
@@ -151,12 +170,12 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
     require_settled(prior)
 
     cash, positions = prior.cash, prior.positions
-    if (opening_exit := inputs.opening_exit) is not None:
-        sold = positions.get(opening_exit.security_id)
-        if inputs.prior_plan_id is None or sold is None or len(positions) < 2:
-            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exit requires a preceding plan and a retained holding")
-        cash = shadow_cash_after_sale(cash, sold.shares, opening_exit.raw_open)
-        positions = {security: holding for security, holding in positions.items() if security != opening_exit.security_id}
+    opening_prices = inputs.opening_prices()
+    if opening_prices:
+        if inputs.prior_plan_id is None or not opening_prices.keys() < positions.keys():
+            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exits require a preceding plan and a retained holding")
+        cash = shadow_cash_after_sales(prior, opening_prices)
+        positions = {security: holding for security, holding in positions.items() if security not in opening_prices}
 
     with localcontext() as context:
         context.prec = 64
