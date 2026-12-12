@@ -182,6 +182,121 @@ completes or schedules bounded follow-up.
    commands durable and schedule follow-up when needed. The dashboard reads
    saved state through the same data source on phones and the TV.
 
+## Recovery after a correction or missed execution
+
+**Design for the rebuild.** Keep Wealth Core selection, holding and exit
+rules, Sentinel's recovery checks and the Owned55 ceiling unchanged. A time
+limit on waiting for data or an order is never a signal to restore exposure.
+Never reset the portfolio to force agreement. The current PAPER commands
+still enforce the receipt, conflict and handoff rules below. This design
+does not enable automatic plan replacement, trading or the pilot.
+
+### Three records with separate owners
+
+| Owner | Durable record | What it determines |
+| --- | --- | --- |
+| Market data | Accepted session inputs, source, publication time, version and any correction to a prior version | Which information was available at each decision |
+| Wealth Core and Sentinel | Modeled holdings, cash, claims, pending decisions and controller state, linked to the predecessor, inputs and rule versions | What the strategy intends to own and how much to expose |
+| Execution | Account targets, approved plans, claims, broker orders, fills, positions, cash and receipts | What the account actually owns and what remains outstanding |
+
+Keep the inputs needed to reproduce a decision, including the dated
+universe and security identities, raw and signal prices, volumes, benchmarks
+and corporate actions. A fingerprint alone cannot reconstruct them. Retain
+the counts behind breadth, leadership readings and the reasons for exposure
+changes. Store each accepted version once and reference it from checkpoints
+and plans. Preserve the original history when a correction arrives.
+
+Only execution talks to the broker. Opening evidence gates the funded
+handoff. It cannot change the modeled fill price or quantity, ranking,
+cooldown, or controller inputs. A missed broker purchase cannot free a
+shadow slot for a different stock.
+
+### Replay a verified correction
+
+1. Distinguish a retry from a revision. Reuse a completed result for the
+   same inputs, predecessor and rules without refetching or recomputing it.
+   A conflicting snapshot alone cannot authorize a repair. Record the
+   discrepancy and block new dispatch on affected plans pending resolution.
+   Continue reconciling existing orders. Resume the original history only
+   if the discrepancy is resolved in its favor.
+2. Once source evidence verifies a correction, record which version it
+   replaces and why. Identify the earliest affected session, including
+   effects on price basis, eligibility, lookbacks and entitlements. Start
+   from the last trusted checkpoint **before** that session. Restore its
+   feature history, rank history, formation and first-fill flags, positions,
+   ages, peaks, cooldowns, claims and pending intents, plus Sentinel's
+   streaks, latches and rearming state. If no compatible checkpoint exists,
+   replay from a verified origin or stay blocked.
+3. Advance only the affected history through the latest completed session
+   in exchange order. Apply modeled openings and actions exactly once,
+   then run Wealth Core and Sentinel using the pinned rules. Reuse unaffected
+   inputs. Historical replay has no broker access and creates no executable
+   orders, approvals or receipts. Never rewrite actual trades or cash flows.
+4. Stage the result separately. Under the same writer coordination used for
+   approval and dispatch, verify the predecessor and input versions are
+   still current. Atomically publish one corrected strategy history and
+   prevent dispatch from superseded plans. A crash or competing repair
+   must leave one authoritative history. A rerun resumes or returns that
+   repair without repeating completed work. Preserve all original order
+   identities and outstanding claims, including any submission in flight.
+
+### Reconcile the remaining difference
+
+Resolve earlier commands by original client order ID. A missing or mismatched
+receipt, UNKNOWN outcome, working order or unresolved partial fill blocks
+dependent orders and the funded close. A repair cannot release a submission
+claim or turn a missing receipt into a no-trade result.
+A terminal partial sell still follows the explicit remainder procedure.
+Neither a timeout nor a new data version establishes that an order failed.
+
+At the next permitted opening, use only a plan approved for that session,
+account and exact current result. Changed inputs or targets invalidate the
+old approval for new dispatch. Recheck that the approved version is still
+current under the account lock before each new submission.
+
+Keep [persistent account targets](persistent-account-share-targets.md) for
+continuing positions at unchanged exposure, including the defensive sleeve.
+Price drift alone creates no trade. Project entries, exits, exposure changes
+and verified share-unit changes onto the account. Compare the latest valid
+target with confirmed positions, cash and commitments. Net by security.
+Do not repeat yesterday's order. If a known missed buy is no longer wanted,
+there is nothing to buy. A no-trade opening still needs its own receipt.
+
+Use the existing journal, coordinator and submission limits. Sell before
+buying, use the confirmed fractional balance for a full exit and cap dollar
+buys by available funds after reservations. Record any residual and its
+reason. Never borrow or sell an unrelated winner to force convergence.
+
+### Recovery qualification
+
+Add small deterministic fixtures to required `offline-planning` CI alongside
+each implementation increment. Run a clean path and a perturbed path with
+the same subsequent inputs. Check the following separately.
+
+- **Strategy state.** After a verified correction and replay, require the
+  clean holdings, quantities, shadow cash, claims, pending decisions,
+  exposure and decision-relevant state under identical inputs. Compare
+  every replayed session and the next decision after restart. Include a one-day
+  breadth error with a five-session echo, delayed re-entry, a missing ranked
+  security, a revised split and a corrected dividend.
+- **Execution.** Inject a known missed buy or exit, a partial fill, a late
+  or duplicate receipt and a crash after submission. Verify the original
+  order is recovered, stale approval cannot dispatch, and no shares, cash
+  or dividends are posted twice. Test an unaffordable remainder.
+- **Convergence and work.** Interrupt publication and retry the repair.
+  Require one published result. On an unchanged close rerun, assert zero
+  extra data fetches, strategy transitions, orders and cash credits. Measure
+  sessions to matching targets and state, account weight differences and
+  the remaining wealth gap. Report any gap still open at the end of the
+  test. Restoring the intended exposure cannot undo an earlier loss.
+
+Keep the unattended PAPER pilot off until session-by-session economic
+equivalence is demonstrated, including formation and resolution of the
+2026-10-16 exposure difference (Dell 55%, rebuild 100%). Preserve the
+historical references and explain discrepancies against the intended rules.
+Passing recovery fixtures alone does not qualify the strategy or authorize
+LIVE operation.
+
 ## First implementation milestone
 
 Take one frozen, versioned market-data snapshot and the required starting
@@ -330,9 +445,10 @@ committed result, including when the database defaults to a stronger isolation
 level. This setting applies only to the closing transaction. Once the input
 schema and adjacent exchange sessions validate, lock the target session and
 check for a published plan before running the strategy. A different request
-for a published session records a conflict until a supersession policy is
-implemented. Invalid inputs are recorded with the fingerprint and a reason.
-They publish no plan.
+for a published session still records a conflict. The
+[correction procedure](#replay-a-verified-correction) is a design requirement
+for a future increment. Record invalid inputs with the fingerprint and a
+reason. They publish no plan.
 
 A missing or unreadable snapshot file also records a blocked result. Identical
 retries reuse the existing outcome for the path and failure reason. A readable
@@ -801,7 +917,9 @@ reconciliation and reuses its SIP responses for the close's quote checks.
 Seed the first ranked close with a dated file before enabling refresh.
 The inherited universe must represent the intended paper strategy.
 
-For an unattended PAPER pilot, prepare the dedicated journal, coordinator
+Keep the unattended pilot off pending
+[recovery qualification](#recovery-qualification).
+For a PAPER pilot rehearsal, prepare the dedicated journal, coordinator
 and first dated window on the timer host. Confirm the account with
 `observe-paper`, then track the published close ID, next morning's client
 order IDs or no-trade result, and the following shadow balances across
