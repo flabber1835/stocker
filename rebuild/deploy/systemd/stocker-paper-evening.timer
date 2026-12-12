@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Stocker PAPER closing batch
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 16:16:00 America/New_York
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

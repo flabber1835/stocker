@@ -43,6 +43,7 @@ def main() -> int:
     paper_approve.add_argument("session", type=date.fromisoformat)
     paper_approve.add_argument("plan_request_id")
     commands.add_parser("paper-morning", help="Run one scheduled PAPER opening for the current exchange session")
+    commands.add_parser("paper-evening", help="Run one scheduled PAPER close for the current exchange session")
     args = parser.parse_args()
     if args.command == "observe-paper":
         from .alpaca_paper import observe_paper
@@ -52,14 +53,15 @@ def main() -> int:
         return 0 if result["status"] == "observed" else 1
 
     paper_close = args.command == "plan-alpaca-close" and args.paper
-    on_paper = paper_close or args.command in {"init-paper-db", "paper-buy", "paper-sell", "paper-approve", "paper-open", "paper-morning"}
+    scheduled = args.command in {"paper-morning", "paper-evening"}
+    on_paper = paper_close or scheduled or args.command in {"init-paper-db", "paper-buy", "paper-sell", "paper-approve", "paper-open"}
     dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
     dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
 
     coordinator = None
-    if paper_close or args.command in {"paper-approve", "paper-open", "paper-morning"}:
+    if paper_close or scheduled or args.command in {"paper-approve", "paper-open"}:
         coordinator = os.getenv("STOCKER_PAPER_COORDINATOR_DSN")
         if not coordinator:
             parser.error("set STOCKER_PAPER_COORDINATOR_DSN to the shared PAPER coordinator database")
@@ -70,6 +72,13 @@ def main() -> int:
         result = run_paper_morning(dsn, coordinator)
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] in {"reconciled", "no_trade", "skipped"} else 1
+
+    if args.command == "paper-evening":
+        from .paper_evening import run_paper_evening
+
+        result = run_paper_evening(dsn, coordinator)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] in {"planned", "skipped"} else 1
 
     if args.command in {"paper-buy", "paper-sell", "paper-approve", "paper-open"}:
         if args.command == "paper-buy":

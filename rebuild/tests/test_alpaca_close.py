@@ -10,11 +10,11 @@ from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
 
 import psycopg
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import Jsonb
 import pytest
 
-from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, paper_morning, postgres, simulator
+from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, paper_evening, paper_morning, postgres, simulator
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
 
@@ -704,6 +704,35 @@ def test_scheduled_open_skips_holidays_and_refuses_a_missing_plan(paper_capture,
         assert connection.execute("SELECT count(*) FROM stocker_rebuild.open_intents").fetchone() == (0,)
     with psycopg.connect(coordinator) as connection:
         assert connection.execute("SELECT count(*) FROM stocker_rebuild.paper_plan_approvals").fetchone() == (0,)
+
+
+@pytest.mark.parametrize(("instant", "result", "called"), [
+    ("2026-11-26T21:16:00Z", {"status": "skipped", "reason": "NON_TRADING_DAY"}, False),
+    ("2026-11-27T18:14:59Z", {"status": "skipped", "reason": "ALPACA_CLOSE_NOT_READY"}, False),
+    ("2026-11-27T18:15:00Z", {"status": "planned"}, True),
+    ("2026-11-30T21:14:59Z", {"status": "skipped", "reason": "ALPACA_CLOSE_NOT_READY"}, False),
+    ("2026-11-30T21:16:00Z", {"status": "planned"}, True),
+])
+def test_scheduled_evening_uses_the_exchange_close_and_data_delay(paper_capture, monkeypatch, capsys, instant, result, called):
+    dsn, _, _, _, _, coordinator, _ = paper_capture
+    now = datetime.fromisoformat(instant)
+    monkeypatch.setattr(paper_evening, "utcnow", lambda: now)
+
+    def plan(connection, session, *, paper_coordinator_dsn):
+        assert connection.info.dbname == conninfo_to_dict(dsn)["dbname"]
+        assert session == now.date() and paper_coordinator_dsn == coordinator
+        return {"status": "planned"}
+
+    close = Mock(side_effect=plan)
+    monkeypatch.setattr(paper_evening, "run_alpaca_close", close)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-evening"])
+    assert main() == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert {key: printed[key] for key in result} == result
+    if called:
+        close.assert_called_once()
+    else:
+        close.assert_not_called()
 
 
 def test_scheduled_open_blocks_fresh_orders_at_the_cutoff(paper_capture, monkeypatch, capsys):

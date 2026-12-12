@@ -519,6 +519,31 @@ After that window the command may reconcile an existing sell or record a
 no-trade plan. It exits after one pass and reuses stored approvals and
 completed opening outcomes on a rerun.
 
+### PAPER host timers
+
+On a dedicated Linux host, install the user units in `rebuild/deploy/systemd`.
+The morning timer runs at 09:31 New York time and the evening timer at 16:16.
+`paper-evening` selects the current exchange session and waits for the required
+SIP data delay before it connects to the journal. The fixed evening trigger
+also runs after the delay on early-close days. Both commands skip exchange
+holidays and exit after the batch. A missed timer can start a recovery pass
+when the host returns.
+
+The units expect the checkout at `~/stocker-paper`, Python with the rebuild
+dependencies at `~/stocker-paper/.venv/bin/python`, and the dedicated PAPER
+bindings and database DSNs in `~/.config/stocker-paper/paper.env`. Keep the
+environment file owner-readable. Seed the journal and configure the shared
+coordinator before activating the timers. A host running these user timers
+without a logged-in session needs a persistent user manager.
+
+```sh
+install -d ~/.config/systemd/user
+install -m 644 ~/stocker-paper/rebuild/deploy/systemd/* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now stocker-paper-morning.timer stocker-paper-evening.timer
+systemctl --user list-timers 'stocker-paper-*'
+```
+
 ### PAPER full-exit handoff
 
 After a saved Alpaca close calls for one full exit and keeps another holding,
