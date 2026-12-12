@@ -1,6 +1,6 @@
 """Select one V5 admission from an already certified Median-5 cross-section."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from decimal import Decimal
 from statistics import median
@@ -79,7 +79,8 @@ class Selection:
     selected: str | None
 
 
-def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None) -> Selection:
+def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None,
+                     sold_tickers: Collection[str] = ()) -> Selection:
     eligible = {sid: row for sid, row in frame.securities.items() if row.signals is not None}
     count = max(MINIMUM_LEADERS, (len(eligible) + 9) // 10)
     leaders = sorted(eligible, key=lambda sid: (-eligible[sid].signals.momentum, sid))[:count]
@@ -99,7 +100,7 @@ def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bo
             reason = "REJECT_ALREADY_HELD"
         elif row.issuer_id in held_issuers:
             reason = "ISSUER_CONFLICT"
-        elif row.cooling_down:
+        elif row.cooling_down or row.ticker in sold_tickers:
             reason = "REJECT_SECURITY_COOLDOWN"
         elif affordable is not None and not affordable(row.raw_close):
             reason = "REJECT_INSUFFICIENT_CASH"

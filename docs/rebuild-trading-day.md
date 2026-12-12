@@ -632,17 +632,19 @@ modeled share also blocks this slice. Candidate selection and ranking remain
 separate from execution.
 
 Use `plan-alpaca-close --paper YYYY-MM-DD --ranking PATH` to select from a
-supplied `stocker.v5-ranking/1` snapshot after a no-trade opening or with a
-starting state. The snapshot must cover the closing session and the preceding
-four XNYS sessions. It includes the certified signals plus the issuer and raw
-close of each settled holding. The job verifies the holding and selected
-candidate prices against SIP and publishes at most one admission. An exit, a
-full book, or no eligible and affordable candidate leaves the plan without a
-buy. The published capture binds the supplied ranking and the exact order
-plan before PAPER approval.
+supplied `stocker.v5-ranking/1` snapshot. The snapshot covers the closing
+session and the preceding four XNYS sessions. Its held issuer map and raw
+marks reflect the book after any reconciled opening buy or sells.
+The close verifies the opening receipts before acquiring prices or ranking.
+It uses SIP opens to debit a modeled buy or credit modeled sales and ranks
+against that updated shadow book. A sold security and its newly vacated slot
+are unavailable for admission at that close. The job verifies the holding
+and selected candidate prices against SIP and publishes at most one admission.
+An exit, a full book, or no eligible and affordable candidate leaves the
+plan without a buy. The published capture binds the supplied ranking and
+the exact order plan before PAPER approval.
 Reruns reuse that decision before ranking or market-data acquisition.
-Producing the certified ranking inputs and attaching them to the host timer
-are separate steps.
+The host timer still needs a source for the daily ranking inputs.
 
 ### Saved-plan PAPER order batches
 

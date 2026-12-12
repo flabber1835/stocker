@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from stocker_batch.alpaca_close import ranked_admission
+from stocker_batch.planning import Position, ShadowOpening, V5_SLOTS
 from stocker_batch.ranking import FrozenRanking, select_candidate
 
 
@@ -59,3 +61,15 @@ def test_ranking_can_skip_an_unaffordable_candidate_and_hold_cash_without_a_winn
     data["formation_started"] = False
     forming = select_candidate(FrozenRanking.model_validate(data))
     assert forming.durable_order == ("A", "B", "C", "D") and forming.selected is None
+
+
+def test_the_slot_vacated_at_this_open_is_still_in_cooldown():
+    frame = FrozenRanking.model_validate(frame_data())
+    position = Position(shares="1", peak_signal_close="100", sessions_held=5, review_completed=False)
+    retained = {f"S{i:02}": position for i in range(V5_SLOTS - 1)}
+    marks = dict.fromkeys(retained, Decimal("100"))
+    cash = Decimal("25000")
+
+    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",)) is None
+    retained.pop("S00")
+    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",)) == "CHARLIE"

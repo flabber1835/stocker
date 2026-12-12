@@ -8,7 +8,7 @@ from uuid import UUID
 from . import paper_coordination as coordination
 from .alpaca_paper import PAPER_BINDINGS, parse_nonzero_uuid
 from .execution import (
-    ACCOUNT_LOCK, INTENTS, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, full_exit_matches, has_opening_intents,
+    INTENTS, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, full_exit_matches, has_opening_intents,
     require_close_mode, require_reconciled_exit,
 )
 from .paper_buy import filled_buy_matches
@@ -152,8 +152,7 @@ def require_paper_buy(connection, dsn: str, session: date, saved: dict, bound_ac
 def resume_close(
     connection, session: date, previous: date, *, paper_coordinator_dsn: str | None = None,
 ) -> tuple[str, PriorState, tuple[str, ...], AdmissionIntent | None]:
-    # Keep the opening journal stable through publication of the next plan.
-    connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
+    # The caller holds the account lock through publication of the next plan.
     row = connection.execute(f"""
         SELECT closed.request_id, closed.frozen_input, closed.result, opened.result,
                (SELECT account_id FROM {PAPER_ACCOUNT}), {PAPER_INITIALIZED_SQL}

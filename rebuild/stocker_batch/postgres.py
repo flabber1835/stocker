@@ -8,7 +8,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from .planning import CloseInput, PlanningRefused, VERSION, next_trading_session, plan_close
+from .planning import CloseInput, PlanningRefused, ShadowOpening, VERSION, next_trading_session, plan_close
 
 TABLE = "stocker_rebuild.close_runs"
 REJECTED_CAPTURES = "stocker_rebuild.alpaca_rejected_captures"
@@ -153,9 +153,12 @@ def load_rejected_capture(connection, selection_id: str) -> dict | None:
 
 
 def publish_close(connection, key: str | None, inputs: CloseInput, payload: dict, session, *,
-                  selection_id: str | None = None, pin_plan: bool = False) -> dict:
+                  selection_id: str | None = None, pin_plan: bool = False, opening: ShadowOpening | None = None) -> dict:
     try:
-        plan = plan_close(inputs, target_session=session)
+        if opening is None:
+            plan = plan_close(inputs, target_session=session)
+        else:
+            plan = plan_close(inputs, target_session=session, opening=opening)
     except PlanningRefused as error:
         key = key or alpaca_capture_id(payload)
         result = block(connection, key, error.reason, str(error))
