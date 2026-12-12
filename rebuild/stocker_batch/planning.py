@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, model_validator
 
-from .ranking import RankHistory
+from .ranking import RankCooldown, RankHistory
 
 VERSION = "held-close-v2"
 ALPACA_CLOSE_SOURCE = "alpaca-sip-close-v2"
@@ -165,6 +165,7 @@ class CloseInput(Contract):
     opening_buy: OpeningBuy | None = None
     ranking: Annotated[str, Field(strict=True, min_length=1)] | None = None
     rank_history: RankHistory | None = None
+    rank_cooldown: RankCooldown | None = None
     plan_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
 
     @model_validator(mode="after")
@@ -176,6 +177,8 @@ class CloseInput(Contract):
         if self.rank_history is not None and (self.ranking is None
                                              or self.rank_history.orders[-1].session != self.snapshot.session.isoformat()):
             raise ValueError("Rank history must end at its ranked close")
+        if self.rank_cooldown is not None and self.ranking is None:
+            raise ValueError("A rank cooldown requires a ranked close")
         return self
 
     def opening_prices(self) -> dict[str, Decimal]:

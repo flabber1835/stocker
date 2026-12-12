@@ -20,7 +20,7 @@ from .planning import (
     intended_admission, require_settled, shadow_admission, shadow_cash_after_sales,
 )
 from .postgres import TABLE, alpaca_capture_id, captured_plan_matches
-from .ranking import RankHistory
+from .ranking import COOLDOWN_SESSIONS, FrozenRanking, RankCooldown, RankHistory
 
 
 class SavedShadow(OpeningPlan):
@@ -28,6 +28,37 @@ class SavedShadow(OpeningPlan):
     shadow_cash: ShadowCash
     shadow_nav: NetAssetValue
     holdings: dict[SecurityID, MarkedPosition]
+
+
+def rank_cooldown(connection, session: date, calendar, opening_symbols: tuple[str, ...]) -> RankCooldown:
+    # The sale day is age zero, then each subsequent exchange close ages it once.
+    count = min(COOLDOWN_SESSIONS, calendar.sessions.get_loc(session.isoformat()) + 1)
+    earliest = calendar.sessions_window(session.isoformat(), -count)[0].date()
+    rows = connection.execute(f"""
+        SELECT request_id, frozen_input FROM {TABLE}
+        WHERE target_session > %s AND target_session <= %s
+          AND (frozen_input ? 'opening_exit' OR frozen_input ? 'opening_exits')
+        ORDER BY target_session
+    """, (earliest, session)).fetchall()
+    tickers = list(opening_symbols)
+    fallback = set(opening_symbols)
+    ids = set()
+    for capture_id, frozen in rows:
+        try:
+            capture = CloseInput.model_validate(frozen)
+            if capture.snapshot.source != ALPACA_CLOSE_SOURCE or alpaca_capture_id(frozen) != capture_id:
+                raise ValueError("Invalid sale capture")
+            sold = capture.opening_prices()
+            known = {}
+            if capture.ranking is not None:
+                frame = FrozenRanking.model_validate_json(capture.ranking)
+                known = {row.ticker: sid for sid, row in frame.securities.items() if row.ticker in sold}
+        except ValueError:
+            raise PlanningRefused("PAPER_COOLDOWN_CAPTURE_INVALID", "Verify the recent sale capture before ranking") from None
+        ids.update(known.values())
+        fallback.update(sold.keys() - known.keys())
+        tickers.extend(sorted(sold))
+    return RankCooldown(tickers=tuple(tickers), security_ids=tuple(sorted(ids)), fallback_tickers=tuple(sorted(fallback)))
 
 
 def require_paper_account(bound_account: UUID | None) -> UUID:

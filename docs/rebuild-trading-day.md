@@ -638,7 +638,9 @@ marks reflect the book after any reconciled opening buy or sells.
 The close verifies the opening receipts before acquiring prices or ranking.
 It uses SIP opens to debit a modeled buy or credit modeled sales and ranks
 against that updated shadow book. A sold security and its newly vacated slot
-are unavailable for admission at that close. The job verifies the holding
+are unavailable until 21 subsequent exchange sessions have elapsed. The
+ranked close uses recorded opening sales and preserves the permanent
+security ID when it was in the sale day's ranking. The job verifies the holding
 and selected candidate prices against SIP and publishes at most one admission.
 An exit, a full book, or no eligible and affordable candidate leaves the
 plan without a buy. The published capture binds the supplied ranking and

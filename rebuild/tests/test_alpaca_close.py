@@ -16,7 +16,9 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import Jsonb
 import pytest
 
-from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, paper_evening, paper_morning, planning, postgres, simulator
+from stocker_batch import (
+    alpaca_close, alpaca_data, alpaca_paper, close_carry, execution, paper_evening, paper_morning, planning, postgres, simulator,
+)
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
 
@@ -803,6 +805,59 @@ def test_ranked_close_uses_reconciled_sale_proceeds_and_excludes_the_sold_symbol
         assert command(guard, capsys, session=TARGET, paper=True, ranking=ranking) == result
     assert opening.call_count == 1 and market.open.call_count == 9
     assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+
+
+@pytest.mark.parametrize("next_candidate", ["DIA", "SPY"], ids=["distinct-ticker", "reused-ticker"])
+def test_ranked_close_retains_sale_cooldown_across_a_no_trade_open(
+    paper_capture, recovered_paper_exit, monkeypatch, capsys, next_candidate,
+):
+    dsn, path, _, responses, market, _, _ = paper_capture
+    _, _, broker = recovered_paper_exit
+    frame = next_ranking(json.loads((Path(__file__).with_name("fixtures") / "v5-ranking.json").read_bytes()))
+    frame["held_issuers"] = {"QQQ": "ISSUER-A"}
+    frame["securities"]["H"].update(ticker="QQQ", raw_close="641")
+    frame["securities"]["A"].update(ticker="SPY", raw_close="699.4", issuer_id="ISSUER-SOLD")
+    for listing in frame["securities"].values():
+        if "signals" in listing:
+            listing["signals"]["recent"] = -0.1
+    file = path.with_name("cooldown-ranking.json")
+    file.write_text(json.dumps(frame))
+    scope_market_bars(market)
+    sold = command(monkeypatch, capsys, session=TARGET, paper=True, ranking=file)
+    assert sold["plan"].get("buys", {}) == {}
+    assert sold["plan"]["shadow_cash"] == "1350.2494"
+
+    next_open = "2026-12-01"
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{next_open}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_trade"
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat(f"{next_open}T21:15:00Z"))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {
+            ticker: [{"t": f"{next_open}T05:00:00Z", "c": price}]
+            for ticker, price in (("QQQ", 642), ("SPYX", 20), (next_candidate, 20))
+        }
+    frame["session"] = next_open
+    frame["previous"] = [*frame["previous"][1:], {"session": TARGET, "order": list("ABCD")}]
+    frame["securities"]["H"]["raw_close"] = "642"
+    frame["securities"]["A"].update(ticker="SPYX", raw_close="20")
+    frame["securities"]["A"]["signals"]["recent"] = 0.1
+    frame["securities"]["C"].update(ticker=next_candidate, raw_close="20")
+    frame["securities"]["C"]["signals"]["recent"] = 0.1
+    file.write_text(json.dumps(frame))
+    ranked = command(monkeypatch, capsys, session=next_open, paper=True, ranking=file)
+    assert ranked["plan"]["buys"] == {next_candidate: "83.56"}
+    payload = {target: frozen for target, frozen, _ in published(dsn)}["2026-12-02"]
+    assert payload["rank_cooldown"] == {"tickers": ["SPY"], "security_ids": ["A"], "fallback_tickers": []}
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+
+    calendar = planning.closing_calendar(date.fromisoformat(TARGET))
+    with psycopg.connect(dsn) as connection:
+        last_cooling = calendar.session_offset(TARGET, 20).date()
+        assert close_carry.rank_cooldown(connection, last_cooling, calendar, ()).security_ids == ("A",)
+        eligible = calendar.session_offset(TARGET, 21).date()
+        assert close_carry.rank_cooldown(connection, eligible, calendar, ()).tickers == ()
 
 
 def test_scheduled_close_credits_a_sell_batch_with_a_verified_remainder_once(paper_capture, monkeypatch, capsys):

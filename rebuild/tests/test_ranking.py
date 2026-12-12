@@ -6,7 +6,7 @@ from pathlib import Path
 
 from stocker_batch.alpaca_close import ranked_admission
 from stocker_batch.planning import Position, ShadowOpening, V5_SLOTS
-from stocker_batch.ranking import FrozenRanking, select_candidate
+from stocker_batch.ranking import FrozenRanking, RankCooldown, select_candidate
 
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -70,7 +70,8 @@ def test_the_slot_vacated_at_this_open_is_still_in_cooldown():
     marks = dict.fromkeys(retained, Decimal("100"))
     cash = Decimal("25000")
 
-    candidate, history = ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",))
+    cooldown = RankCooldown(tickers=("SOLD",), fallback_tickers=("SOLD",))
+    candidate, history = ranked_admission(frame, ShadowOpening(cash, retained), marks, cooldown)
     assert candidate is None and history.orders[-1].order == tuple("ABCD")
     retained.pop("S00")
-    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, ("SOLD",))[0] == "CHARLIE"
+    assert ranked_admission(frame, ShadowOpening(cash, retained), marks, cooldown)[0] == "CHARLIE"
