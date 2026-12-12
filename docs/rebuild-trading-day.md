@@ -646,7 +646,15 @@ the exact order plan before PAPER approval.
 It also keeps the four most recent durable orders and the formation flag.
 Every ranked close advances this history, including exits and no-trade days.
 Reruns reuse that decision before ranking or market-data acquisition.
-The host timer still needs a source for the daily ranking inputs.
+Set `STOCKER_PAPER_RANKING_DIR` in the host's PAPER environment to consume
+`YYYY-MM-DD.json` price windows in the evening job. Each
+`stocker.paper-price-window/1` file supplies its session and security histories
+in the same format as `generate-ranking`. The first ranked close can supply
+`seed` with `orders` for the preceding four exchange sessions and
+`formation_started`. Later runs use the saved history and the verified
+post-opening holdings. A missing file retries within the existing timer
+budget. A published rank and plan can be replayed after the source file is
+removed.
 
 ### Saved-plan PAPER order batches
 

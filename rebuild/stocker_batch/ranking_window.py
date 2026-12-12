@@ -1,12 +1,16 @@
 """Compile one Median-5 ranking from point-in-time prices and identity data."""
 
+from datetime import date
+import json
 from math import isfinite, log, log1p, sqrt
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool
 
 from .planning import PlanningRefused, Positive, Session, closing_calendar
-from .ranking import CertifiedSignals, Finite, FrozenInput, FrozenRanking, Name, RankDay, RankedSecurity
+from .postgres import unique_keys
+from .ranking import CertifiedSignals, Finite, FrozenInput, FrozenRanking, Name, RankDay, RankHistory, RankedSecurity
 
 LOOKBACK = 126
 RECENT = 21
@@ -31,13 +35,21 @@ class Listing(FrozenInput):
     bars: Annotated[tuple[Observation, ...], Field(max_length=LOOKBACK + 1)]
 
 
-class RankingWindow(FrozenInput):
-    schema_id: Literal["stocker.v5-ranking-window/1"] = Field(alias="schema")
+class PriceWindow(FrozenInput):
     session: Session
+    securities: dict[Name, Listing]
+
+
+class RankingWindow(PriceWindow):
+    schema_id: Literal["stocker.v5-ranking-window/1"] = Field(alias="schema")
     formation_started: StrictBool
     previous: Annotated[tuple[RankDay, ...], Field(min_length=4, max_length=4)]
     held_issuers: dict[Name, Name]
-    securities: dict[Name, Listing]
+
+
+class ScheduledWindow(PriceWindow):
+    schema_id: Literal["stocker.paper-price-window/1"] = Field(alias="schema")
+    seed: RankHistory | None = None
 
 
 def certified_signals(listing: Listing) -> CertifiedSignals | None:
@@ -80,13 +92,19 @@ def certified_signals(listing: Listing) -> CertifiedSignals | None:
 
 
 def compile_ranking(window: RankingWindow) -> FrozenRanking:
+    history = RankHistory(formation_started=window.formation_started, orders=window.previous)
     calendar = closing_calendar(window.session)
+    return compile_window(window, history, set(window.held_issuers), calendar, held_issuers=window.held_issuers)
+
+
+def compile_window(window: PriceWindow, history: RankHistory, held: set[str], calendar,
+                   *, held_issuers: dict[str, str] | None = None) -> FrozenRanking:
     try:
         axis = calendar.sessions_window(window.session, -(LOOKBACK + 1)).date.tolist()
     except ValueError:
         raise PlanningRefused("RANKING_WINDOW_SESSION", "Use a close with 126 preceding XNYS sessions") from None
     rank_days = [day.isoformat() for day in axis[-5:-1]]
-    if [day.session for day in window.previous] != rank_days:
+    if [day.session for day in history.orders] != rank_days:
         raise PlanningRefused("RANKING_WINDOW_HISTORY", "Supply the leadership orders for the four prior XNYS sessions")
     valid_dates = set(axis)
 
@@ -102,10 +120,32 @@ def compile_ranking(window: RankingWindow) -> FrozenRanking:
             raw_close=listing.bars[-1].raw_close, signals=certified_signals(listing),
             cooling_down=listing.cooling_down,
         )
-    marked = {row.ticker for row in securities.values()}
-    if not window.held_issuers.keys() <= marked:
+    marked = {row.ticker: row.issuer_id for row in securities.values()}
+    if not held <= marked.keys():
         raise PlanningRefused("RANKING_WINDOW_MARKS", "Supply a current raw close for each holding")
     return FrozenRanking(
-        schema="stocker.v5-ranking/1", session=window.session.isoformat(), formation_started=window.formation_started,
-        previous=window.previous, held_issuers=window.held_issuers, securities=securities,
+        schema="stocker.v5-ranking/1", session=window.session.isoformat(), formation_started=history.formation_started,
+        previous=history.orders, held_issuers=held_issuers if held_issuers is not None else {ticker: marked[ticker] for ticker in held},
+        securities=securities,
     )
+
+
+def load_scheduled_ranking(directory: Path, session: date, history: RankHistory | None, held: set[str], calendar) -> FrozenRanking:
+    try:
+        payload = (directory / f"{session.isoformat()}.json").read_bytes()
+    except FileNotFoundError:
+        raise PlanningRefused("PAPER_RANKING_WINDOW_MISSING", "The dated price window has not been published") from None
+    except OSError:
+        raise PlanningRefused("PAPER_RANKING_WINDOW_UNREADABLE", "Read the dated price window for this PAPER close") from None
+    try:
+        window = ScheduledWindow.model_validate(json.loads(payload, object_pairs_hook=unique_keys))
+    except (ValueError, RecursionError):
+        raise PlanningRefused("PAPER_RANKING_WINDOW_INVALID", "Use a valid dated PAPER price window") from None
+    if window.session != session:
+        raise PlanningRefused("PAPER_RANKING_SESSION_MISMATCH", "The price window must describe the completed session")
+    if history is not None and window.seed is not None and window.seed != history:
+        raise PlanningRefused("PAPER_RANKING_HISTORY_CONFLICT", "The published rank history must carry into this close")
+    history = history if history is not None else window.seed
+    if history is None:
+        raise PlanningRefused("PAPER_RANKING_HISTORY_MISSING", "Seed the first ranked close with the four preceding orders")
+    return compile_window(window, history, held, calendar)
