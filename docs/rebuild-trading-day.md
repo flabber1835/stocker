@@ -576,8 +576,10 @@ The units expect the checkout at `~/stocker-paper`, Python with the rebuild
 dependencies at `~/stocker-paper/.venv/bin/python`, and the dedicated PAPER
 bindings and database DSNs in `~/.config/stocker-paper/paper.env`. Keep the
 environment file owner-readable. Seed the journal and configure the shared
-coordinator before activating the timers. A host running these user timers
-without a logged-in session needs a persistent user manager.
+coordinator before activating the timers. Run `init-paper-db` against the
+dedicated journal when upgrading to the buy and batch commands so the order
+journal includes the new order kind and per-symbol keys. A host running these
+user timers without a logged-in session needs a persistent user manager.
 
 ```sh
 install -d ~/.config/systemd/user
