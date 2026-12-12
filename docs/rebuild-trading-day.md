@@ -492,6 +492,12 @@ For an empty account, use `prepare-paper-bootstrap YYYY-MM-DD PRICE_DIRECTORY
 --cash-usd 125000` with the intended cash allocation in place of a starting
 book file.
 
+Use `plan-initial-formation BOOTSTRAP.json` to replay the first formation
+decision offline from a fresh cash-only book. It selects the ordered cohort
+for up to 20 vacant slots. Each intent binds one twentieth of the same
+closing NAV. Cash and whole-share sizing are applied at the next modeled
+opening. This file is simulation output and carries no PAPER approval.
+
 Run `bootstrap-paper BOOTSTRAP.json PRICE_DIRECTORY` with the dedicated
 PAPER journal and coordinator after the SIP delay and before the package's
 target opening. The package's shadow positions must match the broker's
