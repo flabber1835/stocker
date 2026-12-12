@@ -149,7 +149,7 @@ def test_paper_dividend_reuses_both_sources_from_price_refresh(cash_dividend):
     assert events["BBB"].cusip == "037833100" and market._get_json.call_count == 4
 
 
-@pytest.mark.parametrize("defect", ["rate", "cusip", "duplicate", "currency", "past", "structural", "anonymous"])
+@pytest.mark.parametrize("defect", ["rate", "cusip", "duplicate", "currency", "past", "structural", "anonymous", "anonymous-no-id"])
 def test_paper_dividend_blocks_incomplete_or_structural_evidence(cash_dividend, defect):
     _, _, market, flags, announcement, processed = cash_dividend
     reason = "PAPER_DIVIDEND_EVIDENCE_INCOMPLETE"
@@ -170,6 +170,9 @@ def test_paper_dividend_blocks_incomplete_or_structural_evidence(cash_dividend, 
     else:
         announcement.update(initiating_symbol="", target_symbol=None, ca_type="spinoff")
         reason = "ALPACA_ACTION_IDENTITY_UNRESOLVED"
+        if defect == "anonymous-no-id":
+            del announcement["id"]
+            reason = "ALPACA_DATA_INVALID_RESPONSE"
     with pytest.raises(PlanningRefused) as refused:
         events = market.paper_dividend_announcements({"AAA", "BBB"}, PREVIOUS, SESSION)
         market.verify_paper_dividends({"AAA", "BBB"}, PREVIOUS, SESSION, events)

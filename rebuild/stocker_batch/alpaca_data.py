@@ -172,8 +172,10 @@ class MarketData:
                     raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement has an invalid symbol")
                 if not any(name and name.strip() for name in names):
                     identifier = parse_nonzero_uuid(announcement.get("id"))
-                    record = f"Alpaca announcement {identifier}" if identifier else "An Alpaca announcement"
-                    raise PlanningRefused("ALPACA_ACTION_IDENTITY_UNRESOLVED", f"{record} has no ticker for {start} through {end}")
+                    if identifier is None:
+                        raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
+                    raise PlanningRefused("ALPACA_ACTION_IDENTITY_UNRESOLVED",
+                                          f"Alpaca announcement {identifier} has no ticker for {start} through {end}")
                 participants = {name for name in names if name is not None}
                 seen.append((participants, is_cash_dividend(announcement, participants), announcement))
             self._announced_actions[interval] = seen

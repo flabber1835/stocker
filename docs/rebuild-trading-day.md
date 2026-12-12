@@ -764,9 +764,9 @@ target symbol and CUSIP, a positive USD cash amount, an unchanged share ratio,
 and a provider announcement ID and payable date. If a processing-date row is
 also present on the ex-date, its terms must agree. Ambiguous, unidentifiable,
 structural, and unproven earlier claims stop the close before publication.
-If an announcement has no participant symbol, the blocked outcome reports
-`ALPACA_ACTION_IDENTITY_UNRESOLVED` and includes its provider ID when available.
-This gives the operator a record to verify while the close remains blocked.
+If an announcement has a provider ID and no participant symbol, the blocked
+outcome reports `ALPACA_ACTION_IDENTITY_UNRESOLVED` with that ID. This gives
+the operator a record to verify while the close remains blocked.
 Alpaca can publish a processing-date record on the actual payable date.
 When the ex-date is earlier, check the immutable PAPER close for that exact
 ex-date. Only a row with the same ticker, CUSIP, payable date, and amount as
