@@ -22,6 +22,9 @@ def main() -> int:
     close.add_argument("snapshot", type=Path)
     generate = commands.add_parser("generate-ranking", help="Compile a frozen V5 ranking from a retained price window")
     generate.add_argument("window", type=Path)
+    refresh = commands.add_parser("update-paper-prices", help="Publish the next completed session's PAPER price window")
+    refresh.add_argument("session", type=date.fromisoformat)
+    refresh.add_argument("directory", type=Path)
     alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
@@ -51,6 +54,22 @@ def main() -> int:
     commands.add_parser("paper-morning", help="Run one scheduled PAPER opening for the current exchange session")
     commands.add_parser("paper-evening", help="Run one scheduled PAPER close for the current exchange session")
     args = parser.parse_args()
+    if args.command == "update-paper-prices":
+        from .alpaca_close import utcnow
+        from .paper_price_refresh import publish_window
+        from .paper_recovery import retry_exit_code
+        from .planning import PlanningRefused, closing_calendar
+
+        session = args.session
+        try:
+            _, published = publish_window(args.directory, session, closing_calendar(session), utcnow())
+            result = {"session": session.isoformat(), "status": "published" if published else "reused"}
+        except PlanningRefused as error:
+            result = {"status": "blocked", "reason": error.reason, "detail": str(error)}
+        except (OSError, ValueError):
+            result = {"status": "blocked", "reason": "PAPER_RANKING_WINDOW_INVALID"}
+        print(json.dumps(result, sort_keys=True))
+        return retry_exit_code(result, {"published", "reused"})
     if args.command == "generate-ranking":
         from .planning import PlanningRefused
         from .ranking_window import RankingWindow, compile_ranking

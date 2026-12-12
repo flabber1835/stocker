@@ -130,9 +130,9 @@ def compile_window(window: PriceWindow, history: RankHistory, held: set[str], ca
     )
 
 
-def load_scheduled_ranking(directory: Path, session: date, history: RankHistory | None, held: set[str], calendar) -> FrozenRanking:
+def read_scheduled_window(path: Path, session: date) -> ScheduledWindow:
     try:
-        payload = (directory / f"{session.isoformat()}.json").read_bytes()
+        payload = path.read_bytes()
     except FileNotFoundError:
         raise PlanningRefused("PAPER_RANKING_WINDOW_MISSING", "The dated price window has not been published") from None
     except OSError:
@@ -143,9 +143,18 @@ def load_scheduled_ranking(directory: Path, session: date, history: RankHistory 
         raise PlanningRefused("PAPER_RANKING_WINDOW_INVALID", "Use a valid dated PAPER price window") from None
     if window.session != session:
         raise PlanningRefused("PAPER_RANKING_SESSION_MISMATCH", "The price window must describe the completed session")
+    return window
+
+
+def compile_scheduled_ranking(window: ScheduledWindow, history: RankHistory | None, held: set[str], calendar) -> FrozenRanking:
     if history is not None and window.seed is not None and window.seed != history:
         raise PlanningRefused("PAPER_RANKING_HISTORY_CONFLICT", "The published rank history must carry into this close")
     history = history if history is not None else window.seed
     if history is None:
         raise PlanningRefused("PAPER_RANKING_HISTORY_MISSING", "Seed the first ranked close with the four preceding orders")
     return compile_window(window, history, held, calendar)
+
+
+def load_scheduled_ranking(directory: Path, session: date, history: RankHistory | None, held: set[str], calendar) -> FrozenRanking:
+    window = read_scheduled_window(directory / f"{session.isoformat()}.json", session)
+    return compile_scheduled_ranking(window, history, held, calendar)

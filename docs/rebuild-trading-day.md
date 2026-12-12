@@ -656,6 +656,15 @@ post-opening holdings. A missing file retries within the existing timer
 budget. A published rank and plan can be replayed after the source file is
 removed.
 
+Run `update-paper-prices YYYY-MM-DD DIRECTORY` after the SIP delay to
+publish the next dated window from the preceding exchange session's file.
+The refresh retains the supplied security identities and classifications,
+keeps 127 exchange sessions, and appends one raw close, split-adjusted close
+and reported volume per active symbol. Use a last listing session only when
+the listing has actually ended. A missing symbol, incomplete response or
+corporate action requiring a basis check blocks the refresh. An existing
+dated file is read and returned before contacting the provider.
+
 ### Saved-plan PAPER order batches
 
 Execute approved sells in symbol order, followed by approved buys in symbol

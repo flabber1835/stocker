@@ -17,6 +17,13 @@ from .postgres import unique_keys
 DATA_ORIGIN = "https://data.alpaca.markets"
 MARKET_ZONE = ZoneInfo("America/New_York")
 SIP_DELAY = timedelta(minutes=15)
+SYMBOLS_PER_REQUEST = 200
+
+
+def symbol_batches(symbols: set[str]):
+    ordered = sorted(symbols)
+    for start in range(0, len(ordered), SYMBOLS_PER_REQUEST):
+        yield ordered[start:start + SYMBOLS_PER_REQUEST]
 
 
 def positive_bar_value(bar: dict, field: str, name: str, symbol: str) -> Decimal:
@@ -34,6 +41,8 @@ class MarketData:
         self._key_id = key_id
         self._secret = secret
         self._opener = build_opener(RefuseRedirects)
+        self._bars = {}
+        self._clear_actions = {}
 
     def _get_json(self, origin: str, path: str, params: dict) -> object:
         request = Request(f"{origin}{path}?{urlencode(params)}", headers={"Accept": "application/json"}, method="GET")
@@ -61,14 +70,19 @@ class MarketData:
 
     def check_actions(self, symbols: str, prior: date, session: date) -> None:
         start, end = (prior + timedelta(days=1)).isoformat(), session.isoformat()
-        payload = self.get("/v1/corporate-actions", {
-            "symbols": symbols, "start": start, "end": end, "data_quality": "all",
-        })
-        actions = payload.get("corporate_actions")
-        if not isinstance(actions, dict) or any(not isinstance(items, list) for items in actions.values()):
-            raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing corporate-action coverage")
-        if any(actions.values()):
-            raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The held-position planner requires a clear action interval")
+        checked = self._clear_actions.setdefault((start, end), set())
+        unchecked = set(symbols.split(",")) - checked
+        if not unchecked:
+            return
+        for batch in symbol_batches(unchecked):
+            payload = self.get("/v1/corporate-actions", {
+                "symbols": ",".join(batch), "start": start, "end": end, "data_quality": "all",
+            })
+            actions = payload.get("corporate_actions")
+            if not isinstance(actions, dict) or any(not isinstance(items, list) for items in actions.values()):
+                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing corporate-action coverage")
+            if any(actions.values()):
+                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The price basis requires a clear action interval")
 
         # The market-data route filters by processing date, which can fall after the ex-date.
         # Include all announcements so a holding can match either participant.
@@ -77,39 +91,49 @@ class MarketData:
         })
         if not isinstance(announcements, list):
             raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing ex-date announcement coverage")
-        held = set(symbols.split(","))
         for announcement in announcements:
             if not isinstance(announcement, dict):
                 raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid corporate-action announcement")
             participants = (announcement.get("initiating_symbol"), announcement.get("target_symbol"))
             if not any(participants) or any(symbol is not None and not isinstance(symbol, str) for symbol in participants):
                 raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
-            if not held.isdisjoint(participants):
-                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The held-position planner requires a clear ex-date interval")
+            if not unchecked.isdisjoint(participants):
+                raise PlanningRefused("CORPORATE_ACTIONS_UNSUPPORTED", "The price basis requires a clear ex-date interval")
+        checked.update(unchecked)
+
+    def daily_rows(self, symbols: set[str], session: date, adjustment: str, close_time: datetime) -> dict[str, dict]:
+        start = datetime.combine(session, time.min, MARKET_ZONE)
+        cached = self._bars.setdefault((session, adjustment, close_time), {})
+        for batch in symbol_batches(symbols - cached.keys()):
+            payload = self.get("/v2/stocks/bars", {
+                "symbols": ",".join(batch), "timeframe": "1Day", "start": start.isoformat(), "end": close_time.isoformat(),
+                "feed": "sip", "adjustment": adjustment, "asof": session.isoformat(),
+            })
+            bars = payload.get("bars")
+            if not isinstance(bars, dict) or bars.keys() != set(batch):
+                raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Missing or unexpected symbols in the {adjustment} SIP bars")
+            verified = {}
+            for symbol, rows in bars.items():
+                if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                    raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Expected one {adjustment} daily SIP bar for {symbol}")
+                bar = rows[0]
+                try:
+                    timestamp = datetime.fromisoformat(bar["t"])
+                except (KeyError, TypeError, ValueError):
+                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid daily bar timestamp for {symbol}") from None
+                if timestamp != start:
+                    raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"The {adjustment} SIP bar for {symbol} has the wrong session")
+                verified[symbol] = bar
+            cached.update(verified)
+        return {symbol: cached[symbol] for symbol in sorted(symbols)}
 
     def session_prices(
         self, symbols: str, session: date, adjustment: str, *, close_time: datetime, opening_symbols: tuple[str, ...] = (),
     ) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
-        start = datetime.combine(session, time.min, MARKET_ZONE)
-        payload = self.get("/v2/stocks/bars", {
-            "symbols": symbols, "timeframe": "1Day", "start": start.isoformat(), "end": close_time.isoformat(),
-            "feed": "sip", "adjustment": adjustment, "asof": session.isoformat(),
-        })
-        bars = payload.get("bars")
-        if not isinstance(bars, dict) or bars.keys() != set(symbols.split(",")):
-            raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Missing or unexpected symbols in the {adjustment} SIP bars")
+        rows = self.daily_rows(set(symbols.split(",")), session, adjustment, close_time)
         closes = {}
         opening = {}
-        for symbol, rows in bars.items():
-            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-                raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Expected one {adjustment} daily SIP bar for {symbol}")
-            bar = rows[0]
-            try:
-                timestamp = datetime.fromisoformat(bar["t"])
-            except (KeyError, TypeError, ValueError):
-                raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid daily bar timestamp for {symbol}") from None
-            if timestamp != start:
-                raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"The {adjustment} SIP bar for {symbol} has the wrong session")
+        for symbol, bar in rows.items():
             closes[symbol] = positive_bar_value(bar, "c", f"{adjustment} SIP close", symbol)
             if symbol in opening_symbols:
                 positive_bar_value(bar, "v", f"{adjustment} SIP session volume", symbol)
