@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_DOWN, localcontext
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, model_validator
 
@@ -160,6 +161,11 @@ class ShadowOpening:
     entered: str | None = None
 
 
+class BootstrapBinding(Contract):
+    package_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    account_id: UUID
+
+
 class CloseInput(Contract):
     schema_id: Literal["stocker.offline-close/1"] = Field(alias="schema")
     snapshot: Snapshot
@@ -172,6 +178,7 @@ class CloseInput(Contract):
     ranking: Annotated[str, Field(strict=True, min_length=1)] | None = None
     rank_history: RankHistory | None = None
     rank_cooldown: RankCooldown | None = None
+    bootstrap: BootstrapBinding | None = None
     plan_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
 
     @model_validator(mode="after")
@@ -185,6 +192,8 @@ class CloseInput(Contract):
             raise ValueError("Rank history must end at its ranked close")
         if self.rank_cooldown is not None and self.ranking is None:
             raise ValueError("A rank cooldown requires a ranked close")
+        if self.bootstrap is not None and (self.ranking is None or self.prior_plan_id is not None):
+            raise ValueError("A bootstrap binding requires a first ranked close")
         return self
 
     def opening_prices(self) -> dict[str, Decimal]:

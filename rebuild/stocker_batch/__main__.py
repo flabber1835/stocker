@@ -30,6 +30,9 @@ def main() -> int:
     prepare.add_argument("starting_state", type=Path)
     prepare.add_argument("directory", type=Path)
     prepare.add_argument("--formation-started", action="store_true", help="Carry formation known to precede the retained windows")
+    launch = commands.add_parser("bootstrap-paper", help="Verify a prepared PAPER book and publish its first close")
+    launch.add_argument("package", type=Path)
+    launch.add_argument("directory", type=Path)
     alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
@@ -114,17 +117,27 @@ def main() -> int:
 
     paper_close = args.command == "plan-alpaca-close" and args.paper
     scheduled = args.command in {"paper-morning", "paper-evening"}
-    on_paper = paper_close or scheduled or args.command in {"init-paper-db", "paper-buy", "paper-sell", "paper-approve", "paper-open"}
+    on_paper = paper_close or scheduled or args.command in {
+        "init-paper-db", "bootstrap-paper", "paper-buy", "paper-sell", "paper-approve", "paper-open",
+    }
     dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
     dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
 
     coordinator = None
-    if paper_close or scheduled or args.command in {"paper-approve", "paper-open"}:
+    if paper_close or scheduled or args.command in {"bootstrap-paper", "paper-approve", "paper-open"}:
         coordinator = os.getenv("STOCKER_PAPER_COORDINATOR_DSN")
         if not coordinator:
             parser.error("set STOCKER_PAPER_COORDINATOR_DSN to the shared PAPER coordinator database")
+
+    if args.command == "bootstrap-paper":
+        from .paper_bootstrap_start import start_paper
+        from .paper_recovery import retry_exit_code
+
+        result = start_paper(dsn, coordinator, args.package, args.directory)
+        print(json.dumps(result, sort_keys=True))
+        return retry_exit_code(result, {"planned"})
 
     if args.command == "paper-morning":
         from .paper_morning import run_paper_morning

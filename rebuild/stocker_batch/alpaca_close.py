@@ -13,7 +13,7 @@ from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, require_close_mode
 from .paper_orders import valid_paper_symbol
 from .paper_price_refresh import publish_window
 from .planning import (
-    ALPACA_CLOSE_SOURCE, CloseInput, OpeningBuy, PlanningRefused, PriorState, ShadowOpening, V5_SLOTS, adjacent_sessions,
+    ALPACA_CLOSE_SOURCE, BootstrapBinding, CloseInput, OpeningBuy, PlanningRefused, PriorState, ShadowOpening, V5_SLOTS, adjacent_sessions,
     admission_notional, apply_opening, closing_calendar, intended_admission, require_settled, stop_triggered,
 )
 from .postgres import (
@@ -71,7 +71,7 @@ def ranked_admission(frame: FrozenRanking, opening: ShadowOpening, marks: dict[s
 def run_alpaca_close(
     connection, session: date, raw_prior: bytes | None = None, *, paper_coordinator_dsn: str | None = None,
     admission_candidate: str | None = None, raw_ranking: bytes | None = None, ranking_directory: Path | None = None,
-    refresh_ranking: bool = False,
+    refresh_ranking: bool = False, bootstrap: BootstrapBinding | None = None,
 ) -> dict:
     with read_committed_transaction(connection):
         prior = None
@@ -86,6 +86,8 @@ def run_alpaca_close(
         chosen = {"session": session.isoformat()}
         if admission_candidate is not None:
             chosen["admission_candidate"] = admission_candidate
+        if bootstrap is not None:
+            chosen["bootstrap"] = bootstrap.model_dump(mode="json")
         ranking = None
         if raw_ranking is not None:
             try:
@@ -109,6 +111,8 @@ def run_alpaca_close(
                 raise PlanningRefused("PAPER_ADMISSION_INVALID", "Select one literal equity symbol on a PAPER close")
             if ranking is not None and (paper_coordinator_dsn is None or admission_candidate is not None):
                 raise PlanningRefused("PAPER_RANKING_INVALID", "Use a frozen ranking as the only selection on a PAPER close")
+            if bootstrap is not None and (prior is None or ranking is None):
+                raise PlanningRefused("PAPER_BOOTSTRAP_INVALID", "A first PAPER close needs the prepared book and ranking")
             if ranking_directory is not None and (paper_coordinator_dsn is None or admission_candidate is not None
                                                  or ranking is not None or prior is not None):
                 raise PlanningRefused("PAPER_RANKING_INVALID", "Use the dated ranking window with a resumed PAPER journal")
@@ -155,6 +159,7 @@ def run_alpaca_close(
                 if (frozen["snapshot"]["source"] == ALPACA_CLOSE_SOURCE and frozen["prior"] == state
                         and frozen.get("prior_plan_id") == prior_plan_id
                         and saved_symbols == opening_symbols and saved_buy == buy_intent
+                        and (bootstrap is None or frozen.get("bootstrap") == chosen["bootstrap"])
                         and (ranking_directory is None or frozen.get("rank_history") is not None)
                         and (ranking is None or frozen.get("ranking") == chosen["ranking"])
                         and (admission_candidate is None or frozen.get("admission_candidate") == admission_candidate)):
@@ -258,6 +263,8 @@ def run_alpaca_close(
             }
             if prior_plan_id is not None:
                 payload["prior_plan_id"] = prior_plan_id
+            if bootstrap is not None:
+                payload["bootstrap"] = chosen["bootstrap"]
             if admission_candidate is not None:
                 payload["admission_candidate"] = admission_candidate
             if ranking is not None:
