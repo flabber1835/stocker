@@ -44,6 +44,8 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
         plan = OpeningPlan.model_validate(saved.get("plan"))
     except ValidationError:
         return {**blocked, "reason": "INVALID_SAVED_PLAN"}
+    if "shadow_receivables" in saved["plan"]:
+        return {**blocked, "reason": "OFFLINE_DIVIDEND_PLAN"}
     if target != session or plan.target_session != session:
         return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
     has_paper_metadata = isinstance(frozen, dict) and ("paper_share_balances" in frozen or "admission_candidate" in frozen)

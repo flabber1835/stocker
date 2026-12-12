@@ -388,6 +388,29 @@ close. Regenerate it from the separate legacy checkout with
 This is the retained synthetic V5 case. Historical selection, ranking and
 the broader backtest remain separate qualification work.
 
+### Offline ordinary cash dividend witness
+
+Use a synthetic close with a positive USD per-share dividend for a security
+on its ex-date. Each action has `kind: "cash_dividend"`, `security_id`, and
+`cash_per_share`. Supply the aggregate rate per security and day. Entitlement
+uses the prior-close share count even when the position sells at the open.
+An ex-date buyer earns no receivable. Include the amount in shadow NAV on the
+ex-date and keep it outside available cash. Use the canonical one-exchange-
+session settlement lag. Already earned claims move to cash before the next
+session's opening sizing, including when the position has been sold.
+
+The result records `shadow_receivables` and `pending_dividends` by security.
+When replaying the next adjacent session, carry both values into the prior
+state as `receivables` and `pending_dividends`. Those values describe the
+prior close's still-unsettled claims. A second run of the same frozen close
+returns the same result. Provider event discovery, revisions, late claims,
+and PAPER carry-forward require separate qualification.
+
+Regenerate the reference with
+`python -B tools/capture_legacy_cash_dividend.py "$LEGACY_CHECKOUT"` from
+`rebuild/`. The synthetic scenario exercises the pinned V5 cash ledger and
+admission sizing with the ex-date followed by the next exchange session.
+
 ### Offline Median-5 selection witness
 
 Use a dated frozen cross-section with the canonical eligibility outcome,
