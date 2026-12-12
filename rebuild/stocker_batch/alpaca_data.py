@@ -33,6 +33,13 @@ def positive_bar_value(bar: dict, field: str, name: str, symbol: str) -> Decimal
     return value
 
 
+def daily_bar_time(bar: dict, symbol: str) -> datetime:
+    try:
+        return datetime.fromisoformat(bar["t"])
+    except (KeyError, TypeError, ValueError):
+        raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid daily bar timestamp for {symbol}") from None
+
+
 def is_cash_dividend(announcement: dict, participants: set[str]) -> bool:
     if (announcement.get("ca_type") != "Dividend" or str(announcement.get("ca_sub_type")).casefold() not in {"cash", "div"}
             or len(participants) != 1):
@@ -144,15 +151,47 @@ class MarketData:
                 if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
                     raise PlanningRefused("ALPACA_BARS_INCOMPLETE", f"Expected one {adjustment} daily SIP bar for {symbol}")
                 bar = rows[0]
-                try:
-                    timestamp = datetime.fromisoformat(bar["t"])
-                except (KeyError, TypeError, ValueError):
-                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", f"Invalid daily bar timestamp for {symbol}") from None
-                if timestamp != start:
+                if daily_bar_time(bar, symbol) != start:
                     raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"The {adjustment} SIP bar for {symbol} has the wrong session")
                 verified[symbol] = bar
             cached.update(verified)
         return {symbol: cached[symbol] for symbol in sorted(symbols)}
+
+    def historical_rows(self, symbols: set[str], sessions: list[date], adjustment: str,
+                        close_time: datetime) -> dict[str, dict[date, dict]]:
+        expected = {datetime.combine(day, time.min, MARKET_ZONE): day for day in sessions}
+        rows = {symbol: {} for symbol in sorted(symbols)}
+        for batch in symbol_batches(symbols):
+            params = {
+                "symbols": ",".join(batch), "timeframe": "1Day",
+                "start": datetime.combine(sessions[0], time.min, MARKET_ZONE).isoformat(),
+                "end": close_time.isoformat(), "feed": "sip", "adjustment": adjustment,
+                "asof": "-", "limit": 10000,
+            }
+            seen = set()
+            while True:
+                payload = self._get_json(DATA_ORIGIN, "/v2/stocks/bars", params)
+                if not isinstance(payload, dict) or "next_page_token" not in payload:
+                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing historical bar page metadata")
+                bars = payload.get("bars")
+                if not isinstance(bars, dict) or not set(batch).issuperset(bars):
+                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Unexpected historical SIP bar symbols")
+                for symbol, records in bars.items():
+                    if not isinstance(records, list) or any(not isinstance(bar, dict) for bar in records):
+                        raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid historical SIP bars")
+                    for bar in records:
+                        day = expected.get(daily_bar_time(bar, symbol))
+                        if day is None or day in rows[symbol]:
+                            raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"Unexpected or duplicate daily bar for {symbol}")
+                        rows[symbol][day] = bar
+                token = payload["next_page_token"]
+                if token is None or token == "":
+                    break
+                if not isinstance(token, str) or token in seen or not any(bars.values()):
+                    raise PlanningRefused("ALPACA_DATA_INCOMPLETE", "Invalid historical SIP bar continuation")
+                seen.add(token)
+                params = {**params, "page_token": token}
+        return rows
 
     def session_prices(
         self, symbols: str, session: date, adjustment: str, *, close_time: datetime, opening_symbols: tuple[str, ...] = (),

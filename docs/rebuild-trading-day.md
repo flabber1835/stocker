@@ -431,6 +431,31 @@ production test's synthetic market and includes a short observed listing
 history from its diagnostic fixture. Regenerate the reference with
 `python -B tools/capture_legacy_ranking_window.py "$LEGACY_CHECKOUT"`.
 
+### Acquire the first PAPER price windows
+
+Run `seed-paper-prices YYYY-MM-DD UNIVERSE.json NEW_DIRECTORY` after the last
+requested close's SIP delay. Supply a trusted `stocker.paper-seed-universe/1`
+file with `securities` keyed by permanent security ID. Each row gives its
+literal Alpaca `ticker`, `issuer_id`, `category`, `first_session`, and optional
+inclusive `last_session`. Use one ticker and classification per security over
+the requested interval and unique tickers across the file. For a universe with
+a ticker reuse or changes that require dated identity data, supply retained
+point-in-time windows directly to the bootstrap instead.
+
+Read the 131 exchange sessions needed for five overlapping 127-session
+windows. Download raw and split-adjusted Alpaca SIP bars once for the range,
+including all pages, with symbol remapping disabled. Restrict each listing to
+its declared dates. Require matching raw and split coverage, including current
+bars for active listings on the five ranking dates. Earlier gaps leave the
+listing ineligible until it has a complete lookback. Anchor each window's split
+series to its last raw mark so future splits cannot change the units of the
+saved signal close. The raw marks and volume stay in the original units.
+
+Publish the five dated bootstrap inputs and their acquisition identity
+together in a new directory. Same-input reruns reuse the directory before
+contacting Alpaca. A different request requires a new directory. This one-time
+acquisition uses the market-data API and has no journal or order access.
+
 Prepare a first PAPER close with
 `prepare-paper-bootstrap YYYY-MM-DD PRIOR.json PRICE_DIRECTORY`.
 The starting shadow book must be from the preceding exchange session and
