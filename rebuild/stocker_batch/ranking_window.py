@@ -97,15 +97,14 @@ def compile_ranking(window: RankingWindow) -> FrozenRanking:
     return compile_window(window, history, set(window.held_issuers), calendar, held_issuers=window.held_issuers)
 
 
-def compile_window(window: PriceWindow, history: RankHistory, held: set[str], calendar,
-                   *, held_issuers: dict[str, str] | None = None) -> FrozenRanking:
+def price_axis(session: date, calendar) -> list[date]:
     try:
-        axis = calendar.sessions_window(window.session, -(LOOKBACK + 1)).date.tolist()
+        return calendar.sessions_window(session, -(LOOKBACK + 1)).date.tolist()
     except ValueError:
         raise PlanningRefused("RANKING_WINDOW_SESSION", "Use a close with 126 preceding XNYS sessions") from None
-    rank_days = [day.isoformat() for day in axis[-5:-1]]
-    if [day.session for day in history.orders] != rank_days:
-        raise PlanningRefused("RANKING_WINDOW_HISTORY", "Supply the leadership orders for the four prior XNYS sessions")
+
+
+def certify_prices(window: PriceWindow, axis: list[date]) -> dict[str, RankedSecurity]:
     valid_dates = set(axis)
 
     securities = {}
@@ -120,6 +119,18 @@ def compile_window(window: PriceWindow, history: RankHistory, held: set[str], ca
             raw_close=listing.bars[-1].raw_close, signals=certified_signals(listing),
             cooling_down=listing.cooling_down,
         )
+    if len({row.ticker for row in securities.values()}) != len(securities):
+        raise PlanningRefused("PAPER_RANKING_UNIVERSE_INVALID", "Use unique tickers for current listings in each price window")
+    return securities
+
+
+def compile_window(window: PriceWindow, history: RankHistory, held: set[str], calendar,
+                   *, held_issuers: dict[str, str] | None = None) -> FrozenRanking:
+    axis = price_axis(window.session, calendar)
+    rank_days = [day.isoformat() for day in axis[-5:-1]]
+    if [day.session for day in history.orders] != rank_days:
+        raise PlanningRefused("RANKING_WINDOW_HISTORY", "Supply the leadership orders for the four prior XNYS sessions")
+    securities = certify_prices(window, axis)
     marked = {row.ticker: row.issuer_id for row in securities.values()}
     if not held <= marked.keys():
         raise PlanningRefused("RANKING_WINDOW_MARKS", "Supply a current raw close for each holding")

@@ -25,6 +25,11 @@ def main() -> int:
     refresh = commands.add_parser("update-paper-prices", help="Publish the next completed session's PAPER price window")
     refresh.add_argument("session", type=date.fromisoformat)
     refresh.add_argument("directory", type=Path)
+    prepare = commands.add_parser("prepare-paper-bootstrap", help="Prepare the first PAPER close from retained windows")
+    prepare.add_argument("session", type=date.fromisoformat)
+    prepare.add_argument("starting_state", type=Path)
+    prepare.add_argument("directory", type=Path)
+    prepare.add_argument("--formation-started", action="store_true", help="Carry formation known to precede the retained windows")
     alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
@@ -54,6 +59,21 @@ def main() -> int:
     commands.add_parser("paper-morning", help="Run one scheduled PAPER opening for the current exchange session")
     commands.add_parser("paper-evening", help="Run one scheduled PAPER close for the current exchange session")
     args = parser.parse_args()
+    if args.command == "prepare-paper-bootstrap":
+        from .paper_bootstrap import prepare_bootstrap
+        from .planning import PlanningRefused
+
+        try:
+            prepared = prepare_bootstrap(args.session, args.starting_state, args.directory,
+                                         formation_started=args.formation_started)
+        except PlanningRefused as error:
+            print(json.dumps({"status": "blocked", "reason": error.reason, "detail": str(error)}), file=sys.stderr)
+            return 1
+        except (ValueError, RecursionError):
+            print(json.dumps({"status": "blocked", "reason": "PAPER_BOOTSTRAP_INVALID"}), file=sys.stderr)
+            return 1
+        print(canonical_json(prepared.model_dump(mode="json", by_alias=True)).decode())
+        return 0
     if args.command == "update-paper-prices":
         from .alpaca_close import utcnow
         from .paper_price_refresh import publish_window

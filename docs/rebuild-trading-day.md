@@ -431,6 +431,16 @@ production test's synthetic market and includes a short observed listing
 history from its diagnostic fixture. Regenerate the reference with
 `python -B tools/capture_legacy_ranking_window.py "$LEGACY_CHECKOUT"`.
 
+Prepare a first PAPER close with
+`prepare-paper-bootstrap YYYY-MM-DD PRIOR.json PRICE_DIRECTORY`.
+The starting shadow book must be from the preceding exchange session and
+have settled cash. The directory supplies the current price window and a
+separate point-in-time window for each of the four prior exchange sessions.
+The command rebuilds the durable rank orders, including any no-trade dates,
+and emits a versioned `stocker.paper-bootstrap/1` package on stdout.
+Pass `--formation-started` when the retained book had already formed before
+the four replayed dates. The command runs offline.
+
 ## First real-data close
 
 Run `plan-alpaca-close YYYY-MM-DD PRIOR_STATE.json` against the isolated
