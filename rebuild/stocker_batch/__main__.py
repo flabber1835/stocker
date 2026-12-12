@@ -5,11 +5,12 @@ from datetime import date
 import json
 import os
 from pathlib import Path
+import sys
 
 import psycopg
 
 from . import execution, simulator
-from .postgres import block, initialize, record_unavailable_snapshot, request_id, run_close
+from .postgres import block, canonical_json, initialize, record_unavailable_snapshot, request_id, run_close, unique_keys
 
 
 def main() -> int:
@@ -19,6 +20,8 @@ def main() -> int:
     commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
     close = commands.add_parser("plan-close", help="Plan from a frozen closing snapshot")
     close.add_argument("snapshot", type=Path)
+    generate = commands.add_parser("generate-ranking", help="Compile a frozen V5 ranking from a retained price window")
+    generate.add_argument("window", type=Path)
     alpaca_close = commands.add_parser("plan-alpaca-close", help="Capture Alpaca SIP closes and publish the next-session plan")
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
@@ -48,6 +51,21 @@ def main() -> int:
     commands.add_parser("paper-morning", help="Run one scheduled PAPER opening for the current exchange session")
     commands.add_parser("paper-evening", help="Run one scheduled PAPER close for the current exchange session")
     args = parser.parse_args()
+    if args.command == "generate-ranking":
+        from .planning import PlanningRefused
+        from .ranking_window import RankingWindow, compile_ranking
+
+        try:
+            window = RankingWindow.model_validate(json.loads(args.window.read_bytes(), object_pairs_hook=unique_keys))
+            frame = compile_ranking(window)
+        except PlanningRefused as error:
+            print(json.dumps({"status": "blocked", "reason": error.reason, "detail": str(error)}), file=sys.stderr)
+            return 1
+        except (OSError, ValueError, RecursionError):
+            print(json.dumps({"status": "blocked", "reason": "RANKING_WINDOW_INVALID"}), file=sys.stderr)
+            return 1
+        print(canonical_json(frame.model_dump(mode="json", by_alias=True)).decode())
+        return 0
     if args.command == "observe-paper":
         from .alpaca_paper import observe_paper
 
