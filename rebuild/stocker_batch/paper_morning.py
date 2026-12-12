@@ -43,6 +43,9 @@ def open_morning(connection, client: PaperClient, coordinator_dsn: str, session:
     selected = load_plan(connection, client, session, plan_id)
     if isinstance(selected, dict):
         return selected
+    selected_candidates = {capture.admission_candidate} if capture.admission_candidate is not None else set()
+    if selected.plan.buys.keys() != selected_candidates:
+        return {**blocked, "reason": "PAPER_ADMISSION_CAPTURE_MISMATCH"}
     try:
         with coordination.connect(coordinator_dsn) as coordinator:
             approval = coordination.find_session_approval(coordinator, client.account_id, session)

@@ -23,6 +23,7 @@ def main() -> int:
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
     alpaca_close.add_argument("--paper", action="store_true", help="Use the isolated PAPER journal and approvals")
+    alpaca_close.add_argument("--admission", metavar="SYMBOL", help="Select one eligible admission for this PAPER close")
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
@@ -135,7 +136,8 @@ def main() -> int:
             if capture:
                 from .alpaca_close import run_alpaca_close
 
-                result = run_alpaca_close(connection, args.session, raw, paper_coordinator_dsn=coordinator)
+                result = run_alpaca_close(connection, args.session, raw, paper_coordinator_dsn=coordinator,
+                                          admission_candidate=args.admission)
             else:
                 result = run_close(connection, raw)
     print(json.dumps(result, sort_keys=True))

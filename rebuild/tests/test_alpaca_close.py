@@ -70,10 +70,12 @@ def capture(disposable_database, monkeypatch, tmp_path):
     return disposable_database, path, prior, responses, opener
 
 
-def command(monkeypatch, capsys, path=None, *, session=SESSION, exit_code=0, paper=False):
+def command(monkeypatch, capsys, path=None, *, session=SESSION, exit_code=0, paper=False, admission=None):
     args = ["stocker_batch", "plan-alpaca-close"]
     if paper:
         args.append("--paper")
+    if admission is not None:
+        args.extend(("--admission", admission))
     args.append(session)
     if path is not None:
         args.append(str(path))
@@ -806,6 +808,117 @@ def test_scheduled_close_credits_a_sell_batch_with_a_verified_remainder_once(pap
     monkeypatch.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("Close rerun recalculated the sales")))
     assert command(monkeypatch, capsys, session=TARGET, paper=True) == second
     assert market.open.call_count == 8
+
+
+def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(paper_capture, monkeypatch, capsys):
+    dsn, path, prior, responses, market, _, account = paper_capture
+    prior.update(cash="99900", peak_nav="100000",
+                 positions={"QQQ": {**prior["positions"]["QQQ"], "shares": "1", "peak_signal_close": "100"}})
+    path.write_text(json.dumps(prior))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {symbol: [{"t": BAR_TIME, "c": 100}] for symbol in ("QQQ", "DIA")}
+
+    first = command(monkeypatch, capsys, path, paper=True, admission="DIA")
+    assert first["plan"]["buys"] == {"DIA": "5000"}
+    assert first["plan"]["target_session"] == TARGET and first["plan"]["exits"] == {}
+    assert first["plan"]["holdings"].keys() == {"QQQ"}
+    assert command(monkeypatch, capsys, path, paper=True, admission="DIA") == first
+    assert command(monkeypatch, capsys, path, paper=True) == first
+    assert market.open.call_count == 4
+
+    accepted = {}
+    presubmit = {
+        "/v2/account": {"id": account, "currency": "USD", "cash": "99900", "trading_blocked": False, "account_blocked": False},
+        "/v2/clock": {"timestamp": f"{TARGET}T09:31:00-05:00", "is_open": True, "next_close": f"{TARGET}T16:00:00-05:00"},
+        "/v2/assets/DIA": {"symbol": "DIA", "class": "us_equity", "status": "active", "tradable": True, "fractionable": True},
+        "/v2/orders?status=open&limit=500": [],
+        "/v2/positions": [],
+    }
+
+    def respond(endpoint, *, order=None, allow_missing=False):
+        if order is not None:
+            assert (endpoint, order["side"], order["symbol"], order["notional"]) == ("/v2/orders", "buy", "DIA", "5000")
+            assert not accepted, "The approved buy was sent twice"
+            accepted.update(order, id="ea6c93df-d8f5-48f6-8388-b28b563ced18", status="partially_filled",
+                            filled_qty="20", filled_avg_price="50", filled_at=None)
+            raise SystemExit(74)
+        if endpoint.startswith("/v2/orders:by_client_order_id?"):
+            assert allow_missing
+            if accepted:
+                assert endpoint.endswith(accepted["client_order_id"])
+            return accepted or None
+        return presubmit[endpoint]
+
+    broker = Mock(side_effect=respond)
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+    morning = ["stocker_batch", "paper-morning"]
+    monkeypatch.setattr(sys, "argv", morning)
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        overwrite = "UPDATE stocker_rebuild.close_runs SET result = %s WHERE request_id = %s"
+        changed = {**first, "plan": {**first["plan"], "buys": {"SPY": "5000"}}}
+        connection.execute(overwrite, (Jsonb(changed), first["request_id"]))
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_ADMISSION_CAPTURE_MISMATCH"
+        broker.assert_not_called()
+        connection.execute(overwrite, (Jsonb(first), first["request_id"]))
+    with pytest.raises(SystemExit, match="74"):
+        main()
+
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T21:15:00Z"))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {symbol: [{"t": f"{TARGET}T05:00:00Z", "c": price}]
+                                           for symbol, price in (("QQQ", 100), ("DIA", 50))}
+    responses["raw"]["bars"]["DIA"][0].update(o=50, v=1000)
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_BUY_UNCONFIRMED"
+    monkeypatch.setattr(sys, "argv", morning)
+    assert main() == EX_TEMPFAIL
+    assert json.loads(capsys.readouterr().out)["filled_shares"] == "20"
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_BUY_UNCONFIRMED"
+    assert market.open.call_count == 4
+
+    accepted.update(status="filled", filled_qty="100", filled_at=PAPER_FILLED_AT)
+    monkeypatch.setattr(sys, "argv", morning)
+    assert main() == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["client_order_id"] == accepted["client_order_id"] and receipt["filled_shares"] == "100"
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        update_receipt = "UPDATE stocker_rebuild.open_intents SET result = %s WHERE client_order_id = %s"
+        for mismatch in ({"filled_at": "2026-12-01T14:31:30Z"}, {"filled_shares": "20"}):
+            connection.execute(update_receipt, (Jsonb({**receipt, **mismatch}), receipt["client_order_id"]))
+            assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_BUY_UNCONFIRMED"
+        connection.execute(update_receipt, (Jsonb(receipt), receipt["client_order_id"]))
+
+    broker_calls = broker.call_count
+    second = command(monkeypatch, capsys, session=TARGET, paper=True)
+    assert second["plan"]["shadow_cash"] == "94945.05" and second["plan"]["shadow_nav"] == "99995.05"
+    assert second["plan"]["holdings"]["DIA"] == {"shares": "99", "peak_signal_close": "50", "sessions_held": 0}
+    with monkeypatch.context() as guard:
+        guard.setattr(postgres, "plan_close", Mock(side_effect=AssertionError("PAPER buy rerun recalculated the shadow fill")))
+        guard.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+        assert command(guard, capsys, session=TARGET, paper=True) == second
+    assert broker.call_count == broker_calls and market.open.call_count == 8
+
+    following = "2026-12-01"
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{following}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", morning)
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_trade"
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat(f"{following}T21:15:00Z"))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"] = {symbol: [{"t": f"{following}T05:00:00Z", "c": price}]
+                                           for symbol, price in (("QQQ", 100), ("DIA", 52))}
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        changed = {**second, "plan": {**second["plan"], "shadow_cash": "89990.1"}}
+        connection.execute(overwrite, (Jsonb(changed), second["request_id"]))
+        assert command(monkeypatch, capsys, session=following, paper=True, exit_code=1)["reason"] == "PRIOR_CLOSE_CASH_MISMATCH"
+        assert market.open.call_count == 8
+        connection.execute(overwrite, (Jsonb(second), second["request_id"]))
+    third = command(monkeypatch, capsys, session=following, paper=True)
+    assert third["plan"]["shadow_cash"] == "94945.05"
+    assert third["plan"]["holdings"]["DIA"] == {"shares": "99", "peak_signal_close": "52", "sessions_held": 1}
+    assert broker.call_count == broker_calls + 1 and market.open.call_count == 12
 
 
 def test_scheduled_open_skips_holidays_and_refuses_a_missing_plan(paper_capture, monkeypatch, capsys):

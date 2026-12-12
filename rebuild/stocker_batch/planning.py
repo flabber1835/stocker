@@ -54,6 +54,8 @@ ShadowCash = Annotated[Decimal, Field(ge=0, max_digits=45, decimal_places=21),
 NetAssetValue = Annotated[Decimal, Field(gt=0, max_digits=45, decimal_places=21),
                           BeforeValidator(decimal_input), DECIMAL_JSON]
 SecurityID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")]
+IntendedDollars = Annotated[Decimal, Field(gt=0, max_digits=48, decimal_places=23),
+                            BeforeValidator(decimal_input), DECIMAL_JSON]
 
 
 class Contract(BaseModel):
@@ -82,6 +84,12 @@ def intended_admission(nav: Decimal, cash: Decimal, raw_close: Decimal) -> Decim
         if cash - nav * ADMISSION_RESERVE <= ADMISSION_CASH_EPSILON or cash + ADMISSION_CASH_EPSILON < raw_close * SHADOW_ENTRY_FACTOR:
             return None
         return nav / V5_SLOTS
+
+
+def admission_notional(intended: Decimal, cash: Decimal) -> Decimal:
+    with localcontext() as context:
+        context.prec = 64
+        return min(intended, cash).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
 
 
 def shadow_admission(cash: Decimal, intended: Decimal, raw_open: Decimal, signal_close: Decimal) -> AdmissionFill | None:
@@ -123,6 +131,15 @@ class OpeningExit(Contract):
     raw_open: Positive
 
 
+class AdmissionIntent(Contract):
+    security_id: SecurityID
+    intended_dollars: IntendedDollars
+
+
+class OpeningBuy(AdmissionIntent):
+    raw_open: Positive
+
+
 class CloseInput(Contract):
     schema_id: Literal["stocker.offline-close/1"] = Field(alias="schema")
     snapshot: Snapshot
@@ -130,6 +147,8 @@ class CloseInput(Contract):
     prior_plan_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     opening_exit: OpeningExit | None = None
     opening_exits: dict[SecurityID, Positive] = Field(default_factory=dict)
+    admission_candidate: SecurityID | None = None
+    opening_buy: OpeningBuy | None = None
 
     @model_validator(mode="after")
     def check_exit_format(self):
@@ -196,8 +215,15 @@ def shadow_cash_after_sales(prior: PriorState, opening_prices: dict[str, Decimal
 def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dict:
     snapshot, prior = inputs.snapshot, inputs.prior
     target = target_session if target_session is not None else next_trading_session(inputs)
-    if snapshot.closes.keys() != prior.positions.keys():
-        raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover exactly the owned universe")
+    candidate = inputs.admission_candidate
+    opening_buy = inputs.opening_buy
+    expected_symbols = set(prior.positions)
+    if candidate is not None:
+        expected_symbols.add(candidate)
+    if opening_buy is not None:
+        expected_symbols.add(opening_buy.security_id)
+    if snapshot.closes.keys() != expected_symbols:
+        raise PlanningRefused("INPUT_COVERAGE", "Closing prices must cover the owned and selected securities")
     require_settled(prior)
 
     cash, positions = prior.cash, prior.positions
@@ -207,6 +233,16 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
             raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exits require a preceding plan and a retained holding")
         cash = shadow_cash_after_sales(prior, opening_prices)
         positions = {security: holding for security, holding in positions.items() if security not in opening_prices}
+    entered = None
+    if opening_buy is not None:
+        entered = opening_buy.security_id
+        if (inputs.prior_plan_id is None or opening_prices or candidate is not None
+                or entered in positions or len(positions) >= V5_SLOTS):
+            raise PlanningRefused("UNSUPPORTED_OPENING_BUY", "The opening buy requires one new holding and a preceding plan")
+        fill = shadow_admission(cash, opening_buy.intended_dollars, opening_buy.raw_open, snapshot.closes[entered].signal)
+        if fill is None:
+            raise PlanningRefused("UNAFFORDABLE_AT_OPEN", "The shadow admission could not buy one modeled share")
+        cash, positions = fill.cash, {**positions, entered: fill.position}
 
     with localcontext() as context:
         context.prec = 64
@@ -223,7 +259,7 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
         for security, holding in sorted(positions.items()):
             signal = snapshot.closes[security].signal
             peak = max(holding.peak_signal_close, signal)
-            age = holding.sessions_held + 1
+            age = holding.sessions_held + (security != entered)
             holdings[security] = {
                 "shares": decimal_text(holding.shares),
                 "peak_signal_close": decimal_text(peak),
@@ -240,7 +276,7 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
             for security in holdings if security not in exits
         }
         cash_weight = Decimal(1) - sum(weights.values())
-        return {
+        result = {
             "close_session": snapshot.session.isoformat(),
             "target_session": target.isoformat(),
             "shadow_cash": decimal_text(cash),
@@ -251,3 +287,11 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
             "cash_weight": f"{cash_weight:.12f}",
             "exits": exits,
         }
+        if candidate is not None:
+            if candidate in positions or len(positions) >= V5_SLOTS or exits:
+                raise PlanningRefused("UNSUPPORTED_ADMISSION", "The selected admission requires a vacant slot and a buy-only plan")
+            intended = intended_admission(nav, cash, snapshot.closes[candidate].raw)
+            if intended is None or (notional := admission_notional(intended, cash)) <= 0:
+                raise PlanningRefused("ADMISSION_UNAFFORDABLE", "The selected candidate requires one affordable share and available cash")
+            result["buys"] = {candidate: decimal_text(notional)}
+        return result
