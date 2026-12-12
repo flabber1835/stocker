@@ -41,7 +41,11 @@ def initialize(connection) -> None:
     add_notional_size(connection, INTENTS)
     connection.execute(f"""
         ALTER TABLE {INTENTS} ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'opening'
-            CHECK (kind IN ('opening', 'paper_exit'))
+    """)
+    connection.execute(f"ALTER TABLE {INTENTS} DROP CONSTRAINT IF EXISTS open_intents_kind_check")
+    connection.execute(f"""
+        ALTER TABLE {INTENTS} ADD CONSTRAINT open_intents_kind_check
+            CHECK (kind IN ('opening', 'paper_exit', 'paper_entry'))
     """)
     connection.execute(f"""
         ALTER TABLE {INTENTS} ADD COLUMN IF NOT EXISTS previous_order_id text REFERENCES {INTENTS} (client_order_id)
@@ -101,6 +105,15 @@ def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool,
         )
     """, (paper, except_order_id, plan_id, session.isoformat())).fetchone()
     return found
+
+
+def outstanding_order_id(connection, current_id: str) -> str | None:
+    row = connection.execute(f"""
+        SELECT client_order_id FROM {INTENTS}
+        WHERE result->>'status' = 'unknown' AND client_order_id <> %s
+        ORDER BY result->>'target_session', client_order_id LIMIT 1
+    """, (current_id,)).fetchone()
+    return row[0] if row is not None else None
 
 
 def full_exit_matches(result: object, session: date, plan_id: str, order_id: str, symbol: str, shares: Decimal) -> bool:

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 import re
 
 from pydantic import ValidationError
@@ -9,8 +10,10 @@ from pydantic import ValidationError
 from . import paper_coordination as coordination
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents, record_preflight
+from .paper_buy import execute_planned_buy
 from .paper_orders import run_paper_session, valid_paper_symbol
-from .paper_sell import PaperExit, execute_exit, planned_exit_key
+from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_exit_key
+from .planning import decimal_text
 from .postgres import TABLE as PLANS
 
 PAPER_PLAN_VERSION = "held-close-v2"
@@ -43,10 +46,12 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str) -> Q
         return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
     if account_id is not None and account_id != client.account_id:
         return {**blocked, "reason": "PAPER_JOURNAL_ACCOUNT_MISMATCH"}
-    if plan.buys or len(plan.exits) > 1:
-        return {**blocked, "reason": "EXPECTED_SINGLE_EXIT"}
-    if plan.exits and not valid_paper_symbol(next(iter(plan.exits))):
+    if len(plan.buys) + len(plan.exits) > 1:
+        return {**blocked, "reason": "EXPECTED_SINGLE_ORDER"}
+    if any(not valid_paper_symbol(symbol) for symbol in plan.buys.keys() | plan.exits.keys()):
         return {**blocked, "reason": "PAPER_SYMBOL_INVALID"}
+    if any(notional % Decimal("0.01") for notional in plan.buys.values()):
+        return {**blocked, "reason": "PAPER_BUY_NOTIONAL_PRECISION"}
     if account_id is None:
         used, = connection.execute(f"""
             SELECT EXISTS (SELECT 1 FROM {INTENTS}) OR EXISTS (SELECT 1 FROM {PREFLIGHT})
@@ -97,13 +102,24 @@ def approve_once(connection, client: PaperClient, coordinator_dsn: str, session:
         return {**day, "status": "blocked", "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
     if approval_id is None:
         return {**day, "status": "blocked", "reason": "PAPER_APPROVAL_CONFLICT"}
-    return {**day, "status": "approved", "plan_approval_id": approval_id, "exits": selected.saved["plan"]["exits"]}
+    result = {**day, "status": "approved", "plan_approval_id": approval_id, "exits": selected.saved["plan"]["exits"]}
+    if selected.plan.buys:
+        result["buys"] = selected.saved["plan"]["buys"]
+    return result
 
 
 def execute_approved(connection, client: PaperClient, coordinator, session: date, selected: QualificationPlan,
                      approval_id: str, *, resume_after: str | None = None, submission_deadline: float | None = None) -> dict:
     plan_id = selected.saved["request_id"]
     day = {"target_session": session.isoformat(), "plan_request_id": plan_id, "plan_approval_id": approval_id}
+    if selected.plan.buys:
+        if resume_after is not None:
+            return {**day, "status": "blocked", "reason": "PAPER_SELL_PREDECESSOR_MISSING"}
+        symbol, notional = next(iter(selected.plan.buys.items()))
+        intent = {**day, "security_id": symbol, "notional": decimal_text(notional),
+                  "client_order_id": exit_order_id(planned_exit_key(client.account_id, session))}
+        return execute_planned_buy(connection, client, session, intent, coordination.SubmissionClaims(coordinator, approval_id),
+                                   bind_account=selected.bind_account, submission_deadline=submission_deadline)
     if not selected.plan.exits:
         return record_no_trade(connection, client, session, day, bind_account=selected.bind_account)
     symbol, shares = next(iter(selected.plan.exits.items()))
