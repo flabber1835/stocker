@@ -100,6 +100,20 @@ def approve_once(connection, client: PaperClient, coordinator_dsn: str, session:
     return {**day, "status": "approved", "plan_approval_id": approval_id, "exits": selected.saved["plan"]["exits"]}
 
 
+def execute_approved(connection, client: PaperClient, coordinator, session: date, selected: QualificationPlan,
+                     approval_id: str, *, resume_after: str | None = None, submission_deadline: float | None = None) -> dict:
+    plan_id = selected.saved["request_id"]
+    day = {"target_session": session.isoformat(), "plan_request_id": plan_id, "plan_approval_id": approval_id}
+    if not selected.plan.exits:
+        return record_no_trade(connection, client, session, day, bind_account=selected.bind_account)
+    symbol, shares = next(iter(selected.plan.exits.items()))
+    exit_plan = PaperExit(plan_id, symbol, shares, planned_exit_key(client.account_id, session),
+                          position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN", bind_account=selected.bind_account,
+                          claims=coordination.SubmissionClaims(coordinator, approval_id),
+                          submission_deadline=submission_deadline)
+    return {**day, **execute_exit(connection, client, session, exit_plan, resume_after=resume_after)}
+
+
 def open_once(connection, client: PaperClient, coordinator_dsn: str, session: date, approval_id: str,
               resume_after: str | None) -> dict:
     day = {"target_session": session.isoformat()}
@@ -119,13 +133,7 @@ def open_once(connection, client: PaperClient, coordinator_dsn: str, session: da
                 return {**blocked, "reason": "PAPER_APPROVAL_NOT_FOUND"}
             if not coordination.approval_matches(approval, selected.saved, client.account_id, session):
                 return {**blocked, "reason": "PAPER_PLAN_APPROVAL_MISMATCH"}
-            if not selected.plan.exits:
-                return record_no_trade(connection, client, session, day, bind_account=selected.bind_account)
-            symbol, shares = next(iter(selected.plan.exits.items()))
-            exit_plan = PaperExit(plan_id, symbol, shares, planned_exit_key(client.account_id, session),
-                                  position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN", bind_account=selected.bind_account,
-                                  claims=coordination.SubmissionClaims(coordinator, approval_id))
-            return {**day, **execute_exit(connection, client, session, exit_plan, resume_after=resume_after)}
+            return execute_approved(connection, client, coordinator, session, selected, approval_id, resume_after=resume_after)
     except coordination.CoordinationUnavailable:
         return {**blocked, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
 

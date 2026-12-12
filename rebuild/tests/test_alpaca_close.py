@@ -14,7 +14,7 @@ from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Jsonb
 import pytest
 
-from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, postgres, simulator
+from stocker_batch import alpaca_close, alpaca_data, alpaca_paper, execution, paper_morning, postgres, simulator
 from stocker_batch.__main__ import main
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
 
@@ -603,13 +603,12 @@ def interrupted_paper_exit(paper_capture, monkeypatch, capsys):
 
     broker.side_effect = respond
     monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
-    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-approve", TARGET, first["request_id"]])
-    assert main() == 0
-    approval_id = json.loads(capsys.readouterr().out)["plan_approval_id"]
-    opening = ["stocker_batch", "paper-open", TARGET, approval_id]
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+    opening = ["stocker_batch", "paper-morning"]
     monkeypatch.setattr(sys, "argv", opening)
     with pytest.raises(SystemExit, match="74"):
         main()
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T21:15:00Z"))
     calls = broker.call_count
     assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
     assert broker.call_count == calls and market.open.call_count == 4
@@ -675,10 +674,8 @@ def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered
         assert command(guard, capsys, session=TARGET, paper=True) == second
     assert broker.call_count == calls and market.open.call_count == 8
 
-    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-approve", next_open, second["request_id"]])
-    assert main() == 0
-    approval_id = json.loads(capsys.readouterr().out)["plan_approval_id"]
-    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", next_open, approval_id])
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{next_open}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
     assert main() == 0
     assert json.loads(capsys.readouterr().out)["status"] == "no_trade"
     monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-12-01T21:15:00Z"))
@@ -686,6 +683,66 @@ def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered
         responses[adjustment]["bars"] = {"QQQ": [{"t": "2026-12-01T05:00:00Z", "c": 642}]}
     assert command(monkeypatch, capsys, session=next_open, paper=True)["plan"]["shadow_cash"] == "1350.2494"
     assert broker.call_count == calls + 1 and market.open.call_count == 12
+
+
+def test_scheduled_open_skips_holidays_and_refuses_a_missing_plan(paper_capture, monkeypatch, capsys):
+    dsn, _, _, _, market, coordinator, _ = paper_capture
+    broker = Mock(side_effect=AssertionError("Unexpected broker request"))
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    for moment, expected_code, reason in (
+        ("2026-11-26T14:31:00Z", 0, "NON_TRADING_DAY"),
+        (f"{TARGET}T14:29:00Z", 0, "PAPER_MARKET_NOT_OPEN_FOR_SESSION"),
+        (f"{TARGET}T14:31:00Z", 1, "NO_SAVED_PLAN"),
+    ):
+        monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(moment))
+        assert main() == expected_code
+        assert json.loads(capsys.readouterr().out)["reason"] == reason
+    broker.assert_not_called()
+    market.open.assert_not_called()
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.open_intents").fetchone() == (0,)
+    with psycopg.connect(coordinator) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.paper_plan_approvals").fetchone() == (0,)
+
+
+def test_scheduled_open_blocks_fresh_orders_at_the_cutoff(paper_capture, monkeypatch, capsys):
+    dsn, path, prior, _, market, _, _ = paper_capture
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    path.write_text(json.dumps(prior))
+    first = command(monkeypatch, capsys, path, paper=True)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-approve", TARGET, first["request_id"]])
+    assert main() == 0
+    capsys.readouterr()
+
+    broker = Mock(side_effect=AssertionError("A late opening contacted the broker"))
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:45:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
+    broker.assert_not_called()
+    assert market.open.call_count == 4
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.open_intents").fetchone() == (0,)
+
+
+def test_scheduled_open_cannot_approve_a_simulator_capture(capture, monkeypatch, capsys):
+    dsn, path, prior, _, _ = capture
+    run(dsn, "init-db")
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    path.write_text(json.dumps(prior))
+    assert command(monkeypatch, capsys, path)["plan"]["exits"] == {"SPY": "0.5"}
+    monkeypatch.setenv("STOCKER_PAPER_DSN", dsn)
+    monkeypatch.setenv("STOCKER_PAPER_COORDINATOR_DSN", dsn)
+    monkeypatch.setenv(PAPER_BINDINGS[2], "c1d88e19-b0a9-4f6e-9836-1643b6f2d21b")
+    broker = Mock(side_effect=AssertionError("A simulator journal contacted the PAPER broker"))
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_JOURNAL_NOT_INITIALIZED"
+    broker.assert_not_called()
 
 
 def test_paper_close_blocks_mismatched_exit_evidence_before_acquiring_data(paper_capture, recovered_paper_exit, monkeypatch, capsys):
