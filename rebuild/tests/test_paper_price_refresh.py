@@ -169,11 +169,14 @@ def test_paper_dividend_blocks_incomplete_or_structural_evidence(cash_dividend, 
         reason = "CORPORATE_ACTIONS_UNSUPPORTED"
     else:
         announcement.update(initiating_symbol="", target_symbol=None, ca_type="spinoff")
-        reason = "ALPACA_DATA_INVALID_RESPONSE"
+        reason = "ALPACA_ACTION_IDENTITY_UNRESOLVED"
     with pytest.raises(PlanningRefused) as refused:
         events = market.paper_dividend_announcements({"AAA", "BBB"}, PREVIOUS, SESSION)
         market.verify_paper_dividends({"AAA", "BBB"}, PREVIOUS, SESSION, events)
     assert refused.value.reason == reason
+    if defect == "anonymous":
+        assert announcement["id"] in str(refused.value)
+        assert str(SESSION) in str(refused.value)
 
 
 def test_same_ex_date_processing_rows_share_one_capture_lookup(cash_dividend):

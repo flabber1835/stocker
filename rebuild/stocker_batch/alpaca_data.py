@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
-from .alpaca_paper import PAPER_BINDINGS, PAPER_ORIGIN, REQUEST_TIMEOUT, RefuseRedirects
+from .alpaca_paper import PAPER_BINDINGS, PAPER_ORIGIN, REQUEST_TIMEOUT, RefuseRedirects, parse_nonzero_uuid
 from .planning import AlpacaDividend, PlanningRefused
 from .postgres import unique_keys
 
@@ -168,8 +168,12 @@ class MarketData:
                 if not isinstance(announcement, dict):
                     raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid corporate-action announcement")
                 names = (announcement.get("initiating_symbol"), announcement.get("target_symbol"))
-                if not any(names) or any(symbol is not None and not isinstance(symbol, str) for symbol in names):
-                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement lacks usable symbols")
+                if any(symbol is not None and not isinstance(symbol, str) for symbol in names):
+                    raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Corporate-action announcement has an invalid symbol")
+                if not any(name and name.strip() for name in names):
+                    identifier = parse_nonzero_uuid(announcement.get("id"))
+                    record = f"Alpaca announcement {identifier}" if identifier else "An Alpaca announcement"
+                    raise PlanningRefused("ALPACA_ACTION_IDENTITY_UNRESOLVED", f"{record} has no ticker for {start} through {end}")
                 participants = {name for name in names if name is not None}
                 seen.append((participants, is_cash_dividend(announcement, participants), announcement))
             self._announced_actions[interval] = seen
