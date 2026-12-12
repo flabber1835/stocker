@@ -155,7 +155,10 @@ def load_rejected_capture(connection, selection_id: str) -> dict | None:
 def publish_close(connection, key: str | None, inputs: CloseInput, payload: dict, session, *,
                   selection_id: str | None = None, pin_plan: bool = False, opening: ShadowOpening | None = None) -> dict:
     try:
-        plan = plan_close(inputs, target_session=session, opening=opening)
+        if opening is None:
+            plan = plan_close(inputs, target_session=session)
+        else:
+            plan = plan_close(inputs, target_session=session, opening=opening)
     except PlanningRefused as error:
         key = key or alpaca_capture_id(payload)
         result = block(connection, key, error.reason, str(error))

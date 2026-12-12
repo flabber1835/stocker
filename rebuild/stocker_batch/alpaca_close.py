@@ -183,9 +183,8 @@ def run_alpaca_close(
                     sale_prices = {symbol: opening_prices[symbol] for symbol in opening_symbols}
                     opening = apply_opening(prior, sale_prices, opening_fill, prior_plan_id=prior_plan_id,
                                             buy_signal_close=buy_signal_close)
-                else:
-                    opening = ShadowOpening(prior.cash, prior.positions)
-                admission_candidate = ranked_admission(ranking, opening, marks, opening_symbols)
+                shadow = opening if opening is not None else ShadowOpening(prior.cash, prior.positions)
+                admission_candidate = ranked_admission(ranking, shadow, marks, opening_symbols)
                 expected_marks = {symbol: marks[symbol] for symbol in held}
                 if admission_candidate is not None:
                     expected_marks[admission_candidate] = marks[admission_candidate]
