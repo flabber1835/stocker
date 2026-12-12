@@ -150,7 +150,7 @@ def require_paper_exits(connection, dsn: str, session: date, saved: dict, bound_
 
 
 def require_paper_buy(connection, dsn: str, session: date, saved: dict, bound_account: UUID | None,
-                      symbol: str, notional: Decimal) -> None:
+                      symbol: str, notional: Decimal) -> Decimal:
     unconfirmed = PlanningRefused("OPENING_BUY_UNCONFIRMED", "The original PAPER buy must fill its approved notional in the opening session")
     if bound_account is None:
         raise unconfirmed
@@ -172,18 +172,20 @@ def require_paper_buy(connection, dsn: str, session: date, saved: dict, bound_ac
     if not isinstance(shares, str) or not isinstance(price, str):
         raise unconfirmed
     try:
-        if not filled_buy_matches(notional, Decimal(shares), Decimal(price)):
+        quantity = Decimal(shares)
+        if not filled_buy_matches(notional, quantity, Decimal(price)):
             raise unconfirmed
     except DecimalException:
         raise unconfirmed from None
     if has_opening_intents(connection, session, plan_id, paper=True, accepted_ids=(order_id,)):
         raise PlanningRefused("OPENING_BUY_UNCONFIRMED", "Resolve the other opening orders before resuming the close")
     require_paper_approval(dsn, session, saved, account_id, result.get("plan_approval_id"), order_ids=(order_id,))
+    return quantity
 
 
 def resume_close(
     connection, session: date, previous: date, *, paper_coordinator_dsn: str | None = None,
-) -> tuple[str, PriorState, tuple[str, ...], AdmissionIntent | None, RankHistory | None]:
+) -> tuple[str, PriorState, tuple[str, ...], AdmissionIntent | None, RankHistory | None, dict[str, Decimal]]:
     # The caller holds the account lock through publication of the next plan.
     row = connection.execute(f"""
         SELECT closed.request_id, closed.frozen_input, closed.result, opened.result,
@@ -217,7 +219,7 @@ def resume_close(
         if (source.snapshot.source != ALPACA_CLOSE_SOURCE or source.snapshot.session != previous
                 or plan.close_session != previous or plan.target_session != session
                 or plan.buys.keys() != expected_buys or not opening_prices.keys() <= source.prior.positions.keys()
-                or plan.holdings.keys() != expected_holdings):
+                or plan.holdings.keys() != expected_holdings or (source.paper_share_balances and not paper)):
             raise ValueError("Incompatible preceding plan")
     except ValueError:
         raise PlanningRefused("PRIOR_CLOSE_INVALID", "The preceding plan is not an eligible Alpaca shadow close") from None
@@ -245,6 +247,7 @@ def resume_close(
 
     opening_symbols = tuple(sorted(plan.exits))
     opening_buy = None
+    paper_balances = source.paper_share_balances.copy()
     if plan.buys:
         if paper_coordinator_dsn is None or plan.exits:
             raise PlanningRefused("UNSUPPORTED_OPENING_BUY", "The handoff requires one PAPER buy without an exit")
@@ -255,7 +258,7 @@ def resume_close(
             raise PlanningRefused("PRIOR_CLOSE_INVALID", "The buy must match the selected admission and frozen plan")
         if isinstance(opened, dict) and opened.get("status") == "no_trade":
             raise PlanningRefused("OPENING_BUY_UNCONFIRMED", "A no-trade receipt conflicts with the planned buy")
-        require_paper_buy(connection, paper_coordinator_dsn, session, saved, account_id, symbol, notional)
+        paper_balances[symbol] = require_paper_buy(connection, paper_coordinator_dsn, session, saved, account_id, symbol, notional)
         opening_buy = AdmissionIntent(security_id=symbol, intended_dollars=decimal_text(intended))
     elif plan.exits:
         if not paper and len(plan.exits) != 1:
@@ -270,7 +273,8 @@ def resume_close(
             symbol = opening_symbols[0]
             require_reconciled_exit(connection, session, plan_id, symbol, plan.exits[symbol])
         else:
-            require_paper_exits(connection, paper_coordinator_dsn, session, saved, account_id, plan.exits)
+            require_paper_exits(connection, paper_coordinator_dsn, session, saved, account_id, source.paper_exit_sizes(plan.exits))
+            paper_balances = {symbol: shares for symbol, shares in paper_balances.items() if symbol not in plan.exits}
     else:
         if has_opening_intents(connection, session, plan_id, paper=paper):
             raise PlanningRefused("OPENING_NO_TRADE_REQUIRED", "Resolve opening orders before carrying the shadow state forward")
@@ -290,4 +294,4 @@ def resume_close(
         "positions": {symbol: prior_positions[symbol].model_copy(update=holding.model_dump())
                       for symbol, holding in plan.holdings.items()},
     })
-    return plan_id, marked, opening_symbols, opening_buy, source.rank_history
+    return plan_id, marked, opening_symbols, opening_buy, source.rank_history, paper_balances

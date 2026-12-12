@@ -175,6 +175,7 @@ class CloseInput(Contract):
     opening_exits: dict[SecurityID, Positive] = Field(default_factory=dict)
     admission_candidate: SecurityID | None = None
     opening_buy: OpeningBuy | None = None
+    paper_share_balances: dict[SecurityID, Positive] = Field(default_factory=dict)
     ranking: Annotated[str, Field(strict=True, min_length=1)] | None = None
     rank_history: RankHistory | None = None
     rank_cooldown: RankCooldown | None = None
@@ -194,12 +195,21 @@ class CloseInput(Contract):
             raise ValueError("A rank cooldown requires a ranked close")
         if self.bootstrap is not None and (self.ranking is None or self.prior_plan_id is not None):
             raise ValueError("A bootstrap binding requires a first ranked close")
+        if self.paper_share_balances:
+            held = self.prior.positions.keys() - self.opening_prices().keys()
+            if self.opening_buy is not None:
+                held.add(self.opening_buy.security_id)
+            if self.snapshot.source != ALPACA_CLOSE_SOURCE or self.prior_plan_id is None or not self.paper_share_balances.keys() <= held:
+                raise ValueError("PAPER balances must cover positions remaining after an opening")
         return self
 
     def opening_prices(self) -> dict[str, Decimal]:
         if self.opening_exit is not None:
             return {self.opening_exit.security_id: self.opening_exit.raw_open}
         return self.opening_exits
+
+    def paper_exit_sizes(self, exits: dict[str, Decimal]) -> dict[str, Decimal]:
+        return {symbol: self.paper_share_balances.get(symbol, size) for symbol, size in exits.items()}
 
 
 class PlanningRefused(ValueError):

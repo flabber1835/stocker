@@ -687,6 +687,15 @@ wrong-session fill blocks the handoff. An opening price that cannot fund one
 modeled share also blocks this slice. Candidate selection and ranking remain
 separate from execution.
 
+Keep the broker share count from each verified PAPER buy in the frozen
+execution metadata until the position is closed. The approval pins that
+capture. A planned full exit uses the saved broker share count and checks it
+against the current Alpaca position before submitting. The strategy still
+credits the modeled proceeds on the shadow share count. Seeded holdings and
+older captures without a recorded PAPER buy balance use their original exact
+share contract. Sell recovery verifies the broker quantity in the approved
+capture and requires a position of zero before carrying the book forward.
+
 Use `plan-alpaca-close --paper YYYY-MM-DD --ranking PATH` to select from a
 supplied `stocker.v5-ranking/1` snapshot. The snapshot covers the closing
 session and the preceding four XNYS sessions. Its held issuer map and raw
