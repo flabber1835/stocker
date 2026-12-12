@@ -1,5 +1,6 @@
 """Read immutable qualification inputs from Alpaca's market-data API."""
 
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
@@ -190,20 +191,30 @@ class MarketData:
         return events
 
     def verify_paper_dividends(self, symbols: set[str], prior: date, session: date,
-                               events: dict[str, AlpacaDividend]) -> None:
+                               events: dict[str, AlpacaDividend], *,
+                               retained: Callable[[date], dict[str, AlpacaDividend]] | None = None) -> None:
         self.check_actions(",".join(sorted(symbols)), prior, session, price_window=True)
         interval = ((prior + timedelta(days=1)).isoformat(), session.isoformat())
         if len({event.announcement_id for event in events.values()}) != len(events):
             raise PlanningRefused("PAPER_DIVIDEND_EVIDENCE_INCOMPLETE", "The dividend announcement IDs must be unique")
         processed = set()
+        known = {session: events}
         for row in self._cash_dividends[interval]:
             symbol = row["symbol"]
             if symbol not in symbols:
                 continue
-            event = events.get(symbol)
-            if event is None or symbol in processed or not processed_dividend_matches(row, event, session):
-                raise PlanningRefused("PAPER_DIVIDEND_EVIDENCE_INCOMPLETE", f"Unmatched processing-date dividend for {symbol}")
-            processed.add(symbol)
+            refused = PlanningRefused("PAPER_DIVIDEND_EVIDENCE_INCOMPLETE", f"Unmatched processing-date dividend for {symbol}")
+            try:
+                ex_date = date.fromisoformat(row["ex_date"])
+            except (KeyError, TypeError, ValueError):
+                raise refused from None
+            if ex_date not in known and ex_date < session and retained is not None:
+                known[ex_date] = retained(ex_date)
+            event = known.get(ex_date, {}).get(symbol)
+            key = (symbol, ex_date)
+            if event is None or key in processed or not processed_dividend_matches(row, event, ex_date):
+                raise refused
+            processed.add(key)
     def daily_rows(self, symbols: set[str], session: date, adjustment: str, close_time: datetime) -> dict[str, dict]:
         start = datetime.combine(session, time.min, MARKET_ZONE)
         cached = self._bars.setdefault((session, adjustment, close_time), {})

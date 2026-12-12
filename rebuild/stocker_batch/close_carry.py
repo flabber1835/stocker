@@ -17,8 +17,8 @@ from .paper_buy import filled_buy_matches
 from .paper_orders import fill_matches_session
 from .paper_sell import PaperExit, confirmed_remainder, exit_order_id, planned_order_key
 from .planning import (
-    ALPACA_CLOSE_SOURCE, VERSION, AdmissionIntent, CloseInput, DividendAmount, MarkedPosition, NetAssetValue,
-    PlanningRefused, PriorState, SecurityID, Session, ShadowCash, admission_notional, decimal_text, dividend_claims,
+    ALPACA_CLOSE_SOURCE, VERSION, AdmissionIntent, AlpacaDividend, CloseInput, DividendAmount, MarkedPosition, NetAssetValue,
+    PlanningRefused, PriorState, SecurityID, Session, ShadowCash, adjacent_sessions, admission_notional, decimal_text, dividend_claims,
     intended_admission, settle_dividend_cash, shadow_admission, shadow_cash_after_sales,
 )
 from .postgres import TABLE, alpaca_capture_id, captured_plan_matches
@@ -32,6 +32,30 @@ class SavedShadow(OpeningPlan):
     shadow_receivables: ShadowCash = Decimal(0)
     pending_dividends: dict[SecurityID, DividendAmount] = Field(default_factory=dict)
     holdings: dict[SecurityID, MarkedPosition]
+
+
+def saved_dividend_terms(connection, calendar, ex_date: date) -> dict[str, AlpacaDividend]:
+    if ex_date < calendar.first_session.date() or not calendar.is_session(ex_date):
+        return {}
+    _, target = adjacent_sessions(calendar, ex_date)
+    row = connection.execute(f"""
+        SELECT request_id, frozen_input, result FROM {TABLE} WHERE target_session = %s
+    """, (target,)).fetchone()
+    if row is None:
+        return {}
+    plan_id, frozen, saved = row
+    try:
+        capture = CloseInput.model_validate(frozen)
+        if (capture.snapshot.source != ALPACA_CLOSE_SOURCE or capture.snapshot.session != ex_date
+                or not capture.snapshot.corporate_actions):
+            return {}
+        if (alpaca_capture_id(frozen) != plan_id or saved.get("request_id") != plan_id
+                or saved.get("status") != "planned" or saved.get("planner_version") != VERSION
+                or "plan_digest" not in frozen or not captured_plan_matches(frozen, saved["plan"])):
+            raise ValueError("Dividend capture fingerprint differs")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise PlanningRefused("PAPER_DIVIDEND_HISTORY_INVALID", "Verify the saved dividend's ex-date capture") from None
+    return {event.security_id: event for event in capture.snapshot.corporate_actions if isinstance(event, AlpacaDividend)}
 
 
 def rank_cooldown(connection, session: date, calendar, opening_symbols: tuple[str, ...]) -> RankCooldown:
