@@ -543,6 +543,17 @@ blocked or partial outcome ends the retry sequence. Late or incomplete SIP
 bars can be retried before publication. A missed session that leaves a gap in
 the journal requires a deliberate backfill of the missing close.
 
+### First saved-plan PAPER buy
+
+An approved plan can contain one dollar-denominated buy with cent precision.
+The PAPER worker checks available cash and uses the same session approval,
+submission claim and original order lookup used for a planned sell. A full
+fill must belong to the approved New York trading date before it reconciles.
+A partial or uncertain buy remains in the execution journal and blocks
+continuation. This increment qualifies execution with a saved buy fixture.
+The held-position planner still needs an admissions slice and a corresponding
+shadow buy handoff before a buy can flow through consecutive closes.
+
 The units expect the checkout at `~/stocker-paper`, Python with the rebuild
 dependencies at `~/stocker-paper/.venv/bin/python`, and the dedicated PAPER
 bindings and database DSNs in `~/.config/stocker-paper/paper.env`. Keep the

@@ -1,4 +1,4 @@
-"""Recover one durable PAPER sell and classify scheduled job outcomes."""
+"""Recover one durable PAPER order and classify scheduled job outcomes."""
 
 from datetime import date
 from os import EX_TEMPFAIL
@@ -20,10 +20,10 @@ def retry_exit_code(result: dict, success: set[str]) -> int:
     return 1
 
 
-def recover_oldest_sell(connection, client, coordinator_dsn: str, through: date) -> dict | None:
+def recover_oldest_order(connection, client, coordinator_dsn: str, through: date) -> dict | None:
     row = connection.execute(f"""
         SELECT client_order_id, result->>'target_session', result->>'plan_approval_id'
-        FROM {INTENTS} WHERE result->>'status' = 'unknown' AND kind = 'paper_exit'
+        FROM {INTENTS} WHERE result->>'status' = 'unknown' AND kind IN ('paper_exit', 'paper_entry')
           AND result->>'target_session' <= %s
         ORDER BY result->>'target_session', client_order_id LIMIT 1
     """, (through.isoformat(),)).fetchone()

@@ -1,5 +1,6 @@
-"""Submit and reconcile the one-time $100 PAPER buy."""
+"""Submit and reconcile dollar-denominated PAPER buys."""
 
+from contextlib import nullcontext
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
@@ -8,9 +9,11 @@ from hashlib import sha256
 from pydantic import ValidationError
 
 from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked
-from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, finish, save_intent
+from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
+from .paper_coordination import CoordinationUnavailable, SubmissionClaims
 from .paper_orders import (
-    MarketOrder, TradingAccount, check_market_and_asset, existing_order, lookup_order,
+    TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
+    fill_matches_session, lookup_order,
     past_deadline, require_trading_enabled, run_paper_order,
 )
 from .planning import decimal_text
@@ -23,11 +26,12 @@ FILL_TOLERANCE = Decimal("0.01")
 
 class BuyOrder(MarketOrder):
     notional: FiniteDecimal
+    filled_at: str | None = None
 
 
-def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str) -> float:
+def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal) -> float:
     require_trading_enabled(account)
-    if account.cash < NOTIONAL:
+    if account.cash < notional:
         raise PaperReadBlocked("INSUFFICIENT_CASH")
     deadline = check_market_and_asset(client, session, symbol)
     if any(position.side == "short" or position.shares < 0 for position in client.positions()):
@@ -41,20 +45,94 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
     if raw_order is None:
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = BuyOrder.model_validate(raw_order)
+    notional = Decimal(pending["notional"])
     price = order.filled_avg_price
-    if not order.matches(pending, "buy") or order.notional != NOTIONAL:
+    approved = "plan_approval_id" in pending
+    if (not order.matches(pending, "buy") or order.notional != notional
+            or (approved and order.status == "rejected" and order.filled_qty > 0)):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if order.filled_qty and price is not None:
         realized = round(Fraction(order.filled_qty) * Fraction(price), 2)
-        if (realized > NOTIONAL + FILL_TOLERANCE
-                or (order.status == "filled" and realized < NOTIONAL - FILL_TOLERANCE)):
+        if (realized > notional + FILL_TOLERANCE
+                or (order.status == "filled" and realized < notional - FILL_TOLERANCE)
+                or (approved and order.status in TERMINAL_WITHOUT_FULL_FILL and realized >= notional)):
             return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
 
     result = order.evidence(pending)
     if order.status == "filled":
+        if approved:
+            if not fill_matches_session(order.filled_at, pending["target_session"]):
+                return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
+            result["filled_at"] = order.filled_at
         result["status"] = "reconciled"
         del result["reason"]
     return finish(connection, result) if result != pending else pending
+
+
+def settle(connection, client: PaperClient, pending: dict, *, submit: bool = False) -> dict:
+    order_id = pending["client_order_id"]
+    try:
+        if submit:
+            raw_order = client.request("/v2/orders", order={
+                "client_order_id": order_id, "symbol": pending["security_id"], "side": "buy",
+                "notional": pending["notional"], "type": "market", "time_in_force": "day",
+            })
+        else:
+            client.account()
+            raw_order = lookup_order(client, order_id)
+        return reconcile(connection, pending, raw_order)
+    except (PaperReadBlocked, ValidationError) as error:
+        reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
+        return {**pending, "reason": reason}
+
+
+def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
+                        *, bind_account: bool, submission_deadline: float | None) -> dict:
+    plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
+    notional = Decimal(intent["notional"])
+    blocked = {**intent, "status": "blocked"}
+    stored = connection.execute(f"""
+        SELECT client_order_id, security_id, notional, result FROM {INTENTS}
+        WHERE plan_request_id = %s AND kind = 'paper_entry'
+    """, (plan_id,)).fetchone()
+    if stored is not None:
+        pending = stored[3]
+        if (stored[:3] != (order_id, symbol, notional) or not isinstance(pending, dict)
+                or any(pending.get(key) != value for key, value in intent.items())):
+            return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
+        return settle(connection, client, pending) if pending["status"] == "unknown" else pending
+
+    if submission_deadline is not None and past_deadline(submission_deadline):
+        return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+    outstanding = outstanding_order_id(connection, order_id)
+    if outstanding is not None:
+        return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
+    try:
+        account = client.account(TradingAccount)
+        previous = existing_order(client, order_id)
+        if previous is not None:
+            return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "broker_order_id": str(previous.id)}
+        deadline = check_new_order(client, account, session, symbol, notional)
+    except (PaperReadBlocked, ValidationError) as error:
+        return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
+    if submission_deadline is not None:
+        deadline = min(deadline, submission_deadline)
+    if past_deadline(deadline):
+        return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+    with connection.transaction() if bind_account else nullcontext():
+        if bind_account:
+            connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+        pending = save_intent(connection, intent, shares=None, notional=notional, kind="paper_entry")
+    try:
+        owner = claims.claim(order_id)
+        if owner is None:
+            return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
+        if past_deadline(deadline):
+            claims.release_unsent(order_id, owner)
+            return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
+    except CoordinationUnavailable:
+        return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
+    return settle(connection, client, pending, submit=True)
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:
@@ -72,12 +150,7 @@ def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dic
             return {**blocked, "reason": "PAPER_BUY_ALREADY_JOURNALED"}
         if pending["status"] != "unknown":
             return pending
-        try:
-            client.account()
-            return reconcile(connection, pending, lookup_order(client, pending["client_order_id"]))
-        except (PaperReadBlocked, ValidationError) as error:
-            reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
-            return {**pending, "reason": reason}
+        return settle(connection, client, pending)
 
     used = connection.execute(f"""
         SELECT EXISTS (SELECT 1 FROM {PLANS})
@@ -93,7 +166,7 @@ def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dic
         if previous_order is not None:
             return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "client_order_id": order_id,
                     "broker_order_id": str(previous_order.id)}
-        deadline = check_new_order(client, account, session, symbol)
+        deadline = check_new_order(client, account, session, symbol, NOTIONAL)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**blocked, "reason": reason}
@@ -118,16 +191,7 @@ def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dic
     if past_deadline(deadline):
         return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
 
-    # A lost response must leave a durable UNKNOWN intent for lookup, not resubmission.
-    try:
-        raw_order = client.request("/v2/orders", order={
-            "client_order_id": order_id, "symbol": symbol, "side": "buy", "notional": decimal_text(NOTIONAL),
-            "type": "market", "time_in_force": "day",
-        })
-        return reconcile(connection, pending, raw_order)
-    except (PaperReadBlocked, ValidationError) as error:
-        reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
-        return {**pending, "reason": reason}
+    return settle(connection, client, pending, submit=True)
 
 
 def run_paper_buy(dsn: str, session: date, symbol: str) -> dict:

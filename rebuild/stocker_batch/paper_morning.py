@@ -8,7 +8,7 @@ from .alpaca_paper import PaperClient
 from .execution import PAPER_INITIALIZED_SQL
 from .paper_open import execute_approved, load_plan
 from .paper_orders import MARKET_ZONE, past_deadline, run_paper_session
-from .paper_recovery import recover_oldest_sell
+from .paper_recovery import recover_oldest_order
 from .planning import ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, closing_calendar
 from .postgres import TABLE, alpaca_capture_id
 
@@ -25,7 +25,7 @@ def open_morning(connection, client: PaperClient, coordinator_dsn: str, session:
     initialized, = connection.execute(f"SELECT {PAPER_INITIALIZED_SQL}").fetchone()
     if not initialized:
         return {**blocked, "reason": "PAPER_JOURNAL_NOT_INITIALIZED"}
-    recovered = recover_oldest_sell(connection, client, coordinator_dsn, previous)
+    recovered = recover_oldest_order(connection, client, coordinator_dsn, previous)
     if recovered is not None and recovered["status"] != "reconciled":
         return recovered
     row = connection.execute(f"SELECT request_id, frozen_input FROM {TABLE} WHERE target_session = %s", (session,)).fetchone()
@@ -47,7 +47,7 @@ def open_morning(connection, client: PaperClient, coordinator_dsn: str, session:
         with coordination.connect(coordinator_dsn) as coordinator:
             approval = coordination.find_session_approval(coordinator, client.account_id, session)
             if approval is None:
-                if selected.plan.exits and past_deadline(deadline):
+                if (selected.plan.exits or selected.plan.buys) and past_deadline(deadline):
                     return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
                 approval_id = coordination.approve(coordinator, selected.saved, client.account_id, session)
                 if approval_id is None:

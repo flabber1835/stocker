@@ -687,6 +687,71 @@ def approve_held_plan(saved, monkeypatch, capsys, *, code=0):
     return json.loads(capsys.readouterr().out)
 
 
+@pytest.mark.parametrize("case", ["insufficient_cash", "partial", "lost_response"])
+def test_paper_open_runs_one_approved_fractional_buy(paper_db, paper_coordinator, paper_cli, tmp_path, monkeypatch,
+                                                     capsys, case):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys, no_trade=True)
+    saved["plan"]["buys"] = {"SPY": "125.25"}
+    with psycopg.connect(paper_db) as connection:
+        connection.execute("UPDATE stocker_rebuild.close_runs SET result = %s WHERE request_id = %s",
+                           (json.dumps(saved), saved["request_id"]))
+    approval = approve_held_plan(saved, monkeypatch, capsys)
+    assert approval["buys"] == {"SPY": "125.25"}
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval["plan_approval_id"]])
+
+    account = {**TRADING_ACCOUNT, "cash": "125.24"} if case == "insufficient_cash" else TRADING_ACCOUNT
+    checks = Mock(side_effect=[response(account), order_not_found(), response(CLOCK), response(ASSET), response([]), response([])])
+    accepted = {}
+
+    def broker(request, *, timeout):
+        if request.get_method() != "POST":
+            return checks()
+        assert not accepted
+        order = json.loads(request.data)
+        assert (order["side"], order["symbol"], order["notional"]) == ("buy", "SPY", "125.25")
+        with psycopg.connect(paper_coordinator) as connection:
+            assert connection.execute("SELECT approval_id FROM stocker_rebuild.paper_submission_claims").fetchall() == [
+                (approval["plan_approval_id"],),
+            ]
+        accepted.update(order, id=ORDER["id"], filled_avg_price="501.00", filled_at=CLOCK["timestamp"])
+        if case == "partial":
+            accepted.update(status="canceled", filled_qty="0.1", filled_at=None)
+            return response(accepted)
+        accepted.update(status="filled", filled_qty="0.25")
+        raise SystemExit(74)
+
+    paper_cli.side_effect = broker
+    if case == "lost_response":
+        with pytest.raises(SystemExit, match="74"):
+            main()
+        assert sum(call.args[0].get_method() == "POST" for call in paper_cli.call_args_list) == 1
+        assert read_intents(paper_db)[0][0]["status"] == "unknown"
+        paper_cli.reset_mock(side_effect=True)
+        paper_cli.side_effect = [response(account), response(accepted)]
+        assert main() == 0
+        result = json.loads(capsys.readouterr().out)
+        assert (result["status"], result["client_order_id"], result["filled_shares"]) == (
+            "reconciled", accepted["client_order_id"], "0.25",
+        )
+        assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+    else:
+        assert main() == 1
+        result = json.loads(capsys.readouterr().out)
+        if case == "insufficient_cash":
+            assert result["reason"] == "INSUFFICIENT_CASH"
+            assert read_intents(paper_db) == []
+            assert not accepted
+            return
+        assert (result["status"], result["filled_shares"]) == ("partial", "0.1")
+
+    assert read_intents(paper_db) == [(result,)]
+    paper_cli.reset_mock(side_effect=True)
+    paper_cli.side_effect = AssertionError("A settled PAPER buy reread the broker")
+    assert main() == int(case == "partial")
+    assert json.loads(capsys.readouterr().out) == result
+    paper_cli.assert_not_called()
+
+
 @pytest.mark.parametrize("crash", [False, True], ids=["full-exit", "crash-recovery"])
 def test_paper_open_executes_the_committed_plan_once(paper_db, paper_coordinator, make_paper_db, paper_cli,
                                                      tmp_path, monkeypatch, capsys, crash):

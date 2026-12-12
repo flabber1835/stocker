@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from .alpaca_paper import PaperClient, PaperReadBlocked
-from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, save_intent
+from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, outstanding_order_id, save_intent
 from .paper_coordination import CoordinationUnavailable, SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
@@ -111,13 +111,9 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     order_id = exit_order_id(plan.broker_key, resume_after)
     if plan.submission_deadline is not None and past_deadline(plan.submission_deadline):
         return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-    outstanding = connection.execute(f"""
-        SELECT client_order_id FROM {INTENTS}
-        WHERE result->>'status' = 'unknown' AND client_order_id <> %s
-        ORDER BY result->>'target_session', client_order_id LIMIT 1
-    """, (order_id,)).fetchone()
+    outstanding = outstanding_order_id(connection, order_id)
     if outstanding is not None:
-        return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding[0]}
+        return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
         account = client.account(TradingAccount)
         require_trading_enabled(account)
