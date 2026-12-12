@@ -9,7 +9,7 @@ from pathlib import Path
 import psycopg
 
 from . import execution, simulator
-from .postgres import initialize, record_unavailable_snapshot, run_close
+from .postgres import block, initialize, record_unavailable_snapshot, request_id, run_close
 
 
 def main() -> int:
@@ -23,7 +23,9 @@ def main() -> int:
     alpaca_close.add_argument("session", type=date.fromisoformat)
     alpaca_close.add_argument("prior_state", type=Path, nargs="?", help="Seed a starting state from a file")
     alpaca_close.add_argument("--paper", action="store_true", help="Use the isolated PAPER journal and approvals")
-    alpaca_close.add_argument("--admission", metavar="SYMBOL", help="Select one eligible admission for this PAPER close")
+    admission = alpaca_close.add_mutually_exclusive_group()
+    admission.add_argument("--admission", metavar="SYMBOL", help="Select one eligible admission for this PAPER close")
+    admission.add_argument("--ranking", type=Path, metavar="PATH", help="Select a PAPER admission from a frozen V5 ranking")
     morning = commands.add_parser("simulate-open", help="Execute a saved order in the simulator")
     morning.add_argument("session", type=date.fromisoformat)
     commands.add_parser("observe-paper", help="Read the bound Alpaca PAPER account once")
@@ -136,8 +138,15 @@ def main() -> int:
             if capture:
                 from .alpaca_close import run_alpaca_close
 
-                result = run_alpaca_close(connection, args.session, raw, paper_coordinator_dsn=coordinator,
-                                          admission_candidate=args.admission)
+                try:
+                    ranking = args.ranking.read_bytes() if args.ranking is not None else None
+                except OSError:
+                    key = request_id(args.session.isoformat().encode() + b"\0" + os.fsencode(args.ranking.absolute()),
+                                     namespace=b"paper-unavailable-ranking\0")
+                    result = block(connection, key, "PAPER_RANKING_UNAVAILABLE", "Read the frozen V5 ranking file")
+                else:
+                    result = run_alpaca_close(connection, args.session, raw, paper_coordinator_dsn=coordinator,
+                                              admission_candidate=args.admission, raw_ranking=ranking)
             else:
                 result = run_close(connection, raw)
     print(json.dumps(result, sort_keys=True))

@@ -13,8 +13,8 @@ from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_openi
 from .paper_buy import execute_planned_buy
 from .paper_orders import run_paper_session, valid_paper_symbol
 from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_order_key
-from .planning import decimal_text
-from .postgres import TABLE as PLANS
+from .planning import ALPACA_CLOSE_SOURCE, CloseInput, decimal_text
+from .postgres import TABLE as PLANS, alpaca_capture_id, captured_plan_matches
 
 PAPER_PLAN_VERSION = "held-close-v2"
 
@@ -26,15 +26,16 @@ class QualificationPlan:
     bind_account: bool
 
 
-def load_plan(connection, client: PaperClient, session: date, plan_id: str) -> QualificationPlan | dict:
+def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
+              alpaca_close_session: date | None = None) -> QualificationPlan | dict:
     blocked = {"target_session": session.isoformat(), "plan_request_id": plan_id, "status": "blocked"}
     row = connection.execute(f"""
-        SELECT target_session, result, (SELECT account_id FROM {PAPER_ACCOUNT})
+        SELECT target_session, result, frozen_input, (SELECT account_id FROM {PAPER_ACCOUNT})
         FROM {PLANS} WHERE request_id = %s
     """, (plan_id,)).fetchone()
     if row is None:
         return {**blocked, "reason": "NO_SAVED_PLAN"}
-    target, saved, account_id = row
+    target, saved, frozen, account_id = row
     if (not isinstance(saved, dict) or saved.get("status") != "planned"
             or saved.get("request_id") != plan_id or saved.get("planner_version") != PAPER_PLAN_VERSION):
         return {**blocked, "reason": "INVALID_SAVED_PLAN"}
@@ -44,6 +45,22 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str) -> Q
         return {**blocked, "reason": "INVALID_SAVED_PLAN"}
     if target != session or plan.target_session != session:
         return {**blocked, "reason": "PLAN_SESSION_MISMATCH"}
+    if alpaca_close_session is not None:
+        try:
+            capture = CloseInput.model_validate(frozen)
+        except ValueError:
+            return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
+        if capture.snapshot.source != ALPACA_CLOSE_SOURCE or capture.snapshot.session != alpaca_close_session:
+            return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
+        candidate = capture.admission_candidate
+        if plan.buys.keys() != ({candidate} if candidate is not None else set()):
+            return {**blocked, "reason": "PAPER_ADMISSION_CAPTURE_MISMATCH"}
+    pinned = isinstance(frozen, dict) and ("plan_digest" in frozen or "ranking" in frozen)
+    if alpaca_close_session is not None or pinned:
+        if alpaca_capture_id(frozen) != plan_id:
+            return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
+        if not captured_plan_matches(frozen, saved["plan"]):
+            return {**blocked, "reason": "PAPER_CAPTURE_PLAN_MISMATCH"}
     if account_id is not None and account_id != client.account_id:
         return {**blocked, "reason": "PAPER_JOURNAL_ACCOUNT_MISMATCH"}
     if plan.buys.keys() & plan.exits.keys():

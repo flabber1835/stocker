@@ -64,6 +64,12 @@ def alpaca_capture_id(payload: dict) -> str:
     return request_id(canonical_json(payload), namespace=b"alpaca-close-capture\0")
 
 
+def captured_plan_matches(payload: dict, plan: dict) -> bool:
+    if "plan_digest" not in payload:
+        return "ranking" not in payload
+    return payload["plan_digest"] == hashlib.sha256(canonical_json(plan)).hexdigest()
+
+
 def load_result(connection, key: str) -> dict | None:
     row = connection.execute(
         f"SELECT result FROM {TABLE} WHERE request_id = %s", (key,),
@@ -146,10 +152,12 @@ def load_rejected_capture(connection, selection_id: str) -> dict | None:
     return row[0] if row else None
 
 
-def publish_close(connection, key: str, inputs: CloseInput, payload: dict, session, *, selection_id: str | None = None) -> dict:
+def publish_close(connection, key: str | None, inputs: CloseInput, payload: dict, session, *,
+                  selection_id: str | None = None, pin_plan: bool = False) -> dict:
     try:
         plan = plan_close(inputs, target_session=session)
     except PlanningRefused as error:
+        key = key or alpaca_capture_id(payload)
         result = block(connection, key, error.reason, str(error))
         if selection_id is not None:
             connection.execute(f"""
@@ -157,6 +165,9 @@ def publish_close(connection, key: str, inputs: CloseInput, payload: dict, sessi
             """, (selection_id, key, Jsonb(payload)))
         return result
 
+    if pin_plan:
+        payload = {**payload, "plan_digest": hashlib.sha256(canonical_json(plan)).hexdigest()}
+    key = key or alpaca_capture_id(payload)
     result = {"status": "planned", "request_id": key, "planner_version": VERSION, "plan": plan}
     saved = save_result(connection, key, result, target=session, payload=payload)
     return saved if saved is not None else session_conflict(connection, key, session)

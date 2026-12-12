@@ -602,7 +602,20 @@ shadow purchase at the raw open using V5 whole-share sizing and the modeled
 The following close advances that age normally. An unresolved, partial or
 wrong-session fill blocks the handoff. An opening price that cannot fund one
 modeled share also blocks this slice. Candidate selection and ranking remain
-separate strategy work.
+separate from execution.
+
+Use `plan-alpaca-close --paper YYYY-MM-DD --ranking PATH` to select from a
+supplied `stocker.v5-ranking/1` snapshot after a no-trade opening or with a
+starting state. The snapshot must cover the closing session and the preceding
+four XNYS sessions. It includes the certified signals plus the issuer and raw
+close of each settled holding. The job verifies the holding and selected
+candidate prices against SIP and publishes at most one admission. An exit, a
+full book, or no eligible and affordable candidate leaves the plan without a
+buy. The published capture binds the supplied ranking and the exact order
+plan before PAPER approval.
+Reruns reuse that decision before ranking or market-data acquisition.
+Producing the certified ranking inputs and attaching them to the host timer
+are separate steps.
 
 ### Saved-plan PAPER order batches
 

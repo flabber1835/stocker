@@ -92,6 +92,11 @@ def admission_notional(intended: Decimal, cash: Decimal) -> Decimal:
         return min(intended, cash).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
 
 
+def stop_triggered(signal: Decimal, peak: Decimal) -> bool:
+    # The legacy kernel compares decimal strings after float ingestion.
+    return Decimal(str(float(signal))) <= Decimal(str(float(peak))) * STOP_FRACTION
+
+
 def shadow_admission(cash: Decimal, intended: Decimal, raw_open: Decimal, signal_close: Decimal) -> AdmissionFill | None:
     with localcontext() as context:
         context.prec = 64
@@ -149,11 +154,15 @@ class CloseInput(Contract):
     opening_exits: dict[SecurityID, Positive] = Field(default_factory=dict)
     admission_candidate: SecurityID | None = None
     opening_buy: OpeningBuy | None = None
+    ranking: Annotated[str, Field(strict=True, min_length=1)] | None = None
+    plan_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
 
     @model_validator(mode="after")
     def check_exit_format(self):
         if self.opening_exit is not None and self.opening_exits:
             raise ValueError("Use one opening exit representation")
+        if (self.ranking is not None or self.plan_digest is not None) and self.snapshot.source != ALPACA_CLOSE_SOURCE:
+            raise ValueError("This capture metadata requires an Alpaca snapshot")
         return self
 
     def opening_prices(self) -> dict[str, Decimal]:
@@ -265,8 +274,7 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None) -> dic
                 "peak_signal_close": decimal_text(peak),
                 "sessions_held": age,
             }
-            # The legacy kernel compares decimal strings after float ingestion.
-            if Decimal(str(float(signal))) <= Decimal(str(float(peak))) * STOP_FRACTION:
+            if stop_triggered(signal, peak):
                 exits[security] = decimal_text(holding.shares)
             elif not holding.review_completed and age >= REVIEW_AGE:
                 raise PlanningRefused("UNSUPPORTED_REVIEW", f"Rank review is due for {security}")
