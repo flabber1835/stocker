@@ -1,5 +1,6 @@
 """Advance one settled shadow book using a frozen closing snapshot."""
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_DOWN, localcontext
 from typing import Annotated, Literal
@@ -15,6 +16,10 @@ REVIEW_AGE = 119
 STRESS_BOUNDARY = Decimal("0.90")
 WEIGHT_UNIT = Decimal("0.000000000001")
 SHADOW_SALE_FACTOR = Decimal("0.999")  # The canonical 10 basis point sale cost.
+SHADOW_ENTRY_FACTOR = Decimal("1.001")
+ADMISSION_RESERVE = Decimal("0.001")
+ADMISSION_CASH_EPSILON = Decimal("0.000000000001")
+V5_SLOTS = 20
 
 
 def decimal_text(value: Decimal) -> str:
@@ -63,6 +68,32 @@ class MarkedPosition(Contract):
 
 class Position(MarkedPosition):
     review_completed: Annotated[bool, Field(strict=True)]
+
+
+@dataclass(frozen=True)
+class AdmissionFill:
+    cash: Decimal
+    position: Position
+
+
+def intended_admission(nav: Decimal, cash: Decimal, raw_close: Decimal) -> Decimal | None:
+    with localcontext() as context:
+        context.prec = 64
+        if cash - nav * ADMISSION_RESERVE <= ADMISSION_CASH_EPSILON or cash + ADMISSION_CASH_EPSILON < raw_close * SHADOW_ENTRY_FACTOR:
+            return None
+        return nav / V5_SLOTS
+
+
+def shadow_admission(cash: Decimal, intended: Decimal, raw_open: Decimal, signal_close: Decimal) -> AdmissionFill | None:
+    with localcontext() as context:
+        context.prec = 64
+        unit_cost = raw_open * SHADOW_ENTRY_FACTOR
+        shares = min(intended, cash) // unit_cost
+        if shares == 0:
+            return None
+        position = Position(shares=decimal_text(shares), peak_signal_close=decimal_text(signal_close),
+                            sessions_held=0, review_completed=False)
+        return AdmissionFill(cash - shares * unit_cost, position)
 
 
 class ClosingPrice(Contract):
