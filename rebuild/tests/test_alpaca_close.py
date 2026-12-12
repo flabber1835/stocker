@@ -1369,6 +1369,129 @@ def test_scheduled_open_blocks_fresh_orders_at_the_cutoff(paper_capture, monkeyp
         assert connection.execute("SELECT count(*) FROM stocker_rebuild.open_intents").fetchone() == (0,)
 
 
+def test_automatic_paper_cycle_recovers_a_buy_then_completes_a_no_trade_session(paper_capture, monkeypatch, capsys):
+    dsn, path, prior, responses, market, _, account = paper_capture
+    prior.update(cash="99900", peak_nav="100000",
+                 positions={"QQQ": {**prior["positions"]["QQQ"], "shares": "1", "peak_signal_close": "100"}})
+    path.write_text(json.dumps(prior))
+
+    def quote(session, *, dia=None):
+        for adjustment in ("raw", "split"):
+            bars = {"QQQ": [{"t": f"{session}T05:00:00Z", "c": 100, "v": 1000000}]}
+            if dia is not None:
+                bars["DIA"] = [{"t": f"{session}T05:00:00Z", "c": dia, "o": 50, "v": 1000000}]
+            responses[adjustment]["bars"] = bars
+
+    quote(SESSION)
+    command(monkeypatch, capsys, path, paper=True)
+    scope_market_bars(market)
+    directory = path.with_name("pilot-windows")
+    directory.mkdir()
+    monkeypatch.setenv("STOCKER_PAPER_RANKING_DIR", str(directory))
+    monkeypatch.setenv("STOCKER_PAPER_REFRESH_WINDOWS", "1")
+    calendar = planning.closing_calendar(date.fromisoformat(TARGET))
+    days = list(calendar.sessions_window(TARGET, -127).strftime("%Y-%m-%d"))
+    prices = [50 + i // 3 + i % 2 for i in range(len(days))]
+    seed = {
+        "schema": "stocker.paper-price-window/1", "session": TARGET,
+        "seed": {"formation_started": True, "orders": [
+            {"session": day, "order": []} for day in days[-5:-1]
+        ]},
+        "securities": {
+            "Q": {"ticker": "QQQ", "issuer_id": "I-Q", "category": "ETF", "first_session": days[0],
+                  "bars": [{"session": TARGET, "raw_close": "100", "signal_close": 100, "volume": 1000000}]},
+            "D": {"ticker": "DIA", "issuer_id": "I-D", "category": "Domestic Common Stock", "first_session": days[0],
+                  "bars": [{"session": day, "raw_close": str(price), "signal_close": price, "volume": 1000000}
+                           for day, price in zip(days, prices, strict=True)]},
+        },
+    }
+    (directory / f"{TARGET}.json").write_text(json.dumps(seed))
+
+    buy_day = "2026-12-01"
+    no_trade_day = "2026-12-02"
+    accepted = {}
+    preflight = {
+        "/v2/account": {"id": account, "currency": "USD", "cash": "99900",
+                        "trading_blocked": False, "account_blocked": False},
+        "/v2/clock": {"timestamp": f"{buy_day}T09:31:00-05:00", "is_open": True, "next_close": f"{buy_day}T16:00:00-05:00"},
+        "/v2/assets/DIA": {"symbol": "DIA", "class": "us_equity", "status": "active", "tradable": True, "fractionable": True},
+        "/v2/orders?status=open&limit=500": [],
+        "/v2/positions": [],
+    }
+
+    def respond(endpoint, *, order=None, allow_missing=False):
+        if order is not None:
+            assert not accepted, "The recovered order was submitted twice"
+            assert (endpoint, order["symbol"], order["side"], order["notional"]) == ("/v2/orders", "DIA", "buy", "5000")
+            accepted.update(order, id="ea6c93df-d8f5-48f6-8388-b28b563ced18", status="partially_filled",
+                            filled_qty="20", filled_avg_price="50")
+            raise SystemExit(74)
+        if endpoint.startswith("/v2/orders:by_client_order_id?"):
+            assert allow_missing
+            if accepted:
+                assert endpoint.endswith(accepted["client_order_id"])
+            return accepted or None
+        return preflight[endpoint]
+
+    broker = Mock(side_effect=respond)
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+
+    def morning(day):
+        now = datetime.fromisoformat(f"{day}T14:31:00Z")
+        monkeypatch.setattr(paper_morning, "utcnow", lambda: now)
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+
+    def evening(day):
+        now = datetime.fromisoformat(f"{day}T21:16:00Z")
+        monkeypatch.setattr(paper_evening, "utcnow", lambda: now)
+        monkeypatch.setattr(alpaca_close, "utcnow", lambda: now)
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-evening"])
+
+    morning(TARGET)
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_trade"
+    evening(TARGET)
+    quote(TARGET, dia=prices[-1])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["plan"]["buys"] == {"DIA": "5000"}
+    assert market.open.call_count == 8
+
+    morning(buy_day)
+    with pytest.raises(SystemExit, match="74"):
+        main()
+    quote(buy_day, dia=50)
+    evening(buy_day)
+    assert main() == EX_TEMPFAIL
+    pending = json.loads(capsys.readouterr().out)
+    assert pending["client_order_id"] == accepted["client_order_id"] and pending["filled_shares"] == "20"
+    assert market.open.call_count == 8
+    assert not (directory / f"{buy_day}.json").exists()
+    assert {day for day, _, _ in published(dsn)} == {TARGET, buy_day}
+
+    accepted.update(status="filled", filled_qty="100", filled_at=f"{buy_day}T14:32:00Z")
+    assert main() == 0
+    after_fill = json.loads(capsys.readouterr().out)
+    assert after_fill["plan"]["holdings"]["DIA"]["shares"] == "99"
+    assert after_fill["plan"]["shadow_cash"] == "94945.05" and after_fill["plan"].get("buys", {}) == {}
+    assert price_requests(market, 8) == [("raw", "DIA,QQQ"), ("split", "DIA,QQQ")]
+    assert market.open.call_count == 12
+    broker_calls = broker.call_count
+    assert main() == 0 and json.loads(capsys.readouterr().out) == after_fill
+    assert broker.call_count == broker_calls and market.open.call_count == 12
+
+    morning(no_trade_day)
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_trade"
+    evening(no_trade_day)
+    quote(no_trade_day, dia=52)
+    assert main() == 0
+    after_no_trade = json.loads(capsys.readouterr().out)
+    assert after_no_trade["plan"]["holdings"]["DIA"] == {"shares": "99", "peak_signal_close": "52", "sessions_held": 1}
+    assert after_no_trade["plan"]["shadow_cash"] == "94945.05"
+    assert market.open.call_count == 16
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+
+
 def test_scheduled_open_cannot_approve_a_simulator_capture(capture, monkeypatch, capsys):
     dsn, path, prior, _, _ = capture
     run(dsn, "init-db")

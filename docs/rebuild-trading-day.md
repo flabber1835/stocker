@@ -675,6 +675,15 @@ reconciliation and reuses its SIP responses for the close's quote checks.
 Seed the first ranked close with a dated file before enabling refresh.
 The inherited universe must represent the intended paper strategy.
 
+For an unattended PAPER pilot, prepare the dedicated journal, coordinator
+and first dated window on the timer host. Confirm the account with
+`observe-paper`, then track the published close ID, next morning's client
+order IDs or no-trade result, and the following shadow balances across
+successive exchange sessions. The scheduled-cycle regression uses simulated
+market data and broker responses to cover a crash after buy submission,
+an unresolved partial fill, reconciliation by the original client order ID,
+and the subsequent no-trade session.
+
 ### Saved-plan PAPER order batches
 
 Execute approved sells in symbol order, followed by approved buys in symbol
