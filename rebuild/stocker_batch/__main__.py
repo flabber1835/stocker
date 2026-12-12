@@ -35,6 +35,10 @@ def main() -> int:
     prepare.add_argument("directory", type=Path)
     prepare.add_argument("--cash-usd", help="Seed an empty shadow book with this cash allocation")
     prepare.add_argument("--formation-started", action="store_true", help="Carry formation known to precede the retained windows")
+    prepare.add_argument("--portfolio-initialized", action="store_true", default=None,
+                         help="The starting-book file describes a portfolio that has already filled an entry")
+    formation = commands.add_parser("plan-initial-formation", help="Model the first Wealth Core formation cohort offline")
+    formation.add_argument("package", type=Path)
     launch = commands.add_parser("bootstrap-paper", help="Verify a prepared PAPER book and publish its first close")
     launch.add_argument("package", type=Path)
     launch.add_argument("directory", type=Path)
@@ -94,7 +98,8 @@ def main() -> int:
 
         try:
             prepared = prepare_bootstrap(args.session, args.starting_state, args.directory,
-                                         formation_started=args.formation_started, cash_usd=args.cash_usd)
+                                         formation_started=args.formation_started, cash_usd=args.cash_usd,
+                                         portfolio_initialized=args.portfolio_initialized)
         except PlanningRefused as error:
             print(json.dumps({"status": "blocked", "reason": error.reason, "detail": str(error)}), file=sys.stderr)
             return 1
@@ -102,6 +107,22 @@ def main() -> int:
             print(json.dumps({"status": "blocked", "reason": "PAPER_BOOTSTRAP_INVALID"}), file=sys.stderr)
             return 1
         print(canonical_json(prepared.model_dump(mode="json", by_alias=True)).decode())
+        return 0
+    if args.command == "plan-initial-formation":
+        from .formation import plan_initial_formation
+        from .paper_bootstrap import PaperBootstrap
+        from .planning import PlanningRefused
+
+        try:
+            prepared = PaperBootstrap.model_validate(json.loads(args.package.read_bytes(), object_pairs_hook=unique_keys))
+            result = plan_initial_formation(prepared)
+        except PlanningRefused as error:
+            print(json.dumps({"status": "blocked", "reason": error.reason, "detail": str(error)}), file=sys.stderr)
+            return 1
+        except (OSError, ValueError, RecursionError):
+            print(json.dumps({"status": "blocked", "reason": "PAPER_BOOTSTRAP_INVALID"}), file=sys.stderr)
+            return 1
+        print(canonical_json(result).decode())
         return 0
     if args.command == "update-paper-prices":
         from .alpaca_close import utcnow

@@ -1,4 +1,4 @@
-"""Select one V5 admission from an already certified Median-5 cross-section."""
+"""Select V5 admissions from an already certified Median-5 cross-section."""
 
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -91,11 +91,20 @@ class FrozenRanking(FrozenInput):
 
 
 @dataclass(frozen=True)
-class Selection:
+class RankedOrders:
     durable_order: tuple[str, ...]
     fresh_order: tuple[str, ...]
     rejected: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class Selection(RankedOrders):
     selected: str | None
+
+
+@dataclass(frozen=True)
+class CohortSelection(RankedOrders):
+    selected: tuple[str, ...]
 
 
 def durable_leadership(securities: dict[str, RankedSecurity]) -> tuple[str, ...]:
@@ -107,17 +116,25 @@ def durable_leadership(securities: dict[str, RankedSecurity]) -> tuple[str, ...]
 
 def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bool] | None = None,
                      sold_tickers: Collection[str] = (), cooling_ids: Collection[str] = (), admit: bool = True) -> Selection:
+    decision = select_candidates(frame, limit=1 if admit else 0, affordable=affordable,
+                                 sold_tickers=sold_tickers, cooling_ids=cooling_ids)
+    return Selection(decision.durable_order, decision.fresh_order, decision.rejected, next(iter(decision.selected), None))
+
+
+def select_candidates(frame: FrozenRanking, *, limit: int, affordable: Callable[[Decimal], bool] | None = None,
+                      sold_tickers: Collection[str] = (), cooling_ids: Collection[str] = ()) -> CohortSelection:
     durable = durable_leadership(frame.securities)
-    if not admit:
-        return Selection(durable, (), (), None)
+    if limit <= 0:
+        return CohortSelection(durable, (), (), ())
     history = (*[day.order for day in frame.previous], durable)
     positions = [{sid: index for index, sid in enumerate(order)} for order in history]
     front = sorted(durable[:3], key=lambda sid: median([p.get(sid, len(p) + 1000) for p in positions]))
     fresh = tuple(sid for sid in (*front, *durable[3:]) if frame.securities[sid].signals.recent >= 0)
     if not frame.formation_started and len(durable) < MINIMUM_LEADERS:
-        return Selection(durable, fresh, (), None)
+        return CohortSelection(durable, fresh, (), ())
 
     held_issuers = set(frame.held_issuers.values())
+    selected = []
     rejected = []
     for sid in fresh:
         row = frame.securities[sid]
@@ -130,6 +147,10 @@ def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bo
         elif affordable is not None and not affordable(row.raw_close):
             reason = "REJECT_INSUFFICIENT_CASH"
         else:
-            return Selection(durable, fresh, tuple(rejected), sid)
+            selected.append(sid)
+            held_issuers.add(row.issuer_id)
+            if len(selected) == limit:
+                break
+            continue
         rejected.append((sid, reason))
-    return Selection(durable, fresh, tuple(rejected), None)
+    return CohortSelection(durable, fresh, tuple(rejected), tuple(selected))

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from .planning import Contract, PlanningRefused, PriorState, adjacent_sessions, closing_calendar, require_settled
 from .postgres import unique_keys
@@ -17,6 +17,7 @@ class PaperBootstrap(Contract):
     schema_id: Literal["stocker.paper-bootstrap/1"] = Field(alias="schema")
     prior: PriorState
     window: ScheduledWindow
+    portfolio_initialized: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def bootstrap_ranking(settings: PaperBootstrap) -> FrozenRanking:
@@ -28,11 +29,16 @@ def bootstrap_ranking(settings: PaperBootstrap) -> FrozenRanking:
 
 
 def prepare_bootstrap(session: date, starting_state: Path | None, directory: Path, *,
-                      formation_started: bool = False, cash_usd: str | None = None) -> PaperBootstrap:
+                      formation_started: bool = False, cash_usd: str | None = None,
+                      portfolio_initialized: bool | None = None) -> PaperBootstrap:
     calendar = closing_calendar(session)
     previous, _ = adjacent_sessions(calendar, session)
     if (starting_state is None) == (cash_usd is None):
         raise PlanningRefused("PAPER_BOOTSTRAP_PRIOR_INVALID", "Supply either a starting-book file or a cash amount")
+    if cash_usd is not None:
+        if portfolio_initialized:
+            raise PlanningRefused("PAPER_BOOTSTRAP_PRIOR_INVALID", "Use a starting-book file for an initialized portfolio")
+        portfolio_initialized = False
     try:
         if starting_state is not None:
             prior = PriorState.model_validate(json.loads(starting_state.read_bytes(), object_pairs_hook=unique_keys))
@@ -56,4 +62,5 @@ def prepare_bootstrap(session: date, starting_state: Path | None, directory: Pat
         raise PlanningRefused("PAPER_BOOTSTRAP_SEED_CONFLICT", "The existing seed differs from the retained price replay")
     current = current.model_copy(update={"seed": seed})
     compile_scheduled_ranking(current, None, set(prior.positions), calendar)
-    return PaperBootstrap(schema="stocker.paper-bootstrap/1", prior=prior, window=current)
+    return PaperBootstrap(schema="stocker.paper-bootstrap/1", prior=prior, window=current,
+                          portfolio_initialized=portfolio_initialized)

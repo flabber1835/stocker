@@ -492,6 +492,17 @@ For an empty account, use `prepare-paper-bootstrap YYYY-MM-DD PRICE_DIRECTORY
 --cash-usd 125000` with the intended cash allocation in place of a starting
 book file.
 
+Use `plan-initial-formation BOOTSTRAP.json` to replay a cash-only decision
+offline. A package prepared with `--cash-usd` can admit up to 20 names.
+For a previously formed book that returned to cash, prepare the package
+with `PRIOR.json --portfolio-initialized` to apply the one-admission limit.
+The portfolio flag records whether the book has ever filled an entry.
+The rank-history flag `--formation-started` still governs population readiness.
+A package missing the portfolio flag must be prepared again for this replay.
+Each intent binds one twentieth of the same closing NAV. Cash and whole-share
+sizing are applied at the next modeled opening. This file is simulation output
+and carries no PAPER approval.
+
 Run `bootstrap-paper BOOTSTRAP.json PRICE_DIRECTORY` with the dedicated
 PAPER journal and coordinator after the SIP delay and before the package's
 target opening. The package's shadow positions must match the broker's
