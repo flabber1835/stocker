@@ -1,0 +1,64 @@
+{
+  "cooldown": {
+    "durable_order": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "fresh_order": [
+      "A",
+      "C",
+      "D"
+    ],
+    "rejected": [
+      [
+        "A",
+        "ISSUER_CONFLICT"
+      ],
+      [
+        "C",
+        "REJECT_SECURITY_COOLDOWN"
+      ]
+    ],
+    "selected": "D"
+  },
+  "fixture_sha256": "72e5044633711d6006d494a63dc111f0dc9323289496306ed92f2218c78619ba",
+  "history": {
+    "durable_order": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "fresh_order": [
+      "C",
+      "A",
+      "D"
+    ],
+    "rejected": [],
+    "selected": "C"
+  },
+  "issuer": {
+    "durable_order": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "fresh_order": [
+      "A",
+      "C",
+      "D"
+    ],
+    "rejected": [
+      [
+        "A",
+        "ISSUER_CONFLICT"
+      ]
+    ],
+    "selected": "C"
+  },
+  "reference_case": "tests/median5/test_components.py::test_rank_history_precedes_freshness_and_vacancy",
+  "reference_commit": "1b965da16d7e4b2b40288bfec0593ab741c7b21b"
+}

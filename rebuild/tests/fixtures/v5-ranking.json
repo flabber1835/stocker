@@ -1,0 +1,20 @@
+{
+  "schema": "stocker.v5-ranking/1",
+  "session": "2026-11-27",
+  "formation_started": true,
+  "previous": [
+    {"session": "2026-11-20", "order": ["A", "B", "C", "D"]},
+    {"session": "2026-11-23", "order": ["A", "B", "C", "D"]},
+    {"session": "2026-11-24", "order": ["A", "B", "C", "D"]},
+    {"session": "2026-11-25", "order": ["A", "B", "C", "D"]}
+  ],
+  "held_issuers": {"HLD": "ISSUER-A"},
+  "securities": {
+    "A": {"ticker": "ALFA", "issuer_id": "ISSUER-A", "raw_close": "100", "signals": {"momentum": 0.5, "recent": 0.1, "volatility": 0.2, "score": 10}},
+    "B": {"ticker": "BRAVO", "issuer_id": "ISSUER-B", "raw_close": "100", "signals": {"momentum": 0.5, "recent": -0.1, "volatility": 0.2, "score": 9}},
+    "C": {"ticker": "CHARLIE", "issuer_id": "ISSUER-C", "raw_close": "100", "signals": {"momentum": 0.5, "recent": 0.1, "volatility": 0.2, "score": 8}},
+    "D": {"ticker": "DELTA", "issuer_id": "ISSUER-D", "raw_close": "100", "signals": {"momentum": 0.5, "recent": 0.1, "volatility": 0.2, "score": 7}},
+    "H": {"ticker": "HLD", "issuer_id": "ISSUER-A", "raw_close": "100"},
+    "X": {"ticker": "INELIG", "issuer_id": "ISSUER-X", "raw_close": "1"}
+  }
+}
