@@ -70,12 +70,14 @@ def capture(disposable_database, monkeypatch, tmp_path):
     return disposable_database, path, prior, responses, opener
 
 
-def command(monkeypatch, capsys, path=None, *, session=SESSION, exit_code=0, paper=False, admission=None):
+def command(monkeypatch, capsys, path=None, *, session=SESSION, exit_code=0, paper=False, admission=None, ranking=None):
     args = ["stocker_batch", "plan-alpaca-close"]
     if paper:
         args.append("--paper")
     if admission is not None:
         args.extend(("--admission", admission))
+    if ranking is not None:
+        args.extend(("--ranking", str(ranking)))
     args.append(session)
     if path is not None:
         args.append(str(path))
@@ -810,20 +812,48 @@ def test_scheduled_close_credits_a_sell_batch_with_a_verified_remainder_once(pap
     assert market.open.call_count == 8
 
 
-def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(paper_capture, monkeypatch, capsys):
-    dsn, path, prior, responses, market, _, account = paper_capture
+@pytest.fixture
+def admission_capture(paper_capture):
+    _, path, prior, responses, _, _, _ = paper_capture
     prior.update(cash="99900", peak_nav="100000",
                  positions={"QQQ": {**prior["positions"]["QQQ"], "shares": "1", "peak_signal_close": "100"}})
     path.write_text(json.dumps(prior))
     for adjustment in ("raw", "split"):
         responses[adjustment]["bars"] = {symbol: [{"t": BAR_TIME, "c": 100}] for symbol in ("QQQ", "DIA")}
 
-    first = command(monkeypatch, capsys, path, paper=True, admission="DIA")
+    frame = json.loads((Path(__file__).with_name("fixtures") / "v5-ranking.json").read_bytes())
+    frame["held_issuers"] = {"QQQ": "ISSUER-A"}
+    frame["securities"]["H"]["ticker"] = "QQQ"
+    frame["securities"]["C"]["ticker"] = "DIA"
+    ranking = path.with_name("ranking.json")
+    ranking.write_text(json.dumps(frame))
+    return paper_capture, ranking, frame
+
+
+@pytest.mark.parametrize("ranked", [False, True], ids=["explicit", "ranked"])
+def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(admission_capture, monkeypatch, capsys, ranked):
+    (dsn, path, _, responses, market, _, account), ranking, frame = admission_capture
+    if ranked:
+        frame["securities"]["A"]["signals"]["score"] = 1e20
+        frame["securities"]["D"]["signals"]["recent"] = -0.0
+        ranking.write_text(json.dumps(frame))
+    selection = {"ranking": ranking} if ranked else {"admission": "DIA"}
+    first = command(monkeypatch, capsys, path, paper=True, **selection)
     assert first["plan"]["buys"] == {"DIA": "5000"}
     assert first["plan"]["target_session"] == TARGET and first["plan"]["exits"] == {}
     assert first["plan"]["holdings"].keys() == {"QQQ"}
-    assert command(monkeypatch, capsys, path, paper=True, admission="DIA") == first
-    assert command(monkeypatch, capsys, path, paper=True) == first
+    with monkeypatch.context() as guard:
+        guard.setattr(alpaca_close, "select_candidate", Mock(side_effect=AssertionError("published close ranked again")))
+        assert command(guard, capsys, path, paper=True, **selection) == first
+        assert command(guard, capsys, path, paper=True) == first
+        if ranked:
+            frozen = published(dsn)[0][1]
+            assert frozen["admission_candidate"] == "DIA"
+            assert json.loads(frozen["ranking"])["securities"]["A"]["ticker"] == "ALFA"
+            frame["securities"]["A"]["signals"]["score"] = 11
+            ranking.write_text(json.dumps(frame))
+            assert command(guard, capsys, path, paper=True, ranking=ranking, exit_code=1)["reason"] == "SESSION_ALREADY_PLANNED"
+        assert parse_qs(urlparse(market.open.call_args_list[0].args[0].full_url).query)["symbols"] == ["DIA,QQQ"]
     assert market.open.call_count == 4
 
     accepted = {}
@@ -860,6 +890,10 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(paper_ca
         connection.execute(overwrite, (Jsonb(changed), first["request_id"]))
         assert main() == 1
         assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_ADMISSION_CAPTURE_MISMATCH"
+        changed["plan"]["buys"] = {"DIA": "5001"}
+        connection.execute(overwrite, (Jsonb(changed), first["request_id"]))
+        assert main() == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_CAPTURE_PLAN_MISMATCH"
         broker.assert_not_called()
         connection.execute(overwrite, (Jsonb(first), first["request_id"]))
     with pytest.raises(SystemExit, match="74"):
@@ -919,6 +953,55 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(paper_ca
     assert third["plan"]["shadow_cash"] == "94945.05"
     assert third["plan"]["holdings"]["DIA"] == {"shares": "99", "peak_signal_close": "52", "sessions_held": 1}
     assert broker.call_count == broker_calls + 1 and market.open.call_count == 12
+
+
+@pytest.mark.parametrize(("case", "reason", "market_calls"), [
+    ("old-history", "PAPER_RANKING_SESSION_MISMATCH", 0),
+    ("wrong-book", "PAPER_RANKING_BOOK_MISMATCH", 0),
+    ("wrong-price", "PAPER_RANKING_PRICE_MISMATCH", 3),
+])
+def test_paper_ranked_close_blocks_mismatched_inputs(admission_capture, monkeypatch, capsys, case, reason, market_calls):
+    (dsn, path, _, _, market, _, _), ranking, frame = admission_capture
+    if case == "old-history":
+        frame["previous"][0]["session"] = "2026-11-19"
+    elif case == "wrong-book":
+        frame["held_issuers"] = {}
+    else:
+        frame["securities"]["C"]["raw_close"] = "99"
+    ranking.write_text(json.dumps(frame))
+    assert command(monkeypatch, capsys, path, paper=True, ranking=ranking, exit_code=1)["reason"] == reason
+    assert not published(dsn)
+    assert market.open.call_count == market_calls
+
+
+@pytest.mark.parametrize("exit_due", [False, True], ids=["no-eligible-candidate", "exit-takes-precedence"])
+def test_paper_ranked_close_without_an_admission(admission_capture, monkeypatch, capsys, exit_due):
+    (dsn, path, prior, responses, market, _, account), ranking, frame = admission_capture
+    if exit_due:
+        prior["positions"]["QQQ"]["peak_signal_close"] = "150"
+        path.write_text(json.dumps(prior))
+    else:
+        for row in frame["securities"].values():
+            row.pop("signals", None)
+        ranking.write_text(json.dumps(frame))
+    for adjustment in ("raw", "split"):
+        responses[adjustment]["bars"].pop("DIA")
+    result = command(monkeypatch, capsys, path, paper=True, ranking=ranking)
+    assert result["plan"].get("buys", {}) == {}
+    assert result["plan"]["exits"] == ({"QQQ": "1"} if exit_due else {})
+    assert "admission_candidate" not in published(dsn)[0][1]
+    assert parse_qs(urlparse(market.open.call_args_list[0].args[0].full_url).query)["symbols"] == ["QQQ"]
+    assert market.open.call_count == 4
+
+    if not exit_due:
+        broker = Mock(return_value={"id": account, "currency": "USD", "cash": "99900",
+                                    "trading_blocked": False, "account_blocked": False})
+        monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+        monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+        assert main() == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "no_trade"
+        broker.assert_called_once_with("/v2/account")
 
 
 def test_scheduled_open_skips_holidays_and_refuses_a_missing_plan(paper_capture, monkeypatch, capsys):

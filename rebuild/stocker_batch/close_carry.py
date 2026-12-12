@@ -19,7 +19,7 @@ from .planning import (
     PlanningRefused, PriorState, SecurityID, Session, ShadowCash, admission_notional, decimal_text,
     intended_admission, require_settled, shadow_admission, shadow_cash_after_sales,
 )
-from .postgres import TABLE, alpaca_capture_id
+from .postgres import TABLE, alpaca_capture_id, captured_plan_matches
 
 
 class SavedShadow(OpeningPlan):
@@ -193,6 +193,8 @@ def resume_close(
 
     if alpaca_capture_id(frozen) != plan_id:
         raise PlanningRefused("PRIOR_CLOSE_FINGERPRINT_MISMATCH", "The frozen input differs from the preceding plan's capture ID")
+    if not captured_plan_matches(frozen, saved["plan"]):
+        raise PlanningRefused("PRIOR_CLOSE_PLAN_FINGERPRINT_MISMATCH", "The plan differs from the preceding capture")
 
     prior = source.prior
     prior_positions = prior.positions

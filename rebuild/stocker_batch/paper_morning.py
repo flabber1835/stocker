@@ -9,8 +9,8 @@ from .execution import PAPER_INITIALIZED_SQL
 from .paper_open import execute_approved, load_plan
 from .paper_orders import MARKET_ZONE, past_deadline, run_paper_session
 from .paper_recovery import recover_oldest_order
-from .planning import ALPACA_CLOSE_SOURCE, CloseInput, PlanningRefused, closing_calendar
-from .postgres import TABLE, alpaca_capture_id
+from .planning import PlanningRefused, closing_calendar
+from .postgres import TABLE
 
 OPENING_WINDOW = timedelta(minutes=15)
 
@@ -28,24 +28,14 @@ def open_morning(connection, client: PaperClient, coordinator_dsn: str, session:
     recovered = recover_oldest_order(connection, client, coordinator_dsn, previous)
     if recovered is not None and recovered["status"] != "reconciled":
         return recovered
-    row = connection.execute(f"SELECT request_id, frozen_input FROM {TABLE} WHERE target_session = %s", (session,)).fetchone()
+    row = connection.execute(f"SELECT request_id FROM {TABLE} WHERE target_session = %s", (session,)).fetchone()
     if row is None:
         return {**blocked, "reason": "NO_SAVED_PLAN"}
-    plan_id, frozen = row
+    plan_id, = row
     blocked["plan_request_id"] = plan_id
-    try:
-        capture = CloseInput.model_validate(frozen)
-    except ValueError:
-        return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
-    if (capture.snapshot.source != ALPACA_CLOSE_SOURCE or capture.snapshot.session != previous
-            or alpaca_capture_id(frozen) != plan_id):
-        return {**blocked, "reason": "PAPER_MORNING_CAPTURE_INVALID"}
-    selected = load_plan(connection, client, session, plan_id)
+    selected = load_plan(connection, client, session, plan_id, alpaca_close_session=previous)
     if isinstance(selected, dict):
         return selected
-    selected_candidates = {capture.admission_candidate} if capture.admission_candidate is not None else set()
-    if selected.plan.buys.keys() != selected_candidates:
-        return {**blocked, "reason": "PAPER_ADMISSION_CAPTURE_MISMATCH"}
     try:
         with coordination.connect(coordinator_dsn) as coordinator:
             approval = coordination.find_session_approval(coordinator, client.account_id, session)
