@@ -796,6 +796,21 @@ market data and broker responses to cover a crash after buy submission,
 an unresolved partial fill, reconciliation by the original client order ID,
 and the subsequent no-trade session.
 
+Run `paper-status YYYY-MM-DD` on the pilot host to inspect a session. The
+command uses `STOCKER_PAPER_DSN` for one read-only journal transaction. It
+reports the account binding status, the committed plan's identity, shadow
+balances and planned order sizes, and the saved opening receipt or orders
+for that exact plan. Missing plans and receipts are reported as null. The
+command works after the market closes and uses only the journal.
+
+With the journal and coordinator in one PostgreSQL database, a single custom
+format `pg_dump` contains their approvals, submission claims, and opening
+intents at the same database snapshot. The restore rehearsal loads that dump
+into a fresh database with `pg_restore --exit-on-error`. It starts with a
+committed claim and an unknown sell, verifies the restored approved identity,
+and recovers the original order with one lookup and zero submissions. Both
+database settings point to the restored database during that rehearsal.
+
 ### Saved-plan PAPER order batches
 
 Execute approved sells in symbol order, followed by approved buys in symbol

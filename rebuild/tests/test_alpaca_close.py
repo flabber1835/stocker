@@ -676,6 +676,62 @@ def recovered_paper_exit(interrupted_paper_exit, monkeypatch, capsys):
     return first, settled, broker
 
 
+def test_paper_status_observes_the_original_order_across_recovery(paper_capture, interrupted_paper_exit, monkeypatch, capsys):
+    dsn, _, _, _, market, _, _ = paper_capture
+    plan, accepted, broker, opening = interrupted_paper_exit
+
+    def observe(session):
+        with monkeypatch.context() as read_only:
+            for key in (*PAPER_BINDINGS, "STOCKER_PAPER_COORDINATOR_DSN"):
+                read_only.delenv(key)
+            read_only.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+            read_only.setattr(sys, "argv", ["stocker_batch", "paper-status", session])
+            assert main() == 0
+            return json.loads(capsys.readouterr().out)
+
+    broker_calls, quote_calls = broker.call_count, market.open.call_count
+    missing = observe("2026-12-01")
+    assert missing["status"] == "observed" and missing["plan"] is None and missing["orders"] == []
+    pending = observe(TARGET)
+    assert pending["account_bound"] and pending["opening"] is None
+    assert pending["plan"]["request_id"] == plan["request_id"] and pending["plan"]["exits"] == {"SPY": "0.5"}
+    assert pending["orders"] == [{"client_order_id": accepted["client_order_id"], "symbol": "SPY", "kind": "paper_exit",
+                                  "previous_order_id": None, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}]
+    assert (broker.call_count, market.open.call_count) == (broker_calls, quote_calls)
+
+    monkeypatch.setattr(sys, "argv", opening)
+    assert main() == 0 and json.loads(capsys.readouterr().out)["status"] == "reconciled"
+    after = observe(TARGET)
+    assert after["orders"][0]["client_order_id"] == accepted["client_order_id"]
+    assert after["orders"][0]["status"] == "reconciled" and market.open.call_count == quote_calls
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+
+
+def test_paper_status_does_not_initialize_a_missing_journal(disposable_database, monkeypatch, capsys):
+    monkeypatch.setenv("STOCKER_PAPER_DSN", make_conninfo(disposable_database, options="-c default_transaction_read_only=on"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-status", TARGET])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_JOURNAL_NOT_INITIALIZED"
+    with psycopg.connect(disposable_database) as connection:
+        assert connection.execute("SELECT to_regclass('stocker_rebuild.close_runs')").fetchone() == (None,)
+
+
+def test_paper_status_reports_saved_no_trade_receipt(paper_capture, monkeypatch, capsys):
+    _, path, _, _, market, _, account = paper_capture
+    close = command(monkeypatch, capsys, path, paper=True)
+    broker = Mock(return_value={"id": account, "currency": "USD", "cash": "1000"})
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+    assert main() == 0 and json.loads(capsys.readouterr().out)["status"] == "no_trade"
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-status", TARGET])
+    assert main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["plan"]["request_id"] == close["request_id"]
+    assert result["opening"] == {"status": "no_trade", "reason": None} and result["orders"] == []
+    assert broker.call_count == 1 and market.open.call_count == 4
+
+
 @pytest.mark.parametrize(("change", "reason"), [
     pytest.param({"status": "rejected", "filled_at": None}, "PAPER_ORDER_EVIDENCE_MISMATCH", id="rejected-full-size"),
     pytest.param({"filled_at": "2026-12-01T14:31:30Z"}, "PAPER_FILL_SESSION_MISMATCH", id="next-trading-day"),
