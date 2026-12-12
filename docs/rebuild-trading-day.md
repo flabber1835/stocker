@@ -456,6 +456,11 @@ Use `bootstrap-paper BOOTSTRAP.json PRICE_DIRECTORY --check` to verify the
 account, journal, coordinator, timing and any existing dated window before
 launching. The check leaves the journal and directory untouched. Launch
 rechecks the prerequisites.
+Point `STOCKER_PAPER_RANKING_DIR` to the same price directory when enabling
+the evening timer so its first refresh can extend the installed window.
+The cold-start rehearsal exercises an empty book through preparation,
+preflight, the first scheduled PAPER buy, and the next automatic close using
+mocked market data and broker responses.
 
 ## First real-data close
 

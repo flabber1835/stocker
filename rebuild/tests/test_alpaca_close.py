@@ -965,6 +965,20 @@ def test_bootstrap_check_is_read_only_and_launch_checks_the_account_again(first_
     market.open.assert_not_called()
 
 
+def test_bootstrap_blocks_if_the_target_opens_during_preflight(first_package, monkeypatch, capsys):
+    (dsn, _, _, _, market, _, _), _, _, _, _, broker = first_package
+    advanced = iter((datetime.fromisoformat("2026-11-27T18:15:00Z"),
+                     datetime.fromisoformat(f"{TARGET}T14:30:00Z")))
+    monkeypatch.setattr(alpaca_close, "utcnow", lambda: next(advanced))
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_BOOTSTRAP_TARGET_OPENED"
+    assert published(dsn) == []
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.paper_account").fetchone() == (0,)
+    assert broker.call_count == 3
+    market.open.assert_not_called()
+
+
 def test_prepared_empty_paper_book_enters_the_scheduled_cycle(paper_capture, monkeypatch, capsys):
     dsn, input_path, _, quotes, market, _, account = paper_capture
     retained = input_path.with_name("retained-prices")
