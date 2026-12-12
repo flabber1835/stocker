@@ -115,7 +115,7 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
 
 
 def open_once(connection, client: PaperClient, coordinator_dsn: str, session: date, approval_id: str,
-              resume_after: str | None) -> dict:
+              resume_after: str | None, *, submission_deadline: float | None = None) -> dict:
     day = {"target_session": session.isoformat()}
     match = re.fullmatch(r"([0-9a-f]{64})\.[0-9a-f]{64}", approval_id)
     if match is None:
@@ -133,7 +133,8 @@ def open_once(connection, client: PaperClient, coordinator_dsn: str, session: da
                 return {**blocked, "reason": "PAPER_APPROVAL_NOT_FOUND"}
             if not coordination.approval_matches(approval, selected.saved, client.account_id, session):
                 return {**blocked, "reason": "PAPER_PLAN_APPROVAL_MISMATCH"}
-            return execute_approved(connection, client, coordinator, session, selected, approval_id, resume_after=resume_after)
+            return execute_approved(connection, client, coordinator, session, selected, approval_id,
+                                    resume_after=resume_after, submission_deadline=submission_deadline)
     except coordination.CoordinationUnavailable:
         return {**blocked, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
 
