@@ -258,8 +258,8 @@ def resume_close(
         require_paper_buy(connection, paper_coordinator_dsn, session, saved, account_id, symbol, notional)
         opening_buy = AdmissionIntent(security_id=symbol, intended_dollars=decimal_text(intended))
     elif plan.exits:
-        if (not paper and len(plan.exits) != 1) or len(plan.exits) >= len(plan.holdings):
-            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "Resume from full exits with a retained holding")
+        if not paper and len(plan.exits) != 1:
+            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The simulator handoff supports one full exit")
         for symbol, shares in plan.exits.items():
             holding = plan.holdings.get(symbol)
             if holding is None or shares != holding.shares or shares != prior_positions[symbol].shares:

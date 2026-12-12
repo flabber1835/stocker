@@ -695,12 +695,14 @@ the batch. Keep a buy cash limit based on the balance seen before the first
 buy and the cost of prior fills, even if a later broker read returns an older
 cash balance. Use current broker cash as an additional cap for each buy.
 
-For sell-only batches with a retained holding, the next close verifies all
+For sell-only batches, the next close verifies all
 approved sell legs and any confirmed terminal remainders through the final
 zero positions. Each client order must have a claim for the same approval.
 Capture the sold symbols' raw SIP opens in the same market-data response and
 credit each planned full-position sale once. A missing or unresolved leg
 blocks the close before market-data acquisition.
+The last exit leaves a cash-only shadow book. A cash-only close without an
+admission publishes its plan from settled cash without requesting quotes.
 
 The units expect the checkout at `~/stocker-paper`, Python with the rebuild
 dependencies at `~/stocker-paper/.venv/bin/python`, and the dedicated PAPER
@@ -721,7 +723,7 @@ systemctl --user list-timers 'stocker-paper-*'
 
 ### PAPER full-exit handoff
 
-After a saved Alpaca close calls for one full exit and keeps another holding,
+After a saved Alpaca close calls for one full exit,
 use `paper-approve` and `paper-open` as usual. The next
 `plan-alpaca-close --paper` requires the original planned sell to have filled
 the exact approved share quantity with a broker order ID and a confirmed zero

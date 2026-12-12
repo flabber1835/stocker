@@ -230,22 +230,24 @@ def run_alpaca_close(
                 if not valid_paper_symbol(admission_candidate):
                     raise PlanningRefused("ALPACA_SYMBOL_INVALID", "Use a literal Alpaca equity symbol for the selected admission")
                 required_symbols.add(admission_candidate)
-            symbols = ",".join(sorted(required_symbols))
-            market = market if market is not None else MarketData()
-            market.check_actions(symbols, prior.session, session)
-            missing_raw = required_symbols - raw.keys()
-            if missing_raw:
-                prices, opens = market.session_prices(
-                    ",".join(sorted(missing_raw)), session, "raw", close_time=close_time,
-                    opening_symbols=() if raw else execution_opens,
-                )
-                raw.update(prices)
-                opening_prices.update(opens)
-            if any(raw[symbol] != price for symbol, price in expected_marks.items()):
-                raise PlanningRefused("PAPER_RANKING_PRICE_MISMATCH", "The ranked holding and selected closes must match the SIP marks")
-            signal, _ = market.session_prices(symbols, session, "split", close_time=close_time)
-            if raw != signal:
-                raise PlanningRefused("ALPACA_SPLIT_BASIS_UNSUPPORTED", "Raw and split-adjusted closing marks disagree")
+            signal = {}
+            if required_symbols:
+                symbols = ",".join(sorted(required_symbols))
+                market = market if market is not None else MarketData()
+                market.check_actions(symbols, prior.session, session)
+                missing_raw = required_symbols - raw.keys()
+                if missing_raw:
+                    prices, opens = market.session_prices(
+                        ",".join(sorted(missing_raw)), session, "raw", close_time=close_time,
+                        opening_symbols=() if raw else execution_opens,
+                    )
+                    raw.update(prices)
+                    opening_prices.update(opens)
+                if any(raw[symbol] != price for symbol, price in expected_marks.items()):
+                    raise PlanningRefused("PAPER_RANKING_PRICE_MISMATCH", "The ranked holding and selected closes must match the SIP marks")
+                signal, _ = market.session_prices(symbols, session, "split", close_time=close_time)
+                if raw != signal:
+                    raise PlanningRefused("ALPACA_SPLIT_BASIS_UNSUPPORTED", "Raw and split-adjusted closing marks disagree")
             payload = {
                 "schema": "stocker.offline-close/1",
                 "prior": state,

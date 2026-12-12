@@ -596,15 +596,23 @@ def test_paper_carry_forward_requires_the_exact_approved_receipt(paper_capture, 
 
 
 @pytest.fixture
-def interrupted_paper_exit(paper_capture, monkeypatch, capsys):
+def interrupted_paper_exit(paper_capture, monkeypatch, capsys, request):
     _, path, prior, responses, market, _, account = paper_capture
     prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    if getattr(request, "param", False):
+        prior["positions"].pop("QQQ")
+        prior["peak_nav"] = "1350"
+        for adjustment in ("raw", "split"):
+            responses[adjustment]["bars"].pop("QQQ")
     path.write_text(json.dumps(prior))
     first = command(monkeypatch, capsys, path, paper=True)
     assert first["plan"]["exits"] == {"SPY": "0.5"}
 
     monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-11-30T21:15:00Z"))
     closing_bars(responses, TARGET, spy=699.4, qqq=641)
+    if getattr(request, "param", False):
+        for adjustment in ("raw", "split"):
+            responses[adjustment]["bars"].pop("QQQ")
     responses["raw"]["bars"]["SPY"][0].update(o=701.2, v=1000)
     assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "OPENING_EXIT_UNCONFIRMED"
 
@@ -731,15 +739,18 @@ def test_scheduled_morning_reconciles_an_earlier_sell_under_its_original_id(pape
         ]
 
 
+@pytest.mark.parametrize("interrupted_paper_exit", [False, True], indirect=True, ids=["with-holding", "cash-only"])
 def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered_paper_exit, monkeypatch, capsys):
-    dsn, _, _, responses, market, _, _ = paper_capture
+    dsn, _, starting, responses, market, _, _ = paper_capture
     first, settled, broker = recovered_paper_exit
     calls = broker.call_count
     second = command(monkeypatch, capsys, session=TARGET, paper=True)
     next_open = "2026-12-01"
     assert second["plan"]["target_session"] == next_open and second["plan"]["exits"] == {}
-    assert second["plan"]["shadow_cash"] == "1350.2494" and second["plan"]["shadow_nav"] == "1670.7494"
-    assert set(second["plan"]["holdings"]) == {"QQQ"}
+    empty = "QQQ" not in starting["positions"]
+    assert second["plan"]["shadow_cash"] == "1350.2494"
+    assert second["plan"]["shadow_nav"] == ("1350.2494" if empty else "1670.7494")
+    assert set(second["plan"]["holdings"]) == (set() if empty else {"QQQ"})
     frozen = {target: snapshot for target, snapshot, _ in published(dsn)}[next_open]
     assert frozen["prior_plan_id"] == first["request_id"] and frozen["opening_exit"] == {"security_id": "SPY", "raw_open": "701.2"}
     with psycopg.connect(dsn) as connection:
@@ -758,8 +769,10 @@ def test_paper_close_carries_a_recovered_full_sell_once(paper_capture, recovered
     monkeypatch.setattr(alpaca_close, "utcnow", lambda: datetime.fromisoformat("2026-12-01T21:15:00Z"))
     for adjustment in ("raw", "split"):
         responses[adjustment]["bars"] = {"QQQ": [{"t": "2026-12-01T05:00:00Z", "c": 642}]}
-    assert command(monkeypatch, capsys, session=next_open, paper=True)["plan"]["shadow_cash"] == "1350.2494"
-    assert broker.call_count == calls + 1 and market.open.call_count == 12
+    following = command(monkeypatch, capsys, session=next_open, paper=True)["plan"]
+    assert following["shadow_cash"] == "1350.2494"
+    assert following["holdings"].keys() == second["plan"]["holdings"].keys()
+    assert broker.call_count == calls + 1 and market.open.call_count == (8 if empty else 12)
 
 
 def test_ranked_close_uses_reconciled_sale_proceeds_and_excludes_the_sold_symbol(
@@ -805,6 +818,19 @@ def test_ranked_close_uses_reconciled_sale_proceeds_and_excludes_the_sold_symbol
         assert command(guard, capsys, session=TARGET, paper=True, ranking=ranking) == result
     assert opening.call_count == 1 and market.open.call_count == 9
     assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+
+
+def test_cash_only_paper_seed_without_admission_needs_no_market_quotes(paper_capture, monkeypatch, capsys):
+    dsn, path, prior, _, market, _, _ = paper_capture
+    prior.update(cash="125000", peak_nav="125000", positions={})
+    path.write_text(json.dumps(prior))
+    result = command(monkeypatch, capsys, path, paper=True)
+    assert result["plan"]["shadow_nav"] == "125000"
+    assert result["plan"]["holdings"] == {} and result["plan"]["exits"] == {}
+    with monkeypatch.context() as guard:
+        guard.setenv("STOCKER_PAPER_DSN", make_conninfo(dsn, options="-c default_transaction_read_only=on"))
+        assert command(guard, capsys, path, paper=True) == result
+    market.open.assert_not_called()
 
 
 @pytest.mark.parametrize("next_candidate", ["DIA", "SPY"], ids=["distinct-ticker", "reused-ticker"])

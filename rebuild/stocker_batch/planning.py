@@ -130,7 +130,13 @@ class PriorState(Contract):
     peak_nav: NetAssetValue
     controller_mode: Literal["full-risk-no-episode"]
     pending_intents: tuple[()]
-    positions: Annotated[dict[SecurityID, Position], Field(min_length=1, max_length=20)]
+    positions: Annotated[dict[SecurityID, Position], Field(max_length=20)]
+
+    @model_validator(mode="after")
+    def check_cash_only(self):
+        if not self.positions and not self.cash:
+            raise ValueError("A cash-only shadow book requires positive cash")
+        return self
 
 
 class OpeningExit(Contract):
@@ -243,8 +249,8 @@ def apply_opening(
 ) -> ShadowOpening:
     cash, positions = prior.cash, prior.positions
     if opening_prices:
-        if prior_plan_id is None or not opening_prices.keys() < positions.keys():
-            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exits require a preceding plan and a retained holding")
+        if prior_plan_id is None or not opening_prices.keys() <= positions.keys():
+            raise PlanningRefused("UNSUPPORTED_OPENING_EXIT", "The opening exits must match holdings in the preceding plan")
         cash = shadow_cash_after_sales(prior, opening_prices)
         positions = {security: holding for security, holding in positions.items() if security not in opening_prices}
     if opening_buy is not None:
