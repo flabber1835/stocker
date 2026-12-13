@@ -6,8 +6,8 @@ from time import monotonic
 from . import paper_coordination as coordination
 from .alpaca_paper import PaperClient
 from .execution import PAPER_INITIALIZED_SQL
-from .paper_open import execute_approved, load_plan
-from .paper_orders import MARKET_ZONE, past_deadline, run_paper_session
+from .paper_open import approval_for, execute_approved, load_plan
+from .paper_orders import MARKET_ZONE, run_paper_session
 from .paper_recovery import recover_oldest_order
 from .planning import PlanningRefused, closing_calendar
 from .postgres import TABLE
@@ -38,17 +38,9 @@ def open_morning(connection, client: PaperClient, coordinator_dsn: str, session:
         return selected
     try:
         with coordination.connect(coordinator_dsn) as coordinator:
-            approval = coordination.find_session_approval(coordinator, client.account_id, session)
-            if approval is None:
-                if (selected.plan.exits or selected.plan.buys) and past_deadline(deadline):
-                    return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-                approval_id = coordination.approve(coordinator, selected.saved, client.account_id, session)
-                if approval_id is None:
-                    return {**blocked, "reason": "PAPER_APPROVAL_CONFLICT"}
-            else:
-                if not coordination.approval_matches(approval, selected.saved, client.account_id, session):
-                    return {**blocked, "reason": "PAPER_PLAN_APPROVAL_MISMATCH"}
-                approval_id = approval.approval_id
+            approval_id = approval_for(connection, coordinator, client, session, selected, deadline=deadline)
+            if isinstance(approval_id, dict):
+                return approval_id
             return execute_approved(connection, client, coordinator, session, selected, approval_id,
                                     submission_deadline=deadline)
     except coordination.CoordinationUnavailable:

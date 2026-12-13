@@ -9,7 +9,7 @@ import sys
 
 import psycopg
 
-from . import execution, simulator
+from . import disputes, execution, simulator
 from .postgres import block, canonical_json, initialize, record_unavailable_snapshot, request_id, run_close, unique_keys
 
 
@@ -18,6 +18,12 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
     commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
+    review = commands.add_parser("review-plan", help="Record verified evidence for one disputed close")
+    review.add_argument("plan_request_id")
+    review.add_argument("conflict_request_id")
+    review.add_argument("decision", choices=("confirm-original", "retire"))
+    review.add_argument("--evidence", required=True)
+    review.add_argument("--paper", action="store_true")
     close = commands.add_parser("plan-close", help="Plan from a frozen closing snapshot")
     close.add_argument("snapshot", type=Path)
     generate = commands.add_parser("generate-ranking", help="Compile a frozen V5 ranking from a retained price window")
@@ -169,6 +175,9 @@ def main() -> int:
     }
     dsn_variable = "STOCKER_PAPER_DSN" if on_paper else "STOCKER_PLANNING_DSN"
     dsn = os.getenv(dsn_variable)
+    if args.command == "review-plan" and args.paper:
+        dsn_variable = "STOCKER_PAPER_COORDINATOR_DSN"
+        dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
 
@@ -240,6 +249,11 @@ def main() -> int:
         return 0 if result["status"] in {"reconciled", "no_trade"} else 1
 
     with psycopg.connect(dsn) as connection:
+        if args.command == "review-plan":
+            result = disputes.review(connection, args.plan_request_id, args.conflict_request_id, args.decision,
+                                     args.evidence, paper=args.paper)
+            print(json.dumps(result, sort_keys=True))
+            return 0 if result["status"] == "reviewed" else 1
         if args.command in {"init-db", "init-paper-db"}:
             if on_paper:
                 connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", execution.ACCOUNT_LOCK)
@@ -251,6 +265,11 @@ def main() -> int:
                 from .paper_coordination import initialize as initialize_coordination
 
                 initialize_coordination(connection)
+                connection.commit()
+                connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", execution.ACCOUNT_LOCK)
+                if not disputes.forward_pending(connection, os.getenv("STOCKER_PAPER_COORDINATOR_DSN")):
+                    print(json.dumps({"status": "blocked", "reason": "PAPER_COORDINATOR_UNAVAILABLE"}))
+                    return 1
             return 0
         capture = args.command == "plan-alpaca-close"
         input_path = args.prior_state if capture else args.snapshot
@@ -277,7 +296,7 @@ def main() -> int:
                     result = run_alpaca_close(connection, args.session, raw, paper_coordinator_dsn=coordinator,
                                               admission_candidate=args.admission, raw_ranking=ranking)
             else:
-                result = run_close(connection, raw)
+                result = run_close(connection, raw, paper_coordinator_dsn=os.getenv("STOCKER_PAPER_COORDINATOR_DSN"))
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "planned" else 1
 

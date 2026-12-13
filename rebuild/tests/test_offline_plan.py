@@ -262,6 +262,8 @@ def test_a_prior_planner_version_keeps_its_committed_plan(database):
     conflict = plan(database, CASE, blocked=True)
     assert conflict["reason"] == "SESSION_ALREADY_PLANNED"
     assert saved_rows(database) == [(session, payload, prior), (None, None, conflict)]
+    assert morning(database, exit_code=1)["reason"] == "PLAN_DISPUTED"
+    run(database, "review-plan", old_id, conflict["request_id"], "confirm-original", "--evidence", "checked-v1")
     assert morning(database)["client_order_id"] == f"sim-{old_id}"
 
 
@@ -928,3 +930,61 @@ def test_initialization_preserves_a_saved_share_only_fill(database):
     assert outcome["status"] == "reconciled" and outcome["filled_shares"] == "4.5"
     assert outcome["client_order_id"] == order_id
     assert "filled_proceeds" not in outcome
+
+
+def test_conflict_holds_saved_exit_across_restart_until_exact_review(database, tmp_path):
+    saved = seed_morning(database)
+    plan_id = saved["request_id"]
+    payload = json.loads(CASE.read_text())
+    payload["prior"]["positions"]["ALPHA"]["sessions_held"] = 20
+    def conflict(signal):
+        payload["snapshot"]["closes"]["ALPHA"]["signal"] = signal
+        assert not plan_close(CloseInput.model_validate(payload))["exits"]
+        return plan(database, save_payload(tmp_path / "alternate.json", payload), blocked=True)
+
+    first = conflict("8")
+    assert first["reason"] == "SESSION_ALREADY_PLANNED"
+    assert plan(database, CASE) == saved
+    assert morning(database, exit_code=1)["reason"] == "PLAN_DISPUTED"
+    assert preflight_results(database) == []
+    with psycopg.connect(database) as connection:
+        for table in (execution.INTENTS, "stocker_sim.fills"):
+            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    second = conflict("9")
+    assert first == conflict("8")
+    def review(dispute, code=0):
+        return json.loads(run(database, "review-plan", plan_id, dispute["request_id"], "confirm-original",
+                              "--evidence", "source-42", exit_code=code).stdout)
+    assert review(first, 1)["reason"] == "STALE_DISPUTE"
+    assert review(second)["status"] == "reviewed"
+    assert morning(database, exit_code=1)["reason"] == "PLAN_DISPUTED"
+    assert review(first)["status"] == "reviewed"
+    assert first == conflict("8")
+    result = morning(database)
+    assert result["client_order_id"] == f"sim-{plan_id}" and result["status"] == "reconciled"
+    assert morning(database) == result
+
+
+def test_upgrade_holds_a_conflict_that_predates_the_dispute_table(database):
+    saved = seed_morning(database)
+    with psycopg.connect(database) as connection:
+        connection.execute("DROP TABLE stocker_rebuild.plan_disputes")
+        postgres.block(connection, "a" * 64, "SESSION_ALREADY_PLANNED", "A different plan already exists for 2026-11-27")
+    run(database, "init-db")
+    assert morning(database, exit_code=1)["reason"] == "PLAN_DISPUTED"
+    run(database, "review-plan", saved["request_id"], "a" * 64, "confirm-original", "--evidence", "archive")
+    run(database, "init-db")
+    assert morning(database)["status"] == "reconciled"
+
+
+def test_disputed_buy_reconciles_only_an_existing_attempt(database, monkeypatch):
+    order_id, session = seed_buy(database)
+    crash_morning(database, session, "buy_by_notional")
+    before = buy_state(database)
+    with psycopg.connect(database) as connection:
+        assert postgres.run_close(connection, CASE.read_bytes())["reason"] == "SESSION_ALREADY_PLANNED"
+    monkeypatch.setattr(execution, "buy_by_notional", Mock(side_effect=AssertionError("Duplicate buy")))
+    result = execution.run_simulated_open(database, session)
+    assert result["status"] == "reconciled" and result["client_order_id"] == order_id
+    assert execution.run_simulated_open(database, session) == result
+    assert buy_state(database) == before

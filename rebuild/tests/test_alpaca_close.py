@@ -1355,7 +1355,17 @@ def test_paper_buy_admission_reconciles_before_updating_the_shadow_book(admissio
             assert json.loads(frozen["ranking"])["securities"]["A"]["ticker"] == "ALFA"
             frame["securities"]["A"]["signals"]["score"] = 11
             ranking.write_text(json.dumps(frame))
-            assert command(guard, capsys, path, paper=True, ranking=ranking, exit_code=1)["reason"] == "SESSION_ALREADY_PLANNED"
+            conflict = command(guard, capsys, path, paper=True, ranking=ranking, exit_code=1)
+            assert conflict["reason"] == "SESSION_ALREADY_PLANNED"
+            guard.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(f"{TARGET}T14:31:00Z"))
+            guard.setattr(alpaca_paper.PaperClient, "request", Mock(side_effect=AssertionError("Unexpected broker call")))
+            guard.setattr(sys, "argv", ["stocker_batch", "paper-morning"])
+            assert main() == 1
+            assert json.loads(capsys.readouterr().out)["reason"] == "PLAN_DISPUTED"
+            guard.setattr(sys, "argv", ["stocker_batch", "review-plan", "--paper", first["request_id"],
+                                       conflict["request_id"], "confirm-original", "--evidence", "verified-ranking"])
+            assert main() == 0
+            assert json.loads(capsys.readouterr().out)["status"] == "reviewed"
         assert parse_qs(urlparse(market.open.call_args_list[0].args[0].full_url).query)["symbols"] == ["DIA,QQQ"]
     assert market.open.call_count == 4
 
@@ -2180,3 +2190,53 @@ def test_concurrent_capture_reads_each_endpoint_once(capture, monkeypatch):
         assert second.result(timeout=10) == first.result(timeout=10)
     assert opener.open.call_count == 4
     assert len(published(dsn)) == 1
+
+
+def test_retired_close_recovers_filled_sell_but_cannot_fund_next_close(
+        paper_capture, interrupted_paper_exit, monkeypatch, capsys):
+    dsn, path, prior, _, market, shared, _ = paper_capture
+    first, accepted, broker, opening = interrupted_paper_exit
+    prior["positions"]["SPY"]["peak_signal_close"] = "705"
+    path.write_text(json.dumps(prior))
+    conflict = command(monkeypatch, capsys, path, paper=True, exit_code=1)
+    assert conflict["reason"] == "SESSION_ALREADY_PLANNED"
+    args = ["stocker_batch", "review-plan", "--paper", first["request_id"], conflict["request_id"]]
+    monkeypatch.setattr(sys, "argv", [*args, "retire", "--evidence", "verified-peak"])
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["decision"] == "retire"
+    monkeypatch.setattr(sys, "argv", [*args, "confirm-original", "--evidence", "outdated"])
+    assert main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "STALE_DISPUTE"
+
+    monkeypatch.setattr(sys, "argv", opening)
+    assert main() == 0
+    recovered = json.loads(capsys.readouterr().out)
+    assert recovered["status"] == "reconciled" and recovered["client_order_id"] == accepted["client_order_id"]
+    assert sum(call.kwargs.get("order") is not None for call in broker.call_args_list) == 1
+    broker.reset_mock()
+    assert main() == 0 and json.loads(capsys.readouterr().out) == recovered
+    assert command(monkeypatch, capsys, session=TARGET, paper=True, exit_code=1)["reason"] == "PLAN_DISPUTED"
+    broker.assert_not_called()
+    assert market.open.call_count == 4 and len(published(dsn)) == 1
+    with psycopg.connect(shared) as connection:
+        assert connection.execute("SELECT client_order_id FROM stocker_rebuild.paper_submission_claims").fetchall() == [
+            (accepted["client_order_id"],)
+        ]
+
+
+def test_dispute_prevents_a_new_no_trade_receipt(paper_capture, monkeypatch, capsys):
+    dsn, path, prior, _, market, _, _ = paper_capture
+    saved = command(monkeypatch, capsys, path, paper=True)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-approve", TARGET, saved["request_id"]])
+    assert main() == 0
+    approval = json.loads(capsys.readouterr().out)["plan_approval_id"]
+    prior["positions"]["SPY"]["peak_signal_close"] = "1010"
+    path.write_text(json.dumps(prior))
+    assert command(monkeypatch, capsys, path, paper=True, exit_code=1)["reason"] == "SESSION_ALREADY_PLANNED"
+    broker = Mock(side_effect=AssertionError("Disputed no-trade must not contact the broker"))
+    monkeypatch.setattr(alpaca_paper.PaperClient, "request", broker)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", TARGET, approval])
+    assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "PLAN_DISPUTED"
+    assert market.open.call_count == 4
+    with psycopg.connect(dsn) as connection:
+        assert connection.execute("SELECT count(*) FROM stocker_rebuild.open_preflight").fetchone() == (0,)

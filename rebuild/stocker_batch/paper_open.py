@@ -7,11 +7,11 @@ import re
 
 from pydantic import ValidationError
 
-from . import paper_coordination as coordination
+from . import disputes, paper_coordination as coordination
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents, record_preflight
 from .paper_buy import execute_planned_buy
-from .paper_orders import run_paper_session, valid_paper_symbol
+from .paper_orders import past_deadline, run_paper_session, valid_paper_symbol
 from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_order_key
 from .planning import ALPACA_CLOSE_SOURCE, CloseInput, decimal_text
 from .postgres import TABLE as PLANS, alpaca_capture_id, captured_plan_matches
@@ -93,7 +93,7 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
     return QualificationPlan(saved, plan, account_id is None, candidate)
 
 
-def record_no_trade(connection, client: PaperClient, session: date, day: dict, *, bind_account: bool) -> dict:
+def record_no_trade(connection, coordinator, client: PaperClient, session: date, day: dict, *, bind_account: bool) -> dict:
     plan_id = day["plan_request_id"]
     blocked = {**day, "status": "blocked"}
     if has_opening_intents(connection, session, plan_id, paper=True):
@@ -107,18 +107,45 @@ def record_no_trade(connection, client: PaperClient, session: date, day: dict, *
     if stored is not None:
         return result if stored[0] == receipt else {**blocked, "reason": "PAPER_OPEN_RECEIPT_MISMATCH"}
 
-    try:
-        client.account()
-    except PaperReadBlocked as error:
-        return {**blocked, "reason": str(error)}
-    except ValidationError:
-        return {**blocked, "reason": "PAPER_RESPONSE_INVALID"}
+    with disputes.dispatch(connection, coordinator, session) as held:
+        if held:
+            return {**blocked, "reason": "PLAN_DISPUTED"}
+        try:
+            client.account()
+        except PaperReadBlocked as error:
+            return {**blocked, "reason": str(error)}
+        except ValidationError:
+            return {**blocked, "reason": "PAPER_RESPONSE_INVALID"}
 
-    with connection.transaction():
-        if bind_account:
-            connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-        record_preflight(connection, session, plan_id, receipt)
-    return result
+        with connection.transaction():
+            if bind_account:
+                connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+            record_preflight(connection, session, plan_id, receipt)
+        return result
+
+
+def approval_for(journal, coordinator, client: PaperClient, session: date, selected: QualificationPlan,
+                 *, deadline: float | None = None) -> str | dict:
+    blocked = {"target_session": session.isoformat(), "plan_request_id": selected.saved["request_id"], "status": "blocked"}
+    with disputes.approval_lock(journal, coordinator):
+        prior = coordination.find_session_approval(coordinator, client.account_id, session)
+        if prior is not None:
+            if not coordination.approval_matches(prior, selected.saved, client.account_id, session):
+                if prior.plan_request_id != selected.saved["request_id"]:
+                    disputes.record(coordinator, session, prior.plan_request_id, selected.saved["request_id"], selected.saved)
+                reason = "PAPER_APPROVAL_CONFLICT" if deadline is None else "PAPER_PLAN_APPROVAL_MISMATCH"
+                return {**blocked, "reason": reason}
+            # A scheduled restart needs the original approval to reconcile attempted legs.
+            if deadline is not None:
+                return prior.approval_id
+        if disputes.paper_held(journal, coordinator, session):
+            return {**blocked, "reason": "PLAN_DISPUTED"}
+        if prior is not None:
+            return prior.approval_id
+        if deadline is not None and (selected.plan.exits or selected.plan.buys) and past_deadline(deadline):
+            return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        approval_id = coordination.approve(coordinator, selected.saved, client.account_id, session)
+        return approval_id or {**blocked, "reason": "PAPER_APPROVAL_CONFLICT"}
 
 
 def approve_once(connection, client: PaperClient, coordinator_dsn: str, session: date, plan_id: str) -> dict:
@@ -128,11 +155,11 @@ def approve_once(connection, client: PaperClient, coordinator_dsn: str, session:
     day = {"target_session": session.isoformat(), "plan_request_id": plan_id}
     try:
         with coordination.connect(coordinator_dsn) as coordinator:
-            approval_id = coordination.approve(coordinator, selected.saved, client.account_id, session)
+            approval_id = approval_for(connection, coordinator, client, session, selected)
     except coordination.CoordinationUnavailable:
         return {**day, "status": "blocked", "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
-    if approval_id is None:
-        return {**day, "status": "blocked", "reason": "PAPER_APPROVAL_CONFLICT"}
+    if isinstance(approval_id, dict):
+        return approval_id
     exits = {symbol: decimal_text(shares) for symbol, shares in selected.plan.exits.items()}
     result = {**day, "status": "approved", "plan_approval_id": approval_id, "exits": exits}
     if selected.plan.buys:
@@ -162,7 +189,7 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     if recovery_symbol is not None and recovery_symbol not in exits and recovery_symbol not in buys:
         return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
     if count == 0:
-        return record_no_trade(connection, client, session, day, bind_account=selected.bind_account)
+        return record_no_trade(connection, coordinator, client, session, day, bind_account=selected.bind_account)
 
     resume_symbol = None
     if resume_after is not None:
