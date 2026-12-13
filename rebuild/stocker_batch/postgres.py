@@ -1,6 +1,7 @@
 """Persist the outcome and its frozen input as one PostgreSQL transaction."""
 
 from contextlib import contextmanager
+from datetime import date
 import hashlib
 import json
 
@@ -8,10 +9,12 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
+from . import disputes, paper_coordination
 from .planning import CloseInput, PlanningRefused, ShadowOpening, VERSION, next_trading_session, plan_close
 
 TABLE = "stocker_rebuild.close_runs"
 REJECTED_CAPTURES = "stocker_rebuild.alpaca_rejected_captures"
+ACCOUNT_LOCK = (1398033227, 1)  # One execution account per database.
 CLOSE_SESSION_LOCK = 0x5354434C
 
 
@@ -33,6 +36,7 @@ def initialize(connection) -> None:
             frozen_input jsonb NOT NULL
         )
     """)
+    disputes.initialize(connection)
 
 
 def add_notional_size(connection, table: str) -> None:
@@ -128,7 +132,17 @@ def record_unavailable_snapshot(connection, path_key: bytes, *, missing: bool, p
         return stored if stored is not None else block(connection, key, reason, detail)
 
 
-def session_conflict(connection, key: str, session) -> dict:
+def session_conflict(connection, key: str, session: date, incoming: dict, coordinator_dsn: str | None) -> dict:
+    plan_id, paper = connection.execute(f"""
+        SELECT request_id, to_regclass('{paper_coordination.APPROVALS}') IS NOT NULL
+        FROM {TABLE} WHERE target_session = %s
+    """, (session,)).fetchone()
+    if paper:
+        if not disputes.record_paper(connection, coordinator_dsn, session, plan_id, key, incoming):
+            # Leave this request retryable until its hold reaches the coordinator.
+            return {"status": "blocked", "reason": "PAPER_COORDINATOR_UNAVAILABLE", "request_id": key}
+    else:
+        disputes.record(connection, session, plan_id, key, incoming)
     return block(connection, key, "SESSION_ALREADY_PLANNED", f"A different plan already exists for {session}")
 
 
@@ -173,10 +187,12 @@ def publish_close(connection, key: str | None, inputs: CloseInput, payload: dict
     key = key or alpaca_capture_id(payload)
     result = {"status": "planned", "request_id": key, "planner_version": VERSION, "plan": plan}
     saved = save_result(connection, key, result, target=session, payload=payload)
-    return saved if saved is not None else session_conflict(connection, key, session)
+    if saved is None:
+        raise RuntimeError("Plan changed under the target session lock")
+    return saved
 
 
-def run_close(connection, raw: bytes) -> dict:
+def run_close(connection, raw: bytes, *, paper_coordinator_dsn: str | None = None) -> dict:
     with read_committed_transaction(connection):
         try:
             payload = json.loads(raw, object_pairs_hook=unique_keys)
@@ -206,11 +222,12 @@ def run_close(connection, raw: bytes) -> dict:
         except PlanningRefused as error:
             return block(connection, key, error.reason, str(error))
 
+        connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
         lock_close_session(connection, session)
         published = connection.execute(
             f"SELECT 1 FROM {TABLE} WHERE target_session = %s", (session,),
         ).fetchone()
         if published is not None:
-            return session_conflict(connection, key, session)
+            return session_conflict(connection, key, session, payload, paper_coordinator_dsn)
 
         return publish_close(connection, key, inputs, payload, session)

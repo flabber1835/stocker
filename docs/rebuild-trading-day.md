@@ -240,6 +240,58 @@ shadow slot for a different stock.
    repair without repeating completed work. Preserve all original order
    identities and outstanding claims, including any submission in flight.
 
+### Disputed plans
+
+A second validated close request with a different fingerprint for a published
+session records `SESSION_ALREADY_PLANNED`. Preserve the first publication,
+approval and execution history. Keep the conflicting input or selection with
+the original and conflicting request IDs. An exact retry preserves the
+earlier result and cannot reopen a reviewed conflict or clear a hold.
+If a second journal presents a different published plan for the same
+account and session at PAPER approval, hold the already approved plan
+in the shared coordinator. Keep the existing approval available for
+reconciliation. Never approve the competing plan as a side effect.
+
+Use the simulator database for offline holds and the existing shared PAPER
+coordinator for all journals of the dedicated PAPER account. Initialize the
+journal and coordinator with `init-paper-db` before upgrading, or use
+`init-db` for the simulator. Configure `STOCKER_PAPER_COORDINATOR_DSN` also
+when using synthetic `plan-close` on a PAPER journal. Commit the shared hold
+before acknowledging a PAPER conflict locally. A crash in between can leave
+a safe hold. Retrying completes the local record. If the coordinator cannot
+be reached, keep the discrepancy pending locally and repeat that close
+against the restored coordinator before using another copy of the journal.
+An isolated journal cannot warn other machines during a network partition.
+Initialize the coordinator first. During upgrade, import old session conflicts
+from the saved refusal and its original plan. The incoming payload was never
+stored for those rows. Check the source separately. Repeating `init-paper-db`
+also forwards any outstanding local disputes to the configured coordinator.
+
+One database serves one account history. Until review, block new approvals,
+orders, remainder attempts, no-trade receipts and funded continuation for
+the disputed session and later sessions. Serialize the final check against
+new disputes for each dispatch, including each leg of a batch. A request
+already in flight can complete. Keep recovering attempted orders by their
+original IDs, preserve claims and return completed results without a new
+broker request. A dispute cannot turn an uncertain attempt into a failure.
+
+After verifying the source evidence, review the pending records in
+`stocker_rebuild.plan_disputes`. Run the following against the simulator
+or include `--paper` to use the shared coordinator.
+
+```sh
+python -m stocker_batch review-plan PLAN_REQUEST_ID CONFLICT_REQUEST_ID confirm-original --evidence REFERENCE
+```
+
+The review names the most recent unresolved conflict for that exact plan.
+Review each outstanding conflict separately, newest first. A newer conflict
+invalidates an older clearance until the newer one is reviewed. Confirming
+all discrepancies in favor of the original permits ordinary execution
+checks to resume. Use `retire` when evidence rules out the original. Retirement
+keeps execution blocked pending a separately verified correction. No review
+creates a replacement plan, an approval, an order or a receipt. Keep the
+pilot disabled. This increment does not implement history replacement.
+
 ### Reconcile the remaining difference
 
 Resolve earlier commands by original client order ID. A missing or mismatched
@@ -473,9 +525,7 @@ committed result, including when the database defaults to a stronger isolation
 level. This setting applies only to the closing transaction. Once the input
 schema and adjacent exchange sessions validate, lock the target session and
 check for a published plan before running the strategy. A different request
-for a published session still records a conflict. The
-[correction procedure](#replay-a-verified-correction) is a design requirement
-for a future increment. Record invalid inputs with the fingerprint and a
+for a published session records a [dispatch hold](#disputed-plans). Record invalid inputs with the fingerprint and a
 reason. They publish no plan.
 
 A missing or unreadable snapshot file also records a blocked result. Identical

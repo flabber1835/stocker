@@ -8,17 +8,17 @@ import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, ValidationError
 
+from . import disputes
 from .paper_coordination import APPROVALS
 from .planning import PlanningRefused, Positive, SecurityID, Session, decimal_text
 from .postgres import TABLE as PLANS
-from .postgres import add_notional_size
+from .postgres import ACCOUNT_LOCK, add_notional_size
 from .simulator import buy_by_notional, expire_unsubmitted_order, find_outcome, sell_full_position
 
 INTENTS = "stocker_rebuild.open_intents"
 PREFLIGHT = "stocker_rebuild.open_preflight"
 PAPER_ACCOUNT = "stocker_rebuild.paper_account"
 PAPER_INITIALIZED_SQL = f"to_regclass('{APPROVALS}') IS NOT NULL"
-ACCOUNT_LOCK = (1398033227, 1)  # One execution account per database.
 ORDER_PENDING = "OUTSTANDING_ORDER_UNKNOWN"
 
 
@@ -265,6 +265,8 @@ def run_simulated_open(dsn: str, session: date) -> dict:
             return record_preflight(connection, session, plan_id,
                                     {**day, "status": "blocked", "reason": "PLAN_SESSION_MISMATCH"})
 
+        if disputes.held(connection, session):
+            return {**day, "plan_request_id": plan_id, "status": "blocked", "reason": "PLAN_DISPUTED"}
         exits, buys = saved.exits, saved.buys
         if not exits and not buys:
             return record_preflight(connection, session, plan_id, {**day, "status": "no_trade"})

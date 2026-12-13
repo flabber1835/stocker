@@ -19,7 +19,8 @@ from .planning import (
     settle_dividend_cash, stop_triggered,
 )
 from .postgres import (
-    TABLE, alpaca_capture_id, block, canonical_json, captured_plan_matches, load_rejected_capture, lock_close_session,
+    TABLE, alpaca_capture_id, block, canonical_json, captured_plan_matches, load_rejected_capture, load_result,
+    lock_close_session,
     publish_close, read_committed_transaction, request_id, require_empty_planning_journal, session_conflict, unique_keys,
 )
 from .ranking import FrozenRanking, MINIMUM_LEADERS, RankCooldown, RankDay, RankHistory, select_candidate
@@ -176,7 +177,9 @@ def run_alpaca_close(
                         raise PlanningRefused("CLOSE_PLAN_FINGERPRINT_MISMATCH", "The plan differs from the published capture")
                     return result
                 key = request_id(canonical_json(selection), namespace=b"alpaca-close-conflict\0")
-                return session_conflict(connection, key, target)
+                return load_result(connection, key) or session_conflict(
+                    connection, key, target, selection, paper_coordinator_dsn,
+                )
 
             required_symbols = set(prior.positions)
             execution_opens = opening_symbols

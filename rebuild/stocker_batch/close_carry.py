@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from . import paper_coordination as coordination
+from . import disputes, paper_coordination as coordination
 from .alpaca_paper import PAPER_BINDINGS, parse_nonzero_uuid
 from .execution import (
     INTENTS, PAPER_ACCOUNT, PAPER_INITIALIZED_SQL, PREFLIGHT, OpeningPlan, full_exit_matches, has_opening_intents,
@@ -98,12 +98,14 @@ def require_paper_account(bound_account: UUID | None) -> UUID:
     return account_id
 
 
-def require_paper_approval(dsn: str, session: date, saved: dict, account_id: UUID, approval_id: object,
+def require_paper_approval(connection, dsn: str, session: date, saved: dict, account_id: UUID, approval_id: object,
                            *, order_ids: tuple[str, ...] = ()) -> None:
     if not isinstance(approval_id, str):
         raise PlanningRefused("PAPER_OPEN_RECEIPT_MISMATCH", "The opening receipt must name the PAPER approval")
     try:
         with coordination.connect(dsn) as coordinator:
+            if disputes.paper_held(connection, coordinator, session):
+                raise PlanningRefused("PLAN_DISPUTED", "Resolve the disputed close before carrying the book forward")
             approval = coordination.find_approval(coordinator, approval_id)
             if approval is None or not coordination.approval_matches(approval, saved, account_id, session):
                 raise PlanningRefused("PAPER_PLAN_APPROVAL_MISMATCH", "The opening receipt must pin the exact approved PAPER plan")
@@ -174,7 +176,7 @@ def require_paper_exits(connection, dsn: str, session: date, saved: dict, bound_
     if (by_id or len(set(broker_ids)) != len(broker_ids)
             or has_opening_intents(connection, session, plan_id, paper=True, accepted_ids=order_ids)):
         raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "Resolve the other opening orders before resuming the close")
-    require_paper_approval(dsn, session, saved, account_id, approvals[0], order_ids=order_ids)
+    require_paper_approval(connection, dsn, session, saved, account_id, approvals[0], order_ids=order_ids)
 
 
 def require_paper_buy(connection, dsn: str, session: date, saved: dict, bound_account: UUID | None,
@@ -207,7 +209,7 @@ def require_paper_buy(connection, dsn: str, session: date, saved: dict, bound_ac
         raise unconfirmed from None
     if has_opening_intents(connection, session, plan_id, paper=True, accepted_ids=(order_id,)):
         raise PlanningRefused("OPENING_BUY_UNCONFIRMED", "Resolve the other opening orders before resuming the close")
-    require_paper_approval(dsn, session, saved, account_id, result.get("plan_approval_id"), order_ids=(order_id,))
+    require_paper_approval(connection, dsn, session, saved, account_id, result.get("plan_approval_id"), order_ids=(order_id,))
     return quantity
 
 
@@ -230,6 +232,8 @@ def resume_close(
     if not paper:
         paper_initialized = paper_initialized or account_id is not None or (isinstance(opened, dict) and "paper_account_id" in opened)
     require_close_mode(paper_initialized, paper=paper)
+    if not paper and disputes.held(connection, session):
+        raise PlanningRefused("PLAN_DISPUTED", "Resolve the disputed close before carrying the book forward")
     try:
         if (not isinstance(saved, dict) or saved.get("status") != "planned" or saved.get("planner_version") != VERSION
                 or saved.get("request_id") != plan_id):
@@ -325,7 +329,7 @@ def resume_close(
             paper_account = require_paper_account(account_id)
             if opened.get("paper_account_id") != str(paper_account) or opened.get("plan_request_id") != plan_id:
                 raise PlanningRefused("PAPER_OPEN_RECEIPT_MISMATCH", "The opening receipt must match the PAPER plan and account")
-            require_paper_approval(paper_coordinator_dsn, session, saved, paper_account, opened.get("plan_approval_id"))
+            require_paper_approval(connection, paper_coordinator_dsn, session, saved, paper_account, opened.get("plan_approval_id"))
 
     marked = prior.model_copy(update={
         "session": previous, "cash": plan.shadow_cash, "peak_nav": max(prior.peak_nav, plan.shadow_nav),

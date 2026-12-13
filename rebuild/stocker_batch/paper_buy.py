@@ -8,6 +8,7 @@ from hashlib import sha256
 
 from pydantic import ValidationError
 
+from . import disputes
 from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
 from .paper_coordination import CoordinationUnavailable, SubmissionClaims
@@ -121,6 +122,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         return settle(connection, client, pending) if pending["status"] == "unknown" else pending
 
+    if disputes.paper_held(connection, claims.connection, session):
+        return {**blocked, "reason": "PLAN_DISPUTED"}
     if submission_deadline is not None and past_deadline(submission_deadline):
         return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
     if cash_limit is not None and cash_limit < notional:
@@ -138,23 +141,26 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
     if submission_deadline is not None:
         deadline = min(deadline, submission_deadline)
-    if past_deadline(deadline):
-        return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-    with connection.transaction() if bind_account else nullcontext():
-        if bind_account:
-            connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-        pending = save_intent(connection, {**intent, "cash_before": decimal_text(account.cash)},
-                              shares=None, notional=notional, kind="paper_entry")
-    try:
-        owner = claims.claim(order_id)
-        if owner is None:
-            return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
+    with disputes.dispatch(connection, claims.connection, session) as held:
+        if held:
+            return {**blocked, "reason": "PLAN_DISPUTED"}
         if past_deadline(deadline):
-            claims.release_unsent(order_id, owner)
-            return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
-    except CoordinationUnavailable:
-        return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
-    return settle(connection, client, pending, submit=True)
+            return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        with connection.transaction() if bind_account else nullcontext():
+            if bind_account:
+                connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+            pending = save_intent(connection, {**intent, "cash_before": decimal_text(account.cash)},
+                                  shares=None, notional=notional, kind="paper_entry")
+        try:
+            owner = claims.claim(order_id)
+            if owner is None:
+                return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
+            if past_deadline(deadline):
+                claims.release_unsent(order_id, owner)
+                return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
+        except CoordinationUnavailable:
+            return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
+        return settle(connection, client, pending, submit=True)
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:

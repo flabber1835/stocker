@@ -11,6 +11,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
+from . import disputes
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, outstanding_order_id, save_intent
 from .paper_coordination import CoordinationUnavailable, SubmissionClaims
@@ -110,6 +111,8 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     symbol = plan.symbol
     blocked = {"target_session": day, "status": "blocked"}
     order_id = exit_order_id(plan.broker_key, resume_after)
+    if plan.claims is not None and disputes.paper_held(connection, plan.claims.connection, session):
+        return {**blocked, "reason": "PLAN_DISPUTED"}
     if plan.submission_deadline is not None and past_deadline(plan.submission_deadline):
         return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
     outstanding = outstanding_order_id(connection, order_id)
@@ -135,42 +138,46 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**blocked, "reason": reason}
 
-    if past_deadline(deadline):
-        return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-    # The session lock spans the committed intent and any broker request.
-    if unsent is None:
-        intent = {"target_session": day, "plan_request_id": plan.plan_request_id, "security_id": symbol,
-                  "client_order_id": order_id, "shares": decimal_text(shares)}
-        if resume_after:
-            intent["previous_client_order_id"] = resume_after
+    gate = disputes.dispatch(connection, plan.claims.connection, session) if plan.claims else nullcontext(False)
+    with gate as held:
+        if held:
+            return {**blocked, "reason": "PLAN_DISPUTED"}
+        if past_deadline(deadline):
+            return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        # The session lock spans the committed intent and any broker request.
+        if unsent is None:
+            intent = {"target_session": day, "plan_request_id": plan.plan_request_id, "security_id": symbol,
+                      "client_order_id": order_id, "shares": decimal_text(shares)}
+            if resume_after:
+                intent["previous_client_order_id"] = resume_after
+            if plan.claims is not None:
+                intent["plan_approval_id"] = plan.claims.approval_id
+            with connection.transaction() if plan.bind_account else nullcontext():
+                if plan.bind_account:
+                    connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+                pending = save_intent(connection, intent, shares=shares, notional=None, kind="paper_exit",
+                                      previous_order_id=resume_after)
+        else:
+            pending = {**unsent, "target_session": day, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
+            updated = connection.execute(f"""
+                UPDATE {INTENTS} SET result = %s WHERE client_order_id = %s AND kind = 'paper_exit' AND result = %s
+            """, (Jsonb(pending), order_id, Jsonb(unsent)))
+            if updated.rowcount != 1:
+                raise RuntimeError("The unsent exit changed before retry")
+        deadline_blocked = {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        if past_deadline(deadline):
+            return finish(connection, deadline_blocked)
         if plan.claims is not None:
-            intent["plan_approval_id"] = plan.claims.approval_id
-        with connection.transaction() if plan.bind_account else nullcontext():
-            if plan.bind_account:
-                connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-            pending = save_intent(connection, intent, shares=shares, notional=None, kind="paper_exit",
-                                  previous_order_id=resume_after)
-    else:
-        pending = {**unsent, "target_session": day, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
-        updated = connection.execute(f"""
-            UPDATE {INTENTS} SET result = %s WHERE client_order_id = %s AND kind = 'paper_exit' AND result = %s
-        """, (Jsonb(pending), order_id, Jsonb(unsent)))
-        if updated.rowcount != 1:
-            raise RuntimeError("The unsent exit changed before retry")
-    deadline_blocked = {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-    if past_deadline(deadline):
-        return finish(connection, deadline_blocked)
-    if plan.claims is not None:
-        try:
-            owner = plan.claims.claim(order_id)
-            if owner is None:
-                return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
-            if past_deadline(deadline):
-                plan.claims.release_unsent(order_id, owner)
-                return finish(connection, deadline_blocked)
-        except CoordinationUnavailable:
-            return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
-    return settle(connection, client, pending, submit=True)
+            try:
+                owner = plan.claims.claim(order_id)
+                if owner is None:
+                    return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
+                if past_deadline(deadline):
+                    plan.claims.release_unsent(order_id, owner)
+                    return finish(connection, deadline_blocked)
+            except CoordinationUnavailable:
+                return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
+        return settle(connection, client, pending, submit=True)
 
 
 def sell_once(connection, client: PaperClient, session: date, symbol: str, *, resume_after: str | None = None) -> dict:
