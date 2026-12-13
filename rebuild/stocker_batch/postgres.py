@@ -146,6 +146,20 @@ def session_conflict(connection, key: str, session: date, incoming: dict, coordi
     return block(connection, key, "SESSION_ALREADY_PLANNED", f"A different plan already exists for {session}")
 
 
+def lock_account_for_close(connection, session: date) -> None:
+    acquired, = connection.execute("SELECT pg_try_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK).fetchone()
+    if acquired:
+        return
+    # The opening worker owns the account throughout a batch. An immutable PAPER
+    # publication can only be reused or disputed. Let its dispute reach the next leg.
+    published, = connection.execute(f"""
+        SELECT to_regclass('{paper_coordination.APPROVALS}') IS NOT NULL AND
+               EXISTS (SELECT 1 FROM {TABLE} WHERE target_session = %s)
+    """, (session,)).fetchone()
+    if not published:
+        connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
+
+
 def lock_close_session(connection, session) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", (CLOSE_SESSION_LOCK, session.toordinal()))
 
@@ -222,7 +236,7 @@ def run_close(connection, raw: bytes, *, paper_coordinator_dsn: str | None = Non
         except PlanningRefused as error:
             return block(connection, key, error.reason, str(error))
 
-        connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
+        lock_account_for_close(connection, session)
         lock_close_session(connection, session)
         published = connection.execute(
             f"SELECT 1 FROM {TABLE} WHERE target_session = %s", (session,),

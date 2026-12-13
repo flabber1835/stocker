@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from .alpaca_data import MarketData, SIP_DELAY
 from .close_carry import rank_cooldown, resume_close, saved_dividend_terms
-from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, require_close_mode
+from .execution import PAPER_INITIALIZED_SQL, require_close_mode
 from .paper_orders import valid_paper_symbol
 from .paper_price_refresh import publish_window
 from .planning import (
@@ -20,8 +20,8 @@ from .planning import (
 )
 from .postgres import (
     TABLE, alpaca_capture_id, block, canonical_json, captured_plan_matches, load_rejected_capture, load_result,
-    lock_close_session,
-    publish_close, read_committed_transaction, request_id, require_empty_planning_journal, session_conflict, unique_keys,
+    lock_account_for_close, lock_close_session, publish_close,
+    read_committed_transaction, request_id, require_empty_planning_journal, session_conflict, unique_keys,
 )
 from .ranking import FrozenRanking, MINIMUM_LEADERS, RankCooldown, RankDay, RankHistory, select_candidate
 from .ranking_window import compile_scheduled_ranking, load_scheduled_ranking
@@ -123,7 +123,7 @@ def run_alpaca_close(
                 raise PlanningRefused("PAPER_RANKING_DIRECTORY_REQUIRED", "Set the price window directory for automatic refresh")
 
             # The scheduled evening worker already holds the account lock.
-            connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
+            lock_account_for_close(connection, target)
             lock_close_session(connection, target)
             prior_plan_id = None
             opening_symbols = ()

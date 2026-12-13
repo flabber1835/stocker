@@ -127,7 +127,7 @@ def record_no_trade(connection, coordinator, client: PaperClient, session: date,
 def approval_for(journal, coordinator, client: PaperClient, session: date, selected: QualificationPlan,
                  *, deadline: float | None = None) -> str | dict:
     blocked = {"target_session": session.isoformat(), "plan_request_id": selected.saved["request_id"], "status": "blocked"}
-    with disputes.approval_lock(coordinator):
+    with disputes.approval_lock(journal, coordinator):
         prior = coordination.find_session_approval(coordinator, client.account_id, session)
         if prior is not None:
             if not coordination.approval_matches(prior, selected.saved, client.account_id, session):

@@ -968,7 +968,7 @@ def test_conflict_holds_saved_exit_across_restart_until_exact_review(database, t
 def test_upgrade_holds_a_conflict_that_predates_the_dispute_table(database):
     saved = seed_morning(database)
     with psycopg.connect(database) as connection:
-        connection.execute("DROP TABLE stocker_rebuild.plan_disputes, stocker_rebuild.unreported_disputes")
+        connection.execute("DROP TABLE stocker_rebuild.plan_disputes")
         postgres.block(connection, "a" * 64, "SESSION_ALREADY_PLANNED", "A different plan already exists for 2026-11-27")
     run(database, "init-db")
     assert morning(database, exit_code=1)["reason"] == "PLAN_DISPUTED"

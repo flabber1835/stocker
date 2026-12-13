@@ -250,7 +250,8 @@ def main() -> int:
 
     with psycopg.connect(dsn) as connection:
         if args.command == "review-plan":
-            result = disputes.review(connection, args.plan_request_id, args.conflict_request_id, args.decision, args.evidence)
+            result = disputes.review(connection, args.plan_request_id, args.conflict_request_id, args.decision,
+                                     args.evidence, paper=args.paper)
             print(json.dumps(result, sort_keys=True))
             return 0 if result["status"] == "reviewed" else 1
         if args.command in {"init-db", "init-paper-db"}:

@@ -262,6 +262,14 @@ a safe hold. Retrying completes the local record. If the coordinator cannot
 be reached, keep the discrepancy pending locally and repeat that close
 against the restored coordinator before using another copy of the journal.
 An isolated journal cannot warn other machines during a network partition.
+Retain the discrepancy in the reporting journal as well as in the shared
+coordinator. Only the shared review authorizes PAPER dispatch. A missing
+coordinator record after restore blocks new work even if the approval
+survived. Run `init-paper-db` with the restored coordinator configured to
+forward missing evidence. This never transfers a clearance. A confirmation
+applies only to the original plan ID in that session. A journal with a
+different or missing plan for a reviewed date cannot use it to resume.
+
 Initialize the coordinator first. During upgrade, import old session conflicts
 from the saved refusal and its original plan. The incoming payload was never
 stored for those rows. Check the source separately. Repeating `init-paper-db`
@@ -270,14 +278,21 @@ also forwards any outstanding local disputes to the configured coordinator.
 One database serves one account history. Until review, block new approvals,
 orders, remainder attempts, no-trade receipts and funded continuation for
 the disputed session and later sessions. Serialize the final check against
-new disputes for each dispatch, including each leg of a batch. A request
-already in flight can complete. Keep recovering attempted orders by their
+new disputes for each dispatch, including each leg of a batch. A PAPER
+revision against an immutable published session can register during broker
+preflight without waiting for the whole batch. New publication still
+requires account ownership. Protect the final check and submission against
+both shared holds and local reports during an outage. A request already
+in flight can complete. Keep recovering attempted orders by their
 original IDs, preserve claims and return completed results without a new
 broker request. A dispute cannot turn an uncertain attempt into a failure.
 
 After verifying the source evidence, review the pending records in
-`stocker_rebuild.plan_disputes`. Run the following against the simulator
-or include `--paper` to use the shared coordinator.
+`stocker_rebuild.plan_disputes` on the simulator or shared coordinator.
+Run the following against the simulator
+or include `--paper` to use the shared coordinator. Reject a review when its
+mode differs from the database, even when both settings name one database.
+Only a PAPER database may receive a shared hold.
 
 ```sh
 python -m stocker_batch review-plan PLAN_REQUEST_ID CONFLICT_REQUEST_ID confirm-original --evidence REFERENCE

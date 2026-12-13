@@ -1269,12 +1269,19 @@ def test_dispute_stops_approved_exit_in_both_journals(paper_db, paper_coordinato
     paper_cli.assert_not_called()
 
 
+@pytest.mark.parametrize("wrong_mode", [False, True], ids=["missing", "simulator"])
 def test_dispute_is_held_locally_until_coordinator_recovers(paper_db, paper_coordinator, paper_cli,
-                                                            tmp_path, monkeypatch, capsys):
+                                                            tmp_path, monkeypatch, capsys, wrong_mode, disposable_database):
     saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
     approval = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
     with monkeypatch.context() as offline:
-        offline.delenv("STOCKER_PAPER_COORDINATOR_DSN")
+        if wrong_mode:
+            offline.setenv("STOCKER_PLANNING_DSN", disposable_database)
+            offline.setattr(sys, "argv", ["stocker_batch", "init-db"])
+            assert main() == 0
+            offline.setenv("STOCKER_PAPER_COORDINATOR_DSN", disposable_database)
+        else:
+            offline.delenv("STOCKER_PAPER_COORDINATOR_DSN")
         unavailable = dispute_held_plan(paper_db, tmp_path, offline, capsys)
         assert unavailable["reason"] == "PAPER_COORDINATOR_UNAVAILABLE"
     monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval])
@@ -1283,7 +1290,6 @@ def test_dispute_is_held_locally_until_coordinator_recovers(paper_db, paper_coor
         conflict = dispute_held_plan(paper_db, tmp_path, monkeypatch, capsys)
         assert (conflict["request_id"], conflict["reason"]) == (unavailable["request_id"], "SESSION_ALREADY_PLANNED")
     with psycopg.connect(paper_coordinator) as connection:
-        assert connection.execute("SELECT count(*) FROM stocker_rebuild.unreported_disputes").fetchone() == (0,)
         assert connection.execute("SELECT plan_request_id FROM stocker_rebuild.plan_disputes").fetchall() == [
             (saved["request_id"],)
         ]
@@ -1292,8 +1298,11 @@ def test_dispute_is_held_locally_until_coordinator_recovers(paper_db, paper_coor
 
 
 @pytest.mark.parametrize("buy", [False, True])
+@pytest.mark.parametrize("same_journal", [False, True])
 def test_dispute_during_broker_checks_stops_dispatch(paper_db, paper_coordinator, make_paper_db,
-                                                     paper_cli, tmp_path, monkeypatch, capsys, buy):
+                                                     paper_cli, tmp_path, monkeypatch, capsys, buy, same_journal):
+    from psycopg.conninfo import make_conninfo
+
     saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
     if buy:
         saved["plan"].update(exits={}, buys={"SPY": "100"})
@@ -1301,8 +1310,11 @@ def test_dispute_during_broker_checks_stops_dispatch(paper_db, paper_coordinator
             connection.execute("UPDATE stocker_rebuild.close_runs SET result = %s WHERE request_id = %s",
                                (json.dumps(saved), saved["request_id"]))
     approval = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
-    other = make_paper_db()
-    save_held_plan(other, tmp_path, monkeypatch, capsys)
+    if same_journal:
+        other = make_conninfo(paper_db, options="-c lock_timeout=1500")
+    else:
+        other = make_paper_db()
+        save_held_plan(other, tmp_path, monkeypatch, capsys)
     monkeypatch.setenv("STOCKER_PAPER_DSN", paper_db)
     monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval])
     responses = Mock(side_effect=new_buy_responses() if buy else sell_preflight({**EXIT_POSITION, "qty": "4.5"}))
@@ -1329,7 +1341,7 @@ def test_upgrade_forwards_an_existing_dispute_to_shared_coordinator(paper_db, pa
     journal = make_paper_db()
     saved = save_held_plan(journal, tmp_path, monkeypatch, capsys)
     with psycopg.connect(journal) as connection:
-        connection.execute("DROP TABLE stocker_rebuild.plan_disputes, stocker_rebuild.unreported_disputes")
+        connection.execute("DROP TABLE stocker_rebuild.plan_disputes")
         postgres.block(connection, "b" * 64, "SESSION_ALREADY_PLANNED", f"A different plan already exists for {SESSION}")
     monkeypatch.setattr(sys, "argv", ["stocker_batch", "init-paper-db"])
     assert main() == 0
@@ -1397,4 +1409,70 @@ def test_dispute_between_legs_preserves_sale_and_blocks_buy(paper_db, paper_coor
     monkeypatch.setattr(paper_open, "execute_exit", original)
     paper_cli.reset_mock()
     assert main() == 1 and json.loads(capsys.readouterr().out) == result
+    paper_cli.assert_not_called()
+
+
+@pytest.mark.parametrize("preapproved", [False, True])
+def test_confirm_original_never_releases_a_different_journals_plan(
+        paper_db, paper_coordinator, make_paper_db, paper_cli, tmp_path, monkeypatch, capsys, preapproved):
+    original = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    other = make_paper_db()
+    competing = save_held_plan(other, tmp_path, monkeypatch, capsys, shares="3")
+    if preapproved:
+        approval = approve_held_plan(competing, monkeypatch, capsys)["plan_approval_id"]
+    disputed = dispute_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    assert disputed["reason"] == "SESSION_ALREADY_PLANNED"
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "review-plan", "--paper", original["request_id"],
+                                     disputed["request_id"], "confirm-original", "--evidence", "verified-original"])
+    assert main() == 0 and json.loads(capsys.readouterr().out)["status"] == "reviewed"
+    paper_cli.side_effect = AssertionError("Contacted broker for the wrong plan after review")
+    if preapproved:
+        monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval])
+        assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "PLAN_DISPUTED"
+    else:
+        assert approve_held_plan(competing, monkeypatch, capsys, code=1)["reason"] == "PLAN_DISPUTED"
+        monkeypatch.setenv("STOCKER_PAPER_DSN", paper_db)
+        assert approve_held_plan(original, monkeypatch, capsys)["status"] == "approved"
+    paper_cli.assert_not_called()
+    assert read_intents(other) == []
+
+
+def test_coordinator_restore_cannot_forget_a_dispute_known_to_the_journal(
+        paper_db, paper_coordinator, make_paper_db, paper_cli, tmp_path, monkeypatch, capsys):
+    journal = make_paper_db()
+    saved = save_held_plan(journal, tmp_path, monkeypatch, capsys)
+    approval = approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"]
+    blocked = dispute_held_plan(journal, tmp_path, monkeypatch, capsys)
+    assert blocked["reason"] == "SESSION_ALREADY_PLANNED"
+    # Model a coordinator snapshot taken between approval and receipt of the dispute.
+    with psycopg.connect(paper_coordinator) as shared:
+        shared.execute("DELETE FROM stocker_rebuild.plan_disputes")
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-open", SESSION, approval])
+    paper_cli.side_effect = AssertionError("Contacted broker after loss of the coordinator hold")
+    assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "PLAN_DISPUTED"
+    paper_cli.assert_not_called()
+    assert read_intents(journal) == []
+
+    # Restore just the missing evidence. Re-initializing never imports a clearance.
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "init-paper-db"])
+    assert main() == 0
+    with psycopg.connect(paper_coordinator) as shared:
+        assert shared.execute("""
+            SELECT plan_request_id, conflict_request_id, decision FROM stocker_rebuild.plan_disputes
+        """).fetchall() == [(saved["request_id"], blocked["request_id"], None)]
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "review-plan", "--paper", saved["request_id"],
+                                     blocked["request_id"], "confirm-original", "--evidence", "checked-after-restore"])
+    assert main() == 0 and json.loads(capsys.readouterr().out)["status"] == "reviewed"
+    assert approve_held_plan(saved, monkeypatch, capsys)["plan_approval_id"] == approval
+    paper_cli.assert_not_called()
+
+
+def test_simulator_review_cannot_clear_a_paper_hold(paper_db, paper_coordinator, paper_cli, tmp_path, monkeypatch, capsys):
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    conflict = dispute_held_plan(paper_db, tmp_path, monkeypatch, capsys)
+    monkeypatch.setenv("STOCKER_PLANNING_DSN", paper_db)
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "review-plan", saved["request_id"], conflict["request_id"],
+                                     "confirm-original", "--evidence", "sim-only"])
+    assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "REVIEW_MODE_MISMATCH"
+    assert approve_held_plan(saved, monkeypatch, capsys, code=1)["reason"] == "PLAN_DISPUTED"
     paper_cli.assert_not_called()
