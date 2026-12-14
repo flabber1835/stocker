@@ -1,0 +1,112 @@
+from datetime import date, timedelta
+from unittest.mock import Mock
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from stocker_batch import figi, figi_cache
+from stocker_batch.planning import PlanningRefused
+from test_figi import BRK, ROW, asset
+from test_v3_history import initialize
+
+DAY = date(2026, 12, 14)
+NEXT = DAY + timedelta(days=1)
+YES = figi.decide(BRK, {"data": [ROW]})
+NO = figi.decide(BRK, {"data": [dict(ROW, securityType="ETP")]})
+UNKNOWN = figi.Decision(status="unresolved")
+
+
+@pytest.fixture
+def journal(disposable_database):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        initialize(db)
+        figi_cache.initialize(db)
+    return disposable_database
+
+
+def refresh(journal, day, assets, mapper):
+    return figi_cache.refresh(journal, day, assets, mapper, today=lambda: day)
+
+
+def test_restart_requests_only_the_failed_batch_and_never_rewrites_history(journal):
+    assets = Mock(return_value=[asset("A"), asset("B", 2), asset("C", 3)])
+    mapper = Mock(batch_size=2)
+    mapper.lookup.side_effect = [(YES, NO), figi.unavailable(), (UNKNOWN,), (YES,)]
+    with pytest.raises(PlanningRefused):
+        refresh(journal, DAY, assets, mapper)
+    with psycopg.connect(journal, autocommit=True) as db:
+        incomplete = figi_cache.read(db, DAY)
+        assert [x.ticker for x in incomplete.missing] == ["C"]
+    first = refresh(journal, DAY, assets, mapper)
+    assert not first.missing
+    assert first == refresh(journal, DAY, assets, mapper)
+    assets.assert_called_once()
+    assets.return_value = [dict(r, name="New name", tradable=True) for r in assets.return_value]
+    second = refresh(journal, NEXT, assets, mapper)
+    assert second.entries[UUID(int=1)] == first.entries[UUID(int=1)]
+    assert second.entries[UUID(int=2)] == first.entries[UUID(int=2)]
+    assert second.entries[UUID(int=3)].observed == NEXT
+    assert [[v.ticker for v in c.args[0]] for c in mapper.lookup.call_args_list] == [
+        ["A", "B"], ["C"], ["C"], ["C"]]
+    mapper.lookup.side_effect = AssertionError("offline")
+    assert refresh(journal, NEXT + timedelta(days=1), assets, mapper).entries == second.entries
+    assets.side_effect = AssertionError("offline")
+    assert figi_cache.refresh(journal, DAY, assets, mapper, today=lambda: NEXT) == first
+
+
+def test_changed_identity_and_relisting_invalidate_only_affected_answers(journal):
+    assets = Mock(side_effect=[[asset("A"), asset("B", 2), asset("C", 3), asset("D", 4)],
+                               [asset("AA"), asset("B", 2, exchange="NASDAQ"), asset("C", 5)],
+                               [asset("AA"), asset("B", 2, exchange="NASDAQ"), asset("C", 5), asset("D", 4)]])
+    mapper = Mock(batch_size=10)
+    mapper.lookup.side_effect = [(YES,) * 4, (NO,) * 3, (NO,)]
+    refresh(journal, DAY, assets, mapper)
+    changed = refresh(journal, NEXT, assets, mapper)
+    assert all(x.decision == NO and x.observed == NEXT for x in changed.entries.values())
+    again = refresh(journal, NEXT + timedelta(days=1), assets, mapper)
+    assert again.entries[UUID(int=4)].decision == NO
+    assert [x.ticker for x in mapper.lookup.call_args.args[0]] == ["D"]
+
+
+def test_never_backdate_a_lookup_or_save_an_incomplete_batch(journal):
+    fetch = Mock(return_value=[asset("A"), asset("B", 2)])
+    mapper = Mock(batch_size=2)
+    with pytest.raises(PlanningRefused):
+        figi_cache.refresh(journal, DAY, fetch, mapper, today=lambda: NEXT)
+    fetch.assert_not_called()
+    mapper.lookup.return_value = (YES,)
+    with pytest.raises(PlanningRefused):
+        refresh(journal, DAY, fetch, mapper)
+    with psycopg.connect(journal, autocommit=True) as db:
+        assert len(figi_cache.read(db, DAY).missing) == 2
+    mapper.lookup.return_value = (YES, YES)
+    with pytest.raises(PlanningRefused):
+        figi_cache.refresh(journal, DAY, fetch, mapper, today=Mock(side_effect=[DAY, NEXT]))
+    with pytest.raises(PlanningRefused):
+        figi_cache.refresh(journal, DAY, fetch, mapper, today=lambda: NEXT)
+    assert refresh(journal, DAY, fetch, mapper).entries[UUID(int=2)].decision == YES
+
+
+def test_busy_writer_and_midnight_inventory_never_publish_or_repeat_a_lookup(journal):
+    assets = Mock(return_value=[asset()])
+    mapper = Mock(batch_size=10)
+    with psycopg.connect(journal, autocommit=True) as db:
+        db.execute("SELECT pg_advisory_lock(%s)", (figi_cache.LOCK,))
+        with pytest.raises(PlanningRefused, match="already running"):
+            refresh(journal, DAY, assets, mapper)
+        assets.assert_not_called()
+    with pytest.raises(PlanningRefused, match="crossed"):
+        figi_cache.refresh(journal, DAY, assets, mapper, today=Mock(side_effect=[DAY, NEXT]))
+    with psycopg.connect(journal, autocommit=True) as db:
+        assert figi_cache.read(db, DAY) is None
+    mapper.lookup.assert_not_called()
+
+
+def test_new_policy_does_not_reuse_prior_decisions(journal, monkeypatch):
+    assets = Mock(return_value=[asset()])
+    mapper = Mock(batch_size=10)
+    mapper.lookup.side_effect = [(YES,), (NO,)]
+    refresh(journal, DAY, assets, mapper)
+    monkeypatch.setattr(figi, "POLICY", "next")
+    assert refresh(journal, NEXT, assets, mapper).entries[BRK.asset_id].decision == NO

@@ -286,10 +286,11 @@ def main() -> int:
             initialize(connection)
             execution.initialize(connection)
             if args.command == "init-db":
-                from . import sentinel_checkpoints
+                from . import figi_cache, sentinel_checkpoints
 
                 simulator.initialize(connection)
                 sentinel_checkpoints.initialize(connection)
+                figi_cache.initialize(connection)
             else:
                 from .paper_coordination import initialize as initialize_coordination
 
