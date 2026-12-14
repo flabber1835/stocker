@@ -28,6 +28,14 @@ class Listing(Contract):
     cusip: Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")]
 
 
+class Rename(Contract):
+    security_id: Name
+    effective: Session
+    previous: Name
+    provider_id: UUID
+    reference: Name
+
+
 class ReviewedDeal(Contract):
     reference: Name
     effective: Session
@@ -105,8 +113,31 @@ def _merger(kind, row, session, listing, identifier, review):
     return Evidence(review.terms, identifier, payable)
 
 
+def _check_name(row, session, processed, listings, by_symbol, pending):
+    start, end = action_window(session, session)
+    identifier = parse_nonzero_uuid(row.get("id"))
+    if not identifier or not start <= processed <= end:
+        raise refuse()
+    old, new = row.get("old_symbol"), row.get("new_symbol")
+    current = pending.pop(identifier, None)
+    if current:
+        listing = listings[current.security_id]
+        if (old != current.previous or new != listing.ticker or processed != session
+                or row.get("effective_date", str(session)) != str(session)
+                or row.get("old_cusip") != listing.cusip or row.get("new_cusip") != listing.cusip):
+            raise refuse()
+        return
+    # An already completed or future rename may overlap the processing window.
+    active, other = (old, new) if processed > session else (new, old)
+    if (processed == session or row.get("effective_date", str(processed)) != str(processed)
+            or active not in by_symbol or other in by_symbol
+            or row.get("old_cusip") != listings[by_symbol[active]].cusip
+            or row.get("new_cusip") != listings[by_symbol[active]].cusip):
+        raise refuse()
+
+
 def observe(market: MarketData, session: date, listings: dict[str, Listing],
-            reviews: tuple[ReviewedDeal, ...] = ()) -> tuple[Evidence, ...]:
+            reviews: tuple[ReviewedDeal, ...] = (), *, renames: tuple[Rename, ...] = ()) -> tuple[Evidence, ...]:
     """Only the reviewed security scope, including pending trades, is requested."""
     successors = {}
     for review in reviews:
@@ -127,10 +158,18 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
     expected = {r.terms.security_id: r for r in reviews}
     if len(expected) != len(reviews):
         raise refuse()
+    pending = {r.provider_id: r for r in renames}
+    aliases = {r.previous for r in renames}
+    if (len(pending) != len(renames) or len(aliases) != len(renames)
+            or len({r.security_id for r in renames}) != len(renames) or aliases & by_symbol.keys()
+            or any(r.security_id not in listings or r.security_id in successors or r.effective != session
+                   or not r.provider_id.int or not r.reference.strip() or not valid_paper_symbol(r.previous)
+                   for r in renames)):
+        raise refuse()
     acquiring = set()
     result = {}
-    ids = set()
-    for batch in symbol_batches(set(by_symbol)):
+    ids = set(pending)
+    for batch in symbol_batches(set(by_symbol) | aliases):
         payload = market.get("/v1/corporate-actions", {
             "symbols": ",".join(batch), "start": start.isoformat(), "end": end.isoformat(),
             "data_quality": "all", "limit": 1000,
@@ -145,8 +184,11 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                 if not isinstance(row, dict):
                     raise refuse()
                 try:
-                    when = session_input(row.get("ex_date") or row.get("effective_date"))
                     processed = session_input(row.get("process_date"))
+                    if kind == "name_changes":
+                        _check_name(row, session, processed, listings, by_symbol, pending)
+                        continue
+                    when = session_input(row.get("ex_date") or row.get("effective_date"))
                 except ValueError:
                     raise refuse() from None
                 if not start <= processed <= end:
@@ -160,7 +202,7 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                     continue
                 symbol = row.get("acquiree_symbol" if kind in MERGERS else "symbol")
                 identifier = parse_nonzero_uuid(row.get("id"))
-                if symbol not in batch or not identifier or identifier in ids:
+                if symbol not in batch or symbol not in by_symbol or not identifier or identifier in ids:
                     raise refuse()
                 sid = by_symbol[symbol]
                 if sid in result or sid in successors:
@@ -173,6 +215,6 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                         result[sid] = _terms(sid, kind, row, session, listings[sid], identifier)
                 except ValueError:
                     raise refuse() from None
-    if expected:
+    if expected or pending:
         raise refuse()
     return tuple(result[sid] for sid in sorted(result))

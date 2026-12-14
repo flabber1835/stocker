@@ -1562,3 +1562,16 @@ account position. Apply the exchange once across all owned shares, then
 record consideration and fractional proceeds as one pending amount. Keep
 the required posting separate. Carry the new listing into the next session.
 Wealth Core applies the same reviewed terms to its independent holdings.
+
+### Dated RC1 ticker transitions
+
+Retain the permanent security key and account position across a pure
+ticker change. Require the saved previous listing, an independent dated
+review of the transition and one corroborating provider name change.
+Match both literal symbols, issuer, asset UUID and unchanged CUSIP.
+Query both symbols together. A processing date alone cannot prove the
+effective date. Block reused symbols, competing identities and actions
+under the old symbol on the transition day. Retain the evidence and
+verify the closing mark uses the new ticker. Changing the ticker is
+neither a sale nor a new position. Identity changes require separate
+review. No rename can be inferred from similarity of company names.
