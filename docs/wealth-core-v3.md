@@ -79,6 +79,34 @@ the qualified leaders (absent or negative recent return). A pass is permanent.
 Keep pending exits until resolved. On exit, block the slot and security at
 ages 0 through 20, freeing them at 21. A ticker change never erases a block.
 
+## Replay one session offline
+
+From `rebuild/`, use the Python API with a saved prior close and the next
+exchange session. Serialize the returned book to resume. With the same two
+inputs the calculation is repeatable. Applying a completed session to its
+own result or skipping a session raises an error.
+
+```python
+from stocker_batch.wealth_v3 import Book, Market, advance
+
+day = advance(Book.model_validate_json(prior_json), Market.model_validate_json(market_json))
+next_json = day.book.model_dump_json()
+```
+
+The caller supplies the complete certified cross-section keyed by permanent
+ID, session-effective issuers known before fills, raw and signal opening
+prices, owned signal closes and reviewed actions effective on that date.
+Include held names even when unranked. Omitted owned signals block the
+transition. Explicit null for an unpriced, unranked signal defers observation
+while a raw valuation remains required. Identify untradeable openings
+explicitly. A modeled missed purchase is a separate optional research fault.
+The returned book carries ranks, the population and first-fill flags, pending
+entries and exits, claims, cooldowns and any provisional selection. Each
+session uses one leadership calculation for both reviews and new choices.
+
+The caller owns source verification, superseded event dates and persistence.
+The API has no market download, controller, order journal or dispatch path.
+
 ## Comparison boundary
 
 The 13 December 2026 study inherited a formed whole-share book at the
