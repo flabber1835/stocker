@@ -106,13 +106,13 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
                            movements=settlement.movements, split_changes=settlement.split_changes,
                            reviews=settlement.reviews, distributions=review, expected_account=account)
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
-        marks = {}
+        marks, confirmation = {}, None
         unheld = plan["measurement_state"]["prices"].keys() - plan["action_tickers"].keys()
         if settlement.leader_exchanges or any(UUID(k) not in catalog.entries for k in unheld):
             if prior_state is None:
                 _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
-            marks = rc1_leaders.terminal_marks(plan, prior_state.series, catalog, prices, actions.groups,
-                                              settlement.leader_exchanges)
+            marks, confirmation = rc1_leaders.terminal_marks(
+                plan, prior_state.series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
         opens = {}
         for sid, ticker in (continuing | {BILL: BILL}).items():
             quote = prices.equities[ticker]
@@ -121,8 +121,11 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
             opens[sid] = str(quote.raw_open)
         db.execute("DELETE FROM stocker_sim.quotes")
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,%s)", list(opens.items()))
-        db.execute("INSERT INTO stocker_rebuild.rc1_rehearsal VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                   (day, account, pin, *prior, Jsonb(opens), Jsonb(marks)))
+        db.execute("""
+            INSERT INTO stocker_rebuild.rc1_rehearsal
+                (session, account, review, request_id, plan_digest, quotes, leader_marks, leader_confirmation)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (day, account, pin, *prior, Jsonb(opens), Jsonb(marks), Jsonb(confirmation) if confirmation else None))
         return prior[1], (prices, actions)
 
 

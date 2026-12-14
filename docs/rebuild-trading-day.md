@@ -2014,8 +2014,8 @@ Keep both ownership slots for breadth and mark only delivered shares and
 posted cash in the simulated account.
 
 For a one-for-one stock merger of **unheld** prior leaders into a new
-listing, supply one `settlement.leader_exchanges` entry per departing
-leader. Each entry names the provider action UUID, a review reference,
+listing, a manual review supplies one `settlement.leader_exchanges` entry
+per departing leader. Each entry names the provider action UUID, a review reference,
 the previous session's source Listing and today's successor Listing.
 Match each source to its prior asset, ticker and price basis. Match both
 CUSIPs, symbols, terms and effective session to the captured actions.
@@ -2028,6 +2028,22 @@ with that session's rehearsal. Only yesterday's leadership calculation
 may use it, once per predecessor. Use the successor close in the prior
 signal units. This review cannot authorize any trade, move holdings,
 substitute for a held conversion or choose tomorrow's leaders.
+
+When no exchange reviews are supplied, the offline rehearsal may resolve
+this specific case from the frozen action batch. Require unambiguous
+one-for-one terms, same-day processing, effective date and payment,
+and a newly observed successor. Reject additional terms, conflicting
+actions on either side and incomplete reviews. Use the read-only Alpaca
+asset endpoint once per distinct CUSIP to confirm that the old UUIDs
+are inactive and the new UUID is active. Match the symbols and US equity
+class as well. A reused ticker alone cannot establish identity.
+
+Store the matched identities, event IDs and actual UTC confirmation time
+in the rehearsal transaction with the marks. An interrupted opening reuses
+that decision. The confirmation time shows when Stocker had the evidence.
+Processing dates and retrospective lookups cannot prove that the terms
+were available at an earlier close. This rule cannot supply a distribution
+review, settle a holding, post cash or approve a broker order.
 
 ### Rehearse the account orders for a native projection
 
