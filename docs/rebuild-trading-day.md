@@ -1665,3 +1665,22 @@ Send public ticker jobs only to the fixed HTTPS mapping endpoint.
 Pace the free service and optionally use OPENFIGI_API_KEY. Reject
 redirects and incomplete responses. Keep all broker credentials out
 of this request. This module has no order authority.
+
+### Persistent RC1 OpenFIGI cache
+
+Freeze one normalized Alpaca inventory per observation day in the
+offline planning database. Keep a dated reference to each mapping.
+Reuse resolved inclusions and exclusions under the same policy and
+the same UUID, ticker and exchange. Do not refresh a listing because
+its display name or trading permissions changed. A disappearance and
+return, changed identity or unresolved decision requires a fresh lookup.
+Retry a valid unresolved mapping on the next day. Never turn a transport
+failure into a mapping decision.
+
+Serialize refreshes independently of order processing. Commit each
+successful group once, preserving partial progress across outages.
+An incomplete refresh exposes its known listings and missing count for
+diagnostics only. Do not silently reduce the universe used for new
+rankings. Reruns use the same inventory and request only missing groups.
+Completed dates are immutable and can be read with both services down.
+Do not fill historical holes with current answers.
