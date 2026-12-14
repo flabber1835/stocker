@@ -19,8 +19,8 @@ from test_v3_history import initialize
 
 
 class Rehearsal:
-    def __init__(self, db, root, monkeypatch):
-        self.db, self.root, self.dsn = db, root, db.info.dsn
+    def __init__(self, db, dsn, root, monkeypatch):
+        self.db, self.root, self.dsn = db, root, dsn
         self.account = UUID(int=891)
         catalog, prices, verified = start()
         self.catalog, self.day = catalog, catalog.session
@@ -86,7 +86,7 @@ class Rehearsal:
 @pytest.fixture
 def rehearsal(disposable_database, tmp_path, monkeypatch):
     with psycopg.connect(disposable_database, autocommit=True) as db:
-        r = Rehearsal(db, tmp_path, monkeypatch)
+        r = Rehearsal(db, disposable_database, tmp_path, monkeypatch)
         r.next()
         assert r.close() == "1"
         assert len(r.plan["shadow_book"]["holdings"]) == 20
