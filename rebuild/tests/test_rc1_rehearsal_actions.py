@@ -1,0 +1,123 @@
+"""Consecutive native RC1 rehearsals with controlled market data and real journals."""
+
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal as D
+import json
+from unittest.mock import Mock
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from stocker_batch import rc1_actions, rc1_collect, rc1_prices, rc1_project, rc1_rehearsal as daily
+from stocker_batch.alpaca_data import action_window
+from stocker_batch.planning import closing_calendar
+from test_rc1_panel import start
+from test_v3_feed import CASH, ID
+from test_v3_history import initialize
+
+
+class Rehearsal:
+    def __init__(self, db, dsn, root, monkeypatch):
+        self.db, self.root, self.dsn = db, root, dsn
+        self.account = UUID(int=891)
+        catalog, prices, verified = start()
+        self.catalog, self.day = catalog, catalog.session
+        self.original = prices.equities["A0"].bars[-1]
+        self.prices = prices
+        prices.equities["BIL"] = prices.equities["A0"]
+        self.actions = {}
+        self.catalogs = {self.day: catalog}
+        self.fetch = Mock(side_effect=lambda *a, **kw: self.prices)
+        self.observe = Mock(side_effect=lambda dsn, day: self.catalogs[day])
+        monkeypatch.setattr(daily.rc1_universe, "observe", self.observe)
+        monkeypatch.setattr(rc1_collect.figi_cache, "read", lambda db, day: self.catalogs[day])
+        for module in (daily, rc1_collect):
+            monkeypatch.setattr(module, "MarketData", Mock())
+        monkeypatch.setattr(rc1_prices, "capture", self.fetch)
+        monkeypatch.setattr(rc1_actions, "capture", lambda root, src, a, b: rc1_actions.Capture(
+            *action_window(a, b), self.actions))
+        initialize(db)
+        rc1_collect.initialize(db)
+        rc1_collect.figi_cache.initialize(db)
+        intervals = rc1_collect.Intervals(session=str(self.day), reference="dated", listings={
+            key: dict(asset=asset, first=str(first)) for key, (asset, first, _) in verified.items()})
+        rc1_collect.collect(self.dsn, root, self.day, self.now(), intervals=intervals)
+        self.plan = rc1_project.project(db, self.day, self.account, D("125000"))["plan"]
+
+    def now(self):
+        return datetime.combine(self.day, datetime.min.time(), timezone.utc).replace(hour=22)
+
+    def next(self, price="400"):
+        prior = self.day
+        self.day = closing_calendar(prior).next_session(prior).date()
+        self.catalog = replace(self.catalog, session=self.day)
+        self.catalogs[self.day] = self.catalog
+        bar = self.original.model_copy(update=dict(session=self.day, signal_close=float(price), raw_close=D(price)))
+        quote = rc1_prices.Quotes(bars=(bar,), raw_open=price, signal_open=price)
+        self.prices = rc1_prices.Prices((self.day,), dict.fromkeys(self.prices.equities, quote),
+                                        {prior: 100., self.day: 101.})
+        self.actions = {}
+        self.directory = {sid: dict(ticker=t, asset_id=sid, issuer_id="SID:" + sid, session=str(self.day),
+                                    cusip=t.zfill(9)) for sid, t in self.plan["action_tickers"].items()}
+        self.review = dict(session=str(self.day), reference="dated", listings=self.directory,
+                           ordinary={}, unresolved=[])
+
+    def run(self, **extra):
+        path = self.root / "review.json"
+        path.write_text(json.dumps(self.review | extra))
+        return daily.run(self.dsn, self.day, str(self.account), self.root, path, now=self.now())
+
+    def close(self):
+        result = self.run()
+        assert result["status"] == "projected", result
+        calls = self.observe.call_count, self.fetch.call_count
+        assert self.run() == result
+        assert (self.observe.call_count, self.fetch.call_count) == calls
+        self.plan = rc1_project.project(self.db, self.day, self.account)["plan"]
+        assert self.plan["measurement_state"]["session"] == str(self.day)
+        return self.plan["target_core_exposure"]
+
+    def cash(self):
+        return self.db.execute("SELECT balance FROM stocker_sim.cash").fetchone()[0]
+
+
+@pytest.fixture
+def rehearsal(disposable_database, tmp_path, monkeypatch):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        r = Rehearsal(db, disposable_database, tmp_path, monkeypatch)
+        r.next()
+        assert r.close() == "1"
+        assert len(r.plan["shadow_book"]["holdings"]) == 20
+        yield r
+
+
+def test_penny_payment_survives_interruption_and_native_sentinel_resizes(rehearsal, monkeypatch):
+    r = rehearsal
+    r.next()
+    sid, item = next(iter(r.directory.items()))
+    payable = "2026-12-11"
+    r.actions = {"cash_dividends": [dict(CASH, symbol=item["ticker"], cusip=item["cusip"], rate=D("0.4395"),
+                                         ex_date=str(r.day), process_date=payable, payable_date=payable)]}
+    r.review["ordinary"][sid] = dict(per_share="0.4395", payable=payable)
+    assert r.close() == "1"
+    assert r.cash() == 0
+    assert r.db.execute("SELECT amount FROM stocker_sim.claims").fetchone() == (D("6.8671875"),)
+    r.next("320")
+    posting = dict(account=str(r.account), session=payable, action_id=ID, activity_id="p1", security_id=sid,
+                   amount="6.87", balance="6.87", status="posted")
+    with monkeypatch.context() as crash:
+        crash.setattr(daily.execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+        assert r.run(settlement={"postings": [posting]})["reason"] == "RC1_OPENING_UNRESOLVED"
+    assert r.cash() == D("6.87")
+    assert r.run()["status"] == "blocked"
+    assert r.run(settlement={"postings": [posting | {"activity_id": "other"}]})["status"] == "blocked"
+    r.review["settlement"] = {"postings": [posting]}
+    assert r.close() == "0.55"
+    assert r.cash() == D("6.87")
+    r.next("320")
+    assert r.close() == "0.55"
+    assert r.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id='BIL'").fetchone()[0] > 0
+    assert len(r.plan["measurement_state"]["navs"]) == 5
+    assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (41,)
