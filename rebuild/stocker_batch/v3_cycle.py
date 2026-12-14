@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from . import postgres, sentinel_checkpoints as journal, sentinel_planning, wealth_v3
+from . import execution, postgres, sentinel_checkpoints as journal, sentinel_planning, wealth_v3
 from .planning import Contract, PlanningRefused, closing_calendar, decimal_text
 from .sentinel_replay import Observation
 from .v3_entries import Amount
@@ -27,10 +27,18 @@ class Close(Contract):
         return self
 
 
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class Seed(Close):
     prior: wealth_v3.Book
     prior_peak: Amount
-    checkpoint_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    checkpoint_id: Digest
+
+
+class Continuation(Close):
+    prior_request_id: Digest
+    prior_digest: Digest
 
 
 def _number(token: str) -> float:
@@ -45,8 +53,9 @@ def _request_id(content: bytes) -> str:
 
 
 def project(connection, raw: bytes) -> dict:
-    """Seed a projection from a prepared book and a committed controller history."""
-    content = postgres.canonical_json(json.loads(raw, object_pairs_hook=postgres.unique_keys, parse_float=_number))
+    """Seed a prepared close or resume a reconciled simulation from its saved book."""
+    payload = json.loads(raw, object_pairs_hook=postgres.unique_keys, parse_float=_number)
+    content = postgres.canonical_json(payload)
     key = _request_id(content)
     frozen = {"snapshot": content.decode()}
     with postgres.read_committed_transaction(connection):
@@ -54,21 +63,33 @@ def project(connection, raw: bytes) -> dict:
         saved = sentinel_planning.cached(connection, key, frozen, version=VERSION)
         if saved is not None:
             return saved
-        seed = Seed.model_validate_json(content)
-        if not postgres.planning_journal_empty(connection):
-            session = seed.market.session
-            opening = closing_calendar(session).next_session(session.isoformat()).date()
+        if isinstance(payload, dict) and "prior_request_id" in payload:
+            close = Continuation.model_validate_json(content)
+            session = close.market.session
+            plan = approved(connection, session, close.prior_request_id, close.prior_digest)
+            book, order = admission(plan)
+            symbol, dollars = next(iter(order["buys"].items()))
+            execution.require_reconciled_buy(connection, session, close.prior_request_id, symbol, Decimal(dollars))
+            peak = Decimal(plan["shadow_peak_nav"])
+            parent = plan["sentinel_checkpoint_id"]
+        else:
+            close = Seed.model_validate_json(content)
+            book, peak, parent = close.prior, close.prior_peak, close.checkpoint_id
+
+        session = close.market.session
+        opening = closing_calendar(session).next_session(session.isoformat()).date()
+        if isinstance(close, Continuation) or not postgres.planning_journal_empty(connection):
             if connection.execute(f"SELECT 1 FROM {postgres.TABLE} WHERE target_session = %s", (opening,)).fetchone():
                 return postgres.session_conflict(connection, key, opening, frozen, None)
-            raise PlanningRefused("V3_ALREADY_PLANNED", "Cannot replace a saved V3 bootstrap")
-        return _advance(connection, key, frozen, seed, seed.prior, seed.prior_peak, seed.checkpoint_id)
+            if isinstance(close, Seed):
+                raise PlanningRefused("V3_ALREADY_PLANNED", "Cannot replace a saved V3 bootstrap")
+        return _advance(connection, key, frozen, close, book, peak, parent, opening)
 
 
 def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.Book,
-             prior_peak: Amount, parent: str) -> dict:
+             prior_peak: Amount, parent: str, opening: date) -> dict:
     day = wealth_v3.advance(prior, close.market)
     session = day.book.session
-    opening = closing_calendar(session).next_session(session.isoformat()).date()
     peak = max(prior_peak, day.nav)
     nav = float(day.nav)
     observation = Observation(**vars(close.signals), shadow_nav=nav, shadow_drawdown=nav / float(peak) - 1)
@@ -101,7 +122,7 @@ def approved(connection, session: date, key: str, digest: str) -> dict:
     raise PlanningRefused("V3_PROJECTION_MISMATCH", "Expected the exact V3 projection for this opening")
 
 
-def admission(plan: dict) -> dict:
+def admission(plan: dict) -> tuple[wealth_v3.Book, dict]:
     book = wealth_v3.Book.model_validate(plan["shadow_book"])
     exposure = Decimal(plan["target_core_exposure"])
     if (exposure not in (Decimal("0.55"), Decimal(1)) or len(book.entries) != 1
@@ -113,4 +134,5 @@ def admission(plan: dict) -> dict:
         notional = (entry.intended * exposure).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
     if notional <= 0:
         raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "The admission is below one cent")
-    return {"target_session": plan["target_session"], "exits": {}, "buys": {entry.security_id: decimal_text(notional)}}
+    order = {"target_session": plan["target_session"], "exits": {}, "buys": {entry.security_id: decimal_text(notional)}}
+    return book, order
