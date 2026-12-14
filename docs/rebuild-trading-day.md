@@ -1315,3 +1315,20 @@ quiet receipt and again before the following close. Keep the bill sleeve
 untouched. Continue advancing shadow entries, claims and exits normally
 and use the current shadow holdings when Sentinel restores exposure.
 This path remains restricted to synthetic offline projections.
+
+### Start an offline historical comparison
+
+Allow a separate `historical` source through the V3 Python API in an
+empty offline journal. Start with `checkpoint_id` set to `origin`,
+positive cash equal to the starting peak, no ownership or pending
+operations and no previous Sentinel rows. Allow the prior ranking window.
+Use the first real close as the first controller observation. Treat the
+absence of a preceding target as full exposure only at that origin.
+A broken checkpoint link never creates an origin.
+
+Bind the source to the input and saved historical projection. Require the
+same source through every continuation and the same opening reconciliation
+as the synthetic cycle. Keep the synthetic seed contract unchanged. Do
+not create any PAPER authority, substitute a fictional predecessor or
+include licensed inputs in CI. A historical comparison must report where
+account execution stops independently of model agreement.

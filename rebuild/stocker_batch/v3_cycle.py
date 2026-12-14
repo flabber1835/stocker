@@ -16,7 +16,7 @@ VERSION = "v3-cycle-1"
 
 
 class Close(Contract):
-    source: Literal["synthetic"]
+    source: Literal["synthetic", "historical"]
     market: wealth_v3.Market
     signals: sentinel_planning.DatedSignals
 
@@ -33,7 +33,17 @@ Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 class Seed(Close):
     prior: wealth_v3.Book
     prior_peak: Amount
-    checkpoint_id: Digest
+    checkpoint_id: Digest | Literal["origin"]
+
+    @model_validator(mode="after")
+    def check_origin(self):
+        if self.source == "historical":
+            if (self.checkpoint_id != "origin" or self.prior.formation_started or self.prior.initialized
+                    or self.prior.cash != self.prior_peak):
+                raise ValueError("Historical replay requires an unused cash book at its starting peak")
+        elif self.checkpoint_id == "origin":
+            raise ValueError("Synthetic replay requires a prior checkpoint")
+        return self
 
 
 class Continuation(Close):
@@ -67,12 +77,18 @@ def project(connection, raw: bytes) -> dict:
             close = Continuation.model_validate_json(content)
             session = close.market.session
             plan = approved(connection, session, close.prior_request_id, close.prior_digest)
+            if close.source != plan.get("source", "synthetic"):
+                raise PlanningRefused("V3_SOURCE_MISMATCH", "Keep the source of the original V3 book")
             book = v3_open.require_opening(connection, session, close.prior_request_id, plan, close.prior_digest)
             peak = Decimal(plan["shadow_peak_nav"])
             parent = plan["sentinel_checkpoint_id"]
         else:
             close = Seed.model_validate_json(content)
             book, peak, parent = close.prior, close.prior_peak, close.checkpoint_id
+            if parent == "origin":
+                if connection.execute(f"SELECT 1 FROM {journal.TABLE} LIMIT 1").fetchone():
+                    raise PlanningRefused("V3_ALREADY_PLANNED", "Historical origin requires an empty Sentinel journal")
+                parent = None
 
         session = close.market.session
         opening = closing_calendar(session).next_session(session.isoformat()).date()
@@ -85,7 +101,7 @@ def project(connection, raw: bytes) -> dict:
 
 
 def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.Book,
-             prior_peak: Amount, parent: str, opening: date) -> dict:
+             prior_peak: Amount, parent: str | None, opening: date) -> dict:
     day = wealth_v3.advance(prior, close.market)
     session = day.book.session
     peak = max(prior_peak, day.nav)
@@ -105,6 +121,8 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
         "target_core_exposure": decimal_text(decision.target),
         "bil_weight": decimal_text(1 - decision.target),
     }
+    if close.source == "historical":
+        plan["source"] = close.source
     return sentinel_planning.save_projection(connection, key, plan, frozen, opening, version=VERSION)
 
 
