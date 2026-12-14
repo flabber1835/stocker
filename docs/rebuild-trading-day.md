@@ -1789,3 +1789,20 @@ of the same security. They share a price series and residuals, but
 retain their own peaks and ages. Reject duplicate slots or conflicting
 marks for the same security. In a peer tie between two such lots
 preserve ascending slot order.
+
+### Compute the daily RC1 Sentinel inputs
+
+For an offline start retain 41 leadership levels, the last leader
+prices and the marked NAV. At each following close consume the newly
+advanced shadow day exactly once. Retain up to 40 NAVs and 19 counts
+of completed stop exits. Compute returns only when the specified lag
+is available. Include today's completed stops in the 20-session count.
+Carry the first peer ordering key for each owned security across renames.
+
+Use 254 consecutive XNYS dates through the close for SPY total-return
+levels and matching owned split-adjusted histories. Exclude today's
+move from the peer calculation. Use today's move in the SPY regime.
+Require an exact match for each held ticker, issuer and signal mark.
+Use only the ranked population to choose the next leaders and price
+the previous leaders even if they fall out of the rankings. Missing
+leader marks or missing owned identity stop the measurement.
