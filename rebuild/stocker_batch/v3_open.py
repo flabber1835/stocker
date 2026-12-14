@@ -6,6 +6,7 @@ from decimal import Decimal, ROUND_DOWN, localcontext
 from . import disputes, execution, sentinel_checkpoints as journal
 from .planning import PlanningRefused, decimal_text
 from .wealth_v3 import Book
+from .v3_allocation import BILL
 from .v3_entries import Entry
 
 
@@ -32,12 +33,14 @@ def dollars(entry: Entry, exposure: Decimal) -> str:
 def instructions(connection, key: str, plan: dict) -> tuple[Book, dict | None]:
     book = Book.model_validate(plan["shadow_book"])
     exposure = Decimal(plan["target_core_exposure"])
-    if exposure != previous_target(connection, plan) or not exposure:
-        raise PlanningRefused("V3_EXPOSURE_UNSUPPORTED", "Expected unchanged positive exposure")
+    if plan["resize_snapshot"] is not None:
+        return book, None
+    order = {"target_session": plan["target_session"], "exits": {}, "buys": {}}
+    if not exposure:
+        return book, order
     selling = {h.security_id for h in book.holdings if h.exit_reason}
     if len(selling) + len(book.entries) > 1:
         return book, None
-    order = {"target_session": plan["target_session"], "exits": {}, "buys": {}}
     if selling:
         symbol, = selling
         if any(h.security_id == symbol and not h.exit_reason for h in book.holdings):
@@ -58,8 +61,17 @@ def instructions(connection, key: str, plan: dict) -> tuple[Book, dict | None]:
     return book, order
 
 
+def require_defensive(connection):
+    if connection.execute(
+        "SELECT 1 FROM stocker_sim.positions WHERE shares > 0 AND security_id <> %s LIMIT 1", (BILL,),
+    ).fetchone():
+        raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Residual stock exposure at a zero target")
+
+
 def require_opening(connection, session: date, key: str, plan: dict, digest: str) -> Book:
     book, order = instructions(connection, key, plan)
+    if not Decimal(plan["target_core_exposure"]):
+        require_defensive(connection)
     if order is None:
         from . import v3_batch
         v3_batch.require_complete(connection, session, key, digest)

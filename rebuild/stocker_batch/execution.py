@@ -13,7 +13,7 @@ from .paper_coordination import APPROVALS
 from .planning import PlanningRefused, Positive, SecurityID, Session, decimal_text
 from .postgres import TABLE as PLANS
 from .postgres import ACCOUNT_LOCK, add_notional_size
-from .simulator import buy_by_notional, expire_unsubmitted_order, find_outcome, sell_full_position
+from .simulator import buy_by_notional, expire_unsubmitted_order, find_outcome, sell_full_position, sell_to_position
 
 INTENTS = "stocker_rebuild.open_intents"
 PREFLIGHT = "stocker_rebuild.open_preflight"
@@ -224,7 +224,11 @@ def reconcile(connection, pending: dict, *, expire_if_absent: bool = False) -> d
 
     shares, position = evidence.shares, evidence.position_shares
     if notional is None:
-        if position != 0:
+        if position != Decimal(pending.get("retain", "0")):
+            return pending
+        if "opening_price" in pending and (
+            not evidence.proceeds or Fraction(evidence.proceeds) != Fraction(shares) * Fraction(pending["opening_price"])
+        ):
             return pending
         settlement = {"remaining_shares": decimal_text(position)}
         if evidence.proceeds is not None:
@@ -233,6 +237,11 @@ def reconcile(connection, pending: dict, *, expire_if_absent: bool = False) -> d
         price = evidence.price
         if (shares is None or price is None or position is None or position < shares
                 or Fraction(shares) * Fraction(price) != Fraction(notional)):
+            return pending
+        if "opening_price" in pending and (
+            price != Decimal(pending["opening_price"])
+            or Fraction(position) != Fraction(pending["starting_shares"]) + Fraction(shares)
+        ):
             return pending
         settlement = {"filled_notional": decimal_text(notional), "fill_price": decimal_text(price),
                       "position_shares": decimal_text(position)}
@@ -283,6 +292,8 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
             try:
                 projection = v3_cycle.approved(connection, session, plan_id, v3_digest)
                 book, plan = v3_open.instructions(connection, plan_id, projection)
+                if previous is None and plan is not None and not Decimal(projection["target_core_exposure"]):
+                    v3_open.require_defensive(connection)
                 if plan is None:
                     from . import v3_batch
                     return v3_batch.run(connection, session, plan_id, v3_digest, book, projection, previous)
@@ -360,7 +371,13 @@ def submit_simulated(connection, order: dict, *, shares: Decimal | None, notiona
     client_order_id, security_id = order["client_order_id"], order["security_id"]
     # Autocommit makes the intent durable before any simulator call.
     pending = save_intent(connection, order, shares=shares, notional=notional, kind=kind)
-    if notional is None:
+    if "retain" in order:
+        sell_to_position(connection, client_order_id, security_id, shares, Decimal(order["retain"]),
+                         Decimal(order["opening_price"]))
+    elif "starting_shares" in order:
+        buy_by_notional(connection, client_order_id, security_id, notional,
+                        (Decimal(order["opening_price"]), Decimal(order["starting_shares"])))
+    elif notional is None:
         sell_full_position(connection, client_order_id, security_id, shares)
     else:
         buy_by_notional(connection, client_order_id, security_id, notional)
