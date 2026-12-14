@@ -22,6 +22,8 @@ from .wealth_v3 import Book
 class Delivery(Contract):
     security_id: Name
     shares: Amount
+    before: Amount | None = None
+    after: Amount | None = None
 
 
 class Movement(Contract):
@@ -116,9 +118,20 @@ def _consideration(event, shares):
     return units, residual
 
 
-def _deliver(connection, event, balance, receipt):
+def _deliver(connection, event, balance, receipt, previous):
     units, residual = _consideration(event, Fraction(balance))
-    if receipt.delivery.security_id != event.delivered or receipt.delivery.shares != units:
+    delivery = receipt.delivery
+    if delivery.security_id != event.delivered or delivery.shares != units or delivery.before != previous:
+        raise _invalid()
+    if previous is not None:
+        updated = connection.execute("""
+            UPDATE stocker_sim.positions SET shares=shares+%s
+            WHERE security_id=%s AND shares=%s AND shares+%s=%s
+        """, (units, event.delivered, previous, units, delivery.after))
+        if updated.rowcount != 1:
+            raise _invalid()
+        return residual
+    if delivery.after is not None:
         raise _invalid()
     if connection.execute("""
         INSERT INTO stocker_sim.positions VALUES (%s,%s)
@@ -242,6 +255,10 @@ def prepare(connection, market, session: date, key: str, digest: str,
             if not isinstance(event, Conversion):
                 continue
             lots = [h for h in book.holdings if h.security_id == event.security_id]
+            if event.delivered in listings:
+                if (event.security_id not in funded or event.delivered not in funded
+                        or any(h.exit_reason for h in book.holdings if h.security_id == event.delivered)):
+                    raise _invalid()
             if (event.delivered == BILL or event.security_id == BILL or plan["resize_snapshot"] is not None
                     or any(h.exit_reason for h in lots)
                     or any(r["security_id"] == event.security_id for r in plan.get("deferred", []))):
@@ -263,7 +280,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
                 receipt = remaining.pop(item.provider_id, None)
                 _move(connection, item, balance, receipt, account, session)
                 if isinstance(item.event, Conversion):
-                    residual = _deliver(connection, item.event, balance, receipt)
+                    residual = _deliver(connection, item.event, balance, receipt, balances.get(item.event.delivered))
             if not isinstance(item.event, Split):
                 _claim(connection, item, balance, residual)
         if remaining:

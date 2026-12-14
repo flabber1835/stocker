@@ -1572,12 +1572,21 @@ canceled pending purchase earns no proceeds.
 
 Require matching reviewed terms and independently dated successor identity
 for an exchange. Check the old and new CUSIPs, exact ratio, cash component
-and effective session. This simulator step covers a new successor, one
-acquired security and whole-share delivery. Use the same reviewed rule
+and effective session. This simulator step covers one acquired security
+per successor and whole-share delivery. Use the same reviewed rule
 for both books, either floor with cash in lieu or nearest with ties up.
-Block overlaps with current holdings or entries, conflicting successors,
-an unfunded deferred source, a concurrent exit or resize and unresolved
-residuals. Never substitute an opening quote for missing payment terms.
+Block overlaps with pending entries, conflicting successors, an unfunded
+deferred source, a concurrent exit or resize and unresolved residuals.
+Never substitute an opening quote for missing payment terms.
+
+For delivery into an existing position, require funded source and target
+holdings and an exact match to the current successor listing. Neither
+side may be awaiting an exit. Reject a concurrent action or rename of
+the successor. Require the receipt to confirm the successor's previous
+quantity and the resulting total alongside the newly delivered shares.
+Add only the new shares. Compute the cash claim on the source alone.
+Keep the separate shadow slots. A later partial sale still requires
+the plan-bound account lots described above.
 
 Require a confirmed source removal and exact successor delivery for an
 account position. Apply the exchange once across all owned shares, then
