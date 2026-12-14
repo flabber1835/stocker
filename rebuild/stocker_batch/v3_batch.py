@@ -1,6 +1,7 @@
 """Sell before buying in the locked, offline V3 simulator."""
 
 import json
+from functools import partial
 from datetime import date
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -105,6 +106,28 @@ def _mixed_exit(connection, key, book, symbol, balance) -> dict:
     return dict(security_id=symbol, shares=decimal_text(sold), retain=decimal_text(kept))
 
 
+def ordinary(book, balances, exposure, limit, slots, retry, mixed_exit=None):
+    selling = {lot.security_id for lot in book.holdings if lot.exit_reason}
+    mixed = selling.intersection(lot.security_id for lot in book.holdings if not lot.exit_reason)
+    if mixed and mixed_exit is None:
+        raise PlanningRefused("V3_MIXED_LOTS", "Cannot fully sell a continuing security")
+    if selling - balances.keys():
+        raise PlanningRefused("V3_POSITION_MISSING", "A full exit requires a confirmed position")
+    orders = [
+        mixed_exit(book, sid, balances[sid]) if sid in mixed
+        else {"security_id": sid, "shares": decimal_text(balances[sid])}
+        for sid in sorted(selling)
+    ]
+    orders.extend(retry)
+    for entry in sorted(book.entries, key=lambda e: e.slot):
+        slots[entry.security_id] = entry.slot
+        if entry.security_id in balances:
+            raise PlanningRefused("V3_POSITION_EXISTS", "The new security is already held")
+        amount = entry.intended if limit is None else limit
+        orders.append({"security_id": entry.security_id, "notional": v3_open.dollars(amount, exposure)})
+    return orders
+
+
 def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str],
             deferred: list | None = None) -> list[dict]:
     balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares > 0"))
@@ -121,28 +144,13 @@ def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str],
             book = remaining
     if plan["resize_snapshot"] is not None:
         return _resize(connection, book, plan, balances)
-    selling = {lot.security_id for lot in book.holdings if lot.exit_reason}
-    mixed = selling.intersection(lot.security_id for lot in book.holdings if not lot.exit_reason)
-    if mixed and plan.get("source") != "historical":
-        raise PlanningRefused("V3_MIXED_LOTS", "Cannot fully sell a continuing security")
-    if selling - balances.keys():
-        raise PlanningRefused("V3_POSITION_MISSING", "A full exit requires a confirmed position")
-    orders = [
-        _mixed_exit(connection, key, book, sid, balances[sid]) if sid in mixed
-        else {"security_id": sid, "shares": decimal_text(balances[sid])}
-        for sid in sorted(selling)
-    ]
-    orders.extend(retry)
-    exposure = Decimal(plan["target_core_exposure"])
     limit = None
-    if book.entries and plan.get("source") == "historical":
-        limit = v3_history.slot_limit(connection, key, book.session)
-    for entry in sorted(book.entries, key=lambda e: e.slot):
-        slots[entry.security_id] = entry.slot
-        if entry.security_id in balances:
-            raise PlanningRefused("V3_POSITION_EXISTS", "The new security is already held")
-        amount = entry.intended if limit is None else limit
-        orders.append({"security_id": entry.security_id, "notional": v3_open.dollars(amount, exposure)})
+    mixed_exit = None
+    if plan.get("source") == "historical":
+        if book.entries:
+            limit = v3_history.slot_limit(connection, key, book.session)
+        mixed_exit = partial(_mixed_exit, connection, key)
+    orders = ordinary(book, balances, Decimal(plan["target_core_exposure"]), limit, slots, retry, mixed_exit)
     if plan.get("source") == "historical":
         quotes = dict(connection.execute(
             "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)",

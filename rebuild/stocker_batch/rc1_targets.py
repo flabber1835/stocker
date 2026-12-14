@@ -1,0 +1,86 @@
+"""Translate a verified RC1 projection into proposed PAPER account legs."""
+
+from datetime import date
+from decimal import Decimal
+import json
+from uuid import UUID
+
+from . import v3_allocation, v3_batch, v3_cycle, v3_history
+from .paper_orders import valid_paper_symbol
+from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
+from .ranking import Name
+from .v3_allocation import BILL
+from .wealth_v3 import Book
+
+
+class Account(Contract):
+    account: UUID
+    session: Session
+    prior_equity: Positive
+    cash: ShadowCash
+    assets: dict[Name, UUID]
+    balances: dict[Name, Positive]
+    quotes: dict[Name, Positive]
+
+
+def _invalid():
+    return PlanningRefused("RC1_ACCOUNT_TARGETS_UNRESOLVED", "Confirm account scope and prior positions")
+
+
+def _size(plan, account):
+    book = Book.model_validate(plan["shadow_book"])
+    target = Decimal(plan["target_core_exposure"])
+    prior = plan["prior_exposure"]
+    symbols = plan["action_tickers"] | {BILL: BILL}
+    if (not account.account.int or plan["target_session"] != str(account.session)
+            or plan.get("deferred") or BILL in plan["action_tickers"]
+            or len(set(symbols.values())) != len(symbols) or set(symbols.values()) != account.assets.keys()
+            or any(not valid_paper_symbol(t) for t in symbols.values())
+            or len(set(account.assets.values())) != len(symbols) or not all(v.int for v in account.assets.values())
+            or any(str(account.assets[t]) != sid for sid, t in plan["action_tickers"].items())
+            or not account.balances.keys() <= account.assets.keys()):
+        raise _invalid()
+    balances = {sid: account.balances[t] for sid, t in symbols.items() if t in account.balances}
+    held = {lot.security_id for lot in book.holdings} if prior else set()
+    if (balances.keys() - {BILL} != held or (prior == 1 and BILL in balances)
+            or (prior < 1 and BILL not in balances)):
+        raise _invalid()
+    if plan["resize_snapshot"] is not None:
+        marks = {}
+        if target:
+            securities = json.loads(plan["resize_snapshot"], parse_float=Decimal)["market"]["securities"]
+            marks = {sid: Decimal(securities[sid]["raw_close"]) for sid in {h.security_id for h in book.holdings}}
+        quotes = {sid: account.quotes[t] for sid, t in symbols.items() if t in account.quotes}
+        orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), target, marks, cash=account.cash,
+                                          balances=balances, quotes=quotes, cap_entries=True)
+    elif target:
+        budget = v3_history.slot_budget(account.prior_equity)
+        orders = v3_batch.ordinary(book, balances, target, budget, {}, [])
+    else:
+        orders = []
+    legs = []
+    for order in orders:
+        sid = order["security_id"]
+        ticker = symbols[sid]
+        start = balances.get(sid, Decimal(0))
+        leg = dict(symbol=ticker, asset_id=str(account.assets[ticker]), starting_shares=decimal_text(start))
+        if "shares" in order:
+            leg.update(shares=order["shares"], retain=order.get("retain", "0"))
+        else:
+            leg.update(notional=order["notional"])
+        legs.append(leg)
+    return legs
+
+
+def propose(db, day: date, account: Account):
+    row = db.execute("""
+        SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
+    """, (day,)).fetchone()
+    if not row:
+        raise _invalid()
+    plan = v3_cycle.approved(db, account.session, *row)
+    if plan["close_session"] != str(day) or not plan.get("measurement_state"):
+        raise _invalid()
+    return dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
+                exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"),
+                legs=_size(plan, account))

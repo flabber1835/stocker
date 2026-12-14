@@ -1941,3 +1941,16 @@ to the prior projection and review. Never substitute a different opening
 after interruption. A blocked or unresolved opening stops the rehearsal.
 This retrospective command cannot establish pre-open availability, place
 an Alpaca order or provide a receipt for PAPER.
+
+### Rehearse the account orders for a native projection
+
+Translate a verified native projection in the execution layer. Pin the
+session, source digest, account, dated ticker and asset identities, posted
+cash, fractional balances, prior closing equity and opening marks. Preserve
+the same allocation calculation as the simulator when Sentinel changes
+exposure. Keep the intended remaining shares for each reduction. On
+unchanged exposure, leave continuing positions alone, sell full exits
+and size ordinary dollar entries from prior account equity and exposure.
+Never sell a continuing lot as part of another lot's full exit. A mixed
+exit or deferred admission requires reviewed account detail. No estimated
+proceeds are spendable. These proposed legs alone do not create an approval.
