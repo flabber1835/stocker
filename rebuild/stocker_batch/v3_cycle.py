@@ -1,7 +1,8 @@
 """One frozen V3 close with Sentinel, confined to the offline journal."""
 
 import json
-from decimal import Decimal
+from datetime import date
+from decimal import Decimal, ROUND_DOWN, localcontext
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -39,10 +40,14 @@ def _number(token: str) -> float:
     return value
 
 
+def _request_id(content: bytes) -> str:
+    return postgres.request_id(content, namespace=f"{VERSION}\0{journal.VERSION}\0".encode())
+
+
 def project(connection, raw: bytes) -> dict:
     """Seed a projection from a prepared book and a committed controller history."""
     content = postgres.canonical_json(json.loads(raw, object_pairs_hook=postgres.unique_keys, parse_float=_number))
-    key = postgres.request_id(content, namespace=f"{VERSION}\0{journal.VERSION}\0".encode())
+    key = _request_id(content)
     frozen = {"snapshot": content.decode()}
     with postgres.read_committed_transaction(connection):
         journal.lock_offline(connection)
@@ -51,6 +56,10 @@ def project(connection, raw: bytes) -> dict:
             return saved
         seed = Seed.model_validate_json(content)
         if not postgres.planning_journal_empty(connection):
+            session = seed.market.session
+            opening = closing_calendar(session).next_session(session.isoformat()).date()
+            if connection.execute(f"SELECT 1 FROM {postgres.TABLE} WHERE target_session = %s", (opening,)).fetchone():
+                return postgres.session_conflict(connection, key, opening, frozen, None)
             raise PlanningRefused("V3_ALREADY_PLANNED", "Cannot replace a saved V3 bootstrap")
         return _advance(connection, key, frozen, seed, seed.prior, seed.prior_peak, seed.checkpoint_id)
 
@@ -78,3 +87,30 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
         "bil_weight": decimal_text(1 - decision.target),
     }
     return sentinel_planning.save_projection(connection, key, plan, frozen, opening, version=VERSION)
+
+
+def approved(connection, session: date, key: str, digest: str) -> dict:
+    stored = sentinel_planning.read_projection(connection, key, version=VERSION)
+    if stored is not None:
+        saved, frozen = stored
+        snapshot = frozen.get("snapshot") if isinstance(frozen, dict) else None
+        if (saved.get("status") == "projected" and saved["plan_digest"] == digest
+                and saved["plan"]["target_session"] == session.isoformat()
+                and isinstance(snapshot, str) and len(frozen) == 1 and _request_id(snapshot.encode()) == key):
+            return saved["plan"]
+    raise PlanningRefused("V3_PROJECTION_MISMATCH", "Expected the exact V3 projection for this opening")
+
+
+def admission(plan: dict) -> dict:
+    book = wealth_v3.Book.model_validate(plan["shadow_book"])
+    exposure = Decimal(plan["target_core_exposure"])
+    if (exposure not in (Decimal("0.55"), Decimal(1)) or len(book.entries) != 1
+            or any(lot.exit_reason for lot in book.holdings)):
+        raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "Only one positive-exposure admission is supported")
+    entry, = book.entries
+    with localcontext() as ctx:
+        ctx.prec = 64
+        notional = (entry.intended * exposure).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    if notional <= 0:
+        raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "The admission is below one cent")
+    return {"target_session": plan["target_session"], "exits": {}, "buys": {entry.security_id: decimal_text(notional)}}

@@ -63,8 +63,10 @@ def test_divergence_uses_post_split_closing_value(disposable_database, price, ta
         plan = v3_cycle.project(db, encode(data))["plan"]
         assert (plan["target_core_exposure"], plan["shadow_peak_nav"]) == (target, peak)
         assert len(plan["shadow_book"]["entries"]) == 1
+        data["market"]["session"] = data["signals"]["session"] = OPEN.isoformat()
+        data["prior"]["session"] = "2026-07-20"
         with pytest.raises(PlanningRefused, match="bootstrap"):
-            v3_cycle.project(db, encode(data | {"prior_peak": "1200"}))
+            v3_cycle.project(db, encode(data))
 
 
 def test_numeric_input_cannot_round_onto_a_saved_cash_balance(disposable_database):

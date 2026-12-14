@@ -1194,3 +1194,28 @@ Reuse an identical projection without repeating either calculation. Refuse
 a conflicting seed, damaged link or missing evidence. This Python API
 produces an offline projection only. It cannot publish a PAPER order or
 change the scheduler.
+
+### One simulated V3 admission
+
+Use the Python simulator with `v3_digest` set to the projection's
+`plan_digest`. Under the existing simulator account lock, verify the exact
+projection, frozen input, session and checkpoint before accessing the
+order. Refuse an ordinary plan with this option. Neither an unqualified
+simulator call nor a PAPER command can select this projection. A failed
+selection must leave the correct retry available. A different valid input
+for the same opening must record a dispute before another submission.
+The existing hold permits reconciliation and prevents new orders.
+
+Limit the fixture to one new security, no exits and positive exposure.
+The simulator starts independently funded in the same capital units as
+the shadow portfolio, with continuing positions and the bill sleeve
+already aligned. Scale the one intended admission by Sentinel's fraction,
+round down to cents and require available simulator cash for that entire
+amount. Never credit a shadow claim or substitute another name. Price
+and fill in the simulator only. Do not resize continuing holdings or
+generate a bill order. This qualifies the incremental purchase only.
+A full account allocator and exposure transitions are outside this test.
+
+Use the existing opening journal, order ID, dispute check, cash debit
+and reconciliation path. An unresolved result permits lookup only. A
+settled retry returns the saved result without another submission.
