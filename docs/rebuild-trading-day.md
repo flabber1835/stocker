@@ -1954,3 +1954,15 @@ and size ordinary dollar entries from prior account equity and exposure.
 Never sell a continuing lot as part of another lot's full exit. A mixed
 exit or deferred admission requires reviewed account detail. No estimated
 proceeds are spendable. These proposed legs alone do not create an approval.
+
+### PAPER reduction mechanics
+
+Keep one sell journal for both full exits and reductions. A reduction
+requires an approved plan and a strictly positive retained amount.
+Before sending require the starting position to equal the proposed sale
+plus the retained shares. Persist both amounts before the broker call.
+After a fill require the actual position to equal the retained shares
+plus any unfilled part of the approved sale. Recovery must keep that
+same target. A terminal partial fill may resume only the unsold portion
+of the original sale. Previously issued full exits retain zero shares.
+These mechanics alone do not make a simulation executable.

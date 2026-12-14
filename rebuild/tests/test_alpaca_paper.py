@@ -1476,3 +1476,65 @@ def test_simulator_review_cannot_clear_a_paper_hold(paper_db, paper_coordinator,
     assert main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "REVIEW_MODE_MISMATCH"
     assert approve_held_plan(saved, monkeypatch, capsys, code=1)["reason"] == "PLAN_DISPUTED"
     paper_cli.assert_not_called()
+
+
+def test_reduction_crash_recovers_only_the_approved_sale_and_keeps_retained_shares(
+        paper_db, paper_coordinator, paper_cli, tmp_path, monkeypatch, capsys):
+    from dataclasses import replace
+    from datetime import date
+    from decimal import Decimal as D
+    from stocker_batch import paper_coordination as coordination
+
+    saved = save_held_plan(paper_db, tmp_path, monkeypatch, capsys, shares="7.2")
+    client = alpaca_paper.client_from_environment()
+    day = date.fromisoformat(SESSION)
+    position = dict(EXIT_POSITION, qty="16")
+    checks = Mock(side_effect=sell_preflight(position))
+    accepted = {}
+
+    def crash(request, *, timeout):
+        if request.get_method() != "POST":
+            return checks()
+        assert not accepted
+        order = json.loads(request.data)
+        assert order["qty"] == "7.2"
+        pending, = read_intents(paper_db)[0]
+        assert pending["retained_shares"] == "8.8" and pending["shares"] == "7.2"
+        accepted.update(order, id=EXIT_BROKER_ID, status="filled", filled_qty="7.2",
+                        filled_avg_price="100", filled_at=CLOCK["timestamp"])
+        raise SystemExit(74)
+
+    paper_cli.side_effect = crash
+    with psycopg.connect(paper_db, autocommit=True) as db, coordination.connect(paper_coordinator) as coord:
+        approved = saved | {"retained_shares": {"SPY": "8.8"}}
+        approval_id = coordination.approve(coord, approved, client.account_id, day)
+        plan = paper_sell.PaperExit(saved["request_id"], "SPY", D("7.2"),
+                                    paper_sell.planned_order_key(client.account_id, day),
+                                    claims=coordination.SubmissionClaims(coord, approval_id),
+                                    bind_account=True, retain=D("8.8"))
+        def run(proposal=plan):
+            return paper_sell.execute_exit(db, client, day, proposal)
+        with pytest.raises(SystemExit):
+            run()
+        paper_cli.reset_mock(side_effect=True)
+        assert run(replace(plan, retain=D(0)))["reason"] == "PAPER_APPROVED_INTENT_MISMATCH"
+        paper_cli.assert_not_called()
+        for qty in ("0", "8.800000001", "8.8"):
+            paper_cli.side_effect = [response(ACCOUNT), response(accepted),
+                                     response([dict(position, qty=qty)] if qty != "0" else [])]
+            result = run()
+            assert result["status"] == ("reconciled" if qty == "8.8" else "unknown")
+        assert all(call.args[0].get_method() == "GET" for call in paper_cli.call_args_list)
+        paper_cli.reset_mock(side_effect=True)
+        assert run() == result
+        paper_cli.assert_not_called()
+
+
+def test_reduction_remainder_excludes_the_retained_position():
+    from decimal import Decimal as D
+    plan = paper_sell.PaperExit("p", "SPY", D("7.2"), "key", retain=D("8.8"))
+    prior = dict(status="partial", broker_order_id=EXIT_BROKER_ID, broker_status="canceled",
+                 shares="7.2", filled_shares="2.2", remaining_shares="13.8", retained_shares="8.8")
+    assert paper_sell.confirmed_remainder(prior, plan) == 5
+    for patch in (dict(retained_shares="0"), dict(remaining_shares="5"), dict(remaining_shares="13.7")):
+        assert paper_sell.confirmed_remainder(prior | patch, plan) is None
