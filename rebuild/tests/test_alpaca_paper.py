@@ -1549,7 +1549,8 @@ def test_rc1_preview_bound_buy_is_rehearsed_only_through_the_broker_double(
     client = alpaca_paper.client_from_environment()
     day = date.fromisoformat(SESSION)
     proposal = dict(session=SESSION, request_id="a" * 64, plan_digest="b" * 64, exposure="1",
-                    account=dict(account=EXPECTED_ID),
+                    account=dict(account=EXPECTED_ID, session=SESSION, prior_equity="50000.01", cash="50000.01",
+                                 assets={"SPY": OTHER_ID}, balances={}, quotes={}),
                     legs=[dict(symbol="SPY", starting_shares="0", notional="125.25", asset_id=OTHER_ID)])
     selected = rc1_preview._compile(proposal, bind_account=True)
     key = selected.saved["request_id"]
@@ -1581,7 +1582,41 @@ def test_rc1_preview_bound_buy_is_rehearsed_only_through_the_broker_double(
             assert result["status"] == "reconciled"
             assert execute() == result
             assert len(sent) == 1 and sent[0]["notional"] == "125.25"
+            verify_preview_activity(db, coord, selected, approval, day)
         else:
             assert result["reason"] == ("PAPER_ASSET_ID_MISMATCH" if fault == "asset"
                                         else "PAPER_STARTING_BALANCE_MISMATCH")
             assert not sent
+
+
+def verify_preview_activity(db, coordinator, selected, approval, day):
+    from decimal import Decimal as D
+    from uuid import UUID
+    from stocker_batch import rc1_reconcile, v3_broker, v3_statement
+    from test_v3_feed import listing
+
+    prior = v3_statement.Statement(account=EXPECTED_ID, session="2026-11-25", cash="50000.01")
+    positions = (v3_broker.Position(symbol="SPY", qty="0.25", asset_id=OTHER_ID, side="long"),)
+    names = {"SPY": listing(day, ticker="SPY", asset_id=UUID(OTHER_ID))}
+    trade = dict(id="fill-1", activity_type="FILL", order_id=ORDER["id"], price="501", side="buy",
+                 symbol="SPY", qty="0.1", transaction_time=CLOCK["timestamp"])
+    final = dict(trade, id="fill-2", qty="0.15")
+
+    def check(activities, held=positions, cash="49874.76"):
+        observed = v3_broker.Snapshot(UUID(EXPECTED_ID), day, D(cash), held, v3_broker.capture(day, activities))
+        return rc1_reconcile.reconcile(db, coordinator, selected, approval, prior, observed, names)
+
+    statement = check([trade, final])
+    assert statement.seen == {"fill-1", "fill-2"} and statement.cash == D("49874.76")
+    assert check([final, trade]) == statement
+    for changed in ([], [trade], [trade, dict(final, side="sell")], [trade, dict(final, price="502")],
+                    [trade, dict(final, order_id=OTHER_ID)], [trade, final, dict(final, id="extra")]):
+        with pytest.raises(alpaca_paper.PaperReadBlocked):
+            check(changed)
+    with pytest.raises(alpaca_paper.PaperReadBlocked):
+        check([trade, final], held=())
+    with pytest.raises(alpaca_paper.PaperReadBlocked):
+        check([trade, final], cash="49874.77")
+    coordinator.execute("DELETE FROM stocker_rebuild.paper_submission_claims WHERE approval_id=%s", (approval,))
+    with pytest.raises(alpaca_paper.PaperReadBlocked):
+        check([trade, final])

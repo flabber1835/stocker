@@ -1977,3 +1977,16 @@ with that preview. Check the actual asset UUID during the existing asset
 request and require the original balance for increases as well as sales.
 This preview is deliberately ineligible for the operational plan loader.
 It cannot be approved from the CLI or selected by the morning timer.
+
+### Reconcile a PAPER rehearsal against account activity
+
+Require the approved preview, its journal account, the submission claim for
+each leg and the final order receipts. Match each broker fill activity by
+order ID, symbol and side. Sum distinct partial executions to the exact
+quantity and weighted price in the final receipt. Check the starting
+balance, the retained amount, dated asset IDs and all final positions.
+Reconcile gross trade values in cents per completed order, then pass the
+remaining actual postings through the existing independent cash review.
+Unexplained fees, rounding, partial orders or replacement chains require
+review. A repeated calculation produces the same statement. It never
+changes the account, marks an opening complete or credits simulated cash.
