@@ -2,7 +2,7 @@
 
 import json
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from hashlib import sha256
 
@@ -30,11 +30,35 @@ def _resize(connection, book, plan, balances):
         raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Missing simulator cash balance")
     orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), exposure, marks,
                                       cash=cash[0], balances=balances, quotes=quotes)
+    if plan.get("source") == "historical":
+        return _historical(orders, quotes)
     for order in orders:
         if "notional" in order:
             units = simulator.buy_units(Decimal(order["notional"]), Decimal(order["opening_price"]))
             if units.denominator != 1:
                 raise PlanningRefused("UNREPRESENTABLE_BUY_SHARES", "Cannot simulate the entire resize")
+    return orders
+
+
+def _historical(orders: list[dict], quotes: dict[str, Decimal]) -> list[dict]:
+    """Pin the affordable fractional quantity to its exact debit at the simulated opening."""
+    for order in orders:
+        price = quotes.get(order["security_id"])
+        if not price:
+            raise PlanningRefused("V3_PRICE_MISSING", "Missing historical opening quote")
+        order["opening_price"] = decimal_text(price)
+        if "shares" in order:
+            order.setdefault("retain", "0")
+            continue
+        budget = order["notional"]
+        units = int(simulator.buy_units(Decimal(budget), price))
+        if not units:
+            raise PlanningRefused("UNREPRESENTABLE_BUY_SHARES", "Historical purchase below one share unit")
+        with localcontext() as ctx:
+            ctx.prec = len(str(units)) + len(price.as_tuple().digits)
+            debit = Decimal(units).scaleb(-simulator.SHARE_DECIMAL_PLACES) * price
+        order.update(budget=budget, notional=decimal_text(debit))
+        order.setdefault("starting_shares", "0")
     return orders
 
 
@@ -53,6 +77,12 @@ def _orders(connection, book: Book, plan: dict) -> list[dict]:
         if entry.security_id in balances:
             raise PlanningRefused("V3_POSITION_EXISTS", "The new security is already held")
         orders.append({"security_id": entry.security_id, "notional": v3_open.dollars(entry, exposure)})
+    if plan.get("source") == "historical":
+        quotes = dict(connection.execute(
+            "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)",
+            ([leg["security_id"] for leg in orders],),
+        ))
+        return _historical(orders, quotes)
     return orders
 
 
