@@ -143,6 +143,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
         if not row:
             if any(k not in eligible or eligible[k].asset != value[0] for k, value in verified.items()):
                 raise _invalid()
+            figi_cache.confirm_extensions(db, catalog, {k: v[1] for k, v in verified.items()})
             earliest = calendar.sessions_window(day, -(LOOKBACK + 41)).date[0]
             dates = [verified[k][1] if k in verified else value.since for k, value in eligible.items()]
             if sum(d is not None and d <= earliest for d in dates) < MINIMUM_LEADERS:

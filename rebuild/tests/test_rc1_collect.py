@@ -35,6 +35,7 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
     with psycopg.connect(dsn, autocommit=True) as db:
         initialize(db)
         capture.initialize(db)
+        capture.figi_cache.initialize(db)
         def collect(stamp=day, evidence=evidence):
             return capture.collect(dsn, tmp_path, stamp, NOW + timedelta(days=1), intervals=evidence)
         with pytest.raises(PlanningRefused) as short:
@@ -119,3 +120,36 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
         assert client.call_count == 2
         with pytest.raises(PlanningRefused):
             rc1_project.project(db, current.session, account)
+
+
+@pytest.mark.parametrize("change", ["ticker", "exchange", "asset_id", "missing"])
+def test_external_history_cannot_erase_an_observed_listing_break(disposable_database, tmp_path, monkeypatch, change):
+    from psycopg.types.json import Jsonb
+    from stocker_batch import figi
+
+    catalog, prices, original = start()
+    day = catalog.session
+    source = Mock(side_effect=AssertionError("no provider before resolving the listing break"))
+    monkeypatch.setattr(capture, "MarketData", source)
+    monkeypatch.setattr(capture.figi_cache, "read", lambda db, date: catalog)
+    evidence = capture.Intervals(session=str(day), reference="independent",
+                                 listings={k: dict(asset=a, first=str(first)) for k, (a, first, _) in original.items()})
+    rows = [v.asset.model_dump(mode="json") for v in evidence.listings.values()]
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        initialize(db)
+        capture.initialize(db)
+        capture.figi_cache.initialize(db)
+        def save(delta):
+            db.execute("INSERT INTO stocker_rebuild.figi_inventory VALUES (%s,%s,%s)",
+                       (day - timedelta(days=delta), figi.POLICY, Jsonb(rows)))
+        save(1)
+        if change == "missing":
+            rows.pop()
+        else:
+            rows[-1][change] = str(UUID(int=820)) if change == "asset_id" else "OTHER"
+        save(5)
+        with pytest.raises(PlanningRefused) as refusal:
+            capture.collect(disposable_database, tmp_path, day, NOW, intervals=evidence)
+        assert refusal.value.reason == "RC1_LISTING_CONFLICT"
+        assert capture.latest(db) is None
+    source.assert_not_called()

@@ -110,6 +110,7 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
     with psycopg.connect(offline, autocommit=True) as db:
         initialize(db)
         rc1_collect.initialize(db)
+        rc1_collect.figi_cache.initialize(db)
         rc1_collect.collect(offline, tmp_path, prior, NOW, intervals=intervals)
         simulated = UUID(int=902)
         first = rc1_project.project(db, prior, simulated, Decimal(balance))

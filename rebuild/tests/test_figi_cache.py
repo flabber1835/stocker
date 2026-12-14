@@ -185,3 +185,21 @@ def test_pre_existing_catalog_cannot_backfill_from_an_older_classification(journ
                    "WHERE session = %s", (NEXT,))
         carried = figi_cache.read(db, NEXT).entries[BRK.asset_id]
         assert (carried.observed, carried.since) == (DAY, NEXT)
+
+
+def test_earlier_observations_only_constrain_reviewed_dates_they_cover(journal):
+    fetch = Mock(side_effect=[[asset("OLD")], [asset("NEW")], [asset("NEW")]])
+    mapper = Mock(batch_size=10)
+    mapper.lookup.return_value = (YES,)
+    refresh(journal, DAY, fetch, mapper)
+    refresh(journal, NEXT, fetch, mapper)
+    current = refresh(journal, NEXT + timedelta(days=2), fetch, mapper)
+    key = UUID(int=1)
+    with psycopg.connect(journal, autocommit=True) as db:
+        figi_cache.confirm_extensions(db, current, {key: NEXT})
+        with pytest.raises(PlanningRefused) as refused:
+            figi_cache.confirm_extensions(db, current, {key: DAY})
+        assert refused.value.reason == "RC1_LISTING_CONFLICT"
+    db = Mock()
+    figi_cache.confirm_extensions(db, current, {key: current.session})
+    db.execute.assert_not_called()
