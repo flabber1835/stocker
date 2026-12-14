@@ -2013,6 +2013,22 @@ name or use account lot rounding or actual cash payments in that return.
 Keep both ownership slots for breadth and mark only delivered shares and
 posted cash in the simulated account.
 
+For a one-for-one stock merger of **unheld** prior leaders into a new
+listing, supply one `settlement.leader_exchanges` entry per departing
+leader. Each entry names the provider action UUID, a review reference,
+the previous session's source Listing and today's successor Listing.
+Match each source to its prior asset, ticker and price basis. Match both
+CUSIPs, symbols, terms and effective session to the captured actions.
+Require one current, eligible successor identity with a traded raw close.
+It may reuse a retired ticker. Never transfer its predecessors' history.
+
+Before committing the simulated opening, reject missing, duplicate,
+conflicting or ambiguous evidence. Freeze each verified final price
+with that session's rehearsal. Only yesterday's leadership calculation
+may use it, once per predecessor. Use the successor close in the prior
+signal units. This review cannot authorize any trade, move holdings,
+substitute for a held conversion or choose tomorrow's leaders.
+
 ### Rehearse the account orders for a native projection
 
 Translate a verified native projection in the execution layer. Pin the

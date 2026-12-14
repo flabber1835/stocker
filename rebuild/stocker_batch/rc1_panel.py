@@ -34,13 +34,19 @@ class Panel(History):
         return rc1_universe.warmup(self.catalog.session, self.catalog, self.series, self.spy, cash,
                                    account=account, native=True)[0]
 
-    def closing_inputs(self, held: dict[str, str], events=()):
+    def closing_inputs(self, held: dict[str, str], events=(), *, terminal=None):
         session = self.catalog.session
+        if terminal and terminal.keys() & held.keys():
+            raise _invalid()
         conversions = {e.security_id: e for e in events if isinstance(e, Conversion)}
         held = {sid: ticker for sid, ticker in held.items() if sid not in conversions}
         histories = rc1_universe.histories(session, self.catalog, self.series, held=held)
         days = v3_warmup.validate_panel(session, histories)
         ranked, marks = v3_warmup.ranking(histories, len(days) - 1)
+        if terminal:
+            if terminal.keys() & histories.keys():
+                raise _invalid()
+            marks.update(terminal)
         scales = {str(s.permanent_id or k): s.signal_scale for k, s in self.series.items() if s.signal_scale != 1}
         quotes, signals = {}, {}
         for sid, ticker in held.items():

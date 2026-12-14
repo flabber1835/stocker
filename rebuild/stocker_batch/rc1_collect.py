@@ -66,6 +66,9 @@ def initialize(db):
         )
     """)
     db.execute("""
+        ALTER TABLE stocker_rebuild.rc1_rehearsal ADD COLUMN IF NOT EXISTS leader_marks jsonb
+    """)
+    db.execute("""
         CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_publication (
             session date PRIMARY KEY, capture bytea NOT NULL, account uuid NOT NULL,
             seed numeric, request_id text UNIQUE NOT NULL REFERENCES stocker_rebuild.close_runs,
