@@ -1762,3 +1762,30 @@ established listing interval. Keep gaps. A historical snapshot experiment
 may instead measure the effect of the cuts on an as-of price capture,
 but cannot establish ownership for an unobserved day. Keep this separate
 from book settlement and from the classification of a current security.
+
+### Native Sentinel breadth for RC1
+
+Measure the updated Wealth Core shadow holdings once per close. Use
+their current split-adjusted marks, peaks and ages. Keep current marks
+at full precision and round lagged equity observations to binary32
+before computing returns, as in the retained research. Green requires
+drawdown above −7.5%, a positive 21-session return and, from age 63,
+a positive 63-session return. Red requires drawdown at or below −10%
+and a negative 21-session return.
+
+Estimate market-adjusted peers from the 252 returns ending yesterday.
+Use total-return SPY and at least 120 aligned changes for each fit and
+each correlation. Keep gaps in place. Compute each pair once. Rank
+correlations of at least 0.145 by descending score, breaking ties with
+the first observed ticker, first session and security ID. Count the
+holding itself and at most three peers. Damage means drawdown at or
+below −10%, a 21-session loss of at least 3%, or at least half the
+group red while the holding is not green. An empty book yields zero
+for both fractions. No broker portfolio, sector or legacy module is
+an input.
+
+Count distinct ownership slots even when a merger leaves two lots
+of the same security. They share a price series and residuals, but
+retain their own peaks and ages. Reject duplicate slots or conflicting
+marks for the same security. In a peer tie between two such lots
+preserve ascending slot order.
