@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import psycopg
 import pytest
 
-from stocker_batch import execution, postgres, simulator, sentinel_checkpoints as journal, v3_batch, v3_cycle
+from stocker_batch import execution, postgres, simulator, sentinel_checkpoints as journal, v3_batch, v3_cycle, v3_history
 from stocker_batch.planning import PlanningRefused
 from v3_cycle_case import CLOSE, OPEN, PRIOR, encode, signals
 from cli_helpers import crash_morning
@@ -30,6 +30,7 @@ def test_first_close_has_one_observation_and_requires_reconciled_matching_source
         initialize(db)
         data = origin()
         first = v3_cycle.project(db, encode(data))
+        v3_history.stage(db, first["request_id"], OPEN, ())
         assert v3_cycle.project(db, encode(data)) == first
         assert first["plan"]["target_core_exposure"] == "1"
         assert db.execute(f"SELECT session, previous_id FROM {journal.TABLE}").fetchall() == [(CLOSE, None)]
@@ -74,6 +75,7 @@ def test_historical_formation_preserves_cash_dust_and_recovers_once(disposable_d
         initialize(db)
         data = formation()
         first = v3_cycle.project(db, encode(data))
+        v3_history.stage(db, first["request_id"], OPEN, ())
         digest = first["plan_digest"]
         db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (50000)")
         names = [e["security_id"] for e in first["plan"]["shadow_book"]["entries"]]
@@ -105,6 +107,7 @@ def test_historical_admission_caps_each_remaining_budget_and_never_resizes_on_re
         initialize(db)
         data = formation()
         first = v3_cycle.project(db, encode(data))
+        v3_history.stage(db, first["request_id"], OPEN, ())
         names = [e["security_id"] for e in first["plan"]["shadow_book"]["entries"]]
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,100)", [(n,) for n in names])
         db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (47500.009)")
@@ -140,6 +143,7 @@ def test_merged_slots_require_account_quantities_and_recover_one_partial_exit(di
         initialize(db)
         data = formation()
         first = v3_cycle.project(db, encode(data))
+        v3_history.stage(db, first["request_id"], OPEN, ())
         entries = first["plan"]["shadow_book"]["entries"]
         names = [e["security_id"] for e in entries]
         original, converted = names[:2]

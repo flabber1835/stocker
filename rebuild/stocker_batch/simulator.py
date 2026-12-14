@@ -28,6 +28,13 @@ def initialize(connection) -> None:
         )
     """)
     connection.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_sim.opening_actions (
+            plan_request_id text PRIMARY KEY,
+            session date NOT NULL,
+            events jsonb NOT NULL CHECK (jsonb_typeof(events) = 'array')
+        )
+    """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS stocker_sim.opening_lots (
             plan_request_id text NOT NULL,
             security_id text NOT NULL,
