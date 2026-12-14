@@ -2056,3 +2056,18 @@ exchange. A date with no inventory is distinct from a missing listing
 in an inventory. Reject contradictions before any price or action
 request. Do this once for the initial capture. A retry reuses its pinned
 result, and the ordinary daily roll still uses observed continuity.
+
+### Inspect RC1 listing coverage without acquiring market data
+
+Run `rc1-history-coverage YYYY-MM-DD [--intervals PATH] [--details]`
+against the offline planning journal. Use the same identity checks and
+earliest required date as the initial collection. Report the 300-session
+price start separately from the 167-session span needed for the first
+of 41 overlapping ranking windows. Count short histories separately
+from unresolved classifications. A recent listing can be legitimately
+short. The minimum of 25 is only a computational lower bound.
+
+The details option lists each short identity and its earliest supported
+date to help find the missing evidence. The report cannot provide that
+evidence, establish price coverage or approve a plan. Never refresh the
+inventory, read credentials or fetch prices in this command.
