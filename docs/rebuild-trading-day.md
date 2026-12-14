@@ -1727,3 +1727,20 @@ This changes only the treatment of previously unresolved observations.
 No accepted type, existing resolved answer or stored record changes.
 Keep the current eligibility policy version and let the ordinary next
 observation retry previously unresolved listings.
+
+### Dated observations of listing continuity
+
+Keep the first observation of the current uninterrupted run of the same
+Alpaca UUID, ticker and exchange in each saved inventory. Advance it from
+the preceding inventory once per day. A missing XNYS session, disappeared
+listing or changed identity starts a new interval. A weekend or exchange
+holiday alone does not. Classification retries have no bearing on the
+observed price interval. For inventories predating this field use the
+inventory date itself, never the date of a carried mapping.
+
+For a panel built solely from our observations, discard bars before that
+interval and keep gaps in place. Use the same dated catalog for the
+observation and the panel. A later inventory cannot authorize an earlier
+close. A cold start with no earlier inventories needs independent dated
+evidence or an explicitly separate snapshot experiment. A current
+symbol and a long price series alone do not establish continuity.

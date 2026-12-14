@@ -129,3 +129,59 @@ def test_warrant_is_cached_while_missing_mappings_are_retried(journal):
     assert following.entries[UUID(int=1)].observed == DAY
     assert following.entries[UUID(int=1)].decision.status == "excluded"
     assert following.entries[UUID(int=2)].decision.status == "unresolved"
+
+
+def test_price_continuity_is_independent_of_fresh_mapping_and_exchange_closures(journal):
+    fetch = Mock(return_value=[asset()])
+    mapper = Mock(batch_size=10)
+    mapper.lookup.side_effect = [(UNKNOWN,), (YES,)]
+    friday = date(2026, 12, 18)
+    monday = date(2026, 12, 21)
+    key = BRK.asset_id
+    refresh(journal, friday, fetch, mapper)
+    current = refresh(journal, monday, fetch, mapper)
+    assert current.entries[key].since == friday
+    assert current.entries[key].observed == monday
+    # Missing Tuesday breaks price continuity even though the classification can be reused.
+    wednesday = date(2026, 12, 23)
+    after = refresh(journal, wednesday, fetch, mapper)
+    assert after.entries[key].since == wednesday
+    assert after.entries[key].observed == monday
+    refresh(journal, date(2026, 12, 24), fetch, mapper)
+    after_holiday = refresh(journal, date(2026, 12, 28), fetch, mapper)
+    assert after_holiday.entries[key].since == wednesday
+    assert mapper.lookup.call_count == 2
+    assert refresh(journal, monday, fetch, mapper) == current
+
+
+def test_ticker_reuse_and_rename_never_inherit_earlier_bars(journal):
+    from stocker_batch.rc1_universe import Observation, observed_series
+
+    fetch = Mock(side_effect=[[asset("ONE"), asset("TWO", 2)], [asset("TWO"), asset("ONE", 3)]])
+    mapper = Mock(batch_size=10)
+    mapper.lookup.return_value = (YES, YES)
+    first = refresh(journal, DAY, fetch, mapper)
+    second = refresh(journal, NEXT, fetch, mapper)
+    bars = tuple(Observation(session=str(day), raw_close="5", signal_close=5., volume=100.)
+                 for day in (DAY, NEXT))
+    for entry in second.entries.values():
+        series = observed_series(second, entry.asset, bars)
+        assert series.valid_from == NEXT
+        assert series.bars == (None, bars[-1])
+    with pytest.raises(PlanningRefused):
+        observed_series(second, first.entries[BRK.asset_id].asset, bars)
+    with pytest.raises(PlanningRefused):
+        observed_series(first, first.entries[BRK.asset_id].asset, bars)
+
+
+def test_pre_existing_catalog_cannot_backfill_from_an_older_classification(journal):
+    fetch = Mock(return_value=[asset()])
+    mapper = Mock(batch_size=10)
+    mapper.lookup.return_value = (YES,)
+    refresh(journal, DAY, fetch, mapper)
+    refresh(journal, NEXT, fetch, mapper)
+    with psycopg.connect(journal, autocommit=True) as db:
+        db.execute("UPDATE stocker_rebuild.figi_inventory SET listings = listings #- '{0,since}' "
+                   "WHERE session = %s", (NEXT,))
+        carried = figi_cache.read(db, NEXT).entries[BRK.asset_id]
+        assert (carried.observed, carried.since) == (DAY, NEXT)
