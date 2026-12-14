@@ -17,6 +17,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
+    classify = commands.add_parser("refresh-rc1-universe", help="Classify active US listings for offline RC1")
+    classify.add_argument("session", type=date.fromisoformat)
     commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
     review = commands.add_parser("review-plan", help="Record verified evidence for one disputed close")
     review.add_argument("plan_request_id")
@@ -187,6 +189,13 @@ def main() -> int:
         dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
+
+    if args.command == "refresh-rc1-universe":
+        from .rc1_universe import refresh_summary
+
+        result = refresh_summary(dsn, args.session)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "classified" else 1
 
     if args.command == "paper-status":
         from .paper_status import paper_session_status

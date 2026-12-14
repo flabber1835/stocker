@@ -1684,3 +1684,32 @@ diagnostics only. Do not silently reduce the universe used for new
 rankings. Reruns use the same inventory and request only missing groups.
 Completed dates are immutable and can be read with both services down.
 Do not fill historical holes with current answers.
+
+### Build RC1 inputs from the native catalog
+
+Use `python -B -m stocker_batch refresh-rc1-universe YYYY-MM-DD`
+after `init-db` in the isolated planning database. For a fresh New York
+date verify the configured Cloud PAPER account and read the active asset
+list. A completed retry uses neither provider. Report mapping counts
+separately from ranking eligibility. Unresolved listings cannot enter
+the stock selection pool. A partial transport batch blocks new rankings.
+
+Join by Alpaca UUID and require the same ticker, exchange and an
+independently dated interval covering the session. Preserve the
+strategy issuer key `SID:<UUID>` and the existing common-stock candidate
+tag for all accepted pairs. Keep the actual OpenFIGI types separately.
+Use the same join for the 300-session origin and subsequent rankings.
+Block a missing eligible panel or an unresolved held identity. Do not
+splice prices from an earlier owner of a ticker into the current history.
+
+The previous offline rehearsal read membership, eligibility, issuer
+keys, first observations and dated ticker ranges from the Dell export.
+New observations can now supply the first three directly. Price coverage,
+dated identity intervals and adjustment breaks still need independent
+evidence. A current mapping cannot prove historical membership. The
+caller supplies aligned Alpaca price and volume histories, SPY, and
+dated corporate action evidence including CUSIPs and reviewed deal
+terms. The prior rehearsal used legacy code to calculate Sentinel
+breadth and check SPY signals. Qualify these inputs independently before
+promotion. No Dell credentials, execution journal or holdings are
+required for a new offline origin. No change to the PAPER scheduler.
