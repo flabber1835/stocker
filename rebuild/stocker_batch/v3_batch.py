@@ -7,12 +7,19 @@ from fractions import Fraction
 from hashlib import sha256
 
 from . import disputes, execution, postgres, simulator, v3_allocation, v3_open
-from .planning import PlanningRefused, decimal_text
+from .planning import PlanningRefused, admission_notional, decimal_text
 from .wealth_v3 import Book
 
 
 def _invalid():
     return PlanningRefused("V3_BATCH_UNCONFIRMED", "Confirm every leg of the frozen simulator batch")
+
+
+def _cash(connection) -> Decimal:
+    cash = connection.execute("SELECT balance FROM stocker_sim.cash WHERE account").fetchone()
+    if not cash:
+        raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Missing simulator cash balance")
+    return cash[0]
 
 
 def _resize(connection, book, plan, balances):
@@ -25,11 +32,8 @@ def _resize(connection, book, plan, balances):
     quotes = dict(connection.execute(
         "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)", (list(names),),
     ))
-    cash = connection.execute("SELECT balance FROM stocker_sim.cash WHERE account").fetchone()
-    if not cash:
-        raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Missing simulator cash balance")
     orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), exposure, marks,
-                                      cash=cash[0], balances=balances, quotes=quotes)
+                                      cash=_cash(connection), balances=balances, quotes=quotes)
     if plan.get("source") == "historical":
         return _historical(orders, quotes)
     for order in orders:
@@ -40,7 +44,7 @@ def _resize(connection, book, plan, balances):
     return orders
 
 
-def _historical(orders: list[dict], quotes: dict[str, Decimal]) -> list[dict]:
+def _historical(orders: list[dict], quotes: dict[str, Decimal], *, cash: Decimal | None = None) -> list[dict]:
     """Pin the affordable fractional quantity to its exact debit at the simulated opening."""
     for order in orders:
         price = quotes.get(order["security_id"])
@@ -49,8 +53,21 @@ def _historical(orders: list[dict], quotes: dict[str, Decimal]) -> list[dict]:
         order["opening_price"] = decimal_text(price)
         if "shares" in order:
             order.setdefault("retain", "0")
+            if cash is not None:
+                with localcontext() as ctx:
+                    ctx.prec = 64
+                    cash += Decimal(order["shares"]) * price
             continue
         budget = order["notional"]
+        if cash is not None:
+            funded = admission_notional(Decimal(budget), cash)
+            if not funded:
+                raise PlanningRefused("INSUFFICIENT_CASH", "No available cents for a historical admission")
+            order["intended"] = budget
+            budget = decimal_text(funded)
+            with localcontext() as ctx:
+                ctx.prec = 64
+                cash -= funded
         units = int(simulator.buy_units(Decimal(budget), price))
         if not units:
             raise PlanningRefused("UNREPRESENTABLE_BUY_SHARES", "Historical purchase below one share unit")
@@ -82,7 +99,7 @@ def _orders(connection, book: Book, plan: dict) -> list[dict]:
             "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)",
             ([leg["security_id"] for leg in orders],),
         ))
-        return _historical(orders, quotes)
+        return _historical(orders, quotes, cash=_cash(connection))
     return orders
 
 
