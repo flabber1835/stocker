@@ -1,12 +1,14 @@
 from datetime import date
+from hashlib import sha256
 import json
 import sys
 from unittest.mock import Mock
 from uuid import UUID
 
 import psycopg
+import pytest
 
-from stocker_batch import __main__, figi_cache, rc1_collect, rc1_coverage, rc1_universe
+from stocker_batch import __main__, figi_cache, postgres, rc1_collect, rc1_coverage, rc1_universe
 from test_figi import asset
 from test_figi_cache import DAY, YES, NO, UNKNOWN, journal, refresh
 
@@ -59,3 +61,46 @@ def test_missing_or_partial_catalog_cannot_issue_a_report(journal):
                 figi_cache._start(db, DAY, rc1_universe.figi.inventory([asset()]), None)
         report = rc1_coverage.inspect(journal, DAY, None)
         assert report == dict(status="blocked", reason="RC1_COLLECTION_INVENTORY_REQUIRED")
+
+
+def test_distinct_spellings_of_the_same_listing_cannot_replace_its_start_date(tmp_path):
+    key = UUID(int=101)
+    asset = dict(asset_id=str(key), ticker="FORM", exchange="NYSE")
+    path = tmp_path / "intervals.json"
+    path.write_text(json.dumps(dict(session=str(DAY), reference="reviewed", listings={
+        str(key): dict(asset=asset, first="2026-12-01"),
+        key.hex: dict(asset=asset, first="2026-04-17"),
+    })))
+    with pytest.raises(ValueError):
+        rc1_collect.read_intervals(path)
+
+
+def test_partial_observations_only_challenge_history(journal, tmp_path):
+    mapper = Mock(batch_size=100)
+    mapper.lookup.return_value = (YES, YES)
+    catalog = refresh(journal, DAY, lambda: [asset("FORM", 1), asset("NEXT", 2)], mapper)
+    entry = catalog.entries[UUID(int=1)].asset.model_dump(mode="json")
+    reviewed = dict(session=str(DAY), reference="dated", listings={
+        entry["asset_id"]: dict(asset=entry, first="2026-04-17")})
+    path = tmp_path / "partial.json"
+
+    def inspect(*rows):
+        evidence = dict(reviewed, observations=rows) if rows else reviewed
+        path.write_text(json.dumps(evidence))
+        digest, _, _ = rc1_collect.interval_claims(DAY, rc1_collect.read_intervals(path))
+        assert digest == sha256(postgres.canonical_json(evidence)).hexdigest()
+        return rc1_coverage.inspect(journal, DAY, path, details=True)
+
+    observed = dict(session="2026-04-17", ticker="FORM", asset_id=entry["asset_id"])
+    other = dict(observed, asset_id=str(UUID(int=3)))
+    baseline = inspect()
+    assert baseline["covered"] == 1 and baseline["short"] == 1
+    # A matching observation without an exchange, a previous owner outside
+    # the interval and one point for NEXT cannot lengthen either history.
+    assert inspect(observed, dict(other, session="2026-04-16"),
+                   dict(observed, ticker="NEXT", asset_id=str(UUID(int=2)))) == baseline
+    for conflict in (other, dict(observed, ticker="OLD"), dict(observed, exchange="NASDAQ")):
+        assert inspect(observed, conflict)["reason"] == "RC1_LISTING_CONFLICT"
+    for invalid in (dict(observed, session="2026-12-15"), dict(observed, asset_id=str(UUID(int=0))),
+                    dict(observed, ticker="form"), dict(observed, exchange=" ")):
+        assert inspect(invalid)["reason"] == "RC1_COLLECTION_CONFLICT"

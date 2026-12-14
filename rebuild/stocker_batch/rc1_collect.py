@@ -8,11 +8,13 @@ from pathlib import Path
 from uuid import UUID
 
 import psycopg
+from pydantic import field_validator
 
 from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints, v3_open
 from .alpaca_data import MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .figi import Identity
+from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, closing_calendar
 from .ranking import MINIMUM_LEADERS, Name
 from .rc1_universe import Series
@@ -26,10 +28,26 @@ class Interval(Contract):
     first: Session
 
 
+class ListingObservation(Contract):
+    session: Session
+    asset_id: UUID
+    ticker: Name
+    exchange: Name | None = None
+
+
 class Intervals(Contract):
     session: Session
     reference: Name
     listings: dict[UUID, Interval]
+    observations: tuple[ListingObservation, ...] = ()
+
+    @field_validator("listings", mode="wrap")
+    @classmethod
+    def distinct_keys(cls, value, handler):
+        listings = handler(value)
+        if len(listings) != len(value):
+            raise ValueError("duplicate listing UUID")
+        return listings
 
 
 class Rolling(Contract):
@@ -104,17 +122,36 @@ def interval_claims(day, intervals):
         if (intervals.session != day or not intervals.reference.strip() or not intervals.listings
                 or any(k != v.asset.asset_id or v.first > day for k, v in intervals.listings.items())):
             raise _invalid()
-        key = sha256(postgres.canonical_json(intervals.model_dump(mode="json"))).hexdigest()
+        key = sha256(postgres.canonical_json(intervals.model_dump(mode="json", exclude_defaults=True))).hexdigest()
         verified = {k: (v.asset, v.first, day) for k, v in intervals.listings.items()}
-    return key, verified
+    return key, verified, intervals.observations if intervals else ()
 
 
-def coverage(db, day, calendar, eligible, catalog, verified):
+def confirm_observations(day, eligible, dates, observations):
+    if not observations:
+        return
+    tickers = {item.asset.ticker: key for key, item in eligible.items()}
+    for row in observations:
+        if (row.session > day or not row.asset_id.int or not valid_paper_symbol(row.ticker)
+                or row.exchange is not None and not row.exchange.strip()):
+            raise _invalid()
+        for key in {row.asset_id, tickers.get(row.ticker)}:
+            start = dates.get(key)
+            if start is None or row.session < start:
+                continue
+            asset = eligible[key].asset
+            if (row.asset_id != key or row.ticker != asset.ticker
+                    or row.exchange is not None and row.exchange != asset.exchange):
+                raise PlanningRefused("RC1_LISTING_CONFLICT", "Check the dated listing observation")
+
+
+def coverage(db, day, calendar, eligible, catalog, verified, observations):
     if any(k not in eligible or eligible[k].asset != value[0] for k, value in verified.items()):
         raise _invalid()
     figi_cache.confirm_extensions(db, catalog, {k: v[1] for k, v in verified.items()})
     earliest = calendar.sessions_window(day, -(LOOKBACK + 41)).date[0]
     dates = {k: verified[k][1] if k in verified else v.since for k, v in eligible.items()}
+    confirm_observations(day, eligible, dates, observations)
     short = {k: d for k, d in dates.items() if d is None or d > earliest}
     return earliest, short
 
@@ -131,7 +168,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
     if (not calendar.is_session(day) or not now.tzinfo
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
         raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Require a completed session after the SIP delay")
-    key, verified = interval_claims(day, intervals)
+    key, verified, observations = interval_claims(day, intervals)
     with psycopg.connect(dsn, autocommit=True) as db, postgres.read_committed_transaction(db):
         sentinel_checkpoints.lock_offline(db)
         row = latest(db)
@@ -166,7 +203,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
             old_catalog, state = restore(db, row)
             previous = rc1_panel.History(old_catalog, state.series, state.spy)
         if not row:
-            _, short = coverage(db, day, calendar, eligible, catalog, verified)
+            _, short = coverage(db, day, calendar, eligible, catalog, verified, observations)
             if len(eligible) - len(short) < MINIMUM_LEADERS:
                 raise PlanningRefused("RC1_LISTING_HISTORY_REQUIRED", "Require dated listing coverage for warm-up")
         symbols = {item.asset.ticker for item in eligible.values()}

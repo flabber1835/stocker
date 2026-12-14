@@ -41,8 +41,18 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
         with pytest.raises(PlanningRefused) as short:
             collect(evidence=None)
         assert short.value.reason == "RC1_LISTING_HISTORY_REQUIRED"
+        row = dict(session=str(day), ticker="A0", asset_id=str(UUID(int=998)))
+        def with_record(record):
+            return capture.Intervals(session=str(day), reference=evidence.reference, listings=evidence.listings,
+                                     observations=[record])
+        with pytest.raises(PlanningRefused) as conflict:
+            collect(evidence=with_record(row))
+        assert conflict.value.reason == "RC1_LISTING_CONFLICT"
         client.assert_not_called()
         assert collect()["status"] == "collected"
+        with pytest.raises(PlanningRefused) as changed:
+            collect(evidence=with_record(dict(row, ticker="UNRELATED")))
+        assert changed.value.reason == "RC1_COLLECTION_CONFLICT"
         assert collect()["status"] == "reused"
         with pytest.raises(PlanningRefused):
             collect(evidence=None)
