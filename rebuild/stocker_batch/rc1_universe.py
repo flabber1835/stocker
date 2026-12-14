@@ -85,3 +85,14 @@ def ranking(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Series
     rows = histories(session, catalog, panel, held=held)
     days = v3_warmup.validate_panel(session, rows)
     return v3_warmup.ranking(rows, len(days) - 1)
+
+
+def observed_series(catalog: figi_cache.Catalog, asset: figi.Identity,
+                    bars: tuple[Observation | None, ...]) -> Series:
+    """Bound an already aligned price panel by our own dated listing observations."""
+    entry = catalog.entries.get(asset.asset_id)
+    if (not entry or entry.asset != asset or not entry.since or entry.since > catalog.session
+            or not bars or (bars[-1] is not None and bars[-1].session != catalog.session)):
+        raise PlanningRefused("RC1_LISTING_UNVERIFIED", "Require the observed listing for this close")
+    usable = tuple(bar if bar and bar.session >= entry.since else None for bar in bars)
+    return Series(asset, entry.since, catalog.session, usable)

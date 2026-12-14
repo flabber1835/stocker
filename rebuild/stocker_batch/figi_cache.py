@@ -1,15 +1,15 @@
 """Dated RC1 inventory and immutable, reusable OpenFIGI observations."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from . import figi, sentinel_checkpoints
-from .planning import PlanningRefused
+from .planning import PlanningRefused, closing_calendar
 
 LOCK = 0x46494749
 
@@ -19,6 +19,7 @@ class Entry:
     asset: figi.Identity
     observed: date
     decision: figi.Decision | None
+    since: date | None = None
 
 
 @dataclass(frozen=True)
@@ -48,34 +49,41 @@ def initialize(db):
 
 def read(db, session: date) -> Catalog | None:
     rows = db.execute("""
-        SELECT i.policy, r.asset_id, r.ticker, r.exchange, r.observed, a.decision
+        SELECT i.policy, r.asset_id, r.ticker, r.exchange, r.observed, a.decision, coalesce(r.since, i.session)
         FROM stocker_rebuild.figi_inventory i
         CROSS JOIN LATERAL jsonb_to_recordset(i.listings)
-            AS r(asset_id uuid, ticker text, exchange text, observed date)
+            AS r(asset_id uuid, ticker text, exchange text, observed date, since date)
         LEFT JOIN stocker_rebuild.figi_answers a USING (asset_id, observed)
         WHERE i.session = %s ORDER BY r.ticker
     """, (session,))
     entries = {}
-    for policy, key, ticker, exchange, observed, decision in rows:
-        if policy != figi.POLICY or observed > session or (decision is None and observed != session):
+    for policy, key, ticker, exchange, observed, decision, since in rows:
+        if (policy != figi.POLICY or observed > session or since > session
+                or (decision is None and observed != session)):
             raise PlanningRefused("RC1_FIGI_HISTORY_INVALID", "Check the saved classification references")
         asset = figi.Identity(asset_id=key, ticker=ticker, exchange=exchange)
-        entries[key] = Entry(asset, observed, figi.Decision.model_validate(decision) if decision else None)
+        entries[key] = Entry(asset, observed, figi.Decision.model_validate(decision) if decision else None, since)
     return Catalog(session, entries) if entries else None
 
 
 def _start(db, session, assets, latest):
     previous = read(db, latest).entries if latest else {}
+    contiguous = bool(previous) and (
+        (session - latest).days == 1 or not len(closing_calendar(session).sessions_in_range(
+            latest + timedelta(days=1), session - timedelta(days=1)))
+    )
     entries = {}
     listings = []
     for asset in assets:
         old = previous.get(asset.asset_id)
-        if old and old.asset == asset and old.decision and old.decision.status != "unresolved":
-            item = old
+        same = old and old.asset == asset
+        since = old.since if same and contiguous else session
+        if same and old.decision and old.decision.status != "unresolved":
+            item = old if since == old.since else replace(old, since=since)
         else:
-            item = Entry(asset, session, None)
+            item = Entry(asset, session, None, since)
         entries[asset.asset_id] = item
-        listings.append(asset.model_dump(mode="json") | {"observed": str(item.observed)})
+        listings.append(asset.model_dump(mode="json") | {"observed": str(item.observed), "since": str(since)})
     db.execute("INSERT INTO stocker_rebuild.figi_inventory VALUES (%s, %s, %s)",
                (session, figi.POLICY, Jsonb(listings)))
     return Catalog(session, entries)
@@ -113,5 +121,5 @@ def refresh(dsn: str, session: date, fetch_assets: Callable[[], list[dict]], map
                                         [(session, a.asset_id, Jsonb(v.model_dump()))
                                          for a, v in zip(batch, answers, strict=True)])
             for asset, answer in zip(batch, answers, strict=True):
-                catalog.entries[asset.asset_id] = Entry(asset, session, answer)
+                catalog.entries[asset.asset_id] = replace(catalog.entries[asset.asset_id], decision=answer)
         return catalog
