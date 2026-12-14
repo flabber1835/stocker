@@ -164,11 +164,15 @@ def lock_close_session(connection, session) -> None:
     connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", (CLOSE_SESSION_LOCK, session.toordinal()))
 
 
-def require_empty_planning_journal(connection) -> None:
+def planning_journal_empty(connection) -> bool:
     # A seed can bootstrap only once, even if another worker plans a different session.
     connection.execute(f"LOCK TABLE {TABLE} IN SHARE ROW EXCLUSIVE MODE")
     has_plan, = connection.execute(f"SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE target_session IS NOT NULL)").fetchone()
-    if has_plan:
+    return not has_plan
+
+
+def require_empty_planning_journal(connection) -> None:
+    if not planning_journal_empty(connection):
         raise PlanningRefused("ALPACA_BOOTSTRAP_ALREADY_PLANNED", "Use the date-only command to continue a planning journal")
 
 

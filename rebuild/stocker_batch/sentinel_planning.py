@@ -56,7 +56,7 @@ def _same_input(saved, incoming) -> bool:
     return saved == incoming
 
 
-def cached(connection, key: str, payload: dict) -> dict | None:
+def cached(connection, key: str, payload: dict, *, version: str = VERSION) -> dict | None:
     """Verify the saved link without running the calendar, book or controller."""
     row = connection.execute(f"""
         SELECT p.target_session, p.frozen_input, p.result,
@@ -71,7 +71,7 @@ def cached(connection, key: str, payload: dict) -> dict | None:
     if target is None and isinstance(saved, dict) and saved.get("status") == "blocked":
         return saved
     plan = saved.get("plan") if isinstance(saved, dict) else None
-    if (isinstance(plan, dict) and saved.get("status") == "projected" and saved.get("planner_version") == VERSION
+    if (isinstance(plan, dict) and saved.get("status") == "projected" and saved.get("planner_version") == version
             and saved.get("request_id") == key and _same_input(frozen, payload)
             and target and target.isoformat() == plan.get("target_session")
             and day and day.isoformat() == plan.get("close_session")
@@ -110,7 +110,11 @@ def publish(connection, key: str, inputs: SentinelInput, payload: dict, session:
     }
     plan["shadow_exits"] = plan.pop("exits")
     plan["shadow_buys"] = plan.pop("buys", {})
-    result = {"status": "projected", "request_id": key, "planner_version": VERSION,
+    return save_projection(connection, key, plan, payload, session, version=VERSION)
+
+
+def save_projection(connection, key: str, plan: dict, payload: dict, session: date, *, version: str) -> dict:
+    result = {"status": "projected", "request_id": key, "planner_version": version,
               "plan": plan, "plan_digest": _digest(key, plan)}
     saved = postgres.save_result(connection, key, result, target=session, payload=payload)
     if saved is None:

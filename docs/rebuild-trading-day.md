@@ -1160,3 +1160,37 @@ Check them before accessing market data. The close only reads execution
 evidence. It does not call the broker's order or position endpoints. Use the
 same SIP opening price, volume requirement and modeled sale proceeds as the
 simulator handoff. A saved rerun reuses the frozen capture.
+
+## Offline V3 cycle
+
+### One prepared close
+
+Use `v3_cycle.project(connection, raw)` in an offline database initialized
+with `init-db`. Start with no published plans and an existing offline
+Sentinel history. Supply a single synthetic JSON record with the prepared
+prior V3 book, its peak NAV, the prior Sentinel checkpoint ID, the V3 market
+and dated Sentinel measurements. The caller certifies the prior book and
+measurements together. Check that the checkpoint ends on that book's date
+and agrees with its peak. This test accepts no fresh controller reset,
+modeled missed purchase, broker data or exposure override.
+
+Advance the frozen V3 implementation once, including opening settlement,
+splits, entitlements, exits, purchases and closing selection. Compute NAV
+and drawdown from that result before advancing the existing controller.
+Keep prepared breadth, rolling returns, stops, market and leadership inputs
+as in the offline Sentinel comparison. They remain a separate measurement
+qualification. Preserve the entire resulting V3 book, high water mark,
+next opening, checkpoint and Core and bill fractions. The book records
+admission dollars before any exposure adjustment. A receivable contributes
+to modeled wealth without becoming a simulator cash posting.
+
+Use the existing writer lock, checkpoint and projection journals. Retain
+canonical input text for exact replay, including decimal strings. Refuse JSON numbers that
+would lose digits before fingerprinting. Use decimal strings for such
+values. Pin the
+input and rule versions in the request ID and the request ID and complete
+plan in the projection digest. Commit the plan and checkpoint together.
+Reuse an identical projection without repeating either calculation. Refuse
+a conflicting seed, damaged link or missing evidence. This Python API
+produces an offline projection only. It cannot publish a PAPER order or
+change the scheduler.
