@@ -1822,3 +1822,23 @@ that result inside the projection transaction, then save the rolling
 state with the plan and the observation with its checkpoint. Reuse the
 frozen projection on a matching retry. A failed measurement cannot
 publish either a new controller checkpoint or a closing plan.
+
+### Independent pre-open filing alerts for held securities
+
+For offline RC1 qualification search SEC EDGAR current reports over the
+31 calendar days ending on the day before the simulated opening. Search
+the root forms 8-K and 6-K, which include amendments. Mixing root forms
+with amendment filters can silently return only amendments. Check the
+server's actual query, date range, shard completion and hit counts.
+Never interpret a partial search as a quiet day.
+
+Search the public market once per phrase for warrant dividends, warrant
+and rights distributions, spin-off dividends and special dividends.
+Match the returned issuer CIKs locally against independently identified
+issuers. Keep the accession, issuer, filing date and matched phrases.
+Group exhibits with their filing. A hit is a reason to review possible
+terms, never a payment, a trade, a proved ex-date or a change of shares.
+The search covers specific wording and forms. It cannot prove the absence
+of events or when a filing became searchable. Historical responses are
+retrospective evidence only. Do not send portfolio identifiers or broker
+credentials to the public service.
