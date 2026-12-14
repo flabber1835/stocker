@@ -17,6 +17,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
+    history = commands.add_parser("rc1-history-coverage", help="Inspect offline listing coverage without fetching")
+    history.add_argument("session", type=date.fromisoformat)
+    history.add_argument("--intervals", type=Path)
+    history.add_argument("--details", action="store_true")
     classify = commands.add_parser("refresh-rc1-universe", help="Classify active US listings for offline RC1")
     classify.add_argument("session", type=date.fromisoformat)
     commands.add_parser("rc1-shadow-evening", help="Rehearse today's completed exchange session offline")
@@ -224,6 +228,13 @@ def main() -> int:
         result = run(dsn, args.session, args.account, args.cash)
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] == "projected" else 1
+
+    if args.command == "rc1-history-coverage":
+        from .rc1_coverage import inspect
+
+        result = inspect(dsn, args.session, args.intervals, details=args.details)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "inspected" else 1
 
     if args.command == "collect-rc1-close":
         from .rc1_collect import run

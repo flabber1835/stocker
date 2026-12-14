@@ -91,11 +91,13 @@ def restore(db, row):
     return catalog, state
 
 
-def collect(dsn, root, day, now, *, intervals=None, captured=None):
-    calendar = closing_calendar(day)
-    if (not calendar.is_session(day) or not now.tzinfo
-            or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
-        raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Require a completed session after the SIP delay")
+def read_intervals(path: Path | None):
+    if path is None:
+        return None
+    return Intervals.model_validate(json.loads(path.read_bytes(), object_pairs_hook=postgres.unique_keys))
+
+
+def interval_claims(day, intervals):
     key = ""
     verified = {}
     if intervals is not None:
@@ -104,6 +106,32 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
             raise _invalid()
         key = sha256(postgres.canonical_json(intervals.model_dump(mode="json"))).hexdigest()
         verified = {k: (v.asset, v.first, day) for k, v in intervals.listings.items()}
+    return key, verified
+
+
+def coverage(db, day, calendar, eligible, catalog, verified):
+    if any(k not in eligible or eligible[k].asset != value[0] for k, value in verified.items()):
+        raise _invalid()
+    figi_cache.confirm_extensions(db, catalog, {k: v[1] for k, v in verified.items()})
+    earliest = calendar.sessions_window(day, -(LOOKBACK + 41)).date[0]
+    dates = {k: verified[k][1] if k in verified else v.since for k, v in eligible.items()}
+    short = {k: d for k, d in dates.items() if d is None or d > earliest}
+    return earliest, short
+
+
+def inventory(db, day):
+    catalog = figi_cache.read(db, day)
+    if not catalog or catalog.missing:
+        raise PlanningRefused("RC1_COLLECTION_INVENTORY_REQUIRED", "Refresh this session's listings")
+    return catalog, {k: v for k, v in catalog.entries.items() if v.decision.status == "eligible"}
+
+
+def collect(dsn, root, day, now, *, intervals=None, captured=None):
+    calendar = closing_calendar(day)
+    if (not calendar.is_session(day) or not now.tzinfo
+            or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
+        raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Require a completed session after the SIP delay")
+    key, verified = interval_claims(day, intervals)
     with psycopg.connect(dsn, autocommit=True) as db, postgres.read_committed_transaction(db):
         sentinel_checkpoints.lock_offline(db)
         row = latest(db)
@@ -133,20 +161,13 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
             v3_open.require_opening(db, day, prior, plan, saved[0]["plan_digest"], None)
         elif not postgres.planning_journal_empty(db):
             raise _invalid()
-        catalog = figi_cache.read(db, day)
-        if not catalog or catalog.missing:
-            raise PlanningRefused("RC1_COLLECTION_INVENTORY_REQUIRED", "Refresh this session's listings")
+        catalog, eligible = inventory(db, day)
         if row:
             old_catalog, state = restore(db, row)
             previous = rc1_panel.History(old_catalog, state.series, state.spy)
-        eligible = {k: v for k, v in catalog.entries.items() if v.decision.status == "eligible"}
         if not row:
-            if any(k not in eligible or eligible[k].asset != value[0] for k, value in verified.items()):
-                raise _invalid()
-            figi_cache.confirm_extensions(db, catalog, {k: v[1] for k, v in verified.items()})
-            earliest = calendar.sessions_window(day, -(LOOKBACK + 41)).date[0]
-            dates = [verified[k][1] if k in verified else value.since for k, value in eligible.items()]
-            if sum(d is not None and d <= earliest for d in dates) < MINIMUM_LEADERS:
+            _, short = coverage(db, day, calendar, eligible, catalog, verified)
+            if len(eligible) - len(short) < MINIMUM_LEADERS:
                 raise PlanningRefused("RC1_LISTING_HISTORY_REQUIRED", "Require dated listing coverage for warm-up")
         symbols = {item.asset.ticker for item in eligible.values()}
         if captured is None:
@@ -175,9 +196,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
 
 def run(dsn: str, root: Path, day: date, path: Path | None):
     try:
-        evidence = None
-        if path:
-            evidence = Intervals.model_validate(json.loads(path.read_bytes(), object_pairs_hook=postgres.unique_keys))
+        evidence = read_intervals(path)
         now = datetime.now(timezone.utc)
         try:
             return collect(dsn, root, day, now, intervals=evidence)
