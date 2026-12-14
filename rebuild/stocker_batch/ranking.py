@@ -122,7 +122,9 @@ def select_candidate(frame: FrozenRanking, *, affordable: Callable[[Decimal], bo
 
 
 def select_candidates(frame: FrozenRanking, *, limit: int, affordable: Callable[[Decimal], bool] | None = None,
-                      sold_tickers: Collection[str] = (), cooling_ids: Collection[str] = ()) -> CohortSelection:
+                      sold_tickers: Collection[str] = (), cooling_ids: Collection[str] = (),
+                      priority_id: str | None = None, blocked_ids: Collection[str] = (),
+                      occupied_issuers: Collection[str] = ()) -> CohortSelection:
     durable = durable_leadership(frame.securities)
     if limit <= 0:
         return CohortSelection(durable, (), (), ())
@@ -133,12 +135,17 @@ def select_candidates(frame: FrozenRanking, *, limit: int, affordable: Callable[
     if not frame.formation_started and len(durable) < MINIMUM_LEADERS:
         return CohortSelection(durable, fresh, (), ())
 
-    held_issuers = set(frame.held_issuers.values())
+    held_issuers = set(frame.held_issuers.values()).union(occupied_issuers)
     selected = []
     rejected = []
-    for sid in fresh:
+    candidates = fresh
+    if priority_id is not None and priority_id in fresh:
+        candidates = (priority_id, *(sid for sid in fresh if sid != priority_id))
+    for sid in candidates:
         row = frame.securities[sid]
-        if row.ticker in frame.held_issuers:
+        if sid in blocked_ids:
+            reason = "REJECT_UNAVAILABLE"
+        elif row.ticker in frame.held_issuers:
             reason = "REJECT_ALREADY_HELD"
         elif row.issuer_id in held_issuers:
             reason = "ISSUER_CONFLICT"
