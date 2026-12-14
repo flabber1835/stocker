@@ -69,3 +69,16 @@ def test_only_public_tickers_sent_and_response_must_be_complete(monkeypatch):
     assert pause.call_count == 3
     with pytest.raises(ValueError):
         mapper.lookup((BRK,) * 11)
+
+
+def test_explicit_warrant_without_a_share_class_is_only_an_exclusion():
+    warrant = dict(ROW, securityType="Equity WRT", securityType2="Warrant", shareClassFIGI=None)
+    excluded = figi.decide(BRK, {"data": [warrant, warrant]})
+    assert excluded == figi.Decision(status="excluded", composite=ROW["compositeFIGI"],
+                                      kind="Equity WRT", broad="Warrant")
+    for change in (dict(ticker="DIFFERENT"), dict(exchCode="LN"), dict(compositeFIGI="invalid"),
+                   dict(shareClassFIGI=""), dict(securityType="Common Stock"),
+                   dict(securityType2="Common Stock"), dict(securityType2=["Warrant"])):
+        assert figi.decide(BRK, {"data": [warrant | change]}).status == "unresolved"
+    for other in (ROW, dict(warrant, compositeFIGI="BBG000000003")):
+        assert figi.decide(BRK, {"data": [warrant, other]}).status == "unresolved"

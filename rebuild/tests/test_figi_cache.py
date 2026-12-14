@@ -110,3 +110,22 @@ def test_new_policy_does_not_reuse_prior_decisions(journal, monkeypatch):
     refresh(journal, DAY, assets, mapper)
     monkeypatch.setattr(figi, "POLICY", "next")
     assert refresh(journal, NEXT, assets, mapper).entries[BRK.asset_id].decision == NO
+
+
+def test_warrant_is_cached_while_missing_mappings_are_retried(journal):
+    assets = Mock(return_value=[asset("XYZW"), asset("ZZZ", 2)])
+    warrant = dict(ROW, ticker="XYZW", securityType="Equity WRT", securityType2="Warrant",
+                   shareClassFIGI=None)
+
+    def lookup(batch):
+        return tuple(figi.decide(item, {"data": [warrant]} if item.ticker == "XYZW"
+                                 else {"warning": "No identifier found."}) for item in batch)
+
+    mapper = Mock(batch_size=10)
+    mapper.lookup.side_effect = lookup
+    refresh(journal, DAY, assets, mapper)
+    following = refresh(journal, NEXT, assets, mapper)
+    assert [item.ticker for item in mapper.lookup.call_args.args[0]] == ["ZZZ"]
+    assert following.entries[UUID(int=1)].observed == DAY
+    assert following.entries[UUID(int=1)].decision.status == "excluded"
+    assert following.entries[UUID(int=2)].decision.status == "unresolved"

@@ -70,6 +70,10 @@ def unavailable():
     return PlanningRefused("RC1_FIGI_UNAVAILABLE", "Retry the incomplete OpenFIGI batch")
 
 
+def _identifier(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Z0-9]{12}", value) is not None
+
+
 def decide(asset: Identity, result: dict) -> Decision:
     if not isinstance(result, dict) or "error" in result:
         raise unavailable()
@@ -86,15 +90,19 @@ def decide(asset: Identity, result: dict) -> Decision:
         if not isinstance(row, dict):
             raise unavailable()
         key = tuple(row.get(field) for field in ("compositeFIGI", "shareClassFIGI", "securityType", "securityType2"))
+        composite, share, kind, broad = key
+        warrant = (kind, broad) == ("Equity WRT", "Warrant")
         if (row.get("ticker") != asset.ticker.replace(".", "/") or row.get("marketSector") != "Equity"
-                or row.get("exchCode") != "US" or not all(isinstance(v, str) and v.strip() for v in key)
-                or not all(re.fullmatch(r"[A-Z0-9]{12}", v) for v in key[:2])):
+                or row.get("exchCode") != "US" or not _identifier(composite)
+                or not (_identifier(share) or (warrant and share is None))
+                or not all(isinstance(v, str) and v.strip() for v in (kind, broad))):
             return unresolved
         unique.add(key)
     if len(unique) != 1:
         return unresolved
     (composite, share, kind, broad), = unique
-    return Decision(status="eligible" if TYPES.get(kind) == broad else "excluded", composite=composite,
+    eligible = share is not None and TYPES.get(kind) == broad
+    return Decision(status="eligible" if eligible else "excluded", composite=composite,
                     share_class=share, kind=kind, broad=broad)
 
 
