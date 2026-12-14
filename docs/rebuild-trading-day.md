@@ -1575,3 +1575,19 @@ under the old symbol on the transition day. Retain the evidence and
 verify the closing mark uses the new ticker. Changing the ticker is
 neither a sale nor a new position. Identity changes require separate
 review. No rename can be inferred from similarity of company names.
+
+### Independent RC1 PAPER discrepancy check
+
+Read the isolated PAPER account without placing orders. Compare an
+independently recorded account, session, cash balance, dated positions
+after known movements, and reviewed activity fingerprints to a fresh
+snapshot. Confirm the configured account before reading positions or
+activities. Require an active USD account, no open orders, a current
+New York session and a complete, duplicate-free day of activity.
+Reject any missing, changed or extra posting or position even if the
+market feed was quiet. Never infer identity from a ticker alone.
+
+This is a diagnostic. The observation covers one session at a time.
+It cannot discover an ex-date omission before evidence appears at the
+broker, or prove there was no change between calls. It cannot authorize
+an opening, mutate a trading journal or release cash.
