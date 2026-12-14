@@ -225,14 +225,15 @@ def reconcile_outstanding(connection, session: date) -> dict | None:
     return unresolved
 
 
-def run_simulated_open(dsn: str, session: date) -> dict:
+def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None) -> dict:
     with psycopg.connect(dsn, autocommit=True) as connection:
         # A session lock spans both commits and is released when the worker disconnects.
         connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
-        paper_bound, plan_id, plan_status, plan, previous = connection.execute(
+        paper_bound, plan_id, plan_status, plan, previous, intent_id = connection.execute(
             f"""SELECT ({PAPER_INITIALIZED_SQL} OR EXISTS (SELECT 1 FROM {PAPER_ACCOUNT})),
-                       planned.request_id, planned.result->>'status', planned.result->'plan',
-                       COALESCE(intent.result, preflight.result)
+                       planned.request_id, planned.result->>'status',
+                       CASE WHEN planned.result->>'status' = 'planned' THEN planned.result->'plan' END,
+                       COALESCE(intent.result, preflight.result), intent.client_order_id
                 FROM (VALUES (%s::date)) AS requested(target_session)
                 LEFT JOIN {PLANS} AS planned USING (target_session)
                 LEFT JOIN {INTENTS} AS intent ON intent.plan_request_id = planned.request_id AND intent.kind = 'opening'
@@ -243,6 +244,24 @@ def run_simulated_open(dsn: str, session: date) -> dict:
         ).fetchone()
         if paper_bound:
             return {"target_session": session.isoformat(), "status": "blocked", "reason": "JOURNAL_BOUND_TO_PAPER"}
+        day = {"target_session": session.isoformat()}
+        if v3_digest is not None or plan_status == "projected":
+            if v3_digest is None or plan_status != "projected":
+                return {**day, "status": "blocked", "reason": "INVALID_SAVED_PLAN"}
+            from . import v3_cycle
+            try:
+                projection = v3_cycle.approved(connection, session, plan_id, v3_digest)
+                plan = v3_cycle.admission(projection)
+            except PlanningRefused as error:
+                return {**day, "status": "blocked", "reason": error.reason}
+            if intent_id is not None:
+                symbol, dollars = next(iter(plan["buys"].items()))
+                if (not isinstance(previous, dict) or intent_id != f"sim-{plan_id}"
+                        or previous.get("client_order_id") != intent_id or previous.get("plan_request_id") != plan_id
+                        or previous.get("target_session") != day["target_session"]
+                        or previous.get("security_id") != symbol or previous.get("notional") != dollars):
+                    return {**day, "status": "blocked", "reason": "V3_INTENT_MISMATCH"}
+            plan_status = "planned"
         if previous is not None and "client_order_id" in previous:
             return reconcile(connection, previous)
         outstanding = reconcile_outstanding(connection, session)
@@ -252,7 +271,6 @@ def run_simulated_open(dsn: str, session: date) -> dict:
         ):
             return previous
 
-        day = {"target_session": session.isoformat()}
         if plan_id is None:
             return record_preflight(connection, session, None,
                                     {**day, "status": "blocked", "reason": "NO_SAVED_PLAN"})
@@ -288,6 +306,10 @@ def run_simulated_open(dsn: str, session: date) -> dict:
             **day, "plan_request_id": plan_id, "client_order_id": client_order_id,
             "security_id": security_id, **size,
         }
+        if v3_digest is not None and connection.execute(
+            "SELECT 1 FROM stocker_sim.positions WHERE security_id = %s AND shares > 0", (security_id,),
+        ).fetchone():
+            return {**day, "status": "blocked", "reason": "V3_POSITION_EXISTS"}
         # Autocommit makes the intent durable before any simulator call.
         pending = save_intent(connection, order, shares=shares, notional=notional)
         if notional is None:

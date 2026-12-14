@@ -57,6 +57,16 @@ def _same_input(saved, incoming) -> bool:
 
 
 def cached(connection, key: str, payload: dict, *, version: str = VERSION) -> dict | None:
+    stored = read_projection(connection, key, version=version)
+    if stored is None:
+        return None
+    saved, frozen = stored
+    if saved.get("status") != "blocked" and not _same_input(frozen, payload):
+        raise PlanningRefused("SENTINEL_PROJECTION_INVALID", "The stored projection input changed")
+    return saved
+
+
+def read_projection(connection, key: str, *, version: str) -> tuple[dict, dict | None] | None:
     """Verify the saved link without running the calendar, book or controller."""
     row = connection.execute(f"""
         SELECT p.target_session, p.frozen_input, p.result,
@@ -69,15 +79,15 @@ def cached(connection, key: str, payload: dict, *, version: str = VERSION) -> di
         return None
     target, frozen, saved, day, checkpoint_id, parent, blob = row
     if target is None and isinstance(saved, dict) and saved.get("status") == "blocked":
-        return saved
+        return saved, frozen
     plan = saved.get("plan") if isinstance(saved, dict) else None
     if (isinstance(plan, dict) and saved.get("status") == "projected" and saved.get("planner_version") == version
-            and saved.get("request_id") == key and _same_input(frozen, payload)
+            and saved.get("request_id") == key
             and target and target.isoformat() == plan.get("target_session")
             and day and day.isoformat() == plan.get("close_session")
             and saved.get("plan_digest") == _digest(key, plan)
             and journal._identity(parent, blob) == checkpoint_id):
-        return saved
+        return saved, frozen
     raise PlanningRefused("SENTINEL_PROJECTION_INVALID", "The stored projection or checkpoint changed")
 
 

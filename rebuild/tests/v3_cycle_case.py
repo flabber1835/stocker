@@ -42,3 +42,10 @@ def seed(db, *, prior_leadership=-.1):
 
 def encode(data):
     return json.dumps(data).encode()
+
+
+def fund(db, cash="104.50"):
+    # Model a previously scaled sleeve. The dividend has not posted.
+    db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (%s)", (cash,))
+    db.execute("INSERT INTO stocker_sim.positions VALUES ('SNEX', 6.1875), ('BIL', 5)")
+    db.execute("INSERT INTO stocker_sim.quotes VALUES ('NEW', 80), ('BIL', 90), ('SNEX', 70)")
