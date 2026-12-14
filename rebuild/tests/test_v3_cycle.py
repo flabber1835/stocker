@@ -65,3 +65,13 @@ def test_divergence_uses_post_split_closing_value(disposable_database, price, ta
         assert len(plan["shadow_book"]["entries"]) == 1
         with pytest.raises(PlanningRefused, match="bootstrap"):
             v3_cycle.project(db, encode(data | {"prior_peak": "1200"}))
+
+
+def test_numeric_input_cannot_round_onto_a_saved_cash_balance(disposable_database):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        raw = encode(seed(db))
+        accepted = raw.replace(b'"190"', b'190.0')
+        different = raw.replace(b'"190"', b'190.00000000000000001')
+        assert Decimal(v3_cycle.project(db, accepted)["plan"]["shadow_book"]["cash"]) == 190
+        with pytest.raises(ValueError, match="decimal string"):
+            v3_cycle.project(db, different)

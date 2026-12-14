@@ -1,6 +1,7 @@
 """One frozen V3 close with Sentinel, confined to the offline journal."""
 
 import json
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -31,9 +32,16 @@ class Seed(Close):
     checkpoint_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+def _number(token: str) -> float:
+    value = float(token)
+    if Decimal(str(value)) != Decimal(token):
+        raise ValueError("Use a decimal string to preserve precision")
+    return value
+
+
 def project(connection, raw: bytes) -> dict:
     """Seed a projection from a prepared book and a committed controller history."""
-    content = postgres.canonical_json(json.loads(raw, object_pairs_hook=postgres.unique_keys))
+    content = postgres.canonical_json(json.loads(raw, object_pairs_hook=postgres.unique_keys, parse_float=_number))
     key = postgres.request_id(content, namespace=f"{VERSION}\0{journal.VERSION}\0".encode())
     frozen = {"snapshot": content.decode()}
     with postgres.read_committed_transaction(connection):

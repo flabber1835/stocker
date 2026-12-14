@@ -1185,7 +1185,9 @@ admission dollars before any exposure adjustment. A receivable contributes
 to modeled wealth without becoming a simulator cash posting.
 
 Use the existing writer lock, checkpoint and projection journals. Retain
-canonical input text for exact replay, including decimal strings. Pin the
+canonical input text for exact replay, including decimal strings. Refuse JSON numbers that
+would lose digits before fingerprinting. Use decimal strings for such
+values. Pin the
 input and rule versions in the request ID and the request ID and complete
 plan in the projection digest. Commit the plan and checkpoint together.
 Reuse an identical projection without repeating either calculation. Refuse
