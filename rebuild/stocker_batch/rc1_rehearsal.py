@@ -20,6 +20,8 @@ from .v3_allocation import BILL
 
 class Settlement(Contract):
     postings: tuple[v3_posting.Posting, ...] = ()
+    movements: tuple[v3_posting.Movement, ...] = ()
+    split_changes: tuple[v3_feed.SplitChange, ...] = ()
 
 
 def _invalid():
@@ -56,20 +58,40 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
             if actual != {sid: Decimal(value) for sid, value in previous[4].items()}:
                 raise _invalid()
             return prior[1], None
-        if any(str(item.asset_id) != sid for sid, item in review.listings.items() if sid != BILL):
-            raise _invalid()
         if catalog is None:
             return None, None
         if catalog.session != day or catalog.missing:
             raise _invalid()
         symbols = {v.asset.ticker for v in catalog.entries.values() if v.decision.status == "eligible"}
+        replacements = {c.security_id: c for c in settlement.split_changes}
+        entries = {e["security_id"] for e in plan["shadow_book"]["entries"]}
+        prior_state = None
         for sid, ticker in plan["action_tickers"].items():
-            item = catalog.entries.get(UUID(sid))
+            listing = review.listings.get(sid)
+            if not listing or listing.ticker != ticker:
+                raise _invalid()
+            item = catalog.entries.get(listing.asset_id)
             if not item or item.decision.status != "eligible" or item.asset.ticker != ticker:
                 raise _invalid()
+            if sid in replacements:
+                old = replacements[sid].previous.asset_id
+                if old != listing.asset_id and old in catalog.entries:
+                    raise _invalid()
+            elif str(listing.asset_id) != sid:
+                if UUID(sid) in catalog.entries or "action_parent" not in plan:
+                    raise _invalid()
+                # prepare checks retained holdings against the parent directory.
+                # A re-entry has no holding there, so use the ranked panel.
+                if sid in entries:
+                    if prior_state is None:
+                        _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
+                    old = prior_state.series.get(listing.asset_id)
+                    if not old or old.asset != item.asset or str(old.permanent_id) != sid:
+                        raise _invalid()
         source = MarketData()
         actions = rc1_actions.capture(root, source, day, day)
         v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
+                           movements=settlement.movements, split_changes=settlement.split_changes,
                            distributions=review, expected_account=account)
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
         opens = {}

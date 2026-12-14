@@ -38,6 +38,7 @@ class Panel(History):
         histories = rc1_universe.histories(session, self.catalog, self.series, held=held)
         days = v3_warmup.validate_panel(session, histories)
         ranked, marks = v3_warmup.ranking(histories, len(days) - 1)
+        scales = {str(s.permanent_id or k): s.signal_scale for k, s in self.series.items() if s.signal_scale != 1}
         quotes, signals = {}, {}
         for sid, ticker in held.items():
             history = histories[sid]
@@ -48,13 +49,53 @@ class Panel(History):
                 raise _invalid()
             if sid not in ranked:
                 ranked[sid] = RankedSecurity(ticker=ticker, issuer_id=history.issuer, raw_close=last.raw_close)
-            quotes[sid] = Quote(raw_open=live.raw_open, signal_open=live.signal_open)
+            quotes[sid] = Quote(raw_open=live.raw_open, signal_open=live.signal_open * scales.get(sid, 1))
             signals[sid] = Decimal(str(marks[sid]))
         market = Market(session=session, securities=ranked, quotes=quotes, signals=signals)
         return market, rc1_signals.capture(market, self.spy, histories, marks)
 
 
-def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: dict, *,
+def _split_terms(opening):
+    changes = {r["security_id"]: r for r in opening.get("split_changes", ())}
+    terms = {}
+    for event in opening["events"]:
+        if event["kind"] != "split":
+            continue
+        sid = event["security_id"]
+        listing = opening["listings"][sid]
+        before = changes[sid]["previous"] if sid in changes else listing
+        terms[UUID(listing["asset_id"])] = (UUID(before["asset_id"]), UUID(sid), Decimal(event["ratio"]))
+    return terms
+
+
+def _continue_series(asset, old, observed, events, days, ratio, stable):
+    day = days[-1]
+    rc1_history.confirm_retained(old, events)
+    latest = {asset.ticker: tuple(a for a in events if a.session == day)}
+    prior, bar = old.bars[-1], observed.bars[-1]
+    scale = old.signal_scale
+    if ratio:
+        if (not prior or not bar or not bar.signal_close or not prior.signal_close or not bar.volume
+                or not observed.signal_open or not observed.raw_open
+                or abs(float(observed.signal_open / observed.raw_open) * float(bar.raw_close)
+                       / bar.signal_close - 1) > rc1_history.TOLERANCE
+                or latest[asset.ticker] != (rc1_history.Boundary(day, float(ratio)),)):
+            raise _invalid()
+        if (float(bar.raw_close) == bar.signal_close and observed.raw_open == observed.signal_open
+                and prior.signal_close == float(prior.raw_close * scale)):
+            scale *= ratio
+    if bar and scale != 1 and bar.signal_close:
+        bar = bar.model_copy(update={"signal_close": float(Decimal(str(bar.signal_close)) * scale)})
+    pair = Series(asset, days[-2], day, (prior, bar))
+    checked = rc1_history.screen(pair, latest, day)
+    if ratio and checked.bars[-1] is None:
+        raise _invalid()
+    if not checked.bars[-1] and (bar or latest[asset.ticker]):
+        return Series(asset, day, day, (None,) * 300)
+    return Series(asset, max(old.valid_from, days[0]), day, (*old.bars[1:], bar), stable, scale)
+
+
+def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: dict, *, opening=None,
              previous: History | None = None, verified: dict[UUID, tuple[Identity, date, date]] | None = None):
     day = catalog.session
     days = tuple(closing_calendar(day).sessions_window(day, -300).date)
@@ -72,6 +113,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
         spy = {d: previous.spy[d] for d in days[:-1]}
         spy[day] = spy[days[-2]] * (prices.spy[day] / prices.spy[days[-2]])
     index = rc1_history.action_index(actions)
+    splits = _split_terms(opening) if opening else {}
     series = {}
     for key, item in catalog.entries.items():
         if item.decision.status != "eligible":
@@ -89,23 +131,24 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
             else:
                 row = rc1_universe.observed_series(catalog, asset, observed.bars)
         else:
-            old = previous.series.get(key)
-            old_entry = previous.catalog.entries.get(key)
-            if (old and old_entry and old.asset == asset and item.since and item.since == old_entry.since
-                    and item.since <= days[-2]):
-                events = index.get(asset.ticker, ())
-                rc1_history.confirm_retained(old, events)
-                pair = Series(asset, days[-2], day, (old.bars[-1], *observed.bars))
-                latest = {asset.ticker: tuple(a for a in events if a.session == day)}
-                checked = rc1_history.screen(pair, latest, day)
-                if checked.bars[-1] is None and (observed.bars[-1] or latest[asset.ticker]):
-                    series[key] = Series(asset, day, day, (None,) * 300)
-                else:
-                    series[key] = Series(asset, max(old.valid_from, days[0]), day,
-                                         (*old.bars[1:], *observed.bars))
+            split = splits.pop(key, None)
+            prior_key = split[0] if split else key
+            old = previous.series.get(prior_key)
+            old_entry = previous.catalog.entries.get(prior_key)
+            continuous = (old and old_entry and old.asset == asset and item.since and item.since == old_entry.since
+                          and item.since <= days[-2])
+            if split and (not old or not old_entry or prior_key == key and not continuous
+                          or (old.permanent_id or prior_key) != split[1]
+                          or old.asset.model_copy(update={"asset_id": key}) != asset
+                          or prior_key != key and (prior_key in catalog.entries or key in previous.catalog.entries)):
+                raise _invalid()
+            if split or continuous:
+                stable = old.permanent_id or (prior_key if prior_key != key else None)
+                series[key] = _continue_series(asset, old, observed, index.get(asset.ticker, ()), days,
+                                               split[2] if split else None, stable)
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)
-    if verified or not series:
+    if verified or splits or not series:
         raise _invalid()
     return Panel(catalog, series, spy, prices)

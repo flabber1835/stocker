@@ -125,3 +125,33 @@ def test_historical_split_checks_the_specific_retained_pair():
     with pytest.raises(PlanningRefused) as incomplete:
         rc1_panel.assemble(current, today, actions, previous=missing)
     assert incomplete.value.reason == "RC1_PRIOR_ACTION_CONFLICT"
+
+
+def test_confirmed_already_adjusted_split_never_rescales_signals_or_bridges_a_gap():
+    catalog, prices, verified = start()
+    prior = rc1_panel.assemble(catalog, prices, {}, verified=verified)
+    current, today = following(prior)
+    key = UUID(int=1)
+    sid = str(key)
+    quote = today.equities["A0"]
+    bar = quote.bars[-1]
+    adjusted = bar.model_copy(update={"raw_close": bar.raw_close * 10})
+    today.equities["A0"] = quote.model_copy(update=dict(raw_open=Decimal(1000), signal_open=Decimal(100),
+                                                       bars=(adjusted,)))
+    event = dict(kind="split", security_id=sid, ratio="0.1")
+    evidence = dict(events=[event], listings={sid: dict(asset_id=sid)})
+    actions = dict(reverse_splits=[dict(symbol="A0", ex_date=str(current.session), new_rate=1, old_rate=10)])
+
+    def build():
+        return rc1_panel.assemble(current, today, actions, previous=prior, opening=evidence)
+
+    panel = build()
+    market, _ = panel.closing_inputs({sid: "A0"})
+    assert market.quotes[sid].signal_open == 100 and market.signals[sid] == bar.signal_close
+    current.entries[key] = replace(current.entries[key], since=current.session)
+    with pytest.raises(PlanningRefused):
+        build()
+    current.entries[key] = catalog.entries[key]
+    today.equities["A0"] = today.equities["A0"].model_copy(update={"signal_open": Decimal(1000)})
+    with pytest.raises(PlanningRefused):
+        build()
