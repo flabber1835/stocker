@@ -16,14 +16,17 @@ def signals(session):
                    green_breadth=1).model_dump(mode="json", exclude={"shadow_nav", "shadow_drawdown"})
 
 
-def seed(db, *, prior_leadership=-.1):
+def seed(db, *, prior_leadership=-.1, history=()):
     postgres.initialize(db)
     execution.initialize(db)
     simulator.initialize(db)
     journal.initialize(db)
+    parent = None
+    for observation in history:
+        parent, _ = journal.replay_close(db, observation, previous_id=parent)
     parent, _ = journal.replay_close(
         db, reading(PRIOR, shadow_nav=1000, shadow_drawdown=-.2, recent_r20=prior_leadership, spy_r20=0),
-        previous_id=None,
+        previous_id=parent,
     )
     return dict(
         source="synthetic", checkpoint_id=parent, prior_peak="1250",

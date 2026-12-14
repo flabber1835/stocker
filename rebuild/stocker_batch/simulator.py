@@ -93,23 +93,32 @@ def claim_order(connection, client_order_id: str) -> bool:
 def sell_full_position(
     connection, client_order_id: str, security_id: str, shares: Decimal,
 ) -> None:
+    sell_to_position(connection, client_order_id, security_id, shares, Decimal(0))
+
+
+def sell_to_position(connection, client_order_id: str, security_id: str,
+                     shares: Decimal, retain: Decimal, price: Decimal | None = None) -> None:
+    if shares <= 0 or retain < 0:
+        raise ValueError("Invalid sale or retained quantity")
     with read_committed_transaction(connection):
         if not claim_order(connection, client_order_id):
             return
 
         settlement = connection.execute(
-            """UPDATE stocker_sim.positions AS position SET shares = 0
+            """UPDATE stocker_sim.positions AS position SET shares = %s
                FROM stocker_sim.quotes AS quote
-               WHERE position.security_id = %s AND position.shares = %s
-                 AND quote.security_id = position.security_id
+               WHERE position.security_id = %s AND position.shares = %s::numeric + %s
+                 AND quote.security_id = position.security_id AND quote.price = COALESCE(%s, quote.price)
                RETURNING quote.price * %s""",
-            (security_id, shares, shares),
+            (retain, security_id, shares, retain, price, shares),
         ).fetchone()
         if settlement is None:
             priced = connection.execute(
-                "SELECT 1 FROM stocker_sim.quotes WHERE security_id = %s", (security_id,),
+                "SELECT price FROM stocker_sim.quotes WHERE security_id = %s", (security_id,),
             ).fetchone()
             reason = "POSITION_MISMATCH" if priced is not None else "SIMULATED_QUOTE_MISSING"
+            if price is not None and priced and priced[0] != price:
+                reason = "SIMULATED_QUOTE_CHANGED"
             return record_rejection(connection, client_order_id, security_id, reason, shares=shares)
         proceeds, = settlement
         connection.execute(
@@ -124,19 +133,29 @@ def sell_full_position(
         )
 
 
-def buy_by_notional(connection, client_order_id: str, security_id: str, notional: Decimal) -> None:
+def buy_units(notional: Decimal, price: Decimal) -> Fraction:
+    return Fraction(notional) * 10**SHARE_DECIMAL_PLACES / Fraction(price)
+
+
+def buy_by_notional(connection, client_order_id: str, security_id: str, notional: Decimal,
+                    expected: tuple[Decimal, Decimal] | None = None) -> None:
     with read_committed_transaction(connection):
         if not claim_order(connection, client_order_id):
             return
 
         quote = connection.execute(
-            "SELECT price FROM stocker_sim.quotes WHERE security_id = %s", (security_id,),
+            """SELECT q.price, COALESCE(p.shares, 0)
+               FROM stocker_sim.quotes q LEFT JOIN stocker_sim.positions p USING (security_id)
+               WHERE q.security_id = %s""", (security_id,),
         ).fetchone()
         if quote is None:
             return record_rejection(connection, client_order_id, security_id, "SIMULATED_QUOTE_MISSING",
                                     notional=notional)
-        price, = quote
-        share_units = Fraction(notional) * 10**SHARE_DECIMAL_PLACES / Fraction(price)
+        price = quote[0]
+        if expected is not None and quote != expected:
+            reason = "SIMULATED_QUOTE_CHANGED" if price != expected[0] else "POSITION_MISMATCH"
+            return record_rejection(connection, client_order_id, security_id, reason, notional=notional)
+        share_units = buy_units(notional, price)
         if share_units.denominator != 1:
             return record_rejection(connection, client_order_id, security_id, "UNREPRESENTABLE_BUY_SHARES",
                                     notional=notional)

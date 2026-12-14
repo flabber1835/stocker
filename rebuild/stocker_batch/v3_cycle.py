@@ -116,5 +116,8 @@ def approved(connection, session: date, key: str, digest: str) -> dict:
         if (saved.get("status") == "projected" and saved["plan_digest"] == digest
                 and saved["plan"]["target_session"] == session.isoformat()
                 and isinstance(snapshot, str) and len(frozen) == 1 and _request_id(snapshot.encode()) == key):
-            return saved["plan"]
+            plan = saved["plan"]
+            changed = Decimal(plan["target_core_exposure"]) != v3_open.previous_target(connection, plan)
+            # Execution context only. Leave the stored plan and its digest unchanged.
+            return {**plan, "resize_snapshot": snapshot if changed else None}
     raise PlanningRefused("V3_PROJECTION_MISMATCH", "Expected the exact V3 projection for this opening")

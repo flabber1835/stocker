@@ -1,11 +1,12 @@
 """Sell before buying in the locked, offline V3 simulator."""
 
+import json
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
 
-from . import disputes, execution, postgres, v3_open
+from . import disputes, execution, postgres, simulator, v3_allocation, v3_open
 from .planning import PlanningRefused, decimal_text
 from .wealth_v3 import Book
 
@@ -14,8 +15,33 @@ def _invalid():
     return PlanningRefused("V3_BATCH_UNCONFIRMED", "Confirm every leg of the frozen simulator batch")
 
 
+def _resize(connection, book, plan, balances):
+    exposure = Decimal(plan["target_core_exposure"])
+    marks = {}
+    if exposure:
+        securities = json.loads(plan["resize_snapshot"], parse_float=Decimal)["market"]["securities"]
+        marks = {h.security_id: Decimal(securities[h.security_id]["raw_close"]) for h in book.holdings}
+    names = set(balances) | marks.keys() | {e.security_id for e in book.entries} | {v3_allocation.BILL}
+    quotes = dict(connection.execute(
+        "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)", (list(names),),
+    ))
+    cash = connection.execute("SELECT balance FROM stocker_sim.cash WHERE account").fetchone()
+    if not cash:
+        raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Missing simulator cash balance")
+    orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), exposure, marks,
+                                      cash=cash[0], balances=balances, quotes=quotes)
+    for order in orders:
+        if "notional" in order:
+            units = simulator.buy_units(Decimal(order["notional"]), Decimal(order["opening_price"]))
+            if units.denominator != 1:
+                raise PlanningRefused("UNREPRESENTABLE_BUY_SHARES", "Cannot simulate the entire resize")
+    return orders
+
+
 def _orders(connection, book: Book, plan: dict) -> list[dict]:
     balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares > 0"))
+    if plan["resize_snapshot"] is not None:
+        return _resize(connection, book, plan, balances)
     selling = {lot.security_id for lot in book.holdings if lot.exit_reason}
     if selling.intersection(lot.security_id for lot in book.holdings if not lot.exit_reason):
         raise PlanningRefused("V3_MIXED_LOTS", "Cannot fully sell a continuing security")
@@ -38,7 +64,7 @@ def _read(connection, session, key, digest, frozen):
     if not isinstance(frozen, dict) or frozen.get("status") != "v3_batch":
         raise _invalid()
     orders = frozen.get("orders")
-    if not isinstance(orders, list) or not orders or frozen.get("digest") != _digest(digest, orders):
+    if not isinstance(orders, list) or frozen.get("digest") != _digest(digest, orders):
         raise _invalid()
     expected = [dict(spec, client_order_id=f"sim-{key}-{i}", plan_request_id=key,
                      target_session=session.isoformat()) for i, spec in enumerate(orders)]
@@ -59,14 +85,19 @@ def _read(connection, session, key, digest, frozen):
                 or not isinstance(result, dict) or not order.items() <= result.items()
                 or result.get("status") not in ("reconciled", "unknown", "blocked")):
             raise _invalid()
+        if result["status"] == "unknown" and result != dict(order, status="unknown", reason="RECONCILIATION_REQUIRED"):
+            raise _invalid()
         receipts.append(result)
     return expected, receipts
 
 
 def run(connection, session: date, key: str, digest: str, book: Book, plan: dict, frozen) -> dict:
-    if frozen is None:
-        if connection.execute(f"SELECT 1 FROM {execution.INTENTS} WHERE plan_request_id = %s", (key,)).fetchone():
-            raise _invalid()
+    retry = frozen is not None
+    if not retry:
+        if disputes.held(connection, session):
+            raise PlanningRefused("PLAN_DISPUTED", "Review the original projection")
+        if execution.has_opening_intents(connection, session, key, paper=False):
+            raise PlanningRefused(execution.ORDER_PENDING, "Resolve outstanding orders before sizing")
         orders = _orders(connection, book, plan)
         frozen = execution.record_preflight(connection, session, key, {
             "status": "v3_batch", "orders": orders, "digest": _digest(digest, orders),
@@ -89,7 +120,17 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
                 raise PlanningRefused("PLAN_DISPUTED", "Review the original projection")
             if execution.outstanding_order_id(connection, order["client_order_id"]):
                 raise PlanningRefused(execution.ORDER_PENDING, "Resolve outstanding orders")
-            if "notional" in order and connection.execute(
+            if retry and "opening_price" in order:
+                row = connection.execute("""
+                    SELECT q.price, COALESCE(p.shares, 0)
+                    FROM stocker_sim.quotes q LEFT JOIN stocker_sim.positions p USING (security_id)
+                    WHERE q.security_id = %s
+                """, (order["security_id"],)).fetchone()
+                initial = (Fraction(order["starting_shares"]) if "notional" in order
+                           else Fraction(order["shares"]) + Fraction(order["retain"]))
+                if row != (Decimal(order["opening_price"]), initial):
+                    raise _invalid()
+            elif "notional" in order and "starting_shares" not in order and connection.execute(
                 "SELECT 1 FROM stocker_sim.positions WHERE security_id = %s AND shares > 0",
                 (order["security_id"],),
             ).fetchone():
@@ -102,7 +143,8 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
             return results[i]
         if "shares" in order and not results[i].get("filled_proceeds"):
             raise _invalid()
-    return {"status": "reconciled", "target_session": session.isoformat(), "plan_request_id": key, "orders": results}
+    return {"status": "reconciled" if expected else "no_trade", "target_session": session.isoformat(),
+            "plan_request_id": key, "orders": results}
 
 
 def require_complete(connection, session, key, digest):
@@ -115,7 +157,8 @@ def require_complete(connection, session, key, digest):
     ids = tuple(order["client_order_id"] for order in expected)
     if len(receipts) != len(ids) or execution.has_opening_intents(connection, session, key, paper=False, accepted_ids=ids):
         raise _invalid()
-    _verify_fills(connection, expected, receipts)
+    if expected:
+        _verify_fills(connection, expected, receipts)
 
 
 def _verify_fills(connection, expected, receipts):
@@ -135,11 +178,16 @@ def _verify_fills(connection, expected, receipts):
         _, shares, price, notional, proceeds, balance = fill
         fields = dict(order, status="reconciled", filled_shares=decimal_text(shares))
         if "shares" in order:
-            if balance or not proceeds or notional or shares != Decimal(order["shares"]):
+            if (balance != Decimal(order.get("retain", "0")) or not proceeds or notional
+                    or shares != Decimal(order["shares"])):
                 raise _invalid()
-            fields.update(remaining_shares="0", filled_proceeds=decimal_text(proceeds))
+            if "opening_price" in order and Fraction(proceeds) != Fraction(shares) * Fraction(order["opening_price"]):
+                raise _invalid()
+            fields.update(remaining_shares=decimal_text(balance), filled_proceeds=decimal_text(proceeds))
         else:
-            if not price or notional != Decimal(order["notional"]) or Fraction(shares) * Fraction(price) != notional or shares != balance:
+            if (not price or notional != Decimal(order["notional"]) or Fraction(shares) * Fraction(price) != notional
+                    or Fraction(shares) + Fraction(order.get("starting_shares", "0")) != balance
+                    or ("opening_price" in order and price != Decimal(order["opening_price"]))):
                 raise _invalid()
             fields.update(position_shares=decimal_text(balance), fill_price=decimal_text(price),
                           filled_notional=order["notional"])

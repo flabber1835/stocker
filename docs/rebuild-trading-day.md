@@ -1296,3 +1296,22 @@ entries by slot and finally BIL. Freeze the opening price and starting
 buy balance or retained sale quantity with each leg. Refuse foreign
 positions, ambiguous BIL identity, unavailable valuations and excess
 allocation. This calculation alone cannot send an order.
+
+### Recover a simulated change of exposure
+
+Use the preceding checkpoint and approved close to select a resize.
+Only the first attempt reads account equity and sizes the batch. Refuse
+a known unrepresentable simulator purchase before selling. Before each
+new submission require the frozen opening price and original position.
+Commit the retained shares, proceeds and simulator fill together. Require
+the exact proceeds or purchase price, quantity and ending balance on
+reconciliation and before advancing V3. On restart recover by order ID,
+including a crash after a partial reduction. A change requiring no
+orders still needs evidence for the correct session.
+
+At a continuing zero target, issue a quiet receipt even if Wealth Core
+has activity. Require the account to have no stock exposure before the
+quiet receipt and again before the following close. Keep the bill sleeve
+untouched. Continue advancing shadow entries, claims and exits normally
+and use the current shadow holdings when Sentinel restores exposure.
+This path remains restricted to synthetic offline projections.
