@@ -1,11 +1,11 @@
 """Observe published cash dividend candidates without authorizing a trading decision."""
 
 import argparse
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 import json
 from uuid import UUID
 
-from stocker_batch.alpaca_data import DATA_ORIGIN, MarketData, symbol_batches
+from stocker_batch.alpaca_data import DATA_ORIGIN, MarketData, action_window, symbol_batches
 from stocker_batch.alpaca_paper import parse_nonzero_uuid
 from stocker_batch.paper_orders import valid_paper_symbol
 from stocker_batch.planning import PlanningRefused, session_input
@@ -18,7 +18,7 @@ class DividendProbe(MarketData):
     def observe(self, first: date, last: date, symbols: set[str]) -> dict:
         if first > last or not symbols or not all(map(valid_paper_symbol, symbols)):
             raise ValueError("Supply an ordered date range and literal Alpaca symbols")
-        start, end = first - timedelta(days=7), last + timedelta(days=90)
+        start, end = action_window(first, last)
         candidates = []
         outside = []
         seen: set[UUID] = set()

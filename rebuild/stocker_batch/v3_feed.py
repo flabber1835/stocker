@@ -1,0 +1,100 @@
+"""Read-only, session-specific Alpaca action evidence for offline RC1."""
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Annotated
+from uuid import UUID
+
+from pydantic import Field
+
+from .alpaca_data import MarketData, action_window, symbol_batches
+from .alpaca_paper import parse_nonzero_uuid
+from .paper_orders import valid_paper_symbol
+from .planning import Contract, PlanningRefused, Session, session_input
+from .ranking import Name
+from .v3_actions import Action, Dividend
+
+
+class Listing(Contract):
+    session: Session
+    asset_id: UUID
+    issuer_id: Name
+    ticker: Name
+    cusip: Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")]
+
+
+@dataclass(frozen=True)
+class Evidence:
+    event: Action
+    provider_id: UUID
+    payable: date | None
+
+
+def refuse() -> PlanningRefused:
+    return PlanningRefused("RC1_ACTION_UNRESOLVED", "Review the dated security identity and action terms")
+
+
+def _terms(sid, kind, row, session, listing, identifier):
+    if (kind != "cash_dividends" or row.get("ex_date") != session.isoformat()
+            or row.get("cusip") != listing.cusip or row.get("due_bill_redemption_date")
+            or row.get("foreign") is not False or row.get("special") is not False
+            or row.get("currency") not in (None, "USD") or row.get("sub_type")
+            or row.get("due_bill_on_date") or row.get("due_bill_off_date")):
+        raise refuse()
+    payable = session_input(row.get("payable_date"))
+    rate = row.get("rate")
+    if (payable < session or not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0):
+        raise refuse()
+    event = Dividend(security_id=sid, source=str(identifier), per_share=rate)
+    return Evidence(event, identifier, payable)
+
+
+def observe(market: MarketData, session: date, listings: dict[str, Listing]) -> tuple[Evidence, ...]:
+    """Only the reviewed security scope, including pending trades, is requested."""
+    by_symbol = {row.ticker: sid for sid, row in listings.items()}
+    if (len(by_symbol) != len(listings)
+            or len({r.cusip for r in listings.values()}) != len(listings)
+            or len({r.asset_id for r in listings.values()}) != len(listings)
+            or any(not sid.strip() or row.session != session or not row.asset_id.int
+                   or not valid_paper_symbol(row.ticker) for sid, row in listings.items())):
+        raise refuse()
+    start, end = action_window(session, session)
+    result = {}
+    ids = set()
+    for batch in symbol_batches(set(by_symbol)):
+        payload = market.get("/v1/corporate-actions", {
+            "symbols": ",".join(batch), "start": start.isoformat(), "end": end.isoformat(),
+            "data_quality": "all", "limit": 1000,
+        })
+        groups = payload.get("corporate_actions")
+        if not isinstance(groups, dict):
+            raise refuse()
+        for kind, rows in groups.items():
+            if not isinstance(rows, list):
+                raise refuse()
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise refuse()
+                try:
+                    when = session_input(row.get("ex_date") or row.get("effective_date"))
+                    processed = session_input(row.get("process_date"))
+                except ValueError:
+                    raise refuse() from None
+                if not start <= processed <= end:
+                    raise refuse()
+                if when != session:
+                    continue
+                symbol = row.get("symbol")
+                identifier = parse_nonzero_uuid(row.get("id"))
+                if symbol not in batch or not identifier or identifier in ids:
+                    raise refuse()
+                sid = by_symbol[symbol]
+                if sid in result:
+                    raise refuse()
+                ids.add(identifier)
+                try:
+                    result[sid] = _terms(sid, kind, row, session, listings[sid], identifier)
+                except ValueError:
+                    raise refuse() from None
+    return tuple(result[sid] for sid in sorted(result))

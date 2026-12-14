@@ -23,6 +23,11 @@ SIP_DELAY = timedelta(minutes=15)
 SYMBOLS_PER_REQUEST = 200
 
 
+def action_window(first: date, last: date) -> tuple[date, date]:
+    """Processing window for RC1 evidence, separate from event eligibility."""
+    return first - timedelta(days=7), last + timedelta(days=90)
+
+
 def symbol_batches(symbols: set[str]):
     ordered = sorted(symbols)
     for start in range(0, len(ordered), SYMBOLS_PER_REQUEST):
