@@ -76,3 +76,20 @@ def test_cash_merger_consumes_holding_without_order_and_awaits_real_posting(cycl
     assert c.stage(feed(), (posted,)) == ()
     assert c.cash() == D("1325")
     assert c.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
+
+
+def test_dividend_rounding_cannot_release_merger_proceeds(cycle):
+    c = cycle
+    sid, listing = next(iter(c.directory().items()))
+    row, review = deal(sid, listing.ticker, listing.cusip, c.day)
+    row["rate"] = D("53.0003")
+    terms = CashDeal(security_id=sid, cash_per_share=row["rate"])
+    receipt = Movement(status="confirmed", action_id=ID, account=ACCOUNT, security_id=sid,
+                       session=str(c.day), before="25", after="0")
+    payment = Posting(status="posted", action_id=ID, activity_id="merger", account=ACCOUNT,
+                      security_id=sid, session=str(c.day), amount="1325.01", balance="1325.01")
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(cash_mergers=[row]), (payment,), movements=(receipt,),
+                reviews=(review.model_copy(update={"terms": terms}),))
+    assert c.cash() == 0
+    assert c.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s", (sid,)).fetchone() == (25,)
