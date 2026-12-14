@@ -1990,3 +1990,14 @@ remaining actual postings through the existing independent cash review.
 Unexplained fees, rounding, partial orders or replacement chains require
 review. A repeated calculation produces the same statement. It never
 changes the account, marks an opening complete or credits simulated cash.
+
+### Cross-journal formation check
+
+In CI use isolated planning and PAPER test databases. Compare the native
+20-slot formation and its simulated receipts against an independently
+filled broker double using the same prices and initial cash. Interrupt
+after a middle submission, reopen the journal and require one lookup of
+that accepted order. Compare exact security IDs and fractional quantities,
+cash at the broker's cent precision and the succeeding no-trade decision.
+A different fill price or later receipt must never change the shadow book.
+A fixture pass qualifies that scenario only.
