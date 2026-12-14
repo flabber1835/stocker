@@ -50,3 +50,30 @@ def test_terminal_even_with_quote_cancels_only_affected_entry(disposable_databas
         following = v3_cycle.project(db, encode(close))
         assert sid not in {h["security_id"] for h in following["plan"]["shadow_book"]["holdings"]}
         assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (19,)
+
+
+def test_cash_merger_removes_a_settled_holding_before_reentry(disposable_database):
+    from stocker_batch import v3_batch, v3_history
+    from stocker_batch.v3_actions import CashDeal, TerminalNotice
+    from test_v3_allocation import book
+
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        initialize(db)
+        old = book()
+        plan = dict(source="historical", shadow_nav="1000", target_core_exposure="1",
+                    resize_snapshot='{"market":{"securities":{"A":{"raw_close":"100"}}}}')
+        db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (0)")
+        db.execute("INSERT INTO stocker_sim.positions VALUES ('BIL',10), ('A',1)")
+        db.execute("INSERT INTO stocker_sim.quotes VALUES ('BIL',100), ('N',80)")
+        event = CashDeal(security_id="A", cash_per_share=100)
+        assert v3_history.terminals(old, (TerminalNotice(security_id="A"),)) == []
+        terminal = v3_history.terminals(old, (event,))
+        assert terminal == ["A"]
+        with pytest.raises(PlanningRefused, match="settled"):
+            v3_batch._orders(db, "test", old, plan, terminal)
+        db.execute("UPDATE stocker_sim.positions SET shares=0 WHERE security_id='A'")
+        sell, buy = v3_batch._orders(db, "test", old, plan, terminal)
+        assert sell["security_id"] == "BIL" and buy["security_id"] == "N"
+        assert buy["budget"] == "50"
+        assert db.execute("SELECT balance FROM stocker_sim.cash").fetchone() == (0,)
+        assert old.holdings[0].security_id == "A"

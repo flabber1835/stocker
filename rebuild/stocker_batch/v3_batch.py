@@ -96,8 +96,12 @@ def _mixed_exit(connection, key, book, symbol, balance) -> dict:
     return dict(security_id=symbol, shares=decimal_text(sold), retain=decimal_text(kept))
 
 
-def _orders(connection, key: str, book: Book, plan: dict) -> list[dict]:
+def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str]) -> list[dict]:
     balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares > 0"))
+    if terminal:
+        if any(sid in balances for sid in terminal):
+            raise PlanningRefused("V3_ACTION_UNSETTLED", "Require the terminated position to be settled")
+        book = v3_history.executable(book, terminal)
     if plan["resize_snapshot"] is not None:
         return _resize(connection, book, plan, balances)
     selling = {lot.security_id for lot in book.holdings if lot.exit_reason}
@@ -172,8 +176,7 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
         terminal = []
         if plan.get("source") == "historical":
             terminal = v3_history.opening(connection, key, session, book)
-            book = v3_history.executable(book, terminal)
-        orders = _orders(connection, key, book, plan)
+        orders = _orders(connection, key, book, plan, terminal)
         frozen = execution.record_preflight(connection, session, key, {
             "status": "v3_batch", "orders": orders, "terminal": terminal, "digest": _digest(digest, orders, terminal),
         })
