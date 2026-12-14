@@ -1744,3 +1744,21 @@ observation and the panel. A later inventory cannot authorize an earlier
 close. A cold start with no earlier inventories needs independent dated
 evidence or an explicitly separate snapshot experiment. A current
 symbol and a long price series alone do not establish continuity.
+
+### Price boundaries from Alpaca actions
+
+For a frozen RC1 research window index the complete retained action
+responses once by literal symbol. Retain both sides of mergers, renames
+and distributions. Do not use a current ticker to stitch predecessor
+returns onto its successor. Ignore cash dividends for this calculation.
+Keep verified same-symbol splits when the change in adjusted versus
+raw prices matches the declared share ratio to within 0.05 percent.
+Cut through the economic date for other structural events or an
+unexplained change in price basis. Do not bridge gaps to verify a split.
+A conflicting or undated history must be reviewed.
+
+Use the first paired bar after these cuts within the independently
+established listing interval. Keep gaps. A historical snapshot experiment
+may instead measure the effect of the cuts on an as-of price capture,
+but cannot establish ownership for an unobserved day. Keep this separate
+from book settlement and from the classification of a current security.
