@@ -1,4 +1,4 @@
-"""Submit and reconcile full position exits through Alpaca PAPER."""
+"""Submit and reconcile full exits and approved reductions through Alpaca PAPER."""
 
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -37,6 +37,7 @@ class PaperExit:
     bind_account: bool = False
     claims: SubmissionClaims | None = None
     submission_deadline: float | None = None
+    retain: Decimal = Decimal(0)
 
 
 def planned_order_key(account_id: UUID, session: date, leg: str | None = None) -> str:
@@ -78,7 +79,7 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
     if filled or terminal:
         remaining = position_shares(client, pending["security_id"])
         result["remaining_shares"] = decimal_text(remaining)
-        expected = shares - order.filled_qty
+        expected = Decimal(pending.get("retained_shares", "0")) + shares - order.filled_qty
         if remaining != expected:
             result["status"] = "unknown"
             result["reason"] = "PAPER_POSITION_STILL_OPEN" if expected == 0 else "PAPER_POSITION_EVIDENCE_MISMATCH"
@@ -131,7 +132,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         if client.open_orders():
             return {**blocked, "reason": "PAPER_OPEN_ORDERS_EXIST"}
         shares = position_shares(client, symbol)
-        if shares <= 0 or shares != expected:
+        if expected <= 0 or shares != expected + plan.retain:
             reason = "PAPER_POSITION_DIFFERS_FROM_REMAINDER" if resume_after else plan.position_mismatch
             return {**blocked, "reason": reason}
     except (PaperReadBlocked, ValidationError) as error:
@@ -147,7 +148,9 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         # The session lock spans the committed intent and any broker request.
         if unsent is None:
             intent = {"target_session": day, "plan_request_id": plan.plan_request_id, "security_id": symbol,
-                      "client_order_id": order_id, "shares": decimal_text(shares)}
+                      "client_order_id": order_id, "shares": decimal_text(expected)}
+            if plan.retain:
+                intent["retained_shares"] = decimal_text(plan.retain)
             if resume_after:
                 intent["previous_client_order_id"] = resume_after
             if plan.claims is not None:
@@ -155,7 +158,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
             with connection.transaction() if plan.bind_account else nullcontext():
                 if plan.bind_account:
                     connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-                pending = save_intent(connection, intent, shares=shares, notional=None, kind="paper_exit",
+                pending = save_intent(connection, intent, shares=expected, notional=None, kind="paper_exit",
                                       previous_order_id=resume_after)
         else:
             pending = {**unsent, "target_session": day, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
@@ -205,7 +208,9 @@ def confirmed_remainder(prior: dict, plan: PaperExit) -> Decimal | None:
             or (plan.claims is not None and prior.get("plan_approval_id") != plan.claims.approval_id)):
         return None
     expected = Decimal(prior["shares"]) - Decimal(prior.get("filled_shares", "0"))
-    if expected <= 0 or ("remaining_shares" in prior and Decimal(prior["remaining_shares"]) != expected):
+    if (expected <= 0 or prior.get("retained_shares") != (decimal_text(plan.retain) if plan.retain else None)
+            or (plan.retain and "remaining_shares" not in prior)
+            or ("remaining_shares" in prior and Decimal(prior["remaining_shares"]) != expected + plan.retain)):
         return None
     return expected
 
@@ -213,6 +218,9 @@ def confirmed_remainder(prior: dict, plan: PaperExit) -> Decimal | None:
 def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit,
                  *, resume_after: str | None = None) -> dict:
     blocked = {"target_session": session.isoformat(), "status": "blocked"}
+    if (not plan.retain.is_finite() or plan.retain < 0
+            or plan.retain and (plan.claims is None or plan.retain.as_tuple().exponent < -9)):
+        return {**blocked, "reason": "PAPER_INVALID_RETAINED_SHARES"}
     prior = None
     if resume_after is None:
         tails = connection.execute(f"""
@@ -247,6 +255,7 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
     if existing is not None:
         if plan.claims is not None and (existing.get("plan_approval_id") != plan.claims.approval_id
                 or existing["client_order_id"] != exit_order_id(plan.broker_key, resume_after)
+                or existing.get("retained_shares") != (decimal_text(plan.retain) if plan.retain else None)
                 or existing["security_id"] != plan.symbol or Decimal(existing["shares"]) != expected):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         if existing["status"] == "unknown":
