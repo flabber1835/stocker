@@ -12,13 +12,15 @@ from .v3_entries import Entry
 
 def previous_target(connection, plan: dict) -> Decimal:
     row = connection.execute(f"""
-        SELECT prior.session, prior.checkpoint_id, prior.previous_id, prior.payload
-        FROM {journal.TABLE} AS current JOIN {journal.TABLE} AS prior ON prior.checkpoint_id = current.previous_id
+        SELECT prior.session, prior.checkpoint_id, prior.previous_id, prior.payload, current.previous_id
+        FROM {journal.TABLE} AS current LEFT JOIN {journal.TABLE} AS prior ON prior.checkpoint_id = current.previous_id
         WHERE current.checkpoint_id = %s
     """, (plan["sentinel_checkpoint_id"],)).fetchone()
-    if row is None:
+    if row and row[4] is None and plan.get("source") == "historical":
+        return Decimal(1)
+    if row is None or row[0] is None:
         raise PlanningRefused("V3_PREDECESSOR_MISSING", "Missing the preceding Sentinel decision")
-    return journal._restore(*row).decision.target
+    return journal._restore(*row[:4]).decision.target
 
 
 def dollars(entry: Entry, exposure: Decimal) -> str:
