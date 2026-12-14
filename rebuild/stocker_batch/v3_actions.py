@@ -32,7 +32,13 @@ class CashDeal(Contract):
     delay: Count = 0
 
 
-Action = Annotated[Split | Dividend | CashDeal | Spin | Conversion, Field(discriminator="kind")]
+class TerminalNotice(Contract):
+    """Block admission for this session without settling an existing holding."""
+    kind: Literal["notice"] = "notice"
+    security_id: Name
+
+
+Action = Annotated[Split | Dividend | CashDeal | Spin | Conversion | TerminalNotice, Field(discriminator="kind")]
 
 
 class Claim(Contract):
@@ -135,7 +141,7 @@ def settle(holdings: tuple[Holding, ...], claims: tuple[Claim, ...],
             if sid in children:
                 lots, proceeds = liquidate_children(lots, children[sid], quotes or {})
                 due_open += proceeds
-            if deal is None:
+            if deal is None or isinstance(deal, TerminalNotice):
                 survivors.extend(lots)
                 continue
             if isinstance(deal, Conversion):

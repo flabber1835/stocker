@@ -42,6 +42,8 @@ def choose(frame: FrozenRanking, *, initialized: bool, cash: Decimal, nav: Decim
     unavailable = {item.slot for item in (*occupied, *cooling)}
     free = [slot for slot in range(V5_SLOTS) if slot not in unavailable]
     intended = target_dollars(nav, cash) if free else None
+    if preference and preference.security_id in terminal:
+        preference = None
     waiting = preference is not None and preference.wait > 0
     paused = waiting and preference.reason == "miss"
     credits = []
@@ -71,6 +73,6 @@ def choose(frame: FrozenRanking, *, initialized: bool, cash: Decimal, nav: Decim
                               intended=intended) for slot, sid in zip(free, selection.selected))
         return Choice(rank, entries, None)
     later = None
-    if waiting and preference.security_id not in terminal:
+    if waiting:
         later = preference.model_copy(update={"wait": preference.wait - 1})
     return Choice(rank, (), later)

@@ -3,7 +3,8 @@ from decimal import Decimal as D
 import pytest
 
 from stocker_batch.ranking import RankedSecurity
-from stocker_batch.v3_actions import CashDeal, Dividend
+from stocker_batch.v3_actions import CashDeal, Dividend, TerminalNotice
+from stocker_batch.v3_choice import Preference
 from stocker_batch.v3_distributions import Conversion
 from stocker_batch.v3_entries import Entry, Holding, Quote
 from stocker_batch.wealth_v3 import Book, Market, Miss, advance
@@ -21,6 +22,52 @@ def start(**updates):
 
 def pending():
     return Entry(slot=0, security_id="X", issuer_id="X", intended=500)
+
+
+def test_notice_cancels_pending_buy_and_prevents_reselection_after_restart():
+    prior = start(entries=(pending(),))
+    day = Market(session="2026-11-27", securities={"X": row("X", 10), "Y": row("Y", 1)},
+                 events=(TerminalNotice(security_id="X"),),
+                 quotes={"X": Quote(raw_open=100, signal_open=100)}, signals={"X": 100})
+    result = advance(prior, Market.model_validate_json(day.model_dump_json()))
+    assert result.cancelled == (pending(),) and not result.bought
+    assert result.book.cash == prior.cash and not result.book.preference
+    assert result.book.history[-1].order == ("X", "Y")
+    assert [e.security_id for e in result.book.entries] == ["Y"]
+    restart = Book.model_validate_json(result.book.model_dump_json())
+    monday = Market(session="2026-11-30", securities=day.securities,
+                    quotes={"Y": Quote(raw_open=100, signal_open=100)}, signals={"Y": 100},
+                    events=(CashDeal(security_id="X", cash_per_share=50),))
+    next_day = advance(restart, monday)
+    assert [h.security_id for h in next_day.bought] == ["Y"]
+    assert not next_day.book.entries and not next_day.book.claims
+
+
+def test_notice_clears_delayed_preference_without_freezing_a_vacant_slot():
+    prior = start(preference=Preference(security_id="X", reason="miss", wait=2))
+    day = Market(session="2026-11-27", securities={"X": row("X", 10), "Y": row("Y", 1)},
+                 events=(TerminalNotice(security_id="X"),))
+    result = advance(prior, day)
+    assert result.book.preference is None
+    assert [e.security_id for e in result.book.entries] == ["Y"]
+
+
+def test_notice_has_no_settlement_value_and_cannot_replace_a_missing_mark():
+    lot = Holding(slot=0, security_id="X", issuer_id="X", shares=2, peak=100, entry_signal=100)
+    prior = start(cash=0, holdings=(lot,))
+    notice = TerminalNotice(security_id="X")
+    deal = CashDeal(security_id="X", cash_per_share=105)
+    day = Market(session="2026-11-27", securities={"X": row("X", 10)}, signals={"X": 100},
+                 events=(notice,))
+    result = advance(prior, day)
+    assert result.nav == 200 and result.book.holdings[0].shares == 2
+    assert not result.book.cash and not result.book.claims and not result.book.cooling
+    with pytest.raises(ValueError, match="valuation"):
+        advance(prior, day.model_copy(update={"securities": {}}))
+    with pytest.raises(ValueError, match="conflicting terminal"):
+        advance(prior, day.model_copy(update={"events": (notice, deal)}))
+    paid = advance(result.book, Market(session="2026-11-30", securities={}, events=(deal,)))
+    assert paid.nav == paid.book.cash == 210 and not paid.book.holdings
 
 
 def test_completed_days_replay_through_restart_and_full_exit():
