@@ -1,6 +1,6 @@
 """An end-to-end native formation across two journals, with no real transport."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_DOWN
 from unittest.mock import Mock
 from uuid import UUID
@@ -20,11 +20,13 @@ from test_v3_history import initialize
 class Broker:
     account_id = UUID(int=901)
 
-    def __init__(self, session, assets):
+    def __init__(self, session, assets, *, price=70, interrupt=11):
+        self.price = Decimal(price)
+        self.interrupt = interrupt
         self.session = session
         self.assets = assets
         self.accepted, self.held, self.lookups = {}, {}, []
-        self.cash = Decimal("125000")
+        self.cash = Decimal(0)
         self.timestamp = f"{session}T09:32:00-05:00"
 
     def account(self, model=alpaca_paper.PaperAccount):
@@ -50,29 +52,46 @@ class Broker:
             if oid in self.accepted:
                 self.lookups.append(oid)
             return self.accepted.get(oid)
-        assert path == "/v2/orders" and order["side"] == "buy"
+        assert path == "/v2/orders"
         symbol, oid = order["symbol"], order["client_order_id"]
-        assert oid not in self.accepted and symbol not in self.held
-        cost = Decimal(order["notional"])
-        assert cost == 6250 and cost <= self.cash
-        self.cash -= cost
-        self.held[symbol] = (cost / 70).quantize(Decimal(".000000001"), rounding=ROUND_DOWN)
-        self.accepted[oid] = dict(order, status="filled", filled_qty=str(self.held[symbol]),
-                                  filled_avg_price="70", id=str(UUID(int=1000 + len(self.held))),
+        assert oid not in self.accepted
+        if order["side"] == "buy":
+            cost = Decimal(order["notional"])
+            assert 0 < cost <= self.cash
+            self.cash -= cost
+            qty = (cost / self.price).quantize(Decimal(".000000001"), rounding=ROUND_DOWN)
+            self.held[symbol] = self.held.get(symbol, Decimal(0)) + qty
+        else:
+            assert order["side"] == "sell"
+            qty = Decimal(order["qty"])
+            assert 0 < qty <= self.held[symbol]
+            self.cash += qty * self.price
+            self.held[symbol] -= qty
+            if not self.held[symbol]:
+                del self.held[symbol]
+        self.accepted[oid] = dict(order, status="filled", filled_qty=str(qty),
+                                  filled_avg_price=str(self.price), id=str(UUID(int=1000 + len(self.accepted))),
                                   filled_at=self.timestamp)
-        if len(self.held) == 11:
+        if len(self.accepted) == self.interrupt:
             raise SystemExit(74)
         return self.accepted[oid]
 
     def snapshot(self):
-        activities = [dict(id=f"fill-{i}", order_id=order["id"], qty=order["filled_qty"], symbol=order["symbol"],
-                           activity_type="FILL", side="buy", price="70", transaction_time=self.timestamp)
-                      for i, order in enumerate(self.accepted.values())]
+        activities = [dict(id=f"fill-{self.session}-{i}", order_id=order["id"],
+                           qty=order["filled_qty"], symbol=order["symbol"],
+                           activity_type="FILL", side=order["side"], price=order["filled_avg_price"],
+                           transaction_time=order["filled_at"])
+                      for i, order in enumerate(self.accepted.values()) if order["filled_at"] == self.timestamp]
         return v3_broker.Snapshot(self.account_id, self.session, self.cash, tuple(self.positions()),
                                   v3_broker.capture(self.session, activities))
 
 
-def test_native_formation_matches_recovered_paper_batch(disposable_databases, tmp_path, monkeypatch):
+@pytest.mark.parametrize("balance, amount, residual", [
+    ("125000", "6250", "0"),
+    ("100001.28", "5000.06", "0.08"),
+])
+def test_native_formation_matches_recovered_paper_batch(disposable_databases, tmp_path, monkeypatch,
+                                                        balance, amount, residual):
     offline, execution_dsn = disposable_databases(), disposable_databases()
     catalog, prices, verified = start()
     prior = catalog.session
@@ -93,12 +112,13 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
         rc1_collect.initialize(db)
         rc1_collect.collect(offline, tmp_path, prior, NOW, intervals=intervals)
         simulated = UUID(int=902)
-        first = rc1_project.project(db, prior, simulated, Decimal("125000"))
+        first = rc1_project.project(db, prior, simulated, Decimal(balance))
         tickers = first["plan"]["action_tickers"]
         assets = {ticker: UUID(sid) for sid, ticker in tickers.items()} | {"BIL": UUID(int=900)}
         broker = Broker(day, assets)
-        account = rc1_targets.Account(account=broker.account_id, session=str(day), prior_equity="125000",
-                                      cash="125000", assets=assets, balances={}, quotes={})
+        broker.cash = Decimal(balance)
+        account = rc1_targets.Account(account=broker.account_id, session=str(day), prior_equity=balance,
+                                      cash=balance, assets=assets, balances={}, quotes={})
         selected = rc1_preview.preview(db, prior, account, bind_account=True)
         key = selected.saved["request_id"]
         assert len(selected.plan.buys) == 20
@@ -117,9 +137,10 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
             assert result["status"] == "reconciled" and len(result["orders"]) == 20
             assert paper_open.execute_approved(orders, broker, orders, day, selected, approval) == result
             assert len(broker.accepted) == 20 and broker.lookups == [eleventh]
+            assert len(broker.held) == 20 and all(Decimal(o["notional"]) == Decimal(amount) for o in broker.accepted.values())
             directory = {s: listing(day, ticker=t, asset_id=UUID(s), issuer_id="SID:" + s, cusip=t.zfill(9))
                          for s, t in tickers.items()}
-            statement = v3_statement.Statement(account=broker.account_id, session=str(prior), cash="125000")
+            statement = v3_statement.Statement(account=broker.account_id, session=str(prior), cash=balance)
             settled = rc1_reconcile.reconcile(orders, orders, selected, approval, statement, broker.snapshot(),
                                              {r.ticker: r for r in directory.values()})
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,70)", [(s,) for s in tickers])
@@ -132,7 +153,7 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
         simulated_holdings = dict(db.execute("SELECT security_id,shares FROM stocker_sim.positions"))
         assert simulated_holdings == {str(assets[k]): v for k, v in broker.held.items()}
         cash, = db.execute("SELECT balance FROM stocker_sim.cash").fetchone()
-        assert round(cash, 2) == settled.cash == 0
+        assert round(cash, 2) == settled.cash == Decimal(residual)
         rc1_collect.collect(offline, tmp_path, day, NOW + timedelta(days=1))
         second = rc1_project.project(db, day, simulated)
         assert second["plan"]["target_core_exposure"] == "1"
@@ -142,3 +163,54 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
         assert rc1_project.project(db, day, simulated) == second
         assert rc1_collect.rc1_prices.capture.call_count == 2
         assert rc1_collect.rc1_actions.capture.call_count == 2
+
+
+def test_forced_sentinel_path_preserves_the_reduction_and_posts_each_trade_once(disposable_database):
+    from test_rc1_targets import A, BILL, projection
+
+    assets = {"A": A, "BIL": BILL}
+    broker = Broker(date(2026, 12, 7), assets, price=100, interrupt=1)
+    broker.held, broker.cash = {"A": Decimal(16)}, Decimal(400)
+    prior = v3_statement.Statement(account=broker.account_id, session=str(broker.session), cash="400")
+    before = "1"
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        postgres.initialize(db)
+        execution.initialize(db)
+        paper_coordination.initialize(db)
+        for i, (target, positions, cash, orders) in enumerate([
+            ("0.55", {"A": Decimal("8.8"), "BIL": 9}, 220, 2),
+            ("0", {"BIL": 20}, 0, 4),
+            ("0", {"BIL": 20}, 0, 4),
+            ("1", {"A": 16}, 400, 6),
+        ]):
+            day = broker.session + timedelta(days=1)
+            broker.session = day
+            broker.timestamp = f"{day}T09:32:00-05:00"
+            case = projection(target, before)
+            case["shadow_book"].update(entries=[], session=str(prior.session))
+            case.update(action_tickers={str(A): "A"}, target_session=str(day))
+            account = rc1_targets.Account(account=broker.account_id, session=str(day), prior_equity="2000",
+                                          cash=str(prior.cash), assets=assets,
+                                          balances={s: str(v) for s, v in broker.held.items()},
+                                          quotes={"A": "100", "BIL": "100"})
+            proposal = dict(session=str(day), account=account.model_dump(mode="json"), exposure=target,
+                            legs=rc1_targets._size(case, account), request_id=str(i) * 64, plan_digest="c" * 64)
+            selected = rc1_preview._compile(proposal, bind_account=i == 0)
+            key = selected.saved["request_id"]
+            postgres.save_result(db, key, selected.saved, target=day, payload=proposal)
+            approval = paper_coordination.approve(db, selected.saved, broker.account_id, day)
+            def run():
+                return paper_open.execute_approved(db, broker, db, day, selected, approval)
+            if not i:
+                with pytest.raises(SystemExit, match="74"):
+                    run()
+                original, = broker.accepted
+                assert broker.held == {"A": Decimal("8.8")}
+            receipt = run()
+            assert receipt["status"] == ("no_trade" if before == target else "reconciled")
+            assert run() == receipt and broker.lookups == [original]
+            assert len(broker.accepted) == orders and broker.held == positions and broker.cash == cash
+            directory = {s: listing(day, ticker=s, asset_id=a) for s, a in assets.items()}
+            statement = rc1_reconcile.reconcile(db, db, selected, approval, prior, broker.snapshot(), directory)
+            assert statement.cash == cash and len(statement.seen) == orders
+            before, prior = target, statement
