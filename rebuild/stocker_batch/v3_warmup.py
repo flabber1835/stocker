@@ -73,11 +73,9 @@ def follow(previous: Leaders | None, ranked: dict[str, RankedSecurity], prices: 
     return Leaders({sid: prices[sid] for sid in order[:count]}, levels)
 
 
-def warmup(end: date, spy: dict[date, float], histories: dict[str, History],
-           cash: Decimal, *, account: UUID | None = None) -> tuple[Seed, Leaders]:
-    """Return an input for the journal's existing historical origin."""
+def validate_panel(end: date, histories: dict[str, History]) -> tuple[date, ...]:
     sessions = tuple(closing_calendar(end).sessions_window(end, -300).date)
-    if len(sessions) != 300 or set(spy) != set(sessions):
+    if len(sessions) != 300 or sessions[-1] != end:
         raise ValueError("require 300 consecutive market sessions")
     if len({row.ticker for row in histories.values()}) != len(histories):
         raise ValueError("ambiguous ticker")
@@ -85,6 +83,15 @@ def warmup(end: date, spy: dict[date, float], histories: dict[str, History],
         if len(row.bars) != len(sessions) or any(
                 b is not None and b.session != day for day, b in zip(sessions, row.bars)):
             raise ValueError("misaligned equity panel")
+    return sessions
+
+
+def warmup(end: date, spy: dict[date, float], histories: dict[str, History],
+           cash: Decimal, *, account: UUID | None = None) -> tuple[Seed, Leaders]:
+    """Return an input for the journal's existing historical origin."""
+    sessions = validate_panel(end, histories)
+    if set(spy) != set(sessions):
+        raise ValueError("require 300 consecutive market sessions")
     ret, ratio = regime(tuple(spy[d] for d in sessions))
     history = []
     leaders = None
