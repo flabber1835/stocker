@@ -1512,3 +1512,19 @@ positive amount and a matching new balance. Unexplained rounding or
 withholding needs review. Never spend a claim merely because it is due.
 A new posting after preparation waits for the next observation. All updates
 commit together in the offline journal. No broker write or timer is added.
+
+### Confirm an RC1 simulator split
+
+Handle forward and reverse splits on the ex-date for a continuing security.
+Check the original and resulting identity and the direction and exact ratio.
+Block identifier changes, conflicting distributions and unrepresentable
+terms for review. Split the existing shadow shares once in Wealth Core.
+Keep prior valuation weights and split-adjusted signal units unchanged.
+
+For actual simulator ownership, require a confirmed position movement
+for the same session, account, provider action and security. Match the
+pre-action quantity and the exact new quantity at broker precision before
+using the new position. Do not transform incoming purchases. A mixed
+exit still requires lots in the new share units. Persist the movement
+with the opening under the account lock, reject reuse of a provider ID
+and never apply the ratio again on recovery. No implied cash in lieu.

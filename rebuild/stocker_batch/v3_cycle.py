@@ -155,7 +155,8 @@ def approved(connection, session: date, key: str, digest: str) -> dict:
                 and saved["plan"]["target_session"] == session.isoformat()
                 and isinstance(snapshot, str) and len(frozen) == 1 and _request_id(snapshot.encode()) == key):
             plan = saved["plan"]
-            changed = Decimal(plan["target_core_exposure"]) != v3_open.previous_target(connection, plan)
+            previous = v3_open.previous_target(connection, plan)
+            changed = Decimal(plan["target_core_exposure"]) != previous
             # Execution context only. Leave the stored plan and its digest unchanged.
-            return {**plan, "resize_snapshot": snapshot if changed else None}
+            return {**plan, "resize_snapshot": snapshot if changed else None, "prior_exposure": previous}
     raise PlanningRefused("V3_PROJECTION_MISMATCH", "Expected the exact V3 projection for this opening")

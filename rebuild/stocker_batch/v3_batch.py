@@ -201,7 +201,9 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
         if execution.has_opening_intents(connection, session, key, paper=False):
             raise PlanningRefused(execution.ORDER_PENDING, "Resolve outstanding orders before sizing")
         terminal = []
-        if plan.get("source") == "historical":
+        if "prepared" in plan:
+            terminal = v3_history.terminals(book, plan["prepared"], plan.get("deferred", []))
+        elif plan.get("source") == "historical":
             terminal = v3_history.opening(connection, key, session, book, plan.get("deferred", []))
         deferred = []
         orders = _orders(connection, key, book, plan, terminal, deferred)

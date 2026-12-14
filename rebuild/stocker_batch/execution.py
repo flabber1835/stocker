@@ -291,6 +291,9 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
             from . import v3_cycle, v3_open
             try:
                 projection = v3_cycle.approved(connection, session, plan_id, v3_digest)
+                if "action_account" in projection:
+                    from . import v3_posting
+                    projection["prepared"] = v3_posting.require_prepared(connection, plan_id, projection)
                 book, plan = v3_open.instructions(connection, plan_id, projection)
                 if previous is None and plan is not None and not Decimal(projection["target_core_exposure"]):
                     v3_open.require_defensive(connection)

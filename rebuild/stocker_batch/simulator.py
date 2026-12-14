@@ -45,6 +45,12 @@ def initialize(connection) -> None:
         ALTER TABLE stocker_sim.opening_actions ADD COLUMN IF NOT EXISTS evidence jsonb
     """)
     connection.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_sim.action_ids (
+            action_id uuid PRIMARY KEY,
+            plan_request_id text NOT NULL
+        )
+    """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS stocker_sim.claims (
             action_id uuid PRIMARY KEY,
             security_id text NOT NULL,
