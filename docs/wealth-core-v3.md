@@ -49,7 +49,9 @@ raw marks for valuation and a fixed forward split basis for signals.
   Carry the slot, age, review and any exit. Aggregate before rounding,
   use reviewed cash in lieu for fractional residuals or explicit nearest
   whole, half-up terms when specified. Apply the revised conversions' cash
-  restriction to their distributions. Sell [spin-off children](multi-child-spinoffs.md)
+  restriction to their distributions. Only inherited stock deals with
+  explicit historical opening credit terms may release cash at the open.
+  Sell [spin-off children](multi-child-spinoffs.md)
   and adjust the parent reference once. A net opening price used as a
   residual proxy must be an explicit research input.
 

@@ -8,7 +8,8 @@ from pydantic import Field, model_validator
 
 from .planning import Contract
 from .ranking import Name
-from .v3_entries import Amount, Count, Holding
+from .v3_distributions import Conversion, Spin, convert, liquidate_children
+from .v3_entries import Amount, Count, Holding, Quote
 
 
 class Split(Contract):
@@ -31,7 +32,7 @@ class CashDeal(Contract):
     delay: Count = 0
 
 
-Action = Annotated[Split | Dividend | CashDeal, Field(discriminator="kind")]
+Action = Annotated[Split | Dividend | CashDeal | Spin | Conversion, Field(discriminator="kind")]
 
 
 class Claim(Contract):
@@ -63,8 +64,10 @@ class Settlement:
 
 
 def settle(holdings: tuple[Holding, ...], claims: tuple[Claim, ...],
-           events: tuple[Action, ...]) -> Settlement:
+           events: tuple[Action, ...], quotes: dict[str, Quote] | None = None) -> Settlement:
     """Apply one session to a prior close, before any opening purchases or sales."""
+    if not events and not claims:
+        return Settlement(holdings, (), Decimal(0), Decimal(0), (), ())
     with localcontext() as ctx:
         ctx.prec = 64
         due_open = due_close = Decimal(0)
@@ -82,10 +85,14 @@ def settle(holdings: tuple[Holding, ...], claims: tuple[Claim, ...],
         splits = {}
         dividends = {}
         deals = {}
+        children = {}
         seen = set()
         for event in events:
             sid = event.security_id
-            key = (sid, event.kind, event.source if isinstance(event, Dividend) else "")
+            detail = event.source if isinstance(event, Dividend) else ""
+            if isinstance(event, Spin):
+                detail = event.child
+            key = (sid, event.kind, detail)
             if key in seen:
                 raise ValueError("duplicate corporate action")
             seen.add(key)
@@ -93,36 +100,58 @@ def settle(holdings: tuple[Holding, ...], claims: tuple[Claim, ...],
                 splits[sid] = event.ratio
             elif isinstance(event, Dividend):
                 dividends.setdefault(sid, []).append(event)
+            elif isinstance(event, Spin):
+                if event.child == sid:
+                    raise ValueError("parent cannot be its own child")
+                children.setdefault(sid, []).append(event)
+            elif sid in deals:
+                raise ValueError("conflicting terminal terms")
             else:
                 deals[sid] = event
+
+        if any(isinstance(d, Conversion) and d.delivered in deals for d in deals.values()):
+            raise ValueError("cannot deliver a terminating security")
+        if children.keys() & (splits.keys() | deals.keys()):
+            raise ValueError("ambiguous same-day parent transformations")
 
         if any(c.kind == "deal" and c.security_id in deals for c in claims):
             raise ValueError("duplicate outstanding deal")
         survivors = []
         released = []
-        quantities = {}
-        for lot in holdings:
+        groups = {}
+        for lot in sorted(holdings, key=lambda h: h.slot):
             sid = lot.security_id
             if sid in splits:
                 lot = lot.model_copy(update={"shares": lot.shares * splits[sid]})
-            quantities[sid] = quantities.get(sid, 0) + lot.shares
-            if sid in deals:
-                released.append((lot.slot, sid))
-            else:
-                survivors.append(lot)
+            groups.setdefault(sid, []).append(lot)
 
-        for sid, shares in sorted(quantities.items()):
-            for dividend in sorted(dividends.get(sid, ()), key=lambda d: d.source):
-                outstanding.append(Claim(kind="dividend", security_id=sid, remaining=1,
-                                         source=dividend.source, amount=shares * dividend.per_share))
+        for sid, lots in groups.items():
+            if sid in dividends:
+                shares = sum(lot.shares for lot in lots)
+                for dividend in sorted(dividends[sid], key=lambda d: d.source):
+                    outstanding.append(Claim(kind="dividend", security_id=sid, remaining=1,
+                                             source=dividend.source, amount=shares * dividend.per_share))
             deal = deals.get(sid)
+            if sid in children:
+                lots, proceeds = liquidate_children(lots, children[sid], quotes or {})
+                due_open += proceeds
             if deal is None:
+                survivors.extend(lots)
                 continue
-            amount = shares * deal.cash_per_share
-            if deal.delay:
+            if isinstance(deal, Conversion):
+                delivered, amount = convert(lots, deal, quotes or {})
+                survivors.extend(delivered)
+            else:
+                delivered, amount = [], sum(h.shares for h in lots) * deal.cash_per_share
+            if not delivered:
+                released.extend((lot.slot, sid) for lot in lots)
+            if isinstance(deal, Conversion) and deal.credit == "open":
+                due_open += amount
+            elif amount and deal.delay:
                 outstanding.append(Claim(kind="deal", security_id=sid, remaining=deal.delay,
                                          amount=amount))
             else:
                 due_close += amount
+        survivors.sort(key=lambda lot: lot.slot)
         return Settlement(tuple(survivors), tuple(outstanding), due_open, due_close,
-                          tuple(released), tuple(sorted(deals)))
+                          tuple(sorted(released)), tuple(sorted(deals)))
