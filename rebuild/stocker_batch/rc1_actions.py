@@ -1,0 +1,129 @@
+"""A single paged, dated source for ranking boundaries and opening evidence."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from fcntl import LOCK_EX, flock
+import gzip
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from .alpaca_data import DATA_ORIGIN, MarketData, action_window
+from .alpaca_paper import parse_nonzero_uuid
+from .paper_price_refresh import publish_bytes
+from .planning import PlanningRefused, session_input
+
+PATH = "/v1/corporate-actions"
+
+
+def _invalid():
+    return PlanningRefused("RC1_ACTION_CAPTURE_INVALID", "Require a complete dated Alpaca action response")
+
+
+def _symbols(row):
+    return {v for k, v in row.items() if v and (k == "symbol" or k.endswith("_symbol"))}
+
+
+@dataclass(frozen=True)
+class Capture:
+    start: date
+    end: date
+    groups: dict[str, list[dict]]
+
+    def get(self, path, params):
+        """Answer the held-name adapter from the exact frozen processing window."""
+        first, last = session_input(params["start"]), session_input(params["end"])
+        if path != PATH or not self.start <= first <= last <= self.end:
+            raise _invalid()
+        names = set(params["symbols"].split(","))
+        selected = {}
+        for kind, rows in self.groups.items():
+            matches = [r for r in rows if params["start"] <= r["process_date"] <= params["end"]
+                       and not names.isdisjoint(_symbols(r))]
+            if matches:
+                selected[kind] = matches
+        return dict(corporate_actions=selected, next_page_token=None)
+
+
+def _download(source, first, last):
+    params = dict(start=str(first), end=str(last), data_quality="all", limit=1000)
+    groups, tokens = defaultdict(list), set()
+    while True:
+        page = source._get_json(DATA_ORIGIN, PATH, params)
+        if (not isinstance(page, dict) or "error" in page or "next_page_token" not in page
+                or not isinstance(page.get("corporate_actions"), dict)):
+            raise _invalid()
+        for kind, rows in page["corporate_actions"].items():
+            if not isinstance(rows, list):
+                raise _invalid()
+            groups[kind].extend(rows)
+        token = page["next_page_token"]
+        if token in (None, ""):
+            return groups
+        if (not isinstance(token, str) or not token.strip() or token in tokens
+                or not any(page["corporate_actions"].values())):
+            raise _invalid()
+        tokens.add(token)
+        params = dict(params, page_token=token)
+
+
+def _validate(groups, first, last, ids):
+    for rows in groups.values():
+        for row in rows:
+            if not isinstance(row, dict):
+                raise _invalid()
+            identifier = parse_nonzero_uuid(row.get("id"))
+            try:
+                processed = session_input(row.get("process_date"))
+                symbols = _symbols(row)
+            except (TypeError, ValueError):
+                raise _invalid() from None
+            if (not identifier or identifier in ids or not first <= processed <= last or not symbols
+                    or not all(isinstance(s, str) and s == s.strip() for s in symbols)):
+                raise _invalid()
+            ids.add(identifier)
+
+
+def _encode(value):
+    if isinstance(value, Decimal) and value.is_finite():
+        return {"$amount": str(value)}
+    raise _invalid()
+
+
+def _decode(obj):
+    return Decimal(obj["$amount"]) if obj.keys() == {"$amount"} else obj
+
+
+def capture(root: Path, source: MarketData, first: date, last: date) -> Capture:
+    if first > last:
+        raise _invalid()
+    start, end = action_window(first, last)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    result, ids = defaultdict(list), set()
+    current = start
+    with (root / ".actions.lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        while current <= end:
+            through = min(date(current.year, 12, 31), end)
+            path = root / f"actions-v1-{current}-{through}-asof-{last}.gz"
+            scope = path.name.encode()
+            if path.exists():
+                raw = path.read_bytes()
+                if raw[:32] != sha256(scope + raw[32:]).digest():
+                    raise _invalid()
+                groups = json.loads(gzip.decompress(raw[32:]), object_hook=_decode)
+                _validate(groups, current, through, ids)
+            else:
+                groups = _download(source, current, through)
+                _validate(groups, current, through, ids)
+                content = json.dumps(groups, default=_encode, allow_nan=False).encode()
+                if json.loads(content, object_hook=_decode) != groups:
+                    raise _invalid()
+                data = gzip.compress(content, compresslevel=1, mtime=0)
+                publish_bytes(path, sha256(scope + data).digest() + data)
+            for kind, rows in groups.items():
+                result[kind].extend(rows)
+            current = through + timedelta(days=1)
+    return Capture(start, end, dict(result))
