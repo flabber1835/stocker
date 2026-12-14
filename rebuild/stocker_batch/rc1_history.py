@@ -1,0 +1,133 @@
+"""Constrain frozen price histories to a consistent security and price basis."""
+
+from collections import defaultdict
+from dataclasses import dataclass, replace
+from datetime import date
+from math import isfinite
+
+from .planning import PlanningRefused, session_input
+from .figi import Identity
+from .figi_cache import Catalog
+from .ranking_window import Observation
+from .rc1_universe import Series, observed_series
+
+TOLERANCE = 0.0005
+PARTICIPANTS = {
+    "name_changes": ("old_symbol", "new_symbol"),
+    "unit_splits": ("old_symbol", "new_symbol"),
+    "stock_mergers": ("acquiree_symbol", "acquirer_symbol"),
+    "stock_and_cash_mergers": ("acquiree_symbol", "acquirer_symbol"),
+    "cash_mergers": ("acquiree_symbol",),
+    "spin_offs": ("source_symbol", "new_symbol"),
+    "rights_distributions": ("source_symbol", "new_symbol"),
+}
+
+
+@dataclass(frozen=True)
+class Boundary:
+    session: date
+    ratio: float | None = None
+
+
+def _invalid():
+    return PlanningRefused("RC1_HISTORY_UNRESOLVED", "Review the dated action and price history")
+
+
+def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
+    when = row.get("ex_date") or row.get("effective_date")
+    if not when and kind in {"name_changes", "partial_calls", "worthless_removals"}:
+        when = row.get("process_date")
+    try:
+        day = session_input(when)
+    except ValueError:
+        raise _invalid() from None
+    if kind in ("forward_splits", "reverse_splits") and symbols == {row.get("symbol")}:
+        try:
+            if isinstance(row["old_rate"], bool) or isinstance(row["new_rate"], bool):
+                return Boundary(day)
+            old, new = float(row["old_rate"]), float(row["new_rate"])
+            if 0 < old < float("inf") and 0 < new < float("inf"):
+                ratio = new / old
+                if (kind == "forward_splits" and 1 < ratio < float("inf")
+                        or kind == "reverse_splits" and 0 < ratio < 1):
+                    return Boundary(day, ratio)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+    return Boundary(day)
+
+
+def action_index(groups: dict[str, list[dict]]) -> dict[str, tuple[Boundary, ...]]:
+    """Index a complete capture, preserving participants on both sides of an event."""
+    by_symbol = defaultdict(set)
+    for kind, rows in groups.items():
+        if kind == "cash_dividends":
+            continue
+        required = PARTICIPANTS.get(kind, ("symbol",))
+        for row in rows:
+            if not isinstance(row, dict) or not all(row.get(field) for field in required):
+                raise _invalid()
+            values = [v for k, v in row.items() if (k == "symbol" or k.endswith("_symbol")) and v]
+            if not all(isinstance(s, str) and s.strip() == s for s in values):
+                raise _invalid()
+            symbols = set(values)
+            change = _boundary(kind, row, symbols)
+            for symbol in symbols:
+                by_symbol[symbol].add(change)
+    return {key: tuple(sorted(items, key=lambda b: (b.session, b.ratio or 0)))
+            for key, items in by_symbol.items()}
+
+
+def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: date) -> Series:
+    """Keep the original calendar slots. Do not create a price for a missing day."""
+    if not series.valid_from <= session <= series.valid_through:
+        raise _invalid()
+    splits = {}
+    through = date.min
+    for event in actions.get(series.asset.ticker, ()):
+        if not series.valid_from <= event.session <= session:
+            continue
+        if event.ratio is None:
+            through = max(through, event.session)
+        elif splits.setdefault(event.session, event.ratio) != event.ratio:
+            raise _invalid()
+
+    prior = None
+    for bar in series.bars:
+        if bar and bar.session > session:
+            raise _invalid()
+        if bar is None or bar.signal_close is None or bar.session < series.valid_from:
+            prior = None
+            continue
+        basis = bar.signal_close / float(bar.raw_close)
+        if not isfinite(basis) or basis <= 0:
+            raise _invalid()
+        expected = splits.pop(bar.session, None)
+        if prior is None:
+            if expected is not None:
+                through = max(through, bar.session)
+        elif abs(basis / prior / (expected or 1.) - 1.) > TOLERANCE:
+            through = max(through, bar.session)
+        prior = basis
+    if splits:
+        through = max(through, max(splits))
+    bars = tuple(b if b and b.session >= series.valid_from and b.session > through and b.signal_close else None
+                 for b in series.bars)
+    first = next((b.session for b in bars if b), session)
+    return replace(series, valid_from=first, bars=bars)
+
+
+def observed_panel(catalog: Catalog, prices: dict[Identity, tuple[Observation | None, ...]],
+                   groups: dict[str, list[dict]]):
+    """Build a price panel for the classified universe using our own observation intervals."""
+    if catalog.missing:
+        raise PlanningRefused("RC1_CATALOG_INCOMPLETE", "Finish the dated inventory first")
+    actions = action_index(groups)
+    result = {}
+    for key, entry in catalog.entries.items():
+        if entry.decision.status != "eligible":
+            continue
+        if entry.asset not in prices:
+            raise _invalid()
+        bounded = observed_series(catalog, entry.asset, prices[entry.asset])
+        result[key] = screen(bounded, actions, catalog.session)
+    return result
