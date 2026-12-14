@@ -116,6 +116,23 @@ def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: da
     return replace(series, valid_from=first, bars=bars)
 
 
+def confirm_retained(series: Series, events: tuple[Boundary, ...]) -> None:
+    """A newly reported break must not silently alter a previous ranking."""
+    for event in events:
+        if not series.valid_from <= event.session <= series.valid_through:
+            continue
+        if not any(bar and bar.session <= event.session for bar in series.bars):
+            continue
+        if event.ratio is not None:
+            index = next((i for i, bar in enumerate(series.bars) if bar and bar.session == event.session), None)
+            if index and series.bars[index - 1]:
+                pair = series.bars[index - 1:index + 1]
+                window = Series(series.asset, pair[0].session, event.session, pair)
+                if screen(window, {series.asset.ticker: (event,)}, event.session).bars[-1]:
+                    continue
+        raise PlanningRefused("RC1_PRIOR_ACTION_CONFLICT", "Review the earlier price history before advancing")
+
+
 def observed_panel(catalog: Catalog, prices: dict[Identity, tuple[Observation | None, ...]],
                    groups: dict[str, list[dict]]):
     """Build a price panel for the classified universe using our own observation intervals."""

@@ -93,9 +93,10 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
             old_entry = previous.catalog.entries.get(key)
             if (old and old_entry and old.asset == asset and item.since and item.since == old_entry.since
                     and item.since <= days[-2]):
-                # Only today's boundary is new. Earlier split steps were already screened.
+                events = index.get(asset.ticker, ())
+                rc1_history.confirm_retained(old, events)
                 pair = Series(asset, days[-2], day, (old.bars[-1], *observed.bars))
-                latest = {asset.ticker: tuple(a for a in index.get(asset.ticker, ()) if a.session == day)}
+                latest = {asset.ticker: tuple(a for a in events if a.session == day)}
                 checked = rc1_history.screen(pair, latest, day)
                 if checked.bars[-1] is None and (observed.bars[-1] or latest[asset.ticker]):
                     series[key] = Series(asset, day, day, (None,) * 300)
