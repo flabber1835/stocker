@@ -1538,3 +1538,50 @@ def test_reduction_remainder_excludes_the_retained_position():
     assert paper_sell.confirmed_remainder(prior, plan) == 5
     for patch in (dict(retained_shares="0"), dict(remaining_shares="5"), dict(remaining_shares="13.7")):
         assert paper_sell.confirmed_remainder(prior | patch, plan) is None
+
+
+@pytest.mark.parametrize("fault", ["asset", "balance", "changed", "ok"])
+def test_rc1_preview_bound_buy_is_rehearsed_only_through_the_broker_double(
+        paper_db, paper_coordinator, paper_cli, fault):
+    from datetime import date
+    from stocker_batch import paper_coordination, postgres, rc1_preview
+
+    client = alpaca_paper.client_from_environment()
+    day = date.fromisoformat(SESSION)
+    proposal = dict(session=SESSION, request_id="a" * 64, plan_digest="b" * 64, exposure="1",
+                    account=dict(account=EXPECTED_ID),
+                    legs=[dict(symbol="SPY", starting_shares="0", notional="125.25", asset_id=OTHER_ID)])
+    selected = rc1_preview._compile(proposal, bind_account=True)
+    key = selected.saved["request_id"]
+    with psycopg.connect(paper_db, autocommit=True) as db, paper_coordination.connect(paper_coordinator) as coord:
+        postgres.save_result(db, key, selected.saved, target=day, payload=proposal)
+        assert paper_open.load_plan(db, client, day, key)["reason"] == "INVALID_SAVED_PLAN"
+        approval = paper_coordination.approve(coord, selected.saved, client.account_id, day)
+        def execute():
+            return paper_open.execute_approved(db, client, coord, day, selected, approval)
+        if fault == "changed":
+            proposal["legs"][0]["starting_shares"] = "1"
+            assert execute()["reason"] == "RC1_PREVIEW_MISMATCH"
+            paper_cli.assert_not_called()
+            return
+        asset = dict(ASSET, id=OTHER_ID if fault != "asset" else EXPECTED_ID)
+        positions = [dict(POSITION, symbol="SPY")] if fault == "balance" else []
+        checks = Mock(side_effect=[response(TRADING_ACCOUNT), order_not_found(), response(CLOCK),
+                                   response(asset), response(positions), response([])])
+        sent = []
+        def broker(request, *, timeout):
+            if request.get_method() != "POST":
+                return checks()
+            sent.append(json.loads(request.data))
+            return response(dict(sent[0], id=ORDER["id"], status="filled", filled_qty="0.25",
+                                 filled_at=CLOCK["timestamp"], filled_avg_price="501"))
+        paper_cli.side_effect = broker
+        result = execute()
+        if fault == "ok":
+            assert result["status"] == "reconciled"
+            assert execute() == result
+            assert len(sent) == 1 and sent[0]["notional"] == "125.25"
+        else:
+            assert result["reason"] == ("PAPER_ASSET_ID_MISMATCH" if fault == "asset"
+                                        else "PAPER_STARTING_BALANCE_MISMATCH")
+            assert not sent

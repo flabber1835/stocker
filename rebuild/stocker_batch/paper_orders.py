@@ -105,7 +105,7 @@ def past_deadline(deadline: float) -> bool:
     return monotonic() >= deadline
 
 
-def check_market_and_asset(client: PaperClient, session: date, symbol: str) -> float:
+def check_market_and_asset(client: PaperClient, session: date, symbol: str, asset_id: str | None = None) -> float:
     clock_request_started = monotonic()
     clock = MarketClock.model_validate(client.request("/v2/clock"))
     if not clock.is_open or clock.timestamp.astimezone(MARKET_ZONE).date() != session:
@@ -114,7 +114,10 @@ def check_market_and_asset(client: PaperClient, session: date, symbol: str) -> f
     if past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
 
-    asset = Asset.model_validate(client.request(f"/v2/assets/{symbol}"))
+    raw = client.request(f"/v2/assets/{symbol}")
+    asset = Asset.model_validate(raw)
+    if asset_id is not None and raw.get("id") != asset_id:
+        raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
     if asset.symbol != symbol:
         raise PaperReadBlocked("PAPER_SYMBOL_MISMATCH")
     if not (asset.tradable and asset.fractionable):

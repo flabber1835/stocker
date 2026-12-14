@@ -26,6 +26,10 @@ class QualificationPlan:
     bind_account: bool
     admission_candidate: str | None
 
+    @property
+    def preview(self):
+        return self.saved.get("status") == "preview"
+
 
 def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
               alpaca_close_session: date | None = None) -> QualificationPlan | dict:
@@ -185,6 +189,13 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     plan_id = selected.saved["request_id"]
     day = {"target_session": session.isoformat(), "plan_request_id": plan_id, "plan_approval_id": approval_id}
     exits, buys = selected.plan.exits, selected.plan.buys
+    details = {}
+    if selected.preview:
+        from .rc1_preview import verified_legs
+
+        details = verified_legs(coordinator, client.account_id, session, selected, approval_id)
+        if details is None:
+            return {**day, "status": "blocked", "reason": "RC1_PREVIEW_MISMATCH"}
     count = len(exits) + len(buys)
     if recovery_symbol is not None and recovery_symbol not in exits and recovery_symbol not in buys:
         return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
@@ -208,7 +219,9 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             continue
         key = planned_order_key(client.account_id, session, f"sell:{symbol}" if count > 1 else None)
         exit_plan = PaperExit(plan_id, symbol, shares, key, position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN",
-                              bind_account=bind_account, claims=claims, submission_deadline=submission_deadline)
+                              bind_account=bind_account, claims=claims, submission_deadline=submission_deadline,
+                              retain=Decimal(details.get(symbol, {}).get("retain", "0")),
+                              asset_id=details.get(symbol, {}).get("asset_id"))
         outcome = execute_exit(connection, client, session, exit_plan,
                                resume_after=resume_after if resume_symbol == symbol else None)
         if count == 1 or recovery_symbol is not None:
@@ -219,11 +232,14 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         bind_account = False
 
     cash_limit = None
-    for index, (symbol, notional) in enumerate(sorted(buys.items()), 1):
+    order = buys.items() if selected.preview else sorted(buys.items())
+    for index, (symbol, notional) in enumerate(order, 1):
         if recovery_symbol is not None and symbol != recovery_symbol:
             continue
         key = planned_order_key(client.account_id, session, f"buy:{symbol}" if count > 1 else None)
         intent = {**day, "security_id": symbol, "notional": decimal_text(notional), "client_order_id": exit_order_id(key)}
+        if selected.preview:
+            intent.update(starting_shares=details[symbol]["starting_shares"], asset_id=details[symbol]["asset_id"])
         outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                       submission_deadline=submission_deadline, cash_limit=cash_limit,
                                       new_position=symbol == selected.admission_candidate)
