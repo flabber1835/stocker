@@ -1966,3 +1966,14 @@ plus any unfilled part of the approved sale. Recovery must keep that
 same target. A terminal partial fill may resume only the unsold portion
 of the original sale. Previously issued full exits retain zero shares.
 These mechanics alone do not make a simulation executable.
+
+### RC1 PAPER rehearsal handoff
+
+Build an execution preview from the verified shadow decision and dated
+account inputs. Include the proposed reductions and starting balances in
+the same fingerprint as the account and decision. In a broker-double test,
+exercise the existing approval, submission claim and execution routines
+with that preview. Check the actual asset UUID during the existing asset
+request and require the original balance for increases as well as sales.
+This preview is deliberately ineligible for the operational plan loader.
+It cannot be approved from the CLI or selected by the morning timer.

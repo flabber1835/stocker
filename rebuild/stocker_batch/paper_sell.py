@@ -38,6 +38,7 @@ class PaperExit:
     claims: SubmissionClaims | None = None
     submission_deadline: float | None = None
     retain: Decimal = Decimal(0)
+    asset_id: str | None = None
 
 
 def planned_order_key(account_id: UUID, session: date, leg: str | None = None) -> str:
@@ -126,7 +127,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         if found is not None:
             return {**blocked, "reason": "PAPER_SELL_ALREADY_AT_BROKER", "client_order_id": order_id,
                     "broker_order_id": str(found.id)}
-        deadline = check_market_and_asset(client, session, symbol)
+        deadline = check_market_and_asset(client, session, symbol, plan.asset_id)
         if plan.submission_deadline is not None:
             deadline = min(deadline, plan.submission_deadline)
         if client.open_orders():
@@ -149,6 +150,8 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         if unsent is None:
             intent = {"target_session": day, "plan_request_id": plan.plan_request_id, "security_id": symbol,
                       "client_order_id": order_id, "shares": decimal_text(expected)}
+            if plan.asset_id:
+                intent["asset_id"] = plan.asset_id
             if plan.retain:
                 intent["retained_shares"] = decimal_text(plan.retain)
             if resume_after:
@@ -255,6 +258,7 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
     if existing is not None:
         if plan.claims is not None and (existing.get("plan_approval_id") != plan.claims.approval_id
                 or existing["client_order_id"] != exit_order_id(plan.broker_key, resume_after)
+                or existing.get("asset_id") != plan.asset_id
                 or existing.get("retained_shares") != (decimal_text(plan.retain) if plan.retain else None)
                 or existing["security_id"] != plan.symbol or Decimal(existing["shares"]) != expected):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}

@@ -45,14 +45,19 @@ def filled_buy_matches(notional: Decimal, shares: Decimal, price: Decimal) -> bo
 
 
 def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal,
-                    *, new_position: bool = False) -> float:
+                    *, new_position: bool = False, starting: str | None = None,
+                    asset_id: str | None = None) -> float:
     require_trading_enabled(account)
     if account.cash < notional:
         raise PaperReadBlocked("INSUFFICIENT_CASH")
-    deadline = check_market_and_asset(client, session, symbol)
+    deadline = check_market_and_asset(client, session, symbol, asset_id)
     positions = client.positions()
     if any(position.side == "short" or position.shares < 0 for position in positions):
         raise PaperReadBlocked("PAPER_SHORT_POSITION")
+    if starting is not None:
+        existing = [p.shares for p in positions if p.symbol == symbol]
+        if len(existing) > 1 or (existing[0] if existing else Decimal(0)) != Decimal(starting):
+            raise PaperReadBlocked("PAPER_STARTING_BALANCE_MISMATCH")
     if new_position and any(position.symbol == symbol and position.shares > 0 for position in positions):
         raise PaperReadBlocked("PAPER_ADMISSION_POSITION_EXISTS")
     if client.open_orders():
@@ -136,7 +141,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         previous = existing_order(client, order_id)
         if previous is not None:
             return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "broker_order_id": str(previous.id)}
-        deadline = check_new_order(client, account, session, symbol, notional, new_position=new_position)
+        deadline = check_new_order(client, account, session, symbol, notional, new_position=new_position,
+                                   starting=intent.get("starting_shares"), asset_id=intent.get("asset_id"))
     except (PaperReadBlocked, ValidationError) as error:
         return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
     if submission_deadline is not None:
