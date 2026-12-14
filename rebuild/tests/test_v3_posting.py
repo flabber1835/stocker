@@ -41,10 +41,12 @@ class Cycle:
     def open(self):
         return execution.run_simulated_open(self.dsn, self.day, v3_digest=self.result["plan_digest"])
 
-    def advance(self, events=()):
+    def advance(self, events=(), *, signal_closes=None):
         inputs = dict(session=str(self.day), securities=self.securities,
                       signals={s: "100" for s in self.securities}, events=[e.model_dump(mode="json") for e in events],
                       quotes={s: dict(raw_open="100", signal_open="100") for s in self.securities})
+        if signal_closes:
+            inputs["signals"].update(signal_closes)
         self.result = v3_cycle.project(self.db, encode(dict(
             source="historical", action_account=ACCOUNT, prior_request_id=self.result["request_id"],
             prior_digest=self.result["plan_digest"], market=inputs, signals=signals(self.day))))

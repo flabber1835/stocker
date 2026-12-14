@@ -180,7 +180,8 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
     for review in reviews:
         if isinstance(review.terms, Conversion):
             sid = review.terms.delivered
-            if not review.successor or sid in listings or sid in successors:
+            if (not review.successor or sid == review.terms.security_id or sid in successors
+                    or sid in listings and listings[sid] != review.successor):
                 raise refuse()
             successors[sid] = review.successor
     listings = listings | successors
