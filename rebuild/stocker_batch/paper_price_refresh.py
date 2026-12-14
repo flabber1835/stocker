@@ -78,8 +78,12 @@ def publish_window(directory: Path, session: date, calendar, now: datetime,
 
 
 def write_new_window(path: Path, window: ScheduledWindow) -> None:
+    publish_bytes(path, canonical_json(window.model_dump(mode="json", by_alias=True)) + b"\n")
+
+
+def publish_bytes(path: Path, content: bytes) -> None:
     with NamedTemporaryFile(dir=path.parent) as draft:
-        draft.write(canonical_json(window.model_dump(mode="json", by_alias=True)) + b"\n")
+        draft.write(content)
         draft.flush()
         os.fsync(draft.fileno())
         os.link(draft.name, path)

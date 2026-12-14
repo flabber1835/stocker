@@ -1854,3 +1854,16 @@ before claims or opening receipts. Bind the review to the frozen observation
 so a retry cannot discard or replace it. Earlier offline fixtures without a
 review remain usable for simulations only. Filing search hits are not
 confirmed distributions. No automatic filing lookup or trading authority.
+
+### RC1 closing price capture
+
+After the SIP delay, collect literal-symbol raw and split daily bars for
+eligible names and BIL, and total-return SPY. Use 300 XNYS sessions at
+startup or one new session for a daily update. Preserve gaps. Require both
+price domains to cover identical dates and complete benchmark and bill
+coverage. Record raw volume and the final session's opens for shadow fills.
+Keep identity decisions separate from the ticker observations.
+
+Save each verified batch independently under the private capture directory.
+Bind its dates, symbols, feed version and content digest. Resume at the
+first absent batch. An incomplete run cannot return a full capture.
