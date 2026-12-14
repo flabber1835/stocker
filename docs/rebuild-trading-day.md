@@ -1713,3 +1713,17 @@ terms. The prior rehearsal used legacy code to calculate Sentinel
 breadth and check SPY signals. Qualify these inputs independently before
 promotion. No Dell credentials, execution journal or holdings are
 required for a new offline origin. No change to the PAPER scheduler.
+
+### Reuse explicit warrant exclusions
+
+OpenFIGI can return a null share-class FIGI for an equity warrant.
+For the exact pair `Equity WRT` and `Warrant`, allow a null share class
+only for exclusion. Still require a valid composite FIGI, the requested
+US equity ticker and a single consistent mapping. Never infer a warrant
+from the spelling of the ticker. An incomplete candidate, a conflicting
+answer or a missing mapping stays unresolved.
+
+This changes only the treatment of previously unresolved observations.
+No accepted type, existing resolved answer or stored record changes.
+Keep the current eligibility policy version and let the ordinary next
+observation retry previously unresolved listings.
