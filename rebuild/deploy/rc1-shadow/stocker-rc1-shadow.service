@@ -1,0 +1,9 @@
+[Unit]
+Description=Stocker RC1 simulated evening close
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/stocker-rc1/rebuild
+EnvironmentFile=%h/.config/stocker-rc1/shadow.env
+ExecStart=%h/stocker-rc1/.venv/bin/python -B -m stocker_batch rc1-shadow-evening
+UMask=0077

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
+from pathlib import Path
 from uuid import UUID
 
 import psycopg
@@ -11,7 +12,7 @@ from psycopg.types.json import Jsonb
 
 from . import execution, postgres, rc1_actions, rc1_collect, rc1_prices, rc1_project, rc1_universe
 from . import sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
-from .alpaca_data import MarketData, SIP_DELAY
+from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .planning import PlanningRefused, closing_calendar
 from .v3_allocation import BILL
@@ -95,11 +96,14 @@ def rehearse(dsn, day, account, root, review, now):
         return rc1_project.project(db, day, account)
 
 
-def run(dsn, day, account, root, review_path):
+def run(dsn, day, account, root, review_path, *, now=None):
     try:
-        review = v3_feed.DistributionReview.model_validate(
-            json.loads(review_path.read_bytes(), object_pairs_hook=postgres.unique_keys))
-        saved = rehearse(dsn, day, UUID(account), root, review, datetime.now(timezone.utc))
+        try:
+            data = review_path.read_bytes()
+        except FileNotFoundError:
+            return dict(status="blocked", reason="RC1_DISTRIBUTION_REVIEW_REQUIRED")
+        review = v3_feed.DistributionReview.model_validate(json.loads(data, object_pairs_hook=postgres.unique_keys))
+        saved = rehearse(dsn, day, UUID(account), root, review, now or datetime.now(timezone.utc))
         return dict(status=saved["status"], request_id=saved["request_id"], plan_digest=saved["plan_digest"],
                     opening=saved["plan"]["target_session"], exposure=saved["plan"]["target_core_exposure"])
     except PlanningRefused as error:
@@ -108,3 +112,26 @@ def run(dsn, day, account, root, review_path):
         return dict(status="blocked", reason=str(error))
     except (KeyError, ValueError, OSError, psycopg.Error):
         return dict(status="blocked", reason="RC1_REHEARSAL_INVALID")
+
+
+def evening(dsn, env, *, now=None):
+    """One timer wake-up, in the simulation journal only."""
+    now = now or datetime.now(timezone.utc)
+    if not now.tzinfo:
+        return dict(status="blocked", reason="RC1_CLOCK_INVALID")
+    day = now.astimezone(MARKET_ZONE).date()
+    try:
+        calendar = closing_calendar(day)
+    except PlanningRefused as error:
+        return dict(status="blocked", reason=error.reason)
+    if not calendar.is_session(day):
+        return dict(status="skipped", session=str(day))
+    if now < calendar.session_close(day).to_pydatetime() + SIP_DELAY:
+        return dict(status="blocked", reason="ALPACA_CLOSE_NOT_READY", session=str(day))
+    account = env.get("STOCKER_RC1_SHADOW_ACCOUNT")
+    root = Path(env.get("STOCKER_RC1_DIRECTORY", ""))
+    if (not account or not root.is_absolute() or env.get("STOCKER_PAPER_DSN")
+            or env.get("STOCKER_PAPER_COORDINATOR_DSN")):
+        return dict(status="blocked", reason="RC1_SHADOW_CONFIGURATION_INVALID", session=str(day))
+    review = root / "reviews" / f"{day}.json"
+    return dict(run(dsn, day, account, root, review, now=now), session=str(day))
