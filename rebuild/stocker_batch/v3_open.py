@@ -41,7 +41,7 @@ def instructions(connection, key: str, plan: dict) -> tuple[Book, dict | None]:
     if not exposure:
         return book, order
     selling = {h.security_id for h in book.holdings if h.exit_reason}
-    if len(selling) + len(book.entries) > 1:
+    if len(selling) + len(book.entries) > 1 or (plan.get("source") == "historical" and (selling or book.entries)):
         return book, None
     if selling:
         symbol, = selling

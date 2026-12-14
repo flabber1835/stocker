@@ -1332,3 +1332,16 @@ as the synthetic cycle. Keep the synthetic seed contract unchanged. Do
 not create any PAPER authority, substitute a fictional predecessor or
 include licensed inputs in CI. A historical comparison must report where
 account execution stops independently of model agreement.
+
+### Fractional opening prices in historical playback
+
+Only for a historical projection, convert each cent-denominated purchase
+budget into the greatest whole number of billionths of a share that fits
+at the opening quote. Freeze the original budget, quote, initial position
+and exact resulting debit in the existing batch journal before submission.
+Leave the difference in posted cash. Refuse a missing quote or zero quantity
+before the first submission. Require the original quote for each fill and
+use the same batch recovery and close checks even for a single historical
+order. Leave the synthetic simulator's exact-notional rejection in place.
+This execution convention models discrete share precision. It confers
+no authority to replace a missing price, borrow or invent a cash credit.
