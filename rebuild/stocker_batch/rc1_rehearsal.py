@@ -11,7 +11,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from . import execution, postgres, rc1_actions, rc1_collect, rc1_prices, rc1_project, rc1_universe
-from . import sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
+from . import rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .planning import Contract, PlanningRefused, closing_calendar
@@ -24,6 +24,7 @@ class Settlement(Contract):
     movements: tuple[v3_posting.Movement, ...] = ()
     split_changes: tuple[v3_feed.SplitChange, ...] = ()
     reviews: tuple[v3_feed.ReviewedDeal, ...] = ()
+    leader_exchanges: tuple[rc1_leaders.Exchange, ...] = ()
 
 
 def _invalid():
@@ -105,6 +106,13 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
                            movements=settlement.movements, split_changes=settlement.split_changes,
                            reviews=settlement.reviews, distributions=review, expected_account=account)
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
+        marks = {}
+        unheld = plan["measurement_state"]["prices"].keys() - plan["action_tickers"].keys()
+        if settlement.leader_exchanges or any(UUID(k) not in catalog.entries for k in unheld):
+            if prior_state is None:
+                _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
+            marks = rc1_leaders.terminal_marks(plan, prior_state.series, catalog, prices, actions.groups,
+                                              settlement.leader_exchanges)
         opens = {}
         for sid, ticker in (continuing | {BILL: BILL}).items():
             quote = prices.equities[ticker]
@@ -113,8 +121,8 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
             opens[sid] = str(quote.raw_open)
         db.execute("DELETE FROM stocker_sim.quotes")
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,%s)", list(opens.items()))
-        db.execute("INSERT INTO stocker_rebuild.rc1_rehearsal VALUES (%s,%s,%s,%s,%s,%s)",
-                   (day, account, pin, *prior, Jsonb(opens)))
+        db.execute("INSERT INTO stocker_rebuild.rc1_rehearsal VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                   (day, account, pin, *prior, Jsonb(opens), Jsonb(marks)))
         return prior[1], (prices, actions)
 
 

@@ -30,13 +30,16 @@ def _inputs(db, day, account, cash, row):
         return origin, state.bill
     previous = closing_calendar(day).previous_session(day).date()
     prior = db.execute("""
-        SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s AND account=%s
-    """, (previous, account)).fetchone()
+        SELECT p.request_id, p.plan_digest, r.leader_marks FROM stocker_rebuild.rc1_publication p
+        LEFT JOIN stocker_rebuild.rc1_rehearsal r
+          ON r.session=%s AND r.account=p.account AND r.request_id=p.request_id AND r.plan_digest=p.plan_digest
+        WHERE p.session=%s AND p.account=%s
+    """, (day, previous, account)).fetchone()
     if not prior:
         raise _invalid()
-    plan = v3_cycle.approved(db, day, *prior)
+    plan = v3_cycle.approved(db, day, *prior[:2])
     events = v3_posting.require_prepared(db, prior[0], plan)
-    market, signals = panel.closing_inputs(plan["action_tickers"], events)
+    market, signals = panel.closing_inputs(plan["action_tickers"], events, terminal=prior[2])
     inputs = v3_cycle.Continuation(source="historical", action_account=account, prior_request_id=prior[0],
                                    prior_digest=prior[1], market=market.model_copy(update={"events": events}),
                                    signals=signals)

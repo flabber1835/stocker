@@ -19,10 +19,17 @@ from test_v3_history import initialize
 
 
 class Rehearsal:
-    def __init__(self, db, dsn, root, monkeypatch):
+    def __init__(self, db, dsn, root, monkeypatch, *, extra_listing=False):
         self.db, self.root, self.dsn = db, root, dsn
         self.account = UUID(int=891)
         catalog, prices, verified = start()
+        if extra_listing:
+            item = catalog.entries[UUID(int=1)]
+            key = UUID(int=901)
+            asset = item.asset.model_copy(update=dict(asset_id=key, ticker="EXTRA"))
+            catalog.entries[key] = replace(item, asset=asset)
+            prices.equities["EXTRA"] = prices.equities["A0"]
+            verified[key] = asset, prices.sessions[0], catalog.session
         self.catalog, self.day = catalog, catalog.session
         self.original = prices.equities["A0"].bars[-1]
         self.prices = prices
@@ -214,3 +221,73 @@ def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(r
     r.next()
     r.actions = {"stock_and_cash_mergers": [row | {"cash_rate": D(3)}]}
     assert r.run()["reason"] == "RC1_PRIOR_ACTION_CONFLICT"
+
+
+@pytest.mark.parametrize("reuse_symbol", [True, False])
+def test_two_unheld_leaders_exchange_into_one_new_listing_across_restart(
+        disposable_database, tmp_path, monkeypatch, reuse_symbol):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        r = Rehearsal(db, disposable_database, tmp_path, monkeypatch, extra_listing=True)
+        r.next()
+        assert r.close() == "1"
+        yesterday = str(r.day)
+        nav = r.plan["shadow_nav"]
+        prior = r.plan["measurement_state"]
+        retiring = sorted(prior["prices"].keys() - r.plan["action_tickers"].keys())[:2]
+        r.next()
+        entries = r.catalog.entries.copy()
+        sources = [entries.pop(UUID(sid)) for sid in retiring]
+        key = UUID(int=902)
+        original = sources[0].asset.ticker
+        ticker = original if reuse_symbol else "NEW"
+        successor = sources[0].asset.model_copy(update={"asset_id": key, "ticker": ticker})
+        entries[key] = replace(sources[0], asset=successor, since=r.day, observed=r.day)
+        r.catalog = r.catalogs[r.day] = replace(r.catalog, entries=entries)
+        del r.prices.equities[sources[1].asset.ticker]
+        target = dict(asset_id=str(key), ticker=ticker, issuer_id="SID:" + str(key),
+                      session=str(r.day), cusip="000000111")
+        quote = r.prices.equities.pop(original)
+        bar = quote.bars[-1].model_copy(update=dict(raw_close=D(440), signal_close=440.))
+        r.prices.equities[ticker] = quote.model_copy(update=dict(bars=(bar,)))
+        reviews, rows = [], []
+        for i, item in enumerate(sources):
+            sid = retiring[i]
+            event = str(UUID(int=910 + i))
+            src = dict(asset_id=sid, ticker=item.asset.ticker, session=yesterday, issuer_id="SID:" + sid,
+                       cusip=("000000222", "000000333")[i])
+            reviews.append(dict(source=src, successor=target, provider_id=event, reference="1:1 exchange"))
+            rows.append(dict(id=event, process_date=str(r.day), effective_date=str(r.day),
+                             acquiree_symbol=src["ticker"], acquiree_cusip=src["cusip"], acquiree_rate=D(1),
+                             acquirer_symbol=ticker, acquirer_cusip=target["cusip"], acquirer_rate=D(1)))
+        def attempt(evidence, actions):
+            r.actions = dict(stock_mergers=actions)
+            result = r.run(settlement=dict(leader_exchanges=evidence))
+            return result["reason"]
+
+        for bad in ([], reviews[:1], reviews[:1] * 2):
+            assert attempt(bad, rows) == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        wrong = target | dict(asset_id=str(UUID(int=930)))
+        assert attempt([reviews[0] | dict(successor=wrong), reviews[1]], rows) == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        for change in (dict(id=ID), dict(acquirer_rate=D(2)), dict(acquiree_cusip="999999999"),
+                       dict(acquirer_cusip="888888888"), dict(effective_date=yesterday), dict(cash_rate=D(1))):
+            assert attempt(reviews, [rows[0] | change, rows[1]]) == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        assert attempt(reviews, [*rows, rows[0] | dict(id=ID)]) == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        r.prices.equities[ticker] = quote.model_copy(update=dict(bars=(None,)))
+        assert attempt(reviews, rows) == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        assert db.execute("SELECT count(*) FROM stocker_rebuild.rc1_rehearsal").fetchone() == (1,)
+        r.prices.equities[ticker] = quote.model_copy(update=dict(bars=(bar,)))
+        with monkeypatch.context() as crash:
+            crash.setattr(daily.execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+            assert attempt(reviews, rows) == "RC1_OPENING_UNRESOLVED"
+        assert r.run()["status"] == "blocked"
+        r.review["settlement"] = dict(leader_exchanges=reviews)
+        assert r.close() == "1"
+        state = r.plan["measurement_state"]
+        assert state["levels"][-1] == pytest.approx(prior["levels"][-1] * (1 + 2 * .1 / 25))
+        assert not set(state["prices"]).intersection([*retiring, str(key)])
+        assert r.plan["shadow_nav"] == nav and r.cash() == 0
+        r.next()
+        r.actions = dict(stock_mergers=rows)
+        assert r.close() == "1"
+        assert r.plan["measurement_state"]["levels"][-1] == state["levels"][-1]
+        assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
