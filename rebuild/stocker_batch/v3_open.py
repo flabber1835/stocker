@@ -31,7 +31,10 @@ def dollars(amount: Decimal, exposure: Decimal) -> str:
     return decimal_text(amount)
 
 
-def instructions(connection, key: str, plan: dict) -> tuple[Book, dict | None]:
+def instructions(connection, key: str, plan: dict, *, events=None) -> tuple[Book, dict | None]:
+    if "action_account" in plan:
+        from . import v3_posting
+        v3_posting.require_prepared(connection, key, plan, events)
     book = Book.model_validate(plan["shadow_book"])
     exposure = Decimal(plan["target_core_exposure"])
     if plan["resize_snapshot"] is not None or plan.get("deferred"):
@@ -70,7 +73,7 @@ def require_defensive(connection):
 
 
 def require_opening(connection, session: date, key: str, plan: dict, digest: str, events) -> tuple[Book, list]:
-    book, order = instructions(connection, key, plan)
+    book, order = instructions(connection, key, plan, events=events)
     if not Decimal(plan["target_core_exposure"]):
         require_defensive(connection)
     if order is None:
