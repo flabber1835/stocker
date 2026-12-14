@@ -7,6 +7,10 @@ tag records its baseline source and image. Rebuild broker tests use a dedicated
 Alpaca PAPER account in Codex Cloud. Real-money operation requires separate
 review and owner authorization.
 
+The [Wealth Core V3 contract](wealth-core-v3.md) freezes the next offline
+research profile. Existing plans, receipts and PAPER commands keep their
+original strategy versions.
+
 ## Read-only Alpaca PAPER observation
 
 From `rebuild/`, run `python -B -m stocker_batch observe-paper` with the
