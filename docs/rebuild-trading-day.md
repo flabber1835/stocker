@@ -1628,3 +1628,19 @@ cash, before any simulated purchase. No synthetic prior holdings, shadow
 performance, account state or pre-existing Sentinel decisions. Incomplete
 calendar coverage, leadership marks or regime inputs stop the run.
 This research entry point reads supplied data only and never trades.
+
+### Replay a completed RC1 shadow session
+
+Given a frozen historical V3 plan and session, prepare independently
+reviewed action evidence, run only the simulated opening and submit the
+next historical close to the same offline journal. The simulator holds
+fixture cash, opening prices and prior equity. Use the journal's own
+opening events and account binding. Require the previous plan ID and
+digest and a reconciled opening or a recorded no-trade morning before
+advancing. Reuse matching preparation, receipts and the cached close on
+retry. A blocked or unknown morning leaves the closing chain unchanged.
+
+Use this orchestrator for read-only market rehearsals in a disposable
+database. No broker order access, scheduling or promotion to PAPER.
+Record where identities or prices depend on later snapshots. Replaying
+a historical response cannot establish pre-open availability.
