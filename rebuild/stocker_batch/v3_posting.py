@@ -151,13 +151,13 @@ def _reserve(connection, identifier, key):
 def prepare(connection, market, session: date, key: str, digest: str,
             listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = (),
             *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
-            renames: tuple[v3_feed.Rename, ...] = ()):
+            renames: tuple[v3_feed.Rename, ...] = (), expected_account: UUID | None = None):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
         plan = v3_cycle.approved(connection, session, key, digest)
         account = plan.get("action_account")
-        if not account:
+        if not account or (expected_account is not None and str(expected_account) != account):
             raise _invalid()
         # Keep the original request shape for journals without stock deliveries.
         request = dict(account=account, digest=digest,
