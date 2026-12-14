@@ -82,7 +82,7 @@ def require_prepared(connection, key, plan, securities=None):
         raise _invalid()
     if securities is not None:
         targets = {r["security_id"]: saved[2]["listings"][r["security_id"]]
-                   for r in saved[2].get("renames", [])}
+                   for k in ("renames", "split_changes") for r in saved[2].get(k, [])}
         for sid, target in (targets | saved[2].get("successors", {})).items():
             mark = securities.get(sid)
             if not mark or mark.ticker != target["ticker"] or mark.issuer_id != target["issuer_id"]:
@@ -154,6 +154,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
             listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = (),
             *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
             renames: tuple[v3_feed.Rename, ...] = (), distributions: v3_feed.DistributionReview | None = None,
+            split_changes: tuple[v3_feed.SplitChange, ...] = (),
             expected_account: UUID | None = None):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
@@ -170,14 +171,16 @@ def prepare(connection, market, session: date, key: str, digest: str,
                        postings=[p.model_dump(mode="json") for p in postings])
         if renames:
             request["renames"] = [r.model_dump(mode="json") for r in renames]
+        if split_changes:
+            request["split_changes"] = [r.model_dump(mode="json") for r in split_changes]
         if distributions is not None:
             if distributions.listings != listings:
                 raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the distribution scope")
             request["distributions"] = distributions.model_dump(mode="json", exclude={"listings"})
         saved = _saved(connection, key)
         if saved:
-            if (not saved[2] or saved[2].get("renames", []) != request.get("renames", [])
-                    or ("distributions" in saved[2]) != ("distributions" in request)
+            if (not saved[2] or any((k in saved[2]) != (k in request)
+                                    for k in ("renames", "split_changes", "distributions"))
                     or any(saved[2].get(k) != v for k, v in request.items())):
                 raise _invalid()
             if saved[0] != session or saved[2].get("events") != saved[1]:
@@ -188,6 +191,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
         balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares>0"))
         scope = {v.security_id for v in (*book.holdings, *book.entries)}
         changed = {r.security_id: r.previous for r in renames}
+        replaced = {r.security_id: r.previous for r in split_changes}
         previous = {}
         if "action_parent" in plan:
             prior = _saved(connection, plan["action_parent"])
@@ -197,10 +201,17 @@ def prepare(connection, market, session: date, key: str, digest: str,
             for sid in listings.keys() & previous.keys():
                 current = request["listings"][sid]
                 old = previous[sid]
-                if (old | {"session": str(session), "ticker": current["ticker"]} != current
-                        or old["ticker"] != changed.get(sid, current["ticker"])):
+                if sid in replaced:
+                    if (old != replaced[sid].model_dump(mode="json")
+                            or any(other != sid and (r["asset_id"] == current["asset_id"]
+                                                     or r["cusip"] == current["cusip"])
+                                   for other, r in previous.items())):
+                        raise _invalid()
+                elif (old | {"session": str(session), "ticker": current["ticker"]} != current
+                      or old["ticker"] != changed.get(sid, current["ticker"])):
                     raise _invalid()
-        if not changed.keys() <= (previous.keys() & listings.keys()) or BILL in changed:
+        transitions = changed.keys() | replaced.keys()
+        if not transitions <= (previous.keys() & listings.keys()) or BILL in transitions:
             raise _invalid()
         held = {lot.security_id for lot in book.holdings}
         funded = held - {e["security_id"] for e in plan.get("deferred", [])}
@@ -219,7 +230,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
                     != plan["action_tickers"][lot.security_id]
                     or lot.security_id == BILL):
                 raise _invalid()
-        items = v3_feed.observe(market, session, listings, reviews, renames=renames)
+        items = v3_feed.observe(market, session, listings, reviews, renames=renames,
+                                split_changes=split_changes)
         if distributions is not None:
             distributions.compare(session, items)
         for rename in renames:
