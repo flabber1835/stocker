@@ -1528,3 +1528,20 @@ using the new position. Do not transform incoming purchases. A mixed
 exit still requires lots in the new share units. Persist the movement
 with the opening under the account lock, reject reuse of a provider ID
 and never apply the ratio again on recovery. No implied cash in lieu.
+
+### RC1 cash merger evidence
+
+On the effective session require one modern cash merger record for the
+acquired listing plus independent reviewed terms. Match the permanent
+identity, ticker, CUSIP, date and USD rate exactly. Reject competing
+records for that acquiree in the observed window even if their amounts
+agree. An expected merger missing from the response also blocks. Keep
+dividends distinct from merger consideration.
+
+A confirmed position movement must remove the entire account holding.
+Record the amount due using the original account quantity. A supplied
+payment date is a lower bound. If absent, the effective date is the
+earliest possible posting. Neither date posts cash. Require the same
+separate broker activity evidence as a dividend. Use existing V3
+termination, cancellation and vacancy rules in the shadow book. A
+canceled pending purchase earns no proceeds.
