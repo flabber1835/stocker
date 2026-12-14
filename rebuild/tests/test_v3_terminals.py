@@ -3,7 +3,7 @@ import pytest
 
 from stocker_batch import execution, v3_cycle
 from stocker_batch.planning import PlanningRefused
-from test_v3_history import formation, initialize
+from test_v3_history import formation, initialize, mark
 from v3_cycle_case import OPEN, encode, signals
 
 
@@ -31,6 +31,7 @@ def test_terminal_even_with_quote_cancels_only_affected_entry(disposable_databas
                  "cash": v3_actions.CashDeal(security_id=sid, cash_per_share=50),
                  "conversion": v3_actions.Conversion(security_id=sid, ratio=1, delivered="Z",
                                                      issuer_id="z", source_scale=1)}[kind]
+        mark(db, first)
         v3_history.stage(db, first["request_id"], OPEN, (event,))
         db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (50000)")
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,100)", [(n,) for n in names])

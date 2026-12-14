@@ -61,6 +61,11 @@ def test_origin_cannot_reset_ownership_peak_or_history(disposable_database):
         assert db.execute(f"SELECT count(*) FROM {postgres.TABLE}").fetchone() == (0,)
 
 
+def mark(db, result, equity="50000"):
+    db.execute("INSERT INTO stocker_sim.closing_equity VALUES (%s,%s,%s)",
+               (result["request_id"], result["plan"]["close_session"], equity))
+
+
 def formation():
     data = origin()
     data["market"]["securities"] = {
@@ -75,6 +80,7 @@ def test_historical_formation_preserves_cash_dust_and_recovers_once(disposable_d
         initialize(db)
         data = formation()
         first = v3_cycle.project(db, encode(data))
+        mark(db, first)
         v3_history.stage(db, first["request_id"], OPEN, ())
         digest = first["plan_digest"]
         db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (50000)")
@@ -107,6 +113,7 @@ def test_historical_admission_caps_each_remaining_budget_and_never_resizes_on_re
         initialize(db)
         data = formation()
         first = v3_cycle.project(db, encode(data))
+        mark(db, first)
         v3_history.stage(db, first["request_id"], OPEN, ())
         names = [e["security_id"] for e in first["plan"]["shadow_book"]["entries"]]
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,100)", [(n,) for n in names])
@@ -143,6 +150,7 @@ def test_merged_slots_require_account_quantities_and_recover_one_partial_exit(di
         initialize(db)
         data = formation()
         first = v3_cycle.project(db, encode(data))
+        mark(db, first)
         v3_history.stage(db, first["request_id"], OPEN, ())
         entries = first["plan"]["shadow_book"]["entries"]
         names = [e["security_id"] for e in entries]
@@ -193,3 +201,31 @@ def test_merged_slots_require_account_quantities_and_recover_one_partial_exit(di
         assert run() == result and db.execute("SELECT balance FROM stocker_sim.cash").fetchone() == (2500,)
         fourth = advance(third)
         assert [h["slot"] for h in fourth["plan"]["shadow_book"]["holdings"] if h["security_id"] == original] == [1]
+
+
+def test_formation_uses_only_the_matching_prior_account_mark(disposable_database):
+    dsn = disposable_database
+    with psycopg.connect(dsn, autocommit=True) as db:
+        initialize(db)
+        first = v3_cycle.project(db, encode(formation()))
+        v3_history.stage(db, first["request_id"], OPEN, ())
+        names = [e["security_id"] for e in first["plan"]["shadow_book"]["entries"]]
+        db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,100)", [(n,) for n in names])
+        db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (150000)")
+
+        def run():
+            return execution.run_simulated_open(dsn, OPEN, v3_digest=first["plan_digest"])
+
+        for key, session in [("b" * 64, CLOSE), (first["request_id"], OPEN)]:
+            with db.transaction(force_rollback=True):
+                db.execute("INSERT INTO stocker_sim.closing_equity VALUES (%s,%s,125000)", (key, session))
+                assert run()["reason"] == "V3_MARK_MISSING"
+                assert not db.execute("SELECT 1 FROM stocker_sim.fills").fetchone()
+        mark(db, first, "125000.19")
+        receipt = run()
+        assert len(receipt["orders"]) == 20
+        assert all(o["filled_notional"] == o["intended"] == "6250" for o in receipt["orders"])
+        assert db.execute("SELECT balance FROM stocker_sim.cash").fetchone() == (25000,)
+        db.execute("DELETE FROM stocker_sim.closing_equity")
+        assert run() == receipt
+        assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)

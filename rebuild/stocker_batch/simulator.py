@@ -28,6 +28,13 @@ def initialize(connection) -> None:
         )
     """)
     connection.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_sim.closing_equity (
+            plan_request_id text PRIMARY KEY,
+            session date NOT NULL,
+            equity numeric NOT NULL CHECK (equity > 0 AND equity < 'Infinity'::numeric)
+        )
+    """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS stocker_sim.opening_actions (
             plan_request_id text PRIMARY KEY,
             session date NOT NULL,

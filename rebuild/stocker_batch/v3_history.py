@@ -1,11 +1,12 @@
 """Plan-bound fixture inputs for historical simulator openings."""
 
 from datetime import date
+from decimal import Decimal, localcontext
 
 from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
 
-from .planning import PlanningRefused
+from .planning import PlanningRefused, V5_SLOTS
 from .v3_actions import Action
 from .wealth_v3 import Book
 
@@ -61,3 +62,14 @@ def waiting(book: Book, pending: list[dict], balances: dict) -> tuple[Book, list
             retry.append({"security_id": sid, "notional": item["notional"]})
         del held[lot.slot]
     return book.model_copy(update={"holdings": tuple(held.values())}), retry
+
+
+def slot_limit(connection, key: str, session: date) -> Decimal:
+    row = connection.execute("""
+        SELECT equity FROM stocker_sim.closing_equity WHERE plan_request_id = %s AND session = %s
+    """, (key, session)).fetchone()
+    if not row:
+        raise PlanningRefused("V3_MARK_MISSING", "Require this plan's prior closing account equity")
+    with localcontext() as ctx:
+        ctx.prec = 64
+        return row[0] / V5_SLOTS
