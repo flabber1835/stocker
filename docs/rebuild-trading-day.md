@@ -1842,3 +1842,15 @@ The search covers specific wording and forms. It cannot prove the absence
 of events or when a filing became searchable. Historical responses are
 retrospective evidence only. Do not send portfolio identifiers or broker
 credentials to the public service.
+
+### Cross-check distributions before the simulated opening
+
+For a reviewed session, supply the dated listing scope and independently
+confirmed ordinary USD distributions. Compare both directions with the
+Alpaca ex-date observation, including rate and payment date. An explicit
+empty review is different from no review. Any unresolved distribution
+(including rights or warrants), changed scope or conflict stops preparation
+before claims or opening receipts. Bind the review to the frozen observation
+so a retry cannot discard or replace it. Earlier offline fixtures without a
+review remain usable for simulations only. Filing search hits are not
+confirmed distributions. No automatic filing lookup or trading authority.
