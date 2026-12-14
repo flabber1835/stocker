@@ -1529,9 +1529,19 @@ PAPER statement check exact.
 
 Handle forward and reverse splits on the ex-date for a continuing security.
 Check the original and resulting identity and the direction and exact ratio.
-Block identifier changes, conflicting distributions and unrepresentable
-terms for review. Split the existing shadow shares once in Wealth Core.
+Block unreviewed identifier changes, conflicting distributions and
+unrepresentable terms. Split the existing shadow shares once in Wealth Core.
 Keep prior valuation weights and split-adjusted signal units unchanged.
+
+For a same-ticker reverse split that replaces a CUSIP, require a dated
+independent review of both complete listings, the provider action ID and ratio.
+Match the old listing to the preceding saved one and the new listing
+to today's directory. Require the same permanent key, issuer and ticker.
+Alpaca may also replace its asset UUID. Both UUIDs must be in the review.
+The provider row must confirm the CUSIP transition on the
+ex-date. Reject simultaneous renames, identifier reuse and competing
+actions. Freeze the review with the opening and carry only the new listing
+forward. This exception supplies no general authority to change identity.
 
 For actual simulator ownership, require a confirmed position movement
 for the same session, account, provider action and security. Match the

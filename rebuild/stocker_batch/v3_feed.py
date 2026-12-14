@@ -57,6 +57,15 @@ class Rename(Contract):
     reference: Name
 
 
+class SplitChange(Contract):
+    security_id: Name
+    previous: Listing
+    current: Listing
+    provider_id: UUID
+    ratio: Annotated[Decimal, Field(gt=0, lt=1, allow_inf_nan=False)]
+    reference: Name
+
+
 class ReviewedDeal(Contract):
     reference: Name
     effective: Session
@@ -86,12 +95,18 @@ def _ratio(new, old):
     return ratio
 
 
-def _terms(sid, kind, row, session, listing, identifier):
+def _terms(sid, kind, row, session, listing, identifier, change):
+    if change and kind != "reverse_splits":
+        raise refuse()
     if kind in ("forward_splits", "reverse_splits"):
         reverse = kind == "reverse_splits"
         ratio = _ratio(row.get("new_rate"), row.get("old_rate"))
+        if change and (change.provider_id != identifier or change.ratio != ratio or "new_cusip" not in row
+                       or row.get("effective_date", str(session)) != str(session)):
+            raise refuse()
+        old_cusip = change.previous.cusip if change else listing.cusip
         if (row.get("ex_date") != session.isoformat() or ratio == 1 or (ratio < 1) != reverse
-                or row.get("old_cusip" if reverse else "cusip") != listing.cusip
+                or row.get("old_cusip" if reverse else "cusip") != old_cusip
                 or row.get("new_symbol", listing.ticker) != listing.ticker
                 or row.get("new_cusip", listing.cusip) != listing.cusip):
             raise refuse()
@@ -158,7 +173,8 @@ def _check_name(row, session, processed, listings, by_symbol, pending):
 
 
 def observe(market: MarketData, session: date, listings: dict[str, Listing],
-            reviews: tuple[ReviewedDeal, ...] = (), *, renames: tuple[Rename, ...] = ()) -> tuple[Evidence, ...]:
+            reviews: tuple[ReviewedDeal, ...] = (), *, renames: tuple[Rename, ...] = (),
+            split_changes: tuple[SplitChange, ...] = ()) -> tuple[Evidence, ...]:
     """Only the reviewed security scope, including pending trades, is requested."""
     successors = {}
     for review in reviews:
@@ -187,6 +203,19 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                    or not r.provider_id.int or not r.reference.strip() or not valid_paper_symbol(r.previous)
                    for r in renames)):
         raise refuse()
+    changes = {r.security_id: r for r in split_changes}
+    if split_changes:
+        old_cusips = {r.previous.cusip for r in split_changes}
+        retired_ids = {r.previous.asset_id for r in split_changes if r.previous.asset_id != r.current.asset_id}
+        if (len(changes) != len(split_changes) or len(old_cusips) != len(split_changes)
+                or old_cusips.intersection(row.cusip for row in listings.values())
+                or any(r.security_id in changes for r in renames)
+                or retired_ids.intersection(row.asset_id for row in listings.values())
+                or any(r.current != listings.get(sid) or not r.reference.strip()
+                       or r.previous.session >= session or not r.previous.asset_id.int
+                       or r.previous.ticker != r.current.ticker or r.previous.issuer_id != r.current.issuer_id
+                       for sid, r in changes.items())):
+            raise refuse()
     acquiring = set()
     result = {}
     ids = set(pending)
@@ -233,9 +262,10 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                     if kind in MERGERS:
                         result[sid] = _merger(kind, row, session, listings[sid], identifier, expected.pop(sid, None))
                     else:
-                        result[sid] = _terms(sid, kind, row, session, listings[sid], identifier)
+                        result[sid] = _terms(sid, kind, row, session, listings[sid], identifier,
+                                             changes.pop(sid, None))
                 except ValueError:
                     raise refuse() from None
-    if expected or pending:
+    if expected or pending or changes:
         raise refuse()
     return tuple(result[sid] for sid in sorted(result))
