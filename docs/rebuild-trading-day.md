@@ -1591,3 +1591,22 @@ This is a diagnostic. The observation covers one session at a time.
 It cannot discover an ex-date omission before evidence appears at the
 broker, or prove there was no change between calls. It cannot authorize
 an opening, mutate a trading journal or release cash.
+
+### RC1 cash reconciliation against actual activities
+
+Keep broker cash qualification separate from simulated settlement.
+Start from a bound, independently recorded prior closing balance and
+reviewed gross entitlements. Require a complete successive session,
+unchanged or independently explained holdings and a one-to-one reviewed
+link from each actual activity ID to a claim. No matching by free text
+or by dollar amount alone. Require posted USD amounts, exact symbols
+and dates, and an independent review of the activity type and amount.
+
+Allow one gross dividend or merger credit per claim and one independently
+reviewed tax debit for a dividend. A correction must reverse the exact
+previous component before replacement. Do not allow a duplicate activity,
+over-withholding, unresolved tax or reversal on another claim. Compute
+the new cash from the prior balance and these signed postings and compare
+to observed cash. A missing credit stays outstanding. This check covers
+days without intervening trades or unrelated cash activity. Unexplained
+records require review and cannot become buying power.
