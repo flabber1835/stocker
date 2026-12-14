@@ -26,7 +26,8 @@ def run(
     return result
 
 
-def crash_morning(dsn: str, session: date, submission: str, *, commit_outcome: bool = True) -> None:
+def crash_morning(dsn: str, session: date, submission: str, *, commit_outcome: bool = True,
+                  v3_digest: str | None = None) -> None:
     crash = """
 import os
 import sys
@@ -36,6 +37,7 @@ from stocker_batch.__main__ import main
 
 commit_outcome = sys.argv.pop(1) == 'True'
 submission = sys.argv.pop(1)
+digest = sys.argv.pop(1)
 submit = getattr(execution, submission)
 
 def crash_during_submission(*args):
@@ -44,7 +46,11 @@ def crash_during_submission(*args):
     os._exit(97)
 
 setattr(execution, submission, crash_during_submission)
-main()
+if digest:
+    from datetime import date
+    execution.run_simulated_open(os.environ["STOCKER_PLANNING_DSN"], date.fromisoformat(sys.argv[-1]), v3_digest=digest)
+else:
+    main()
 """
-    run(dsn, str(commit_outcome), submission, "simulate-open", session.isoformat(),
+    run(dsn, str(commit_outcome), submission, v3_digest or "", "simulate-open", session.isoformat(),
         exit_code=97, entrypoint=("-c", crash))

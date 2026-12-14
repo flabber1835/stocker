@@ -1219,3 +1219,25 @@ A full account allocator and exposure transitions are outside this test.
 Use the existing opening journal, order ID, dispute check, cash debit
 and reconciliation path. An unresolved result permits lookup only. A
 settled retry returns the saved result without another submission.
+
+### Next close after a simulated V3 purchase
+
+Continue through `v3_cycle.project` with the new market and same-day
+measurements, `prior_request_id` and `prior_digest` from the previous
+projection. Do not supply a replacement book, peak or checkpoint. Require
+the exact preceding plan and its target opening session.
+
+Before advancing the book, hold the offline account lock and require a
+reconciled simulated purchase. Match the original intent, order ID, fill,
+new position, security, dollars, price and shares. A missing, unresolved,
+rejected, disputed or inconsistent opening must leave the close retryable.
+An identical committed close remains available without repeating settlement
+or querying the simulator again. A competing input for that close
+records the same dispute as a competing seed before recomputing V3.
+
+Only the stored shadow book and new market feed the V3 opening. Settle
+its prior dividend claim once and use the V3 raw opening, costs and
+rounding rules. The simulator's price, cash and share balance never enter
+the new book or Sentinel. Test a process exit after the simulated debit
+and fill commit, recover by the same order ID, then close the session
+using a different modeled opening price.

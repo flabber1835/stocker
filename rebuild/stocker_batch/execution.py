@@ -146,6 +146,37 @@ def require_reconciled_exit(connection, session: date, plan_id: str, symbol: str
         raise PlanningRefused("OPENING_EXIT_UNCONFIRMED", "The original simulated sell must be fully reconciled with a zero position")
 
 
+def require_reconciled_buy(connection, session: date, plan_id: str, symbol: str, notional: Decimal) -> None:
+    """A new simulated position must match the single original admission exactly."""
+    order_id = f"sim-{plan_id}"
+    blocked = PlanningRefused("OPENING_BUY_UNCONFIRMED", "Reconcile the exact simulated purchase before closing")
+    if (disputes.held(connection, session)
+            or has_opening_intents(connection, session, plan_id, paper=False, accepted_ids=(order_id,))):
+        raise blocked
+    row = connection.execute(f"""
+        SELECT intent.result, fill.shares, fill.price FROM {INTENTS} AS intent
+        JOIN stocker_sim.order_ids USING (client_order_id)
+        JOIN stocker_sim.fills AS fill USING (client_order_id)
+        JOIN stocker_sim.positions AS position ON position.security_id = fill.security_id
+        WHERE intent.client_order_id = %s AND intent.plan_request_id = %s AND intent.kind = 'opening'
+          AND intent.security_id = %s AND intent.notional = %s AND intent.shares IS NULL
+          AND (fill.security_id, fill.notional) = (intent.security_id, intent.notional)
+          AND fill.shares = position.shares AND fill.price * fill.shares = fill.notional
+          AND NOT EXISTS (SELECT 1 FROM stocker_sim.rejections WHERE client_order_id = intent.client_order_id)
+    """, (order_id, plan_id, symbol, notional)).fetchone()
+    if row is None:
+        raise blocked
+    actual, shares, price = row
+    dollars = decimal_text(notional)
+    quantity = decimal_text(shares)
+    expected = {"status": "reconciled", "target_session": session.isoformat(), "plan_request_id": plan_id,
+                "client_order_id": order_id, "security_id": symbol, "notional": dollars,
+                "filled_notional": dollars, "filled_shares": quantity, "fill_price": decimal_text(price),
+                "position_shares": quantity}
+    if actual != expected:
+        raise blocked
+
+
 def finish(connection, result: dict) -> dict:
     row = connection.execute(
         f"""UPDATE {INTENTS} SET result = %s WHERE client_order_id = %s
@@ -251,7 +282,7 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
             from . import v3_cycle
             try:
                 projection = v3_cycle.approved(connection, session, plan_id, v3_digest)
-                plan = v3_cycle.admission(projection)
+                _, plan = v3_cycle.admission(projection)
             except PlanningRefused as error:
                 return {**day, "status": "blocked", "reason": error.reason}
             if intent_id is not None:
