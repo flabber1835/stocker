@@ -5,6 +5,7 @@ import pytest
 from stocker_batch.v3_actions import CashDeal, settle
 from stocker_batch.v3_distributions import Conversion, Spin
 from stocker_batch.v3_entries import Holding, Quote
+from stocker_batch.v3_ownership import observe
 
 
 def lot(slot=0, shares="1.25"):
@@ -40,6 +41,28 @@ def test_reviewed_half_up_and_wholly_cash_delivery():
     cash = settle((lot(),), (), (deal(residual_price=20, delay=1),), quotes)
     assert not cash.holdings and cash.released == ((0, "A"),)
     assert cash.claims[0].amount == D("12.5")
+
+
+@pytest.mark.parametrize(("shares", "received"), [("69", 4), ("24", 2)])
+def test_stock_only_rounding_does_not_move_stop_or_review_basis(shares, received):
+    action = deal(ratio="0.0625", rounding="half_up")
+    source = lot(shares=shares).model_copy(update={"exit_reason": None})
+    held, = settle((source,), (), (action,), quotes).holdings
+    # One for sixteen, with signal scales of two before and three after.
+    assert held.shares == received
+    assert held.entry_signal == 1920
+    assert held.peak == 2400
+    assert observe(held, D("1680.01"), qualified=True).exit_reason is None
+    assert observe(held, D("1680"), qualified=True).exit_reason == "stop"
+
+
+def test_rounded_mixed_consideration_still_uses_the_actual_package():
+    action = deal(ratio="0.0625", rounding="half_up", cash_per_share=5)
+    result = settle((lot(shares="24"),), (), (action,), quotes)
+    held, = result.holdings
+    assert result.close_credit == 120 and held.shares == 2
+    # $120 cash plus two $30 shares, at a delivered signal open of $90.
+    assert held.peak == 600
 
 
 def test_simultaneous_children_change_parent_basis_once():

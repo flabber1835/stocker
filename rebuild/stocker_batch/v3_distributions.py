@@ -74,8 +74,12 @@ def convert(lots: list[Holding], event: Conversion, quotes: dict[str, Quote]):
     if not units:
         return [], cash
 
-    package = cash + units * target.raw_open
-    factor = total * target.signal_open / (package * event.source_scale)
+    if cash:
+        package = cash + units * target.raw_open
+        factor = total * target.signal_open / (package * event.source_scale)
+    else:
+        # A stock-only exchange changes price units at the contractual ratio.
+        factor = target.signal_open / (target.raw_open * event.ratio * event.source_scale)
     left = Decimal(units)
     delivered = []
     for i, lot in enumerate(lots):
