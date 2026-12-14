@@ -1277,3 +1277,22 @@ before continuing. A dispute permits lookup only. Never resend a completed
 leg. A complete rerun reads the saved results. The next close requires
 every expected intent, exact receipt, simulator fill and ending position.
 A missing or contradictory record blocks the handoff.
+
+### Sizing a simulated change of Sentinel exposure
+
+For a change of target only, compute nominal weights with the existing
+12-place allocation rule. Use continuing V3 shares at the frozen raw close
+and the intended dollars for new entries. Aggregate continuing lots by
+security. Exclude exits. Reserve the complement of Core for BIL and leave
+unused Core weight in cash. A zero target holds only the defensive sleeve
+and cash while the independent shadow book continues.
+
+Value the simulated account at posted cash plus actual positions at the
+simulated opening quotes. Apply the weights to this equity. Do not add
+shadow receivables or shadow cash. Sell down to the target rounded down
+to nine share decimals, then buy the incremental dollars rounded down to
+cents. Process sales by security, then continuing names by security, new
+entries by slot and finally BIL. Freeze the opening price and starting
+buy balance or retained sale quantity with each leg. Refuse foreign
+positions, ambiguous BIL identity, unavailable valuations and excess
+allocation. This calculation alone cannot send an order.
