@@ -334,8 +334,39 @@ def apply_opening(
     return ShadowOpening(cash, positions)
 
 
+@dataclass(frozen=True)
+class MarkedClose:
+    book: dict
+    nav: Decimal
+    continuing: dict[str, Decimal]
+
+    def allocation(self, exposure: Decimal, *, include_entries: bool) -> dict:
+        with localcontext() as context:
+            context.prec = 64
+            values = self.continuing
+            if include_entries and "buys" in self.book:
+                values = {**values, **{symbol: Decimal(amount) for symbol, amount in self.book["buys"].items()}}
+            weights = {
+                security: (exposure * value / self.nav).quantize(WEIGHT_UNIT, rounding=ROUND_DOWN)
+                for security, value in values.items() if exposure
+            }
+            return {
+                "target_core_exposure": decimal_text(exposure),
+                "target_weights": {security: format(weight, "f") for security, weight in weights.items()},
+                "cash_weight": f"{exposure - sum(weights.values()):.12f}",
+            }
+
+
 def plan_close(inputs: CloseInput, *, target_session: date | None = None, opening: ShadowOpening | None = None) -> dict:
+    marked = mark_close(inputs, target_session=target_session, opening=opening, full_risk_only=True)
+    return {**marked.book, **marked.allocation(Decimal(1), include_entries=False)}
+
+
+def mark_close(inputs: CloseInput, *, target_session: date | None, full_risk_only: bool,
+               opening: ShadowOpening | None = None) -> MarkedClose:
     snapshot, prior = inputs.snapshot, inputs.prior
+    if full_risk_only != (prior.controller_mode == "full-risk-no-episode"):
+        raise PlanningRefused("CONTROLLER_MODE_MISMATCH", "Use the matching planner for Sentinel inputs")
     target = target_session if target_session is not None else next_trading_session(inputs)
     candidate = inputs.admission_candidate
     opening_buy = inputs.opening_buy
@@ -364,7 +395,7 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
         dividends = dividend_claims(prior, snapshot.corporate_actions)
         receivables = sum(dividends.values(), Decimal(0))
         nav = cash + sum(marked_values.values()) + receivables
-        if nav <= prior.peak_nav * STRESS_BOUNDARY:
+        if full_risk_only and nav <= prior.peak_nav * STRESS_BOUNDARY:
             raise PlanningRefused("UNSUPPORTED_EXPOSURE",
                                   "This replay requires full exposure above the stress threshold")
 
@@ -383,20 +414,12 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
             elif not holding.review_completed and age >= REVIEW_AGE:
                 raise PlanningRefused("UNSUPPORTED_REVIEW", f"Rank review is due for {security}")
 
-        weights = {
-            security: (marked_values[security] / nav).quantize(WEIGHT_UNIT, rounding=ROUND_DOWN)
-            for security in holdings if security not in exits
-        }
-        cash_weight = Decimal(1) - sum(weights.values())
         result = {
             "close_session": snapshot.session.isoformat(),
             "target_session": target.isoformat(),
             "shadow_cash": decimal_text(cash),
             "shadow_nav": decimal_text(nav),
             "holdings": holdings,
-            "target_core_exposure": "1",
-            "target_weights": {security: format(weight, "f") for security, weight in weights.items()},
-            "cash_weight": f"{cash_weight:.12f}",
             "exits": exits,
         }
         if snapshot.corporate_actions or prior.pending_dividends:
@@ -410,4 +433,5 @@ def plan_close(inputs: CloseInput, *, target_session: date | None = None, openin
             if intended is None or (notional := admission_notional(intended, cash)) <= 0:
                 raise PlanningRefused("ADMISSION_UNAFFORDABLE", "The selected candidate requires one affordable share and available cash")
             result["buys"] = {candidate: decimal_text(notional)}
-        return result
+        continuing = {security: marked_values[security] for security in holdings if security not in exits}
+        return MarkedClose(result, nav, continuing)

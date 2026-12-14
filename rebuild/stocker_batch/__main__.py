@@ -327,7 +327,7 @@ def main() -> int:
             else:
                 result = run_close(connection, raw, paper_coordinator_dsn=os.getenv("STOCKER_PAPER_COORDINATOR_DSN"))
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "planned" else 1
+    return 0 if result["status"] in {"planned", "projected"} else 1
 
 
 if __name__ == "__main__":

@@ -218,13 +218,26 @@ def run_close(connection, raw: bytes, *, paper_coordinator_dsn: str | None = Non
                 connection, key, "INVALID_JSON", "Expected unambiguous JSON",
             )
 
-        key = request_id(content.encode())
-        stored = load_or_lock(connection, key)
+        sentinel = isinstance(payload, dict) and payload.get("schema") == "stocker.sentinel-close/1"
+        if sentinel:
+            from . import sentinel_planning
+            from .sentinel_checkpoints import lock_offline
+
+            key = sentinel_planning.projection_id(content.encode())
+            try:
+                lock_offline(connection)
+                stored = sentinel_planning.cached(connection, key, content)
+            except PlanningRefused as error:
+                return {"status": "blocked", "request_id": key, "reason": error.reason}
+        else:
+            key = request_id(content.encode())
+            stored = load_or_lock(connection, key)
         if stored is not None:
             return stored
 
         try:
-            inputs = CloseInput.model_validate(payload)
+            model = sentinel_planning.SentinelInput if sentinel else CloseInput
+            inputs = model.model_validate(payload)
             if inputs.snapshot.source != "synthetic":
                 return block(connection, key, "ALPACA_ACQUISITION_REQUIRED", "Capture SIP inputs with plan-alpaca-close")
             if inputs.prior_plan_id is not None or inputs.opening_prices() or inputs.opening_buy is not None:
@@ -236,7 +249,8 @@ def run_close(connection, raw: bytes, *, paper_coordinator_dsn: str | None = Non
         except PlanningRefused as error:
             return block(connection, key, error.reason, str(error))
 
-        lock_account_for_close(connection, session)
+        if not sentinel:
+            lock_account_for_close(connection, session)
         lock_close_session(connection, session)
         published = connection.execute(
             f"SELECT 1 FROM {TABLE} WHERE target_session = %s", (session,),
@@ -244,4 +258,6 @@ def run_close(connection, raw: bytes, *, paper_coordinator_dsn: str | None = Non
         if published is not None:
             return session_conflict(connection, key, session, payload, paper_coordinator_dsn)
 
+        if sentinel:
+            return sentinel_planning.publish(connection, key, inputs, payload, session)
         return publish_close(connection, key, inputs, payload, session)

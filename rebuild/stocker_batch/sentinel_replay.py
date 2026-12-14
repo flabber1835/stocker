@@ -139,6 +139,11 @@ def _stress(old: Stress, o: Observation, fast_trigger: bool, healthy: bool) -> S
 def advance(calendar, prior: Checkpoint | None, o: Observation) -> Decision:
     """Advance one research close. None starts a fresh history without a lookback."""
     _, opening = adjacent_sessions(calendar, o.session, prior.session if prior else None)
+    return advance_verified(prior, o, opening)
+
+
+def advance_verified(prior: Checkpoint | None, o: Observation, opening: date) -> Decision:
+    """Advance after verifying the adjacent exchange sessions for this observation."""
     closes = prior.closes + 1 if prior else 1
     for required, value in ((6, o.shadow_r5), (11, o.shadow_r10), (21, o.shadow_r20),
                             (41, o.shadow_r40), (20, o.recent_r20), (40, o.recent_r40)):

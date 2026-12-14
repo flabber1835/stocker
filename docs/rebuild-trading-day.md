@@ -387,6 +387,45 @@ record or incompatible version. Preserve the accepted history for later
 comparison. This step does not publish corrections, update the evening
 planner, use a PAPER journal or create orders.
 
+### Offline evening plan with Sentinel
+
+Use `plan-close SNAPSHOT` with schema `stocker.sentinel-close/1` in an
+offline journal. This is a single-close comparison from a prepared shadow
+book. Keep the synthetic snapshot, optional admission and prior book fields
+from the held-position replay. Set `prior.controller_mode` to `sentinel`
+and require `prior.checkpoint_id` to name the preceding Sentinel close.
+Only the literal `origin` starts a new research history. The original
+`stocker.offline-close/1` fixture retains its full-risk restriction.
+
+Supply `signals` for the same session with the measured shadow returns,
+damaged and green breadth, stop count, SPY and recent leadership readings
+from offline replay. Derive shadow NAV and drawdown from the newly marked
+book and its running peak using the historical float comparison. When
+continuing from the preceding checkpoint, its NAV and the starting peak
+must reproduce the saved drawdown to within 1e-15 in absolute terms.
+This allowance covers binary float rounding in the consistency check only.
+Refuse missing or conflicting evidence. A caller cannot supply the exposure.
+This step uses prepared returns and breadth. It does not independently
+reconstruct those measurements or qualify multi-session book formation.
+
+Advance Sentinel once or reuse an identical checkpoint. Commit the next
+open's projection and its checkpoint together. Bind the request to the
+input, predecessor, planner and controller versions. A retry must reuse
+the completed projection after checking its frozen input, dates, plan
+digest and checkpoint link. A missing predecessor must remain retryable.
+Keep the shadow holdings, cash, peaks, ages and pending operations independent
+of the controller. Record the shadow buys and exits separately from account
+weights. Multiply continuing marked notionals and pending entry dollars by
+the 0%, 55% or 100% Core fraction before dividing by shadow NAV and flooring
+each weight to 12 places. Exclude pending exits. The BIL weight equals one
+minus the Core fraction. Unallocated Core cash and rounding residue remain
+cash. These are nominal weights for comparison only. Price drift alone
+does not authorize rebalancing.
+
+Store the result as `projected` in the close journal. The simulator and
+PAPER executor cannot dispatch it. No change to the scheduled jobs,
+account share targets, order sizing or pilot authorization follows.
+
 ### Recovery qualification
 
 Add small deterministic fixtures to required `offline-planning` CI alongside
