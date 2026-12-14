@@ -34,9 +34,9 @@ class Cycle:
                              asset_id=UUID(int=int(sid[1:])+1), cusip=sid.zfill(9))
                 for sid in self.result["plan"]["action_tickers"]}
 
-    def stage(self, market, receipts=(), directory=None):
+    def stage(self, market, receipts=(), directory=None, **kwargs):
         return v3_posting.prepare(self.db, market, self.day, self.result["request_id"], self.result["plan_digest"],
-                                  self.directory() if directory is None else directory, receipts)
+                                  self.directory() if directory is None else directory, receipts, **kwargs)
 
     def open(self):
         return execution.run_simulated_open(self.dsn, self.day, v3_digest=self.result["plan_digest"])

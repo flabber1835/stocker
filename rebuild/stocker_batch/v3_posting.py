@@ -2,17 +2,30 @@
 
 from datetime import date
 from decimal import Decimal, localcontext
-from typing import Literal
+from fractions import Fraction
+from typing import Annotated, Literal
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
+from pydantic import Field
 
-from . import postgres, sentinel_checkpoints, v3_cycle, v3_feed, v3_history, v3_open
+from . import postgres, sentinel_checkpoints, v3_cycle, v3_feed, v3_history
 from .planning import Contract, PlanningRefused, Session
 from .ranking import Name
+from .v3_actions import Split
 from .v3_allocation import BILL
 from .v3_entries import Amount
 from .wealth_v3 import Book
+
+
+class Movement(Contract):
+    status: Literal["confirmed"]
+    action_id: UUID
+    account: UUID
+    security_id: Name
+    session: Session
+    before: Amount
+    after: Annotated[Decimal, Field(ge=0, allow_inf_nan=False, decimal_places=9)]
 
 
 class Posting(Contract):
@@ -52,12 +65,24 @@ def _saved(connection, key):
     """, (key,)).fetchone()
 
 
-def require_prepared(connection, key, plan, events=None):
+def require_prepared(connection, key, plan):
     saved = _saved(connection, key)
     if not saved or not saved[2] or saved[0].isoformat() != plan["target_session"]:
         raise _invalid()
-    if (saved[2].get("account") != plan["action_account"] or saved[2].get("events") != saved[1]
-            or events is not None and saved[1] != [e.model_dump(mode="json") for e in events]):
+    if saved[2].get("account") != plan["action_account"] or saved[2].get("events") != saved[1]:
+        raise _invalid()
+    return v3_history._ACTIONS.validate_python(saved[1])
+
+
+def _move(connection, item, balance, receipt, account, session):
+    sid = item.event.security_id
+    if (not receipt or receipt.session != session or str(receipt.account) != account
+            or receipt.security_id != sid or receipt.before != balance
+            or Fraction(receipt.after) != Fraction(balance) * Fraction(item.event.ratio)):
+        raise _invalid()
+    if connection.execute("""
+        UPDATE stocker_sim.positions SET shares=%s WHERE security_id=%s AND shares=%s
+    """, (receipt.after, sid, balance)).rowcount != 1:
         raise _invalid()
 
 
@@ -73,7 +98,8 @@ def _apply(connection, item, balance):
 
 
 def prepare(connection, market, session: date, key: str, digest: str,
-            listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = ()):
+            listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = (),
+            *, movements: tuple[Movement, ...] = ()):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
@@ -82,6 +108,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
         if not account:
             raise _invalid()
         request = dict(account=account, digest=digest,
+                       movements=[m.model_dump(mode="json") for m in movements],
                        listings={sid: r.model_dump(mode="json") for sid, r in listings.items()},
                        postings=[p.model_dump(mode="json") for p in postings])
         saved = _saved(connection, key)
@@ -105,7 +132,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
                     raise _invalid()
         held = {lot.security_id for lot in book.holdings}
         funded = held - {e["security_id"] for e in plan.get("deferred", [])}
-        if not v3_open.previous_target(connection, plan):
+        if not plan["prior_exposure"]:
             funded.clear()
         if balances.keys() - {BILL} != funded:
             raise _invalid()
@@ -120,14 +147,28 @@ def prepare(connection, market, session: date, key: str, digest: str,
                     or lot.security_id == BILL):
                 raise _invalid()
         items = v3_feed.observe(market, session, listings)
+        remaining = {move.action_id: move for move in movements}
+        if len(remaining) != len(movements):
+            raise _invalid()
         for item in items:
-            _apply(connection, item, balances.get(item.event.security_id))
+            if connection.execute("""
+                INSERT INTO stocker_sim.action_ids VALUES (%s,%s) ON CONFLICT DO NOTHING
+            """, (item.provider_id, key)).rowcount != 1:
+                raise _invalid()
+            balance = balances.get(item.event.security_id)
+            if isinstance(item.event, Split):
+                if balance:
+                    _move(connection, item, balance, remaining.pop(item.provider_id, None), account, session)
+            else:
+                _apply(connection, item, balance)
+        if remaining:
+            raise _invalid()
         for posting in postings:
             _credit(connection, account, session, posting)
         events = tuple(i.event for i in items if i.event.security_id != BILL)
         records = [e.model_dump(mode="json") for e in events]
         request["events"] = records
-        request["terms"] = [dict(action=str(i.provider_id), payable=str(i.payable),
+        request["terms"] = [dict(action=str(i.provider_id), payable=str(i.payable) if i.payable else None,
                                  event=i.event.model_dump(mode="json")) for i in items]
         connection.execute("""
             INSERT INTO stocker_sim.opening_actions (plan_request_id, session, events, evidence)

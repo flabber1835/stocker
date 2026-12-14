@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from typing import Annotated
 from uuid import UUID
 
@@ -13,7 +14,7 @@ from .alpaca_paper import parse_nonzero_uuid
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Session, session_input
 from .ranking import Name
-from .v3_actions import Action, Dividend
+from .v3_actions import Action, Dividend, Split
 
 
 class Listing(Contract):
@@ -35,7 +36,27 @@ def refuse() -> PlanningRefused:
     return PlanningRefused("RC1_ACTION_UNRESOLVED", "Review the dated security identity and action terms")
 
 
+def _ratio(new, old):
+    if any(not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0 for rate in (new, old)):
+        raise refuse()
+    with localcontext() as ctx:
+        ctx.prec = 64
+        ratio = new / old
+    if Fraction(ratio) != Fraction(new) / Fraction(old):
+        raise refuse()
+    return ratio
+
+
 def _terms(sid, kind, row, session, listing, identifier):
+    if kind in ("forward_splits", "reverse_splits"):
+        reverse = kind == "reverse_splits"
+        ratio = _ratio(row.get("new_rate"), row.get("old_rate"))
+        if (row.get("ex_date") != session.isoformat() or ratio == 1 or (ratio < 1) != reverse
+                or row.get("old_cusip" if reverse else "cusip") != listing.cusip
+                or row.get("new_symbol", listing.ticker) != listing.ticker
+                or row.get("new_cusip", listing.cusip) != listing.cusip):
+            raise refuse()
+        return Evidence(Split(security_id=sid, ratio=ratio), identifier, None)
     if (kind != "cash_dividends" or row.get("ex_date") != session.isoformat()
             or row.get("cusip") != listing.cusip or row.get("due_bill_redemption_date")
             or row.get("foreign") is not False or row.get("special") is not False
