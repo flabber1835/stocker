@@ -2030,3 +2030,17 @@ series. For a reported historical split, check only the adjacent pair on
 the ex-date against its ratio. A missing or incompatible pair cannot
 justify keeping the pre-split data. Cash dividends keep their separate
 distribution review.
+
+### Sentinel account transition check
+
+Exercise a continuing Core holding through a 100%, 55%, 0%, 0%, 100%
+exposure sequence in one disposable PAPER journal. Hold the test price
+constant to isolate sizing. Recover the first reduction after acceptance,
+check the retained shares and BIL increases, require a no-trade receipt on
+the second defensive morning, then check the return to Core. Reconcile
+activity and cash at every step. These forced exposure targets test order
+mechanics independently of Sentinel's decisions.
+
+Also check a formation balance that cannot be divided evenly into twenty
+cent-denominated orders. The unallocated cents must remain as cash in
+both journals after recovery.
