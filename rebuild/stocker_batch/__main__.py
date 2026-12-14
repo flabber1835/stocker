@@ -19,6 +19,10 @@ def main() -> int:
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
     classify = commands.add_parser("refresh-rc1-universe", help="Classify active US listings for offline RC1")
     classify.add_argument("session", type=date.fromisoformat)
+    collect = commands.add_parser("collect-rc1-close", help="Collect an offline RC1 closing panel")
+    collect.add_argument("session", type=date.fromisoformat)
+    collect.add_argument("directory", type=Path)
+    collect.add_argument("--intervals", type=Path)
     commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
     review = commands.add_parser("review-plan", help="Record verified evidence for one disputed close")
     review.add_argument("plan_request_id")
@@ -190,6 +194,13 @@ def main() -> int:
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
 
+    if args.command == "collect-rc1-close":
+        from .rc1_collect import run
+
+        result = run(dsn, args.directory, args.session, args.intervals)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] in {"collected", "reused"} else 1
+
     if args.command == "refresh-rc1-universe":
         from .rc1_universe import refresh_summary
 
@@ -295,11 +306,12 @@ def main() -> int:
             initialize(connection)
             execution.initialize(connection)
             if args.command == "init-db":
-                from . import figi_cache, sentinel_checkpoints
+                from . import figi_cache, rc1_collect, sentinel_checkpoints
 
                 simulator.initialize(connection)
                 sentinel_checkpoints.initialize(connection)
                 figi_cache.initialize(connection)
+                rc1_collect.initialize(connection)
             else:
                 from .paper_coordination import initialize as initialize_coordination
 

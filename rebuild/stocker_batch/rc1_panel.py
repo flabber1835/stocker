@@ -19,10 +19,14 @@ def _invalid():
 
 
 @dataclass(frozen=True)
-class Panel:
+class History:
     catalog: figi_cache.Catalog
     series: dict[UUID, Series]
     spy: dict[date, float]
+
+
+@dataclass(frozen=True)
+class Panel(History):
     prices: rc1_prices.Prices
 
     def origin(self, cash: Decimal, account: UUID):
@@ -51,7 +55,7 @@ class Panel:
 
 
 def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: dict, *,
-             previous: Panel | None = None, verified: dict[UUID, tuple[Identity, date, date]] | None = None):
+             previous: History | None = None, verified: dict[UUID, tuple[Identity, date, date]] | None = None):
     day = catalog.session
     days = tuple(closing_calendar(day).sessions_window(day, -300).date)
     if catalog.missing or len(days) != 300 or days[-1] != day:
