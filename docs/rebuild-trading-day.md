@@ -362,6 +362,27 @@ the original path. Agreement of targets cannot restore a past wealth gap.
 Keep private research inputs out of CI. The fixture qualifies this controller
 case only, leaving stock selection and account execution to separate tests.
 
+### Offline Sentinel checkpoints
+
+Use one history per offline PostgreSQL database. Run `init-db` and then
+`replay-sentinel OBSERVATION.json --origin` for the first measured close.
+For each following close use `--after CHECKPOINT_ID` with the ID returned
+for the preceding close. Require the next XNYS session. Never infer a new
+origin from a missing checkpoint. A fresh origin has no prior history and
+cannot stand in for an already formed strategy.
+
+Serialize writers and commit the observation, predecessor, controller and
+format version, complete checkpoint and next-open decision together. Pin
+these bytes with SHA-256. Preserve the five damage fractions, stress episodes,
+anchor, rearming flags, leadership and recovery counters, divergence latch
+and Owned55 state even when another rule masks their effect on the target.
+Read only the requested record or the latest predecessor on continuation.
+An identical retry returns the original decision without advancing Sentinel.
+Refuse a conflicting observation, wrong predecessor, incomplete or damaged
+record or incompatible version. Preserve the accepted history for later
+comparison. This step does not publish corrections, update the evening
+planner, use a PAPER journal or create orders.
+
 ### Recovery qualification
 
 Add small deterministic fixtures to required `offline-planning` CI alongside
