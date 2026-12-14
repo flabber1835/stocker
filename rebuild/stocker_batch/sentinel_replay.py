@@ -12,12 +12,17 @@ from .planning import adjacent_sessions
 Fraction = Annotated[float, Field(ge=0, le=1)]
 
 
-class Observation(BaseModel):
+class _ShadowMark(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
     session: date
     shadow_nav: float = Field(gt=0)
     shadow_drawdown: float = Field(ge=-1, le=0)
+
+
+class Measurements(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
     shadow_r5: float | None
     shadow_r10: float | None
     shadow_r20: float | None
@@ -35,6 +40,10 @@ class Observation(BaseModel):
         if self.damaged_breadth + self.green_breadth > 1:
             raise ValueError("Damaged and green holdings exceed the book")
         return self
+
+
+class Observation(Measurements, _ShadowMark):
+    """Keep the original mark-first field order for existing checkpoint IDs."""
 
 
 @dataclass(frozen=True)
@@ -139,6 +148,11 @@ def _stress(old: Stress, o: Observation, fast_trigger: bool, healthy: bool) -> S
 def advance(calendar, prior: Checkpoint | None, o: Observation) -> Decision:
     """Advance one research close. None starts a fresh history without a lookback."""
     _, opening = adjacent_sessions(calendar, o.session, prior.session if prior else None)
+    return advance_verified(prior, o, opening)
+
+
+def advance_verified(prior: Checkpoint | None, o: Observation, opening: date) -> Decision:
+    """Advance after verifying the adjacent exchange sessions for this observation."""
     closes = prior.closes + 1 if prior else 1
     for required, value in ((6, o.shadow_r5), (11, o.shadow_r10), (21, o.shadow_r20),
                             (41, o.shadow_r40), (20, o.recent_r20), (40, o.recent_r40)):
