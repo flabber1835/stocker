@@ -1644,3 +1644,24 @@ Use this orchestrator for read-only market rehearsals in a disposable
 database. No broker order access, scheduling or promotion to PAPER.
 Record where identities or prices depend on later snapshots. Replaying
 a historical response cannot establish pre-open availability.
+
+### RC1 universe classification
+
+Use Alpaca's active US equities excluding OTC. Preserve the listing UUID,
+literal ticker and exchange. Trading and fractional permissions belong
+to execution. Reject duplicate symbols and IDs before looking up any
+mapping. A display name is not an identifier.
+
+Use OpenFIGI v3 US listed equity mappings, translating a ticker dot to
+a slash only in that request. Require one unambiguous combination of
+composite FIGI, share-class FIGI and both type fields. Preserve the
+existing strategy's typed inclusion pairs for common stock, depositary
+receipts, partnerships, REITs, royalty trusts and closed-end funds.
+Exclude other resolved types. Treat absent, ambiguous, foreign or
+incomplete mappings as unresolved. A provider error or an invalid batch
+is not an exclusion. Do not trust a prefix of a damaged response.
+
+Send public ticker jobs only to the fixed HTTPS mapping endpoint.
+Pace the free service and optionally use OPENFIGI_API_KEY. Reject
+redirects and incomplete responses. Keep all broker credentials out
+of this request. This module has no order authority.
