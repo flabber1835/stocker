@@ -8,6 +8,7 @@ import psycopg
 from . import execution, postgres, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MarketData
 from .planning import PlanningRefused
+from .rc1_signals import Window
 from .sentinel_planning import DatedSignals
 from .wealth_v3 import Market
 
@@ -19,7 +20,7 @@ class Cycle:
 
 
 def replay(dsn: str, source: MarketData, account: UUID, prior_id: str, prior_digest: str,
-           directory: dict[str, v3_feed.Listing], market: Market, signals: DatedSignals, *,
+           directory: dict[str, v3_feed.Listing], market: Market, signals: DatedSignals | Window, *,
            postings: tuple[v3_posting.Posting, ...] = (),
            movements: tuple[v3_posting.Movement, ...] = (),
            reviews: tuple[v3_feed.ReviewedDeal, ...] = (),

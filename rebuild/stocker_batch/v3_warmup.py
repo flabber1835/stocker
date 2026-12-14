@@ -87,12 +87,14 @@ def validate_panel(end: date, histories: dict[str, History]) -> tuple[date, ...]
 
 
 def warmup(end: date, spy: dict[date, float], histories: dict[str, History],
-           cash: Decimal, *, account: UUID | None = None) -> tuple[Seed, Leaders]:
+           cash: Decimal, *, account: UUID | None = None, native: bool = False) -> tuple[Seed, Leaders]:
     """Return an input for the journal's existing historical origin."""
     sessions = validate_panel(end, histories)
     if set(spy) != set(sessions):
         raise ValueError("require 300 consecutive market sessions")
-    ret, ratio = regime(tuple(spy[d] for d in sessions))
+    benchmark = tuple(spy[d] for d in sessions)
+    if native and any(not isfinite(p) or p <= 0 for p in benchmark):
+        raise ValueError("missing total-return SPY close")
     history = []
     leaders = None
     for i in range(259, 300):
@@ -101,10 +103,16 @@ def warmup(end: date, spy: dict[date, float], histories: dict[str, History],
         if 295 <= i < 299:
             history.append(RankDay(session=str(sessions[i]), order=durable_leadership(ranked)))
     levels = leaders.levels
-    signals = DatedSignals(session=str(end), damaged_breadth=0., green_breadth=0., stops20=0,
-                           spy_r20=ret, spy_vol_ratio=ratio, shadow_r5=None, shadow_r10=None,
-                           shadow_r20=None, shadow_r40=None, recent_r20=levels[-1] / levels[-21] - 1,
-                           recent_r40=levels[-1] / levels[-41] - 1)
+    if native:
+        from .rc1_signals import Start
+
+        signals = Start(session=str(end), prices=leaders.prices, levels=levels, spy=benchmark[-21:])
+    else:
+        ret, ratio = regime(benchmark)
+        signals = DatedSignals(session=str(end), damaged_breadth=0., green_breadth=0., stops20=0,
+                               spy_r20=ret, spy_vol_ratio=ratio, shadow_r5=None, shadow_r10=None,
+                               shadow_r20=None, shadow_r40=None, recent_r20=levels[-1] / levels[-21] - 1,
+                               recent_r40=levels[-1] / levels[-41] - 1)
     prior = Book(session=sessions[-2], cash=cash, initialized=False, formation_started=False, history=tuple(history))
     seed = Seed(source="historical", action_account=account, checkpoint_id="origin", prior_peak=cash,
                 prior=prior, market=Market(session=end, securities=ranked), signals=signals)

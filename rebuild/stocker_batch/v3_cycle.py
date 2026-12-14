@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from . import postgres, sentinel_checkpoints as journal, sentinel_planning, v3_open, wealth_v3
+from . import postgres, rc1_signals, sentinel_checkpoints as journal, sentinel_planning, v3_open, wealth_v3
 from .planning import Contract, PlanningRefused, closing_calendar, decimal_text
 from .sentinel_replay import Observation
 from .v3_entries import Amount
@@ -20,10 +20,13 @@ class Close(Contract):
     source: Literal["synthetic", "historical"]
     action_account: UUID | None = None
     market: wealth_v3.Market
-    signals: sentinel_planning.DatedSignals
+    signals: sentinel_planning.DatedSignals | rc1_signals.Start | rc1_signals.Window
 
     @model_validator(mode="after")
     def check_session(self):
+        if not isinstance(self.signals, sentinel_planning.DatedSignals):
+            if self.source != "historical" or isinstance(self, Seed) != isinstance(self.signals, rc1_signals.Start):
+                raise ValueError("native measurements require a historical start and subsequent windows")
         if self.action_account is not None and (not self.action_account.int or self.source != "historical"):
             raise ValueError("An action account requires a historical fixture")
         if self.market.session != self.signals.session or self.market.miss is not None:
@@ -78,6 +81,7 @@ def project(connection, raw: bytes) -> dict:
         if saved is not None:
             return saved
         deferred = []
+        state = None
         if isinstance(payload, dict) and "prior_request_id" in payload:
             close = Continuation.model_validate_json(content)
             session = close.market.session
@@ -86,6 +90,11 @@ def project(connection, raw: bytes) -> dict:
                 raise PlanningRefused("RC1_ACCOUNT_CHANGED", "Keep the original action account")
             if close.source != plan.get("source", "synthetic"):
                 raise PlanningRefused("V3_SOURCE_MISMATCH", "Keep the source of the original V3 book")
+            carried = plan.get("measurement_state")
+            if isinstance(close.signals, rc1_signals.Window) != (carried is not None):
+                raise PlanningRefused("RC1_MEASUREMENT_MODE_CHANGED", "Keep the original measurement mode")
+            if carried is not None:
+                state = rc1_signals.State.model_validate(carried)
             book, deferred = v3_open.require_opening(
                 connection, session, close.prior_request_id, plan, close.prior_digest, close.market.events,
                 securities=close.market.securities)
@@ -106,16 +115,20 @@ def project(connection, raw: bytes) -> dict:
                 return postgres.session_conflict(connection, key, opening, frozen, None)
             if isinstance(close, Seed):
                 raise PlanningRefused("V3_ALREADY_PLANNED", "Cannot replace a saved V3 bootstrap")
-        return _advance(connection, key, frozen, close, book, peak, parent, opening, deferred)
+        return _advance(connection, key, frozen, close, book, peak, parent, opening, deferred, state)
 
 
 def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.Book,
-             prior_peak: Amount, parent: str | None, opening: date, deferred: list) -> dict:
+             prior_peak: Amount, parent: str | None, opening: date, deferred: list,
+             state: rc1_signals.State | None) -> dict:
     day = wealth_v3.advance(prior, close.market)
     session = day.book.session
     peak = max(prior_peak, day.nav)
     nav = float(day.nav)
-    observation = Observation(**vars(close.signals), shadow_nav=nav, shadow_drawdown=nav / float(peak) - 1)
+    signals = close.signals
+    if isinstance(signals, (rc1_signals.Start, rc1_signals.Window)):
+        signals, state = rc1_signals.measure(day, close.market, signals, state)
+    observation = Observation(**vars(signals), shadow_nav=nav, shadow_drawdown=nav / float(peak) - 1)
     checkpoint, decision = journal.replay_locked(
         connection, observation, previous_id=parent,
         shadow=journal.ShadowContext(prior.session, opening, float(prior_peak)),
@@ -130,6 +143,8 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
         "target_core_exposure": decimal_text(decision.target),
         "bil_weight": decimal_text(1 - decision.target),
     }
+    if state is not None:
+        plan["measurement_state"] = state.model_dump(mode="json")
     if close.source == "historical":
         plan["source"] = close.source
         if close.action_account:

@@ -1806,3 +1806,19 @@ Require an exact match for each held ticker, issuer and signal mark.
 Use only the ranked population to choose the next leaders and price
 the previous leaders even if they fall out of the rankings. Missing
 leader marks or missing owned identity stop the measurement.
+
+### Native historical close in the offline journal
+
+Start a fresh rehearsal with `rc1_universe.warmup(..., native=True)`.
+The seed carries the warmup leaders and trailing SPY levels. Supply
+`rc1_signals.capture` output to `v3_shadow.replay` thereafter. Remain in
+that mode for the entire history. Retain prepared-input replays for
+comparison, and never mix the two modes. The native branch is confined
+to offline historical inputs.
+
+Use the previous plan digest to bind measurement state. After checking
+the opening, advance Wealth Core once. Compute Sentinel inputs from
+that result inside the projection transaction, then save the rolling
+state with the plan and the observation with its checkpoint. Reuse the
+frozen projection on a matching retry. A failed measurement cannot
+publish either a new controller checkpoint or a closing plan.
