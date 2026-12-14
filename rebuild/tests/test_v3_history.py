@@ -171,6 +171,8 @@ def test_merged_slots_require_account_quantities_and_recover_one_partial_exit(di
         day = date(2026, 7, 23)
         key, digest = third["request_id"], third["plan_digest"]
 
+        v3_history.stage(db, key, day, ())
+
         def run():
             return execution.run_simulated_open(dsn, day, v3_digest=digest)
 

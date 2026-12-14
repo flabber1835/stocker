@@ -1389,3 +1389,12 @@ Use only events effective at this opening. Freeze the affected identities
 with the orders, including an empty batch, and compare them with the
 following market before advancing. Recovery uses the frozen batch.
 This does not modify the approved shadow book or enable PAPER.
+
+### Settled cash acquisitions
+
+Stage opening actions for each historical order batch. After the fixture
+settles a cash acquisition, omit the terminated holding from both sales and
+exposure changes without requesting its former quote. Block any residual
+account position. A notice alone never erases an owned position. Settlement
+alone posts proceeds. The order planner cannot credit them again. Check
+the same terminated identities at the next close.
