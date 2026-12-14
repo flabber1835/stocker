@@ -1398,3 +1398,12 @@ exposure changes without requesting its former quote. Block any residual
 account position. A notice alone never erases an owned position. Settlement
 alone posts proceeds. The order planner cannot credit them again. Check
 the same terminated identities at the next close.
+
+### Core budget on historical exposure changes
+
+Preserve the allocations for continuing names. At a change of exposure,
+cap new historical slots in slot order using shadow NAV less the continuing
+value and preceding commitments. Apply Sentinel's fraction and the usual
+downward rounding to these amounts. Leave the defensive weight alone.
+An impossible continuing portfolio or an exhausted admission budget
+still blocks. Keep the original strict synthetic allocation checks.

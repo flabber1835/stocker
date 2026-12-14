@@ -18,7 +18,8 @@ def _positive(prices: dict, sid: str) -> Decimal:
 
 
 def transition(book: Book, nav: Decimal, exposure: Decimal, marks: dict[str, Decimal], *,
-               cash: Decimal, balances: dict[str, Decimal], quotes: dict[str, Decimal]) -> list[dict]:
+               cash: Decimal, balances: dict[str, Decimal], quotes: dict[str, Decimal],
+               cap_entries: bool = False) -> list[dict]:
     """Only for an exposure change. The caller supplies positive positions and posted cash."""
     owned = {h.security_id for h in book.holdings}
     entries = {e.security_id: e.intended for e in sorted(book.entries, key=lambda e: e.slot)}
@@ -34,6 +35,13 @@ def transition(book: Book, nav: Decimal, exposure: Decimal, marks: dict[str, Dec
             if not lot.exit_reason and exposure:
                 sid = lot.security_id
                 values[sid] = values.get(sid, 0) + lot.shares * _positive(marks, sid)
+        if cap_entries and exposure:
+            remaining = nav - sum(values.values())
+            for sid, limit in entries.items():
+                if remaining <= 0:
+                    raise PlanningRefused("V3_ALLOCATION_INVALID", "No Core budget remains for an admission")
+                entries[sid] = min(limit, remaining)
+                remaining -= entries[sid]
         close = MarkedClose({"buys": entries}, nav, dict(sorted(values.items())))
         allocation = close.allocation(exposure, include_entries=True)
         if Decimal(allocation["cash_weight"]) < 0:

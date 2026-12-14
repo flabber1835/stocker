@@ -64,3 +64,16 @@ def test_only_continuing_lots_count_and_sale_rounds_retained_shares_down():
 def test_ambiguous_or_incomplete_account_cannot_resize(changes):
     with pytest.raises(PlanningRefused):
         size(".55", 200, {"A": 8}, **changes)
+
+
+@pytest.mark.parametrize("exposure", ["1", "0.55"])
+def test_historical_resize_preserves_continuing_names_and_caps_new_admission(exposure):
+    # $980 continuing and a $50 nominal admission have to fit in $1,000.
+    orders = size(exposure, 1000, {}, marks={"A": D("122.5")}, cap_entries=True)
+    amounts = {leg["security_id"]: D(leg["notional"]) for leg in orders}
+    assert amounts["A"] == D(980) * D(exposure)
+    assert amounts["N"] == D(20) * D(exposure)
+    assert amounts.get("BIL", 0) == 1000 * (1 - D(exposure))
+    assert sum(amounts.values()) == 1000
+    with pytest.raises(PlanningRefused, match="budget"):
+        size(exposure, 1000, {}, marks={"A": D("126")}, cap_entries=True)
