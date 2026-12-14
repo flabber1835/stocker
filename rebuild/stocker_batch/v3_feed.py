@@ -14,6 +14,7 @@ from .alpaca_paper import parse_nonzero_uuid
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, DividendAmount, PlanningRefused, Session, session_input
 from .ranking import Name
+from .rc1_actions import fingerprint
 from .v3_actions import Action, CashDeal, Dividend, Split
 from .v3_distributions import Conversion
 
@@ -78,6 +79,7 @@ class Evidence:
     event: Action
     provider_id: UUID
     payable: date | None
+    acquisition: str | None = None
 
 
 def refuse() -> PlanningRefused:
@@ -146,7 +148,8 @@ def _merger(kind, row, session, listing, identifier, review):
     payable = session_input(row["payable_date"]) if row.get("payable_date") is not None else session
     if payable < session:
         raise refuse()
-    return Evidence(review.terms, identifier, payable)
+    digest = fingerprint(kind, row) if isinstance(review.terms, Conversion) else None
+    return Evidence(review.terms, identifier, payable, digest)
 
 
 def _check_name(row, session, processed, listings, by_symbol, pending):

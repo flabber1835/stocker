@@ -16,12 +16,14 @@ from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .planning import Contract, PlanningRefused, closing_calendar
 from .v3_allocation import BILL
+from .v3_distributions import Conversion
 
 
 class Settlement(Contract):
     postings: tuple[v3_posting.Posting, ...] = ()
     movements: tuple[v3_posting.Movement, ...] = ()
     split_changes: tuple[v3_feed.SplitChange, ...] = ()
+    reviews: tuple[v3_feed.ReviewedDeal, ...] = ()
 
 
 def _invalid():
@@ -66,7 +68,16 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
         replacements = {c.security_id: c for c in settlement.split_changes}
         entries = {e["security_id"] for e in plan["shadow_book"]["entries"]}
         prior_state = None
-        for sid, ticker in plan["action_tickers"].items():
+        continuing = plan["action_tickers"].copy()
+        for deal in settlement.reviews:
+            event = deal.terms
+            if (not isinstance(event, Conversion) or event.delivered not in continuing
+                    or event.security_id not in continuing or event.security_id not in review.listings
+                    or review.listings[event.security_id].asset_id in catalog.entries
+                    or continuing[event.security_id] in symbols):
+                raise _invalid()
+            del continuing[event.security_id]
+        for sid, ticker in continuing.items():
             listing = review.listings.get(sid)
             if not listing or listing.ticker != ticker:
                 raise _invalid()
@@ -92,10 +103,10 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
         actions = rc1_actions.capture(root, source, day, day)
         v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
                            movements=settlement.movements, split_changes=settlement.split_changes,
-                           distributions=review, expected_account=account)
+                           reviews=settlement.reviews, distributions=review, expected_account=account)
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
         opens = {}
-        for sid, ticker in (plan["action_tickers"] | {BILL: BILL}).items():
+        for sid, ticker in (continuing | {BILL: BILL}).items():
             quote = prices.equities[ticker]
             if not quote.raw_open or not quote.bars[-1] or not quote.bars[-1].volume:
                 raise _invalid()

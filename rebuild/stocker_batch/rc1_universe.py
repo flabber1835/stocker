@@ -54,6 +54,7 @@ class Series:
     bars: tuple[Observation | None, ...]
     permanent_id: UUID | None = None
     signal_scale: Decimal = Decimal(1)
+    acquisitions: tuple[tuple[date, str], ...] = ()
 
 
 def histories(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Series],

@@ -1997,6 +1997,22 @@ multiply incoming signals by the share ratio and carry the scale forward.
 An already adjusted pair must pass the existing price basis check without
 a second adjustment. Preserve past observations, peaks and entry signals.
 
+For a stock or mixed conversion into a funded existing holding, supply
+`settlement.reviews` (ReviewedDeal records) and confirmed movements.
+Require the source to have left the active directory, the original signal
+scale to match the frozen prior close before booking movements, and the target to have an uninterrupted
+listing. Only the exact reviewed acquisition can preserve the acquirer's
+own price history. A later conflicting record still stops the replay.
+Do not splice in the source's history or request a nonexistent source open.
+
+Follow the [terminal leadership rule](economic-audit-399-remediation.md).
+A departing leader earns its final contractual consideration per share,
+using the successor's current raw close and the source's prior signal
+scale. Use that mark once for yesterday's leaders. Never rank the retired
+name or use account lot rounding or actual cash payments in that return.
+Keep both ownership slots for breadth and mark only delivered shares and
+posted cash in the simulated account.
+
 ### Rehearse the account orders for a native projection
 
 Translate a verified native projection in the execution layer. Pin the

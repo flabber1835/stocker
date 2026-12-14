@@ -164,3 +164,53 @@ def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
     r.directory[sid] = current | {"session": str(r.day)}
     price_and_close()
     assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
+
+
+def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(rehearsal):
+    r = rehearsal
+    r.next()
+    prior = r.plan["measurement_state"]
+    source, target = sorted(r.directory.keys() & prior["prices"].keys())[:2]
+    old, new = r.directory[source], r.directory[target]
+    entries = r.catalog.entries.copy()
+    del entries[UUID(source)]
+    r.catalog = r.catalogs[r.day] = replace(r.catalog, entries=entries)
+    del r.prices.equities[old["ticker"]]
+    row = dict(id=ID, effective_date=str(r.day), process_date=str(r.day),
+               acquiree_symbol=old["ticker"], acquiree_cusip=old["cusip"], acquiree_rate=D(1),
+               acquirer_symbol=new["ticker"], acquirer_cusip=new["cusip"], acquirer_rate=D(1), cash_rate=D(2))
+    r.actions = {"stock_and_cash_mergers": [row]}
+    terms = dict(kind="conversion", security_id=source, delivered=target, ratio="1",
+                 issuer_id=new["issuer_id"], source_scale="1", cash_per_share="2", residual_price="400")
+    deal = dict(effective=str(r.day), reference="reviewed terms", successor=new, terms=terms)
+    move = dict(account=str(r.account), security_id=source, session=str(r.day), action_id=ID,
+                before="15.625", after="0", status="confirmed",
+                delivery=dict(security_id=target, before="15.625", shares="15", after="30.625"))
+    assert r.run()["status"] == "blocked"
+    wrong = deal | {"terms": terms | {"source_scale": "2"}}
+    assert r.run(settlement=dict(reviews=[wrong], movements=[move]))["status"] == "blocked"
+    assert dict(r.db.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE security_id IN (%s,%s)",
+                             (source, target))) == {source: D("15.625"), target: D("15.625")}
+    r.review["settlement"] = dict(reviews=[deal], movements=[move])
+    assert r.close() == "1"
+    state = r.plan["measurement_state"]
+    assert source not in state["prices"] and source not in r.plan["action_tickers"]
+    # One of 25 departing leaders earned $2 plus one $400 share, independent of account rounding.
+    assert state["levels"][-1] == pytest.approx(prior["levels"][-1] * (1 + 2 / 400 / 25))
+    assert sum(h["security_id"] == target for h in r.plan["shadow_book"]["holdings"]) == 2
+    assert r.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s",
+                        (target,)).fetchone() == (D("30.625"),)
+    assert r.cash() == 0
+    overlap = r.actions
+    r.next()
+    r.actions = overlap
+    payment = dict(account=str(r.account), session=str(r.day), action_id=ID, activity_id="merged",
+                   security_id=source, amount="281.25", balance="281.25", status="posted")
+    r.review["settlement"] = dict(postings=[payment])
+    assert r.close() == "1"
+    assert r.plan["measurement_state"]["levels"][-1] == state["levels"][-1]
+    assert r.cash() == D("281.25")
+    assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
+    r.next()
+    r.actions = {"stock_and_cash_mergers": [row | {"cash_rate": D(3)}]}
+    assert r.run()["reason"] == "RC1_PRIOR_ACTION_CONFLICT"

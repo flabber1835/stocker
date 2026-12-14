@@ -92,6 +92,11 @@ def _encode(value):
     raise _invalid()
 
 
+def fingerprint(kind, row):
+    payload = json.dumps((kind, row), sort_keys=True, default=_encode).encode()
+    return sha256(payload).hexdigest()
+
+
 def _decode(obj):
     return Decimal(obj["$amount"]) if obj.keys() == {"$amount"} else obj
 

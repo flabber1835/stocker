@@ -172,7 +172,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
-        plan = v3_cycle.approved(connection, session, key, digest)
+        scales = {r.terms.security_id: r.terms.source_scale for r in reviews if isinstance(r.terms, Conversion)}
+        plan = v3_cycle.approved(connection, session, key, digest, source_scales=scales)
         account = plan.get("action_account")
         if not account or (expected_account is not None and str(expected_account) != account):
             raise _invalid()
@@ -291,7 +292,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
         records = [e.model_dump(mode="json") for e in events]
         request["events"] = records
         request["terms"] = [dict(action=str(i.provider_id), payable=str(i.payable) if i.payable else None,
-                                 event=i.event.model_dump(mode="json")) for i in items]
+                                 event=i.event.model_dump(mode="json"), acquisition=i.acquisition) for i in items]
         connection.execute("""
             INSERT INTO stocker_sim.opening_actions (plan_request_id, session, events, evidence)
             VALUES (%s,%s,%s,%s)

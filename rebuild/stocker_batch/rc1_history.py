@@ -9,6 +9,7 @@ from .planning import PlanningRefused, session_input
 from .figi import Identity
 from .figi_cache import Catalog
 from .ranking_window import Observation
+from .rc1_actions import fingerprint
 from .rc1_universe import Series, observed_series
 
 TOLERANCE = 0.0005
@@ -27,6 +28,7 @@ PARTICIPANTS = {
 class Boundary:
     session: date
     ratio: float | None = None
+    acquisition: str | None = None
 
 
 def _invalid():
@@ -72,7 +74,11 @@ def action_index(groups: dict[str, list[dict]]) -> dict[str, tuple[Boundary, ...
             symbols = set(values)
             change = _boundary(kind, row, symbols)
             for symbol in symbols:
-                by_symbol[symbol].add(change)
+                event = change
+                if (kind in ("stock_mergers", "stock_and_cash_mergers") and row.get("id")
+                        and symbol == row["acquirer_symbol"] and symbol != row["acquiree_symbol"]):
+                    event = replace(change, acquisition=fingerprint(kind, row))
+                by_symbol[symbol].add(event)
     return {key: tuple(sorted(items, key=lambda b: (b.session, b.ratio or 0)))
             for key, items in by_symbol.items()}
 
