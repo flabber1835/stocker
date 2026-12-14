@@ -1,0 +1,136 @@
+"""Freeze a dated action observation and reconcile simulated broker postings."""
+
+from datetime import date
+from decimal import Decimal, localcontext
+from typing import Literal
+from uuid import UUID
+
+from psycopg.types.json import Jsonb
+
+from . import postgres, sentinel_checkpoints, v3_cycle, v3_feed, v3_history, v3_open
+from .planning import Contract, PlanningRefused, Session
+from .ranking import Name
+from .v3_allocation import BILL
+from .v3_entries import Amount
+from .wealth_v3 import Book
+
+
+class Posting(Contract):
+    status: Literal["posted"]
+    activity_id: Name
+    action_id: UUID
+    account: UUID
+    security_id: Name
+    session: Session
+    amount: Amount
+    balance: Amount
+
+
+def _invalid():
+    return PlanningRefused("RC1_ACTION_MISMATCH", "Confirm the prepared actions and posted cash")
+
+
+def _credit(connection, account, session, posting):
+    if (posting.session != session or str(posting.account) != account or not posting.activity_id.strip()
+            or posting.activity_id != posting.activity_id.strip()
+            or connection.execute("SELECT 1 FROM stocker_sim.claims WHERE activity_id=%s",
+                                  (posting.activity_id,)).fetchone()):
+        raise _invalid()
+    updated = connection.execute("""
+        UPDATE stocker_sim.claims SET activity_id=%s WHERE action_id=%s AND security_id=%s
+        AND payable<=%s AND amount=%s AND activity_id IS NULL
+    """, (posting.activity_id, posting.action_id, posting.security_id, session, posting.amount))
+    if updated.rowcount != 1 or connection.execute("""
+        UPDATE stocker_sim.cash SET balance=%s WHERE account AND balance + %s = %s
+    """, (posting.balance, posting.amount, posting.balance)).rowcount != 1:
+        raise _invalid()
+
+
+def _saved(connection, key):
+    return connection.execute("""
+        SELECT session, events, evidence FROM stocker_sim.opening_actions WHERE plan_request_id=%s
+    """, (key,)).fetchone()
+
+
+def require_prepared(connection, key, plan, events=None):
+    saved = _saved(connection, key)
+    if not saved or not saved[2] or saved[0].isoformat() != plan["target_session"]:
+        raise _invalid()
+    if (saved[2].get("account") != plan["action_account"] or saved[2].get("events") != saved[1]
+            or events is not None and saved[1] != [e.model_dump(mode="json") for e in events]):
+        raise _invalid()
+
+
+def _apply(connection, item, balance):
+    if balance:
+        with localcontext() as ctx:
+            ctx.prec = 64
+            amount = item.event.per_share * balance
+        connection.execute("""
+            INSERT INTO stocker_sim.claims (action_id, security_id, amount, payable)
+            VALUES (%s,%s,%s,%s)
+        """, (item.provider_id, item.event.security_id, amount, item.payable))
+
+
+def prepare(connection, market, session: date, key: str, digest: str,
+            listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = ()):
+    """Return the exact stock events to include in the next historical close."""
+    with postgres.read_committed_transaction(connection):
+        sentinel_checkpoints.lock_offline(connection)
+        plan = v3_cycle.approved(connection, session, key, digest)
+        account = plan.get("action_account")
+        if not account:
+            raise _invalid()
+        request = dict(account=account, digest=digest,
+                       listings={sid: r.model_dump(mode="json") for sid, r in listings.items()},
+                       postings=[p.model_dump(mode="json") for p in postings])
+        saved = _saved(connection, key)
+        if saved:
+            if not saved[2] or any(saved[2].get(k) != v for k, v in request.items()):
+                raise _invalid()
+            if saved[0] != session or saved[2].get("events") != saved[1]:
+                raise _invalid()
+            return v3_history._ACTIONS.validate_python(saved[1])
+
+        book = Book.model_validate(plan["shadow_book"])
+        balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares>0"))
+        scope = {v.security_id for v in (*book.holdings, *book.entries)}
+        if "action_parent" in plan:
+            prior = _saved(connection, plan["action_parent"])
+            if not prior or prior[0] != book.session or not prior[2] or prior[2].get("account") != account:
+                raise _invalid()
+            previous = prior[2]["listings"]
+            for sid in listings.keys() & previous.keys():
+                if previous[sid] | {"session": str(session)} != request["listings"][sid]:
+                    raise _invalid()
+        held = {lot.security_id for lot in book.holdings}
+        funded = held - {e["security_id"] for e in plan.get("deferred", [])}
+        if not v3_open.previous_target(connection, plan):
+            funded.clear()
+        if balances.keys() - {BILL} != funded:
+            raise _invalid()
+        if BILL in balances:
+            scope.add(BILL)
+        if (scope != listings.keys() or balances.keys() - scope
+                or BILL in listings and listings[BILL].ticker != BILL):
+            raise _invalid()
+        for lot in (*book.holdings, *book.entries):
+            listing = listings[lot.security_id]
+            if (listing.issuer_id != lot.issuer_id or listing.ticker != plan["action_tickers"][lot.security_id]
+                    or lot.security_id == BILL):
+                raise _invalid()
+        items = v3_feed.observe(market, session, listings)
+        for item in items:
+            _apply(connection, item, balances.get(item.event.security_id))
+        for posting in postings:
+            _credit(connection, account, session, posting)
+        events = tuple(i.event for i in items if i.event.security_id != BILL)
+        records = [e.model_dump(mode="json") for e in events]
+        request["events"] = records
+        request["terms"] = [dict(action=str(i.provider_id), payable=str(i.payable),
+                                 event=i.event.model_dump(mode="json")) for i in items]
+        connection.execute("""
+            INSERT INTO stocker_sim.opening_actions (plan_request_id, session, events, evidence)
+            VALUES (%s,%s,%s,%s)
+        """, (key, session, Jsonb(records), Jsonb(request)))
+        return events

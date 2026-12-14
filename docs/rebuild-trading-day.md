@@ -1489,3 +1489,26 @@ positive rate and valid payable date. Block multiple components, foreign,
 special, stock or due-bill terms pending review. Keep model claims separate
 from the account. Neither this evidence nor a scheduled pay date can
 increase the account's spendable cash.
+
+### Post an RC1 simulator entitlement once
+
+Opt in with a nonzero fixture UUID in the historical V3 close field
+`action_account`. Carry the same binding through every close. Before each
+opening, including a quiet one, call `v3_posting.prepare` with the approved
+projection, the reviewed directory and any new confirmed credits. Require
+coverage for holdings, pending choices and any owned BIL. Check the
+prior closing ticker, issuer, continuity of retained listings and the
+expected funded securities before consulting the provider. Keep BIL out of
+the stock strategy. Bind the directory and normalized actions to the
+opening. Reuse a matching preparation under the account lock without
+downloading data or applying credits again. Compare the following close's
+events with the exact prepared stock events.
+
+Determine account entitlements using the positive shares held immediately
+before the opening, independently of the shadow quantities. Retain claims
+after sale. Only a simulated broker posting for the bound account, activity
+ID, action ID, security and session can release a claim. Require an exact
+positive amount and a matching new balance. Unexplained rounding or
+withholding needs review. Never spend a claim merely because it is due.
+A new posting after preparation waits for the next observation. All updates
+commit together in the offline journal. No broker write or timer is added.

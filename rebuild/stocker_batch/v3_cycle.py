@@ -4,6 +4,7 @@ import json
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field, model_validator
 
@@ -17,11 +18,14 @@ VERSION = "v3-cycle-1"
 
 class Close(Contract):
     source: Literal["synthetic", "historical"]
+    action_account: UUID | None = None
     market: wealth_v3.Market
     signals: sentinel_planning.DatedSignals
 
     @model_validator(mode="after")
     def check_session(self):
+        if self.action_account is not None and (not self.action_account.int or self.source != "historical"):
+            raise ValueError("An action account requires a historical fixture")
         if self.market.session != self.signals.session or self.market.miss is not None:
             raise ValueError("Expected same-session measurements without a modeled fault")
         return self
@@ -78,6 +82,8 @@ def project(connection, raw: bytes) -> dict:
             close = Continuation.model_validate_json(content)
             session = close.market.session
             plan = approved(connection, session, close.prior_request_id, close.prior_digest)
+            if plan.get("action_account") != (str(close.action_account) if close.action_account else None):
+                raise PlanningRefused("RC1_ACCOUNT_CHANGED", "Keep the original action account")
             if close.source != plan.get("source", "synthetic"):
                 raise PlanningRefused("V3_SOURCE_MISMATCH", "Keep the source of the original V3 book")
             book, deferred = v3_open.require_opening(
@@ -125,6 +131,16 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
     }
     if close.source == "historical":
         plan["source"] = close.source
+        if close.action_account:
+            plan["action_account"] = str(close.action_account)
+            if isinstance(close, Continuation):
+                plan["action_parent"] = close.prior_request_id
+            if any(lot.security_id not in close.market.securities for lot in (*day.book.holdings, *day.book.entries)):
+                raise PlanningRefused("RC1_ACTION_MISMATCH", "Missing closing listing")
+            plan["action_tickers"] = {
+                lot.security_id: close.market.securities[lot.security_id].ticker
+                for lot in (*day.book.holdings, *day.book.entries)
+            }
         if deferred:
             plan["deferred"] = deferred
     return sentinel_planning.save_projection(connection, key, plan, frozen, opening, version=VERSION)

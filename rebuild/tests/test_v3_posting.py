@@ -1,0 +1,136 @@
+from datetime import date
+from decimal import Decimal as D
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from stocker_batch import execution, v3_cycle, v3_posting
+from stocker_batch.planning import PlanningRefused
+from test_v3_feed import CASH, ID, feed, listing
+from test_v3_history import formation, initialize, mark
+from v3_cycle_case import encode, signals
+
+ACCOUNT = str(UUID(int=1000))
+
+
+class Cycle:
+    def __init__(self, db, dsn):
+        self.db, self.dsn = db, dsn
+        initialize(db)
+        data = formation() | {"action_account": ACCOUNT}
+        self.securities = data["market"]["securities"]
+        db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (50000)")
+        db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,100)", [(n,) for n in self.securities])
+        self.result = v3_cycle.project(db, encode(data))
+        mark(db, self.result)
+
+    @property
+    def day(self):
+        return date.fromisoformat(self.result["plan"]["target_session"])
+
+    def directory(self):
+        return {sid: listing(self.day, ticker=sid, issuer_id=self.securities[sid]["issuer_id"],
+                             asset_id=UUID(int=int(sid[1:])+1), cusip=sid.zfill(9))
+                for sid in self.result["plan"]["action_tickers"]}
+
+    def stage(self, market, receipts=(), directory=None):
+        return v3_posting.prepare(self.db, market, self.day, self.result["request_id"], self.result["plan_digest"],
+                                  self.directory() if directory is None else directory, receipts)
+
+    def open(self):
+        return execution.run_simulated_open(self.dsn, self.day, v3_digest=self.result["plan_digest"])
+
+    def advance(self, events=()):
+        inputs = dict(session=str(self.day), securities=self.securities,
+                      signals={s: "100" for s in self.securities}, events=[e.model_dump(mode="json") for e in events],
+                      quotes={s: dict(raw_open="100", signal_open="100") for s in self.securities})
+        self.result = v3_cycle.project(self.db, encode(dict(
+            source="historical", action_account=ACCOUNT, prior_request_id=self.result["request_id"],
+            prior_digest=self.result["plan_digest"], market=inputs, signals=signals(self.day))))
+
+    def cash(self):
+        return self.db.execute("SELECT balance FROM stocker_sim.cash").fetchone()[0]
+
+
+@pytest.fixture
+def cycle(disposable_database):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        c = Cycle(db, disposable_database)
+        assert c.open()["reason"] == "RC1_ACTION_MISMATCH"
+        assert not c.stage(feed())
+        assert len(c.open()["orders"]) == 20
+        c.advance()
+        assert c.cash() == 0
+        yield c
+
+
+def test_claim_uses_account_shares_requires_exact_posting_and_survives_restart(cycle):
+    c = cycle
+    sid = next(iter(c.directory()))
+    assert c.day == date(2026, 7, 22)
+    data = dict(CASH, symbol=sid, cusip=c.directory()[sid].cusip, ex_date=str(c.day),
+                payable_date="2026-07-23", process_date="2026-07-23")
+    market = feed(cash_dividends=[data])
+    events = c.stage(market)
+    assert c.stage(market) == events and market._get_json.call_count == 1
+    assert c.cash() == 0 and c.open()["status"] == "no_trade"
+    with pytest.raises(PlanningRefused, match="prepared"):
+        c.advance()
+    c.advance(events)
+    assert c.open()["reason"] == "RC1_ACTION_MISMATCH"
+    assert D(c.result["plan"]["shadow_book"]["claims"][0]["amount"]) != D("14.25")
+    assert c.db.execute("SELECT amount FROM stocker_sim.claims").fetchall() == [(D("14.25"),)]
+    c.stage(feed())
+    assert c.open()["status"] == "no_trade" and c.cash() == 0
+    c.advance()
+    posted = dict(account=ACCOUNT, action_id=ID, activity_id="one", security_id=sid, session=str(c.day),
+                  amount="14.25", balance="14.25", status="posted")
+    for change in (dict(balance="14"), dict(account=str(UUID(int=77))), dict(amount="11"), dict(security_id="OTHER"),
+                   dict(action_id=str(UUID(int=65))), dict(session="2026-07-28")):
+        with pytest.raises(PlanningRefused):
+            c.stage(feed(), (v3_posting.Posting(**(posted | change)),))
+        assert c.cash() == 0
+    receipt = v3_posting.Posting(**posted)
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(), (receipt, receipt))
+    assert c.cash() == 0
+    market = feed()
+    for _ in range(2):
+        c.stage(market, (receipt,))
+        assert c.cash() == D("14.25")
+    assert market._get_json.call_count == 1
+    c.open()
+    c.advance()
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(), (receipt.model_copy(update={"session": c.day, "activity_id": "another"}),))
+    assert c.cash() == D("14.25")
+
+
+def test_directory_must_cover_plan_without_ticker_substitution(cycle):
+    c = cycle
+    scope = c.directory()
+    sid = next(iter(scope))
+    market = feed()
+    for wrong in ({}, scope | {sid: scope[sid].model_copy(update={"ticker": "WRONG"})}):
+        with pytest.raises(PlanningRefused):
+            c.stage(market, directory=wrong)
+    market._get_json.assert_not_called()
+    c.stage(market)
+    with pytest.raises(PlanningRefused):
+        c.stage(market, directory=scope | {sid: scope[sid].model_copy(update={"asset_id": UUID(int=88)})})
+    assert market._get_json.call_count == 1
+
+
+def test_prior_identity_or_missing_holding_cannot_silently_drop_a_claim(cycle):
+    c = cycle
+    rows = c.directory()
+    sid = next(iter(rows))
+    market = feed()
+    rows[sid] = rows[sid].model_copy(update={"cusip": "987654321"})
+    with pytest.raises(PlanningRefused):
+        c.stage(market, directory=rows)
+    c.db.execute("UPDATE stocker_sim.positions SET shares=0 WHERE security_id=%s", (sid,))
+    with pytest.raises(PlanningRefused):
+        c.stage(market)
+    market._get_json.assert_not_called()
