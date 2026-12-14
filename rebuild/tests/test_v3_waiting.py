@@ -7,7 +7,7 @@ import pytest
 
 from stocker_batch import execution, v3_actions, v3_cycle, v3_history
 from stocker_batch.planning import PlanningRefused
-from test_v3_history import formation, initialize
+from test_v3_history import formation, initialize, mark
 from v3_cycle_case import encode, signals
 
 
@@ -24,6 +24,7 @@ def test_late_credit_waits_for_next_open_and_original_choice(disposable_database
 
         def morning(prior, events=()):
             day = date.fromisoformat(prior["plan"]["target_session"])
+            mark(db, prior)
             v3_history.stage(db, prior["request_id"], day, events)
             return execution.run_simulated_open(dsn, day, v3_digest=prior["plan_digest"])
 

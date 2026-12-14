@@ -7,7 +7,6 @@ from . import disputes, execution, sentinel_checkpoints as journal
 from .planning import PlanningRefused, decimal_text
 from .wealth_v3 import Book
 from .v3_allocation import BILL
-from .v3_entries import Entry
 
 
 def previous_target(connection, plan: dict) -> Decimal:
@@ -23,10 +22,10 @@ def previous_target(connection, plan: dict) -> Decimal:
     return journal._restore(*row[:4]).decision.target
 
 
-def dollars(entry: Entry, exposure: Decimal) -> str:
+def dollars(amount: Decimal, exposure: Decimal) -> str:
     with localcontext() as ctx:
         ctx.prec = 64
-        amount = (entry.intended * exposure).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        amount = (amount * exposure).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
     if amount <= 0:
         raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "The admission is below one cent")
     return decimal_text(amount)
@@ -59,7 +58,7 @@ def instructions(connection, key: str, plan: dict) -> tuple[Book, dict | None]:
         order["exits"][symbol] = decimal_text(row[0])
     elif book.entries:
         entry, = book.entries
-        order["buys"][entry.security_id] = dollars(entry, exposure)
+        order["buys"][entry.security_id] = dollars(entry.intended, exposure)
     return book, order
 
 

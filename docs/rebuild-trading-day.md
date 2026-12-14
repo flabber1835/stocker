@@ -1424,3 +1424,19 @@ of the same opening cannot spend later credits. Drop a deferral on exit
 or termination without selling an unowned position. A resize supersedes
 deferred limits and uses the currently owned shadow slots. Refuse
 ambiguous identities or an unexpected existing account position.
+
+### Historical entries sized from account equity
+
+For a fresh purchase at unchanged positive exposure, use the prior
+simulated account's closing equity divided by the 20 Core slots, times
+the approved exposure. Floor to cents, then apply the posted-cash test.
+This replaces the historical shadow-dollar limit. The historical fixture
+must supply a positive account mark for this exact plan and preceding
+close. Its equity includes valued claims and defensive assets. Only
+posted funds and confirmed sales can pay for purchases.
+
+Never infer account equity from the model or substitute morning prices.
+A missing or mismatched mark blocks before orders. Save the resulting
+limits in the existing batch so a restart never resizes a choice. Retain
+deferred limits, the dedicated resize calculation and the independent
+shadow and synthetic contracts. No PAPER or live account is a mark source.

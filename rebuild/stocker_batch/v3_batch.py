@@ -134,11 +134,15 @@ def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str],
     ]
     orders.extend(retry)
     exposure = Decimal(plan["target_core_exposure"])
+    limit = None
+    if book.entries and plan.get("source") == "historical":
+        limit = v3_history.slot_limit(connection, key, book.session)
     for entry in sorted(book.entries, key=lambda e: e.slot):
         slots[entry.security_id] = entry.slot
         if entry.security_id in balances:
             raise PlanningRefused("V3_POSITION_EXISTS", "The new security is already held")
-        orders.append({"security_id": entry.security_id, "notional": v3_open.dollars(entry, exposure)})
+        amount = entry.intended if limit is None else limit
+        orders.append({"security_id": entry.security_id, "notional": v3_open.dollars(amount, exposure)})
     if plan.get("source") == "historical":
         quotes = dict(connection.execute(
             "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)",
