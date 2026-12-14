@@ -122,6 +122,48 @@ def test_directory_must_cover_plan_without_ticker_substitution(cycle):
     assert market._get_json.call_count == 1
 
 
+@pytest.mark.parametrize("gross, paid", [("6.86624553688", "6.87"), ("13.392532868385", "13.39")])
+def test_dividend_rounds_once_on_the_account_total_and_pins_actual_cash(cycle, gross, paid):
+    c = cycle
+    sid, item = next(iter(c.directory().items()))
+    row = dict(CASH, symbol=sid, cusip=item.cusip, ex_date=str(c.day), rate=D(gross) / 25,
+               payable_date="2026-07-23", process_date="2026-07-23")
+    events = c.stage(feed(cash_dividends=[row]))
+    assert c.open()["status"] == "no_trade" and c.cash() == 0
+    c.advance(events)
+    receipt = v3_posting.Posting(status="posted", account=ACCOUNT, action_id=ID, activity_id="div",
+                                 security_id=sid, session=str(c.day), amount=paid, balance=paid)
+    for delta in ("-0.01", "0.01", "-0.001", "0.001"):
+        wrong = D(paid) + D(delta)
+        with pytest.raises(PlanningRefused):
+            c.stage(feed(), (receipt.model_copy(update=dict(amount=wrong, balance=wrong)),))
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(), (receipt.model_copy(update={"balance": D(gross)}),))
+    assert c.cash() == 0
+    market = feed()
+    for _ in range(2):
+        c.stage(market, (receipt,))
+        assert c.cash() == D(paid)
+    assert market._get_json.call_count == 1
+    assert c.db.execute("SELECT amount, activity_id FROM stocker_sim.claims").fetchall() == [(D(gross), "div")]
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(), (receipt.model_copy(update=dict(amount=D(gross), balance=D(gross))),))
+
+
+def test_half_cent_tie_has_no_unique_rounded_payment(cycle):
+    c = cycle
+    sid, item = next(iter(c.directory().items()))
+    row = dict(CASH, symbol=sid, cusip=item.cusip, ex_date=str(c.day), rate=D(".1002"),
+               payable_date=str(c.day), process_date=str(c.day))
+    for amount in ("2.50", "2.51"):
+        receipt = v3_posting.Posting(status="posted", account=ACCOUNT, action_id=ID, activity_id="tie",
+                                     security_id=sid, session=str(c.day), amount=amount, balance=amount)
+        with pytest.raises(PlanningRefused):
+            c.stage(feed(cash_dividends=[row]), (receipt,))
+    assert c.cash() == 0
+    assert not c.db.execute("SELECT * FROM stocker_sim.claims").fetchall()
+
+
 def test_prior_identity_or_missing_holding_cannot_silently_drop_a_claim(cycle):
     c = cycle
     rows = c.directory()

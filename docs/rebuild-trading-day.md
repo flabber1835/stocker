@@ -1507,11 +1507,23 @@ events with the exact prepared stock events.
 Determine account entitlements using the positive shares held immediately
 before the opening, independently of the shadow quantities. Retain claims
 after sale. Only a simulated broker posting for the bound account, activity
-ID, action ID, security and session can release a claim. Require an exact
-positive amount and a matching new balance. Unexplained rounding or
-withholding needs review. Never spend a claim merely because it is due.
+ID, action ID, security and session can release a claim. Require a positive
+amount and the exact new balance. Never spend a claim merely because it is due.
 A new posting after preparation waits for the next observation. All updates
 commit together in the offline journal. No broker write or timer is added.
+
+Keep the exact gross entitlement and the actual posting separately. Accept
+the exact simulator amount or, for an identified ordinary USD dividend,
+the unique nearest cent to the aggregate account entitlement. Reject a
+rounded half-cent tie, a zero credit or an unexplained deduction. Keep
+older untyped claims and all merger proceeds exact. The dividend rule
+cannot establish cash in lieu or an issuer's allocation convention.
+
+[Alpaca's fractional trading guide](https://docs.alpaca.markets/us/docs/fractional-trading)
+describes nearest-cent dividends. Its [PAPER rules](https://docs.alpaca.markets/us/docs/paper-trading)
+exclude dividend simulation. Use the rule for offline fixtures only.
+Leave unposted cash out of the broker balance and keep the independent
+PAPER statement check exact.
 
 ### Confirm an RC1 simulator split
 

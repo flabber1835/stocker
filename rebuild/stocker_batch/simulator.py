@@ -60,6 +60,9 @@ def initialize(connection) -> None:
         )
     """)
     connection.execute("""
+        ALTER TABLE stocker_sim.claims ADD COLUMN IF NOT EXISTS ordinary_dividend boolean NOT NULL DEFAULT false
+    """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS stocker_sim.opening_lots (
             plan_request_id text NOT NULL,
             security_id text NOT NULL,

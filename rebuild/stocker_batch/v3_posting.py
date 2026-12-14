@@ -57,9 +57,11 @@ def _credit(connection, account, session, posting):
                                   (posting.activity_id,)).fetchone()):
         raise _invalid()
     updated = connection.execute("""
-        UPDATE stocker_sim.claims SET activity_id=%s WHERE action_id=%s AND security_id=%s
-        AND payable<=%s AND amount=%s AND activity_id IS NULL
-    """, (posting.activity_id, posting.action_id, posting.security_id, session, posting.amount))
+        UPDATE stocker_sim.claims SET activity_id=%s
+        FROM (VALUES (%s::numeric)) AS credit(paid)
+        WHERE action_id=%s AND security_id=%s AND payable<=%s AND activity_id IS NULL
+        AND (amount=paid OR (ordinary_dividend AND paid=round(amount, 2) AND abs(amount-paid)<0.005))
+    """, (posting.activity_id, posting.amount, posting.action_id, posting.security_id, session))
     if updated.rowcount != 1 or connection.execute("""
         UPDATE stocker_sim.cash SET balance=%s WHERE account AND balance + %s = %s
     """, (posting.balance, posting.amount, posting.balance)).rowcount != 1:
@@ -136,9 +138,9 @@ def _claim(connection, item, balance, residual):
         if not amount:
             return
         connection.execute("""
-            INSERT INTO stocker_sim.claims (action_id, security_id, amount, payable)
-            VALUES (%s,%s,%s,%s)
-        """, (item.provider_id, item.event.security_id, amount, item.payable))
+            INSERT INTO stocker_sim.claims (action_id, security_id, amount, payable, ordinary_dividend)
+            VALUES (%s,%s,%s,%s,%s)
+        """, (item.provider_id, item.event.security_id, amount, item.payable, isinstance(item.event, Dividend)))
 
 
 def _reserve(connection, identifier, key):
