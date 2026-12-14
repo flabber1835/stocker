@@ -66,6 +66,38 @@ def read(db, session: date) -> Catalog | None:
     return Catalog(session, entries) if entries else None
 
 
+def confirm_extensions(db, catalog: Catalog, first_dates: dict[UUID, date]) -> None:
+    """Compare only the part before each listing's observed continuous history."""
+    claims = []
+    for key, first in first_dates.items():
+        item = catalog.entries[key]
+        since = item.since or catalog.session
+        if first < since:
+            claims.append(item.asset.model_dump(mode="json") | {"first_day": str(first), "until": str(since)})
+    if not claims:
+        return
+    conflict = db.execute("""
+        WITH claims AS MATERIALIZED (
+            SELECT * FROM jsonb_to_recordset(%s)
+                AS c(asset_id uuid, ticker text, exchange text, first_day date, until date)
+        )
+        SELECT i.session
+        FROM stocker_rebuild.figi_inventory i
+        WHERE i.session >= (SELECT min(first_day) FROM claims)
+          AND i.session < (SELECT max(until) FROM claims)
+          AND EXISTS (
+              SELECT asset_id, ticker, exchange FROM claims
+              WHERE first_day <= i.session AND i.session < until
+              EXCEPT
+              SELECT asset_id, ticker, exchange FROM jsonb_to_recordset(i.listings)
+                  AS r(asset_id uuid, ticker text, exchange text)
+          )
+        LIMIT 1
+    """, (Jsonb(claims),)).fetchone()
+    if conflict:
+        raise PlanningRefused("RC1_LISTING_CONFLICT", "Reviewed interval conflicts with a saved inventory")
+
+
 def _start(db, session, assets, latest):
     previous = read(db, latest).entries if latest else {}
     contiguous = bool(previous) and (

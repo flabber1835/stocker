@@ -2044,3 +2044,15 @@ mechanics independently of Sentinel's decisions.
 Also check a formation balance that cannot be divided evenly into twenty
 cent-denominated orders. The unallocated cents must remain as cash in
 both journals after recovery.
+
+### Conflicting listing evidence at the RC1 origin
+
+An outside interval can supply dates before the first inventory or cover
+a missing observation. It cannot override a recorded disappearance,
+ticker reuse, rename or exchange change. At the first close, compare
+extensions of the known interval with the frozen inventories in that
+range. A stored inventory day must contain the exact UUID, symbol and
+exchange. A date with no inventory is distinct from a missing listing
+in an inventory. Reject contradictions before any price or action
+request. Do this once for the initial capture. A retry reuses its pinned
+result, and the ordinary daily roll still uses observed continuity.
