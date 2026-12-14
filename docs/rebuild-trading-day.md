@@ -1867,3 +1867,19 @@ Keep identity decisions separate from the ticker observations.
 Save each verified batch independently under the private capture directory.
 Bind its dates, symbols, feed version and content digest. Resume at the
 first absent batch. An incomplete run cannot return a full capture.
+
+### Rolling a classified RC1 price panel
+
+Start from observed listing intervals or a separately reviewed historical
+interval bound to the exact asset, symbol, exchange and opening snapshot
+date. A first observation today never certifies a ticker's earlier history.
+Build the native 300-session origin and keep that same panel for the
+following close. Append one session at a time. Cut continuity at identity
+changes, listing gaps or action boundaries. Do not manufacture a missing
+held price. Reuse ranking prices when constructing Sentinel inputs.
+
+A current total-return SPY series can retroactively change yesterday's
+level on the ex-date. Request the previous and current marks together
+and chain their return to the saved level. Never mix two adjustment
+bases when computing the overnight change. Stop a held position's
+continuation on an unexplained price break or an unreviewed split.
