@@ -2018,3 +2018,15 @@ by default and do not qualify the host for unattended execution. Verify a
 persistent user manager, durable storage, clock, restart and missed-run
 behavior on the proposed host before scheduling. Keep the existing PAPER
 timers off for RC1.
+
+### Late price history corrections
+
+Compare the economic dates returned in today's action capture with the
+retained price interval, even if the processing date is in the future.
+A previously effective structural break with usable bars on or before it
+makes the old history unsafe. Block the new publication for review. Never
+revise an earlier decision in place. Ignore a break already cut from the
+series. For a reported historical split, check only the adjacent pair on
+the ex-date against its ratio. A missing or incompatible pair cannot
+justify keeping the pre-split data. Cash dividends keep their separate
+distribution review.

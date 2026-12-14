@@ -86,3 +86,42 @@ def test_action_during_missing_bar_cuts_history_and_next_day_cannot_reuse_it():
         dict(source_symbol="A0", new_symbol="RT", ex_date=str(current.session))]}
     panel = rc1_panel.assemble(current, today, actions, previous=prior)
     assert not any(panel.series[key].bars)
+
+
+def test_late_stock_dividend_blocks_reuse_only_when_prices_cross_the_ex_date():
+    catalog, prices, verified = start()
+    prior = rc1_panel.assemble(catalog, prices, {}, verified=verified)
+    current, today = following(prior)
+    event = dict(symbol="A0", ex_date="2026-12-01", process_date="2026-12-22", rate="1.05")
+    actions = {"stock_dividends": [event]}
+    with pytest.raises(PlanningRefused) as late:
+        rc1_panel.assemble(current, today, actions, previous=prior)
+    assert late.value.reason == "RC1_PRIOR_ACTION_CONFLICT"
+    screened = rc1_panel.assemble(catalog, prices, actions, verified=verified)
+    updated = rc1_panel.assemble(current, today, actions, previous=screened)
+    row = updated.series[UUID(int=1)]
+    assert str(row.valid_from) == "2026-12-02"
+    assert row.bars[-1] and all(not b or b.session >= row.valid_from for b in row.bars)
+    assert rc1_panel.assemble(current, today, {"cash_dividends": [event]}, previous=prior).series != updated.series
+
+
+def test_historical_split_checks_the_specific_retained_pair():
+    catalog, prices, verified = start()
+    item = prices.equities["A0"]
+    bars = (*item.bars[:-1], item.bars[-1].model_copy(update={"raw_close": item.bars[-1].raw_close / 2}))
+    prices.equities["A0"] = item.model_copy(update={"bars": bars})
+    split = dict(symbol="A0", ex_date=str(END), new_rate=2, old_rate=1)
+    actions = {"forward_splits": [split]}
+    prior = rc1_panel.assemble(catalog, prices, actions, verified=verified)
+    current, today = following(prior)
+    assert all(rc1_panel.assemble(current, today, actions, previous=prior).series[UUID(int=1)].bars)
+    with pytest.raises(PlanningRefused) as changed:
+        rc1_panel.assemble(current, today, {"forward_splits": [dict(split, new_rate=3)]}, previous=prior)
+    assert changed.value.reason == "RC1_PRIOR_ACTION_CONFLICT"
+    key = UUID(int=1)
+    before = prior.series[key]
+    gap = replace(before, bars=(*before.bars[:-2], None, before.bars[-1]))
+    missing = replace(prior, series={**prior.series, key: gap})
+    with pytest.raises(PlanningRefused) as incomplete:
+        rc1_panel.assemble(current, today, actions, previous=missing)
+    assert incomplete.value.reason == "RC1_PRIOR_ACTION_CONFLICT"
