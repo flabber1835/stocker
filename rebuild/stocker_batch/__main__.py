@@ -26,6 +26,11 @@ def main() -> int:
     review.add_argument("--paper", action="store_true")
     close = commands.add_parser("plan-close", help="Plan from a frozen closing snapshot")
     close.add_argument("snapshot", type=Path)
+    replay = commands.add_parser("replay-sentinel", help="Save one offline Sentinel close without planning orders")
+    replay.add_argument("observation", type=Path)
+    predecessor = replay.add_mutually_exclusive_group(required=True)
+    predecessor.add_argument("--origin", action="store_true", help="Start a fresh research history")
+    predecessor.add_argument("--after", action="append", metavar="CHECKPOINT_ID", help="Continue the preceding close")
     generate = commands.add_parser("generate-ranking", help="Compile a frozen V5 ranking from a retained price window")
     generate.add_argument("window", type=Path)
     seed = commands.add_parser("seed-paper-prices", help="Download the initial historical SIP windows")
@@ -80,6 +85,8 @@ def main() -> int:
     paper_status = commands.add_parser("paper-status", help="Inspect the saved PAPER plan and opening evidence for a session")
     paper_status.add_argument("session", type=date.fromisoformat)
     args = parser.parse_args()
+    if args.command == "replay-sentinel" and args.after and len(args.after) > 1:
+        parser.error("replay-sentinel requires exactly one preceding checkpoint ID")
     if args.command == "seed-paper-prices":
         from decimal import DecimalException
 
@@ -249,6 +256,25 @@ def main() -> int:
         return 0 if result["status"] in {"reconciled", "no_trade"} else 1
 
     with psycopg.connect(dsn) as connection:
+        if args.command == "replay-sentinel":
+            from .planning import PlanningRefused, session_input
+            from .sentinel_checkpoints import replay_close
+
+            try:
+                data = json.loads(args.observation.read_bytes(), object_pairs_hook=unique_keys)
+                if not isinstance(data, dict):
+                    raise ValueError("Expected an observation")
+                data["session"] = session_input(data.get("session"))
+                key, decision = replay_close(connection, data, previous_id=None if args.origin else args.after[0])
+            except PlanningRefused as error:
+                print(json.dumps({"status": "blocked", "reason": error.reason}))
+                return 1
+            except (OSError, ValueError, RecursionError):
+                print(json.dumps({"status": "blocked", "reason": "SENTINEL_OBSERVATION_INVALID"}))
+                return 1
+            print(json.dumps({"status": "saved", "checkpoint_id": key, "next_open": decision.next_open.isoformat(),
+                              "target": str(decision.target)}, sort_keys=True))
+            return 0
         if args.command == "review-plan":
             result = disputes.review(connection, args.plan_request_id, args.conflict_request_id, args.decision,
                                      args.evidence, paper=args.paper)
@@ -260,7 +286,10 @@ def main() -> int:
             initialize(connection)
             execution.initialize(connection)
             if args.command == "init-db":
+                from . import sentinel_checkpoints
+
                 simulator.initialize(connection)
+                sentinel_checkpoints.initialize(connection)
             else:
                 from .paper_coordination import initialize as initialize_coordination
 
