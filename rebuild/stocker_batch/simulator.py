@@ -28,6 +28,15 @@ def initialize(connection) -> None:
         )
     """)
     connection.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_sim.opening_lots (
+            plan_request_id text NOT NULL,
+            security_id text NOT NULL,
+            slot integer NOT NULL CHECK (slot >= 0),
+            shares numeric NOT NULL CHECK (shares > 0 AND shares < 'Infinity'::numeric),
+            PRIMARY KEY (plan_request_id, security_id, slot)
+        )
+    """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS stocker_sim.cash (
             account boolean PRIMARY KEY DEFAULT true CHECK (account),
             balance numeric NOT NULL CHECK (balance >= 0 AND balance < 'Infinity'::numeric)

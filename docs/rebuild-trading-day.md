@@ -1362,3 +1362,18 @@ This differs from limiting a purchase at the preceding evening close.
 A funded smaller purchase must retain the original chosen security.
 This convention applies only to historical replay. Keep the independent
 shadow calculation and the separate exposure-change calculation intact.
+
+### Historical exit after two slots acquire the same security
+
+A conversion can deliver a security the account already holds. If just
+one slot exits, the historical simulator requires the fixture to supply
+an account quantity for every slot in that security at this opening.
+Bind those quantities to the plan and security. Require exactly the
+shadow slot identities and positive quantities that sum to the entire
+simulator position. Use the account's own lots from the acquisition and
+conversion evidence. Never infer their proportions from shadow shares.
+
+Freeze one aggregate sale and its exact retained quantity in the batch.
+Missing, extra or inconsistent evidence blocks submission. Recovery uses
+the frozen sale even after positions change. Require the retained position
+at the close. Unchanged synthetic and PAPER paths gain no such authority.

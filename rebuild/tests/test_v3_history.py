@@ -130,3 +130,60 @@ def test_historical_sale_proceeds_fund_only_the_original_choice():
     orders = [{"security_id": "A", "shares": "2.5"}, {"security_id": "B", "notional": "100"}]
     _, buy = v3_batch._historical(orders, {"A": D("23"), "B": D("50")}, cash=D("1.455"))
     assert (buy["security_id"], buy["intended"], buy["budget"], buy["notional"]) == ("B", "100", "58.95", "58.95")
+
+
+def test_merged_slots_require_account_quantities_and_recover_one_partial_exit(disposable_database):
+    from datetime import date
+
+    dsn = disposable_database
+    with psycopg.connect(dsn, autocommit=True) as db:
+        initialize(db)
+        data = formation()
+        first = v3_cycle.project(db, encode(data))
+        entries = first["plan"]["shadow_book"]["entries"]
+        names = [e["security_id"] for e in entries]
+        original, converted = names[:2]
+        db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,80)", [(n,) for n in names])
+        db.execute("INSERT INTO stocker_sim.cash (balance) VALUES (50000)")
+        assert execution.run_simulated_open(dsn, OPEN, v3_digest=first["plan_digest"])["status"] == "reconciled"
+
+        def advance(prior, **changes):
+            day = date.fromisoformat(prior["plan"]["target_session"])
+            market = dict(session=day.isoformat(), securities=data["market"]["securities"],
+                          signals={sid: "100" for sid in names}, quotes=quotes)
+            return v3_cycle.project(db, encode(dict(
+                source="historical", prior_request_id=prior["request_id"], prior_digest=prior["plan_digest"],
+                market=market | changes, signals=signals(day))))
+
+        quotes = {sid: dict(raw_open="100", signal_open="100") for sid in names}
+        second = advance(first, signals={s: "200" if s == original else "100" for s in names})
+        assert execution.run_simulated_open(dsn, date(2026, 7, 22), v3_digest=second["plan_digest"])["status"] == "no_trade"
+        third = advance(second, events=[dict(kind="conversion", security_id=converted, delivered=original,
+                                            issuer_id=entries[0]["issuer_id"], ratio="1", source_scale="1",
+                                            rounding="half_up")])
+        # Account started with 31.25 shares per name. The modeled book used a different open.
+        db.execute("UPDATE stocker_sim.positions SET shares = 0 WHERE security_id = %s", (converted,))
+        db.execute("UPDATE stocker_sim.positions SET shares = 62.25 WHERE security_id = %s", (original,))
+        day = date(2026, 7, 23)
+        key, digest = third["request_id"], third["plan_digest"]
+
+        def run():
+            return execution.run_simulated_open(dsn, day, v3_digest=digest)
+
+        assert run()["reason"] == "V3_MIXED_LOTS"
+        db.execute("INSERT INTO stocker_sim.opening_lots VALUES (%s,%s,0,31.25),(%s,%s,1,30)",
+                   (key, original, key, original))
+        assert run()["reason"] == "V3_MIXED_LOTS"
+        db.execute("UPDATE stocker_sim.opening_lots SET shares = 31 WHERE slot = 1")
+        db.execute("UPDATE stocker_sim.opening_lots SET slot = 4 WHERE slot = 1")
+        assert run()["reason"] == "V3_MIXED_LOTS"
+        db.execute("UPDATE stocker_sim.opening_lots SET slot = 1 WHERE slot = 4")
+        assert db.execute(f"SELECT count(*) FROM {execution.INTENTS} WHERE plan_request_id=%s", (key,)).fetchone() == (0,)
+        crash_morning(dsn, day, "sell_to_position", v3_digest=digest)
+        db.execute("DELETE FROM stocker_sim.opening_lots")
+        result = run()
+        sale, = result["orders"]
+        assert (sale["filled_shares"], sale["remaining_shares"]) == ("31.25", "31")
+        assert run() == result and db.execute("SELECT balance FROM stocker_sim.cash").fetchone() == (2500,)
+        fourth = advance(third)
+        assert [h["slot"] for h in fourth["plan"]["shadow_book"]["holdings"] if h["security_id"] == original] == [1]

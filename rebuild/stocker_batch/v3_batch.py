@@ -79,16 +79,38 @@ def _historical(orders: list[dict], quotes: dict[str, Decimal], *, cash: Decimal
     return orders
 
 
-def _orders(connection, book: Book, plan: dict) -> list[dict]:
+def _mixed_exit(connection, key, book, symbol, balance) -> dict:
+    slots = {h.slot: bool(h.exit_reason) for h in book.holdings if h.security_id == symbol}
+    lots = dict(connection.execute("""
+        SELECT slot, shares FROM stocker_sim.opening_lots WHERE plan_request_id = %s AND security_id = %s
+    """, (key, symbol)))
+    if slots.keys() != lots.keys() or sum(map(Fraction, lots.values())) != balance:
+        raise PlanningRefused("V3_MIXED_LOTS", "Require complete account lots for a partial exit")
+    with localcontext() as ctx:
+        ctx.prec = 64
+        sold = sum(q for slot, q in lots.items() if slots[slot])
+        kept = balance - sold
+    if (kept <= 0 or Fraction(sold) + Fraction(kept) != balance
+            or Fraction(sold) != sum(Fraction(q) for slot, q in lots.items() if slots[slot])):
+        raise PlanningRefused("V3_MIXED_LOTS", "Cannot represent the retained position exactly")
+    return dict(security_id=symbol, shares=decimal_text(sold), retain=decimal_text(kept))
+
+
+def _orders(connection, key: str, book: Book, plan: dict) -> list[dict]:
     balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares > 0"))
     if plan["resize_snapshot"] is not None:
         return _resize(connection, book, plan, balances)
     selling = {lot.security_id for lot in book.holdings if lot.exit_reason}
-    if selling.intersection(lot.security_id for lot in book.holdings if not lot.exit_reason):
+    mixed = selling.intersection(lot.security_id for lot in book.holdings if not lot.exit_reason)
+    if mixed and plan.get("source") != "historical":
         raise PlanningRefused("V3_MIXED_LOTS", "Cannot fully sell a continuing security")
     if selling - balances.keys():
         raise PlanningRefused("V3_POSITION_MISSING", "A full exit requires a confirmed position")
-    orders = [{"security_id": sid, "shares": decimal_text(balances[sid])} for sid in sorted(selling)]
+    orders = [
+        _mixed_exit(connection, key, book, sid, balances[sid]) if sid in mixed
+        else {"security_id": sid, "shares": decimal_text(balances[sid])}
+        for sid in sorted(selling)
+    ]
     exposure = Decimal(plan["target_core_exposure"])
     for entry in sorted(book.entries, key=lambda e: e.slot):
         if entry.security_id in balances:
@@ -145,7 +167,7 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
             raise PlanningRefused("PLAN_DISPUTED", "Review the original projection")
         if execution.has_opening_intents(connection, session, key, paper=False):
             raise PlanningRefused(execution.ORDER_PENDING, "Resolve outstanding orders before sizing")
-        orders = _orders(connection, book, plan)
+        orders = _orders(connection, key, book, plan)
         frozen = execution.record_preflight(connection, session, key, {
             "status": "v3_batch", "orders": orders, "digest": _digest(digest, orders),
         })
