@@ -20,8 +20,9 @@ def stage(connection, key: str, session: date, events: tuple[Action, ...]):
     """, (key, session, Jsonb(_ACTIONS.dump_python(actions, mode="json"))))
 
 
-def terminals(book: Book, events: tuple[Action, ...]) -> list[str]:
+def terminals(book: Book, events: tuple[Action, ...], deferred=()) -> list[str]:
     pending = {e.security_id for e in book.entries}
+    pending.update(item["security_id"] for item in deferred)
     held = {h.security_id for h in book.holdings}
     ids = [e.security_id for e in events
            if (e.security_id in pending and e.kind in ("notice", "cash", "conversion"))
@@ -31,13 +32,13 @@ def terminals(book: Book, events: tuple[Action, ...]) -> list[str]:
     return sorted(ids)
 
 
-def opening(connection, key, session, book):
+def opening(connection, key, session, book, deferred):
     row = connection.execute("""
         SELECT events FROM stocker_sim.opening_actions WHERE plan_request_id = %s AND session = %s
     """, (key, session)).fetchone()
     if not row:
         raise PlanningRefused("V3_ACTIONS_MISSING", "Require the actions effective at this opening")
-    return terminals(book, _ACTIONS.validate_python(row[0]))
+    return terminals(book, _ACTIONS.validate_python(row[0]), deferred)
 
 
 def executable(book: Book, canceled: list[str]) -> Book:
@@ -45,3 +46,18 @@ def executable(book: Book, canceled: list[str]) -> Book:
         "entries": tuple(e for e in book.entries if e.security_id not in canceled),
         "holdings": tuple(h for h in book.holdings if h.security_id not in canceled),
     })
+
+
+def waiting(book: Book, pending: list[dict], balances: dict) -> tuple[Book, list]:
+    """An unfunded shadow slot has no account lot to sell."""
+    held = {h.slot: h for h in book.holdings}
+    retry = []
+    for item in pending:
+        sid = item["security_id"]
+        lot = held.get(item["slot"])
+        if not lot or lot.security_id != sid or sid in balances:
+            raise PlanningRefused("V3_DEFERRED_MISMATCH", "Confirm the exact unfunded slot")
+        if not lot.exit_reason:
+            retry.append({"security_id": sid, "notional": item["notional"]})
+        del held[lot.slot]
+    return book.model_copy(update={"holdings": tuple(held.values())}), retry

@@ -73,14 +73,15 @@ def project(connection, raw: bytes) -> dict:
         saved = sentinel_planning.cached(connection, key, frozen, version=VERSION)
         if saved is not None:
             return saved
+        deferred = []
         if isinstance(payload, dict) and "prior_request_id" in payload:
             close = Continuation.model_validate_json(content)
             session = close.market.session
             plan = approved(connection, session, close.prior_request_id, close.prior_digest)
             if close.source != plan.get("source", "synthetic"):
                 raise PlanningRefused("V3_SOURCE_MISMATCH", "Keep the source of the original V3 book")
-            book = v3_open.require_opening(connection, session, close.prior_request_id, plan, close.prior_digest,
-                                           close.market.events)
+            book, deferred = v3_open.require_opening(
+                connection, session, close.prior_request_id, plan, close.prior_digest, close.market.events)
             peak = Decimal(plan["shadow_peak_nav"])
             parent = plan["sentinel_checkpoint_id"]
         else:
@@ -98,11 +99,11 @@ def project(connection, raw: bytes) -> dict:
                 return postgres.session_conflict(connection, key, opening, frozen, None)
             if isinstance(close, Seed):
                 raise PlanningRefused("V3_ALREADY_PLANNED", "Cannot replace a saved V3 bootstrap")
-        return _advance(connection, key, frozen, close, book, peak, parent, opening)
+        return _advance(connection, key, frozen, close, book, peak, parent, opening, deferred)
 
 
 def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.Book,
-             prior_peak: Amount, parent: str | None, opening: date) -> dict:
+             prior_peak: Amount, parent: str | None, opening: date, deferred: list) -> dict:
     day = wealth_v3.advance(prior, close.market)
     session = day.book.session
     peak = max(prior_peak, day.nav)
@@ -124,6 +125,8 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
     }
     if close.source == "historical":
         plan["source"] = close.source
+        if deferred:
+            plan["deferred"] = deferred
     return sentinel_planning.save_projection(connection, key, plan, frozen, opening, version=VERSION)
 
 

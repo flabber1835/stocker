@@ -1407,3 +1407,20 @@ value and preceding commitments. Apply Sentinel's fraction and the usual
 downward rounding to these amounts. Leave the defensive weight alone.
 An impossible continuing portfolio or an exhausted admission budget
 still blocks. Keep the original strict synthetic allocation checks.
+
+### Historical admission awaiting spendable cash
+
+After formation, when no cent is available for an ordinary approved
+purchase after sales and prior commitments, record a deferral in the
+frozen batch. Bind the security, slot and original dollar limit to the
+receipt. No order exists for that leg. An opening with only deferred
+purchases is a confirmed no-trade opening. Do not defer a missing price,
+a failed submission, a partial formation or an unknown outcome.
+
+Pass verified deferrals into the next execution plan independently of
+Wealth Core and Sentinel. At unchanged exposure, service the oldest first
+from posted funds. A positive clipped fill completes that choice. A retry
+of the same opening cannot spend later credits. Drop a deferral on exit
+or termination without selling an unowned position. A resize supersedes
+deferred limits and uses the currently owned shadow slots. Refuse
+ambiguous identities or an unexpected existing account position.
