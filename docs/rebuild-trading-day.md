@@ -1545,3 +1545,20 @@ earliest possible posting. Neither date posts cash. Require the same
 separate broker activity evidence as a dividend. Use existing V3
 termination, cancellation and vacancy rules in the shadow book. A
 canceled pending purchase earns no proceeds.
+
+### RC1 stock and mixed consideration
+
+Require matching reviewed terms and independently dated successor identity
+for an exchange. Check the old and new CUSIPs, exact ratio, cash component
+and effective session. This simulator step covers a new successor, one
+acquired security and whole-share delivery. Use the same reviewed rule
+for both books, either floor with cash in lieu or nearest with ties up.
+Block overlaps with current holdings or entries, conflicting successors,
+an unfunded deferred source, a concurrent exit or resize and unresolved
+residuals. Never substitute an opening quote for missing payment terms.
+
+Require a confirmed source removal and exact successor delivery for an
+account position. Apply the exchange once across all owned shares, then
+record consideration and fractional proceeds as one pending amount. Keep
+the required posting separate. Carry the new listing into the next session.
+Wealth Core applies the same reviewed terms to its independent holdings.

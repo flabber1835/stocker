@@ -57,7 +57,15 @@ def test_cash_merger_consumes_holding_without_order_and_awaits_real_posting(cycl
     assert c.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s", (sid,)).fetchone() == (25,)
     events = c.stage(market, movements=(receipt,), reviews=(review,))
     assert events == (review.terms,)
+    # Reopen a journal from before stock deliveries were introduced.
+    c.db.execute("""
+        UPDATE stocker_sim.opening_actions
+        SET evidence = (evidence #- '{reviews,0,successor}' #- '{movements,0,delivery}') - 'successors'
+        WHERE plan_request_id = %s
+    """, (c.result["request_id"],))
+    market._get_json.reset_mock()
     assert c.stage(market, movements=(receipt,), reviews=(review,)) == events
+    market._get_json.assert_not_called()
     assert c.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s", (sid,)).fetchone() == (0,)
     assert c.cash() == 0
     assert c.open()["status"] == "no_trade"

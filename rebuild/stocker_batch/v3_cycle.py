@@ -87,7 +87,8 @@ def project(connection, raw: bytes) -> dict:
             if close.source != plan.get("source", "synthetic"):
                 raise PlanningRefused("V3_SOURCE_MISMATCH", "Keep the source of the original V3 book")
             book, deferred = v3_open.require_opening(
-                connection, session, close.prior_request_id, plan, close.prior_digest, close.market.events)
+                connection, session, close.prior_request_id, plan, close.prior_digest, close.market.events,
+                securities=close.market.securities)
             peak = Decimal(plan["shadow_peak_nav"])
             parent = plan["sentinel_checkpoint_id"]
         else:
