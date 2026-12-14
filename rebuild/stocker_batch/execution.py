@@ -279,19 +279,24 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
         if v3_digest is not None or plan_status == "projected":
             if v3_digest is None or plan_status != "projected":
                 return {**day, "status": "blocked", "reason": "INVALID_SAVED_PLAN"}
-            from . import v3_cycle
+            from . import v3_cycle, v3_open
             try:
                 projection = v3_cycle.approved(connection, session, plan_id, v3_digest)
-                _, plan = v3_cycle.admission(projection)
+                _, plan = v3_open.instructions(connection, plan_id, projection)
             except PlanningRefused as error:
                 return {**day, "status": "blocked", "reason": error.reason}
             if intent_id is not None:
-                symbol, dollars = next(iter(plan["buys"].items()))
+                sizes = plan["buys"] or plan["exits"]
+                field = "notional" if plan["buys"] else "shares"
                 if (not isinstance(previous, dict) or intent_id != f"sim-{plan_id}"
                         or previous.get("client_order_id") != intent_id or previous.get("plan_request_id") != plan_id
                         or previous.get("target_session") != day["target_session"]
-                        or previous.get("security_id") != symbol or previous.get("notional") != dollars):
+                        or (previous.get("security_id"), previous.get(field)) not in sizes.items()):
                     return {**day, "status": "blocked", "reason": "V3_INTENT_MISMATCH"}
+            elif previous is not None and previous.get("status") == "no_trade":
+                if plan["buys"] or plan["exits"] or previous != {**day, "status": "no_trade", "plan_request_id": plan_id}:
+                    return {**day, "status": "blocked", "reason": "V3_INTENT_MISMATCH"}
+                return previous
             plan_status = "planned"
         if previous is not None and "client_order_id" in previous:
             return reconcile(connection, previous)
@@ -317,16 +322,19 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
         if disputes.held(connection, session):
             return {**day, "plan_request_id": plan_id, "status": "blocked", "reason": "PLAN_DISPUTED"}
         exits, buys = saved.exits, saved.buys
-        if not exits and not buys:
-            return record_preflight(connection, session, plan_id, {**day, "status": "no_trade"})
-        if len(exits) + len(buys) != 1:
-            reason = "EXPECTED_SINGLE_ORDER" if buys else "EXPECTED_SINGLE_EXIT"
-            return record_preflight(connection, session, plan_id, {**day, "status": "blocked", "reason": reason})
-
         if outstanding is not None:
             blocked = {**day, "status": "blocked", "reason": ORDER_PENDING,
                        "outstanding_client_order_id": outstanding["client_order_id"]}
             return record_preflight(connection, session, plan_id, blocked)
+
+        if not exits and not buys:
+            receipt = {**day, "status": "no_trade"}
+            if v3_digest is not None:
+                receipt["plan_request_id"] = plan_id
+            return record_preflight(connection, session, plan_id, receipt)
+        if len(exits) + len(buys) != 1:
+            reason = "EXPECTED_SINGLE_ORDER" if buys else "EXPECTED_SINGLE_EXIT"
+            return record_preflight(connection, session, plan_id, {**day, "status": "blocked", "reason": reason})
 
         security_id, quantity = next(iter((buys or exits).items()))
         shares, notional = (None, quantity) if buys else (quantity, None)
@@ -337,7 +345,7 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
             **day, "plan_request_id": plan_id, "client_order_id": client_order_id,
             "security_id": security_id, **size,
         }
-        if v3_digest is not None and connection.execute(
+        if v3_digest is not None and buys and connection.execute(
             "SELECT 1 FROM stocker_sim.positions WHERE security_id = %s AND shares > 0", (security_id,),
         ).fetchone():
             return {**day, "status": "blocked", "reason": "V3_POSITION_EXISTS"}
