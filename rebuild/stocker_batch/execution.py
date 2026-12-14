@@ -45,7 +45,7 @@ def initialize(connection) -> None:
     connection.execute(f"ALTER TABLE {INTENTS} DROP CONSTRAINT IF EXISTS open_intents_kind_check")
     connection.execute(f"""
         ALTER TABLE {INTENTS} ADD CONSTRAINT open_intents_kind_check
-            CHECK (kind IN ('opening', 'paper_exit', 'paper_entry'))
+            CHECK (kind IN ('opening', 'paper_exit', 'paper_entry', 'sim_batch'))
     """)
     connection.execute(f"""
         ALTER TABLE {INTENTS} ADD COLUMN IF NOT EXISTS previous_order_id text REFERENCES {INTENTS} (client_order_id)
@@ -104,7 +104,7 @@ def has_opening_intents(connection, session: date, plan_id: str, *, paper: bool,
     found, = connection.execute(f"""
         SELECT EXISTS (
             SELECT 1 FROM {INTENTS}
-            WHERE (%s OR kind = 'opening') AND client_order_id <> ALL(%s::text[]) AND (
+            WHERE (%s OR kind IN ('opening', 'sim_batch')) AND client_order_id <> ALL(%s::text[]) AND (
                 plan_request_id = %s OR
                 (result->>'status' = 'unknown' AND result->>'target_session' <= %s)
             )
@@ -244,7 +244,7 @@ def reconcile(connection, pending: dict, *, expire_if_absent: bool = False) -> d
 
 def reconcile_outstanding(connection, session: date) -> dict | None:
     intents = connection.execute(
-        f"""SELECT result FROM {INTENTS} WHERE result->>'status' = 'unknown' AND kind = 'opening'
+        f"""SELECT result FROM {INTENTS} WHERE result->>'status' = 'unknown' AND kind IN ('opening', 'sim_batch')
             ORDER BY result->>'target_session', client_order_id""",
     )
     unresolved = None
@@ -282,7 +282,10 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
             from . import v3_cycle, v3_open
             try:
                 projection = v3_cycle.approved(connection, session, plan_id, v3_digest)
-                _, plan = v3_open.instructions(connection, plan_id, projection)
+                book, plan = v3_open.instructions(connection, plan_id, projection)
+                if plan is None:
+                    from . import v3_batch
+                    return v3_batch.run(connection, session, plan_id, v3_digest, book, projection, previous)
             except PlanningRefused as error:
                 return {**day, "status": "blocked", "reason": error.reason}
             if intent_id is not None:
@@ -349,10 +352,16 @@ def run_simulated_open(dsn: str, session: date, *, v3_digest: str | None = None)
             "SELECT 1 FROM stocker_sim.positions WHERE security_id = %s AND shares > 0", (security_id,),
         ).fetchone():
             return {**day, "status": "blocked", "reason": "V3_POSITION_EXISTS"}
-        # Autocommit makes the intent durable before any simulator call.
-        pending = save_intent(connection, order, shares=shares, notional=notional)
-        if notional is None:
-            sell_full_position(connection, client_order_id, security_id, shares)
-        else:
-            buy_by_notional(connection, client_order_id, security_id, notional)
-        return reconcile(connection, pending)
+        return submit_simulated(connection, order, shares=shares, notional=notional)
+
+
+def submit_simulated(connection, order: dict, *, shares: Decimal | None, notional: Decimal | None,
+                     kind: str = "opening") -> dict:
+    client_order_id, security_id = order["client_order_id"], order["security_id"]
+    # Autocommit makes the intent durable before any simulator call.
+    pending = save_intent(connection, order, shares=shares, notional=notional, kind=kind)
+    if notional is None:
+        sell_full_position(connection, client_order_id, security_id, shares)
+    else:
+        buy_by_notional(connection, client_order_id, security_id, notional)
+    return reconcile(connection, pending)

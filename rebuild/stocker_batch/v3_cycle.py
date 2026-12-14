@@ -67,7 +67,7 @@ def project(connection, raw: bytes) -> dict:
             close = Continuation.model_validate_json(content)
             session = close.market.session
             plan = approved(connection, session, close.prior_request_id, close.prior_digest)
-            book = v3_open.require_opening(connection, session, close.prior_request_id, plan)
+            book = v3_open.require_opening(connection, session, close.prior_request_id, plan, close.prior_digest)
             peak = Decimal(plan["shadow_peak_nav"])
             parent = plan["sentinel_checkpoint_id"]
         else:

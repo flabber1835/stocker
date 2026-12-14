@@ -1,0 +1,147 @@
+"""Sell before buying in the locked, offline V3 simulator."""
+
+from datetime import date
+from decimal import Decimal
+from fractions import Fraction
+from hashlib import sha256
+
+from . import disputes, execution, postgres, v3_open
+from .planning import PlanningRefused, decimal_text
+from .wealth_v3 import Book
+
+
+def _invalid():
+    return PlanningRefused("V3_BATCH_UNCONFIRMED", "Confirm every leg of the frozen simulator batch")
+
+
+def _orders(connection, book: Book, plan: dict) -> list[dict]:
+    balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares > 0"))
+    selling = {lot.security_id for lot in book.holdings if lot.exit_reason}
+    if selling.intersection(lot.security_id for lot in book.holdings if not lot.exit_reason):
+        raise PlanningRefused("V3_MIXED_LOTS", "Cannot fully sell a continuing security")
+    if selling - balances.keys():
+        raise PlanningRefused("V3_POSITION_MISSING", "A full exit requires a confirmed position")
+    orders = [{"security_id": sid, "shares": decimal_text(balances[sid])} for sid in sorted(selling)]
+    exposure = Decimal(plan["target_core_exposure"])
+    for entry in sorted(book.entries, key=lambda e: e.slot):
+        if entry.security_id in balances:
+            raise PlanningRefused("V3_POSITION_EXISTS", "The new security is already held")
+        orders.append({"security_id": entry.security_id, "notional": v3_open.dollars(entry, exposure)})
+    return orders
+
+
+def _digest(digest: str, orders: list) -> str:
+    return sha256(digest.encode() + postgres.canonical_json(orders)).hexdigest()
+
+
+def _read(connection, session, key, digest, frozen):
+    if not isinstance(frozen, dict) or frozen.get("status") != "v3_batch":
+        raise _invalid()
+    orders = frozen.get("orders")
+    if not isinstance(orders, list) or not orders or frozen.get("digest") != _digest(digest, orders):
+        raise _invalid()
+    expected = [dict(spec, client_order_id=f"sim-{key}-{i}", plan_request_id=key,
+                     target_session=session.isoformat()) for i, spec in enumerate(orders)]
+    rows = connection.execute(f"""
+        SELECT client_order_id, kind, security_id, shares, notional, result FROM {execution.INTENTS}
+        WHERE plan_request_id = %s
+    """, (key,))
+    saved = {}
+    for oid, kind, symbol, shares, notional, result in rows:
+        size = {"shares": decimal_text(shares)} if shares else {"notional": decimal_text(notional)}
+        saved[oid] = (kind, symbol, size, result)
+    if set(saved) != {o["client_order_id"] for o in expected[:len(saved)]}:
+        raise _invalid()
+    receipts = []
+    for order in expected[:len(saved)]:
+        kind, symbol, size, result = saved[order["client_order_id"]]
+        if (kind != "sim_batch" or symbol != order["security_id"] or not size.items() <= order.items()
+                or not isinstance(result, dict) or not order.items() <= result.items()
+                or result.get("status") not in ("reconciled", "unknown", "blocked")):
+            raise _invalid()
+        receipts.append(result)
+    return expected, receipts
+
+
+def run(connection, session: date, key: str, digest: str, book: Book, plan: dict, frozen) -> dict:
+    if frozen is None:
+        if connection.execute(f"SELECT 1 FROM {execution.INTENTS} WHERE plan_request_id = %s", (key,)).fetchone():
+            raise _invalid()
+        orders = _orders(connection, book, plan)
+        frozen = execution.record_preflight(connection, session, key, {
+            "status": "v3_batch", "orders": orders, "digest": _digest(digest, orders),
+        })
+    expected, results = _read(connection, session, key, digest, frozen)
+    resumed = len(results)
+    if resumed < len(expected):
+        remaining = [o["client_order_id"] for o in expected[resumed:]]
+        if connection.execute("SELECT 1 FROM stocker_sim.order_ids WHERE client_order_id = ANY(%s)",
+                              (remaining,)).fetchone():
+            raise _invalid()
+    for i, order in enumerate(expected):
+        if i < len(results):
+            if results[i]["status"] == "unknown":
+                results[i] = execution.reconcile(connection, results[i])
+        else:
+            if i and i == resumed:
+                _verify_fills(connection, expected[:i], results)
+            if disputes.held(connection, session):
+                raise PlanningRefused("PLAN_DISPUTED", "Review the original projection")
+            if execution.outstanding_order_id(connection, order["client_order_id"]):
+                raise PlanningRefused(execution.ORDER_PENDING, "Resolve outstanding orders")
+            if "notional" in order and connection.execute(
+                "SELECT 1 FROM stocker_sim.positions WHERE security_id = %s AND shares > 0",
+                (order["security_id"],),
+            ).fetchone():
+                raise _invalid()
+            shares = Decimal(order["shares"]) if "shares" in order else None
+            notional = Decimal(order["notional"]) if "notional" in order else None
+            results.append(execution.submit_simulated(connection, order, shares=shares, notional=notional,
+                                                      kind="sim_batch"))
+        if results[i]["status"] != "reconciled":
+            return results[i]
+        if "shares" in order and not results[i].get("filled_proceeds"):
+            raise _invalid()
+    return {"status": "reconciled", "target_session": session.isoformat(), "plan_request_id": key, "orders": results}
+
+
+def require_complete(connection, session, key, digest):
+    frozen = connection.execute(f"""
+        SELECT result FROM {execution.PREFLIGHT} WHERE target_session = %s AND plan_request_id = %s
+    """, (session, key)).fetchone()
+    if not frozen or disputes.held(connection, session):
+        raise _invalid()
+    expected, receipts = _read(connection, session, key, digest, frozen[0])
+    ids = tuple(order["client_order_id"] for order in expected)
+    if len(receipts) != len(ids) or execution.has_opening_intents(connection, session, key, paper=False, accepted_ids=ids):
+        raise _invalid()
+    _verify_fills(connection, expected, receipts)
+
+
+def _verify_fills(connection, expected, receipts):
+    ids = [order["client_order_id"] for order in expected]
+    rows = connection.execute("""
+        SELECT f.client_order_id, f.security_id, f.shares, f.price, f.notional, f.proceeds, p.shares
+        FROM stocker_sim.fills f JOIN stocker_sim.order_ids USING (client_order_id)
+        JOIN stocker_sim.positions p USING (security_id)
+        WHERE f.client_order_id = ANY(%s) AND NOT EXISTS (
+            SELECT 1 FROM stocker_sim.rejections r WHERE r.client_order_id = f.client_order_id)
+    """, (ids,))
+    fills = {oid: rest for oid, *rest in rows}
+    for order, result in zip(expected, receipts, strict=True):
+        fill = fills.get(order["client_order_id"])
+        if not fill or fill[0] != order["security_id"]:
+            raise _invalid()
+        _, shares, price, notional, proceeds, balance = fill
+        fields = dict(order, status="reconciled", filled_shares=decimal_text(shares))
+        if "shares" in order:
+            if balance or not proceeds or notional or shares != Decimal(order["shares"]):
+                raise _invalid()
+            fields.update(remaining_shares="0", filled_proceeds=decimal_text(proceeds))
+        else:
+            if not price or notional != Decimal(order["notional"]) or Fraction(shares) * Fraction(price) != notional or shares != balance:
+                raise _invalid()
+            fields.update(position_shares=decimal_text(balance), fill_price=decimal_text(price),
+                          filled_notional=order["notional"])
+        if result != fields:
+            raise _invalid()

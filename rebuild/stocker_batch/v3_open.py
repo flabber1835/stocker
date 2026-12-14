@@ -6,6 +6,7 @@ from decimal import Decimal, ROUND_DOWN, localcontext
 from . import disputes, execution, sentinel_checkpoints as journal
 from .planning import PlanningRefused, decimal_text
 from .wealth_v3 import Book
+from .v3_entries import Entry
 
 
 def previous_target(connection, plan: dict) -> Decimal:
@@ -19,14 +20,23 @@ def previous_target(connection, plan: dict) -> Decimal:
     return journal._restore(*row).decision.target
 
 
-def instructions(connection, key: str, plan: dict) -> tuple[Book, dict]:
+def dollars(entry: Entry, exposure: Decimal) -> str:
+    with localcontext() as ctx:
+        ctx.prec = 64
+        amount = (entry.intended * exposure).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    if amount <= 0:
+        raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "The admission is below one cent")
+    return decimal_text(amount)
+
+
+def instructions(connection, key: str, plan: dict) -> tuple[Book, dict | None]:
     book = Book.model_validate(plan["shadow_book"])
     exposure = Decimal(plan["target_core_exposure"])
     if exposure != previous_target(connection, plan) or not exposure:
         raise PlanningRefused("V3_EXPOSURE_UNSUPPORTED", "Expected unchanged positive exposure")
     selling = {h.security_id for h in book.holdings if h.exit_reason}
     if len(selling) + len(book.entries) > 1:
-        raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "Multiple orders require a batch")
+        return book, None
     order = {"target_session": plan["target_session"], "exits": {}, "buys": {}}
     if selling:
         symbol, = selling
@@ -44,17 +54,16 @@ def instructions(connection, key: str, plan: dict) -> tuple[Book, dict]:
         order["exits"][symbol] = decimal_text(row[0])
     elif book.entries:
         entry, = book.entries
-        with localcontext() as ctx:
-            ctx.prec = 64
-            amount = (entry.intended * exposure).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-        if amount <= 0:
-            raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "The admission is below one cent")
-        order["buys"][entry.security_id] = decimal_text(amount)
+        order["buys"][entry.security_id] = dollars(entry, exposure)
     return book, order
 
 
-def require_opening(connection, session: date, key: str, plan: dict) -> Book:
+def require_opening(connection, session: date, key: str, plan: dict, digest: str) -> Book:
     book, order = instructions(connection, key, plan)
+    if order is None:
+        from . import v3_batch
+        v3_batch.require_complete(connection, session, key, digest)
+        return book
     if order["buys"]:
         symbol, dollars = next(iter(order["buys"].items()))
         execution.require_reconciled_buy(connection, session, key, symbol, Decimal(dollars))
