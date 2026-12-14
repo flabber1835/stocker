@@ -103,7 +103,8 @@ def capture(root: Path, source: MarketData, session: date, symbols: set[str], no
     equities = {}
     with (root / ".capture.lock").open("a") as lock:
         flock(lock, LOCK_EX)
-        benchmark = _chunk(root, source, [], days, close).benchmark
+        spy_days = days if initial else list(calendar.sessions_window(session, -2).date)
+        benchmark = _chunk(root, source, [], spy_days, close).benchmark
         for batch in symbol_batches(symbols | {BILL}):
             equities.update(_chunk(root, source, batch, days, close).equities)
-    return Prices(tuple(days), equities, dict(zip(days, map(float, benchmark), strict=True)))
+    return Prices(tuple(days), equities, dict(zip(spy_days, map(float, benchmark), strict=True)))
