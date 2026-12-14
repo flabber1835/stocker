@@ -1883,3 +1883,14 @@ level on the ex-date. Request the previous and current marks together
 and chain their return to the saved level. Never mix two adjustment
 bases when computing the overnight change. Stop a held position's
 continuation on an unexplained price break or an unreviewed split.
+
+### One dated Alpaca action capture
+
+Request the modern market-wide corporate action feed by processing date.
+Include the seven-day prior and ninety-day future overlap used by the
+opening check. Divide long periods at year boundaries, exhaust each page
+and reject incomplete results, duplicate events and records outside their
+requested interval. Freeze each complete range in the private capture
+directory. Use the same captured records for price history boundaries and
+the held-symbol check. An opening outside the capture's dated coverage
+cannot use it. An empty provider result does not prove there was no event.
