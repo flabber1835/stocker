@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from hashlib import sha256
 
-from . import disputes, execution, postgres, simulator, v3_allocation, v3_open
+from . import disputes, execution, postgres, simulator, v3_allocation, v3_history, v3_open
 from .planning import PlanningRefused, admission_notional, decimal_text
 from .wealth_v3 import Book
 
@@ -125,7 +125,9 @@ def _orders(connection, key: str, book: Book, plan: dict) -> list[dict]:
     return orders
 
 
-def _digest(digest: str, orders: list) -> str:
+def _digest(digest: str, orders: list, terminal: list) -> str:
+    if terminal:
+        return sha256(digest.encode() + postgres.canonical_json([terminal, orders])).hexdigest()
     return sha256(digest.encode() + postgres.canonical_json(orders)).hexdigest()
 
 
@@ -133,7 +135,7 @@ def _read(connection, session, key, digest, frozen):
     if not isinstance(frozen, dict) or frozen.get("status") != "v3_batch":
         raise _invalid()
     orders = frozen.get("orders")
-    if not isinstance(orders, list) or frozen.get("digest") != _digest(digest, orders):
+    if not isinstance(orders, list) or frozen.get("digest") != _digest(digest, orders, frozen.get("terminal", [])):
         raise _invalid()
     expected = [dict(spec, client_order_id=f"sim-{key}-{i}", plan_request_id=key,
                      target_session=session.isoformat()) for i, spec in enumerate(orders)]
@@ -167,9 +169,13 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
             raise PlanningRefused("PLAN_DISPUTED", "Review the original projection")
         if execution.has_opening_intents(connection, session, key, paper=False):
             raise PlanningRefused(execution.ORDER_PENDING, "Resolve outstanding orders before sizing")
+        terminal = []
+        if plan.get("source") == "historical":
+            terminal = v3_history.opening(connection, key, session, book)
+            book = v3_history.executable(book, terminal)
         orders = _orders(connection, key, book, plan)
         frozen = execution.record_preflight(connection, session, key, {
-            "status": "v3_batch", "orders": orders, "digest": _digest(digest, orders),
+            "status": "v3_batch", "orders": orders, "terminal": terminal, "digest": _digest(digest, orders, terminal),
         })
     expected, results = _read(connection, session, key, digest, frozen)
     resumed = len(results)
@@ -216,13 +222,15 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
             "plan_request_id": key, "orders": results}
 
 
-def require_complete(connection, session, key, digest):
+def require_complete(connection, session, key, digest, terminal):
     frozen = connection.execute(f"""
         SELECT result FROM {execution.PREFLIGHT} WHERE target_session = %s AND plan_request_id = %s
     """, (session, key)).fetchone()
     if not frozen or disputes.held(connection, session):
         raise _invalid()
     expected, receipts = _read(connection, session, key, digest, frozen[0])
+    if frozen[0].get("terminal", []) != terminal:
+        raise _invalid()
     ids = tuple(order["client_order_id"] for order in expected)
     if len(receipts) != len(ids) or execution.has_opening_intents(connection, session, key, paper=False, accepted_ids=ids):
         raise _invalid()

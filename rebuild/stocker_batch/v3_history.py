@@ -1,0 +1,44 @@
+"""Plan-bound fixture inputs for historical simulator openings."""
+
+from datetime import date
+
+from psycopg.types.json import Jsonb
+from pydantic import TypeAdapter
+
+from .planning import PlanningRefused
+from .v3_actions import Action
+from .wealth_v3 import Book
+
+_ACTIONS = TypeAdapter(tuple[Action, ...])
+
+
+def stage(connection, key: str, session: date, events: tuple[Action, ...]):
+    actions = _ACTIONS.validate_python(events)
+    connection.execute("""
+        INSERT INTO stocker_sim.opening_actions (plan_request_id, session, events)
+        VALUES (%s, %s, %s)
+    """, (key, session, Jsonb(_ACTIONS.dump_python(actions, mode="json"))))
+
+
+def terminals(book: Book, events: tuple[Action, ...]) -> list[str]:
+    pending = {e.security_id for e in book.entries}
+    ids = [e.security_id for e in events if e.kind in ("notice", "cash", "conversion")
+           and e.security_id in pending]
+    if len(set(ids)) != len(ids):
+        raise PlanningRefused("V3_ACTION_CONFLICT", "Conflicting terminal events")
+    return sorted(ids)
+
+
+def opening(connection, key, session, book):
+    if not book.entries:
+        return []
+    row = connection.execute("""
+        SELECT events FROM stocker_sim.opening_actions WHERE plan_request_id = %s AND session = %s
+    """, (key, session)).fetchone()
+    if not row:
+        raise PlanningRefused("V3_ACTIONS_MISSING", "Require the actions effective at this opening")
+    return terminals(book, _ACTIONS.validate_python(row[0]))
+
+
+def executable(book: Book, canceled: list[str]) -> Book:
+    return book.model_copy(update={"entries": tuple(e for e in book.entries if e.security_id not in canceled)})

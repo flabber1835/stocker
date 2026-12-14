@@ -70,13 +70,14 @@ def require_defensive(connection):
         raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Residual stock exposure at a zero target")
 
 
-def require_opening(connection, session: date, key: str, plan: dict, digest: str) -> Book:
+def require_opening(connection, session: date, key: str, plan: dict, digest: str, events) -> Book:
     book, order = instructions(connection, key, plan)
     if not Decimal(plan["target_core_exposure"]):
         require_defensive(connection)
     if order is None:
-        from . import v3_batch
-        v3_batch.require_complete(connection, session, key, digest)
+        from . import v3_batch, v3_history
+        terminal = v3_history.terminals(book, events) if plan.get("source") == "historical" else []
+        v3_batch.require_complete(connection, session, key, digest, terminal)
         return book
     if order["buys"]:
         symbol, dollars = next(iter(order["buys"].items()))

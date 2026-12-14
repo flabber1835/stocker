@@ -1377,3 +1377,15 @@ Freeze one aggregate sale and its exact retained quantity in the batch.
 Missing, extra or inconsistent evidence blocks submission. Recovery uses
 the frozen sale even after positions change. Require the retained position
 at the close. Unchanged synthetic and PAPER paths gain no such authority.
+
+### Terminal actions before historical orders
+
+Before an admission the historical fixture must explicitly supply the
+opening actions for that plan and session, including an empty list when
+there are none. A terminal notice, cash acquisition or conversion on an
+entry cancels it even when an opening quote exists. Remove it before
+either ordinary sizing or a change of exposure. Never select a replacement.
+Use only events effective at this opening. Freeze the affected identities
+with the orders, including an empty batch, and compare them with the
+following market before advancing. Recovery uses the frozen batch.
+This does not modify the approved shadow book or enable PAPER.
