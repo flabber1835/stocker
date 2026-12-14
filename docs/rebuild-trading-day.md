@@ -1465,3 +1465,27 @@ and special dividends, for identity and terms review. Record observation
 time separately from effective dates. The output never establishes
 historical availability, creates a claim, posts cash, changes PAPER checks
 or authorizes an order.
+
+### RC1 daily action evidence
+
+For an offline RC1 simulation, acquire the relevant securities together
+from Alpaca market data, using literal symbols and all action types and
+quality levels. Use the same bounded processing window as the dividend
+probe. A partial page, missing economic date or unsupported action on the
+session blocks the observation. Never infer that a processing date is the
+ex-date. This observation cannot prove timely publication.
+
+Supply an independently reviewed listing for each permanent security ID
+with the session, issuer, Alpaca asset UUID, literal ticker and CUSIP.
+Reject ambiguous or stale identities. Resolve an effective action only
+when both ticker and CUSIP identify the same dated listing. An earlier
+CUSIP, a ticker match alone or an ID embedded in free text is insufficient.
+Use no deprecated announcements in this path. Retain the existing PAPER
+planner and its safety checks until RC1 qualifies for that environment.
+
+Pass one ordinary USD cash dividend per security to the existing V3
+settlement on the ex-date, with a unique provider source ID. Require a
+positive rate and valid payable date. Block multiple components, foreign,
+special, stock or due-bill terms pending review. Keep model claims separate
+from the account. Neither this evidence nor a scheduled pay date can
+increase the account's spendable cash.
