@@ -70,6 +70,10 @@ def slot_limit(connection, key: str, session: date) -> Decimal:
     """, (key, session)).fetchone()
     if not row:
         raise PlanningRefused("V3_MARK_MISSING", "Require this plan's prior closing account equity")
+    return slot_budget(row[0])
+
+
+def slot_budget(equity: Decimal) -> Decimal:
     with localcontext() as ctx:
         ctx.prec = 64
-        return row[0] / V5_SLOTS
+        return equity / V5_SLOTS
