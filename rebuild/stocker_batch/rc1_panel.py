@@ -10,6 +10,7 @@ from .figi import Identity
 from .planning import PlanningRefused, closing_calendar
 from .ranking import RankedSecurity
 from .rc1_universe import Series
+from .v3_distributions import Conversion
 from .v3_entries import Quote
 from .wealth_v3 import Market
 
@@ -33,8 +34,10 @@ class Panel(History):
         return rc1_universe.warmup(self.catalog.session, self.catalog, self.series, self.spy, cash,
                                    account=account, native=True)[0]
 
-    def closing_inputs(self, held: dict[str, str]):
+    def closing_inputs(self, held: dict[str, str], events=()):
         session = self.catalog.session
+        conversions = {e.security_id: e for e in events if isinstance(e, Conversion)}
+        held = {sid: ticker for sid, ticker in held.items() if sid not in conversions}
         histories = rc1_universe.histories(session, self.catalog, self.series, held=held)
         days = v3_warmup.validate_panel(session, histories)
         ranked, marks = v3_warmup.ranking(histories, len(days) - 1)
@@ -51,6 +54,11 @@ class Panel(History):
                 ranked[sid] = RankedSecurity(ticker=ticker, issuer_id=history.issuer, raw_close=last.raw_close)
             quotes[sid] = Quote(raw_open=live.raw_open, signal_open=live.signal_open * scales.get(sid, 1))
             signals[sid] = Decimal(str(marks[sid]))
+        for sid, event in conversions.items():
+            if sid in histories or event.delivered not in signals:
+                raise _invalid()
+            package = (event.cash_per_share or 0) + event.ratio * ranked[event.delivered].raw_close
+            marks[sid] = float(package * event.source_scale)
         market = Market(session=session, securities=ranked, quotes=quotes, signals=signals)
         return market, rc1_signals.capture(market, self.spy, histories, marks)
 
@@ -68,8 +76,30 @@ def _split_terms(opening):
     return terms
 
 
-def _continue_series(asset, old, observed, events, days, ratio, stable):
+def _acquisitions(previous, opening):
+    acquisitions = {}
+    for term in opening.get("terms", ()):
+        event = term["event"]
+        if event["kind"] != "conversion":
+            continue
+        sid = event["security_id"]
+        key = UUID(opening["listings"][sid]["asset_id"])
+        source = previous.series.get(key)
+        if not source or str(source.permanent_id or key) != sid or not term.get("acquisition"):
+            raise _invalid()
+        acquisitions[event["delivered"]] = term["acquisition"]
+    return acquisitions
+
+
+def _continue_series(asset, old, observed, events, days, ratio, stable, acquisition):
     day = days[-1]
+    retained = tuple(record for record in old.acquisitions if record[0] >= days[0])
+    if acquisition:
+        if rc1_history.Boundary(day, acquisition=acquisition) not in events:
+            raise _invalid()
+        retained += ((day, acquisition),)
+    if retained:
+        events = tuple(a for a in events if (a.session, a.acquisition) not in retained)
     rc1_history.confirm_retained(old, events)
     latest = {asset.ticker: tuple(a for a in events if a.session == day)}
     prior, bar = old.bars[-1], observed.bars[-1]
@@ -88,11 +118,11 @@ def _continue_series(asset, old, observed, events, days, ratio, stable):
         bar = bar.model_copy(update={"signal_close": float(Decimal(str(bar.signal_close)) * scale)})
     pair = Series(asset, days[-2], day, (prior, bar))
     checked = rc1_history.screen(pair, latest, day)
-    if ratio and checked.bars[-1] is None:
+    if (ratio or acquisition) and checked.bars[-1] is None:
         raise _invalid()
     if not checked.bars[-1] and (bar or latest[asset.ticker]):
         return Series(asset, day, day, (None,) * 300)
-    return Series(asset, max(old.valid_from, days[0]), day, (*old.bars[1:], bar), stable, scale)
+    return Series(asset, max(old.valid_from, days[0]), day, (*old.bars[1:], bar), stable, scale, retained)
 
 
 def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: dict, *, opening=None,
@@ -114,6 +144,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
         spy[day] = spy[days[-2]] * (prices.spy[day] / prices.spy[days[-2]])
     index = rc1_history.action_index(actions)
     splits = _split_terms(opening) if opening else {}
+    acquisitions = _acquisitions(previous, opening) if opening else {}
     series = {}
     for key, item in catalog.entries.items():
         if item.decision.status != "eligible":
@@ -144,11 +175,12 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                 raise _invalid()
             if split or continuous:
                 stable = old.permanent_id or (prior_key if prior_key != key else None)
+                acquisition = acquisitions.pop(str(stable or key), None)
                 series[key] = _continue_series(asset, old, observed, index.get(asset.ticker, ()), days,
-                                               split[2] if split else None, stable)
+                                               split[2] if split else None, stable, acquisition)
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)
-    if verified or splits or not series:
+    if verified or splits or acquisitions or not series:
         raise _invalid()
     return Panel(catalog, series, spy, prices)

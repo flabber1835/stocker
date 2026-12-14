@@ -162,7 +162,7 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
     return sentinel_planning.save_projection(connection, key, plan, frozen, opening, version=VERSION)
 
 
-def approved(connection, session: date, key: str, digest: str) -> dict:
+def approved(connection, session: date, key: str, digest: str, *, source_scales: dict[str, Decimal] | None = None) -> dict:
     stored = sentinel_planning.read_projection(connection, key, version=VERSION)
     if stored is not None:
         saved, frozen = stored
@@ -171,6 +171,13 @@ def approved(connection, session: date, key: str, digest: str) -> dict:
                 and saved["plan"]["target_session"] == session.isoformat()
                 and isinstance(snapshot, str) and len(frozen) == 1 and _request_id(snapshot.encode()) == key):
             plan = saved["plan"]
+            if source_scales and "measurement_state" in plan:
+                market = json.loads(snapshot)["market"]
+                for sid, scale in source_scales.items():
+                    raw = market["securities"].get(sid, {}).get("raw_close")
+                    signal = market["signals"].get(sid)
+                    if not raw or not signal or float(Decimal(raw) * scale) != float(signal):
+                        raise PlanningRefused("RC1_ACTION_MISMATCH", "Check the prior conversion price basis")
             previous = v3_open.previous_target(connection, plan)
             changed = Decimal(plan["target_core_exposure"]) != previous
             # Execution context only. Leave the stored plan and its digest unchanged.
