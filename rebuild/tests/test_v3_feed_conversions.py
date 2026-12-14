@@ -49,6 +49,8 @@ def test_mixed_requires_exact_delivery_and_books_cash_once_on_posting(cycle):
     market._get_json.reset_mock()
     events = stage()
     assert events == (review.terms,) and stage() == events
+    with pytest.raises(PlanningRefused):
+        stage(move.model_copy(update={"delivery": None}))
     assert market._get_json.call_count == 1
     assert c.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s", (sid,)).fetchone() == (0,)
     assert c.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s", (dest,)).fetchone() == (12,)

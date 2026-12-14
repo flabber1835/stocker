@@ -149,9 +149,10 @@ def prepare(connection, market, session: date, key: str, digest: str,
         account = plan.get("action_account")
         if not account:
             raise _invalid()
+        # Keep the original request shape for journals without stock deliveries.
         request = dict(account=account, digest=digest,
-                       reviews=[r.model_dump(mode="json") for r in reviews],
-                       movements=[m.model_dump(mode="json") for m in movements],
+                       reviews=[r.model_dump(mode="json", exclude_none=True) for r in reviews],
+                       movements=[m.model_dump(mode="json", exclude_none=True) for m in movements],
                        listings={sid: r.model_dump(mode="json") for sid, r in listings.items()},
                        postings=[p.model_dump(mode="json") for p in postings])
         saved = _saved(connection, key)
