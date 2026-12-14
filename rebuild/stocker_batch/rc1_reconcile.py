@@ -1,0 +1,128 @@
+"""Compare a PAPER rehearsal's approved results with actual account activity."""
+
+from dataclasses import replace
+from decimal import Decimal, localcontext
+from hashlib import sha256
+import json
+from uuid import UUID
+
+from . import execution, paper_coordination, postgres, rc1_preview, v3_statement
+from .alpaca_paper import PaperReadBlocked
+from .paper_buy import filled_buy_matches
+from .paper_orders import fill_matches_session
+from .paper_sell import exit_order_id, planned_order_key
+from .rc1_targets import Account
+
+
+def _require(ok):
+    if not ok:
+        raise PaperReadBlocked("RC1_FILL_DISCREPANCY")
+
+
+def _activity(snapshot, seen):
+    ids, cash, trades = set(), [], {}
+    for item in snapshot.activity:
+        row = json.loads(item.content)
+        _require(item.identifier not in ids and item.identifier not in seen and row["id"] == item.identifier
+                 and sha256(item.content).hexdigest() == item.fingerprint)
+        ids.add(item.identifier)
+        if row["activity_type"] != "FILL":
+            cash.append(item)
+            continue
+        _require(fill_matches_session(row["transaction_time"], str(snapshot.session)))
+        trades.setdefault(row["order_id"], []).append(row)
+    return ids, cash, trades
+
+
+def _match(leg, receipt, rows, holdings):
+    symbol = leg["symbol"]
+    sell = "shares" in leg
+    opening = holdings.get(symbol, Decimal(0))
+    _require(rows and opening == Decimal(leg["starting_shares"]) and receipt["asset_id"] == leg["asset_id"])
+    units = cost = Decimal(0)
+    for trade in rows:
+        _require(trade["symbol"] == symbol and trade["side"] == ("sell" if sell else "buy")
+                 and isinstance(trade["qty"], str) and isinstance(trade["price"], str))
+        quantity, price = Decimal(trade["qty"]), Decimal(trade["price"])
+        _require(quantity.is_finite() and quantity > 0 and price.is_finite() and price > 0)
+        units += quantity
+        cost += quantity * price
+    average = Decimal(receipt["fill_price"])
+    _require(units == Decimal(receipt["filled_shares"]) and units * average == cost)
+    if sell:
+        _require(units == Decimal(leg["shares"]) == Decimal(receipt["shares"])
+                 and opening - units == Decimal(leg["retain"]) == Decimal(receipt["remaining_shares"])
+                 and receipt.get("retained_shares", "0") == leg["retain"] and units <= opening)
+        if opening == units:
+            del holdings[symbol]
+        else:
+            holdings[symbol] = opening - units
+    else:
+        notional = Decimal(leg["notional"])
+        _require(Decimal(receipt["notional"]) == notional and filled_buy_matches(notional, units, average)
+                 and receipt["starting_shares"] == leg["starting_shares"])
+        holdings[symbol] = opening + units
+    return round(cost, 2) if sell else -round(cost, 2)
+
+
+def _receipts(db, coordinator, selected, approval_id, observed):
+    day, account = observed.session, observed.account
+    legs = rc1_preview.verified_legs(coordinator, account, day, selected, approval_id)
+    _require(legs is not None)
+    key = selected.saved["request_id"]
+    _require(db.execute(f"SELECT account_id FROM {execution.PAPER_ACCOUNT}").fetchall() == [(account,)])
+    intents = db.execute(f"""
+        SELECT client_order_id, security_id, kind, result, plan_request_id, shares, notional FROM {execution.INTENTS}
+        WHERE plan_request_id = %s OR result->>'target_session' = %s
+    """, (key, str(day))).fetchall()
+    _require(len(legs) == len(intents))
+    saved = postgres.load_result(db, key)
+    _require(saved == selected.saved)
+    if not legs:
+        quiet = db.execute(f"""
+            SELECT result FROM {execution.PREFLIGHT} WHERE target_session=%s AND plan_request_id=%s
+        """, (day, key)).fetchone()
+        _require(quiet == (dict(status="no_trade", target_session=str(day), plan_request_id=key,
+                                plan_approval_id=approval_id, paper_account_id=str(account)),))
+    _require(paper_coordination.has_claims(coordinator, tuple(i[0] for i in intents), approval_id))
+    results = {}
+    for oid, symbol, kind, receipt, stored_key, shares, notional in intents:
+        _require(symbol in legs and symbol not in results)
+        side = "sell" if "shares" in legs[symbol] else "buy"
+        order_key = planned_order_key(account, day, f"{side}:{symbol}" if len(legs) > 1 else None)
+        _require(stored_key == key and kind == ("paper_exit" if side == "sell" else "paper_entry")
+                 and (shares, notional) == ((Decimal(legs[symbol]["shares"]), None) if side == "sell"
+                                           else (None, Decimal(legs[symbol]["notional"])))
+                 and oid == exit_order_id(order_key) == receipt["client_order_id"]
+                 and key == receipt["plan_request_id"] and approval_id == receipt["plan_approval_id"]
+                 and receipt["security_id"] == symbol and receipt["target_session"] == str(day)
+                 and receipt["status"] == "reconciled" and receipt["broker_status"] == "filled"
+                 and fill_matches_session(receipt["filled_at"], str(day))
+                 and UUID(receipt["broker_order_id"]).int)
+        results[symbol] = receipt
+    return legs, results
+
+
+def reconcile(db, coordinator, selected, approval_id, prior, observed, listings, links=()):
+    """Return a proposed next statement. Require complete independent evidence."""
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 64
+            legs, receipts = _receipts(db, coordinator, selected, approval_id, observed)
+            account = Account.model_validate(selected.saved["proposal"]["account"])
+            _require(account.session == observed.session and account.account == observed.account)
+            holdings = account.balances.copy()
+            ids, cash, trades = _activity(observed, prior.seen)
+            change = Decimal(0)
+            for symbol, leg in legs.items():
+                receipt = receipts[symbol]
+                _require(account.assets[symbol] == UUID(leg["asset_id"]))
+                change += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings)
+            _require(not trades and all(listings[s].asset_id == account.assets[s] and listings[s].ticker == s
+                                        for s in holdings))
+            nontrade = replace(observed, cash=observed.cash - change, activity=tuple(cash))
+            next_state = v3_statement.reconcile(prior, nontrade, links, holdings, listings)
+            _require(account.cash in (prior.cash, next_state.cash) and observed.cash >= 0)
+            return next_state.model_copy(update={"cash": observed.cash, "seen": prior.seen.union(ids)})
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
