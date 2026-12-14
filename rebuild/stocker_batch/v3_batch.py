@@ -33,7 +33,8 @@ def _resize(connection, book, plan, balances):
         "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)", (list(names),),
     ))
     orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), exposure, marks,
-                                      cash=_cash(connection), balances=balances, quotes=quotes)
+                                      cash=_cash(connection), balances=balances, quotes=quotes,
+                                      cap_entries=plan.get("source") == "historical")
     if plan.get("source") == "historical":
         return _historical(orders, quotes)
     for order in orders:
