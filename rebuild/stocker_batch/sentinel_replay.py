@@ -12,12 +12,17 @@ from .planning import adjacent_sessions
 Fraction = Annotated[float, Field(ge=0, le=1)]
 
 
-class Observation(BaseModel):
+class _ShadowMark(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
     session: date
     shadow_nav: float = Field(gt=0)
     shadow_drawdown: float = Field(ge=-1, le=0)
+
+
+class Measurements(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
     shadow_r5: float | None
     shadow_r10: float | None
     shadow_r20: float | None
@@ -35,6 +40,10 @@ class Observation(BaseModel):
         if self.damaged_breadth + self.green_breadth > 1:
             raise ValueError("Damaged and green holdings exceed the book")
         return self
+
+
+class Observation(Measurements, _ShadowMark):
+    """Keep the original mark-first field order for existing checkpoint IDs."""
 
 
 @dataclass(frozen=True)

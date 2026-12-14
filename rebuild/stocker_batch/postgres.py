@@ -226,7 +226,7 @@ def run_close(connection, raw: bytes, *, paper_coordinator_dsn: str | None = Non
             key = sentinel_planning.projection_id(content.encode())
             try:
                 lock_offline(connection)
-                stored = sentinel_planning.cached(connection, key, content)
+                stored = sentinel_planning.cached(connection, key, payload)
             except PlanningRefused as error:
                 return {"status": "blocked", "request_id": key, "reason": error.reason}
         else:

@@ -11,7 +11,9 @@ from unittest.mock import Mock
 import psycopg
 import pytest
 
-from stocker_batch import execution, paper_open, postgres, sentinel_checkpoints as journal, sentinel_planning, sentinel_replay
+from stocker_batch import (
+    disputes, execution, paper_open, postgres, sentinel_checkpoints as journal, sentinel_planning, sentinel_replay,
+)
 from stocker_batch.planning import PlanningRefused, closing_calendar, plan_close
 
 from cli_helpers import run
@@ -122,6 +124,35 @@ def test_full_risk_planner_cannot_silently_ignore_a_sentinel_request():
         plan_close(sentinel_planning.SentinelInput.model_validate(data))
 
 
+def test_invalid_signals_cannot_dispute_a_published_plan(database):
+    with psycopg.connect(database, autocommit=True) as db:
+        original = postgres.run_close(db, FIXTURE.read_bytes())
+        assert original["status"] == "planned"
+        for change in ({"target": .55}, {"stops20": False}, {"session": "2026-11-24"}, {"shadow_nav": 500}):
+            data = snapshot()
+            data["signals"].update(change)
+            assert close(db, data)["reason"] == "INVALID_INPUT"
+            assert not disputes.held(db, OPEN)
+        assert postgres.run_close(db, FIXTURE.read_bytes()) == original
+        # A valid competing close still requires review.
+        assert close(db, snapshot())["reason"] == "SESSION_ALREADY_PLANNED"
+        assert disputes.held(db, OPEN)
+
+
+def test_unrepresentable_signal_is_refused_before_postgres_json_conversion(database):
+    with psycopg.connect(database, autocommit=True) as db:
+        data = snapshot()
+        data["signals"]["recent_r20"] = "\x00"
+        result = close(db, data)
+        assert result["status"] == "blocked" and result["reason"] == "INVALID_INPUT"
+        assert close(db, data) == result
+        assert db.execute(f"SELECT count(*) FROM {journal.TABLE}").fetchone() == (0,)
+        # JSONB normalizes the sign of zero. An unchanged valid retry must still work.
+        valid = snapshot(recent_r20=-0.0)
+        projected = close(db, valid)
+        assert projected["status"] == "projected" and close(db, valid) == projected
+
+
 def test_publication_rolls_back_and_unchanged_retry_skips_work(database, monkeypatch):
     data = snapshot()
     with psycopg.connect(database, autocommit=True) as db:
@@ -169,6 +200,7 @@ def test_retry_rejects_damaged_evidence_without_replanning(database):
         for change in (
             f"UPDATE {postgres.TABLE} SET frozen_input = '{{}}'",
             f"UPDATE {postgres.TABLE} SET frozen_input = jsonb_set(frozen_input, '{{signals,stops20}}', 'false')",
+            f"UPDATE {postgres.TABLE} SET frozen_input = jsonb_set(frozen_input, '{{signals,stops20}}', '0.0')",
             f"UPDATE {postgres.TABLE} SET result = jsonb_set(result, '{{plan,target_core_exposure}}', '0')",
             f"UPDATE {postgres.TABLE} SET target_session = '2026-11-30'",
             f"UPDATE {journal.TABLE} SET session = '2026-11-24'",

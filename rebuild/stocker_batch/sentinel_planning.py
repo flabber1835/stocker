@@ -5,11 +5,11 @@ from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from . import postgres, sentinel_checkpoints as journal
-from .planning import CloseInput, PlanningRefused, PriorState, decimal_text, mark_close
-from .sentinel_replay import Observation
+from .planning import CloseInput, PlanningRefused, PriorState, Session, decimal_text, mark_close
+from .sentinel_replay import Measurements, Observation
 
 VERSION = "sentinel-projection-v1"
 
@@ -19,10 +19,20 @@ class SentinelPrior(PriorState):
     checkpoint_id: Annotated[str, Field(pattern=r"^(origin|[0-9a-f]{64})$")]
 
 
+class DatedSignals(Measurements):
+    session: Session
+
+
 class SentinelInput(CloseInput):
     schema_id: Literal["stocker.sentinel-close/1"] = Field(alias="schema")
     prior: SentinelPrior
-    signals: dict
+    signals: DatedSignals
+
+    @model_validator(mode="after")
+    def same_close(self):
+        if self.signals.session != self.snapshot.session:
+            raise ValueError("Sentinel measurements must be for the closing session")
+        return self
 
 
 def projection_id(content: bytes) -> str:
@@ -34,23 +44,35 @@ def _digest(key: str, plan: dict) -> str:
     return sha256(key.encode() + postgres.canonical_json(plan)).hexdigest()
 
 
-def cached(connection, key: str, content: str) -> dict | None:
+def _same_input(saved, incoming) -> bool:
+    # JSONB equality accepts 0.0 for an integer and Python equality accepts False.
+    # Preserve the schema's type distinctions while allowing signed float zero.
+    if type(saved) is not type(incoming):
+        return False
+    if isinstance(saved, dict):
+        return saved.keys() == incoming.keys() and all(_same_input(saved[k], v) for k, v in incoming.items())
+    if isinstance(saved, list):
+        return len(saved) == len(incoming) and all(_same_input(a, b) for a, b in zip(saved, incoming))
+    return saved == incoming
+
+
+def cached(connection, key: str, payload: dict) -> dict | None:
     """Verify the saved link without running the calendar, book or controller."""
     row = connection.execute(f"""
-        SELECT p.target_session, p.frozen_input = %s::jsonb, p.result,
+        SELECT p.target_session, p.frozen_input, p.result,
                c.session, c.checkpoint_id, c.previous_id, c.payload
         FROM {postgres.TABLE} p LEFT JOIN {journal.TABLE} c
           ON c.checkpoint_id = p.result->'plan'->>'sentinel_checkpoint_id'
         WHERE p.request_id = %s
-    """, (content, key)).fetchone()
+    """, (key,)).fetchone()
     if row is None:
         return None
-    target, same_input, saved, day, checkpoint_id, parent, blob = row
+    target, frozen, saved, day, checkpoint_id, parent, blob = row
     if target is None and isinstance(saved, dict) and saved.get("status") == "blocked":
         return saved
     plan = saved.get("plan") if isinstance(saved, dict) else None
     if (isinstance(plan, dict) and saved.get("status") == "projected" and saved.get("planner_version") == VERSION
-            and saved.get("request_id") == key and same_input
+            and saved.get("request_id") == key and _same_input(frozen, payload)
             and target and target.isoformat() == plan.get("target_session")
             and day and day.isoformat() == plan.get("close_session")
             and saved.get("plan_digest") == _digest(key, plan)
@@ -63,15 +85,9 @@ def publish(connection, key: str, inputs: SentinelInput, payload: dict, session:
     """The caller holds the journal and session locks through both writes."""
     try:
         marked = mark_close(inputs, target_session=session, full_risk_only=False)
-        day = inputs.snapshot.session
-        signals = inputs.signals
-        if signals.get("session") != day.isoformat() or {"shadow_nav", "shadow_drawdown"} & signals.keys():
-            raise ValueError("Expected dated measurements for the current close")
         peak = max(marked.nav, inputs.prior.peak_nav)
         nav = float(marked.nav)
-        observation = Observation.model_validate({
-            **signals, "session": day, "shadow_nav": nav, "shadow_drawdown": nav / float(peak) - 1,
-        })
+        observation = Observation(**vars(inputs.signals), shadow_nav=nav, shadow_drawdown=nav / float(peak) - 1)
         parent = inputs.prior.checkpoint_id
         checkpoint_id, decision = journal.replay_locked(
             connection, observation, previous_id=None if parent == "origin" else parent,
