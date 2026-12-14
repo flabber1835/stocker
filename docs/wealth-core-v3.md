@@ -38,6 +38,13 @@ raw marks for valuation and a fixed forward split basis for signals.
 * Apply splits to owned quantities before determining dividends. Entitlement
   precedes opening fills. Include the receivable in wealth once and settle it
   next session before fills, even after disposal.
+* Supply a `TerminalNotice` when an admission veto is known before the open
+  but the deal is not yet effective. It cancels the security's pending buy
+  or preference and blocks reselection at this close without changing ranks.
+  Supply it on every affected session until withdrawn or replaced by reviewed
+  terms. Existing holdings still require valuation and follow ordinary exits.
+  A notice never settles shares or cash. An effective event with unresolved
+  economics must still block input preparation.
 * A cash merger extinguishes the holding and its pending exit. Release the
   slot and start both cooldowns. Recognize the claim once in wealth. For
   **every** priced cash merger, restrict the proceeds through the recognition
