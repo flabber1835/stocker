@@ -1973,6 +1973,15 @@ after interruption. A blocked or unresolved opening stops the rehearsal.
 This retrospective command cannot establish pre-open availability, place
 an Alpaca order or provide a receipt for PAPER.
 
+The review file may include a `settlement` object. Its `postings` array
+contains simulated receipts in balance order, using the same Posting
+fields and dividend rules as the offline journal. Bind the complete
+settlement to the review before preparing the opening. Omitting it keeps
+the original review fingerprint. A payable date alone releases no cash.
+An interrupted opening can resume only with the original receipts. Use
+the independent shadow book and the native Sentinel measurements at every
+close, including sessions with a simulated payment.
+
 ### Rehearse the account orders for a native projection
 
 Translate a verified native projection in the execution layer. Pin the

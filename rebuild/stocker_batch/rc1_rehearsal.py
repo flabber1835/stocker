@@ -14,21 +14,23 @@ from . import execution, postgres, rc1_actions, rc1_collect, rc1_prices, rc1_pro
 from . import sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
-from .planning import PlanningRefused, closing_calendar
+from .planning import Contract, PlanningRefused, closing_calendar
 from .v3_allocation import BILL
+
+
+class Settlement(Contract):
+    postings: tuple[v3_posting.Posting, ...] = ()
 
 
 def _invalid():
     return PlanningRefused("RC1_REHEARSAL_INVALID", "Check the rehearsal session, review and opening")
 
 
-def _stage(db, day, account, root, review, now, catalog=None):
+def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
     calendar = closing_calendar(day)
     if (not account.int or review.session != day or review.unresolved or not calendar.is_session(day)
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
         raise _invalid()
-    pin = sha256(postgres.canonical_json(dict(directory=str(root.resolve()),
-                                                review=review.model_dump(mode="json")))).digest()
     with postgres.read_committed_transaction(db):
         sentinel_checkpoints.lock_offline(db)
         prior = db.execute("""
@@ -67,7 +69,8 @@ def _stage(db, day, account, root, review, now, catalog=None):
                 raise _invalid()
         source = MarketData()
         actions = rc1_actions.capture(root, source, day, day)
-        v3_posting.prepare(db, actions, day, *prior, review.listings, distributions=review, expected_account=account)
+        v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
+                           distributions=review, expected_account=account)
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
         opens = {}
         for sid, ticker in (plan["action_tickers"] | {BILL: BILL}).items():
@@ -82,12 +85,17 @@ def _stage(db, day, account, root, review, now, catalog=None):
         return prior[1], (prices, actions)
 
 
-def rehearse(dsn, day, account, root, review, now):
+def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement()):
+    evidence = dict(directory=str(root.resolve()), review=review.model_dump(mode="json"))
+    supplied = settlement.model_dump(mode="json", exclude_defaults=True)
+    if supplied:
+        evidence["settlement"] = supplied
+    pin = sha256(postgres.canonical_json(evidence)).digest()
     with psycopg.connect(dsn, autocommit=True) as db:
-        digest, captured = _stage(db, day, account, root, review, now)
+        digest, captured = _stage(db, day, account, root, review, settlement, pin, now)
         if digest is None:
             catalog = rc1_universe.observe(dsn, day)
-            digest, captured = _stage(db, day, account, root, review, now, catalog)
+            digest, captured = _stage(db, day, account, root, review, settlement, pin, now, catalog)
         if digest != "collected":
             receipt = execution.run_simulated_open(dsn, day, v3_digest=digest)
             if receipt.get("status") not in ("reconciled", "no_trade"):
@@ -102,8 +110,13 @@ def run(dsn, day, account, root, review_path, *, now=None):
             data = review_path.read_bytes()
         except FileNotFoundError:
             return dict(status="blocked", reason="RC1_DISTRIBUTION_REVIEW_REQUIRED")
-        review = v3_feed.DistributionReview.model_validate(json.loads(data, object_pairs_hook=postgres.unique_keys))
-        saved = rehearse(dsn, day, UUID(account), root, review, now or datetime.now(timezone.utc))
+        fields = json.loads(data, object_pairs_hook=postgres.unique_keys, parse_float=Decimal)
+        if not isinstance(fields, dict):
+            raise _invalid()
+        settlement = Settlement.model_validate(fields.pop("settlement", {}))
+        review = v3_feed.DistributionReview.model_validate(fields)
+        saved = rehearse(dsn, day, UUID(account), root, review, now or datetime.now(timezone.utc),
+                         settlement=settlement)
         return dict(status=saved["status"], request_id=saved["request_id"], plan_digest=saved["plan_digest"],
                     opening=saved["plan"]["target_session"], exposure=saved["plan"]["target_core_exposure"])
     except PlanningRefused as error:
