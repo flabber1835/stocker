@@ -151,7 +151,8 @@ def _reserve(connection, identifier, key):
 def prepare(connection, market, session: date, key: str, digest: str,
             listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = (),
             *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
-            renames: tuple[v3_feed.Rename, ...] = (), expected_account: UUID | None = None):
+            renames: tuple[v3_feed.Rename, ...] = (), distributions: v3_feed.DistributionReview | None = None,
+            expected_account: UUID | None = None):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
@@ -167,9 +168,14 @@ def prepare(connection, market, session: date, key: str, digest: str,
                        postings=[p.model_dump(mode="json") for p in postings])
         if renames:
             request["renames"] = [r.model_dump(mode="json") for r in renames]
+        if distributions is not None:
+            if distributions.listings != listings:
+                raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the distribution scope")
+            request["distributions"] = distributions.model_dump(mode="json", exclude={"listings"})
         saved = _saved(connection, key)
         if saved:
             if (not saved[2] or saved[2].get("renames", []) != request.get("renames", [])
+                    or ("distributions" in saved[2]) != ("distributions" in request)
                     or any(saved[2].get(k) != v for k, v in request.items())):
                 raise _invalid()
             if saved[0] != session or saved[2].get("events") != saved[1]:
@@ -212,6 +218,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
                     or lot.security_id == BILL):
                 raise _invalid()
         items = v3_feed.observe(market, session, listings, reviews, renames=renames)
+        if distributions is not None:
+            distributions.compare(session, items)
         for rename in renames:
             _reserve(connection, rename.provider_id, key)
         successors = {}

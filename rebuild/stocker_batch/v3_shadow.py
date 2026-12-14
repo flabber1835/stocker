@@ -24,6 +24,7 @@ def replay(dsn: str, source: MarketData, account: UUID, prior_id: str, prior_dig
            postings: tuple[v3_posting.Posting, ...] = (),
            movements: tuple[v3_posting.Movement, ...] = (),
            reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
+           distributions: v3_feed.DistributionReview | None = None,
            renames: tuple[v3_feed.Rename, ...] = ()) -> Cycle:
     """Replay the morning before consulting close prices for the next plan."""
     session = market.session
@@ -32,7 +33,7 @@ def replay(dsn: str, source: MarketData, account: UUID, prior_id: str, prior_dig
     with psycopg.connect(dsn, autocommit=True) as db:
         actions = v3_posting.prepare(db, source, session, prior_id, prior_digest, directory, postings,
                                      movements=movements, reviews=reviews, renames=renames,
-                                     expected_account=account)
+                                     distributions=distributions, expected_account=account)
         opening = execution.run_simulated_open(dsn, session, v3_digest=prior_digest)
         if opening.get("status") not in ("reconciled", "no_trade"):
             raise PlanningRefused("RC1_OPENING_UNRESOLVED", "Reconcile the saved opening before advancing")

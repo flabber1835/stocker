@@ -12,7 +12,7 @@ from pydantic import Field
 from .alpaca_data import MarketData, action_window, symbol_batches
 from .alpaca_paper import parse_nonzero_uuid
 from .paper_orders import valid_paper_symbol
-from .planning import Contract, PlanningRefused, Session, session_input
+from .planning import Contract, DividendAmount, PlanningRefused, Session, session_input
 from .ranking import Name
 from .v3_actions import Action, CashDeal, Dividend, Split
 from .v3_distributions import Conversion
@@ -26,6 +26,27 @@ class Listing(Contract):
     issuer_id: Name
     ticker: Name
     cusip: Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")]
+
+
+class OrdinaryUSD(Contract):
+    per_share: DividendAmount
+    payable: Session
+
+
+class DistributionReview(Contract):
+    reference: Name
+    session: Session
+    listings: dict[Name, Listing]
+    ordinary: dict[Name, OrdinaryUSD]
+    unresolved: tuple[Name, ...]
+
+    def compare(self, session, evidence):
+        observed = {item.event.security_id: (item.event.per_share, item.payable)
+                    for item in evidence if isinstance(item.event, Dividend)}
+        expected = {sid: (term.per_share, term.payable) for sid, term in self.ordinary.items()}
+        if (not self.reference.strip() or self.session != session
+                or self.unresolved or expected != observed):
+            raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the dated distribution terms")
 
 
 class Rename(Contract):

@@ -134,3 +134,37 @@ def test_prior_identity_or_missing_holding_cannot_silently_drop_a_claim(cycle):
     with pytest.raises(PlanningRefused):
         c.stage(market)
     market._get_json.assert_not_called()
+
+
+def test_independent_distribution_must_agree_before_open_and_remain_pinned(cycle):
+    from stocker_batch.v3_feed import DistributionReview
+
+    c = cycle
+    listings = c.directory()
+    sid = next(iter(listings))
+    data = dict(CASH, symbol=sid, cusip=listings[sid].cusip, ex_date=str(c.day),
+                payable_date="2026-07-23", process_date="2026-07-23")
+    market = feed(cash_dividends=[data])
+    review = DistributionReview(reference="review-1", session=str(c.day), listings=listings,
+                                ordinary={sid: dict(per_share="0.57", payable="2026-07-23")}, unresolved=())
+    quiet = review.model_copy(update={"ordinary": {}})
+    for source, bad in (
+        (feed(), quiet.model_copy(update={"unresolved": (sid,)})),
+        (feed(), review), (market, quiet),
+        (market, review.model_copy(update={"listings": {}})),
+        (market, review.model_copy(update={"session": date(2026, 7, 21)})),
+        (feed(cash_dividends=[dict(data, rate=D("0.58"))]), review),
+        (feed(cash_dividends=[dict(data, payable_date="2026-07-24")]), review),
+    ):
+        with pytest.raises(PlanningRefused, match="distribution"):
+            c.stage(source, distributions=bad)
+        assert c.open()["reason"] == "RC1_ACTION_MISMATCH"
+    assert not c.db.execute("SELECT * FROM stocker_sim.claims").fetchall()
+    events = c.stage(market, distributions=review)
+    offline = feed()
+    assert c.stage(offline, distributions=review) == events
+    for different in (None, quiet, review.model_copy(update={"reference": "review-2"})):
+        with pytest.raises(PlanningRefused):
+            c.stage(offline, distributions=different)
+    offline._get_json.assert_not_called()
+    assert c.db.execute("SELECT amount FROM stocker_sim.claims").fetchall() == [(D("14.25"),)]
