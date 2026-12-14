@@ -55,12 +55,10 @@ def test_only_exact_projection_can_submit_once(disposable_database, monkeypatch)
         assert submit.call_count == 1
 
 
-@pytest.mark.parametrize("case", ["input", "exposure", "exit", "uncredited"])
-def test_refuse_damaged_projection_mixed_orders_or_unavailable_cash(disposable_database, case):
+@pytest.mark.parametrize("case", ["input", "exposure", "uncredited"])
+def test_refuse_damaged_projection_or_unavailable_cash(disposable_database, case):
     with psycopg.connect(disposable_database, autocommit=True) as db:
         data = seed(db)
-        if case == "exit":
-            data["market"]["signals"]["SNEX"] = "60"
         key = v3_cycle.project(db, encode(data))["plan_digest"]
         fund(db, "27.49")
         if case == "input":
@@ -69,7 +67,7 @@ def test_refuse_damaged_projection_mixed_orders_or_unavailable_cash(disposable_d
             db.execute(f"UPDATE {postgres.TABLE} SET result = result #- '{{plan,bil_weight}}'")
         result = execution.run_simulated_open(disposable_database, OPEN, v3_digest=key)
         expected = {"input": "V3_PROJECTION_MISMATCH", "exposure": "SENTINEL_PROJECTION_INVALID",
-                    "exit": "V3_SINGLE_BUY_REQUIRED", "uncredited": "INSUFFICIENT_CASH"}
+                    "uncredited": "INSUFFICIENT_CASH"}
         assert result["status"] == "blocked" and result["reason"] == expected[case]
         assert db.execute("SELECT balance FROM stocker_sim.cash").fetchone() == (Decimal("27.49"),)
         assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (0,)

@@ -1259,3 +1259,21 @@ intent, full sale, proceeds, reconciled receipt and zero remaining shares.
 V3 sells its own modeled lot at the modeled open and credits the modeled
 proceeds independently. A partial exit or an unexplained missing balance
 cannot become a quiet morning.
+
+### Multiple simulated orders
+
+At steady positive exposure, collect full exits by security and new
+admissions by slot. Refuse partial disposal of co-owned lots, unexpected
+positions in new names and missing sale balances. Freeze every quantity
+and dollar budget together in the simulator preflight journal under the
+account lock before submitting the first order. Check the saved digest on
+each retry. Use one stable order ID per plan and leg, with a separate
+simulator batch kind in the existing intent journal. Preserve the original
+single-order IDs, receipts and constraints.
+
+Sell first in security order. Then buy in V3 slot order using posted cash.
+Stop at the first unknown or rejected order. Resume by reconciling its ID
+before continuing. A dispute permits lookup only. Never resend a completed
+leg. A complete rerun reads the saved results. The next close requires
+every expected intent, exact receipt, simulator fill and ending position.
+A missing or contradictory record blocks the handoff.
