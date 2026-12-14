@@ -53,13 +53,21 @@ def _restore(session: date, key: str, previous_id: str | None, payload: bytes) -
         raise PlanningRefused("SENTINEL_CHECKPOINT_INVALID", "Cannot restore this Sentinel close") from error
 
 
-def replay_close(connection, observation: Observation, *, previous_id: str | None) -> tuple[str, Decision]:
+def replay_close(connection, observation: Observation | dict, *, previous_id: str | None) -> tuple[str, Decision]:
     """Persist one close, or return its original result. Only an explicit None starts a history."""
+    # Pydantic trusts existing instances, including unvalidated model_copy updates.
+    # Check the actual fields once before computing or comparing any decision.
+    fields = vars(observation) if isinstance(observation, Observation) else observation
+    observation = Observation.model_validate(fields)
     with read_committed_transaction(connection):
         # The same writer lock also protects journal mode changes in init-paper-db.
-        _, initialized = connection.execute(f"""
-            SELECT pg_advisory_xact_lock(%s, %s), to_regclass('{TABLE}') IS NOT NULL
+        _, initialized, fixed_snapshot = connection.execute(f"""
+            SELECT pg_advisory_xact_lock(%s, %s), to_regclass('{TABLE}') IS NOT NULL,
+                   current_setting('transaction_isolation') IN ('repeatable read', 'serializable')
         """, ACCOUNT_LOCK).fetchone()
+        # An outer transaction can pin a snapshot from before the lock was granted.
+        if fixed_snapshot:
+            raise PlanningRefused("SENTINEL_FRESH_TRANSACTION_REQUIRED", "Retry in a fresh transaction")
         if not initialized or connection.execute(f"""
             SELECT {PAPER_INITIALIZED_SQL} OR EXISTS (SELECT 1 FROM {PAPER_ACCOUNT})
         """).fetchone()[0]:

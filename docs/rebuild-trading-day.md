@@ -378,6 +378,10 @@ anchor, rearming flags, leadership and recovery counters, divergence latch
 and Owned55 state even when another rule masks their effect on the target.
 Read only the requested record or the latest predecessor on continuation.
 An identical retry returns the original decision without advancing Sentinel.
+After acquiring the writer lock, read the current journal mode and the
+winning worker's commit. Top-level replay uses PostgreSQL READ COMMITTED.
+If an enclosing transaction has a fixed snapshot, refuse before computing
+the close. Retry in a fresh transaction so the lock holder sees new commits.
 Refuse a conflicting observation, wrong predecessor, incomplete or damaged
 record or incompatible version. Preserve the accepted history for later
 comparison. This step does not publish corrections, update the evening

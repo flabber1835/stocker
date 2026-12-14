@@ -30,7 +30,7 @@ def main() -> int:
     replay.add_argument("observation", type=Path)
     predecessor = replay.add_mutually_exclusive_group(required=True)
     predecessor.add_argument("--origin", action="store_true", help="Start a fresh research history")
-    predecessor.add_argument("--after", metavar="CHECKPOINT_ID", help="Continue the preceding close")
+    predecessor.add_argument("--after", action="append", metavar="CHECKPOINT_ID", help="Continue the preceding close")
     generate = commands.add_parser("generate-ranking", help="Compile a frozen V5 ranking from a retained price window")
     generate.add_argument("window", type=Path)
     seed = commands.add_parser("seed-paper-prices", help="Download the initial historical SIP windows")
@@ -85,6 +85,8 @@ def main() -> int:
     paper_status = commands.add_parser("paper-status", help="Inspect the saved PAPER plan and opening evidence for a session")
     paper_status.add_argument("session", type=date.fromisoformat)
     args = parser.parse_args()
+    if args.command == "replay-sentinel" and args.after and len(args.after) > 1:
+        parser.error("replay-sentinel requires exactly one preceding checkpoint ID")
     if args.command == "seed-paper-prices":
         from decimal import DecimalException
 
@@ -257,14 +259,13 @@ def main() -> int:
         if args.command == "replay-sentinel":
             from .planning import PlanningRefused, session_input
             from .sentinel_checkpoints import replay_close
-            from .sentinel_replay import Observation
 
             try:
                 data = json.loads(args.observation.read_bytes(), object_pairs_hook=unique_keys)
                 if not isinstance(data, dict):
                     raise ValueError("Expected an observation")
                 data["session"] = session_input(data.get("session"))
-                key, decision = replay_close(connection, Observation.model_validate(data), previous_id=args.after)
+                key, decision = replay_close(connection, data, previous_id=None if args.origin else args.after[0])
             except PlanningRefused as error:
                 print(json.dumps({"status": "blocked", "reason": error.reason}))
                 return 1
