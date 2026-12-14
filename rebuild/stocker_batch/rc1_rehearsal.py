@@ -1,0 +1,110 @@
+"""A completed RC1 session from SIP observations and simulated fills."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+from hashlib import sha256
+import json
+from uuid import UUID
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from . import execution, postgres, rc1_actions, rc1_collect, rc1_prices, rc1_project, rc1_universe
+from . import sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
+from .alpaca_data import MarketData, SIP_DELAY
+from .alpaca_paper import PaperReadBlocked
+from .planning import PlanningRefused, closing_calendar
+from .v3_allocation import BILL
+
+
+def _invalid():
+    return PlanningRefused("RC1_REHEARSAL_INVALID", "Check the rehearsal session, review and opening")
+
+
+def _stage(db, day, account, root, review, now, catalog=None):
+    calendar = closing_calendar(day)
+    if (not account.int or review.session != day or review.unresolved or not calendar.is_session(day)
+            or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
+        raise _invalid()
+    pin = sha256(postgres.canonical_json(dict(directory=str(root.resolve()),
+                                                review=review.model_dump(mode="json")))).digest()
+    with postgres.read_committed_transaction(db):
+        sentinel_checkpoints.lock_offline(db)
+        prior = db.execute("""
+            SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s AND account=%s
+        """, (calendar.previous_session(day).date(), account)).fetchone()
+        if not prior:
+            raise _invalid()
+        plan = v3_cycle.approved(db, day, *prior)
+        previous = db.execute("""
+            SELECT account, review, request_id, plan_digest, quotes FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
+        """, (day,)).fetchone()
+        if previous and previous[:4] != (account, pin, *prior):
+            raise _invalid()
+        latest = db.execute("SELECT session FROM stocker_rebuild.rc1_panel").fetchone()
+        if not latest or latest[0] not in (day, calendar.previous_session(day).date()):
+            raise _invalid()
+        if latest[0] == day:
+            if not previous:
+                raise _invalid()
+            return "collected", None
+        if previous:
+            actual = dict(db.execute("SELECT security_id, price FROM stocker_sim.quotes"))
+            if actual != {sid: Decimal(value) for sid, value in previous[4].items()}:
+                raise _invalid()
+            return prior[1], None
+        if any(str(item.asset_id) != sid for sid, item in review.listings.items() if sid != BILL):
+            raise _invalid()
+        if catalog is None:
+            return None, None
+        if catalog.session != day or catalog.missing:
+            raise _invalid()
+        symbols = {v.asset.ticker for v in catalog.entries.values() if v.decision.status == "eligible"}
+        for sid, ticker in plan["action_tickers"].items():
+            item = catalog.entries.get(UUID(sid))
+            if not item or item.decision.status != "eligible" or item.asset.ticker != ticker:
+                raise _invalid()
+        source = MarketData()
+        actions = rc1_actions.capture(root, source, day, day)
+        v3_posting.prepare(db, actions, day, *prior, review.listings, distributions=review, expected_account=account)
+        prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
+        opens = {}
+        for sid, ticker in (plan["action_tickers"] | {BILL: BILL}).items():
+            quote = prices.equities[ticker]
+            if not quote.raw_open or not quote.bars[-1] or not quote.bars[-1].volume:
+                raise _invalid()
+            opens[sid] = str(quote.raw_open)
+        db.execute("DELETE FROM stocker_sim.quotes")
+        db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,%s)", list(opens.items()))
+        db.execute("INSERT INTO stocker_rebuild.rc1_rehearsal VALUES (%s,%s,%s,%s,%s,%s)",
+                   (day, account, pin, *prior, Jsonb(opens)))
+        return prior[1], (prices, actions)
+
+
+def rehearse(dsn, day, account, root, review, now):
+    with psycopg.connect(dsn, autocommit=True) as db:
+        digest, captured = _stage(db, day, account, root, review, now)
+        if digest is None:
+            catalog = rc1_universe.observe(dsn, day)
+            digest, captured = _stage(db, day, account, root, review, now, catalog)
+        if digest != "collected":
+            receipt = execution.run_simulated_open(dsn, day, v3_digest=digest)
+            if receipt.get("status") not in ("reconciled", "no_trade"):
+                raise PlanningRefused("RC1_OPENING_UNRESOLVED", "Confirm every simulated fill")
+            rc1_collect.collect(dsn, root, day, now, captured=captured)
+        return rc1_project.project(db, day, account)
+
+
+def run(dsn, day, account, root, review_path):
+    try:
+        review = v3_feed.DistributionReview.model_validate(
+            json.loads(review_path.read_bytes(), object_pairs_hook=postgres.unique_keys))
+        saved = rehearse(dsn, day, UUID(account), root, review, datetime.now(timezone.utc))
+        return dict(status=saved["status"], request_id=saved["request_id"], plan_digest=saved["plan_digest"],
+                    opening=saved["plan"]["target_session"], exposure=saved["plan"]["target_core_exposure"])
+    except PlanningRefused as error:
+        return dict(status="blocked", reason=error.reason)
+    except PaperReadBlocked as error:
+        return dict(status="blocked", reason=str(error))
+    except (KeyError, ValueError, OSError, psycopg.Error):
+        return dict(status="blocked", reason="RC1_REHEARSAL_INVALID")

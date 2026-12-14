@@ -41,6 +41,13 @@ class Rolling(Contract):
 
 def initialize(db):
     db.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_rehearsal (
+            session date PRIMARY KEY, account uuid NOT NULL, review bytea NOT NULL,
+            request_id text NOT NULL REFERENCES stocker_rebuild.close_runs, plan_digest text NOT NULL,
+            quotes jsonb NOT NULL
+        )
+    """)
+    db.execute("""
         CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_publication (
             session date PRIMARY KEY, capture bytea NOT NULL, account uuid NOT NULL,
             seed numeric, request_id text UNIQUE NOT NULL REFERENCES stocker_rebuild.close_runs,
@@ -84,7 +91,7 @@ def restore(db, row):
     return catalog, state
 
 
-def collect(dsn, root, day, now, *, intervals=None):
+def collect(dsn, root, day, now, *, intervals=None, captured=None):
     calendar = closing_calendar(day)
     if (not calendar.is_session(day) or not now.tzinfo
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
@@ -141,9 +148,14 @@ def collect(dsn, root, day, now, *, intervals=None):
             if sum(d is not None and d <= earliest for d in dates) < MINIMUM_LEADERS:
                 raise PlanningRefused("RC1_LISTING_HISTORY_REQUIRED", "Require dated listing coverage for warm-up")
         symbols = {item.asset.ticker for item in eligible.values()}
-        source = MarketData()
-        prices = rc1_prices.capture(root, source, day, symbols, now, initial=not previous)
-        actions = rc1_actions.capture(root, source, prices.sessions[0], day)
+        if captured is None:
+            source = MarketData()
+            prices = rc1_prices.capture(root, source, day, symbols, now, initial=not previous)
+            actions = rc1_actions.capture(root, source, prices.sessions[0], day)
+        else:
+            prices, actions = captured
+            if not previous or prices.sessions != (day,) or prices.equities.keys() != symbols | {BILL}:
+                raise _invalid()
         panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified)
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
                  if q.raw_open and q.signal_open}

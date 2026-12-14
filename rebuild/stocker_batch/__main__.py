@@ -19,6 +19,11 @@ def main() -> int:
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
     classify = commands.add_parser("refresh-rc1-universe", help="Classify active US listings for offline RC1")
     classify.add_argument("session", type=date.fromisoformat)
+    rehearse = commands.add_parser("rehearse-rc1", help="Replay an offline session with simulated fills")
+    rehearse.add_argument("session", type=date.fromisoformat)
+    rehearse.add_argument("account")
+    rehearse.add_argument("directory", type=Path)
+    rehearse.add_argument("review", type=Path)
     project = commands.add_parser("project-rc1-close", help="Project a collected RC1 simulation")
     project.add_argument("session", type=date.fromisoformat)
     project.add_argument("account")
@@ -197,6 +202,13 @@ def main() -> int:
         dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
+
+    if args.command == "rehearse-rc1":
+        from .rc1_rehearsal import run
+
+        result = run(dsn, args.session, args.account, args.directory, args.review)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "projected" else 1
 
     if args.command == "project-rc1-close":
         from .rc1_project import run
