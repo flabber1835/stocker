@@ -69,10 +69,10 @@ def require_defensive(connection):
         raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Residual stock exposure at a zero target")
 
 
-def require_opening(connection, session: date, key: str, plan: dict, digest: str, events) -> tuple[Book, list]:
+def require_opening(connection, session: date, key: str, plan: dict, digest: str, events, *, securities=None) -> tuple[Book, list]:
     if "action_account" in plan:
         from . import v3_posting
-        if v3_posting.require_prepared(connection, key, plan) != events:
+        if v3_posting.require_prepared(connection, key, plan, securities) != events:
             raise PlanningRefused("RC1_ACTION_MISMATCH", "Confirm the prepared closing actions")
     book, order = instructions(connection, key, plan)
     if not Decimal(plan["target_core_exposure"]):

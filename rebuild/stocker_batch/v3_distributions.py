@@ -40,6 +40,11 @@ class Conversion(Distribution):
     credit: Literal["close", "open"] = "close"
     delay: Count = 0
 
+    def delivery(self, shares: Fraction) -> tuple[int, Decimal]:
+        if self.rounding == "half_up":
+            return int(shares * Fraction(self.ratio) + Fraction(1, 2)), Decimal(0)
+        return super().delivery(shares)
+
     @model_validator(mode="after")
     def check_terms(self):
         if self.credit == "open" and self.delay:
@@ -65,11 +70,7 @@ def convert(lots: list[Holding], event: Conversion, quotes: dict[str, Quote]):
     target = opening(quotes, event.delivered)
     owned = sum(Fraction(h.shares) for h in lots)
     total = Decimal(owned.numerator) / owned.denominator
-    if event.rounding == "half_up":
-        units = int(owned * Fraction(event.ratio) + Fraction(1, 2))
-        residual = Decimal(0)
-    else:
-        units, residual = event.delivery(owned)
+    units, residual = event.delivery(owned)
     cash = residual + total * (event.cash_per_share or 0)
     if not units:
         return [], cash

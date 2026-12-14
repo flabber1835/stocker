@@ -14,8 +14,14 @@ from .planning import Contract, PlanningRefused, Session
 from .ranking import Name
 from .v3_actions import CashDeal, Dividend, Split
 from .v3_allocation import BILL
+from .v3_distributions import Conversion
 from .v3_entries import Amount
 from .wealth_v3 import Book
+
+
+class Delivery(Contract):
+    security_id: Name
+    shares: Amount
 
 
 class Movement(Contract):
@@ -25,6 +31,7 @@ class Movement(Contract):
     security_id: Name
     session: Session
     before: Amount
+    delivery: Delivery | None = None
     after: Annotated[Decimal, Field(ge=0, allow_inf_nan=False, decimal_places=9)]
 
 
@@ -65,12 +72,17 @@ def _saved(connection, key):
     """, (key,)).fetchone()
 
 
-def require_prepared(connection, key, plan):
+def require_prepared(connection, key, plan, securities=None):
     saved = _saved(connection, key)
     if not saved or not saved[2] or saved[0].isoformat() != plan["target_session"]:
         raise _invalid()
     if saved[2].get("account") != plan["action_account"] or saved[2].get("events") != saved[1]:
         raise _invalid()
+    if securities is not None:
+        for sid, target in saved[2].get("successors", {}).items():
+            mark = securities.get(sid)
+            if not mark or mark.ticker != target["ticker"] or mark.issuer_id != target["issuer_id"]:
+                raise _invalid()
     return v3_history._ACTIONS.validate_python(saved[1])
 
 
@@ -79,6 +91,7 @@ def _move(connection, item, balance, receipt, account, session):
     expected = Fraction(balance) * Fraction(item.event.ratio) if isinstance(item.event, Split) else 0
     if (not receipt or receipt.session != session or str(receipt.account) != account
             or receipt.security_id != sid or receipt.before != balance
+            or bool(receipt.delivery) != isinstance(item.event, Conversion)
             or Fraction(receipt.after) != expected):
         raise _invalid()
     if connection.execute("""
@@ -87,12 +100,39 @@ def _move(connection, item, balance, receipt, account, session):
         raise _invalid()
 
 
-def _claim(connection, item, balance):
+def _consideration(event, shares):
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 64
+            units, residual = event.delivery(shares)
+    except ValueError:
+        raise _invalid() from None
+    if not units:
+        raise _invalid()
+    return units, residual
+
+
+def _deliver(connection, event, balance, receipt):
+    units, residual = _consideration(event, Fraction(balance))
+    if receipt.delivery.security_id != event.delivered or receipt.delivery.shares != units:
+        raise _invalid()
+    if connection.execute("""
+        INSERT INTO stocker_sim.positions VALUES (%s,%s)
+        ON CONFLICT (security_id) DO UPDATE SET shares=excluded.shares
+        WHERE stocker_sim.positions.shares=0
+    """, (event.delivered, units)).rowcount != 1:
+        raise _invalid()
+    return residual
+
+
+def _claim(connection, item, balance, residual):
     if balance:
         with localcontext() as ctx:
             ctx.prec = 64
             rate = item.event.per_share if isinstance(item.event, Dividend) else item.event.cash_per_share
-            amount = rate * balance
+            amount = (rate or Decimal(0)) * balance + residual
+        if not amount:
+            return
         connection.execute("""
             INSERT INTO stocker_sim.claims (action_id, security_id, amount, payable)
             VALUES (%s,%s,%s,%s)
@@ -129,7 +169,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
             prior = _saved(connection, plan["action_parent"])
             if not prior or prior[0] != book.session or not prior[2] or prior[2].get("account") != account:
                 raise _invalid()
-            previous = prior[2]["listings"]
+            previous = prior[2]["listings"] | prior[2].get("successors", {})
             for sid in listings.keys() & previous.keys():
                 if previous[sid] | {"session": str(session)} != request["listings"][sid]:
                     raise _invalid()
@@ -150,6 +190,20 @@ def prepare(connection, market, session: date, key: str, digest: str,
                     or lot.security_id == BILL):
                 raise _invalid()
         items = v3_feed.observe(market, session, listings, reviews)
+        successors = {}
+        for review in reviews:
+            event = review.terms
+            if not isinstance(event, Conversion):
+                continue
+            lots = [h for h in book.holdings if h.security_id == event.security_id]
+            if (event.delivered == BILL or event.security_id == BILL or plan["resize_snapshot"] is not None
+                    or any(h.exit_reason for h in lots)
+                    or any(r["security_id"] == event.security_id for r in plan.get("deferred", []))):
+                raise _invalid()
+            if lots:
+                _consideration(event, sum(Fraction(h.shares) for h in lots))
+                successors[event.delivered] = review.successor.model_dump(mode="json")
+        request["successors"] = successors
         remaining = {move.action_id: move for move in movements}
         if len(remaining) != len(movements):
             raise _invalid()
@@ -161,10 +215,14 @@ def prepare(connection, market, session: date, key: str, digest: str,
             balance = balances.get(item.event.security_id)
             if isinstance(item.event, CashDeal) and item.event.security_id == BILL:
                 raise _invalid()
-            if balance and isinstance(item.event, (Split, CashDeal)):
-                _move(connection, item, balance, remaining.pop(item.provider_id, None), account, session)
-            if isinstance(item.event, (Dividend, CashDeal)):
-                _claim(connection, item, balance)
+            residual = Decimal(0)
+            if balance and not isinstance(item.event, Dividend):
+                receipt = remaining.pop(item.provider_id, None)
+                _move(connection, item, balance, receipt, account, session)
+                if isinstance(item.event, Conversion):
+                    residual = _deliver(connection, item.event, balance, receipt)
+            if not isinstance(item.event, Split):
+                _claim(connection, item, balance, residual)
         if remaining:
             raise _invalid()
         for posting in postings:

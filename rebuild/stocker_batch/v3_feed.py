@@ -15,6 +15,9 @@ from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Session, session_input
 from .ranking import Name
 from .v3_actions import Action, CashDeal, Dividend, Split
+from .v3_distributions import Conversion
+
+MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
 
 
 class Listing(Contract):
@@ -28,7 +31,8 @@ class Listing(Contract):
 class ReviewedDeal(Contract):
     reference: Name
     effective: Session
-    terms: CashDeal
+    terms: CashDeal | Conversion
+    successor: Listing | None = None
 
 
 @dataclass(frozen=True)
@@ -77,12 +81,24 @@ def _terms(sid, kind, row, session, listing, identifier):
     return Evidence(event, identifier, payable)
 
 
-def _merger(row, session, listing, identifier, review):
+def _merger(kind, row, session, listing, identifier, review):
     if (not review or not review.reference.strip() or review.effective != session
             or row.get("effective_date") != session.isoformat()
-            or row.get("acquiree_cusip") != listing.cusip or row.get("currency") not in (None, "USD")
-            or not isinstance(row.get("rate"), Decimal) or row["rate"] != review.terms.cash_per_share):
+            or row.get("acquiree_cusip") != listing.cusip or row.get("currency") not in (None, "USD")):
         raise refuse()
+    target = review.successor
+    if isinstance(review.terms, CashDeal):
+        if (kind != "cash_mergers" or target is not None or not isinstance(row.get("rate"), Decimal)
+                or row["rate"] != review.terms.cash_per_share):
+            raise refuse()
+    else:
+        cash = review.terms.cash_per_share
+        if (kind != ("stock_and_cash_mergers" if cash else "stock_mergers")
+                or row.get("cash_rate") != cash or (cash and not isinstance(row["cash_rate"], Decimal))
+                or target is None or target.session != session or target.issuer_id != review.terms.issuer_id
+                or row.get("acquirer_symbol") != target.ticker or row.get("acquirer_cusip") != target.cusip
+                or _ratio(row.get("acquirer_rate"), row.get("acquiree_rate")) != review.terms.ratio):
+            raise refuse()
     payable = session_input(row["payable_date"]) if row.get("payable_date") is not None else session
     if payable < session:
         raise refuse()
@@ -92,6 +108,14 @@ def _merger(row, session, listing, identifier, review):
 def observe(market: MarketData, session: date, listings: dict[str, Listing],
             reviews: tuple[ReviewedDeal, ...] = ()) -> tuple[Evidence, ...]:
     """Only the reviewed security scope, including pending trades, is requested."""
+    successors = {}
+    for review in reviews:
+        if isinstance(review.terms, Conversion):
+            sid = review.terms.delivered
+            if not review.successor or sid in listings or sid in successors:
+                raise refuse()
+            successors[sid] = review.successor
+    listings = listings | successors
     by_symbol = {row.ticker: sid for sid, row in listings.items()}
     if (len(by_symbol) != len(listings)
             or len({r.cusip for r in listings.values()}) != len(listings)
@@ -127,24 +151,24 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                     raise refuse() from None
                 if not start <= processed <= end:
                     raise refuse()
-                if kind in ("cash_mergers", "stock_mergers", "stock_and_cash_mergers") and row.get("acquiree_symbol") in batch:
+                if kind in MERGERS and row.get("acquiree_symbol") in batch:
                     acquired = row["acquiree_symbol"]
                     if acquired in acquiring or row.get("effective_date") != when.isoformat():
                         raise refuse()
                     acquiring.add(acquired)
                 if when != session:
                     continue
-                symbol = row.get("acquiree_symbol" if kind == "cash_mergers" else "symbol")
+                symbol = row.get("acquiree_symbol" if kind in MERGERS else "symbol")
                 identifier = parse_nonzero_uuid(row.get("id"))
                 if symbol not in batch or not identifier or identifier in ids:
                     raise refuse()
                 sid = by_symbol[symbol]
-                if sid in result:
+                if sid in result or sid in successors:
                     raise refuse()
                 ids.add(identifier)
                 try:
-                    if kind == "cash_mergers":
-                        result[sid] = _merger(row, session, listings[sid], identifier, expected.pop(sid, None))
+                    if kind in MERGERS:
+                        result[sid] = _merger(kind, row, session, listings[sid], identifier, expected.pop(sid, None))
                     else:
                         result[sid] = _terms(sid, kind, row, session, listings[sid], identifier)
                 except ValueError:
