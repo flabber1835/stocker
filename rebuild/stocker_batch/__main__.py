@@ -19,6 +19,7 @@ def main() -> int:
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
     classify = commands.add_parser("refresh-rc1-universe", help="Classify active US listings for offline RC1")
     classify.add_argument("session", type=date.fromisoformat)
+    commands.add_parser("rc1-shadow-evening", help="Rehearse today's completed exchange session offline")
     rehearse = commands.add_parser("rehearse-rc1", help="Replay an offline session with simulated fills")
     rehearse.add_argument("session", type=date.fromisoformat)
     rehearse.add_argument("account")
@@ -202,6 +203,13 @@ def main() -> int:
         dsn = os.getenv(dsn_variable)
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
+
+    if args.command == "rc1-shadow-evening":
+        from .rc1_rehearsal import evening
+
+        result = evening(dsn, os.environ)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] in {"projected", "skipped"} else 1
 
     if args.command == "rehearse-rc1":
         from .rc1_rehearsal import run

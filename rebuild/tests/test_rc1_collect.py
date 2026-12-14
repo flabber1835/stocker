@@ -76,7 +76,16 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
                     with pytest.raises(PlanningRefused, match="simulated fill"):
                         run()
                 assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (0,)
+            if mode == "rehearse":
+                reviews = tmp_path / "reviews"
+                reviews.mkdir()
+                (reviews / f"{current.session}.json").write_text(review.model_dump_json())
+                env = dict(STOCKER_RC1_DIRECTORY=str(tmp_path), STOCKER_RC1_SHADOW_ACCOUNT=str(account))
+                scheduled = [replay.evening(dsn, env, now=NOW + timedelta(days=1)) for _ in range(2)]
+                assert scheduled[0]["status"] == "projected" and scheduled[0] == scheduled[1]
             second = run()
+            if mode == "rehearse":
+                assert scheduled[0]["plan_digest"] == second["plan_digest"]
             assert len(second["plan"]["shadow_book"]["holdings"]) == 20
             assert run() == second
             with pytest.raises(PlanningRefused):

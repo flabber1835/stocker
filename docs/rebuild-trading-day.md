@@ -2001,3 +2001,20 @@ that accepted order. Compare exact security IDs and fractional quantities,
 cash at the broker's cent precision and the succeeding no-trade decision.
 A different fill price or later receipt must never change the shadow book.
 A fixture pass qualifies that scenario only.
+
+### Optional RC1 shadow evening
+
+After an offline origin, `rc1-shadow-evening` selects today's New York
+session. Skip exchange holidays and weekends. Require a completed close
+plus the SIP delay and the independent review in
+`STOCKER_RC1_DIRECTORY/reviews/YYYY-MM-DD.json`. Use an absolute directory,
+a simulated UUID in `STOCKER_RC1_SHADOW_ACCOUNT` and the isolated planning
+database. Keep PAPER journal DSNs out of this service. A missed session
+requires explicit replay. Never silently fill gaps or assume no distributions.
+
+The example user units under `deploy/rc1-shadow/` are separate from
+`deploy/systemd/`. They run the offline rehearsal only. They are disabled
+by default and do not qualify the host for unattended execution. Verify a
+persistent user manager, durable storage, clock, restart and missed-run
+behavior on the proposed host before scheduling. Keep the existing PAPER
+timers off for RC1.
