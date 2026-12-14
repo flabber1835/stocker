@@ -1241,3 +1241,21 @@ rounding rules. The simulator's price, cash and share balance never enter
 the new book or Sentinel. Test a process exit after the simulated debit
 and fill commit, recover by the same order ID, then close the session
 using a different modeled opening price.
+
+### Quiet mornings and full exits in the V3 simulator
+
+At unchanged positive exposure, preserve continuing positions and BIL.
+A morning without entries or exits needs a separate no-trade receipt
+bound to its session and projection. Refuse missing, changed or disputed
+receipts, unexpected orders and outstanding earlier work. A price change
+alone cannot trigger a trade. Until explicit allocation changes are
+supported, refuse a change from the previous Sentinel target.
+
+For a full exit use the confirmed positive simulator position, including
+all fractional shares. Keep the original intent after submission, including
+when the account has gone flat. Recovery looks up its original ID and
+never resizes from a later position. The next close requires the exact
+intent, full sale, proceeds, reconciled receipt and zero remaining shares.
+V3 sells its own modeled lot at the modeled open and credits the modeled
+proceeds independently. A partial exit or an unexplained missing balance
+cannot become a quiet morning.

@@ -2,12 +2,12 @@
 
 import json
 from datetime import date
-from decimal import Decimal, ROUND_DOWN, localcontext
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from . import execution, postgres, sentinel_checkpoints as journal, sentinel_planning, wealth_v3
+from . import postgres, sentinel_checkpoints as journal, sentinel_planning, v3_open, wealth_v3
 from .planning import Contract, PlanningRefused, closing_calendar, decimal_text
 from .sentinel_replay import Observation
 from .v3_entries import Amount
@@ -67,9 +67,7 @@ def project(connection, raw: bytes) -> dict:
             close = Continuation.model_validate_json(content)
             session = close.market.session
             plan = approved(connection, session, close.prior_request_id, close.prior_digest)
-            book, order = admission(plan)
-            symbol, dollars = next(iter(order["buys"].items()))
-            execution.require_reconciled_buy(connection, session, close.prior_request_id, symbol, Decimal(dollars))
+            book = v3_open.require_opening(connection, session, close.prior_request_id, plan)
             peak = Decimal(plan["shadow_peak_nav"])
             parent = plan["sentinel_checkpoint_id"]
         else:
@@ -120,19 +118,3 @@ def approved(connection, session: date, key: str, digest: str) -> dict:
                 and isinstance(snapshot, str) and len(frozen) == 1 and _request_id(snapshot.encode()) == key):
             return saved["plan"]
     raise PlanningRefused("V3_PROJECTION_MISMATCH", "Expected the exact V3 projection for this opening")
-
-
-def admission(plan: dict) -> tuple[wealth_v3.Book, dict]:
-    book = wealth_v3.Book.model_validate(plan["shadow_book"])
-    exposure = Decimal(plan["target_core_exposure"])
-    if (exposure not in (Decimal("0.55"), Decimal(1)) or len(book.entries) != 1
-            or any(lot.exit_reason for lot in book.holdings)):
-        raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "Only one positive-exposure admission is supported")
-    entry, = book.entries
-    with localcontext() as ctx:
-        ctx.prec = 64
-        notional = (entry.intended * exposure).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-    if notional <= 0:
-        raise PlanningRefused("V3_SINGLE_BUY_REQUIRED", "The admission is below one cent")
-    order = {"target_session": plan["target_session"], "exits": {}, "buys": {entry.security_id: decimal_text(notional)}}
-    return book, order
