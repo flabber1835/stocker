@@ -75,9 +75,9 @@ def histories(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Seri
 
 
 def warmup(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Series],
-           spy: dict[date, float], cash: Decimal, *, account: UUID | None = None):
+           spy: dict[date, float], cash: Decimal, *, account: UUID | None = None, native: bool = False):
     rows = histories(session, catalog, panel, held={})
-    return v3_warmup.warmup(session, spy, rows, cash, account=account)
+    return v3_warmup.warmup(session, spy, rows, cash, account=account, native=native)
 
 
 def ranking(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Series], *, held: dict[str, str]):
