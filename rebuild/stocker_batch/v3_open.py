@@ -35,7 +35,7 @@ def dollars(entry: Entry, exposure: Decimal) -> str:
 def instructions(connection, key: str, plan: dict) -> tuple[Book, dict | None]:
     book = Book.model_validate(plan["shadow_book"])
     exposure = Decimal(plan["target_core_exposure"])
-    if plan["resize_snapshot"] is not None:
+    if plan["resize_snapshot"] is not None or plan.get("deferred"):
         return book, None
     order = {"target_session": plan["target_session"], "exits": {}, "buys": {}}
     if not exposure:
@@ -70,19 +70,20 @@ def require_defensive(connection):
         raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Residual stock exposure at a zero target")
 
 
-def require_opening(connection, session: date, key: str, plan: dict, digest: str, events) -> Book:
+def require_opening(connection, session: date, key: str, plan: dict, digest: str, events) -> tuple[Book, list]:
     book, order = instructions(connection, key, plan)
     if not Decimal(plan["target_core_exposure"]):
         require_defensive(connection)
     if order is None:
         from . import v3_batch, v3_history
-        terminal = v3_history.terminals(book, events) if plan.get("source") == "historical" else []
-        v3_batch.require_complete(connection, session, key, digest, terminal)
-        return book
+        terminal = []
+        if plan.get("source") == "historical":
+            terminal = v3_history.terminals(book, events, plan.get("deferred", []))
+        return book, v3_batch.require_complete(connection, session, key, digest, terminal)
     if order["buys"]:
         symbol, dollars = next(iter(order["buys"].items()))
         execution.require_reconciled_buy(connection, session, key, symbol, Decimal(dollars))
-        return book
+        return book, []
     if disputes.held(connection, session):
         raise PlanningRefused("PLAN_DISPUTED", "Review the disputed opening")
     if order["exits"]:
@@ -104,4 +105,4 @@ def require_opening(connection, session: date, key: str, plan: dict, digest: str
         expected = {"status": "no_trade", "target_session": session.isoformat(), "plan_request_id": key}
         if receipt != (expected,) or execution.has_opening_intents(connection, session, key, paper=False):
             raise PlanningRefused("V3_QUIET_UNCONFIRMED", "Confirm the exact quiet opening")
-    return book
+    return book, []

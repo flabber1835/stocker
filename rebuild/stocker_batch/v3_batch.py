@@ -45,14 +45,17 @@ def _resize(connection, book, plan, balances):
     return orders
 
 
-def _historical(orders: list[dict], quotes: dict[str, Decimal], *, cash: Decimal | None = None) -> list[dict]:
+def _historical(orders: list[dict], quotes: dict[str, Decimal], *, cash: Decimal | None = None,
+                deferred: list | None = None, slots: dict | None = None) -> list[dict]:
     """Pin the affordable fractional quantity to its exact debit at the simulated opening."""
+    funded_orders = []
     for order in orders:
         price = quotes.get(order["security_id"])
         if not price:
             raise PlanningRefused("V3_PRICE_MISSING", "Missing historical opening quote")
         order["opening_price"] = decimal_text(price)
         if "shares" in order:
+            funded_orders.append(order)
             order.setdefault("retain", "0")
             if cash is not None:
                 with localcontext() as ctx:
@@ -62,6 +65,10 @@ def _historical(orders: list[dict], quotes: dict[str, Decimal], *, cash: Decimal
         budget = order["notional"]
         if cash is not None:
             funded = admission_notional(Decimal(budget), cash)
+            if not funded and deferred is not None:
+                deferred.append(dict(security_id=order["security_id"], slot=slots[order["security_id"]],
+                                     notional=budget))
+                continue
             if not funded:
                 raise PlanningRefused("INSUFFICIENT_CASH", "No available cents for a historical admission")
             order["intended"] = budget
@@ -77,7 +84,8 @@ def _historical(orders: list[dict], quotes: dict[str, Decimal], *, cash: Decimal
             debit = Decimal(units).scaleb(-simulator.SHARE_DECIMAL_PLACES) * price
         order.update(budget=budget, notional=decimal_text(debit))
         order.setdefault("starting_shares", "0")
-    return orders
+        funded_orders.append(order)
+    return funded_orders
 
 
 def _mixed_exit(connection, key, book, symbol, balance) -> dict:
@@ -97,12 +105,20 @@ def _mixed_exit(connection, key, book, symbol, balance) -> dict:
     return dict(security_id=symbol, shares=decimal_text(sold), retain=decimal_text(kept))
 
 
-def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str]) -> list[dict]:
+def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str],
+            deferred: list | None = None) -> list[dict]:
     balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares > 0"))
     if terminal:
         if any(sid in balances for sid in terminal):
             raise PlanningRefused("V3_ACTION_UNSETTLED", "Require the terminated position to be settled")
         book = v3_history.executable(book, terminal)
+    pending = [item for item in plan.get("deferred", []) if item["security_id"] not in terminal]
+    slots = {item["security_id"]: item["slot"] for item in pending}
+    retry = []
+    if pending:
+        remaining, retry = v3_history.waiting(book, pending, balances)
+        if plan["resize_snapshot"] is None:
+            book = remaining
     if plan["resize_snapshot"] is not None:
         return _resize(connection, book, plan, balances)
     selling = {lot.security_id for lot in book.holdings if lot.exit_reason}
@@ -116,8 +132,10 @@ def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str]) -
         else {"security_id": sid, "shares": decimal_text(balances[sid])}
         for sid in sorted(selling)
     ]
+    orders.extend(retry)
     exposure = Decimal(plan["target_core_exposure"])
     for entry in sorted(book.entries, key=lambda e: e.slot):
+        slots[entry.security_id] = entry.slot
         if entry.security_id in balances:
             raise PlanningRefused("V3_POSITION_EXISTS", "The new security is already held")
         orders.append({"security_id": entry.security_id, "notional": v3_open.dollars(entry, exposure)})
@@ -126,11 +144,14 @@ def _orders(connection, key: str, book: Book, plan: dict, terminal: list[str]) -
             "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)",
             ([leg["security_id"] for leg in orders],),
         ))
-        return _historical(orders, quotes, cash=_cash(connection))
+        return _historical(orders, quotes, cash=_cash(connection), slots=slots,
+                           deferred=deferred if book.initialized else None)
     return orders
 
 
-def _digest(digest: str, orders: list, terminal: list) -> str:
+def _digest(digest: str, orders: list, terminal: list, deferred: list) -> str:
+    if deferred:
+        return sha256(digest.encode() + postgres.canonical_json([deferred, terminal, orders])).hexdigest()
     if terminal:
         return sha256(digest.encode() + postgres.canonical_json([terminal, orders])).hexdigest()
     return sha256(digest.encode() + postgres.canonical_json(orders)).hexdigest()
@@ -140,7 +161,8 @@ def _read(connection, session, key, digest, frozen):
     if not isinstance(frozen, dict) or frozen.get("status") != "v3_batch":
         raise _invalid()
     orders = frozen.get("orders")
-    if not isinstance(orders, list) or frozen.get("digest") != _digest(digest, orders, frozen.get("terminal", [])):
+    checksum = _digest(digest, orders, frozen.get("terminal", []), frozen.get("deferred", []))
+    if not isinstance(orders, list) or frozen.get("digest") != checksum:
         raise _invalid()
     expected = [dict(spec, client_order_id=f"sim-{key}-{i}", plan_request_id=key,
                      target_session=session.isoformat()) for i, spec in enumerate(orders)]
@@ -176,10 +198,12 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
             raise PlanningRefused(execution.ORDER_PENDING, "Resolve outstanding orders before sizing")
         terminal = []
         if plan.get("source") == "historical":
-            terminal = v3_history.opening(connection, key, session, book)
-        orders = _orders(connection, key, book, plan, terminal)
+            terminal = v3_history.opening(connection, key, session, book, plan.get("deferred", []))
+        deferred = []
+        orders = _orders(connection, key, book, plan, terminal, deferred)
         frozen = execution.record_preflight(connection, session, key, {
-            "status": "v3_batch", "orders": orders, "terminal": terminal, "digest": _digest(digest, orders, terminal),
+            "status": "v3_batch", "orders": orders, "terminal": terminal, "deferred": deferred,
+            "digest": _digest(digest, orders, terminal, deferred),
         })
     expected, results = _read(connection, session, key, digest, frozen)
     resumed = len(results)
@@ -223,7 +247,8 @@ def run(connection, session: date, key: str, digest: str, book: Book, plan: dict
         if "shares" in order and not results[i].get("filled_proceeds"):
             raise _invalid()
     return {"status": "reconciled" if expected else "no_trade", "target_session": session.isoformat(),
-            "plan_request_id": key, "orders": results}
+            "plan_request_id": key, "orders": results,
+            **({"deferred": frozen["deferred"]} if frozen.get("deferred") else {})}
 
 
 def require_complete(connection, session, key, digest, terminal):
@@ -240,6 +265,7 @@ def require_complete(connection, session, key, digest, terminal):
         raise _invalid()
     if expected:
         _verify_fills(connection, expected, receipts)
+    return frozen[0].get("deferred", [])
 
 
 def _verify_fills(connection, expected, receipts):
