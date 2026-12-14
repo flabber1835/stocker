@@ -1345,3 +1345,20 @@ use the same batch recovery and close checks even for a single historical
 order. Leave the synthetic simulator's exact-notional rejection in place.
 This execution convention models discrete share precision. It confers
 no authority to replace a missing price, borrow or invent a cash credit.
+
+### Cash available to a historical admission
+
+Use the V3 admission rule at the modeled opening for new stock orders at
+unchanged positive exposure. A slot's scaled intended amount is an upper
+limit. Apply the same cent floor to the lesser of that limit and remaining
+simulator cash, in slot order. Keep the original limit, funded budget and
+exact debit together. Use the frozen opening quotes for the proceeds of
+preceding sales. A purchase cannot execute until those sales reconcile
+for the exact proceeds and the simulator can debit posted cash. Count no
+receivables, later credits or residuals reused by other orders. Refuse
+an unfundable admission before sending the first order.
+
+This differs from limiting a purchase at the preceding evening close.
+A funded smaller purchase must retain the original chosen security.
+This convention applies only to historical replay. Keep the independent
+shadow calculation and the separate exposure-change calculation intact.
