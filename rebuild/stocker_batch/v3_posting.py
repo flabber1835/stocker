@@ -12,7 +12,7 @@ from pydantic import Field
 from . import postgres, sentinel_checkpoints, v3_cycle, v3_feed, v3_history
 from .planning import Contract, PlanningRefused, Session
 from .ranking import Name
-from .v3_actions import Split
+from .v3_actions import CashDeal, Dividend, Split
 from .v3_allocation import BILL
 from .v3_entries import Amount
 from .wealth_v3 import Book
@@ -76,9 +76,10 @@ def require_prepared(connection, key, plan):
 
 def _move(connection, item, balance, receipt, account, session):
     sid = item.event.security_id
+    expected = Fraction(balance) * Fraction(item.event.ratio) if isinstance(item.event, Split) else 0
     if (not receipt or receipt.session != session or str(receipt.account) != account
             or receipt.security_id != sid or receipt.before != balance
-            or Fraction(receipt.after) != Fraction(balance) * Fraction(item.event.ratio)):
+            or Fraction(receipt.after) != expected):
         raise _invalid()
     if connection.execute("""
         UPDATE stocker_sim.positions SET shares=%s WHERE security_id=%s AND shares=%s
@@ -86,11 +87,12 @@ def _move(connection, item, balance, receipt, account, session):
         raise _invalid()
 
 
-def _apply(connection, item, balance):
+def _claim(connection, item, balance):
     if balance:
         with localcontext() as ctx:
             ctx.prec = 64
-            amount = item.event.per_share * balance
+            rate = item.event.per_share if isinstance(item.event, Dividend) else item.event.cash_per_share
+            amount = rate * balance
         connection.execute("""
             INSERT INTO stocker_sim.claims (action_id, security_id, amount, payable)
             VALUES (%s,%s,%s,%s)
@@ -99,7 +101,7 @@ def _apply(connection, item, balance):
 
 def prepare(connection, market, session: date, key: str, digest: str,
             listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = (),
-            *, movements: tuple[Movement, ...] = ()):
+            *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = ()):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
@@ -108,6 +110,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
         if not account:
             raise _invalid()
         request = dict(account=account, digest=digest,
+                       reviews=[r.model_dump(mode="json") for r in reviews],
                        movements=[m.model_dump(mode="json") for m in movements],
                        listings={sid: r.model_dump(mode="json") for sid, r in listings.items()},
                        postings=[p.model_dump(mode="json") for p in postings])
@@ -146,7 +149,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
             if (listing.issuer_id != lot.issuer_id or listing.ticker != plan["action_tickers"][lot.security_id]
                     or lot.security_id == BILL):
                 raise _invalid()
-        items = v3_feed.observe(market, session, listings)
+        items = v3_feed.observe(market, session, listings, reviews)
         remaining = {move.action_id: move for move in movements}
         if len(remaining) != len(movements):
             raise _invalid()
@@ -156,11 +159,12 @@ def prepare(connection, market, session: date, key: str, digest: str,
             """, (item.provider_id, key)).rowcount != 1:
                 raise _invalid()
             balance = balances.get(item.event.security_id)
-            if isinstance(item.event, Split):
-                if balance:
-                    _move(connection, item, balance, remaining.pop(item.provider_id, None), account, session)
-            else:
-                _apply(connection, item, balance)
+            if isinstance(item.event, CashDeal) and item.event.security_id == BILL:
+                raise _invalid()
+            if balance and isinstance(item.event, (Split, CashDeal)):
+                _move(connection, item, balance, remaining.pop(item.provider_id, None), account, session)
+            if isinstance(item.event, (Dividend, CashDeal)):
+                _claim(connection, item, balance)
         if remaining:
             raise _invalid()
         for posting in postings:

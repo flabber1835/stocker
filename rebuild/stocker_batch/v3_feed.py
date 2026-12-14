@@ -14,7 +14,7 @@ from .alpaca_paper import parse_nonzero_uuid
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Session, session_input
 from .ranking import Name
-from .v3_actions import Action, Dividend, Split
+from .v3_actions import Action, CashDeal, Dividend, Split
 
 
 class Listing(Contract):
@@ -23,6 +23,12 @@ class Listing(Contract):
     issuer_id: Name
     ticker: Name
     cusip: Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")]
+
+
+class ReviewedDeal(Contract):
+    reference: Name
+    effective: Session
+    terms: CashDeal
 
 
 @dataclass(frozen=True)
@@ -71,7 +77,20 @@ def _terms(sid, kind, row, session, listing, identifier):
     return Evidence(event, identifier, payable)
 
 
-def observe(market: MarketData, session: date, listings: dict[str, Listing]) -> tuple[Evidence, ...]:
+def _merger(row, session, listing, identifier, review):
+    if (not review or not review.reference.strip() or review.effective != session
+            or row.get("effective_date") != session.isoformat()
+            or row.get("acquiree_cusip") != listing.cusip or row.get("currency") not in (None, "USD")
+            or not isinstance(row.get("rate"), Decimal) or row["rate"] != review.terms.cash_per_share):
+        raise refuse()
+    payable = session_input(row["payable_date"]) if row.get("payable_date") is not None else session
+    if payable < session:
+        raise refuse()
+    return Evidence(review.terms, identifier, payable)
+
+
+def observe(market: MarketData, session: date, listings: dict[str, Listing],
+            reviews: tuple[ReviewedDeal, ...] = ()) -> tuple[Evidence, ...]:
     """Only the reviewed security scope, including pending trades, is requested."""
     by_symbol = {row.ticker: sid for sid, row in listings.items()}
     if (len(by_symbol) != len(listings)
@@ -81,6 +100,10 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing]) -> 
                    or not valid_paper_symbol(row.ticker) for sid, row in listings.items())):
         raise refuse()
     start, end = action_window(session, session)
+    expected = {r.terms.security_id: r for r in reviews}
+    if len(expected) != len(reviews):
+        raise refuse()
+    acquiring = set()
     result = {}
     ids = set()
     for batch in symbol_batches(set(by_symbol)):
@@ -104,9 +127,14 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing]) -> 
                     raise refuse() from None
                 if not start <= processed <= end:
                     raise refuse()
+                if kind in ("cash_mergers", "stock_mergers", "stock_and_cash_mergers") and row.get("acquiree_symbol") in batch:
+                    acquired = row["acquiree_symbol"]
+                    if acquired in acquiring or row.get("effective_date") != when.isoformat():
+                        raise refuse()
+                    acquiring.add(acquired)
                 if when != session:
                     continue
-                symbol = row.get("symbol")
+                symbol = row.get("acquiree_symbol" if kind == "cash_mergers" else "symbol")
                 identifier = parse_nonzero_uuid(row.get("id"))
                 if symbol not in batch or not identifier or identifier in ids:
                     raise refuse()
@@ -115,7 +143,12 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing]) -> 
                     raise refuse()
                 ids.add(identifier)
                 try:
-                    result[sid] = _terms(sid, kind, row, session, listings[sid], identifier)
+                    if kind == "cash_mergers":
+                        result[sid] = _merger(row, session, listings[sid], identifier, expected.pop(sid, None))
+                    else:
+                        result[sid] = _terms(sid, kind, row, session, listings[sid], identifier)
                 except ValueError:
                     raise refuse() from None
+    if expected:
+        raise refuse()
     return tuple(result[sid] for sid in sorted(result))
