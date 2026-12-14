@@ -2071,3 +2071,20 @@ The details option lists each short identity and its earliest supported
 date to help find the missing evidence. The report cannot provide that
 evidence, establish price coverage or approve a plan. Never refresh the
 inventory, read credentials or fetch prices in this command.
+
+### Partial records at the first close
+
+A reviewed interval file may include an `observations` array of dated
+Alpaca identifiers from partial inventories. Each record supplies
+`session`, `asset_id`, `ticker` and optionally `exchange`. Include their
+source in the file's reference. Use these rows only to challenge a
+claim. A different owner of the symbol, a different symbol for the ID
+or a conflicting known exchange within the proposed interval blocks
+the start. An earlier record outside the interval is compatible with
+a later change. Neither a match nor an omission in a partial list
+proves continuous ownership. A split alone cannot prove it either.
+
+Compare on the first collection and in the offline coverage report.
+Bind the observations to that capture for recovery. Preserve the
+fingerprint of files without observations and reject ambiguous UUID
+keys before a second spelling can overwrite the first date.

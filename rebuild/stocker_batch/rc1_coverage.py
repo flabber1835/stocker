@@ -15,12 +15,12 @@ def inspect(dsn: str, day: date, path: Path | None, *, details: bool = False):
         calendar = closing_calendar(day)
         if not calendar.is_session(day):
             return dict(status="blocked", reason="INVALID_SESSION")
-        _, verified = rc1_collect.interval_claims(day, rc1_collect.read_intervals(path))
+        _, verified, observations = rc1_collect.interval_claims(day, rc1_collect.read_intervals(path))
         with psycopg.connect(dsn) as db:
             db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
             sentinel_checkpoints.lock_offline(db)
             catalog, eligible = rc1_collect.inventory(db, day)
-            earliest, short = rc1_collect.coverage(db, day, calendar, eligible, catalog, verified)
+            earliest, short = rc1_collect.coverage(db, day, calendar, eligible, catalog, verified, observations)
         covered = len(eligible) - len(short)
         report = dict(session=str(day), status="inspected", eligible=len(eligible),
                       unresolved=sum(e.decision.status == "unresolved" for e in catalog.entries.values()),
