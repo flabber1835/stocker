@@ -1440,3 +1440,28 @@ A missing or mismatched mark blocks before orders. Save the resulting
 limits in the existing batch so a restart never resizes a choice. Retain
 deferred limits, the dedicated resize calculation and the independent
 shadow and synthetic contracts. No PAPER or live account is a mark source.
+
+### Read-only RC1 dividend qualification
+
+From `rebuild/`, run
+`python -B -m tools.qualify_dividends FIRST_DATE LAST_DATE SYMBOL [SYMBOL ...]`
+with ISO dates and the isolated market data bindings. Use the literal tickers
+for the interval, including positions sold since the ex-date. Save the JSON
+privately for offline comparison. Each invocation takes a new observation.
+
+Alpaca's market-data action dates select processing records. A dividend
+earned in November can have a December processing date. Query all quality
+levels from seven calendar days before the first date through 90 days
+after the last. Keep only ex-dates in the inclusive requested interval.
+Report records outside the unextended processing window separately by ID.
+These bounds are a research sample. Even a complete response can omit
+an unreported event or a payment outside those bounds.
+
+Read up to 32 pages per symbol batch. Return evidence only after the
+last page of every batch. Refuse ambiguous dates, unexpected symbols or
+types, duplicate IDs and broken
+pagination. Keep separate events on the same ex-date, including foreign
+and special dividends, for identity and terms review. Record observation
+time separately from effective dates. The output never establishes
+historical availability, creates a claim, posts cash, changes PAPER checks
+or authorizes an order.
