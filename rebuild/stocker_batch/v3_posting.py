@@ -79,7 +79,9 @@ def require_prepared(connection, key, plan, securities=None):
     if saved[2].get("account") != plan["action_account"] or saved[2].get("events") != saved[1]:
         raise _invalid()
     if securities is not None:
-        for sid, target in saved[2].get("successors", {}).items():
+        targets = {r["security_id"]: saved[2]["listings"][r["security_id"]]
+                   for r in saved[2].get("renames", [])}
+        for sid, target in (targets | saved[2].get("successors", {})).items():
             mark = securities.get(sid)
             if not mark or mark.ticker != target["ticker"] or mark.issuer_id != target["issuer_id"]:
                 raise _invalid()
@@ -139,9 +141,17 @@ def _claim(connection, item, balance, residual):
         """, (item.provider_id, item.event.security_id, amount, item.payable))
 
 
+def _reserve(connection, identifier, key):
+    if connection.execute("""
+        INSERT INTO stocker_sim.action_ids VALUES (%s,%s) ON CONFLICT DO NOTHING
+    """, (identifier, key)).rowcount != 1:
+        raise _invalid()
+
+
 def prepare(connection, market, session: date, key: str, digest: str,
             listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = (),
-            *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = ()):
+            *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
+            renames: tuple[v3_feed.Rename, ...] = ()):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
@@ -155,9 +165,12 @@ def prepare(connection, market, session: date, key: str, digest: str,
                        movements=[m.model_dump(mode="json", exclude_none=True) for m in movements],
                        listings={sid: r.model_dump(mode="json") for sid, r in listings.items()},
                        postings=[p.model_dump(mode="json") for p in postings])
+        if renames:
+            request["renames"] = [r.model_dump(mode="json") for r in renames]
         saved = _saved(connection, key)
         if saved:
-            if not saved[2] or any(saved[2].get(k) != v for k, v in request.items()):
+            if (not saved[2] or saved[2].get("renames", []) != request.get("renames", [])
+                    or any(saved[2].get(k) != v for k, v in request.items())):
                 raise _invalid()
             if saved[0] != session or saved[2].get("events") != saved[1]:
                 raise _invalid()
@@ -166,14 +179,21 @@ def prepare(connection, market, session: date, key: str, digest: str,
         book = Book.model_validate(plan["shadow_book"])
         balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares>0"))
         scope = {v.security_id for v in (*book.holdings, *book.entries)}
+        changed = {r.security_id: r.previous for r in renames}
+        previous = {}
         if "action_parent" in plan:
             prior = _saved(connection, plan["action_parent"])
             if not prior or prior[0] != book.session or not prior[2] or prior[2].get("account") != account:
                 raise _invalid()
             previous = prior[2]["listings"] | prior[2].get("successors", {})
             for sid in listings.keys() & previous.keys():
-                if previous[sid] | {"session": str(session)} != request["listings"][sid]:
+                current = request["listings"][sid]
+                old = previous[sid]
+                if (old | {"session": str(session), "ticker": current["ticker"]} != current
+                        or old["ticker"] != changed.get(sid, current["ticker"])):
                     raise _invalid()
+        if not changed.keys() <= (previous.keys() & listings.keys()) or BILL in changed:
+            raise _invalid()
         held = {lot.security_id for lot in book.holdings}
         funded = held - {e["security_id"] for e in plan.get("deferred", [])}
         if not plan["prior_exposure"]:
@@ -187,10 +207,13 @@ def prepare(connection, market, session: date, key: str, digest: str,
             raise _invalid()
         for lot in (*book.holdings, *book.entries):
             listing = listings[lot.security_id]
-            if (listing.issuer_id != lot.issuer_id or listing.ticker != plan["action_tickers"][lot.security_id]
+            if (listing.issuer_id != lot.issuer_id or changed.get(lot.security_id, listing.ticker)
+                    != plan["action_tickers"][lot.security_id]
                     or lot.security_id == BILL):
                 raise _invalid()
-        items = v3_feed.observe(market, session, listings, reviews)
+        items = v3_feed.observe(market, session, listings, reviews, renames=renames)
+        for rename in renames:
+            _reserve(connection, rename.provider_id, key)
         successors = {}
         for review in reviews:
             event = review.terms
@@ -209,10 +232,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
         if len(remaining) != len(movements):
             raise _invalid()
         for item in items:
-            if connection.execute("""
-                INSERT INTO stocker_sim.action_ids VALUES (%s,%s) ON CONFLICT DO NOTHING
-            """, (item.provider_id, key)).rowcount != 1:
-                raise _invalid()
+            _reserve(connection, item.provider_id, key)
             balance = balances.get(item.event.security_id)
             if isinstance(item.event, CashDeal) and item.event.security_id == BILL:
                 raise _invalid()
