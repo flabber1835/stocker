@@ -6,11 +6,11 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from stocker_batch import rc1_collect as capture, rc1_panel, v3_cycle
+from stocker_batch import rc1_collect as capture, rc1_panel, rc1_project
 from stocker_batch.planning import PlanningRefused
 from test_rc1_panel import start, following
 from test_rc1_prices import NOW
-from test_v3_history import initialize, mark
+from test_v3_history import initialize
 from test_v3_feed import listing, feed
 from stocker_batch import execution, v3_posting
 
@@ -24,6 +24,8 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
         listings={key: dict(asset=v[0], first=str(v[1])) for key, v in verified.items()})
     panel = rc1_panel.assemble(catalog, prices, {}, verified=verified)
     current, daily = following(panel)
+    for source in (prices, daily):
+        source.equities["BIL"] = source.equities["A0"]
     client = Mock()
     monkeypatch.setattr(capture, "MarketData", client)
     monkeypatch.setattr(capture.rc1_prices, "capture", Mock(side_effect=[prices, daily]))
@@ -47,10 +49,13 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
         client.assert_called_once()
         old, state = capture.restore(db, capture.latest(db))
         assert state.series == panel.series
-        seed = panel.origin(Decimal("125000"), UUID(int=1))
-        result = v3_cycle.project(db, seed.model_dump_json().encode())
-        mark(db, result, "125000")
-        db.execute("INSERT INTO stocker_sim.cash(balance) VALUES (125000)")
+        account = UUID(int=1)
+        result = rc1_project.project(db, day, account, Decimal("125000"))
+        assert len(result["plan"]["shadow_book"]["entries"]) == 20
+        assert result == rc1_project.project(db, day, account, Decimal("125000"))
+        for args in [(account, Decimal("124000")), (UUID(int=2), Decimal("125000"))]:
+            with pytest.raises(PlanningRefused):
+                rc1_project.project(db, day, *args)
         directory = {sid: listing(current.session, asset_id=UUID(sid), ticker=ticker, issuer_id="SID:" + sid,
                                   cusip=ticker.zfill(9)) for sid, ticker in result["plan"]["action_tickers"].items()}
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,70)", [(s,) for s in directory])
@@ -63,7 +68,16 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
         assert collect(current.session, None)["status"] == "collected"
         assert collect(current.session, None)["status"] == "reused"
         assert client.call_count == 2
+        with pytest.raises(PlanningRefused):
+            rc1_project.project(db, current.session, UUID(int=2))
+        second = rc1_project.project(db, current.session, account)
+        assert len(second["plan"]["shadow_book"]["holdings"]) == 20
+        assert second == rc1_project.project(db, current.session, account)
+        assert db.execute("SELECT count(*) FROM stocker_sim.closing_equity").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
         db.execute("UPDATE stocker_rebuild.rc1_panel SET payload = 'bad'")
         with pytest.raises(PlanningRefused):
             collect(current.session, None)
         assert client.call_count == 2
+        with pytest.raises(PlanningRefused):
+            rc1_project.project(db, current.session, account)

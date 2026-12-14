@@ -9,16 +9,15 @@ from uuid import UUID
 
 import psycopg
 
-from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints
+from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints, v3_open
 from .alpaca_data import MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .figi import Identity
-from .planning import Contract, PlanningRefused, Session, closing_calendar
-from .ranking import Name
+from .planning import Contract, PlanningRefused, Positive, Session, closing_calendar
+from .ranking import MINIMUM_LEADERS, Name
 from .rc1_universe import Series
 from .v3_cycle import approved
-from . import v3_open
-from .ranking import MINIMUM_LEADERS
+from .v3_allocation import BILL
 from .ranking_window import LOOKBACK
 
 
@@ -36,9 +35,18 @@ class Intervals(Contract):
 class Rolling(Contract):
     series: dict[UUID, Series]
     spy: dict[date, float]
+    opens: dict[str, tuple[Positive, Positive]]
+    bill: Positive
 
 
 def initialize(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_publication (
+            session date PRIMARY KEY, capture bytea NOT NULL, account uuid NOT NULL,
+            seed numeric, request_id text UNIQUE NOT NULL REFERENCES stocker_rebuild.close_runs,
+            plan_digest text NOT NULL
+        )
+    """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_panel (
             singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
@@ -58,10 +66,15 @@ def latest(db):
     """).fetchone()
 
 
-def restore(db, row):
+def verify_capture(row):
     day, initial, evidence, digest, data = row
     if sha256(f"{day}|{initial}|{evidence}".encode() + data).digest() != bytes(digest):
         raise _invalid()
+
+
+def restore(db, row):
+    verify_capture(row)
+    day, _, _, _, data = row
     catalog = figi_cache.read(db, day)
     if not catalog or catalog.missing:
         raise _invalid()
@@ -92,8 +105,8 @@ def collect(dsn, root, day, now, *, intervals=None):
             if row[0] == day:
                 if key != row[2]:
                     raise _invalid()
-                _, state = restore(db, row)
-                return dict(session=str(day), status="reused", symbols=len(state.series))
+                verify_capture(row)
+                return dict(session=str(day), status="reused")
             if intervals or row[0] != calendar.previous_session(day).date():
                 raise _invalid()
             saved = db.execute(f"SELECT result FROM {postgres.TABLE} WHERE target_session=%s", (day,)).fetchone()
@@ -102,7 +115,12 @@ def collect(dsn, root, day, now, *, intervals=None):
             plan = approved(db, day, saved[0]["request_id"], saved[0]["plan_digest"])
             if not plan.get("measurement_state") or plan["close_session"] != str(row[0]):
                 raise _invalid()
-            if not plan.get("action_account"):
+            bound = db.execute("""
+                SELECT capture, account, request_id, plan_digest FROM stocker_rebuild.rc1_publication
+                WHERE session=%s
+            """, (row[0],)).fetchone()
+            if (not bound or bound[0] != row[3] or str(bound[1]) != plan.get("action_account")
+                    or bound[2:] != (saved[0]["request_id"], saved[0]["plan_digest"])):
                 raise _invalid()
             prior = saved[0]["request_id"]
             v3_open.require_opening(db, day, prior, plan, saved[0]["plan_digest"], None)
@@ -127,7 +145,10 @@ def collect(dsn, root, day, now, *, intervals=None):
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=not previous)
         actions = rc1_actions.capture(root, source, prices.sessions[0], day)
         panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified)
-        state = Rolling(series=panel.series, spy=panel.spy)
+        opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
+                 if q.raw_open and q.signal_open}
+        state = Rolling(series=panel.series, spy=panel.spy, opens=opens,
+                        bill=str(prices.equities[BILL].bars[-1].raw_close))
         data = gzip.compress(state.model_dump_json().encode(), compresslevel=1, mtime=0)
         digest = sha256(f"{day}|{not previous}|{key}".encode() + data).digest()
         db.execute("""

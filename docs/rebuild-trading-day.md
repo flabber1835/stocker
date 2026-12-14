@@ -1913,3 +1913,18 @@ same origin evidence and consecutive transitions. Do not advance over
 a missing journal decision or unresolved simulated opening. Refuse a fresh
 start without enough independently dated listings before requesting prices.
 Collection cannot authorize orders.
+
+### Publish a collected RC1 shadow close
+
+In the offline database, `project-rc1-close YYYY-MM-DD ACCOUNT` uses the
+current screened panel. Supply `--cash` only at the origin. ACCOUNT is a
+nonzero simulated account UUID. The first publication seeds simulator cash
+in an unused journal. Later publications require the prior reviewed plan
+and matching simulated opening, including its confirmed actions. Use
+the saved raw opens, split opens and closing marks, including BIL for
+the simulator only. Mark available account value separately from shadow
+wealth. No fill or broker balance can change Wealth Core or Sentinel.
+
+Bind the projection and account mark to the collected panel digest in one
+transaction. A repeat must return the exact published plan without ranking
+or network access. A simulator result never authorizes a PAPER opening.
