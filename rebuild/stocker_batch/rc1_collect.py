@@ -173,6 +173,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
         sentinel_checkpoints.lock_offline(db)
         row = latest(db)
         previous = None
+        opening = None
         if row:
             if row[0] == day:
                 if key != row[2]:
@@ -188,14 +189,17 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
             if not plan.get("measurement_state") or plan["close_session"] != str(row[0]):
                 raise _invalid()
             bound = db.execute("""
-                SELECT capture, account, request_id, plan_digest FROM stocker_rebuild.rc1_publication
-                WHERE session=%s
+                SELECT p.capture, p.account, p.request_id, p.plan_digest, a.evidence
+                FROM stocker_rebuild.rc1_publication p
+                LEFT JOIN stocker_sim.opening_actions a ON a.plan_request_id=p.request_id
+                WHERE p.session=%s
             """, (row[0],)).fetchone()
             if (not bound or bound[0] != row[3] or str(bound[1]) != plan.get("action_account")
-                    or bound[2:] != (saved[0]["request_id"], saved[0]["plan_digest"])):
+                    or bound[2:4] != (saved[0]["request_id"], saved[0]["plan_digest"])):
                 raise _invalid()
             prior = saved[0]["request_id"]
             v3_open.require_opening(db, day, prior, plan, saved[0]["plan_digest"], None)
+            opening = bound[4]
         elif not postgres.planning_journal_empty(db):
             raise _invalid()
         catalog, eligible = inventory(db, day)
@@ -215,7 +219,8 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
             prices, actions = captured
             if not previous or prices.sessions != (day,) or prices.equities.keys() != symbols | {BILL}:
                 raise _invalid()
-        panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified)
+        panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified,
+                                   opening=opening)
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
                  if q.raw_open and q.signal_open}
         state = Rolling(series=panel.series, spy=panel.spy, opens=opens,

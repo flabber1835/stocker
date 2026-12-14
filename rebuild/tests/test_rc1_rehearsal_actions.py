@@ -121,3 +121,46 @@ def test_penny_payment_survives_interruption_and_native_sentinel_resizes(rehears
     assert r.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id='BIL'").fetchone()[0] > 0
     assert len(r.plan["measurement_state"]["navs"]) == 5
     assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (41,)
+
+
+def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
+    r = rehearsal
+    sid, ticker = next(iter(r.plan["action_tickers"].items()))
+    previous, old, new = r.directory[sid], UUID(sid), UUID(int=903)
+    r.next()
+    catalog = r.catalog
+    entries = catalog.entries.copy()
+    prior = entries.pop(old)
+    asset = prior.asset.model_copy(update={"asset_id": new})
+    entries[new] = replace(prior, asset=asset, since=r.day, observed=r.day)
+    r.catalog = r.catalogs[r.day] = replace(catalog, entries=entries)
+    current = r.directory[sid] | dict(asset_id=str(new), cusip="998877665")
+    r.directory[sid] = current
+    r.actions = {"reverse_splits": [dict(id=ID, symbol=ticker, old_cusip=previous["cusip"],
+                                        new_cusip=current["cusip"], old_rate=D(10), new_rate=D(1),
+                                        ex_date=str(r.day), process_date=str(r.day))]}
+    move = dict(account=str(r.account), action_id=ID, security_id=sid, session=str(r.day),
+                before="15.625", after="1.5625", status="confirmed")
+    change = dict(provider_id=ID, security_id=sid, previous=previous, current=current,
+                  reference="confirmed split", ratio="0.1")
+    assert r.run(settlement=dict(movements=[move]))["status"] == "blocked"
+    r.review["settlement"] = dict(movements=[move], split_changes=[change])
+
+    def price_and_close():
+        raw = r.prices.equities[ticker]
+        bar = raw.bars[-1].model_copy(update=dict(raw_close=D(4000), signal_close=4000.))
+        r.prices.equities[ticker] = raw.model_copy(update=dict(bars=(bar,), raw_open=D(4000), signal_open=D(4000)))
+        assert r.close() == "1"
+        assert r.plan["action_tickers"][sid] == ticker and str(new) not in r.plan["action_tickers"]
+        assert r.plan["measurement_state"]["prices"][sid] == 400.
+        assert r.plan["measurement_state"]["navs"][-1] == r.plan["measurement_state"]["navs"][-2]
+        assert r.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s",
+                            (sid,)).fetchone() == (D("1.5625"),)
+
+    price_and_close()
+    prior_capture = r.actions
+    r.next()
+    r.actions = prior_capture
+    r.directory[sid] = current | {"session": str(r.day)}
+    price_and_close()
+    assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)

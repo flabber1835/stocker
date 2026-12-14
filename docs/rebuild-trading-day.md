@@ -1982,6 +1982,21 @@ An interrupted opening can resume only with the original receipts. Use
 the independent shadow book and the native Sentinel measurements at every
 close, including sessions with a simulated payment.
 
+For splits, supply `settlement.movements` and any reviewed
+`settlement.split_changes`. A verified same-ticker reverse split may
+carry the prior price window to a replacement asset UUID only on the
+confirmed ex-date and the same exchange. Retain the permanent strategy
+key for ranking, holdings, leadership and Sentinel while tracking the
+current Alpaca ID in the catalog. Require continuity again on later days.
+An unreviewed change, collision or gap cannot inherit the old listing.
+
+Keep raw valuations in current share units. Daily SIP bars captured on
+the ex-date can have equal raw and split prices even though yesterday's
+saved signal is in the old units. For a confirmed split on that basis,
+multiply incoming signals by the share ratio and carry the scale forward.
+An already adjusted pair must pass the existing price basis check without
+a second adjustment. Preserve past observations, peaks and entry signals.
+
 ### Rehearse the account orders for a native projection
 
 Translate a verified native projection in the execution layer. Pin the

@@ -52,6 +52,8 @@ class Series:
     valid_from: date
     valid_through: date
     bars: tuple[Observation | None, ...]
+    permanent_id: UUID | None = None
+    signal_scale: Decimal = Decimal(1)
 
 
 def histories(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Series],
@@ -67,8 +69,11 @@ def histories(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Seri
                 or not series.valid_from <= session <= series.valid_through):
             raise PlanningRefused("RC1_LISTING_UNVERIFIED", "Require matching price and identity evidence")
         # The strategy category denotes candidate eligibility, not the legal instrument type.
-        result[str(key)] = v3_warmup.History(item.asset.ticker, f"SID:{key}", "RC1 Common Stock Candidate",
-                                             series.valid_from, series.bars)
+        stable = series.permanent_id or key
+        if str(stable) in result or (stable != key and stable in catalog.entries):
+            raise PlanningRefused("RC1_LISTING_CONFLICT", "Ambiguous continuing security")
+        result[str(stable)] = v3_warmup.History(item.asset.ticker, f"SID:{stable}", "RC1 Common Stock Candidate",
+                                                series.valid_from, series.bars)
     if any(sid not in result or result[sid].ticker != ticker for sid, ticker in held.items()):
         raise PlanningRefused("RC1_HELD_IDENTITY_UNRESOLVED", "Verify the held listing before advancing")
     return result
