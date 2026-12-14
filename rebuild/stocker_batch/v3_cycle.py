@@ -56,6 +56,10 @@ def project(connection, raw: bytes) -> dict:
             return saved
         seed = Seed.model_validate_json(content)
         if not postgres.planning_journal_empty(connection):
+            session = seed.market.session
+            opening = closing_calendar(session).next_session(session.isoformat()).date()
+            if connection.execute(f"SELECT 1 FROM {postgres.TABLE} WHERE target_session = %s", (opening,)).fetchone():
+                return postgres.session_conflict(connection, key, opening, frozen, None)
             raise PlanningRefused("V3_ALREADY_PLANNED", "Cannot replace a saved V3 bootstrap")
         return _advance(connection, key, frozen, seed, seed.prior, seed.prior_peak, seed.checkpoint_id)
 

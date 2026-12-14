@@ -74,3 +74,18 @@ def test_refuse_damaged_projection_mixed_orders_or_unavailable_cash(disposable_d
         assert db.execute("SELECT balance FROM stocker_sim.cash").fetchone() == (Decimal("27.49"),)
         assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (0,)
         assert db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() == (int(case == "uncredited"),)
+
+
+def test_competing_seed_holds_first_order_until_review(disposable_database, monkeypatch):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        data = seed(db)
+        original = v3_cycle.project(db, encode(data))
+        fund(db)
+        monkeypatch.setattr(v3_cycle, "_advance", Mock(side_effect=AssertionError("recomputed")))
+        data["market"]["signals"]["SNEX"] = "104"
+        conflict = v3_cycle.project(db, encode(data))
+        assert conflict["reason"] == "SESSION_ALREADY_PLANNED"
+        assert v3_cycle.project(db, encode(data)) == conflict
+        result = execution.run_simulated_open(disposable_database, OPEN, v3_digest=original["plan_digest"])
+        assert result["reason"] == "PLAN_DISPUTED"
+        assert db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() == (0,)

@@ -1202,7 +1202,9 @@ Use the Python simulator with `v3_digest` set to the projection's
 projection, frozen input, session and checkpoint before accessing the
 order. Refuse an ordinary plan with this option. Neither an unqualified
 simulator call nor a PAPER command can select this projection. A failed
-selection must leave the correct retry available.
+selection must leave the correct retry available. A different valid input
+for the same opening must record a dispute before another submission.
+The existing hold permits reconciliation and prevents new orders.
 
 Limit the fixture to one new security, no exits and positive exposure.
 The simulator starts independently funded in the same capital units as
