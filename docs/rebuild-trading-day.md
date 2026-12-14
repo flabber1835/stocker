@@ -1894,3 +1894,22 @@ requested interval. Freeze each complete range in the private capture
 directory. Use the same captured records for price history boundaries and
 the held-symbol check. An opening outside the capture's dated coverage
 cannot use it. An empty provider result does not prove there was no event.
+
+### RC1 offline evening collection
+
+Use `collect-rc1-close YYYY-MM-DD DIRECTORY` in the isolated planning
+journal after the exchange close and SIP delay. Refresh the classification
+once and use the same directory for prices and actions. For the first
+close, an optional `--intervals PATH` supplies reviewed listing evidence
+with a reference, a closing date and the asset identity and first proven
+date for each covered UUID. All other listings use their own observed
+continuity. Never treat today's directory as a 300-session history.
+
+Store one rolling panel for the next close in the offline database.
+It contains only the screened histories, continuity and SPY levels.
+Retain the immutable source batches separately. A repeated collection
+reuses the saved result before opening a network client. Require the
+same origin evidence and consecutive transitions. Do not advance over
+a missing journal decision or unresolved simulated opening. Refuse a fresh
+start without enough independently dated listings before requesting prices.
+Collection cannot authorize orders.

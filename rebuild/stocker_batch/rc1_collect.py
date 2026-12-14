@@ -1,0 +1,160 @@
+"""Collect inputs in the offline planning journal. No order transport."""
+
+from datetime import date, datetime, timezone
+import gzip
+import json
+from hashlib import sha256
+from pathlib import Path
+from uuid import UUID
+
+import psycopg
+
+from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints
+from .alpaca_data import MarketData, SIP_DELAY
+from .alpaca_paper import PaperReadBlocked
+from .figi import Identity
+from .planning import Contract, PlanningRefused, Session, closing_calendar
+from .ranking import Name
+from .rc1_universe import Series
+from .v3_cycle import approved
+from . import v3_open
+from .ranking import MINIMUM_LEADERS
+from .ranking_window import LOOKBACK
+
+
+class Interval(Contract):
+    asset: Identity
+    first: Session
+
+
+class Intervals(Contract):
+    session: Session
+    reference: Name
+    listings: dict[UUID, Interval]
+
+
+class Rolling(Contract):
+    series: dict[UUID, Series]
+    spy: dict[date, float]
+
+
+def initialize(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_panel (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+            session date NOT NULL, initial boolean NOT NULL, evidence text NOT NULL,
+            digest bytea NOT NULL, payload bytea NOT NULL
+        )
+    """)
+
+
+def _invalid():
+    return PlanningRefused("RC1_COLLECTION_CONFLICT", "Verify the saved RC1 collection and preceding close")
+
+
+def latest(db):
+    return db.execute("""
+        SELECT session, initial, evidence, digest, payload FROM stocker_rebuild.rc1_panel
+    """).fetchone()
+
+
+def restore(db, row):
+    day, initial, evidence, digest, data = row
+    if sha256(f"{day}|{initial}|{evidence}".encode() + data).digest() != bytes(digest):
+        raise _invalid()
+    catalog = figi_cache.read(db, day)
+    if not catalog or catalog.missing:
+        raise _invalid()
+    state = Rolling.model_validate_json(gzip.decompress(data))
+    if day not in state.spy or len(state.spy) != 300:
+        raise _invalid()
+    return catalog, state
+
+
+def collect(dsn, root, day, now, *, intervals=None):
+    calendar = closing_calendar(day)
+    if (not calendar.is_session(day) or not now.tzinfo
+            or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
+        raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Require a completed session after the SIP delay")
+    key = ""
+    verified = {}
+    if intervals is not None:
+        if (intervals.session != day or not intervals.reference.strip() or not intervals.listings
+                or any(k != v.asset.asset_id or v.first > day for k, v in intervals.listings.items())):
+            raise _invalid()
+        key = sha256(postgres.canonical_json(intervals.model_dump(mode="json"))).hexdigest()
+        verified = {k: (v.asset, v.first, day) for k, v in intervals.listings.items()}
+    with psycopg.connect(dsn, autocommit=True) as db, postgres.read_committed_transaction(db):
+        sentinel_checkpoints.lock_offline(db)
+        row = latest(db)
+        previous = None
+        if row:
+            if row[0] == day:
+                if key != row[2]:
+                    raise _invalid()
+                _, state = restore(db, row)
+                return dict(session=str(day), status="reused", symbols=len(state.series))
+            if intervals or row[0] != calendar.previous_session(day).date():
+                raise _invalid()
+            saved = db.execute(f"SELECT result FROM {postgres.TABLE} WHERE target_session=%s", (day,)).fetchone()
+            if not saved or saved[0].get("status") != "projected":
+                raise _invalid()
+            plan = approved(db, day, saved[0]["request_id"], saved[0]["plan_digest"])
+            if not plan.get("measurement_state") or plan["close_session"] != str(row[0]):
+                raise _invalid()
+            if not plan.get("action_account"):
+                raise _invalid()
+            prior = saved[0]["request_id"]
+            v3_open.require_opening(db, day, prior, plan, saved[0]["plan_digest"], None)
+        elif not postgres.planning_journal_empty(db):
+            raise _invalid()
+        catalog = figi_cache.read(db, day)
+        if not catalog or catalog.missing:
+            raise PlanningRefused("RC1_COLLECTION_INVENTORY_REQUIRED", "Refresh this session's listings")
+        if row:
+            old_catalog, state = restore(db, row)
+            previous = rc1_panel.History(old_catalog, state.series, state.spy)
+        eligible = {k: v for k, v in catalog.entries.items() if v.decision.status == "eligible"}
+        if not row:
+            if any(k not in eligible or eligible[k].asset != value[0] for k, value in verified.items()):
+                raise _invalid()
+            earliest = calendar.sessions_window(day, -(LOOKBACK + 41)).date[0]
+            dates = [verified[k][1] if k in verified else value.since for k, value in eligible.items()]
+            if sum(d is not None and d <= earliest for d in dates) < MINIMUM_LEADERS:
+                raise PlanningRefused("RC1_LISTING_HISTORY_REQUIRED", "Require dated listing coverage for warm-up")
+        symbols = {item.asset.ticker for item in eligible.values()}
+        source = MarketData()
+        prices = rc1_prices.capture(root, source, day, symbols, now, initial=not previous)
+        actions = rc1_actions.capture(root, source, prices.sessions[0], day)
+        panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified)
+        state = Rolling(series=panel.series, spy=panel.spy)
+        data = gzip.compress(state.model_dump_json().encode(), compresslevel=1, mtime=0)
+        digest = sha256(f"{day}|{not previous}|{key}".encode() + data).digest()
+        db.execute("""
+            INSERT INTO stocker_rebuild.rc1_panel(session, initial, evidence, digest, payload)
+            VALUES (%s,%s,%s,%s,%s) ON CONFLICT(singleton) DO UPDATE SET
+            session=excluded.session, initial=excluded.initial, evidence=excluded.evidence,
+            digest=excluded.digest, payload=excluded.payload
+        """, (day, not previous, key, digest, data))
+        return dict(session=str(day), status="collected", symbols=len(panel.series))
+
+
+def run(dsn: str, root: Path, day: date, path: Path | None):
+    try:
+        evidence = None
+        if path:
+            evidence = Intervals.model_validate(json.loads(path.read_bytes(), object_pairs_hook=postgres.unique_keys))
+        now = datetime.now(timezone.utc)
+        try:
+            return collect(dsn, root, day, now, intervals=evidence)
+        except PlanningRefused as error:
+            if error.reason != "RC1_COLLECTION_INVENTORY_REQUIRED":
+                raise
+        rc1_universe.observe(dsn, day)
+        return collect(dsn, root, day, now, intervals=evidence)
+    except PlanningRefused as error:
+        return dict(status="blocked", reason=error.reason)
+    except PaperReadBlocked as error:
+        return dict(status="blocked", reason=str(error))
+    except (ValueError, OSError, psycopg.Error):
+        return dict(status="blocked", reason="RC1_COLLECTION_INVALID")
