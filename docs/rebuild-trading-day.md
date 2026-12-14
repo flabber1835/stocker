@@ -1610,3 +1610,21 @@ the new cash from the prior balance and these signed postings and compare
 to observed cash. A missing credit stays outstanding. This check covers
 days without intervening trades or unrelated cash activity. Unexplained
 records require review and cannot become buying power.
+
+### Offline 300-session RC1 start
+
+Use precisely 300 consecutive completed XNYS closes ending on the
+requested date. Use frozen dated equity histories keyed by permanent
+security ID, separate raw and split-adjusted prices, categories, issuer
+keys and listing intervals. Never bridge a missing bar by compressing
+dates. Exclude short histories from rankings until the existing ranking
+window qualifies. Record snapshot and survivorship limitations separately.
+
+Build the 41 recent leadership observations needed for the 40-session
+return, applying each cohort to the following session. Retain four
+previous durable rankings for Median-5. Use total-return SPY only for
+the regime calculation. Seed the existing historical V3 projection from
+cash, before any simulated purchase. No synthetic prior holdings, shadow
+performance, account state or pre-existing Sentinel decisions. Incomplete
+calendar coverage, leadership marks or regime inputs stop the run.
+This research entry point reads supplied data only and never trades.
