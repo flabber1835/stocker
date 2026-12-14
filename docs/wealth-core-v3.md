@@ -48,7 +48,11 @@ raw marks for valuation and a fixed forward split basis for signals.
   with the delivered opening price, both signal scales and all consideration.
   Carry the slot, age, review and any exit. Aggregate before rounding,
   use reviewed cash in lieu for fractional residuals or explicit nearest
-  whole, half-up terms when specified. Apply the revised conversions' cash
+  whole, half-up terms when specified. With no cash distributed, translate
+  entry and peak by the contractual exchange ratio and the two signal scales.
+  Rounding changes delivered shares only. When cash leaves the position,
+  including cash in lieu, use the value of the actual stock and cash package.
+  Apply the revised conversions' cash
   restriction to their distributions. Only inherited stock deals with
   explicit historical opening credit terms may release cash at the open.
   Sell [spin-off children](multi-child-spinoffs.md)
