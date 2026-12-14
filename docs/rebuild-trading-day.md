@@ -1928,3 +1928,16 @@ wealth. No fill or broker balance can change Wealth Core or Sentinel.
 Bind the projection and account mark to the collected panel digest in one
 transaction. A repeat must return the exact published plan without ranking
 or network access. A simulator result never authorizes a PAPER opening.
+
+### Completed-session rehearsal
+
+Use `rehearse-rc1 YYYY-MM-DD ACCOUNT DIRECTORY REVIEW` after the SIP
+delay for a completed day. REVIEW is an independent DistributionReview
+including the listing scope for this opening. Confirm the native predecessor
+and session, then use the same dated feed batches for the simulated
+opening and evening. Publish the prepared quotes and action evidence in
+one transaction before the simulator can use them. Pin that preparation
+to the prior projection and review. Never substitute a different opening
+after interruption. A blocked or unresolved opening stops the rehearsal.
+This retrospective command cannot establish pre-open availability, place
+an Alpaca order or provide a receipt for PAPER.

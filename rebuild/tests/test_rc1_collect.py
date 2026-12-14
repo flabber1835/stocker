@@ -12,10 +12,11 @@ from test_rc1_panel import start, following
 from test_rc1_prices import NOW
 from test_v3_history import initialize
 from test_v3_feed import listing, feed
-from stocker_batch import execution, v3_posting
+from stocker_batch import execution, v3_posting, v3_feed, rc1_rehearsal as replay
 
 
-def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_database, tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["manual", "rehearse", "crash"])
+def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_database, tmp_path, monkeypatch, mode):
     dsn = disposable_database
     catalog, prices, verified = start()
     day = catalog.session
@@ -58,6 +59,34 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
                 rc1_project.project(db, day, *args)
         directory = {sid: listing(current.session, asset_id=UUID(sid), ticker=ticker, issuer_id="SID:" + sid,
                                   cusip=ticker.zfill(9)) for sid, ticker in result["plan"]["action_tickers"].items()}
+        if mode != "manual":
+            review = v3_feed.DistributionReview(session=str(current.session), reference="dated",
+                                                listings=directory, ordinary={}, unresolved=())
+            monkeypatch.setattr(replay.rc1_universe, "observe", Mock(return_value=current))
+            monkeypatch.setattr(replay, "MarketData", client)
+            source = feed()
+            source.groups = {}
+            capture.rc1_actions.capture.return_value = source
+            def run(evidence=review):
+                return replay.rehearse(dsn, current.session, account, tmp_path, evidence, NOW + timedelta(days=1))
+            if mode == "crash":
+                capture.rc1_prices.capture.side_effect = [daily, daily]
+                with monkeypatch.context() as failed:
+                    failed.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+                    with pytest.raises(PlanningRefused, match="simulated fill"):
+                        run()
+                assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (0,)
+            second = run()
+            assert len(second["plan"]["shadow_book"]["holdings"]) == 20
+            assert run() == second
+            with pytest.raises(PlanningRefused):
+                run(review.model_copy(update={"reference": "changed"}))
+            replay.rc1_universe.observe.assert_called_once()
+            source._get_json.assert_called_once()
+            assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
+            if mode == "rehearse":
+                assert capture.rc1_prices.capture.call_count == 2
+            return
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,70)", [(s,) for s in directory])
         v3_posting.prepare(db, feed(), current.session, result["request_id"], result["plan_digest"], directory)
         with pytest.raises(PlanningRefused):
