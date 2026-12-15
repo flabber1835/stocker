@@ -1,0 +1,104 @@
+"""Compare non-dispatchable RC1 account legs with optional read-only PAPER evidence."""
+
+import argparse
+from datetime import date
+from decimal import Decimal, localcontext
+import json
+import os
+from pathlib import Path
+
+import psycopg
+
+from . import alpaca_paper, execution, paper_orders, postgres, rc1_collect, rc1_preview, rc1_targets, v3_broker
+from .alpaca_paper import PaperReadBlocked
+from .planning import PlanningRefused, Positive, decimal_text
+
+
+class Equity(paper_orders.TradingAccount):
+    last_equity: Positive
+
+
+def _observe(account):
+    client = alpaca_paper.client_from_environment()
+    if isinstance(client, dict):
+        raise PaperReadBlocked(client["reason"])
+    if client.account_id != account.account:
+        raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
+
+    def compare():
+        equity = client.account(Equity)
+        paper_orders.require_trading_enabled(equity)
+        if equity.last_equity != account.prior_equity or equity.cash != account.cash:
+            raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
+        actual = v3_broker.observe(client, account.account, account.session)
+        expected = {s: (account.assets[s], q) for s, q in account.balances.items()}
+        if actual.cash != account.cash or actual.activity or expected != {
+                p.symbol: (p.asset_id, p.shares) for p in actual.positions}:
+            raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
+
+    compare()
+    for symbol, asset_id in account.assets.items():
+        raw = client.request(f"/v2/assets/{symbol}")
+        asset = paper_orders.Asset.model_validate(raw)
+        if raw.get("id") != str(asset_id) or asset.symbol != symbol or not asset.tradable or not asset.fractionable:
+            raise PaperReadBlocked("RC1_ASSET_DISCREPANCY")
+    compare()
+
+
+def _read(dsn, day, account):
+    with psycopg.connect(dsn, connect_timeout=5) as db:
+        db.read_only = True
+        db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        if db.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL} OR EXISTS "
+                      f"(SELECT 1 FROM {execution.PAPER_ACCOUNT})").fetchone()[0]:
+            raise PaperReadBlocked("SENTINEL_OFFLINE_REQUIRED")
+        panel = rc1_collect.latest(db)
+        if not panel or panel[0] != day:
+            raise PaperReadBlocked("RC1_PANEL_NOT_CURRENT")
+        rc1_collect.verify_capture(panel)
+        row = db.execute("SELECT account FROM stocker_rebuild.rc1_publication WHERE session=%s AND capture=%s",
+                         (day, panel[3])).fetchone()
+        if not row or row[0] == account.account or account.quotes.keys() - account.assets.keys():
+            raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
+        return rc1_preview.preview(db, day, account, bind_account=False).saved
+
+
+def run(dsn, day, path, *, observe=False):
+    blocked = dict(status="blocked", session=str(day))
+    if not dsn:
+        return dict(blocked, reason="RC1_PLANNING_DSN_REQUIRED")
+    try:
+        fields = json.loads(path.read_bytes(), object_pairs_hook=postgres.unique_keys)
+        account = rc1_targets.Account.model_validate(fields)
+        saved = _read(dsn, day, account)
+        if observe:
+            _observe(account)
+            if _read(dsn, day, account) != saved:
+                raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
+        proposal = saved["proposal"]
+        legs = [{k: v for k, v in leg.items() if k != "asset_id"} for leg in proposal["legs"]]
+        with localcontext() as ctx:
+            ctx.prec = 64
+            buys = sum((Decimal(leg["notional"]) for leg in legs if "notional" in leg), Decimal(0))
+            shortfall = max(Decimal(0), buys - account.cash)
+        return dict(status="preview", evidence="paper_observed" if observe else "operator_only",
+                    session=str(day), opening=proposal["session"], plan_digest=proposal["plan_digest"],
+                    preview_digest=saved["request_id"], exposure=proposal["exposure"], legs=legs,
+                    cash=decimal_text(account.cash), buys=decimal_text(buys), shortfall=decimal_text(shortfall))
+    except PlanningRefused as error:
+        return dict(blocked, reason=error.reason)
+    except PaperReadBlocked as error:
+        return dict(blocked, reason=str(error))
+    except (OSError, psycopg.Error, ValueError, KeyError, TypeError, ArithmeticError, AttributeError):
+        return dict(blocked, reason="RC1_PREVIEW_INVALID")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=date.fromisoformat)
+    parser.add_argument("account", type=Path)
+    parser.add_argument("--observe", action="store_true")
+    args = parser.parse_args()
+    report = run(os.getenv("STOCKER_PLANNING_DSN"), args.session, args.account, observe=args.observe)
+    print(json.dumps(report, sort_keys=True))
+    raise SystemExit(int(report["status"] != "preview"))
