@@ -1,5 +1,15 @@
 # Sentinel
 
+**Working on `rebuild`?** Start with the [Stocker handover](HANDOVER.md)
+for the RC1 simulator, research evidence and remaining PAPER checks.
+
+Follow [AGENTS.md](AGENTS.md) for repository changes. Use reviewed pull
+requests with required CI. Target `rebuild` for rebuild code and design
+documents, and `main` for legacy maintenance and shared repository guidance.
+Promoting the rebuild to `main` requires a separate reviewed pull request.
+
+## Existing Dell PAPER deployment
+
 This repository contains one production architecture. Stocker is retired.
 
 ```text
@@ -51,8 +61,8 @@ Safety boundaries:
 - preserve the canonical database, book, command journal and notification history;
 - never use Compose `--volumes` against durable state.
 
-The owner currently authorizes qualified local-branch delivery to PAPER. The
-historical PR/release workflow stays suspended until explicitly reinstated; see
-`AGENTS.md`. The [operational architecture decision](docs/operational-architecture-20261023.md)
+Merging a pull request does not deploy code or authorize trading. The
+owner's approval for qualified local delivery applies to the existing
+Dell PAPER system. The [operational architecture decision](docs/operational-architecture-20261023.md)
 defines bounded verification, data sharing and controlled application handoff.
 Preparation for future real-money operation does not enable a live endpoint.
