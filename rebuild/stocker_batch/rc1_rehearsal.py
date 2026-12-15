@@ -31,7 +31,7 @@ def _invalid():
     return PlanningRefused("RC1_REHEARSAL_INVALID", "Check the rehearsal session, review and opening")
 
 
-def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
+def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *, audit=None):
     calendar = closing_calendar(day)
     if (not account.int or review.session != day or review.unresolved or not calendar.is_session(day)
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
@@ -105,10 +105,14 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
                         raise _invalid()
         source = MarketData()
         actions = rc1_actions.capture(root, source, day, day)
+        if audit:
+            audit.stamp("actions")
         v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
                            movements=settlement.movements, split_changes=settlement.split_changes,
                            reviews=settlement.reviews, distributions=review, expected_account=account)
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
+        if audit:
+            audit.stamp("sip")
         marks, confirmation = {}, None
         unheld = plan["measurement_state"]["prices"].keys() - plan["action_tickers"].keys()
         if settlement.leader_exchanges or any(UUID(k) not in catalog.entries for k in unheld):
@@ -133,7 +137,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
         return prior[1], (prices, actions)
 
 
-def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement()):
+def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement(), audit=None):
     evidence = dict(directory=str(root.resolve()), review=review.model_dump(mode="json"))
     supplied = settlement.model_dump(mode="json", exclude_defaults=True)
     if supplied:
@@ -143,16 +147,23 @@ def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement()):
         digest, captured = _stage(db, day, account, root, review, settlement, pin, now)
         if digest is None:
             catalog = rc1_universe.observe(dsn, day)
-            digest, captured = _stage(db, day, account, root, review, settlement, pin, now, catalog)
+            if audit:
+                audit.stamp("inventory")
+            digest, captured = _stage(db, day, account, root, review, settlement, pin, now, catalog, audit=audit)
         if digest != "collected":
             receipt = execution.run_simulated_open(dsn, day, v3_digest=digest)
             if receipt.get("status") not in ("reconciled", "no_trade"):
                 raise PlanningRefused("RC1_OPENING_UNRESOLVED", "Confirm every simulated fill")
+            if audit:
+                audit.stamp("simulation")
             rc1_collect.collect(dsn, root, day, now, captured=captured)
+        if audit:
+            audit.stamp("panel")
+            return audit.project(db, day, account)
         return rc1_project.project(db, day, account)
 
 
-def run(dsn, day, account, root, review_path, *, now=None):
+def run(dsn, day, account, root, review_path, *, now=None, audit=None):
     try:
         try:
             data = review_path.read_bytes()
@@ -163,8 +174,10 @@ def run(dsn, day, account, root, review_path, *, now=None):
             raise _invalid()
         settlement = Settlement.model_validate(fields.pop("settlement", {}))
         review = v3_feed.DistributionReview.model_validate(fields)
+        if audit:
+            audit.stamp("review")
         saved = rehearse(dsn, day, UUID(account), root, review, now or datetime.now(timezone.utc),
-                         settlement=settlement)
+                         settlement=settlement, audit=audit)
         return dict(status=saved["status"], request_id=saved["request_id"], plan_digest=saved["plan_digest"],
                     opening=saved["plan"]["target_session"], exposure=saved["plan"]["target_core_exposure"])
     except PlanningRefused as error:
@@ -175,7 +188,7 @@ def run(dsn, day, account, root, review_path, *, now=None):
         return dict(status="blocked", reason="RC1_REHEARSAL_INVALID")
 
 
-def evening(dsn, env, *, now=None):
+def evening(dsn, env, *, now=None, audit=None):
     """One timer wake-up, in the simulation journal only."""
     now = now or datetime.now(timezone.utc)
     if not now.tzinfo:
@@ -195,4 +208,4 @@ def evening(dsn, env, *, now=None):
             or env.get("STOCKER_PAPER_COORDINATOR_DSN")):
         return dict(status="blocked", reason="RC1_SHADOW_CONFIGURATION_INVALID", session=str(day))
     review = root / "reviews" / f"{day}.json"
-    return dict(run(dsn, day, account, root, review, now=now), session=str(day))
+    return dict(run(dsn, day, account, root, review, now=now, audit=audit), session=str(day))
