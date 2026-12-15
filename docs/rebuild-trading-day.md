@@ -1973,6 +1973,17 @@ after interruption. A blocked or unresolved opening stops the rehearsal.
 This retrospective command cannot establish pre-open availability, place
 an Alpaca order or provide a receipt for PAPER.
 
+Bind the daily SIP quotes, benchmark and corporate actions to the
+simulated opening as one digest at preparation. A retry after preparation
+and before collection must recover those exact batches from local files
+before attempting any further simulated fills. A missing file, different
+content or missing digest stops recovery. Restore the original files to
+resume. Never replace a prepared batch with a fresh download. A standalone
+collection must honor the same pin. After collection use the saved panel,
+and after publication use the saved result. This applies to new rehearsals.
+Finish any already prepared session under its original version before
+upgrading the offline journal.
+
 The review file may include a `settlement` object. Its `postings` array
 contains simulated receipts in balance order, using the same Posting
 fields and dividend rules as the offline journal. Bind the complete

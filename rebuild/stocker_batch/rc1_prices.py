@@ -83,13 +83,15 @@ def _chunk(root, source, batch, days, close):
         if sha256(scope + frozen[32:]).digest() != frozen[:32]:
             raise _invalid()
         return Chunk.model_validate_json(gzip.decompress(frozen[32:]))
+    if source is None:
+        raise PlanningRefused("RC1_PRICE_CAPTURE_MISSING", "Restore the prepared SIP file")
     result = _download(source, batch, days, close)
     data = gzip.compress(result.model_dump_json().encode(), compresslevel=1, mtime=0)
     publish_bytes(path, sha256(scope + data).digest() + data)
     return result
 
 
-def capture(root: Path, source: MarketData, session: date, symbols: set[str], now: datetime, *,
+def capture(root: Path, source: MarketData | None, session: date, symbols: set[str], now: datetime, *,
             initial: bool) -> Prices:
     calendar = closing_calendar(session)
     if (not calendar.is_session(session) or not now.tzinfo or not symbols
