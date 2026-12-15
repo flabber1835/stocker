@@ -2202,3 +2202,20 @@ Compare on the first collection and in the offline coverage report.
 Bind the observations to that capture for recovery. Preserve the
 fingerprint of files without observations and reject ambiguous UUID
 keys before a second spelling can overwrite the first date.
+
+### RC1 dashboard snapshot
+
+From `rebuild/`, run `python -B -m stocker_batch.rc1_report YYYY-MM-DD`
+with the isolated planning DSN. Request the expected completed close
+explicitly. Use one read-only, repeatable PostgreSQL snapshot. Require a
+matching latest panel, publication, simulator mark and verified projection
+and checkpoint. Never silently substitute an older day. Treat blocked
+output as unavailable, including when the next collection is unfinished.
+
+The snapshot contains only selected shadow quantities, prices, planned
+entries and exits, Sentinel measurements and reasons, the latest simulated
+equity, and evidence identifiers. Prices are raw closing marks. The curve
+shows up to 40 shadow NAV marks. Candidate entries are shadow allocations,
+not account orders. Do not export connection strings, account identifiers,
+raw journals or broker payloads. Keep the snapshot private. Rendering it
+must never acquire prices, advance a close, approve a plan or contact a broker.
