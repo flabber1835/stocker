@@ -98,6 +98,12 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
             if mode == "rehearse":
                 assert scheduled[0]["plan_digest"] == second["plan_digest"]
             assert len(second["plan"]["shadow_book"]["holdings"]) == 20
+            from stocker_batch import rc1_report
+
+            snapshot = rc1_report.report(dsn, current.session)
+            assert snapshot["status"] == "observed", snapshot
+            assert len(snapshot["holdings"]) == 20 and len(snapshot["nav_history"]) == 2
+            assert rc1_report.report(dsn, day)["reason"] == "RC1_PANEL_NOT_CURRENT"
             assert run() == second
             with pytest.raises(PlanningRefused):
                 run(review.model_copy(update={"reference": "changed"}))
