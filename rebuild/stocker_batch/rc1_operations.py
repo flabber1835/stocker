@@ -1,0 +1,102 @@
+"""Render a private, read-only report of the dedicated PAPER opening journal."""
+
+import argparse
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from html import escape
+import os
+import sys
+
+import psycopg
+
+from . import execution as journal
+from .paper_orders import valid_paper_symbol
+from .planning import decimal_text
+
+
+def _amount(value):
+    if value is None:
+        return "—"
+    amount = Decimal(value)
+    if not amount.is_finite() or amount < 0 or amount.adjusted() > 40 or amount.as_tuple().exponent < -40:
+        raise ValueError("Invalid recorded quantity")
+    return decimal_text(amount)
+
+
+def _read(db, day):
+    db.read_only = True
+    db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+    initialized, bound = db.execute(f"""
+        SELECT {journal.PAPER_INITIALIZED_SQL}, EXISTS(SELECT 1 FROM {journal.PAPER_ACCOUNT})
+    """).fetchone()
+    if not initialized:
+        raise ValueError("Wrong journal")
+    rows = db.execute(f"""
+        SELECT security_id, result->>'target_session', result->>'status',
+               shares, notional, result->>'filled_shares', result->>'fill_price'
+        FROM {journal.INTENTS}
+        WHERE result->>'target_session' = %s OR result->>'target_session' IS NULL
+           OR coalesce(result->>'status', '') NOT IN ('reconciled', 'blocked')
+        ORDER BY result->>'target_session', security_id, client_order_id
+    """, (str(day),))
+    lines = []
+    unknown = blocked = 0
+    for ticker, session, status, shares, notional, filled, price in rows:
+        if status not in ("reconciled", "partial", "blocked") or session is None:
+            status = "unknown"
+        unknown += status == "unknown"
+        blocked += status in ("blocked", "partial")
+        symbol = ticker if valid_paper_symbol(ticker) else "Unverified"
+        size = f"${_amount(notional)}" if notional is not None else f"{_amount(shares)} shares"
+        cells = [str(date.fromisoformat(session)) if session else "Missing", symbol, status.upper(),
+                 size, _amount(filled), _amount(price)]
+        lines.append("<tr>" + "".join(f"<td>{escape(value)}</td>" for value in cells) + "</tr>")
+    preflight = []
+    for status, in db.execute(f"SELECT result->>'status' FROM {journal.PREFLIGHT} WHERE target_session=%s",
+                              (day,)):
+        if status not in ("reconciled", "no_trade", "blocked"):
+            status = "unknown"
+        preflight.append(status.upper())
+    review = bool(unknown or blocked or set(preflight) & {"UNKNOWN", "BLOCKED"} or (lines and not bound))
+    heading = "Review required" if review else "Journal snapshot"
+    banner = ("Verify each UNKNOWN by its original client order ID before any retry."
+              if unknown else "This report cannot confirm the current broker state.")
+    table = ("<table><thead><tr><th>Session</th><th>Symbol</th><th>Status</th><th>Requested</th>"
+             "<th>Filled shares</th><th>Fill price</th></tr></thead><tbody>" + "".join(lines) + "</tbody></table>"
+             if lines else "<p>No matching order records.</p>")
+    return f"""<h1>{heading}</h1><p>{banner}</p><section>
+        <h2>Unknown orders across the journal · {unknown}</h2>
+        <p>Account binding · {'Present' if bound else 'Absent'}</p>
+        <p>Opening checks · {', '.join(sorted(preflight)) or 'None recorded'}</p></section>
+        <section><h2>Orders and unresolved outcomes</h2>{table}</section>""", not review
+
+
+def render(dsn, day: date):
+    observed = datetime.now(timezone.utc).strftime("%d %b %Y · %H:%M UTC")
+    try:
+        if not dsn or not dsn.strip():
+            raise ValueError("No PAPER journal")
+        with psycopg.connect(dsn, connect_timeout=5) as db:
+            body, ok = _read(db, day)
+    except (ValueError, TypeError, ArithmeticError, psycopg.Error):
+        body, ok = "<h1>Journal unavailable</h1><p>Check the dedicated PAPER connection and receipts.</p>", False
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+    <title>Stocker · PAPER · {day}</title><style>
+    body{{margin:0;background:#f2f5f3;color:#172f33;font:16px/1.5 system-ui,sans-serif}}
+    nav{{background:#122d30;color:white;padding:18px 5%}}main{{max-width:1100px;width:90%;margin:32px auto}}
+    section{{background:white;border:1px solid #dce4df;border-radius:12px;padding:20px;margin:20px 0;overflow:auto}}
+    h1{{color:{'#104941' if ok else '#9c4306'}}}h2{{font-size:20px;margin:0 0 12px}}
+    table{{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse;text-align:left}}
+    th,td{{white-space:nowrap;padding:10px;border-bottom:1px solid #e1eae5}}footer,th{{color:#52666a}}
+    </style></head><body><nav><b>Stocker</b> · PAPER journal · {day}</nav>
+    <main>{body}<footer>Read only · {observed} · No broker connection</footer></main></body></html>""", ok
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=date.fromisoformat)
+    page, ok = render(os.getenv("STOCKER_PAPER_DSN"), parser.parse_args().session)
+    sys.stdout.buffer.write(page.encode("utf-8"))
+    raise SystemExit(int(not ok))
