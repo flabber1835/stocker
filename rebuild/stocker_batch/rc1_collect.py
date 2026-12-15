@@ -188,7 +188,9 @@ def recover_inputs(root, day, now, symbols, expected):
     return prices, actions
 
 
-def collect(dsn, root, day, now, *, intervals=None, captured=None):
+def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel: str | None = None):
+    if import_panel is not None and captured is not None:
+        raise _invalid()
     calendar = closing_calendar(day)
     if (not calendar.is_session(day) or not now.tzinfo
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
@@ -197,6 +199,9 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
     with psycopg.connect(dsn, autocommit=True) as db, postgres.read_committed_transaction(db):
         sentinel_checkpoints.lock_offline(db)
         row = latest(db)
+        if row and import_panel is not None:
+            if row[0] != day or not row[1] or row[3].hex() != import_panel:
+                raise _invalid()
         previous = None
         opening = None
         if row:
@@ -242,7 +247,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
             if staged:
                 captured = recover_inputs(root, day, now, symbols, staged[0])
         if captured is None:
-            source = MarketData()
+            source = MarketData() if import_panel is None else None
             prices = rc1_prices.capture(root, source, day, symbols, now, initial=not previous)
             actions = rc1_actions.capture(root, source, prices.sessions[0], day)
         else:
@@ -257,6 +262,12 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
                         bill=str(prices.equities[BILL].bars[-1].raw_close))
         data = gzip.compress(state.model_dump_json().encode(), compresslevel=1, mtime=0)
         digest = sha256(f"{day}|{not previous}|{key}".encode() + data).digest()
+        if import_panel is not None:
+            if import_panel == "inspect":
+                return dict(session=str(day), status="inspected", symbols=len(panel.series),
+                            start=str(prices.sessions[0]), sessions=len(prices.sessions), panel=digest.hex())
+            if digest.hex() != import_panel:
+                raise PlanningRefused("RC1_IMPORT_MISMATCH", "Check the reviewed origin digest")
         db.execute("""
             INSERT INTO stocker_rebuild.rc1_panel(session, initial, evidence, digest, payload)
             VALUES (%s,%s,%s,%s,%s) ON CONFLICT(singleton) DO UPDATE SET
