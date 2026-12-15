@@ -45,7 +45,8 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
             raise _invalid()
         plan = v3_cycle.approved(db, day, *prior)
         previous = db.execute("""
-            SELECT account, review, request_id, plan_digest, quotes FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
+            SELECT account, review, request_id, plan_digest, quotes, input_digest
+            FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
         """, (day,)).fetchone()
         if previous and previous[:4] != (account, pin, *prior):
             raise _invalid()
@@ -60,7 +61,9 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
             actual = dict(db.execute("SELECT security_id, price FROM stocker_sim.quotes"))
             if actual != {sid: Decimal(value) for sid, value in previous[4].items()}:
                 raise _invalid()
-            return prior[1], None
+            _, eligible = rc1_collect.inventory(db, day)
+            symbols = {item.asset.ticker for item in eligible.values()}
+            return prior[1], rc1_collect.recover_inputs(root, day, now, symbols, previous[5])
         if catalog is None:
             return None, None
         if catalog.session != day or catalog.missing:
@@ -123,9 +126,10 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None):
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,%s)", list(opens.items()))
         db.execute("""
             INSERT INTO stocker_rebuild.rc1_rehearsal
-                (session, account, review, request_id, plan_digest, quotes, leader_marks, leader_confirmation)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-        """, (day, account, pin, *prior, Jsonb(opens), Jsonb(marks), Jsonb(confirmation) if confirmation else None))
+                (session, account, review, request_id, plan_digest, quotes, leader_marks, leader_confirmation, input_digest)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (day, account, pin, *prior, Jsonb(opens), Jsonb(marks),
+              Jsonb(confirmation) if confirmation else None, rc1_collect.input_digest(prices, actions)))
         return prior[1], (prices, actions)
 
 

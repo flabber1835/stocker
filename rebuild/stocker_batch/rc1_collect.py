@@ -67,7 +67,8 @@ def initialize(db):
     """)
     db.execute("""
         ALTER TABLE stocker_rebuild.rc1_rehearsal ADD COLUMN IF NOT EXISTS leader_marks jsonb,
-            ADD COLUMN IF NOT EXISTS leader_confirmation jsonb
+            ADD COLUMN IF NOT EXISTS leader_confirmation jsonb,
+            ADD COLUMN IF NOT EXISTS input_digest bytea
     """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_publication (
@@ -167,6 +168,26 @@ def inventory(db, day):
     return catalog, {k: v for k, v in catalog.entries.items() if v.decision.status == "eligible"}
 
 
+def input_digest(prices, actions):
+    """Bind the one-session quotes and action terms without storing another copy."""
+    data = dict(days=list(map(str, prices.sessions)),
+                spy={str(k): v for k, v in prices.spy.items()},
+                equities={k: v.model_dump(mode="json") for k, v in prices.equities.items()},
+                actions=rc1_actions.fingerprint("groups", actions.groups))
+    return sha256(postgres.canonical_json(data)).digest()
+
+
+def recover_inputs(root, day, now, symbols, expected):
+    """A prepared opening can only be resumed from the original files."""
+    if not expected:
+        raise _invalid()
+    prices = rc1_prices.capture(root, None, day, symbols, now, initial=False)
+    actions = rc1_actions.capture(root, None, day, day)
+    if input_digest(prices, actions) != expected:
+        raise PlanningRefused("RC1_CAPTURE_CHANGED", "Restore the original prepared files")
+    return prices, actions
+
+
 def collect(dsn, root, day, now, *, intervals=None, captured=None):
     calendar = closing_calendar(day)
     if (not calendar.is_session(day) or not now.tzinfo
@@ -215,6 +236,11 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None):
             if len(eligible) - len(short) < MINIMUM_LEADERS:
                 raise PlanningRefused("RC1_LISTING_HISTORY_REQUIRED", "Require dated listing coverage for warm-up")
         symbols = {item.asset.ticker for item in eligible.values()}
+        if previous and captured is None:
+            staged = db.execute("SELECT input_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
+                                (day,)).fetchone()
+            if staged:
+                captured = recover_inputs(root, day, now, symbols, staged[0])
         if captured is None:
             source = MarketData()
             prices = rc1_prices.capture(root, source, day, symbols, now, initial=not previous)

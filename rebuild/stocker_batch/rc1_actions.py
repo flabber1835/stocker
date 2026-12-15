@@ -101,7 +101,7 @@ def _decode(obj):
     return Decimal(obj["$amount"]) if obj.keys() == {"$amount"} else obj
 
 
-def capture(root: Path, source: MarketData, first: date, last: date) -> Capture:
+def capture(root: Path, source: MarketData | None, first: date, last: date) -> Capture:
     if first > last:
         raise _invalid()
     start, end = action_window(first, last)
@@ -121,6 +121,8 @@ def capture(root: Path, source: MarketData, first: date, last: date) -> Capture:
                 groups = json.loads(gzip.decompress(raw[32:]), object_hook=_decode)
                 _validate(groups, current, through, ids)
             else:
+                if source is None:
+                    raise PlanningRefused("RC1_ACTION_CAPTURE_MISSING", "Restore the prepared action file")
                 groups = _download(source, current, through)
                 _validate(groups, current, through, ids)
                 content = json.dumps(groups, default=_encode, allow_nan=False).encode()
