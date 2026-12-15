@@ -1,5 +1,9 @@
 # Sentinel
 
+**Working on `rebuild`?** Start with the [Stocker handover](HANDOVER.md)
+for the RC1 simulator, research evidence and remaining PAPER checks.
+The deployment instructions below describe the existing Dell system.
+
 This repository contains one production architecture. Stocker is retired.
 
 ```text
