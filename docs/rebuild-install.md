@@ -1,0 +1,52 @@
+# Provision a private Linux rehearsal
+
+Use an unused, unprivileged Linux login on the intended guest. Review the
+host inventory and reserve enough durable, local space. Use a new directory
+under the user's private home on a Linux filesystem. Keep the release,
+runtime and legacy deployment separate. Never point this procedure at any
+existing data directory. Confirm the approved rebuild commit in a clean
+checkout at ~/stocker-rc1 before continuing. PostgreSQL 16 binaries and
+Python 3.12 with venv must already be installed.
+
+```bash
+cd ~/stocker-rc1
+umask 077
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --no-deps -r rebuild/requirements.txt
+.venv/bin/python -m pip check
+export PG_BIN=/usr/lib/postgresql/16/bin
+export RC1_HOME="$HOME/rc1-private"
+.venv/bin/python -I -B rebuild/deploy/provision.py "$PG_BIN" "$RC1_HOME"
+```
+
+Provisioning creates a fresh, checksummed cluster with peer authentication
+only on a private Unix socket. The login owns the cluster. The two journal
+roles have no superuser privileges or access to one another's database.
+PAPER uses its own journal as coordinator. The OS login is trusted with both.
+The bootstrap uses only the two schema initialization commands. It ignores
+inherited connection settings, produces private environment files without
+keys, stops its own server and reports success only after shutdown. A failed
+installation must be investigated and retained separately. Never retry in
+the same directory or start an incomplete cluster.
+
+## Manual restart and verification
+
+```bash
+test -f "$RC1_HOME/initialized" || exit 1
+"$PG_BIN/pg_ctl" -D "$RC1_HOME/data" -l "$RC1_HOME/postgres.log" -w start
+cd ~/stocker-rc1/rebuild
+(
+  set -a
+  . "$RC1_HOME/shadow.env"
+  set +a
+  "$PG_BIN/psql" "$STOCKER_PLANNING_DSN" -X -c 'SHOW fsync'
+  ../.venv/bin/python -B -m stocker_batch rc1-history-coverage "$SESSION"
+)
+"$PG_BIN/pg_ctl" -D "$RC1_HOME/data" -m fast -w stop
+```
+
+Set SESSION to a completed exchange day. Expect a missing inventory before
+data acquisition. Recheck after a cold restart. Use an isolated shell for
+each journal. The shadow UUID is simulated. Keep paper.env separate.
+No service or timer is installed. This prepares storage only. Host timing,
+data migration, independent replay and broker qualification remain separate.
