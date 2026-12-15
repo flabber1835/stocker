@@ -120,6 +120,18 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
         broker.cash = Decimal(balance)
         account = rc1_targets.Account(account=broker.account_id, session=str(day), prior_equity=balance,
                                       cash=balance, assets=assets, balances={}, quotes={})
+        from stocker_batch import rc1_paper_check
+
+        path = tmp_path / "private.json"
+        path.write_text(account.model_dump_json())
+        with monkeypatch.context() as offline_only:
+            offline_only.setattr(alpaca_paper, "client_from_environment", Mock(side_effect=AssertionError))
+            report = rc1_paper_check.run(offline, prior, path)
+            assert report["status"] == "preview" and report["evidence"] == "operator_only", report
+            assert len(report["legs"]) == 20 and str(account.account) not in str(report)
+            assert Decimal(report["buys"]) == Decimal(amount) * 20 and report["shortfall"] == "0"
+            path.write_text(account.model_copy(update={"account": simulated}).model_dump_json())
+            assert rc1_paper_check.run(offline, prior, path)["reason"] == "RC1_ACCOUNT_SCOPE_INVALID"
         selected = rc1_preview.preview(db, prior, account, bind_account=True)
         key = selected.saved["request_id"]
         assert len(selected.plan.buys) == 20
