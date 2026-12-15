@@ -15,7 +15,7 @@ from test_v3_feed import listing, feed
 from stocker_batch import execution, v3_posting, v3_feed, rc1_rehearsal as replay
 
 
-@pytest.mark.parametrize("mode", ["manual", "rehearse", "crash"])
+@pytest.mark.parametrize("mode", ["manual", "rehearse", "crash", "divergence"])
 def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_database, tmp_path, monkeypatch, mode):
     dsn = disposable_database
     catalog, prices, verified = start()
@@ -87,11 +87,37 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
                     with pytest.raises(PlanningRefused, match="simulated fill"):
                         run()
                 assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (0,)
-            if mode == "rehearse":
+            if mode in ("rehearse", "divergence"):
+                from stocker_batch import rc1_qualify
                 reviews = tmp_path / "reviews"
                 reviews.mkdir()
                 (reviews / f"{current.session}.json").write_text(review.model_dump_json())
                 env = dict(STOCKER_RC1_DIRECTORY=str(tmp_path), STOCKER_RC1_SHADOW_ACCOUNT=str(account))
+                def observe():
+                    return rc1_qualify.observe(dsn, env, now=NOW + timedelta(days=1))
+
+                if mode == "divergence":
+                    original = rc1_project.project
+                    calls = []
+
+                    def drift(*args):
+                        result = original(*args)
+                        calls.append(1)
+                        return result if len(calls) == 1 else dict(result, plan_digest="changed")
+
+                    with monkeypatch.context() as changed:
+                        changed.setattr(rc1_project, "project", drift)
+                        assert observe()["reason"] == "RC1_REPLAY_DIVERGED"
+                    assert db.execute("SELECT count(*) FROM stocker_rebuild.rc1_publication").fetchone() == (1,)
+                    assert db.execute("SELECT count(*) FROM stocker_sim.closing_equity").fetchone() == (1,)
+                report = observe()
+                assert report["replay"] == "matched" and report["capture"]
+                stamps = report["checked_utc"]
+                assert "first_pass_rolled_back" in stamps and "published" in stamps
+                if mode == "rehearse":
+                    assert {"review", "inventory", "actions", "sip", "simulation"} <= stamps.keys()
+                again = observe()
+                assert again["replay"] == "reused" and again["plan_digest"] == report["plan_digest"]
                 scheduled = [replay.evening(dsn, env, now=NOW + timedelta(days=1)) for _ in range(2)]
                 assert scheduled[0]["status"] == "projected" and scheduled[0] == scheduled[1]
             second = run()

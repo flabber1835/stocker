@@ -37,7 +37,7 @@ def test_only_exact_dated_review_and_isolated_planning_journal(tmp_path, monkeyp
     run.assert_not_called()
     assert replay.evening("offline", env, now=now) == dict(status="projected", session="2026-11-27")
     run.assert_called_once_with("offline", datetime.fromisoformat("2026-11-27").date(),
-                                str(UUID(int=1)), tmp_path, review, now=now)
+                                str(UUID(int=1)), tmp_path, review, now=now, audit=None)
 
 
 def test_shadow_service_has_only_the_simulation_entry_point():
