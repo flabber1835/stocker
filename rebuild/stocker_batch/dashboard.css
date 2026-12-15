@@ -1,0 +1,32 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #f2f5f3; color: #172f33; font: 15px/1.5 system-ui,sans-serif; font-variant-numeric: tabular-nums }
+nav,header,.stat { display: flex; gap: 10px; justify-content: space-between; align-items: center }
+nav { padding: 15px max(calc((100% - 1120px)/2), 4%); background: #122d30; color:white; flex-wrap:wrap }
+nav b { font-size: 22px; letter-spacing:-1px }
+nav span { margin-right:auto; color:#a6e6d2; font-weight:700; font-size:12px; letter-spacing:1px }
+time,footer,th,.stat { font-size:14px }
+main { max-width:1120px; width:92%; margin: 36px auto 70px }
+header { margin: 24px 0; flex-wrap:wrap }
+small { text-transform: uppercase; font-size:11px; font-weight:bold; letter-spacing:1.3px; color:#086758 }
+.tag { color:#83510e; background:#fff0cf; border:1px solid #edcd91; border-radius:7px; padding:6px 12px; font-weight:bold }
+h1,h2,strong { letter-spacing:-.04em; line-height:1.2 }
+h1 { margin:4px 0; font-size:clamp(30px,4vw,42px) }
+h2 { margin:5px 0 17px; font-size:23px }
+strong { display:block; font-size:clamp(22px,2.45vw,32px); margin:12px 0; overflow-wrap:anywhere }
+.metrics,.grid { display:grid; gap:16px; grid-template-columns:repeat(4,minmax(0,1fr)) }
+.grid { grid-template-columns: 1.4fr 1fr }
+section { background:white; min-width:0; margin-bottom:16px; padding:22px; border-radius:12px; border:1px solid #dce4df }
+.metrics section:first-child { background:#104941; color:#fff }
+.metrics section:first-child :is(small,footer) { color:#b8eee0 }
+footer,.empty,.stat span,th { color:#52666a }
+footer { margin-top:8px }
+.empty { padding:25px 0; border-top:1px solid #e1eae5 }
+svg { display:block; width:100%; margin:14px 0 }
+.scroll { overflow-x:auto }
+table { border-collapse:collapse; width:100%; text-align:right; white-space:nowrap }
+th,td,.stat { border-top:1px solid #e1eae5; padding:7px 0 }
+th,td { padding-right:12px }
+th:first-child,td:first-child { text-align:left; font-weight:700 }
+code { overflow-wrap:anywhere; color:#446065 }
+@media(max-width:980px) { .metrics { grid-template-columns:1fr 1fr } .grid { display:block } }
+@media(max-width:600px) { section { padding:15px } .metrics { gap:8px; grid-template-columns:1fr } time { width:100% } }
