@@ -1,19 +1,23 @@
 # Stocker rebuild handover
 
-**Checkpoint [#815](https://github.com/flabber1835/stocker/pull/815) · 15 December 2026**
+**Tested software [#825](https://github.com/flabber1835/stocker/pull/825) · 15 December 2026**
 
-The next operational milestone is to observe a complete Release Candidate 1
-(RC1) day on the intended host with real arrival times and **no order
-submission**. The unattended PAPER pilot remains off. LIVE requires a
-separate owner decision.
-The Dell's existing PAPER deployment belongs to `main` and continues separately.
+Continue on the Dell. The Windows and WSL inventory is complete. The first
+task is a **manual, empty installation rehearsal** for Release Candidate 1
+(RC1). The Dell installation, market data migration, real-time observation
+and broker qualification are outstanding. Keep all RC1 timers and order
+submission disabled. LIVE is out of scope. Preserve the separate legacy
+deployment on `main`.
+Sentinel research is paused. Defer rebuild backups and leave the existing
+backup process alone.
 
 ## Start a new workspace
 
 1. Read [AGENTS.md](AGENTS.md) and the [trading-day contract](docs/rebuild-trading-day.md).
    Verify `origin/rebuild` on `flabber1835/stocker` before branching. The
-   checkpoint is `be2afdb0826d0893ce10ea2f78582421ebc61b27`. Check later
-   changes before relying on this snapshot. A new task may start on `main`.
+   installation kit is pinned to `d102a6e5c006b8cd3b8a8ec9e463b8eb20d8ceaa`.
+   Check later changes separately. Use a new checkout outside the legacy
+   tree. Never switch branches in the running installation.
 2. Use [the research record](docs/RESEARCH.md) for the frozen economics and
    [the roadmap](docs/RESEARCH-ROADMAP.md) for proposed experiments. Ordinary
    development and offline CI do not require the private research archive.
@@ -23,7 +27,71 @@ The Dell's existing PAPER deployment belongs to `main` and continues separately.
    uses simulated inputs and PostgreSQL. A green run does not check today's
    market data or certify the scheduler.
 
-## What works and what still needs proof
+## First task for Dell Codex
+
+Use the owner's private handover for the installation kit and expected
+SHA-256. Keep the kit, host details, private reports and licensed data out
+of Git, PRs and CI. Use authorized local access to collect evidence. Do not
+ask the owner to relay logs or market data between machines.
+
+1. Read [the host notes](docs/rebuild-dell.md) and
+   [the installation contract](docs/rebuild-install.md). Recheck current
+   power, memory, disk and workload before starting. The Windows drive
+   backs the WSL virtual disk. Count its free space once. Reserve the
+   legacy external volume and avoid opening, closing and maintenance work.
+2. Check for an existing attempt before creating anything. If the proposed
+   login, release or data path already exists, examine its provenance
+   without overwriting or reinitializing it. Use a dedicated unprivileged
+   login on internal Linux storage. Keep the current users, services,
+   power policy, WSL settings and legacy database unchanged.
+3. Verify the kit against the owner's digest before extraction. Check
+   `REVISION`, the file manifest and the bundled `Dell-setup.md`. Follow
+   its offline steps in a clean shell. The packaged Python 3.12.16 and
+   PostgreSQL 16.16 replace the system prerequisites in the generic guide.
+   Use one installation procedure. Do not start a system database.
+4. Prove the private cluster can stop and restart. Verify socket-only
+   access, checksums, fsync, separate unprivileged database roles and
+   refusals in both directions. Require zero RC1 publications, order
+   intents and broker bindings. Stop the private cluster, check data
+   checksums offline and verify shutdown. Preserve any failed installation
+   for diagnosis. Never issue a global stop or remove an existing cluster.
+5. Leave a private local progress record outside the checkout. Report
+   versions, measured resource use, checks passed, failures and final
+   service state. Omit connection details, identifiers and raw output.
+   **End the first rehearsal here.** No feed acquisition, data import,
+   account access, order approval or scheduler change belongs to this step.
+
+## What was tested in Cloud
+
+PRs #817–#825 passed CI and merged into `rebuild`. The full suite on
+the merged revision passed 593 tests with 27 pandas deprecation warnings.
+The Linux kit separately passed 50 targeted tests and two installations
+in fresh directories. These counts overlap. Synthetic inputs covered a
+300-session start, 20 formation entries, a blocked missing review, repeat
+projection and restart. A broker double recovered an interrupted opening
+without duplicate orders. None of these checks establishes WSL startup
+reliability, complete production data or PAPER fills.
+
+## Subsequent work on the Dell
+
+| Milestone | Evidence and implementation |
+| --- | --- |
+| Establish a clean origin | Follow [the origin procedure](docs/rebuild-origin.md). Compare independently verified native SIP and action captures with reviewed listing intervals, raw and split price domains, volume, SPY and BIL. Use the legacy rolling data as a read-only comparison source. Never restore its database or trading state into RC1. |
+| Check the economics | Start from reviewed simulated cash. Use [the comparison tool](docs/rebuild-compare.md) on separate offline journals. Trace [feed and settlement differences](docs/RESEARCH.md#data-and-settlement-risk) to the first affected decision. Check entitlements, spendable credits and exact sizing. |
+| Observe a complete day | Run [the manual observation](docs/rebuild-qualification.md) at the real deadlines. Record when bars, listing identities, actions and independent distribution reviews arrive. Compare the plan with an independent replay of those dated inputs. Treat missing or conflicting evidence as unresolved. |
+| Inspect the two dashboards | [Shadow](docs/rebuild-dashboard.md) renders the verified dated planning snapshot. [Operations](docs/rebuild-operations.md) reads the separate PAPER journal, including unresolved outcomes from other days. These are private static reports. |
+| Qualify the host | Verify durable storage, exchange time, wake-ups, restarts, missed sessions and retries. Resolve schedule conflicts before considering automation. Keep the [optional shadow timer](docs/rebuild-trading-day.md#optional-rc1-shadow-evening) disabled. |
+| Qualify execution separately | The [account preview](docs/rebuild-paper-check.md) sizes proposed legs and cannot dispatch. Its optional observation requires a verified dedicated PAPER binding. A reviewed supervised path, actual receipts and an owner decision remain outstanding. |
+
+Follow the [PAPER handoff](docs/rebuild-trading-day.md#rc1-paper-rehearsal-handoff).
+Verify plan identity, opening receipts, positions, cash and activity through
+interruption and replay. Look up an UNKNOWN submission by its original client
+order ID. Block the next close while the opening is unresolved. The morning
+timer cannot select an RC1 preview. Never reuse legacy credentials, account
+state or timers. Pilot activation requires a separate owner decision after
+economic equivalence and operating readiness are demonstrated.
+
+## Strategy and earlier evidence
 
 Wealth Core V3 selects holdings in an independent shadow book. Sentinel
 chooses 0%, 55% or 100% exposure to it. Only execution communicates orders
@@ -42,20 +110,6 @@ The clock was accelerated. Listing history was reconstructed, distribution
 reviews were prepared and receipts were modeled. These runs produced no
 PAPER receipts. See the [rehearsal evidence](#recover-the-research-evidence)
 for the decimal formatting difference between research runs.
-
-| Next check | Evidence to collect |
-| --- | --- |
-| Observe one shadow cycle | At the actual deadlines, record when bars, listing identities, actions and independent distribution reviews become available. Keep the dated inputs and compare the plan with a replay from those same inputs. Treat missing or conflicting evidence as unresolved. |
-| Qualify the host | Verify durable journal storage, exchange time, wake-ups, restarts, missed sessions and retries. The [optional shadow timer](docs/rebuild-trading-day.md#optional-rc1-shadow-evening) is disabled by default. Keep the existing PAPER timers off for RC1. |
-| Close the economic gaps | Reconcile the [feed and settlement differences](docs/RESEARCH.md#data-and-settlement-risk) at the first affected decision. Verify on-time corporate actions, actual spendable credits and exact account sizing. Explain or resolve differences before claiming equivalence. |
-| Qualify isolated PAPER separately | Check the dedicated account and its own journal. Verify plan identity, opening receipts, positions, cash and activity through interruption and replay. An UNKNOWN submission requires lookup by its original client order ID. Block the next close while the opening is unresolved. |
-
-A shadow run cannot establish broker behavior. The current RC1 PAPER
-preview runs against a broker double. The morning timer cannot select it.
-Keep pilot activation a separate owner decision after economic equivalence
-and operating readiness are demonstrated. The
-[PAPER handoff](docs/rebuild-trading-day.md#rc1-paper-rehearsal-handoff)
-describes the boundary. Do not use Dell credentials, account state or timers.
 
 ## Recover the research evidence
 
