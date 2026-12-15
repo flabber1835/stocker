@@ -11,7 +11,7 @@ import psycopg
 import pytest
 
 from stocker_batch import rc1_actions, rc1_collect, rc1_prices, rc1_project, rc1_rehearsal as daily
-from stocker_batch.alpaca_data import action_window
+from stocker_batch.alpaca_data import PAPER_ORIGIN, action_window
 from stocker_batch.planning import closing_calendar
 from test_rc1_panel import start
 from test_v3_feed import CASH, ID
@@ -223,9 +223,44 @@ def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(r
     assert r.run()["reason"] == "RC1_PRIOR_ACTION_CONFLICT"
 
 
+def automatic_exchange(r, rows, reviews, attempt):
+    for row in rows:
+        row["payable_date"] = str(r.day)
+    unresolved = "RC1_LEADER_EXCHANGE_UNRESOLVED"
+    lookup = daily.MarketData.return_value._get_json
+    for change in (dict(payable_date="2027-01-01"), dict(process_date="2026-12-01"),
+                   dict(cash_rate=D(1)), dict(acquirer_rate=D(2)), dict(acquirer_symbol="MISSING")):
+        assert attempt([], [rows[0] | change, rows[1]]) == unresolved
+    inbound = rows[1] | dict(id=ID, acquiree_symbol="OTHER")
+    assert attempt([], [*rows, inbound]) == unresolved
+    assert attempt(reviews[:1], rows) == unresolved
+    lookup.assert_not_called()
+
+    directory = {}
+    for review in reviews:
+        for side, status in (("source", "inactive"), ("successor", "active")):
+            item = review[side]
+            directory["/v2/assets/" + item["cusip"]] = {
+                "id": item["asset_id"], "class": "us_equity", "symbol": item["ticker"], "status": status}
+
+    def read(origin, path, params):
+        assert origin == PAPER_ORIGIN and not params
+        return directory[path]
+
+    lookup.side_effect = read
+    for path, good in directory.items():
+        for change in (dict(id=ID), dict(symbol="WRONG"), dict(status="unknown"), {"class": "crypto"}):
+            directory[path] = good | change
+            assert attempt([], rows) == unresolved
+        directory[path] = good
+    lookup.reset_mock()
+    return lookup
+
+
+@pytest.mark.parametrize("automatic", [True, False])
 @pytest.mark.parametrize("reuse_symbol", [True, False])
 def test_two_unheld_leaders_exchange_into_one_new_listing_across_restart(
-        disposable_database, tmp_path, monkeypatch, reuse_symbol):
+        disposable_database, tmp_path, monkeypatch, reuse_symbol, automatic):
     with psycopg.connect(disposable_database, autocommit=True) as db:
         r = Rehearsal(db, disposable_database, tmp_path, monkeypatch, extra_listing=True)
         r.next()
@@ -276,11 +311,24 @@ def test_two_unheld_leaders_exchange_into_one_new_listing_across_restart(
         assert attempt(reviews, rows) == "RC1_LEADER_EXCHANGE_UNRESOLVED"
         assert db.execute("SELECT count(*) FROM stocker_rebuild.rc1_rehearsal").fetchone() == (1,)
         r.prices.equities[ticker] = quote.model_copy(update=dict(bars=(bar,)))
+        if automatic:
+            lookup = automatic_exchange(r, rows, reviews, attempt)
         with monkeypatch.context() as crash:
             crash.setattr(daily.execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
-            assert attempt(reviews, rows) == "RC1_OPENING_UNRESOLVED"
-        assert r.run()["status"] == "blocked"
-        r.review["settlement"] = dict(leader_exchanges=reviews)
+            assert attempt([] if automatic else reviews, rows) == "RC1_OPENING_UNRESOLVED"
+        saved, = db.execute("SELECT leader_confirmation FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
+                            (r.day,)).fetchone()
+        if automatic:
+            assert lookup.call_count == 3
+            lookup.side_effect = AssertionError
+            assert datetime.fromisoformat(saved["confirmed_at"]).tzinfo == timezone.utc
+            assert [{k: v for k, v in row.items() if k != "reference"} for row in saved["exchanges"]] == [
+                {k: v for k, v in row.items() if k != "reference"} for row in reviews]
+            assert r.run(settlement=dict(leader_exchanges=reviews))["status"] == "blocked"
+        else:
+            assert saved is None
+            assert r.run()["status"] == "blocked"
+            r.review["settlement"] = dict(leader_exchanges=reviews)
         assert r.close() == "1"
         state = r.plan["measurement_state"]
         assert state["levels"][-1] == pytest.approx(prior["levels"][-1] * (1 + 2 * .1 / 25))

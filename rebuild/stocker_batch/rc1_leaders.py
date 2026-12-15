@@ -1,10 +1,12 @@
 """Final signal prices for unheld leaders exchanged into a new listing."""
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from decimal import Decimal
+from urllib.parse import quote
 from uuid import UUID
 
-from .alpaca_paper import parse_nonzero_uuid
+from .alpaca_paper import PAPER_ORIGIN, parse_nonzero_uuid
 from .planning import Contract, PlanningRefused
 from .v3_feed import Listing
 
@@ -22,14 +24,16 @@ def _invalid():
 
 def _index(groups, day):
     by_source = defaultdict(list)
+    related = []
     for kind, rows in groups.items():
         for row in rows:
             if (row.get("ex_date") or row.get("effective_date") or row.get("process_date")) != day:
                 continue
+            related.append(row)
             for key in ("symbol", "acquiree_symbol", "old_symbol", "source_symbol"):
                 if row.get(key):
                     by_source[row[key]].append((kind, row))
-    return by_source
+    return by_source, related
 
 
 def _terms(review, candidates):
@@ -48,20 +52,77 @@ def _terms(review, candidates):
         raise _invalid()
 
 
-def terminal_marks(plan, previous, catalog, prices, groups, reviews):
+_STOCK_FIELDS = {
+    "id", "process_date", "effective_date", "payable_date",
+    "acquiree_symbol", "acquiree_cusip", "acquiree_rate",
+    "acquirer_symbol", "acquirer_cusip", "acquirer_rate",
+}
+
+
+def _candidate(sid, asset, yesterday, catalog, symbols, candidates):
+    if len(candidates) != 1:
+        raise _invalid()
+    kind, row = candidates[0]
+    key = symbols.get(row.get("acquirer_symbol"))
+    item = catalog.entries.get(key)
+    if (kind != "stock_mergers" or row.keys() != _STOCK_FIELDS
+            or row["process_date"] != str(catalog.session) or row["payable_date"] != str(catalog.session)
+            or not item or item.since != catalog.session or item.observed != catalog.session
+            or not parse_nonzero_uuid(row["id"])):
+        raise _invalid()
+    return Exchange(
+        reference="Alpaca stock merger and CUSIP lookup", provider_id=row["id"],
+        source=Listing(asset_id=asset.asset_id, issuer_id="SID:" + sid, ticker=asset.ticker,
+                       session=yesterday, cusip=row["acquiree_cusip"]),
+        successor=Listing(asset_id=key, issuer_id="SID:" + str(key), ticker=item.asset.ticker,
+                          session=str(catalog.session), cusip=row["acquirer_cusip"]),
+    )
+
+
+def _confirm(reader, reviews, related):
+    assets = {}
+    for review in reviews:
+        for listing, status in ((review.source, "inactive"), (review.successor, "active")):
+            if assets.setdefault(listing.cusip, (listing, status)) != (listing, status):
+                raise _invalid()
+    tickers = {listing.ticker for listing, _ in assets.values()}
+    matched = {review.provider_id for review in reviews}
+    for row in related:
+        if parse_nonzero_uuid(row.get("id")) in matched:
+            continue
+        for key, value in row.items():
+            if isinstance(value, str) and ((key.endswith("symbol") and value in tickers)
+                                           or (key.endswith("cusip") and value in assets)):
+                raise _invalid()
+    for cusip, (listing, status) in assets.items():
+        record = reader._get_json(PAPER_ORIGIN, "/v2/assets/" + quote(cusip, safe=""), {})
+        if (not isinstance(record, dict) or record.get("class") != "us_equity"
+                or record.get("status") != status or record.get("symbol") != listing.ticker
+                or parse_nonzero_uuid(record.get("id")) != listing.asset_id
+                or record.get("cusip", cusip) != cusip):
+            raise _invalid()
+    return dict(confirmed_at=datetime.now(timezone.utc).isoformat(),
+                exchanges=[r.model_dump(mode="json") for r in reviews])
+
+
+def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader):
     leaders = plan["measurement_state"]["prices"]
     prior = {str(row.permanent_id or k): row for k, row in previous.items()}
     needed = {sid for sid in leaders.keys() - plan["action_tickers"].keys()
               if prior[sid].asset.asset_id not in catalog.entries}
-    if len(reviews) != len(needed) or len({r.source.cusip for r in reviews}) != len(reviews):
-        raise _invalid()
-    if not reviews:
-        return {}
-    actions = _index(groups, str(catalog.session))
-    retiring = {r.source.ticker for r in reviews}
+    if not needed and not reviews:
+        return {}, None
+    actions, related = _index(groups, str(catalog.session))
     symbols = {item.asset.ticker: key for key, item in catalog.entries.items()}
     if len(symbols) != len(catalog.entries):
         raise _invalid()
+    automatic = not reviews
+    if automatic:
+        reviews = tuple(_candidate(sid, prior[sid].asset, plan["close_session"], catalog, symbols,
+                                   actions[prior[sid].asset.ticker]) for sid in sorted(needed))
+    if len(reviews) != len(needed) or len({r.source.cusip for r in reviews}) != len(reviews):
+        raise _invalid()
+    retiring = {r.source.ticker for r in reviews}
     marks, targets = {}, {}
     for review in reviews:
         source, target = review.source, review.successor
@@ -86,4 +147,4 @@ def terminal_marks(plan, previous, catalog, prices, groups, reviews):
                 or not after or after.session != target.session or not after.volume):
             raise _invalid()
         marks[sid] = float(after.raw_close * Decimal(str(before.signal_close)) / before.raw_close)
-    return marks
+    return marks, _confirm(reader, reviews, related) if automatic else None

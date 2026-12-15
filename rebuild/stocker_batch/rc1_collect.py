@@ -66,7 +66,8 @@ def initialize(db):
         )
     """)
     db.execute("""
-        ALTER TABLE stocker_rebuild.rc1_rehearsal ADD COLUMN IF NOT EXISTS leader_marks jsonb
+        ALTER TABLE stocker_rebuild.rc1_rehearsal ADD COLUMN IF NOT EXISTS leader_marks jsonb,
+            ADD COLUMN IF NOT EXISTS leader_confirmation jsonb
     """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_publication (
