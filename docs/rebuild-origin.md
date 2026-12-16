@@ -1,5 +1,9 @@
 # Import a reviewed RC1 starting panel
 
+For every **new cold start** use the [fresh formation command](rebuild-formation.md).
+It downloads both providers again and warms the portfolio and controller.
+This import procedure is for examining an existing capture only.
+
 Only use a trusted private staging copy of native RC1 captures on Linux.
 Keep the original files, reviewed listing intervals and independently
 verified source checksums. The legacy database and research bundles have

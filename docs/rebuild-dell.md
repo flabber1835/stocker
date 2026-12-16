@@ -8,6 +8,11 @@ Do not copy the old account, journal, state, service files or environment.
 Use reviewed rebuild revisions only. An inventory is never permission to
 start timers or place orders.
 
+For a new rehearsal after installation, follow the [fresh cold start](rebuild-formation.md).
+It fetches fresh Alpaca history and current OpenFIGI classifications,
+then warms the book and controller before returning a target. Do not treat
+a cash-only first ranking as a completed cold start.
+
 ## First visit
 
 Run `python -I -B rebuild/deploy/inventory.py` in the proposed checkout with
