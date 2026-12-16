@@ -48,6 +48,18 @@ def _progress(db, client, account, selected, approval_id):
     return rc1_reconcile.progress(db, selected, approval_id, observed), observed
 
 
+def _attest(db, account, key, verified):
+    with db.transaction():
+        db.execute("SET LOCAL synchronous_commit = on")
+        updated = db.execute(f"""
+            UPDATE {paper_coordination.APPROVALS}
+            SET rc1_verified_at=CASE WHEN %s THEN clock_timestamp() ELSE NULL END
+            WHERE approval_id=%s AND account_id=%s AND target_session=%s
+        """, (verified, key, account.account, account.session))
+        if updated.rowcount != 1:
+            raise PaperReadBlocked("RC1_APPROVAL_MISMATCH")
+
+
 def run(db, client, action, day: date, digest: str, planning_dsn=None):
     """Called only within run_paper_session on the dedicated journal/coordinator."""
     if action not in ("open", "verify", "recover") or not disputes.paper_database(db):
@@ -69,6 +81,9 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
             raise PaperReadBlocked("RC1_OPENING_HELD")
         if execution.outstanding_order_id(db, "") is not None:
             raise PaperReadBlocked(execution.ORDER_PENDING)
+        if rc1_approval.pending(db, resume=key):
+            raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
+        _attest(db, account, key, False)
         close = date.fromisoformat(selected.saved["reviewed_close"])
         _progress(db, client, account, selected, key)
         check.verify_assets(client, account)
@@ -86,6 +101,7 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
             return _verify(db, client, account, selected, key, day)
         except PaperReadBlocked:
             return dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
+    _attest(db, account, key, False)
     return _verify(db, client, account, selected, key, day)
 
 
@@ -96,4 +112,5 @@ def _verify(db, client, account, selected, key, day):
         raise PaperReadBlocked("RC1_OPENING_INCOMPLETE")
     if not count:
         rc1_reconcile._receipts(db, db, selected, key, observed)
+    _attest(db, account, key, True)
     return dict(status="verified", opening=str(day), filled=count)
