@@ -19,6 +19,7 @@ INTENTS = "stocker_rebuild.open_intents"
 PREFLIGHT = "stocker_rebuild.open_preflight"
 PAPER_ACCOUNT = "stocker_rebuild.paper_account"
 PAPER_INITIALIZED_SQL = f"to_regclass('{APPROVALS}') IS NOT NULL"
+SIMULATOR_SQL = "to_regnamespace('stocker_sim') IS NOT NULL"
 ORDER_PENDING = "OUTSTANDING_ORDER_UNKNOWN"
 
 

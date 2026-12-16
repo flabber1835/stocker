@@ -283,7 +283,8 @@ def open_once(connection, client: PaperClient, coordinator_dsn: str, session: da
 
 
 def run_paper_approve(dsn: str, coordinator_dsn: str, session: date, plan_id: str) -> dict:
-    return run_paper_session(dsn, approve_once, coordinator_dsn, session, plan_id)
+    return run_paper_session(dsn, approve_once, coordinator_dsn, session, plan_id,
+                             simulator_reason="PAPER_JOURNAL_ALREADY_IN_USE")
 
 
 def run_paper_open(dsn: str, coordinator_dsn: str, session: date, approval_id: str,

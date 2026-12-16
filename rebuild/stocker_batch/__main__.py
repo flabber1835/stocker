@@ -343,8 +343,11 @@ def main() -> int:
             print(json.dumps(result, sort_keys=True))
             return 0 if result["status"] == "reviewed" else 1
         if args.command in {"init-db", "init-paper-db"}:
-            if on_paper:
-                connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", execution.ACCOUNT_LOCK)
+            connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", execution.ACCOUNT_LOCK)
+            conflict = execution.SIMULATOR_SQL if on_paper else execution.PAPER_INITIALIZED_SQL
+            if connection.execute(f"SELECT {conflict}").fetchone()[0]:
+                print(json.dumps(dict(status="blocked", reason="JOURNAL_MODE_CONFLICT")))
+                return 1
             initialize(connection)
             execution.initialize(connection)
             if args.command == "init-db":

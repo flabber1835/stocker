@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool
 
+from . import execution
 from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
 from .execution import ACCOUNT_LOCK
 from .planning import closing_calendar, decimal_text
@@ -143,12 +144,18 @@ def valid_paper_symbol(symbol: str) -> bool:
     return re.fullmatch(r"[A-Z][A-Z0-9.]{0,14}", symbol) is not None
 
 
-def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments) -> dict:
+def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments,
+                      simulator_reason: str = "PAPER_JOURNAL_NOT_INITIALIZED") -> dict:
     client = client_from_environment()
     if isinstance(client, dict):
         return client
     with psycopg.connect(dsn, autocommit=True) as connection:
         connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
+        paper, simulator = connection.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL}, {execution.SIMULATOR_SQL}").fetchone()
+        if simulator:
+            return dict(status="blocked", reason=simulator_reason)
+        if not paper:
+            return dict(status="blocked", reason="PAPER_JOURNAL_NOT_INITIALIZED")
         return execute(connection, client, *arguments)
 
 
