@@ -37,6 +37,7 @@ class Panel:
     foreign: dict = field(default_factory=dict)
     domestic_special: dict = field(default_factory=dict)
     continuing: dict = field(default_factory=dict)
+    bill: Decimal | None = None
 
     def histories(self, end):
         session = self.days[end]
@@ -81,7 +82,7 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None):
     verified = inputs.evidence(root, days, close, universe, actions, source, client)
     events = _distributions(root, days, universe, actions.groups, verified, source, client)
     market = inputs.Bars(root, day, source)
-    spy = inputs.benchmarks(market, days, close)["SPY"]
+    benchmarks = inputs.benchmarks(market, days, close)
     stocks = {}
     for asset, quotes, raw, split in inputs.equities(root, market, universe, days, close):
         name = asset.ticker
@@ -94,7 +95,8 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None):
     foreign = dividends.capture(root, days, close, stocks, events, source)
     where, provider, binding = evidence if evidence is not None else (root, source, client)
     special = dividends.capture(where, days, close, stocks, events, provider, domestic_special=True)
-    result = Panel(days, {k: float(v) for k, v in spy.items()}, stocks, boundaries, events, foreign, special)
+    result = Panel(days, {k: float(v) for k, v in benchmarks["SPY"].items()}, stocks, boundaries,
+                   events, foreign, special, bill=benchmarks["BIL"][day])
     result.continuing.update(leaders.capture(where, result, actions.groups, provider, binding))
     return result
 

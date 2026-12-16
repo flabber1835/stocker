@@ -106,6 +106,10 @@ def supplement(root, day, cash, extra, client, source):
 
 
 def qualify(root, day, cash, *, verify=False, evidence=None):
+    return _calculate(root, day, cash, verify=verify, evidence=evidence)[0]
+
+
+def _calculate(root, day, cash, *, verify, evidence):
     """No provider objects or broker connections are constructed here."""
     with _locked(root):
         report = root / REPORT
@@ -135,9 +139,10 @@ def qualify(root, day, cash, *, verify=False, evidence=None):
             raise inputs.invalid()
         inputs.freeze(report, raw, not verify)
         last = result["trail"][-1]
-        return dict(status="verified" if verify else "formed", inputs=digest,
-                    sha256=sha256(raw).hexdigest(), closes=len(result["trail"]),
-                    **{key: last[key] for key in ("session", "opening", "exposure", "holdings", "nav")})
+        summary = dict(status="verified" if verify else "formed", inputs=digest,
+                       sha256=sha256(raw).hexdigest(), closes=len(result["trail"]),
+                       **{key: last[key] for key in ("session", "opening", "exposure", "holdings", "nav")})
+        return summary, result, panel
 
 
 def run(root, day, cash, *, resume=False, verify=False, evidence=None):

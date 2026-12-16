@@ -17,6 +17,8 @@ def _invalid():
 
 def _inputs(db, day, account, cash, row):
     catalog, state = rc1_collect.restore(db, row)
+    if catalog is None:
+        raise _invalid()
     quotes = {ticker: rc1_prices.Quotes(bars=(), raw_open=str(o), signal_open=str(s))
               for ticker, (o, s) in state.opens.items()}
     panel = rc1_panel.Panel(catalog, state.series, state.spy, rc1_prices.Prices((day,), quotes, state.spy))

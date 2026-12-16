@@ -161,3 +161,39 @@ identities again. Use `--resume --evidence PATH` to replay and
 `--verify --evidence PATH` to reproduce the report. Never change or
 substitute any of the original inputs. Verify both receipts before and
 after calculation. No new start can use an evidence directory.
+
+## Hand the verified book to the offline opening journal
+
+Keep cold acquisition and verification independent of account execution.
+Once a formation is complete, use a fresh offline database initialized
+with `init-db`, the same session and capital, a nonzero simulator UUID and
+the SHA-256 printed by the reviewed formation. From `rebuild/` run
+
+```sh
+python -B -m stocker_batch.rc1_handover "$CLOSE" "$RUN" "$SIM_UUID" \
+    --cash "$CAPITAL" --sha256 "$FORMATION_SHA256"
+```
+
+Set only the offline `STOCKER_PLANNING_DSN`. Include `--evidence PATH`
+for a formation with a bound supplement. This command independently
+reproduces the sealed run offline. It checks the expected digest before
+publishing anything. Under the offline writer lock, replay the 127
+observations into the checkpoint journal. Save the final book, peak,
+measurement history, screened 300-close panel, account binding, cash
+and next opening together. Do not advance the book a second time at
+the handover close. A repeat must verify the same publication without
+resetting balances. Refuse a different origin or a later journal.
+
+Keep the retrospective panel separate from dated OpenFIGI observations.
+On the next consecutive close use a fresh inventory and carry history
+only for identical verified listings. Require the usual independent
+opening review and action evidence. A new listing starts its own history.
+
+The first opening starts entirely in the reviewed cash. Retain the true
+previous controller decision for reporting. Size the initial allocation
+from scratch even when exposure is unchanged, using the same transition
+calculation as the simulator. No old positions, claims, modeled income
+or fills enter the account. Recover by the original plan and order IDs.
+Subsequent sessions use ordinary allocation rules. The handover supplies
+a plan for simulation and comparison only. It grants no trading approval,
+contacts no broker and starts no timer.

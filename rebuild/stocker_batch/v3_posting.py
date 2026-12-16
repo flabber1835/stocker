@@ -177,6 +177,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
         account = plan.get("action_account")
         if not account or (expected_account is not None and str(expected_account) != account):
             raise _invalid()
+        if "formation" in plan and distributions is None:
+            raise _invalid()
         # Keep the original request shape for journals without stock deliveries.
         request = dict(account=account, digest=digest,
                        reviews=[r.model_dump(mode="json", exclude_none=True) for r in reviews],
@@ -229,7 +231,9 @@ def prepare(connection, market, session: date, key: str, digest: str,
             raise _invalid()
         held = {lot.security_id for lot in book.holdings}
         funded = held - {e["security_id"] for e in plan.get("deferred", [])}
-        if not plan["prior_exposure"]:
+        if "formation" in plan and (balances or postings or movements):
+            raise _invalid()
+        if "formation" in plan or not plan["prior_exposure"]:
             funded.clear()
         if balances.keys() - {BILL} != funded:
             raise _invalid()
