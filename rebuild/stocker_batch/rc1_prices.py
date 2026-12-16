@@ -38,6 +38,16 @@ def _invalid():
     return PlanningRefused("RC1_PRICE_CAPTURE_INVALID", "Check dated SIP coverage and price domains")
 
 
+def check_opening(raw, signal, bar):
+    if bar is None and raw is None and signal is None:
+        return
+    if not bar or not raw or not signal or not bar.signal_close:
+        raise _invalid()
+    expected = raw * Decimal(str(bar.signal_close))
+    if abs(signal * bar.raw_close - expected) > Decimal("0.001") * expected:
+        raise PlanningRefused("RC1_PRICE_BASIS_CONFLICT", "Check the opening and closing adjustment factors")
+
+
 def _quotes(symbol, days, raw, split):
     if raw.keys() != split.keys() or (symbol == BILL and len(raw) != len(days)):
         raise _invalid()
@@ -57,7 +67,9 @@ def _quotes(symbol, days, raw, split):
             return format(positive_bar_value(source[last], "o", "opening price", symbol), "f")
         return None
 
-    return Quotes(bars=tuple(rows.get(day) for day in days), raw_open=opening(raw), signal_open=opening(split))
+    quotes = Quotes(bars=tuple(rows.get(day) for day in days), raw_open=opening(raw), signal_open=opening(split))
+    check_opening(quotes.raw_open, quotes.signal_open, quotes.bars[-1])
+    return quotes
 
 
 def _download(source, batch, days, close):
@@ -82,7 +94,12 @@ def _chunk(root, source, batch, days, close):
         frozen = path.read_bytes()
         if sha256(scope + frozen[32:]).digest() != frozen[:32]:
             raise _invalid()
-        return Chunk.model_validate_json(gzip.decompress(frozen[32:]))
+        saved = Chunk.model_validate_json(gzip.decompress(frozen[32:]))
+        for quotes in saved.equities.values():
+            if len(quotes.bars) != len(days):
+                raise _invalid()
+            check_opening(quotes.raw_open, quotes.signal_open, quotes.bars[-1])
+        return saved
     if source is None:
         raise PlanningRefused("RC1_PRICE_CAPTURE_MISSING", "Restore the prepared SIP file")
     result = _download(source, batch, days, close)

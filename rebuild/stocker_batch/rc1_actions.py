@@ -70,13 +70,17 @@ def _download(source, first, last):
 
 
 def _validate(groups, first, last, ids):
-    for rows in groups.values():
+    for kind, rows in groups.items():
         for row in rows:
             if not isinstance(row, dict):
                 raise _invalid()
             identifier = parse_nonzero_uuid(row.get("id"))
             try:
                 processed = session_input(row.get("process_date"))
+                if kind in {"cash_dividends", "forward_splits", "reverse_splits"}:
+                    ex = session_input(row.get("ex_date"))
+                    if row.get("effective_date") is not None and session_input(row["effective_date"]) != ex:
+                        raise _invalid()
                 symbols = _symbols(row)
             except (TypeError, ValueError):
                 raise _invalid() from None
