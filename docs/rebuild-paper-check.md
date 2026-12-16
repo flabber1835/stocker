@@ -105,3 +105,36 @@ intent and look up its original client order ID, including after the
 opening window. Recovery cannot submit, retry a missing order or start
 the next trade. An inconclusive lookup stays UNKNOWN. A later continuation
 requires the full opening checks again. No timer selects this path.
+
+## Operator commands
+
+Run only after separate owner authorization for supervised PAPER, from
+a private interactive terminal with the dedicated bindings injected in
+memory. Keep scheduled execution off. Configure the planning database
+separately. The PAPER journal and coordinator must select the same
+dedicated database. Never enter credentials or account IDs in commands.
+
+After reviewing an observed preview, use the module
+`python -B -m stocker_batch.rc1_manual` with one of these argument lists.
+For approval, use the same reviewed account input without its account
+UUID. Use the opening date for the other steps.
+
+| Arguments | Effect |
+| --- | --- |
+| `approve CLOSE ACCOUNT_FILE` | Recheck the reviewed proposal and record approval only |
+| `open OPENING` | Run the approved batch once and check the resulting receipts |
+| `recover OPENING` | Look up one outstanding order without submitting |
+| `verify OPENING` | Compare all completed receipts with observed activity and holdings |
+
+At the prompt type the uppercase action, a space and the reviewed 64-digit
+hexadecimal preview digest. A redirected input stream cannot confirm.
+Only `open` can submit PAPER orders. Stop on any unresolved result.
+If a connection fails during execution, inspect the dedicated journal,
+recover the original order if necessary and verify before continuing.
+A verified opening does not authorize a subsequent opening or certify
+unattended use. A separate statement reconciliation is still required.
+
+If orders were processed and the final account check is inconclusive,
+report the opening as UNKNOWN. Keep confirmed receipts intact. Use
+`verify` for delayed account evidence and `recover` only for a specific
+unresolved intent. A failed verification does not prove an order failed.

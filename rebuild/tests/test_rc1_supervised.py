@@ -100,3 +100,15 @@ def test_quiet_day_requires_original_receipt(monkeypatch, journal):
     assert result == dict(status="verified", opening=str(OPEN), filled=0)
     assert supervised.run(journal, client, "verify", OPEN, digest) == result
     assert not client.accepted
+
+
+def test_delayed_account_evidence_does_not_imply_rejection(monkeypatch, journal):
+    client, digest = setup(monkeypatch, journal)
+    start = client.snapshot()
+    with monkeypatch.context() as delayed:
+        delayed.setattr(v3_broker, "observe", lambda *args: start)
+        result = supervised.run(journal, client, "open", OPEN, digest, "planning")
+        assert result == dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
+    assert len(client.accepted) == 2
+    assert supervised.run(journal, client, "verify", OPEN, digest)["status"] == "verified"
+    assert len(client.accepted) == 2

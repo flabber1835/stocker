@@ -81,6 +81,14 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
         if result["status"] not in ("reconciled", "no_trade"):
             return result
 
+        try:
+            return _verify(db, client, account, selected, key, day)
+        except PaperReadBlocked:
+            return dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
+    return _verify(db, client, account, selected, key, day)
+
+
+def _verify(db, client, account, selected, key, day):
     # Even a quiet day needs a durable receipt. A successful lookup is not settlement.
     count, observed = _progress(db, client, account, selected, key)
     if count != len(selected.saved["proposal"]["legs"]):
