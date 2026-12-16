@@ -10,6 +10,7 @@ from uuid import UUID
 from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_reference
 from . import rc1_signals, sentinel_replay, v3_feed, v3_warmup, wealth_v3
 from . import rc1_formation_inputs as inputs, rc1_formation_dividends as dividends
+from . import rc1_formation_leaders as leaders
 from .figi import Identity
 from .planning import PlanningRefused, closing_calendar, decimal_text, session_input
 from .ranking import RankedSecurity
@@ -35,6 +36,7 @@ class Panel:
     events: dict
     foreign: dict = field(default_factory=dict)
     domestic_special: dict = field(default_factory=dict)
+    continuing: dict = field(default_factory=dict)
 
     def histories(self, end):
         session = self.days[end]
@@ -72,7 +74,7 @@ def _distributions(root, days, universe, groups, verified, source, client):
     return result
 
 
-def panel(root, day, universe, source=None, client=None):
+def panel(root, day, universe, source=None, client=None, *, evidence=None):
     days, close = inputs.axis(day)
     actions = rc1_actions.capture(root / "actions", source, days[0], day)
     boundaries = rc1_history.action_index(actions.groups)
@@ -90,8 +92,11 @@ def panel(root, day, universe, source=None, client=None):
     if len(stocks) != len(verified):
         raise inputs.invalid()
     foreign = dividends.capture(root, days, close, stocks, events, source)
-    special = dividends.capture(root, days, close, stocks, events, source, domestic_special=True)
-    return Panel(days, {k: float(v) for k, v in spy.items()}, stocks, boundaries, events, foreign, special)
+    where, provider, binding = evidence if evidence is not None else (root, source, client)
+    special = dividends.capture(where, days, close, stocks, events, provider, domestic_special=True)
+    result = Panel(days, {k: float(v) for k, v in spy.items()}, stocks, boundaries, events, foreign, special)
+    result.continuing.update(leaders.capture(where, result, actions.groups, provider, binding))
+    return result
 
 
 def _actions(panel, session, key):
@@ -145,12 +150,14 @@ def replay(panel, cash):
     for end in range(299, inputs.SESSIONS):
         session = panel.days[end]
         rows = panel.histories(end)
+        continued = []
         if end == 299:
             spy = {d: panel.spy[d] for d in panel.days[:300]}
             seed, _ = v3_warmup.warmup(session, spy, rows, cash, native=True)
             prior, market, measurements, peak = seed.prior, seed.market, seed.signals, cash
         else:
             market, measurements = _market(panel, end, rows, prior)
+            measurements, continued = leaders.complete(panel, end, state, measurements, prior)
         current = wealth_v3.advance(prior, market)
         signals, state = rc1_signals.measure(current, market, measurements, state)
         peak = max(peak, current.nav)
@@ -168,7 +175,7 @@ def replay(panel, cash):
                           special=sum(row.get("special") is True for event in market.events
                                       for kind, row, _ in panel.events[session, event.security_id]
                                       if kind == "cash_dividends"),
-                          observation=observation.model_dump(mode="json"),
+                          continued=continued, observation=observation.model_dump(mode="json"),
                           book=sha256(prior.model_dump_json().encode()).hexdigest(),
                           owned=checkpoint.owned_cap, recovering=checkpoint.recovering,
                           divergence=checkpoint.divergence))
@@ -176,6 +183,6 @@ def replay(panel, cash):
         raise PlanningRefused("RC1_FORMATION_EMPTY", "Require simulated ownership before the decision")
     final = asdict(checkpoint)
     final["session"] = str(checkpoint.session)
-    return dict(version="rc1-formation-2", capital=decimal_text(cash), trail=trail,
+    return dict(version="rc1-formation-3", capital=decimal_text(cash), trail=trail,
                 book=prior.model_dump(mode="json"), controller=final,
                 measurements=state.model_dump(mode="json"))
