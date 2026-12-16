@@ -11,8 +11,9 @@ from zoneinfo import ZoneInfo
 import psycopg
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool
 
+from . import execution
 from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
-from .execution import ACCOUNT_LOCK, PAPER_INITIALIZED_SQL, SIMULATOR_SQL
+from .execution import ACCOUNT_LOCK
 from .planning import decimal_text
 
 CLOSE_BUFFER_SECONDS = 60
@@ -136,7 +137,7 @@ def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments,
         return client
     with psycopg.connect(dsn, autocommit=True) as connection:
         connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
-        paper, simulator = connection.execute(f"SELECT {PAPER_INITIALIZED_SQL}, {SIMULATOR_SQL}").fetchone()
+        paper, simulator = connection.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL}, {execution.SIMULATOR_SQL}").fetchone()
         if simulator:
             return dict(status="blocked", reason=simulator_reason)
         if not paper:
