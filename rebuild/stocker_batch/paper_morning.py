@@ -1,18 +1,16 @@
 """Run one scheduled PAPER opening using the committed Alpaca close."""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from time import monotonic
 
 from . import paper_coordination as coordination
 from .alpaca_paper import PaperClient
 from .execution import PAPER_INITIALIZED_SQL
 from .paper_open import approval_for, execute_approved, load_plan
-from .paper_orders import MARKET_ZONE, run_paper_session
+from .paper_orders import MARKET_ZONE, OPENING_WINDOW, run_paper_session
 from .paper_recovery import recover_oldest_order
 from .planning import PlanningRefused, closing_calendar
 from .postgres import TABLE
-
-OPENING_WINDOW = timedelta(minutes=15)
 
 
 def utcnow() -> datetime:

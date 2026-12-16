@@ -41,6 +41,7 @@ def _match(leg, receipt, rows, holdings):
     _require(rows and opening == Decimal(leg["starting_shares"]) and receipt["asset_id"] == leg["asset_id"])
     units = cost = Decimal(0)
     for trade in rows:
+        _require(trade.get("asset_id", leg["asset_id"]) == leg["asset_id"])
         _require(trade["symbol"] == symbol and trade["side"] == ("sell" if sell else "buy")
                  and isinstance(trade["qty"], str) and isinstance(trade["price"], str))
         quantity, price = Decimal(trade["qty"]), Decimal(trade["price"])
