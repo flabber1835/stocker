@@ -1899,6 +1899,39 @@ Save each verified batch independently under the private capture directory.
 Bind its dates, symbols, feed version and content digest. Resume at the
 first absent batch. An incomplete run cannot return a full capture.
 
+### Dated provider evidence for a fresh RC1 origin
+
+A current ticker or a run of daily prices alone cannot establish historical
+identity. For the optional online origin, validate a dated security identifier
+at or before the first required ranking session. Use only active classified
+stocks with the same Alpaca UUID, symbol and exchange at acquisition. Two
+read-only sources may establish the earlier identity.
+
+* A standard expired US call must name the same underlying and deliver
+  exactly 100 shares of the same asset. Match its unadjusted root, encoded
+  symbol, expiry, strike and positive closing mark on the expiry session.
+  Use the latest completed monthly expiry at or before the required date.
+  These are historical reference records only. No derivative valuation,
+  permissions, positions or trades enter the strategy.
+* A dated cash dividend can instead link a literal ticker to a security
+  identifier (CUSIP). Require a valid checksum, a unique association in
+  the interval and a fresh lookup by that CUSIP returning the same active
+  stock, UUID, ticker and exchange. Reject conflicting identities.
+
+Cross-check each interval with positive official closing prints from the
+stock's exchange on every exchange session, with symbol mapping disabled.
+Keep only intervals with contiguous literal raw and split-adjusted SIP prices.
+Apply the existing corporate-action and price-basis checks. Refuse to bridge
+renames, mergers, unexplained changes or missing dates. Conflicting saved
+observations override a proposed extension. Preserve short histories as
+short. Do not rewrite any dated inventory or synthesize observation days.
+
+This is corroborated evidence for a current-universe rehearsal. It cannot
+recover delisted constituents or establish a historical investable universe.
+Stocks without adequate identifiers or auction records may be underrepresented.
+Retain the evidence and counts for review before any operational use. Existing
+independently reviewed intervals and ordinary daily collection remain separate.
+
 ### Rolling a classified RC1 price panel
 
 Start from observed listing intervals or a separately reviewed historical
