@@ -1,5 +1,6 @@
 """Build a non-dispatchable preview for testing the PAPER execution boundary."""
 
+from datetime import date
 from hashlib import sha256
 
 from . import paper_coordination, postgres, rc1_targets
@@ -24,12 +25,26 @@ def _compile(proposal, *, bind_account):
     return QualificationPlan(saved, plan, bind_account, None)
 
 
+def supervised(reviewed, close: date):
+    """Give a reviewed opening a distinct identity from its rehearsal."""
+    original = _compile(reviewed["proposal"], bind_account=False)
+    if original.saved != reviewed:
+        raise PlanningRefused("RC1_PREVIEW_MISMATCH", "Review the exact current proposal")
+    material = ["rc1-supervised/1", str(close), reviewed["request_id"]]
+    key = sha256(postgres.canonical_json(material)).hexdigest()
+    saved = dict(reviewed, request_id=key, reviewed_close=str(close),
+                 preview_digest=reviewed["request_id"], status="rc1_supervised")
+    return QualificationPlan(saved, original.plan, False, None)
+
+
 def verified_legs(coordinator, account_id, session, selected, approval_id):
     approval = paper_coordination.find_approval(coordinator, approval_id)
     if not approval or not paper_coordination.approval_matches(approval, selected.saved, account_id, session):
         return None
     proposal = selected.saved["proposal"]
     rebuilt = _compile(proposal, bind_account=selected.bind_account)
+    if selected.saved.get("status") == "rc1_supervised":
+        rebuilt = supervised(rebuilt.saved, date.fromisoformat(selected.saved["reviewed_close"]))
     if (rebuilt != selected or list(rebuilt.plan.buys) != list(selected.plan.buys)
             or proposal["account"]["account"] != str(account_id) or selected.plan.target_session != session):
         return None

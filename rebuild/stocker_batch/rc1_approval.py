@@ -1,0 +1,80 @@
+"""Record explicit supervised approvals in the isolated RC1 PAPER journal."""
+
+from datetime import date
+
+from . import disputes, execution, paper_coordination as coord, postgres, rc1_paper_check as check, rc1_preview
+from .alpaca_paper import PaperReadBlocked
+
+
+def _journal(db, account_id):
+    if not disputes.paper_database(db):
+        raise PaperReadBlocked("PAPER_JOURNAL_NOT_INITIALIZED")
+    bound = db.execute(f"SELECT account_id FROM {execution.PAPER_ACCOUNT}").fetchone()
+    if bound and bound[0] != account_id:
+        raise PaperReadBlocked("PAPER_JOURNAL_ACCOUNT_MISMATCH")
+    if not bound and db.execute(f"""
+        SELECT EXISTS (SELECT FROM {execution.INTENTS}) OR EXISTS (SELECT FROM {execution.PREFLIGHT})
+            OR EXISTS (SELECT FROM {coord.APPROVALS}) OR EXISTS (SELECT FROM {postgres.TABLE})
+    """).fetchone()[0]:
+        raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
+    if db.execute(f"""
+        SELECT FROM {execution.INTENTS} WHERE result->>'status' IS DISTINCT FROM 'reconciled' LIMIT 1
+    """).fetchone() is not None:
+        raise PaperReadBlocked("RC1_UNRESOLVED_INTENT")
+    return bound
+
+
+def approve(db, client, planning_dsn, close: date, account, digest: str):
+    """Caller holds the account lock. Journal and coordinator share one transaction."""
+    _journal(db, client.account_id)
+    reviewed = check.review(planning_dsn, close, account, client, digest)
+    selected = rc1_preview.supervised(reviewed, close)
+    saved, day = selected.saved, account.session
+    key = saved["request_id"]
+    with disputes.approval_lock(db, db):
+        db.execute("SET LOCAL synchronous_commit = on")
+        bound = _journal(db, client.account_id)
+        if disputes.paper_held(db, db, day):
+            raise PaperReadBlocked("PLAN_DISPUTED")
+        existing = coord.find_session_approval(db, client.account_id, day)
+        if existing:
+            if existing.plan_request_id != key:
+                disputes.record(db, day, existing.plan_request_id, key, saved)
+                return dict(status="blocked", reason="PAPER_APPROVAL_CONFLICT")
+            load(db, client.account_id, day, existing.approval_id)
+            approval_id = existing.approval_id
+        else:
+            if not bound:
+                db.execute(f"INSERT INTO {execution.PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+            if db.execute(f"SELECT FROM {postgres.TABLE} WHERE request_id=%s OR target_session=%s",
+                          (key, day)).fetchone() is not None:
+                raise PaperReadBlocked("RC1_PLAN_CONFLICT")
+            if postgres.save_result(db, key, saved, target=day, payload=saved["proposal"]) != saved:
+                raise PaperReadBlocked("RC1_PLAN_CONFLICT")
+            approval_id = coord.approve(db, saved, client.account_id, day)
+            if not approval_id:
+                raise PaperReadBlocked("PAPER_APPROVAL_CONFLICT")
+    return dict(status="approved", opening=str(day), approval_id=approval_id)
+
+
+def load(db, account_id, day: date, approval_id: str):
+    """Verify all stored material before reuse, including ordering lost by JSONB maps."""
+    error = PaperReadBlocked("RC1_APPROVAL_MISMATCH")
+    if not disputes.paper_database(db):
+        raise error
+    row = db.execute(f"""
+        SELECT request_id, frozen_input, result FROM {postgres.TABLE}
+        WHERE target_session=%s AND EXISTS (SELECT FROM {execution.PAPER_ACCOUNT} WHERE account_id=%s)
+    """, (day, account_id)).fetchone()
+    if not row:
+        raise error
+    key, proposal, saved = row
+    try:
+        preview = rc1_preview._compile(proposal, bind_account=False).saved
+        selected = rc1_preview.supervised(preview, date.fromisoformat(saved["reviewed_close"]))
+        if (key != selected.saved["request_id"] or saved != selected.saved
+                or rc1_preview.verified_legs(db, account_id, day, selected, approval_id) is None):
+            raise error
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise error from None
+    return selected
