@@ -81,3 +81,27 @@ This read-only check cannot resolve an unknown order or post a statement.
 Full reconciliation still requires every intended trade or the original
 no-trade receipt and the independent cash review. A stop after one confirmed
 trade must never count as a completed opening.
+
+## Supervised PAPER opening and recovery
+
+Use the same provisioned PAPER journal and coordinator under the existing
+account lock. Select the approval by the pinned account, opening session
+and exact reviewed preview digest. Reload and verify the saved terms.
+Before dispatch, reject a dispute or outstanding order and require the
+approved publication to remain current. Recheck positions, posted cash,
+fills, prior equity and listing identities. Repeat the observation around
+the asset checks. Never use the opening observation to change the plan.
+
+Allow new submissions only in the first 15 minutes of the exchange's
+regular session. Measure the remaining time before making provider calls
+and pass the monotonic deadline through the existing execution path. Its
+market clock, cash, position, per-order checks and durable claims still
+apply. A completed batch needs an independent check of every receipt
+against observed activity and balances. Keep that evidence separate from
+the final account statement and the planning journal.
+
+Recovery is a separate operation. Require exactly one matching UNKNOWN
+intent and look up its original client order ID, including after the
+opening window. Recovery cannot submit, retry a missing order or start
+the next trade. An inconclusive lookup stays UNKNOWN. A later continuation
+requires the full opening checks again. No timer selects this path.
