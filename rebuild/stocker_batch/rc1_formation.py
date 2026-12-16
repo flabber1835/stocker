@@ -1,7 +1,7 @@
 """Historical shadow formation only. This module has no execution or order path."""
 
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
@@ -9,7 +9,7 @@ from uuid import UUID
 
 from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_reference
 from . import rc1_signals, sentinel_replay, v3_feed, v3_warmup, wealth_v3
-from . import rc1_formation_inputs as inputs
+from . import rc1_formation_inputs as inputs, rc1_formation_dividends as dividends
 from .figi import Identity
 from .planning import PlanningRefused, closing_calendar, decimal_text, session_input
 from .ranking import RankedSecurity
@@ -33,6 +33,7 @@ class Panel:
     stocks: dict[str, Stock]
     boundaries: dict
     events: dict
+    foreign: dict = field(default_factory=dict)
 
     def histories(self, end):
         session = self.days[end]
@@ -87,7 +88,8 @@ def panel(root, day, universe, source=None, client=None):
         stocks[str(asset.asset_id)] = Stock(asset, verified[name], quotes.bars, opens)
     if len(stocks) != len(verified):
         raise inputs.invalid()
-    return Panel(days, {k: float(v) for k, v in spy.items()}, stocks, boundaries, events)
+    foreign = dividends.capture(root, days, close, stocks, events, source)
+    return Panel(days, {k: float(v) for k, v in spy.items()}, stocks, boundaries, events, foreign)
 
 
 def _actions(panel, session, key):
@@ -97,6 +99,9 @@ def _actions(panel, session, key):
         if not matched or kind in seen:
             raise PlanningRefused("RC1_FORMATION_ACTION_UNRESOLVED", "Review dated action identity and terms")
         seen.add(kind)
+        if kind == "cash_dividends" and row.get("foreign") is True:
+            result.append(dividends.review(panel, session, key))
+            continue
         stock = panel.stocks[key]
         code = row.get("old_cusip" if kind == "reverse_splits" else "cusip")
         listing = v3_feed.Listing(session=str(session), asset_id=stock.asset.asset_id,
@@ -157,6 +162,7 @@ def replay(panel, cash):
                           cash=decimal_text(prior.cash), peak=decimal_text(peak),
                           holdings=len(prior.holdings), entries=len(prior.entries),
                           buys=len(current.bought), sales=len(current.sold), actions=len(market.events),
+                          foreign=sum((session, event.security_id) in panel.foreign for event in market.events),
                           observation=observation.model_dump(mode="json"),
                           book=sha256(prior.model_dump_json().encode()).hexdigest(),
                           owned=checkpoint.owned_cap, recovering=checkpoint.recovering,
