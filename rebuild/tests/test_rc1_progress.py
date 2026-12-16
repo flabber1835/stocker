@@ -42,7 +42,7 @@ def test_partial_execution_is_not_settlement(monkeypatch, journal):
     assert verify(client.snapshot()) == 0
     client.interrupt = 1
     with pytest.raises(SystemExit):
-        paper_open.execute_approved(journal, client, journal, OPEN, plan, approval)
+        paper_open.execute_approved(journal, client, journal, OPEN, plan, approval, planning_dsn="planning")
     with pytest.raises(PaperReadBlocked):
         verify(client.snapshot())
     # Only reconcile the one attempted sale.
@@ -66,7 +66,7 @@ def test_partial_execution_is_not_settlement(monkeypatch, journal):
         execution.record_preflight(journal, OPEN, plan.saved["request_id"], {"status": "no_trade"})
         with pytest.raises(PaperReadBlocked):
             verify(current)
-    paper_open.execute_approved(journal, client, journal, OPEN, plan, approval)
+    paper_open.execute_approved(journal, client, journal, OPEN, plan, approval, planning_dsn="planning")
     assert verify(client.snapshot()) == 2 and len(client.accepted) == 2
     journal.execute(f"INSERT INTO {coord.CLAIMS} VALUES ('orphan',%s,%s)", (approval, UUID(int=33)))
     with pytest.raises(PaperReadBlocked):
@@ -80,7 +80,7 @@ def test_quiet_progress_does_not_create_a_receipt(monkeypatch, journal):
     assert not journal.execute(f"SELECT FROM {execution.PREFLIGHT}").fetchall()
     with pytest.raises(PaperReadBlocked):
         rc1_reconcile._receipts(journal, journal, selected, approval, snapshot)
-    result = paper_open.execute_approved(journal, client, journal, OPEN, selected, approval)
+    result = paper_open.execute_approved(journal, client, journal, OPEN, selected, approval, planning_dsn="planning")
     assert result["status"] == "no_trade" and not client.accepted
     assert rc1_reconcile.progress(journal, selected, approval, snapshot) == 0
     journal.execute(f"UPDATE {execution.PREFLIGHT} SET result='{{}}'")

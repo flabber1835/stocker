@@ -8,7 +8,7 @@ import pytest
 
 from stocker_batch import execution, paper_coordination, paper_morning, paper_orders, postgres
 from stocker_batch import rc1_manual as manual, rc1_paper_check as check, v3_broker
-from test_rc1_approval import CLOSE, OPEN, evidence, preview
+from test_rc1_approval import CLOSE, OPEN, evidence, planning_source, preview
 from test_rc1_handoff import Broker
 
 
@@ -58,7 +58,8 @@ def test_transport_failure_and_outputs_are_private(terminal, monkeypatch):
                                approval_id="hidden", cash="900")) == {"status": "unknown"}
 
 
-def test_end_to_end_operator_steps(terminal, disposable_database, monkeypatch, tmp_path, capsys):
+def test_end_to_end_operator_steps(terminal, disposable_database, monkeypatch, tmp_path, capsys, disposable_databases):
+    planning_source(disposable_databases, monkeypatch)
     for name in ("STOCKER_PAPER_DSN", "STOCKER_PAPER_COORDINATOR_DSN"):
         monkeypatch.setenv(name, disposable_database)
     with psycopg.connect(disposable_database, autocommit=True) as db:

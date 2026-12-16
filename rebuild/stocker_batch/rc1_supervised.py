@@ -77,7 +77,8 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
             raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         if paper_orders.past_deadline(deadline):
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
-        result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline)
+        result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
+                                             planning_dsn=planning_dsn)
         if result["status"] not in ("reconciled", "no_trade"):
             return result
 
