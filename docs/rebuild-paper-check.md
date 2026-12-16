@@ -47,3 +47,20 @@ again, and re-read the publication. A changed decision or account requires
 a fresh review. Use one client for the entire observation. Never spend
 unposted proceeds. This check alone cannot approve, persist or submit an
 order. Rehearsal previews remain ineligible for the normal loader.
+
+## Record a supervised approval
+
+Use the dedicated PAPER database as both journal and approval coordinator,
+as provisioned for RC1. Take the account lock and use the existing dispute
+lock. Reject an uninitialized journal, another account, existing unbound
+work, unresolved intents and a disputed session. Never use the planning
+database for an approval. Run the fresh review before recording anything.
+
+Create a separate, versioned supervised plan tied to the closing date and
+reviewed preview digest. In one synchronous transaction pin the account,
+the exact proposal, the ordered legs and the existing coordinator approval.
+A retry with the same evidence returns the same approval. Conflicting
+evidence records a dispute and cannot replace an approval. Never repair
+an incomplete approval from a new observation. The scheduled loader must
+reject both previews and supervised plans. Saving an approval makes no
+broker submission and starts no automation.

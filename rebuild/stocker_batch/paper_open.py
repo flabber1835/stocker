@@ -27,8 +27,8 @@ class QualificationPlan:
     admission_candidate: str | None
 
     @property
-    def preview(self):
-        return self.saved.get("status") == "preview"
+    def rc1(self):
+        return self.saved.get("status") in ("preview", "rc1_supervised")
 
 
 def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
@@ -190,7 +190,7 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     day = {"target_session": session.isoformat(), "plan_request_id": plan_id, "plan_approval_id": approval_id}
     exits, buys = selected.plan.exits, selected.plan.buys
     details = {}
-    if selected.preview:
+    if selected.rc1:
         from .rc1_preview import verified_legs
 
         details = verified_legs(coordinator, client.account_id, session, selected, approval_id)
@@ -232,13 +232,13 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         bind_account = False
 
     cash_limit = None
-    order = buys.items() if selected.preview else sorted(buys.items())
+    order = buys.items() if selected.rc1 else sorted(buys.items())
     for index, (symbol, notional) in enumerate(order, 1):
         if recovery_symbol is not None and symbol != recovery_symbol:
             continue
         key = planned_order_key(client.account_id, session, f"buy:{symbol}" if count > 1 else None)
         intent = {**day, "security_id": symbol, "notional": decimal_text(notional), "client_order_id": exit_order_id(key)}
-        if selected.preview:
+        if selected.rc1:
             intent.update(starting_shares=details[symbol]["starting_shares"], asset_id=details[symbol]["asset_id"])
         outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                       submission_deadline=submission_deadline, cash_limit=cash_limit,
