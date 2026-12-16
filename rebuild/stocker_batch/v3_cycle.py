@@ -133,18 +133,7 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
         connection, observation, previous_id=parent,
         shadow=journal.ShadowContext(prior.session, opening, float(prior_peak)),
     )
-    plan = {
-        "close_session": session.isoformat(),
-        "target_session": decision.next_open.isoformat(),
-        "shadow_book": day.book.model_dump(mode="json"),
-        "shadow_nav": decimal_text(day.nav),
-        "shadow_peak_nav": decimal_text(peak),
-        "sentinel_checkpoint_id": checkpoint,
-        "target_core_exposure": decimal_text(decision.target),
-        "bil_weight": decimal_text(1 - decision.target),
-    }
-    if state is not None:
-        plan["measurement_state"] = state.model_dump(mode="json")
+    plan = projection(day.book, day.nav, peak, state, checkpoint, decision)
     if close.source == "historical":
         plan["source"] = close.source
         if close.action_account:
@@ -162,6 +151,34 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
     return sentinel_planning.save_projection(connection, key, plan, frozen, opening, version=VERSION)
 
 
+def projection(book, nav, peak, state, checkpoint, decision):
+    plan = {
+        "close_session": book.session.isoformat(),
+        "target_session": decision.next_open.isoformat(),
+        "shadow_book": book.model_dump(mode="json"),
+        "shadow_nav": decimal_text(nav),
+        "shadow_peak_nav": decimal_text(peak),
+        "sentinel_checkpoint_id": checkpoint,
+        "target_core_exposure": decimal_text(decision.target),
+        "bil_weight": decimal_text(1 - decision.target),
+    }
+    if state is not None:
+        plan["measurement_state"] = state.model_dump(mode="json")
+    return plan
+
+
+def _require_formation(connection, key, digest, plan):
+    row = connection.execute("""
+        SELECT encode(p.capture, 'hex'), p.account::text, p.seed, e.equity
+        FROM stocker_rebuild.rc1_publication p
+        JOIN stocker_sim.closing_equity e ON (p.session,p.request_id) = (e.session,e.plan_request_id)
+        WHERE p.session=%s AND p.request_id=%s AND p.plan_digest=%s
+    """, (plan["close_session"], key, digest)).fetchone()
+    cash = Decimal(plan["formation"]["cash"])
+    if row != (plan["formation"]["capture"], plan["action_account"], cash, cash):
+        raise PlanningRefused("RC1_HANDOVER_CONFLICT", "Verify the starting publication and equity")
+
+
 def approved(connection, session: date, key: str, digest: str, *, source_scales: dict[str, Decimal] | None = None) -> dict:
     stored = sentinel_planning.read_projection(connection, key, version=VERSION)
     if stored is not None:
@@ -171,6 +188,8 @@ def approved(connection, session: date, key: str, digest: str, *, source_scales:
                 and saved["plan"]["target_session"] == session.isoformat()
                 and isinstance(snapshot, str) and len(frozen) == 1 and _request_id(snapshot.encode()) == key):
             plan = saved["plan"]
+            if "formation" in plan:
+                _require_formation(connection, key, digest, plan)
             if source_scales and "measurement_state" in plan:
                 market = json.loads(snapshot)["market"]
                 for sid, scale in source_scales.items():
@@ -179,7 +198,8 @@ def approved(connection, session: date, key: str, digest: str, *, source_scales:
                     if not raw or not signal or float(Decimal(raw) * scale) != float(signal):
                         raise PlanningRefused("RC1_ACTION_MISMATCH", "Check the prior conversion price basis")
             previous = v3_open.previous_target(connection, plan)
-            changed = Decimal(plan["target_core_exposure"]) != previous
+            # The warmed book has a controller predecessor but the new account has no positions.
+            changed = "formation" in plan or Decimal(plan["target_core_exposure"]) != previous
             # Execution context only. Leave the stored plan and its digest unchanged.
             return {**plan, "resize_snapshot": snapshot if changed else None, "prior_exposure": previous}
     raise PlanningRefused("V3_PROJECTION_MISMATCH", "Expected the exact V3 projection for this opening")

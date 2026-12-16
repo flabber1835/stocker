@@ -33,8 +33,11 @@ def _resize(connection, book, plan, balances):
     quotes = dict(connection.execute(
         "SELECT security_id, price FROM stocker_sim.quotes WHERE security_id = ANY(%s)", (list(names),),
     ))
+    cash = _cash(connection)
+    if "formation" in plan and (balances or cash != Decimal(plan["formation"]["cash"])):
+        raise _invalid()
     orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), exposure, marks,
-                                      cash=_cash(connection), balances=balances, quotes=quotes,
+                                      cash=cash, balances=balances, quotes=quotes,
                                       cap_entries=plan.get("source") == "historical")
     if plan.get("source") == "historical":
         return _historical(orders, quotes)

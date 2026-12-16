@@ -42,8 +42,11 @@ def _size(plan, account):
         raise _invalid()
     balances = {sid: account.balances[t] for sid, t in symbols.items() if t in account.balances}
     held = {lot.security_id for lot in book.holdings} if prior else set()
-    if (balances.keys() - {BILL} != held or (prior == 1 and BILL in balances)
-            or (prior < 1 and BILL not in balances)):
+    if "formation" in plan:
+        if balances or account.prior_equity != account.cash or account.cash != Decimal(plan["formation"]["cash"]):
+            raise _invalid()
+    elif (balances.keys() - {BILL} != held or (prior == 1 and BILL in balances)
+          or (prior < 1 and BILL not in balances)):
         raise _invalid()
     if plan["resize_snapshot"] is not None:
         marks = {}

@@ -21,7 +21,7 @@ def _invalid():
 
 @dataclass(frozen=True)
 class History:
-    catalog: figi_cache.Catalog
+    catalog: figi_cache.Catalog | None
     series: dict[UUID, Series]
     spy: dict[date, float]
 
@@ -143,7 +143,8 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
             raise _invalid()
         spy = prices.spy
     else:
-        if (verified or prices.sessions != (day,) or previous.catalog.session != days[-2]
+        prior_day = previous.catalog.session if previous.catalog else max(previous.spy, default=None)
+        if (verified or prices.sessions != (day,) or prior_day != days[-2]
                 or set(prices.spy) != set(days[-2:]) or not set(days[:-1]) <= previous.spy.keys()):
             raise _invalid()
         spy = {d: previous.spy[d] for d in days[:-1]}
@@ -171,9 +172,12 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
             split = splits.pop(key, None)
             prior_key = split[0] if split else key
             old = previous.series.get(prior_key)
-            old_entry = previous.catalog.entries.get(prior_key)
+            old_entry = previous.catalog.entries.get(prior_key) if previous.catalog else None
             continuous = (old and old_entry and old.asset == asset and item.since and item.since == old_entry.since
                           and item.since <= days[-2])
+            if previous.catalog is None:
+                continuous = (old and old.valid_through == days[-2] and old.asset == asset
+                              and item.observed == item.since == day)
             if split and (not old or not old_entry or prior_key == key and not continuous
                           or (old.permanent_id or prior_key) != split[1]
                           or old.asset.model_copy(update={"asset_id": key}) != asset

@@ -22,6 +22,8 @@ from .v3_cycle import approved
 from .v3_allocation import BILL
 from .ranking_window import LOOKBACK
 
+FORMATION = "rc1-formation:"
+
 
 class Interval(Contract):
     asset: Identity
@@ -104,14 +106,22 @@ def verify_capture(row):
 
 def restore(db, row):
     verify_capture(row)
-    day, _, _, _, data = row
-    catalog = figi_cache.read(db, day)
-    if not catalog or catalog.missing:
-        raise _invalid()
+    day, initial, evidence, _, data = row
+    # A retrospective formation cannot backdate a provider observation.
+    catalog = None
+    if not (initial and evidence.startswith(FORMATION)):
+        catalog = figi_cache.read(db, day)
+        if not catalog or catalog.missing:
+            raise _invalid()
     state = Rolling.model_validate_json(gzip.decompress(data))
     if day not in state.spy or len(state.spy) != 300:
         raise _invalid()
     return catalog, state
+
+
+def encode(day, initial, evidence, state):
+    data = gzip.compress(state.model_dump_json().encode(), compresslevel=1, mtime=0)
+    return sha256(f"{day}|{initial}|{evidence}".encode() + data).digest(), data
 
 
 def read_intervals(path: Path | None):
@@ -260,8 +270,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
                  if q.raw_open and q.signal_open}
         state = Rolling(series=panel.series, spy=panel.spy, opens=opens,
                         bill=str(prices.equities[BILL].bars[-1].raw_close))
-        data = gzip.compress(state.model_dump_json().encode(), compresslevel=1, mtime=0)
-        digest = sha256(f"{day}|{not previous}|{key}".encode() + data).digest()
+        digest, data = encode(day, not previous, key, state)
         if import_panel is not None:
             if import_panel == "inspect":
                 return dict(session=str(day), status="inspected", symbols=len(panel.series),
