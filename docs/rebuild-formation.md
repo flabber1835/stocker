@@ -134,3 +134,30 @@ special dividends on new acquisitions. Older sealed runs may have only
 the foreign receipt. Never amend them or use the absence of a receipt to
 waive a price check. If a required price is missing, stop. Verification
 uses only the evidence captured for that run.
+
+## Continuing leadership prices across a ranking boundary
+
+An action can end a usable ranking window while the same stock continues
+trading. For yesterday's unheld leadership member only, use its actual
+split-adjusted close once when it remains the parent in a spin-off or
+is the continuing buyer in a stock or mixed merger. Match the effective
+role, date, identifiers, literal ticker, current asset and exchange.
+Require the existing dated auction evidence, positive traded closes on
+both consecutive sessions, unchanged price basis, a matching prior mark
+and one unambiguous event. Reject an overlapping cash action, missing
+quote, terminal name, substitution, unconfirmed identity or changed
+basis. Require the ordinary close for holdings and pending admissions.
+Never repair a ranking, extend the history, import a successor price,
+award a distribution or change portfolio ownership through this rule.
+Record the exact action fingerprint and price used for each such return.
+Continue to use the ordinary split-only leadership calculation.
+
+A new download captures the extra identities before sealing. For the
+already sealed rehearsal only, an explicit companion directory can bind
+missing action identities and domestic special prices to the original
+input digest. Create it with `--supplement PATH` on an interrupted run
+with no final report and the same reviewed capital. Check the active
+identities again. Use `--resume --evidence PATH` to replay and
+`--verify --evidence PATH` to reproduce the report. Never change or
+substitute any of the original inputs. Verify both receipts before and
+after calculation. No new start can use an evidence directory.
