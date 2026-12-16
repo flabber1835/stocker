@@ -9,7 +9,7 @@ import sys
 from time import sleep
 from uuid import UUID
 
-from . import rc1_rehearsal
+from . import rc1_rehearsal, rc1_universe
 from .alpaca_data import MARKET_ZONE
 from .planning import closing_calendar
 
@@ -17,12 +17,13 @@ from .planning import closing_calendar
 RETRY = frozenset({
     "RC1_DISTRIBUTION_REVIEW_REQUIRED",
     "PAPER_BROKER_UNAVAILABLE",  # Read-only inventory check.
-    "ALPACA_DATA_UNAVAILABLE",
+    "ALPACA_DATA_UNAVAILABLE", "RC1_FIGI_UNAVAILABLE",
 })
 DIAGNOSTICS = RETRY | {
     "PAPER_ACCOUNT_MISMATCH", "PAPER_ACCESS_DENIED", "ALPACA_DATA_ACCESS_DENIED",
     "ALPACA_DATA_BINDING_MISSING", "RC1_REHEARSAL_INVALID", "RC1_OPENING_UNRESOLVED",
     "RC1_DISTRIBUTION_DISCREPANCY", "RC1_SHADOW_CONFIGURATION_INVALID",
+    "RC1_INVENTORY_INVALID", "RC1_NO_ELIGIBLE_LISTINGS", "RC1_FIGI_DATE_INVALID",
     "ALPACA_CLOSE_NOT_READY", "RC1_CLOCK_INVALID",
 }
 INTERVAL = timedelta(minutes=5)
@@ -68,9 +69,25 @@ def supervise(env, *, clock=_clock, wait=sleep):
             return event("alert", "RC1_SHADOW_CONFIGURATION_INVALID")
         start = datetime.combine(day, time(16, 16), MARKET_ZONE)
         deadline = datetime.combine(day, time(17), MARKET_ZONE)
+        sealed = False
+        dsn = env["STOCKER_PLANNING_DSN"]
         while start <= now < deadline:
             attempt += 1
-            result = rc1_rehearsal.evening(env["STOCKER_PLANNING_DSN"], env, now=now)
+            if not sealed:
+                inventory = rc1_universe.refresh_summary(dsn, day)
+                after = clock()
+                if after.utcoffset() is None or after < now:
+                    return event("alert", "RC1_CLOCK_INVALID")
+                now = after.astimezone(MARKET_ZONE)
+                if now >= deadline:
+                    return event("alert", "RC1_OUTSIDE_WINDOW")
+                sealed = inventory.get("status") == "classified" and inventory.get("session") == day.isoformat()
+                if not sealed:
+                    if inventory.get("status") != "blocked":
+                        return event("alert", "RC1_INVENTORY_INVALID")
+                    result = dict(inventory, session=day.isoformat())
+            if sealed:
+                result = rc1_rehearsal.evening(dsn, env, now=now)
             if result.get("session") != day.isoformat():
                 return event("alert", "RC1_SESSION_MISMATCH")
             if result.get("status") == "projected":

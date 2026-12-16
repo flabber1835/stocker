@@ -30,7 +30,10 @@ def run(monkeypatch, capsys, outcomes, *, now=START, env=ENV, interval=300):
 
     evening = Mock(side_effect=outcomes)
     monkeypatch.setattr(job.rc1_rehearsal, "evening", evening)
+    inventory = Mock(return_value=dict(status="classified", session=DAY))
+    monkeypatch.setattr(job.rc1_universe, "refresh_summary", inventory)
     code = job.supervise(env, clock=lambda: current, wait=wait)
+    assert inventory.called == evening.called
     output = capsys.readouterr()
     assert "never log" not in output.out + output.err
     assert "postgresql" not in output.out + output.err
