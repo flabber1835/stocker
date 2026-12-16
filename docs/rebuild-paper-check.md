@@ -30,3 +30,20 @@ creates a journal entry, approves a proposal, submits orders or schedules
 a run. Store it privately. A discrepancy requires investigation. The
 operational loader continues to reject rehearsal previews. Actual receipts
 and settlement still require the separate reconciliation process.
+
+## Review a supervised opening
+
+Review the preview digest privately before requesting a supervised PAPER
+opening. Bind the exact account evidence, proposed legs, their order and
+the published decision to that digest. An operator may omit the native
+account UUID from the input for an observed preview. Resolve it only from
+the independently configured PAPER binding. Never infer an account from
+a broker response. An explicit identity must match the binding.
+
+At review time, require the next exchange session and the same dedicated
+account. Rebuild the preview from the latest verified publication, compare
+its digest with the operator's selection, observe the account and assets
+again, and re-read the publication. A changed decision or account requires
+a fresh review. Use one client for the entire observation. Never spend
+unposted proceeds. This check alone cannot approve, persist or submit an
+order. Rehearsal previews remain ineligible for the normal loader.

@@ -11,17 +11,23 @@ import psycopg
 
 from . import alpaca_paper, execution, paper_orders, postgres, rc1_collect, rc1_preview, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
-from .planning import PlanningRefused, Positive, decimal_text
+from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
 
 
 class Equity(paper_orders.TradingAccount):
     last_equity: Positive
 
 
-def _observe(account):
+def _client():
     client = alpaca_paper.client_from_environment()
     if isinstance(client, dict):
         raise PaperReadBlocked(client["reason"])
+    return client
+
+
+def _observe(account, client=None):
+    if client is None:
+        client = _client()
     if client.account_id != account.account:
         raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
 
@@ -63,16 +69,43 @@ def _read(dsn, day, account):
         return rc1_preview.preview(db, day, account, bind_account=False).saved
 
 
+def read_account(fields, client):
+    """Use the independent account pin when private input omits identity."""
+    if isinstance(fields, dict) and "account" not in fields and client is not None:
+        fields = {**fields, "account": client.account_id}
+    account = rc1_targets.Account.model_validate(fields)
+    if client is not None and account.account != client.account_id:
+        raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
+    return account
+
+
+def review(dsn, day, account, client, expected_digest):
+    """Verify a particular preview again under the opening operator's control."""
+    if client is None or client.account_id != account.account:
+        raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
+    calendar = closing_calendar(day)
+    if not calendar.is_session(day) or calendar.next_session(day).date() != account.session:
+        raise PaperReadBlocked("RC1_OPENING_SESSION_MISMATCH")
+    saved = _read(dsn, day, account)
+    if saved["request_id"] != expected_digest:
+        raise PaperReadBlocked("RC1_PREVIEW_DIGEST_MISMATCH")
+    _observe(account, client)
+    if _read(dsn, day, account) != saved:
+        raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
+    return saved
+
+
 def run(dsn, day, path, *, observe=False):
     blocked = dict(status="blocked", session=str(day))
     if not dsn:
         return dict(blocked, reason="RC1_PLANNING_DSN_REQUIRED")
     try:
         fields = json.loads(path.read_bytes(), object_pairs_hook=postgres.unique_keys)
-        account = rc1_targets.Account.model_validate(fields)
+        client = _client() if observe else None
+        account = read_account(fields, client)
         saved = _read(dsn, day, account)
         if observe:
-            _observe(account)
+            _observe(account, client)
             if _read(dsn, day, account) != saved:
                 raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         proposal = saved["proposal"]
