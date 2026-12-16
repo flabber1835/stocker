@@ -1,0 +1,20 @@
+[Unit]
+Description=Stocker RC1 private simulation database
+OnFailure=stocker-rc1-alert.service
+StartLimitIntervalSec=15min
+StartLimitBurst=3
+
+[Service]
+Type=forking
+PIDFile=@STATE@/data/postmaster.pid
+ExecStartPre=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py check @SHA@ @STATE@ @PIN@
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/runtime/pg16/bin/pg_ctl -D @STATE@/data -l @STATE@/postgres.log -o "-c max_connections=12 -c shared_buffers=24MB" -w start
+KillMode=mixed
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=30s
+TimeoutStartSec=120s
+UMask=0077
+
+[Install]
+WantedBy=default.target
