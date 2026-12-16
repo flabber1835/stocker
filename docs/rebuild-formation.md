@@ -114,3 +114,23 @@ different Alpaca products and share a provider. They cannot prove actual
 currency conversion, withholding, fees, or credit to a broker account.
 Count the reviewed events in each daily record. Retain all existing
 limits on PAPER, account cash, daily feeds and execution.
+
+## Review special dividends in the offline rehearsal
+
+For a single special cash dividend, domestic or foreign, require the
+same source identity, single event, explicit flags, payment terms,
+currency and separate four-price checks as for foreign cash above.
+Require a record date equal to the ex-date and a payable date on or
+after it. Refuse a conflicting effective date, mixed components, a
+subtype, a due bill or a second effective action. Keep the provider's
+original flags and exact gross rate. Include separate counts of foreign
+and special events in the trail. A foreign special event counts in both
+and creates at most one entitlement. Daily processing, broker cash and
+trading permissions are unchanged.
+
+Preserve the existing foreign price requests and receipt byte for byte.
+Fetch and bind a second set of raw and dividend-adjusted bars for domestic
+special dividends on new acquisitions. Older sealed runs may have only
+the foreign receipt. Never amend them or use the absence of a receipt to
+waive a price check. If a required price is missing, stop. Verification
+uses only the evidence captured for that run.
