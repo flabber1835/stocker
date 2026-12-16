@@ -38,3 +38,66 @@ persistent storage and independent New York exchange time before enabling
 any shadow timer. A running user manager alone cannot prove these properties.
 Follow the [trading-day contract](rebuild-trading-day.md#optional-rc1-shadow-evening).
 The first complete session on this host must be a no-submission observation.
+
+## Optional automatic startup for the RC1 simulator
+
+Keep the Windows task, user services and timer disabled through host
+qualification. Never repoint a legacy job. Only the existing independent
+review process may supply the dated review. Failure to supply it blocks
+the run and alerts the operator after the retry window.
+
+### Prepare without installing
+
+Use the isolated Linux login, a verified release bundle with its own
+`.venv`, PostgreSQL 16 runtime and exact `REVISION`, and a separately
+provisioned private state directory. The release and state may have
+different revision names. Keep the journal at its original absolute path.
+From the release directory run the following with the full reviewed SHA,
+absolute private state path and a new staging directory.
+
+```sh
+.venv/bin/python -IB rebuild/deploy/shadow_host.py stage "$REVISION" "$STATE" "$STAGE"
+systemd-analyze --user verify "$STAGE"/*.service "$STAGE"/*.timer
+```
+
+Staging renders absolute paths and pins the expected revision and
+simulation identity, including the PostgreSQL cluster identifier. It never registers, starts, enables or stops a job.
+Inspect the staged files before any separate installation. The startup
+check refuses another release, another simulation, non-private or
+redirected state, a database listener on the network, or an unexpected
+socket. It never creates a database or tries to stop an existing one.
+
+### Startup and failure handling
+
+After host qualification and separate approval, the Windows startup task
+must run under the Windows owner of the distribution. On Windows, run
+`rebuild/deploy/New-RC1StartupTask.ps1` from a private, stable copy of
+the deployment scripts. It builds a disabled task definition in memory
+for inspection. It neither registers the task nor stores a password.
+The startup trigger uses the current owner at limited privilege with
+three retries at five-minute intervals. Verify that this noninteractive
+login can access the distribution before approval. Its sibling
+`Start-RC1Host.ps1` keeps Ubuntu open as the dedicated Linux login.
+It needs a persistent Linux user manager. Verify the distribution, local
+wake policy and startup without an interactive login on this host. The
+Windows task must report and retry a failed launcher. Running the launcher
+alone does not install or enable any Linux job.
+
+The RC1 user database service starts with the user manager and waits for
+PostgreSQL readiness. The evening service also requires it and runs
+only after it is ready. One timer owns the evening service. Each launch
+starts with a clean environment. Only the provisioned shadow settings
+and, when supplied, the three dedicated read bindings are admitted.
+If read access has been approved, keep the three bindings in a private owner-only `market.env` alongside
+`shadow.env`, one shell-quoted assignment per line. No shell evaluates
+the file. Never copy the legacy account or supply a PAPER journal.
+The simulator can replay an already captured day without new credentials.
+Acquiring a new day still requires dedicated access and a valid review.
+
+Service or timer failure writes a persistent `RC1-ATTENTION` marker in
+the Linux home and a local error in the journal. Inspect the failed unit
+and the redacted evening result with `journalctl --user -u 'stocker-rc1-*'`.
+A subsequent success never clears the marker. Resolve the cause, compare
+the last completed session and plan, and explicitly replay gaps in order
+before acknowledging it. A stopped host cannot issue a local alert.
+No notification goes to an outside service.

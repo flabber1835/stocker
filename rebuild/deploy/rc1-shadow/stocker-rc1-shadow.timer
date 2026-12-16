@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=stocker-rc1-alert.service
 Description=Run the RC1 simulation after the US close and SIP delay
 
 [Timer]

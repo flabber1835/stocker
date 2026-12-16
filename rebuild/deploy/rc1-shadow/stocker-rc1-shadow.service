@@ -1,9 +1,11 @@
 [Unit]
 Description=Stocker RC1 simulated evening close
+Requires=stocker-rc1-db.service
+After=stocker-rc1-db.service
+OnFailure=stocker-rc1-alert.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/stocker-rc1/rebuild
-EnvironmentFile=%h/.config/stocker-rc1/shadow.env
-ExecStart=%h/stocker-rc1/.venv/bin/python -B -m stocker_batch rc1-shadow-evening
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py run @SHA@ @STATE@ @PIN@
+TimeoutStartSec=90min
 UMask=0077

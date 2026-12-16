@@ -1,0 +1,8 @@
+[Unit]
+Description=Record RC1 simulation failure for operator review
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/touch -- %h/RC1-ATTENTION
+ExecStart=/usr/bin/logger -p user.err -t stocker-rc1 "RC1 simulation needs attention. Inspect failed user units and the last completed session."

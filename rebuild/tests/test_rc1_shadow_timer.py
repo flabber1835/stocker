@@ -44,7 +44,16 @@ def test_shadow_service_has_only_the_simulation_entry_point():
     base = Path(__file__).resolve().parents[1] / "deploy/rc1-shadow"
     service = (base / "stocker-rc1-shadow.service").read_text()
     assert [s for s in service.splitlines() if s.startswith("Exec")] == [
-        "ExecStart=%h/stocker-rc1/.venv/bin/python -B -m stocker_batch rc1-shadow-evening"]
+        "ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB "
+        "@RELEASE@/rebuild/deploy/shadow_host.py run @SHA@ @STATE@ @PIN@"]
+    assert "Requires=stocker-rc1-db.service" in service and "After=stocker-rc1-db.service" in service
+    db = (base / "stocker-rc1-db.service").read_text()
+    assert "Type=forking" in db and " -w start" in db and "WantedBy=default.target" in db
+    assert "KillMode=mixed" in db and "KillSignal=SIGINT" in db
+    alert = (base / "stocker-rc1-alert.service").read_text()
+    assert "touch -- %h/RC1-ATTENTION" in alert and "logger -p user.err" in alert
     timer = (base / "stocker-rc1-shadow.timer").read_text()
     assert "OnCalendar=Mon..Fri *-*-* 16:16:00 America/New_York" in timer
     assert "Persistent=true" in timer
+    for unit in (db, timer, service):
+        assert "OnFailure=stocker-rc1-alert.service" in unit
