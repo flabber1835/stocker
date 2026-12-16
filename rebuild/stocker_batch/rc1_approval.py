@@ -6,6 +6,21 @@ from . import disputes, execution, paper_coordination as coord, postgres, rc1_pa
 from .alpaca_paper import PaperReadBlocked
 
 
+def pending(db, *, resume=None):
+    # The first intent commits before dispatch. Claims and no-trade receipts
+    # independently attest an attempt even if another record is missing.
+    return [day for day, in db.execute(f"""
+        SELECT a.target_session FROM {coord.APPROVALS} a
+        JOIN {postgres.TABLE} p ON p.request_id=a.plan_request_id
+        WHERE p.result->>'status'='rc1_supervised' AND a.rc1_verified_at IS NULL
+          AND a.approval_id IS DISTINCT FROM %s
+          AND (EXISTS (SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id)
+            OR EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.approval_id=a.approval_id)
+            OR EXISTS (SELECT FROM {execution.PREFLIGHT} f WHERE f.plan_request_id=a.plan_request_id))
+        ORDER BY a.target_session
+    """, (resume,))]
+
+
 def _journal(db, account_id):
     if not disputes.paper_database(db):
         raise PaperReadBlocked("PAPER_JOURNAL_NOT_INITIALIZED")
@@ -21,6 +36,8 @@ def _journal(db, account_id):
         SELECT FROM {execution.INTENTS} WHERE result->>'status' IS DISTINCT FROM 'reconciled' LIMIT 1
     """).fetchone() is not None:
         raise PaperReadBlocked("RC1_UNRESOLVED_INTENT")
+    if pending(db):
+        raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
     return bound
 
 

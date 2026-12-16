@@ -9,7 +9,7 @@ import sys
 
 import psycopg
 
-from . import execution as journal
+from . import execution as journal, rc1_approval
 from .paper_orders import valid_paper_symbol
 from .planning import decimal_text
 
@@ -57,7 +57,8 @@ def _read(db, day):
         if status not in ("reconciled", "no_trade", "blocked"):
             status = "unknown"
         preflight.append(status.upper())
-    review = bool(unknown or blocked or set(preflight) & {"UNKNOWN", "BLOCKED"} or (lines and not bound))
+    pending = rc1_approval.pending(db)
+    review = bool(pending or unknown or blocked or set(preflight) & {"UNKNOWN", "BLOCKED"} or (lines and not bound))
     heading = "Review required" if review else "Journal snapshot"
     banner = ("Verify each UNKNOWN by its original client order ID before any retry."
               if unknown else "This report cannot confirm the current broker state.")
@@ -66,6 +67,7 @@ def _read(db, day):
              if lines else "<p>No matching order records.</p>")
     return f"""<h1>{heading}</h1><p>{banner}</p><section>
         <h2>Unknown orders across the journal · {unknown}</h2>
+        <p>Pending account verification · {', '.join(map(str, pending)) or 'None'}</p>
         <p>Account binding · {'Present' if bound else 'Absent'}</p>
         <p>Opening checks · {', '.join(sorted(preflight)) or 'None recorded'}</p></section>
         <section><h2>Orders and unresolved outcomes</h2>{table}</section>""", not review

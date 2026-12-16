@@ -37,6 +37,9 @@ def initialize(connection) -> None:
         )
     """)
     connection.execute(f"""
+        ALTER TABLE {APPROVALS} ADD COLUMN IF NOT EXISTS rc1_verified_at timestamptz
+    """)
+    connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {CLAIMS} (
             client_order_id text PRIMARY KEY,
             approval_id text NOT NULL REFERENCES {APPROVALS} (approval_id),
