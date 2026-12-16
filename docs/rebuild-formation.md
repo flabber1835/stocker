@@ -43,3 +43,24 @@ identities and require primary-market close evidence. Keep short
 histories short. Never use a later bar to price an earlier position.
 Checksummed inputs are private to this acquisition. Fail closed on
 mismatch. No secret, broker identity or market payload belongs in Git.
+
+## Historical ownership
+
+Replay on the frozen candidate universe with 300 sessions per close.
+Use the native 41 leader marks and four earlier rankings exactly once.
+At each next open apply effective splits and ordinary USD dividend
+entitlements before the modeled sells and buys. Require the same stock
+in a separate CUSIP lookup for an effective distribution or split.
+Reject ambiguous terms, unsupported transformations affecting a held
+name, a missing leader, or unverified prices. Use V3's modeled next-open
+dividend credit only inside the shadow book. It cannot establish receipt
+or spendable broker cash.
+
+Use the canonical V3 book, RC1 measurement history and Sentinel decision
+for every close. Roll forward ownership, outstanding claims, rank history,
+peaks, cooldowns and controller state without reading any broker outcome.
+The current-universe membership and retrospective identity test are
+limitations of this rehearsal. Within that universe the strategy sees
+only the current and preceding prices. Use a distinct final checkpoint
+and daily audit trail. Recompute independently before saving results.
+No simulated execution requests or PAPER publications are created.
