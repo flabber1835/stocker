@@ -64,3 +64,20 @@ evidence records a dispute and cannot replace an approval. Never repair
 an incomplete approval from a new observation. The scheduled loader must
 reject both previews and supervised plans. Saving an approval makes no
 broker submission and starts no automation.
+
+## Check an interrupted opening
+
+Before continuing a supervised batch, require a fresh observation of the
+dedicated account. The only admissible changes since review are already
+confirmed fills from this approval. Use the existing account, approval,
+claim and receipt checks. The completed trades must form an uninterrupted
+prefix of the actual execution order, with sales in symbol order followed
+by purchases in proposal order. Recompute cash and holdings from the
+approved starting point, matching every fill and the exact retained shares.
+Reject missing or extra activity, incomplete orders, orphaned claims and
+unexplained differences. No expected sale proceeds count as available cash.
+
+This read-only check cannot resolve an unknown order or post a statement.
+Full reconciliation still requires every intended trade or the original
+no-trade receipt and the independent cash review. A stop after one confirmed
+trade must never count as a completed opening.

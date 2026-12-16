@@ -65,7 +65,7 @@ def _match(leg, receipt, rows, holdings):
     return round(cost, 2) if sell else -round(cost, 2)
 
 
-def _receipts(db, coordinator, selected, approval_id, observed):
+def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False):
     day, account = observed.session, observed.account
     legs = rc1_preview.verified_legs(coordinator, account, day, selected, approval_id)
     _require(legs is not None)
@@ -75,15 +75,26 @@ def _receipts(db, coordinator, selected, approval_id, observed):
         SELECT client_order_id, security_id, kind, result, plan_request_id, shares, notional FROM {execution.INTENTS}
         WHERE plan_request_id = %s OR result->>'target_session' = %s
     """, (key, str(day))).fetchall()
-    _require(len(legs) == len(intents))
+    if progress:
+        claim_count, = coordinator.execute(f"""
+            SELECT count(*) FROM {paper_coordination.CLAIMS} WHERE approval_id=%s
+        """, (approval_id,)).fetchone()
+        _require(claim_count == len(intents))
+        _require(not db.execute(f"""
+            SELECT FROM {execution.PREFLIGHT} WHERE target_session=%s AND
+                (plan_request_id IS DISTINCT FROM %s OR %s)
+        """, (day, key, bool(legs))).fetchall())
+    else:
+        _require(len(legs) == len(intents))
     saved = postgres.load_result(db, key)
     _require(saved == selected.saved)
     if not legs:
         quiet = db.execute(f"""
             SELECT result FROM {execution.PREFLIGHT} WHERE target_session=%s AND plan_request_id=%s
         """, (day, key)).fetchone()
-        _require(quiet == (dict(status="no_trade", target_session=str(day), plan_request_id=key,
-                                plan_approval_id=approval_id, paper_account_id=str(account)),))
+        if quiet is not None or not progress:
+            _require(quiet == (dict(status="no_trade", target_session=str(day), plan_request_id=key,
+                                    plan_approval_id=approval_id, paper_account_id=str(account)),))
     _require(paper_coordination.has_claims(coordinator, tuple(i[0] for i in intents), approval_id))
     results = {}
     for oid, symbol, kind, receipt, stored_key, shares, notional in intents:
@@ -124,5 +135,34 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
             next_state = v3_statement.reconcile(prior, nontrade, links, holdings, listings)
             _require(account.cash in (prior.cash, next_state.cash) and observed.cash >= 0)
             return next_state.model_copy(update={"cash": observed.cash, "seen": prior.seen.union(ids)})
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
+
+
+def progress(db, selected, approval_id, observed):
+    """Verify an exact prefix of a supervised opening. No submission or settlement."""
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 64
+            _require(selected.saved["status"] == "rc1_supervised")
+            legs, receipts = _receipts(db, db, selected, approval_id, observed, progress=True)
+            account = Account.model_validate(selected.saved["proposal"]["account"])
+            _require(account.session == observed.session and account.account == observed.account)
+            sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
+            completed = sequence[:len(receipts)]
+            _require(set(completed) == receipts.keys())
+            _, extra, trades = _activity(observed, set())
+            _require(not extra)
+            cash, holdings = account.cash, account.balances.copy()
+            for symbol in completed:
+                leg, receipt = legs[symbol], receipts[symbol]
+                _require(account.assets[symbol] == UUID(leg["asset_id"]))
+                cash += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings)
+                _require(cash >= 0)
+            _require(not trades and observed.cash == cash)
+            expected = {s: (account.assets[s], q) for s, q in holdings.items()}
+            actual = {p.symbol: (p.asset_id, p.shares) for p in observed.positions}
+            _require(len(actual) == len(observed.positions) and actual == expected)
+            return len(completed)
     except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
