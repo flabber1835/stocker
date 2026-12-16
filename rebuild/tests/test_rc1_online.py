@@ -50,7 +50,7 @@ class Market:
         assert origin == online.alpaca_data.DATA_ORIGIN and path == "/v2/stocks/auctions"
         assert params["asof"] == "-" and params["end"] == (CLOSE + timedelta(minutes=5)).isoformat()
         daily = [dict(d=str(d), c=[dict(c="M", p=Decimal("1.1"), x="N", t=str(d) + "T20:00:00Z")])
-                 for d in DAYS if str(d) >= params["start"]]
+                 for d in DAYS if str(d) >= params["start"][:10]]
         return page | dict(auctions={s: daily for s in params["symbols"].split(",") if s not in self.missing})
 
     def historical_rows(self, symbols, days, adjustment, close):
@@ -157,3 +157,13 @@ def test_checksum_failure_never_refetches(tmp_path):
     with pytest.raises(PlanningRefused):
         reader.read("origin", "path", {})
     assert source._get_json.call_count == 1
+
+
+@pytest.mark.parametrize("first, offset", [("2025-10-08", "-04:00"), ("2026-02-03", "-05:00")])
+def test_auction_request_starts_at_market_midnight_and_rejects_spillover(first, offset):
+    session = datetime.fromisoformat(first).date()
+    reader = Mock()
+    reader.pages.return_value = [{"A": [dict(d=str(session - timedelta(days=1)))]}]
+    with pytest.raises(PlanningRefused):
+        ref.confirmed(reader, (session, DAY), {"A": None}, {"A": session}, CLOSE)
+    assert reader.pages.call_args.args[2]["start"] == first + "T00:00:00" + offset

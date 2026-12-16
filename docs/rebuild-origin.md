@@ -51,7 +51,10 @@ complete dated action ranges and expired monthly reference pages. For
 remaining stocks with qualifying dividend evidence, check the CUSIP through
 the active-asset endpoint. Reject conflicts. Require primary exchange
 auction closes with literal symbols from the proposed start through the
-completed close. Bound the request to a time covered by the SIP delay.
+completed close. Begin at midnight
+in New York with the session's explicit UTC offset. A date alone can
+include the previous evening. Keep rejecting out-of-range dates and
+bound the end to a time covered by the SIP delay.
 Save checksummed, request-specific pages in private storage. Stop on
 incomplete pagination, a bad checksum or a date change.
 
