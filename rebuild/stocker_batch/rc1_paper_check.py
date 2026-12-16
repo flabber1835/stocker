@@ -43,12 +43,16 @@ def _observe(account, client=None):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
 
     compare()
+    verify_assets(client, account)
+    compare()
+
+
+def verify_assets(client, account):
     for symbol, asset_id in account.assets.items():
         raw = client.request(f"/v2/assets/{symbol}")
         asset = paper_orders.Asset.model_validate(raw)
         if raw.get("id") != str(asset_id) or asset.symbol != symbol or not asset.tradable or not asset.fractionable:
             raise PaperReadBlocked("RC1_ASSET_DISCREPANCY")
-    compare()
 
 
 def _read(dsn, day, account):

@@ -1,0 +1,90 @@
+"""One supervised RC1 opening under the existing PAPER account lock."""
+
+from datetime import date
+from time import monotonic
+
+from . import disputes, execution, paper_coordination, paper_morning, paper_open, paper_orders
+from . import rc1_approval, rc1_paper_check as check, rc1_reconcile, rc1_targets, v3_broker
+from .alpaca_paper import PaperReadBlocked
+from .planning import closing_calendar
+
+
+def _deadline(day):
+    start = monotonic()
+    now = paper_morning.utcnow()
+    calendar = closing_calendar(day)
+    if not calendar.is_session(day):
+        raise PaperReadBlocked("INVALID_SESSION")
+    opened = calendar.session_open(day).to_pydatetime()
+    end = opened + paper_morning.OPENING_WINDOW
+    if not opened <= now < end:
+        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+    return start + (end - now).total_seconds()
+
+
+def _recover(db, client, day, selected, approval_id):
+    rows = db.execute(f"""
+        SELECT security_id, client_order_id FROM {execution.INTENTS}
+        WHERE plan_request_id=%s AND result->>'status'='unknown'
+          AND result->>'target_session'=%s AND result->>'plan_approval_id'=%s
+    """, (selected.saved["request_id"], str(day), approval_id)).fetchall()
+    if len(rows) != 1:
+        raise PaperReadBlocked("RC1_RECOVERY_INTENT_REQUIRED")
+    symbol, order_id = rows[0]
+    # Use the ordinary identity and terms checks, with an expired submission deadline.
+    result = paper_open.execute_approved(db, client, db, day, selected, approval_id,
+                                         recovery_symbol=symbol, submission_deadline=0)
+    if result.get("client_order_id") != order_id:
+        raise PaperReadBlocked("PAPER_RECOVERY_INTENT_MISMATCH")
+    return result
+
+
+def _progress(db, client, account, selected, approval_id):
+    equity = client.account(check.Equity)
+    paper_orders.require_trading_enabled(equity)
+    observed = v3_broker.observe(client, account.account, account.session)
+    if account.prior_equity != equity.last_equity or equity.cash != observed.cash:
+        raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
+    return rc1_reconcile.progress(db, selected, approval_id, observed), observed
+
+
+def run(db, client, action, day: date, digest: str, planning_dsn=None):
+    """Called only within run_paper_session on the dedicated journal/coordinator."""
+    if action not in ("open", "verify", "recover") or not disputes.paper_database(db):
+        raise PaperReadBlocked("RC1_SUPERVISION_REQUIRED")
+    approval = paper_coordination.find_session_approval(db, client.account_id, day)
+    if not approval:
+        raise PaperReadBlocked("PAPER_APPROVAL_NOT_FOUND")
+    key = approval.approval_id
+    selected = rc1_approval.load(db, client.account_id, day, key)
+    if selected.saved["preview_digest"] != digest:
+        raise PaperReadBlocked("RC1_PREVIEW_DIGEST_MISMATCH")
+    if action == "recover":
+        return _recover(db, client, day, selected, key)
+
+    account = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
+    if action == "open":
+        deadline = _deadline(day)
+        if not planning_dsn or disputes.paper_held(db, db, day):
+            raise PaperReadBlocked("RC1_OPENING_HELD")
+        if execution.outstanding_order_id(db, "") is not None:
+            raise PaperReadBlocked(execution.ORDER_PENDING)
+        close = date.fromisoformat(selected.saved["reviewed_close"])
+        _progress(db, client, account, selected, key)
+        check.verify_assets(client, account)
+        _progress(db, client, account, selected, key)
+        if check._read(planning_dsn, close, account)["request_id"] != digest:
+            raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
+        if paper_orders.past_deadline(deadline):
+            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+        result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline)
+        if result["status"] not in ("reconciled", "no_trade"):
+            return result
+
+    # Even a quiet day needs a durable receipt. A successful lookup is not settlement.
+    count, observed = _progress(db, client, account, selected, key)
+    if count != len(selected.saved["proposal"]["legs"]):
+        raise PaperReadBlocked("RC1_OPENING_INCOMPLETE")
+    if not count:
+        rc1_reconcile._receipts(db, db, selected, key, observed)
+    return dict(status="verified", opening=str(day), filled=count)
