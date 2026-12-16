@@ -1,6 +1,7 @@
 """Read and replay scoped, checksummed reference pages for a fresh RC1 origin."""
 
 from collections import defaultdict
+from datetime import datetime, time
 import gzip
 from hashlib import sha256
 from itertools import batched, chain
@@ -84,7 +85,8 @@ def confirmed(reader, days, assets, dates, end):
     result = {}
     for batch in batched(sorted(dates, key=lambda s: (dates[s], s)), 40):
         first = dates[batch[0]]
-        params = dict(symbols=",".join(batch), asof="-", start=str(first), end=end.isoformat(),
+        start = datetime.combine(first, time.min, alpaca_data.MARKET_ZONE)
+        params = dict(symbols=",".join(batch), asof="-", start=start.isoformat(), end=end.isoformat(),
                       limit=10000, feed="sip")
         rows = defaultdict(list)
         for page in reader.pages(alpaca_data.DATA_ORIGIN, "/v2/stocks/auctions", params, "auctions", dict):
