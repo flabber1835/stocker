@@ -7,7 +7,7 @@ from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
 
-from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_reference
+from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_prices, rc1_reference
 from . import rc1_signals, sentinel_replay, v3_feed, v3_warmup, wealth_v3
 from . import rc1_formation_inputs as inputs, rc1_formation_dividends as dividends
 from . import rc1_formation_leaders as leaders
@@ -132,6 +132,7 @@ def _market(panel, end, rows, book):
             raise PlanningRefused("RC1_FORMATION_MARK_REQUIRED", "Review the historical listing and prices")
         if key not in ranked:
             ranked[key] = RankedSecurity(ticker=row.ticker, issuer_id=row.issuer, raw_close=row.bars[-1].raw_close)
+        rc1_prices.check_opening(*opening, row.bars[-1])
         quotes[key] = Quote(raw_open=opening[0], signal_open=opening[1])
         signals[key] = Decimal(str(marks[key]))
         events.extend(_actions(panel, session, key))

@@ -76,7 +76,7 @@ def test_resume_needs_original_inputs_before_more_fills(disposable_database, mon
         price = Decimal(405)
         prices(alternate, provider, r.day, set(r.prices.equities), r.now(), initial=False)
         provider._get_json.return_value = dict(
-            corporate_actions={"cash_dividends": [dict(symbol="ABC", process_date=str(r.day),
+            corporate_actions={"cash_dividends": [dict(symbol="ABC", ex_date=str(r.day), process_date=str(r.day),
                                                        id="00000000-0000-0000-0000-000000000913")]},
             next_page_token=None)
         provider._get_json.side_effect = lambda origin, path, params: (
