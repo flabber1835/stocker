@@ -41,3 +41,46 @@ def test_observe_twice_without_any_order_request(monkeypatch, fault):
             check._observe(account)
         if fault == "identity":
             broker.account.assert_not_called()
+
+
+def test_observed_input_uses_only_the_pinned_account():
+    client = Mock(account_id=UUID(int=9))
+    fields = dict(session="2026-12-09", cash="500", prior_equity="500", assets={}, balances={}, quotes={})
+    assert check.read_account(fields, client).account == client.account_id
+    assert "account" not in fields
+    with pytest.raises(ValueError):
+        check.read_account(fields, None)
+    with pytest.raises(check.PaperReadBlocked, match="PAPER_ACCOUNT_MISMATCH"):
+        check.read_account(dict(fields, account=UUID(int=8)), client)
+    client.account.assert_not_called()
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("none", None), ("identity", "PAPER_ACCOUNT_MISMATCH"), ("session", "RC1_OPENING_SESSION_MISMATCH"),
+    ("selection", "RC1_PREVIEW_DIGEST_MISMATCH"), ("changed", "RC1_PROPOSAL_CHANGED"),
+    ("holdings", "RC1_ACCOUNT_DISCREPANCY"),
+])
+def test_review_checks_selection_before_observation_and_rechecks_after(monkeypatch, fault, reason):
+    day = date(2026, 12, 8)
+    client = Mock(account_id=UUID(int=200))
+    account = rc1_targets.Account(account=UUID(int=1) if fault == "identity" else client.account_id,
+                                  session="2026-12-10" if fault == "session" else "2026-12-09",
+                                  cash="500", prior_equity="500", assets={}, balances={}, quotes={})
+    saved = dict(request_id="a" * 64, status="preview", proposal={"legs": []})
+    second = dict(saved, proposal={"legs": [{}]}) if fault == "changed" else saved
+    read = Mock(side_effect=[saved, second])
+    observe = Mock(side_effect=check.PaperReadBlocked(reason) if fault == "holdings" else None)
+    monkeypatch.setattr(check, "_read", read)
+    monkeypatch.setattr(check, "_observe", observe)
+    monkeypatch.setattr(check.alpaca_paper, "client_from_environment", Mock(side_effect=AssertionError))
+    digest = "b" * 64 if fault == "selection" else saved["request_id"]
+    if reason:
+        with pytest.raises(check.PaperReadBlocked, match=reason):
+            check.review("planning", day, account, client, digest)
+    else:
+        assert check.review("planning", day, account, client, digest) == saved
+    if fault in {"identity", "session", "selection"}:
+        observe.assert_not_called()
+    else:
+        observe.assert_called_once_with(account, client)
+    assert read.call_count == {"identity": 0, "session": 0, "selection": 1, "holdings": 1}.get(fault, 2)
