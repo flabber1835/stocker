@@ -64,3 +64,26 @@ limitations of this rehearsal. Within that universe the strategy sees
 only the current and preceding prices. Use a distinct final checkpoint
 and daily audit trail. Recompute independently before saving results.
 No simulated execution requests or PAPER publications are created.
+
+## Run a new cold start
+
+From the reviewed Linux rebuild directory with the dedicated read-only
+provider bindings, choose a **new, nonexistent** absolute directory under
+a private parent and the reviewed simulated cash. For example, after the
+December 15 close and the publication delay that same New York evening:
+
+```sh
+python -B -m stocker_batch.rc1_cold_start 2026-12-15 "$HOME/private/new-run" --cash 125000
+```
+
+Append `--resume` only to continue an interrupted acquisition or
+calculation for that same close, directory and capital. A completed run
+cannot be resumed. For an independent offline check use `--verify` with
+the same arguments and no provider bindings. The command acquires a
+directory lock, checks the current identity list again on completion of
+acquisition, then binds the source file names and SHA-256 digests,
+session and capital in a private receipt. After that point no network
+access is needed. Check the receipt before and after calculation.
+Compare two full calculations before publishing the private
+`formation.json` once. Verification must reproduce it exactly. Only
+a summary is printed. A failed run confers no authority to trade.

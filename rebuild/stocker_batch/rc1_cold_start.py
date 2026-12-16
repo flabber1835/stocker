@@ -1,0 +1,135 @@
+"""Run an isolated, fresh, no-order RC1 formation or reproduce it offline."""
+
+import argparse
+from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
+from fcntl import LOCK_EX, LOCK_NB, flock
+from hashlib import file_digest, sha256
+import json
+import os
+from pathlib import Path
+
+from . import alpaca_paper, figi, postgres, rc1_online
+from . import rc1_formation as formation, rc1_formation_inputs as inputs
+from .planning import PlanningRefused, decimal_text, session_input
+
+
+SEAL = "inputs.sha256"
+REPORT = "formation.json"
+
+
+@contextmanager
+def _locked(root):
+    inputs.private(root)
+    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flock(fd, LOCK_EX | LOCK_NB)
+        inputs.private(root)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _capital(cash):
+    if not cash.is_finite() or cash <= 0 or cash.adjusted() > 24 or cash.as_tuple().exponent < -12:
+        raise inputs.invalid()
+    return decimal_text(cash)
+
+
+def _request(root, day, cash, online):
+    record = dict(version=1, session=str(day), cash=_capital(cash),
+                  start=sha256((root / "start.gz").read_bytes()).hexdigest())
+    inputs.freeze(root / "request.json", postgres.canonical_json(record), online)
+
+
+def _receipt(root, online=False):
+    inputs.private(root)
+    manifest = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path not in (root / REPORT, root / SEAL):
+            with path.open("rb") as handle:
+                manifest[path.relative_to(root).as_posix()] = file_digest(handle, "sha256").hexdigest()
+    digest = sha256(postgres.canonical_json(manifest)).hexdigest()
+    inputs.freeze(root / SEAL, digest.encode(), online)
+    return digest
+
+
+def acquire(root, day, cash, client, source, mapper, *, resume=False):
+    _capital(cash)
+    if client is None or source is None or mapper is None:
+        raise inputs.invalid()
+    universe = inputs.directory(root, day, client, resume=resume)
+    with _locked(root):
+        if (root / REPORT).exists() or (root / SEAL).exists():
+            raise inputs.invalid()
+        _request(root, day, cash, True)
+        for name in ("classifications", "actions", "contracts", "reference", "event-links", "quotes"):
+            (root / name).mkdir(mode=0o700, exist_ok=True)
+        counts = inputs.classify(root, universe, mapper)
+        panel = formation.panel(root, day, universe, source, client)
+        if inputs.active(client) != universe:
+            raise PlanningRefused("RC1_FORMATION_DIRECTORY_CHANGED", "Start again with stable identities")
+        _receipt(root, online=True)
+        return dict(listings=len(universe), verified=len(panel.stocks), **counts)
+
+
+def qualify(root, day, cash, *, verify=False):
+    """No provider objects or broker connections are constructed here."""
+    with _locked(root):
+        report = root / REPORT
+        if report.exists() != verify:
+            raise inputs.invalid()
+        universe = inputs.directory(root, day, None, resume=True)
+        _request(root, day, cash, False)
+        digest = _receipt(root)
+        counts = inputs.classify(root, universe, None)
+        panel = formation.panel(root, day, universe)
+        result = formation.replay(panel, cash)
+        if postgres.canonical_json(result) != postgres.canonical_json(formation.replay(panel, cash)):
+            raise PlanningRefused("RC1_FORMATION_DIVERGED", "Reproduce the entire formation")
+        result.update(inputs=digest, session=str(day), listings=len(universe),
+                      classifications=counts, verified=len(panel.stocks))
+        raw = postgres.canonical_json(result)
+        if _receipt(root) != digest:
+            raise inputs.invalid()
+        inputs.freeze(report, raw, not verify)
+        last = result["trail"][-1]
+        return dict(status="verified" if verify else "formed", inputs=digest,
+                    sha256=sha256(raw).hexdigest(), closes=len(result["trail"]),
+                    **{key: last[key] for key in ("session", "opening", "exposure", "holdings", "nav")})
+
+
+def run(root, day, cash, *, resume=False, verify=False):
+    _capital(cash)
+    if verify and resume or resume and (root / REPORT).exists():
+        raise inputs.invalid()
+    if not verify and not (resume and (root / SEAL).exists()):
+        client = alpaca_paper.client_from_environment()
+        if isinstance(client, dict):
+            raise inputs.invalid()
+        acquire(root, day, cash, client, rc1_online.Source(), figi.Mapper(), resume=resume)
+    return qualify(root, day, cash, verify=verify)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=session_input)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--cash", required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true")
+    mode.add_argument("--resume", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        summary = run(args.directory, args.session, Decimal(args.cash),
+                      resume=args.resume, verify=args.verify)
+    except PlanningRefused as error:
+        summary = dict(status="blocked", reason=error.reason)
+    except (InvalidOperation, ValueError, OSError, KeyError, TypeError, alpaca_paper.PaperReadBlocked):
+        summary = dict(status="blocked", reason="RC1_FORMATION_INVALID")
+    print(json.dumps(summary, sort_keys=True))
+    return int(summary["status"] == "blocked")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
