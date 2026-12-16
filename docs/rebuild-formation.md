@@ -87,3 +87,30 @@ access is needed. Check the receipt before and after calculation.
 Compare two full calculations before publishing the private
 `formation.json` once. Verification must reproduce it exactly. Only
 a summary is printed. A failed run confers no authority to trade.
+
+## Foreign cash dividends in retrospective formation
+
+For this rehearsal only, review one ordinary foreign cash dividend
+against a separate dividend-adjusted SIP series for the same literal US
+listing. Keep the original foreign flag and exact reported gross rate.
+Require independent CUSIP confirmation, a unique event, matching
+effective date, an explicit valid payable date, no special or due-bill
+terms, no other effective action and no conflicting currency. An absent
+currency is insufficient on its own. Reject an explicit non-USD rate.
+
+Compare the preceding session and ex-date. Match the raw bars to the
+formation panel. For each day require positive identical volume and a
+single scale factor consistent with all four raw and dividend-adjusted
+prices. Bound rounding by half the last displayed place, capped at half
+a cent. The factor before the event divided by the one after must agree
+with one minus the reported per-share rate divided by the previous raw
+close. Require evidence of a strictly positive change, with no possible
+rate a cent above or below the stated one. Reject inconsistent or absent
+prices, overlapping zero-change intervals and ambiguous terms. Bind
+the extra responses to the same acquisition and verify offline.
+
+This is a model of the gross distribution only. The two series are
+different Alpaca products and share a provider. They cannot prove actual
+currency conversion, withholding, fees, or credit to a broker account.
+Count the reviewed events in each daily record. Retain all existing
+limits on PAPER, account cash, daily feeds and execution.
