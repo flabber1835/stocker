@@ -131,8 +131,26 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
     return Series(asset, max(old.valid_from, days[0]), day, (*old.bars[1:], bar), stable, scale, retained)
 
 
+def _leader_ratio(actions, asset, day):
+    rows = [row for kind in ("forward_splits", "reverse_splits") for row in actions.get(kind, ())
+            if row.get("symbol") == asset.ticker and (row.get("ex_date") or row.get("effective_date")) == str(day)]
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0].get("ex_date") != str(day) or rows[0].get("effective_date", str(day)) != str(day):
+        raise _invalid()
+    row = rows[0]
+    try:
+        old, new = Decimal(str(row["old_rate"])), Decimal(str(row["new_rate"]))
+        if not old.is_finite() or not new.is_finite() or min(old, new) <= 0:
+            raise _invalid()
+        return new / old
+    except (ArithmeticError, KeyError):
+        raise _invalid() from None
+
+
 def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: dict, *, opening=None,
-             previous: History | None = None, verified: dict[UUID, tuple[Identity, date, date]] | None = None):
+             previous: History | None = None, leaders=None,
+             verified: dict[UUID, tuple[Identity, date, date]] | None = None):
     day = catalog.session
     days = tuple(closing_calendar(day).sessions_window(day, -300).date)
     if catalog.missing or len(days) != 300 or days[-1] != day:
@@ -152,6 +170,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
     index = rc1_history.action_index(actions)
     splits = _split_terms(opening) if opening else {}
     acquisitions = _acquisitions(previous, opening) if opening else {}
+    remaining = dict(leaders or {})
     series = {}
     for key, item in catalog.entries.items():
         if item.decision.status != "eligible":
@@ -186,11 +205,20 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
             if split or continuous:
                 stable = old.permanent_id or (prior_key if prior_key != key else None)
                 acquisition = acquisitions.pop(str(stable or key), None)
+                ratio = split[2] if split else None
+                sid = str(stable or key)
+                if sid in remaining:
+                    prior = old.bars[-1]
+                    if (split or not continuous or not prior or prior.session != days[-2]
+                            or prior.signal_close != remaining.pop(sid) or not observed.bars[-1]
+                            or observed.bars[-1].session != day or not observed.bars[-1].volume):
+                        raise _invalid()
+                    ratio = _leader_ratio(actions, asset, day)
                 series[key] = _continue_series(asset, old, observed, index.get(asset.ticker, ()), days,
-                                               split[2] if split else None, stable, acquisition)
+                                               ratio, stable, acquisition)
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)
-    if verified or splits or acquisitions or not series:
+    if remaining or verified or splits or acquisitions or not series:
         raise _invalid()
     return Panel(catalog, series, spy, prices)
