@@ -14,8 +14,19 @@ CLOSE = date(2026, 12, 8)
 OPEN = date(2026, 12, 9)
 
 
+def planning_source(disposable_databases, monkeypatch):
+    dsn = disposable_databases()
+    with psycopg.connect(dsn, autocommit=True) as db:
+        postgres.initialize(db)
+        execution.initialize(db)
+    connect = rc1_paper_check._planning_connection
+    monkeypatch.setattr(rc1_paper_check, "_planning_connection",
+                        lambda value: connect(dsn if value == "planning" else value))
+
+
 @pytest.fixture
-def journal(disposable_database):
+def journal(disposable_database, disposable_databases, monkeypatch):
+    planning_source(disposable_databases, monkeypatch)
     with psycopg.connect(disposable_database, autocommit=True) as db:
         postgres.initialize(db)
         execution.initialize(db)

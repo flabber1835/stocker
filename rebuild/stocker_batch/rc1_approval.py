@@ -31,7 +31,7 @@ def approve(db, client, planning_dsn, close: date, account, digest: str):
     selected = rc1_preview.supervised(reviewed, close)
     saved, day = selected.saved, account.session
     key = saved["request_id"]
-    with disputes.approval_lock(db, db):
+    with check.planning_guard(planning_dsn, day), disputes.approval_lock(db, db):
         db.execute("SET LOCAL synchronous_commit = on")
         bound = _journal(db, client.account_id)
         if disputes.paper_held(db, db, day):

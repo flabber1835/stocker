@@ -1,6 +1,7 @@
 """Compare non-dispatchable RC1 account legs with optional read-only PAPER evidence."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal, localcontext
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import psycopg
 
+from . import disputes
 from . import alpaca_paper, execution, paper_orders, postgres, rc1_collect, rc1_preview, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
@@ -55,6 +57,26 @@ def verify_assets(client, account):
             raise PaperReadBlocked("RC1_ASSET_DISCREPANCY")
 
 
+def _planning_connection(dsn):
+    return psycopg.connect(dsn, connect_timeout=5)
+
+
+@contextmanager
+def planning_guard(dsn, session):
+    if not dsn:
+        raise PaperReadBlocked("RC1_PLANNING_DSN_REQUIRED")
+    with _planning_connection(dsn) as db:
+        db.read_only = True
+        db.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+        if disputes.paper_database(db):
+            raise PaperReadBlocked("SENTINEL_OFFLINE_REQUIRED")
+        # A writer may have committed while this statement waited. Read in the next statement.
+        db.execute("SELECT pg_advisory_xact_lock_shared(%s, %s)", disputes.REVIEW_LOCK)
+        if disputes.held(db, session):
+            raise PaperReadBlocked("PLAN_DISPUTED")
+        yield
+
+
 def _read(dsn, day, account):
     with psycopg.connect(dsn, connect_timeout=5) as db:
         db.read_only = True
@@ -62,6 +84,8 @@ def _read(dsn, day, account):
         if db.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL} OR EXISTS "
                       f"(SELECT 1 FROM {execution.PAPER_ACCOUNT})").fetchone()[0]:
             raise PaperReadBlocked("SENTINEL_OFFLINE_REQUIRED")
+        if disputes.held(db, account.session):
+            raise PaperReadBlocked("PLAN_DISPUTED")
         panel = rc1_collect.latest(db)
         if not panel or panel[0] != day:
             raise PaperReadBlocked("RC1_PANEL_NOT_CURRENT")

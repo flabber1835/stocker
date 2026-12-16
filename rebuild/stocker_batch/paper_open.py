@@ -1,5 +1,6 @@
 """Approve and execute one full exit from a committed plan on PAPER."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, DecimalException, localcontext
@@ -185,7 +186,7 @@ def cash_after_buy(limit: Decimal | None, result: dict) -> Decimal | None:
 
 def execute_approved(connection, client: PaperClient, coordinator, session: date, selected: QualificationPlan,
                      approval_id: str, *, resume_after: str | None = None, submission_deadline: float | None = None,
-                     recovery_symbol: str | None = None) -> dict:
+                     recovery_symbol: str | None = None, planning_dsn: str | None = None) -> dict:
     plan_id = selected.saved["request_id"]
     day = {"target_session": session.isoformat(), "plan_request_id": plan_id, "plan_approval_id": approval_id}
     exits, buys = selected.plan.exits, selected.plan.buys
@@ -199,8 +200,17 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     count = len(exits) + len(buys)
     if recovery_symbol is not None and recovery_symbol not in exits and recovery_symbol not in buys:
         return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
+    def guard():
+        if selected.saved.get("status") != "rc1_supervised":
+            return nullcontext()
+        if recovery_symbol is not None and submission_deadline == 0:
+            return nullcontext()
+        from .rc1_paper_check import planning_guard
+        return planning_guard(planning_dsn, session)
+
     if count == 0:
-        return record_no_trade(connection, coordinator, client, session, day, bind_account=selected.bind_account)
+        with guard():
+            return record_no_trade(connection, coordinator, client, session, day, bind_account=selected.bind_account)
 
     resume_symbol = None
     if resume_after is not None:
@@ -222,8 +232,9 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
                               bind_account=bind_account, claims=claims, submission_deadline=submission_deadline,
                               retain=Decimal(details.get(symbol, {}).get("retain", "0")),
                               asset_id=details.get(symbol, {}).get("asset_id"))
-        outcome = execute_exit(connection, client, session, exit_plan,
-                               resume_after=resume_after if resume_symbol == symbol else None)
+        with guard():
+            outcome = execute_exit(connection, client, session, exit_plan,
+                                   resume_after=resume_after if resume_symbol == symbol else None)
         if count == 1 or recovery_symbol is not None:
             return {**day, **outcome}
         results.append(outcome)
@@ -240,9 +251,10 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         intent = {**day, "security_id": symbol, "notional": decimal_text(notional), "client_order_id": exit_order_id(key)}
         if selected.rc1:
             intent.update(starting_shares=details[symbol]["starting_shares"], asset_id=details[symbol]["asset_id"])
-        outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
-                                      submission_deadline=submission_deadline, cash_limit=cash_limit,
-                                      new_position=symbol == selected.admission_candidate)
+        with guard():
+            outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
+                                          submission_deadline=submission_deadline, cash_limit=cash_limit,
+                                          new_position=symbol == selected.admission_candidate)
         if count == 1 or recovery_symbol is not None:
             return outcome
         results.append(outcome)
