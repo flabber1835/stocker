@@ -1,6 +1,6 @@
 """Shared preflight and order evidence for Alpaca PAPER."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import re
 from time import monotonic
@@ -13,7 +13,9 @@ from pydantic import AwareDatetime, BaseModel, Field, StrictBool
 
 from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
 from .execution import ACCOUNT_LOCK
-from .planning import decimal_text
+from .planning import closing_calendar, decimal_text
+
+OPENING_WINDOW = timedelta(minutes=15)
 
 CLOSE_BUFFER_SECONDS = 60
 MARKET_ZONE = ZoneInfo("America/New_York")
@@ -51,6 +53,7 @@ class Asset(BaseModel):
 
 
 class MarketOrder(PaperOrder):
+    asset_id: str | None = None
     type: Literal["market"]
     time_in_force: Literal["day"]
     filled_qty: FillDecimal
@@ -62,6 +65,8 @@ class MarketOrder(PaperOrder):
             self.id.int != 0
             and self.client_order_id == pending["client_order_id"]
             and self.symbol == pending["security_id"]
+            and ("asset_id" not in pending or "asset_id" not in self.model_fields_set
+                 or self.asset_id == pending["asset_id"])
             and self.side == side
             and self.filled_qty >= 0
             and ("broker_order_id" not in pending or pending["broker_order_id"] == str(self.id))
@@ -111,6 +116,15 @@ def check_market_and_asset(client: PaperClient, session: date, symbol: str, asse
     if not clock.is_open or clock.timestamp.astimezone(MARKET_ZONE).date() != session:
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
     deadline = clock_request_started + (clock.next_close - clock.timestamp).total_seconds() - CLOSE_BUFFER_SECONDS
+    if asset_id is not None:
+        calendar = closing_calendar(session)
+        if not calendar.is_session(session):
+            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+        opened = calendar.session_open(session).to_pydatetime()
+        if not opened <= clock.timestamp < opened + OPENING_WINDOW:
+            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+        remaining = (opened + OPENING_WINDOW - clock.timestamp).total_seconds()
+        deadline = min(deadline, clock_request_started + remaining)
     if past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
 
