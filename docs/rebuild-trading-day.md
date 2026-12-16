@@ -2166,6 +2166,28 @@ persistent user manager, durable storage, clock, restart and missed-run
 behavior on the proposed host before scheduling. Keep the existing PAPER
 timers off for RC1.
 
+### Scheduled RC1 retries and alerts
+
+The optional scheduler wraps the same simulation as `rc1-shadow-evening`.
+Keep the manual command available for supervised recovery. Start attempts
+from 16:16 until strictly before 17:00 New York time on the wake date.
+A late persistent wake cannot roll into another session. Skip non-sessions.
+The underlying exchange-close and SIP checks still apply. On December 16
+the independent review arrived locally at 16:19:37. Allow up to nine
+attempts five minutes apart, rechecking the wall clock before each attempt.
+The deadline limits starts. Never interrupt a publication to meet it.
+
+Retry only a missing dated review or a transient read failure for listings
+or market data. Reuse the same journal and frozen inputs. Never create the
+review, authorize an order, retry an uncertain opening, or treat an invalid
+review as absent. An unexpected result, invalid binding, clock reversal,
+exhausted window or failure to complete must surface as a nonzero exit.
+Report a fixed local alert with the date, attempt and a safe reason to
+standard error. Never print an exception, payload, credential, DSN or
+account identifier. Service supervision must also flag startup failures
+that occur before Python can report. Operators must investigate missed
+days and replay them explicitly in order.
+
 ### Late price history corrections
 
 Compare the economic dates returned in today's action capture with the
