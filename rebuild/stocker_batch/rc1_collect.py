@@ -10,7 +10,7 @@ from uuid import UUID
 import psycopg
 from pydantic import field_validator
 
-from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints, v3_open
+from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints, v3_open, v3_posting
 from .alpaca_data import MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .figi import Identity
@@ -264,8 +264,23 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
             prices, actions = captured
             if not previous or prices.sessions != (day,) or prices.equities.keys() != symbols | {BILL}:
                 raise _invalid()
+        terminal, leaders = {}, {}
+        if previous:
+            record = db.execute("""
+                SELECT leader_marks FROM stocker_rebuild.rc1_rehearsal
+                WHERE session=%s AND account=%s AND request_id=%s AND plan_digest=%s
+            """, (day, *bound[1:4])).fetchone()
+            terminal = (record[0] if record else None) or {}
+            required = plan["measurement_state"]["prices"]
+            leaders = {sid: value for sid, value in required.items()
+                       if sid not in plan["action_tickers"] and sid not in terminal}
         panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified,
-                                   opening=opening)
+                                   opening=opening, leaders=leaders)
+        if previous:
+            events = v3_posting.require_prepared(db, prior, plan)
+            _, signals = panel.closing_inputs(plan["action_tickers"], events, terminal=terminal)
+            if not required.keys() <= signals.prices.keys():
+                raise _invalid()
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
                  if q.raw_open and q.signal_open}
         state = Rolling(series=panel.series, spy=panel.spy, opens=opens,
