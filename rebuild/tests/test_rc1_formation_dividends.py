@@ -132,3 +132,85 @@ def test_subcent_mismatch_and_rounding_boundary_are_unproven(case):
     adjusted.update(h=D("65.38"), l=D("39.22"))
     with pytest.raises(PlanningRefused):
         div._scale(proof.raw[BEFORE], adjusted, data.stocks[key].bars[-2], None)
+
+
+@pytest.mark.parametrize("foreign", [True, False])
+def test_special_entitlement_once_and_only_offline(case, foreign):
+    data, key, row, proof = case
+    row.update(special=True, record_date=str(EX), declaration_date=str(BEFORE))
+    row["foreign"] = foreign
+    if not foreign:
+        data.domestic_special[EX, key] = data.foreign.pop((EX, key))
+    original = dict(row)
+    payment, = form._actions(data, EX, key)
+    assert payment.per_share == D(1) and payment.source == row["id"]
+    baseline = form.replay(panel(), CASH)
+    result = form.replay(data, CASH)
+    assert baseline["trail"][:-1] == result["trail"][:-1]
+    final = result["trail"][-1]
+    assert final["special"] == final["actions"] == 1 and final["foreign"] == int(foreign)
+    assert final["cash"] == baseline["trail"][-1]["cash"]
+    shares = next(h["shares"] for h in result["book"]["holdings"] if h["security_id"] == key)
+    assert D(final["nav"]) == D(baseline["trail"][-1]["nav"]) + D(shares)
+    assert row == original
+    listing = form.v3_feed.Listing(session=str(EX), asset_id=key, issuer_id="SID:" + key,
+                                    ticker=proof.ticker, cusip=row["cusip"])
+    with pytest.raises(PlanningRefused):
+        form.v3_feed._terms(key, "cash_dividends", row, EX, listing, UUID(row["id"]), None)
+
+
+@pytest.mark.parametrize("change", [
+    {"record_date": str(BEFORE)}, {"record_date": None}, {"payable_date": str(BEFORE)},
+    {"effective_date": str(BEFORE)}, {"declaration_date": "2026-12-16"},
+    {"foreign": 1}, {"special": 1}, {"due_bill_off_date": str(EX)}, {"sub_type": "mixed"},
+    {"currency": "EUR"}, {"rate": D("0.99")}, {"symbol": "DIFFERENT"},
+])
+def test_special_cannot_skip_terms_or_price_checks(case, change):
+    data, key, row, _ = case
+    row.update(special=True, record_date=str(EX))
+    row.update(change)
+    with pytest.raises(PlanningRefused):
+        form._actions(data, EX, key)
+
+
+@pytest.mark.parametrize("issue", ["collision", "second", "unconfirmed", "no_prices", "wrong_scope"])
+def test_special_requires_separate_matching_evidence(case, issue):
+    data, key, row, proof = case
+    row.update(special=True, record_date=str(EX))
+    if issue == "collision":
+        data.boundaries[proof.ticker] = (form.rc1_history.Boundary(EX, 2.),)
+    elif issue == "second":
+        data.events[EX, key].append(("cash_dividends", dict(row, id=str(UUID(int=2))), True))
+        with pytest.raises(PlanningRefused):
+            div.review(data, EX, key)
+    elif issue == "unconfirmed":
+        data.events[EX, key] = [("cash_dividends", row, False)]
+    elif issue == "no_prices":
+        del proof.adjusted[BEFORE]
+    else:
+        row["foreign"] = False
+    with pytest.raises(PlanningRefused):
+        form._actions(data, EX, key)
+
+
+def test_domestic_capture_is_independent_and_old_receipt_cannot_substitute(case, tmp_path, monkeypatch):
+    data, key, row, proof = case
+    row.update(special=True, record_date=str(EX))
+    row["foreign"] = False
+    market = Mock()
+    monkeypatch.setattr(div.inputs, "Bars", lambda *args: market)
+    market.reader.digest.hexdigest.return_value = "a" * 64
+    market.historical_rows.side_effect = [{proof.ticker: proof.raw}, {proof.ticker: proof.adjusted}] * 3
+    args = (tmp_path, DAYS, object(), data.stocks, data.events)
+    (tmp_path / "dividend-proof").write_text("b" * 64)
+    assert not div.capture(*args, None, domestic_special=True)
+    assert not div.capture(*args, None)
+    market.historical_rows.assert_not_called()
+    assert not (tmp_path / "special-proof").exists()
+    fresh = div.capture(*args, object(), domestic_special=True)
+    assert fresh == {(EX, key): proof} and (tmp_path / "special-proof").read_text() == "a" * 64
+    assert (tmp_path / "dividend-proof").read_text() == "b" * 64
+    assert div.capture(*args, None, domestic_special=True) == fresh
+    market.reader.digest.hexdigest.return_value = "c" * 64
+    with pytest.raises(PlanningRefused):
+        div.capture(*args, None, domestic_special=True)

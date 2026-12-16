@@ -34,6 +34,7 @@ class Panel:
     boundaries: dict
     events: dict
     foreign: dict = field(default_factory=dict)
+    domestic_special: dict = field(default_factory=dict)
 
     def histories(self, end):
         session = self.days[end]
@@ -89,7 +90,8 @@ def panel(root, day, universe, source=None, client=None):
     if len(stocks) != len(verified):
         raise inputs.invalid()
     foreign = dividends.capture(root, days, close, stocks, events, source)
-    return Panel(days, {k: float(v) for k, v in spy.items()}, stocks, boundaries, events, foreign)
+    special = dividends.capture(root, days, close, stocks, events, source, domestic_special=True)
+    return Panel(days, {k: float(v) for k, v in spy.items()}, stocks, boundaries, events, foreign, special)
 
 
 def _actions(panel, session, key):
@@ -99,7 +101,7 @@ def _actions(panel, session, key):
         if not matched or kind in seen:
             raise PlanningRefused("RC1_FORMATION_ACTION_UNRESOLVED", "Review dated action identity and terms")
         seen.add(kind)
-        if kind == "cash_dividends" and row.get("foreign") is True:
+        if kind == "cash_dividends" and (row.get("foreign") is True or row.get("special") is True):
             result.append(dividends.review(panel, session, key))
             continue
         stock = panel.stocks[key]
@@ -163,6 +165,9 @@ def replay(panel, cash):
                           holdings=len(prior.holdings), entries=len(prior.entries),
                           buys=len(current.bought), sales=len(current.sold), actions=len(market.events),
                           foreign=sum((session, event.security_id) in panel.foreign for event in market.events),
+                          special=sum(row.get("special") is True for event in market.events
+                                      for kind, row, _ in panel.events[session, event.security_id]
+                                      if kind == "cash_dividends"),
                           observation=observation.model_dump(mode="json"),
                           book=sha256(prior.model_dump_json().encode()).hexdigest(),
                           owned=checkpoint.owned_cap, recovering=checkpoint.recovering,
@@ -171,6 +176,6 @@ def replay(panel, cash):
         raise PlanningRefused("RC1_FORMATION_EMPTY", "Require simulated ownership before the decision")
     final = asdict(checkpoint)
     final["session"] = str(checkpoint.session)
-    return dict(version="rc1-formation-1", capital=decimal_text(cash), trail=trail,
+    return dict(version="rc1-formation-2", capital=decimal_text(cash), trail=trail,
                 book=prior.model_dump(mode="json"), controller=final,
                 measurements=state.model_dump(mode="json"))
