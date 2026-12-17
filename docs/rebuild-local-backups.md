@@ -63,6 +63,21 @@ generation remains verified. The alert does not change the saved format.
 The [repair job](rebuild-collection.md) restores any retained receipt
 byte for byte, including a capture that preceded publication.
 
+For the latest close with an automatic review, also check whether the
+dated review needed to continue tomorrow is available. On both the source
+and the isolated copy, compare the review with the exact opening evidence
+and the receipt pinned in the journal. Use the existing completed-close
+relocation rules. Never rewrite an opening pin for a different host.
+A conflicting review blocks publication. If the file disappeared before
+its first backup, preserve the verified data and report the missing review
+date with `status=attention` and `backup_verified=true` on backup, drill
+and restore. A completed restore then also reports `restored_stopped=true`.
+Recover the original evidence before relying on automatic continuation.
+Keep exceptional leader evidence intact and flag that a moved copy needs
+operator review. A manual settlement remains subject to its own rules.
+Existing retention checks still reject loss of any previously saved file.
+File-only verification checks integrity and makes no continuation claim.
+
 A backup can preserve one interrupted opening immediately following the last
 publication, through the due date. Check its original directory-bound review,
 plan, account and original observations on the source. A shutdown can
@@ -125,6 +140,15 @@ The existing host staging procedure renders four additional pairs of user units.
 | `stocker-rc1-backup.timer` | 17:05 | Save locally, run an isolated restore and rotate verified dates |
 | `stocker-rc1-repair.timer` | 17:40 to 23:40 hourly on weekdays, plus 12:15 daily | Retry missing collection, then run offline replay and local backup |
 
+Replay and backup run once per activation under their existing 90-minute
+service limits. Allow one in-process retry after 120 seconds only for
+local lock contention reported within the first two minutes, with the
+same due session and a forward-moving clock. A verified backup with
+missing evidence, a stale close, or another failed check alerts immediately.
+Disable automatic service restarts so a long failure cannot outlive the
+retry budget. Later timer activations are independent. Manual commands
+make a single attempt.
+
 Keep the ordinary close, replay and backup deadlines unchanged. The extra
 timer is opt-in. It makes one bounded recovery pass per wake and never holds
 the ordinary retry loop open. It skips a verified current collection and
@@ -158,7 +182,7 @@ tool="$release/rebuild/deploy/recovery.py"
 
 Run assessment first. It reads only. Pending days still require the full model checks. Replay changes the simulation only. An unavailable day, unresolved review, conflicting receipt, unverified leader change or unfinished publication stops the model. Keep collecting later dates. Recheck after a qualified review or recovery of original files. A previous review bound to an unfinished opening on a different absolute path requires operator intervention. Do not rewrite a digest to bypass it.
 
-The backup prints its due date, last published session, capture status and manifest digest. A nonzero outcome with `backup_verified=true` means there is a usable saved state but a missing capture or stale publication needs attention. All other failures require checking private storage, the current journal and the original evidence. Allow at least one GiB of free space beyond estimated staging and drill needs. Retain the digest separately. Check for uncommitted work after an interrupted job. Never use a hidden temporary directory for restore.
+The backup prints its due date, last published session, capture status and manifest digest. A nonzero outcome with `backup_verified=true` means there is a usable saved state but a missing capture, missing review or stale publication needs attention. All other failures require checking private storage, the current journal and the original evidence. Allow at least one GiB of free space beyond estimated staging and drill needs. Retain the digest separately. Check for uncommitted work after an interrupted job. Never use a hidden temporary directory for restore.
 
 For verification and relocation take `day` and `digest` from that record. Use a short, private, absolute parent directory (up to 62 characters for drills) outside the source and release for the local drill and a new destination for the restore. The commands do not replace a running installation.
 

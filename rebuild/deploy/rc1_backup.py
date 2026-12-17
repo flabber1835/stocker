@@ -24,6 +24,48 @@ RESERVE = 1024**3
 GENERATION = re.compile(rf"({files.DAY})-([0-9a-f]{{64}})")
 
 
+class ReviewConflict(ValueError):
+    """The latest automatic review conflicts with its permanent opening record."""
+
+
+def _review_issue(db, root, session, inventory):
+    """An intact snapshot may still require human help for tomorrow's review."""
+    row = db.execute("""
+        SELECT r.account, r.plan_digest, r.leader_marks, r.leader_confirmation, a.evidence
+        FROM stocker_rebuild.rc1_rehearsal r JOIN stocker_sim.opening_actions a
+          ON (a.session, a.plan_request_id) = (r.session, r.request_id)
+        WHERE r.session=%s
+    """, (session,)).fetchone()
+    if not row:  # The seed has no opening.
+        return None
+    account, digest, leaders, confirmation, evidence = row
+    seal = rc1_daily.automatic_digest(evidence.get("distributions", {}).get("reference"))
+    if seal is None:  # Manual rehearsals can use reviews outside the daily collection.
+        return None
+    receipt = inventory.get(f"daily/{session}.json")
+    if receipt is None or receipt.sha256 != seal.hex():
+        raise ReviewConflict()
+    if f"reviews/{session}.json" not in inventory:
+        return "RC1_PUBLISHED_REVIEW_MISSING"
+    review, settlement = rc1_restart._review(root, session)
+    if not rc1_restart.matches_ordinary_review(review, settlement, account, digest, evidence):
+        raise ReviewConflict()
+    if leaders != {} or confirmation is not None:
+        return "RC1_RELOCATION_REVIEW_REQUIRED"
+    return None
+
+
+def _report(manifest, issue, *, restored=False):
+    report = manifest.result()
+    if restored:
+        report["status"] = "restored-stopped"
+    if issue:
+        report.update(status="attention", reason=issue, backup_verified=True, review_session=report["published"])
+        if restored:
+            report["restored_stopped"] = True
+    return report
+
+
 def _space(folder, needed):
     if shutil.disk_usage(folder).free < needed + RESERVE:
         raise OSError(errno.ENOSPC, "Insufficient local space for the isolated drill")
@@ -66,17 +108,20 @@ def _recheck(state, manifest):
             day = date.fromisoformat(path.stem)
             if day not in published:
                 rc1_daily.verify_day(db, root, day)
+        return _review_issue(db, root, session, manifest.captures)
 
 
 def _restore(binaries, source, revision, expected, destination):
     require(not os.path.lexists(destination) and destination.resolve() == destination
             and not destination.is_relative_to(source))
     manifest = files.verify(source, revision, expected)
+    issue = None
 
     def finalize():
+        nonlocal issue
         files.copy_inputs(source / "captures", destination / "captures", manifest.captures)
         with database._temporary(binaries, destination):
-            _recheck(destination, manifest)
+            issue = _recheck(destination, manifest)
         require(files.verify(source, revision, expected) == manifest)
         files.sync(destination)
 
@@ -85,7 +130,7 @@ def _restore(binaries, source, revision, expected, destination):
     require(not (destination / "data/postmaster.pid").exists())
     files.sync(destination)
     files.sync(destination.parent)
-    return manifest
+    return manifest, issue
 
 
 def restore(binaries: Path, source: Path, revision: str, expected: str, destination: Path):
@@ -96,7 +141,7 @@ def restore(binaries: Path, source: Path, revision: str, expected: str, destinat
     manifest = files.verify(source, revision, expected)
     require(source.name == f"{manifest.due}-{expected}")
     _space(destination.parent, 3 * sum(f.stat().st_size for f in source.rglob("*") if f.is_file()))
-    return _restore(binaries, source, revision, expected, destination).result() | {"status": "restored-stopped"}
+    return _report(*_restore(binaries, source, revision, expected, destination), restored=True)
 
 
 def _drill(binaries, source, revision, expected, parent):
@@ -114,7 +159,7 @@ def drill(binaries, source, revision, expected, parent):
     shadow_host.private(parent, files.DIRECTORY)
     require(source.name == f"{files.verify(source, revision, expected).due}-{expected}")
     _space(parent, 3 * sum(f.stat().st_size for f in source.rglob("*") if f.is_file()))
-    return _drill(binaries, source, revision, expected, parent).result()
+    return _report(*_drill(binaries, source, revision, expected, parent))
 
 
 def _headers(folder):
@@ -228,7 +273,8 @@ def _prepare(binaries, state, revision, due, work, dsn):
     root = state / "captures"
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
         rc1_rehearsal.lock_rehearsal(db)
-        require(db.execute("SELECT pg_try_advisory_lock(%s)", (figi_cache.LOCK,)).fetchone()[0])
+        if not db.execute("SELECT pg_try_advisory_lock(%s)", (figi_cache.LOCK,)).fetchone()[0]:
+            raise database.SnapshotBusy("RC1 inventory busy")
         size, = db.execute("SELECT pg_database_size(current_database())").fetchone()
         # Each private role has CONNECT only for its own database.
         with database._local(state, "paper", reading=True) as paper:
@@ -236,6 +282,7 @@ def _prepare(binaries, state, revision, due, work, dsn):
         session, = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()
         require(session and session <= due)
         inventory = files.captures(root, sealed=False)
+        issue = _review_issue(db, root, session, inventory)
         evidence = sum(row.size for row in inventory.values())
         _space(work, 3 * size + 2 * evidence)
         _space(state.parent, 2 * size + evidence)
@@ -251,7 +298,7 @@ def _prepare(binaries, state, revision, due, work, dsn):
         _preserve_reviews(db, root, work, account, session, inventory)
     manifest = files.Manifest(revision=revision, due=due, database=database.Snapshot.model_validate(snapshot),
                               publication=publication, captures=inventory)
-    return manifest, [str(day) for day in pins if f"daily/{day}.json" not in inventory]
+    return manifest, [str(day) for day in pins if f"daily/{day}.json" not in inventory], issue
 
 
 def backup(binaries: Path, state: Path, revision: str, due: date):
@@ -264,7 +311,7 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
     with _exclusive(state) as folder:
         work = Path(tempfile.mkdtemp(dir=folder, prefix=".pending-"))
         try:
-            manifest, missing = _prepare(binaries, state, revision, due, work, dsn)
+            manifest, missing, issue = _prepare(binaries, state, revision, due, work, dsn)
             digest = files.seal(work, manifest)
             complete = folder / f"{due}-{digest}"
             if os.path.lexists(complete):
@@ -272,9 +319,9 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
                 _prune(folder, manifest)
             else:
                 _space(state.parent, 3 * sum(f.stat().st_size for f in work.rglob("*") if f.is_file()))
-                require(_drill(binaries, work, revision, digest, state.parent) == manifest)
+                require(_drill(binaries, work, revision, digest, state.parent) == (manifest, issue))
                 _prune(folder, manifest, staged=work)
-            report = manifest.result()
+            report = _report(manifest, issue)
             if missing:
                 report["missing_receipts"] = missing
             return report

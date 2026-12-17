@@ -7,7 +7,7 @@ from uuid import UUID
 
 from . import figi, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_evidence
 from . import rc1_formation_dividends as dividends
-from . import rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
+from . import rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed
 from .alpaca_data import MarketData, action_window
 from .alpaca_paper import PAPER_ORIGIN
 from .planning import PlanningRefused, closing_calendar
@@ -164,11 +164,8 @@ def _inputs(db, root, previous, day, now):
     if row[4] != pin:
         # A completed close can move to another directory. Compare the full
         # ordinary review with its journal, never an unfinished opening.
-        if settlement != rc1_rehearsal.Settlement() or row[7] != {} or row[8] is not None:
-            raise _required()
-        request = v3_posting._request(str(row[5]), row[6], prior.listings, (), movements=(), reviews=(),
-                                      renames=(), split_changes=(), distributions=prior)
-        if not v3_posting._matches(row[9], request):
+        if (row[7] != {} or row[8] is not None
+                or not rc1_restart.matches_ordinary_review(prior, settlement, row[5], row[6], row[9])):
             raise _required()
     plan = v3_cycle.approved(db, day, *row[:2])
     if plan.get("action_parent") != row[3]:
