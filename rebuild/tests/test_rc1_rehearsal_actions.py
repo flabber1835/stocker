@@ -176,6 +176,33 @@ def test_claim_and_term_cannot_disagree_with_original_distribution_review(rehear
     assert restart(r)["reason"] == "RC1_RESTART_CONFLICT"
 
 
+def test_untyped_historical_dividend_is_still_exact_only(rehearsal):
+    r = rehearsal
+    r.next()
+    sid, item = next(iter(r.directory.items()))
+    payable = "2026-12-11"
+    r.actions = {"cash_dividends": [dict(CASH, symbol=item["ticker"], cusip=item["cusip"], rate=D("0.4395"),
+                                         ex_date=str(r.day), process_date=payable, payable_date=payable)]}
+    r.review["ordinary"][sid] = dict(per_share="0.4395", payable=payable)
+    r.close()
+    r.db.execute("""UPDATE stocker_sim.opening_actions
+                    SET evidence=evidence #- '{terms,0,acquisition}' WHERE session=%s""", (r.day,))
+    amount, = r.db.execute("UPDATE stocker_sim.claims SET ordinary_dividend=false RETURNING amount").fetchone()
+    assert amount != D("6.87") and restart(r)["status"] == "ready"
+    r.next()
+    posting = dict(account=str(r.account), session=payable, action_id=ID, activity_id="exact", security_id=sid,
+                   amount=str(amount), balance=str(amount), status="posted")
+    r.review["settlement"] = {"postings": [posting]}
+    r.close()
+    assert restart(r)["status"] == "ready" and r.cash() == amount
+    r.db.execute("""UPDATE stocker_sim.opening_actions
+                    SET evidence=jsonb_set(evidence, '{postings,0}', %s::jsonb) WHERE session=%s""",
+                 (json.dumps(dict(posting, amount="6.87", balance="6.87")), r.day))
+    r.db.execute("UPDATE stocker_sim.cash SET balance=6.87")
+    with pytest.raises(PlanningRefused):
+        rc1_project.project(r.db, r.day, r.account)
+
+
 def test_claim_replay_preserves_unpaid_terms_and_prevents_double_payment(rehearsal):
     r = rehearsal
     r.next()

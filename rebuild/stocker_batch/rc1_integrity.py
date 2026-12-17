@@ -40,6 +40,8 @@ class _Claims:
         self.registered = dict(db.execute("SELECT action_id, plan_request_id FROM stocker_sim.action_ids"))
         self.expected: dict[UUID, _Claim] = {}
         self.paid: set[str] = set()
+        self.exact_only = {row[0] for row in db.execute(
+            "SELECT action_id FROM stocker_sim.claims WHERE NOT ordinary_dividend")}
 
     def opening(self, day, key, evidence, events, positions, *, scheduled):
         for rename in evidence.get("renames", []):
@@ -77,6 +79,10 @@ class _Claims:
                 _, residual = v3_posting._consideration(event, Fraction(shares))
                 amount += residual
             if amount:
+                # Old untyped claims predate the acquisition field. They may
+                # settle at the exact gross amount only, never a rounded cent.
+                if term.action in self.exact_only and "acquisition" not in term.model_fields_set:
+                    ordinary = False
                 self.expected[term.action] = _Claim(event.security_id, amount, term.payable, ordinary)
 
     def settle(self, posting):
