@@ -54,11 +54,11 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
     if any(position.side == "short" or position.shares < 0 for position in positions):
         raise PaperReadBlocked("PAPER_SHORT_POSITION")
     if starting is not None:
-        if asset_id and any(p.symbol == symbol and str(p.asset_id) != asset_id for p in positions):
-            raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
         existing = [p.shares for p in positions if p.symbol == symbol]
         if len(existing) > 1 or (existing[0] if existing else Decimal(0)) != Decimal(starting):
             raise PaperReadBlocked("PAPER_STARTING_BALANCE_MISMATCH")
+        if asset_id and any(p.symbol == symbol and str(p.asset_id) != asset_id for p in positions):
+            raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
     if new_position and any(position.symbol == symbol and position.shares > 0 for position in positions):
         raise PaperReadBlocked("PAPER_ADMISSION_POSITION_EXISTS")
     if client.open_orders():

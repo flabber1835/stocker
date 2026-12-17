@@ -144,6 +144,6 @@ def observe_paper() -> dict:
 
     return {
         "status": "observed", "cash_usd": str(account.cash),
-        "positions": [position.model_dump(mode="json") for position in positions],
+        "positions": [position.model_dump(mode="json", exclude={"asset_id"}) for position in positions],
         "open_orders": [order.model_dump(mode="json") for order in orders],
     }
