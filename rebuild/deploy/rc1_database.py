@@ -169,7 +169,14 @@ def _disputes(db, next_sequence):
 
 
 def _journal(db, name, folder=None, *, check_space=None):
+    # Only the installed identity definition can be recreated from last_value and is_called.
+    maximum = 2**63 - 1
+    _require(db.execute(f"""
+        SELECT seqtypid = 'bigint'::regtype, seqstart, seqincrement, seqmin, seqmax, seqcache, seqcycle
+        FROM pg_catalog.pg_sequence WHERE seqrelid = '{SEQUENCE}'::regclass
+    """).fetchone() == (True, 1, 1, 1, maximum, 1, False))
     last, called = db.execute(f"SELECT last_value, is_called FROM {SEQUENCE}").fetchone()
+    _require(last + int(called) <= maximum)
     if name == "paper":
         _require((last, called) == (1, False))
         for key in TABLES[name]:
