@@ -23,6 +23,7 @@ DIAGNOSTICS = RETRY | {
     "PAPER_ACCOUNT_MISMATCH", "PAPER_ACCESS_DENIED", "ALPACA_DATA_ACCESS_DENIED",
     "ALPACA_DATA_BINDING_MISSING", "RC1_REHEARSAL_INVALID", "RC1_OPENING_UNRESOLVED",
     "RC1_DISTRIBUTION_DISCREPANCY", "RC1_SHADOW_CONFIGURATION_INVALID",
+    "RC1_FIGI_ACCESS_DENIED", "RC1_FIGI_RESPONSE_INVALID",
     "RC1_INVENTORY_INVALID", "RC1_NO_ELIGIBLE_LISTINGS", "RC1_FIGI_DATE_INVALID",
     "ALPACA_CLOSE_NOT_READY", "RC1_CLOCK_INVALID",
 }
@@ -47,12 +48,13 @@ def _configured(env):
             and not env.get("STOCKER_PAPER_DSN") and not env.get("STOCKER_PAPER_COORDINATOR_DSN"))
 
 
-def supervise(env, *, clock=_clock, wait=sleep):
+def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False):
     day = None
     attempt = 0
 
     def event(status, reason=None):
-        print(json.dumps(dict(job="rc1-shadow", session=str(day), attempt=attempt,
+        print(json.dumps(dict(job="rc1-inventory" if inventory_only else "rc1-shadow",
+                              session=str(day), attempt=attempt,
                               status=status, reason=reason)), flush=True,
               file=sys.stderr if status == "alert" else sys.stdout)
         return int(status == "alert")
@@ -69,6 +71,8 @@ def supervise(env, *, clock=_clock, wait=sleep):
             return event("alert", "RC1_SHADOW_CONFIGURATION_INVALID")
         start = datetime.combine(day, time(16, 16), MARKET_ZONE)
         deadline = datetime.combine(day, time(17), MARKET_ZONE)
+        if inventory_only:
+            start, deadline = datetime.combine(day, time(12, 30), MARKET_ZONE), start
         sealed = False
         dsn = env["STOCKER_PLANNING_DSN"]
         while start <= now < deadline:
@@ -86,6 +90,8 @@ def supervise(env, *, clock=_clock, wait=sleep):
                     if inventory.get("status") != "blocked":
                         return event("alert", "RC1_INVENTORY_INVALID")
                     result = dict(inventory, session=day.isoformat())
+            if sealed and inventory_only:
+                return event("classified")
             if sealed:
                 result = rc1_rehearsal.evening(dsn, env, now=now)
             if result.get("session") != day.isoformat():

@@ -6,6 +6,7 @@ import re
 import time
 from http.client import HTTPException
 from typing import Literal
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 from uuid import UUID
 
@@ -70,25 +71,29 @@ def unavailable():
     return PlanningRefused("RC1_FIGI_UNAVAILABLE", "Retry the incomplete OpenFIGI batch")
 
 
+def invalid_response():
+    return PlanningRefused("RC1_FIGI_RESPONSE_INVALID", "Review the OpenFIGI batch response")
+
+
 def _identifier(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[A-Z0-9]{12}", value) is not None
 
 
 def decide(asset: Identity, result: dict) -> Decision:
     if not isinstance(result, dict) or "error" in result:
-        raise unavailable()
+        raise invalid_response()
     rows = result.get("data")
     unresolved = Decision(status="unresolved")
     if "warning" in result:
         if rows is not None or not isinstance(result["warning"], str) or not result["warning"].strip():
-            raise unavailable()
+            raise invalid_response()
         return unresolved
     if not isinstance(rows, list) or not rows:
-        raise unavailable()
+        raise invalid_response()
     unique = set()
     for row in rows:
         if not isinstance(row, dict):
-            raise unavailable()
+            raise invalid_response()
         key = tuple(row.get(field) for field in ("compositeFIGI", "shareClassFIGI", "securityType", "securityType2"))
         composite, share, kind, broad = key
         warrant = (kind, broad) == ("Equity WRT", "Warrant")
@@ -129,10 +134,18 @@ class Mapper:
             with self._http.open(request, timeout=20) as response:
                 body = response.read(4_000_001)
             if len(body) > 4_000_000:
-                raise unavailable()
+                raise invalid_response()
             rows = json.loads(body, object_pairs_hook=unique_keys)
-        except (OSError, HTTPException, ValueError, RecursionError):
+        except HTTPError as err:
+            if err.code in (401, 403):
+                raise PlanningRefused("RC1_FIGI_ACCESS_DENIED", "Check OpenFIGI batch access") from None
+            if err.code in (408, 429) or 500 <= err.code < 600:
+                raise unavailable() from None
+            raise invalid_response() from None
+        except (OSError, HTTPException):
             raise unavailable() from None
+        except (ValueError, RecursionError):
+            raise invalid_response() from None
         if not isinstance(rows, list) or len(rows) != len(batch):
-            raise unavailable()
+            raise invalid_response()
         return tuple(decide(asset, row) for asset, row in zip(batch, rows, strict=True))

@@ -76,7 +76,7 @@ def stage(release, state, revision, destination):
     _, pin = inspect(release, state, revision)
     templates = release / "rebuild/deploy/rc1-shadow"
     destination.mkdir(mode=0o700, exist_ok=False)
-    for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer"):
+    for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service", "inventory.timer"):
         name = "stocker-rc1-" + unit
         text = (templates / name).read_text()
         for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
@@ -87,7 +87,7 @@ def stage(release, state, revision, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("stage", "check", "run"))
+    parser.add_argument("command", choices=("stage", "check", "run", "inventory"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
@@ -109,6 +109,8 @@ def main():
     sys.path.insert(0, str(RELEASE / "rebuild"))
     from stocker_batch.rc1_schedule import supervise
 
+    if args.command == "inventory":
+        return supervise(os.environ, inventory_only=True)
     return supervise(os.environ)
 
 
