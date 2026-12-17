@@ -7,10 +7,64 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from deploy import rc1_database as portable, rc1_retention
+from deploy import rc1_backup as local, rc1_database as portable, rc1_files as files, rc1_retention
 from stocker_batch import execution, simulator
+from test_rc1_backup import FIRST, REV, meta
 from test_rc1_database import build, seed
 from test_rc1_restart import counts, recover, sealed as sealed
+
+
+def test_rotation_preserves_disputes_rejections_and_sequence(disposable_database, tmp_path):
+    with psycopg.connect(disposable_database) as db:
+        build(db, "planning")
+        seed(db, str(UUID(int=1)))
+        db.execute("INSERT INTO stocker_rebuild.alpaca_rejected_captures VALUES ('bad','plan','{}')")
+
+        def candidate(label):
+            folder = tmp_path / label
+            folder.mkdir(mode=0o700)
+            manifest = meta(folder, FIRST)
+            for path in (folder / "database").glob("planning.*"):
+                path.unlink()
+            manifest.database.journals["planning"] = portable._journal(db, "planning", folder / "database")
+            digest = files.seal(folder, manifest)
+            return folder, files.verify(folder, REV, digest)
+
+        work, original = candidate("first")
+        digest = original.result()["sha256"]
+        prior = tmp_path / f"{FIRST}-{digest}"
+        work.rename(prior)
+        for label, change in (
+            ("deleted", "DELETE FROM stocker_rebuild.plan_disputes"),
+            ("conflict", "UPDATE stocker_rebuild.plan_disputes SET conflict_request_id='new'"),
+            ("blank", """UPDATE stocker_rebuild.plan_disputes
+                        SET reviewed_at=now(), decision='retire', evidence=chr(160)"""),
+            ("partial", "UPDATE stocker_rebuild.plan_disputes SET reviewed_at=now()"),
+            ("incoming", """UPDATE stocker_rebuild.plan_disputes SET incoming='{"other":1}'"""),
+            ("close", "UPDATE stocker_rebuild.close_runs SET result='{}'"),
+            ("lost", "DELETE FROM stocker_rebuild.alpaca_rejected_captures"),
+            ("reused", "SELECT setval('stocker_rebuild.plan_disputes_sequence_seq',2,false)"),
+            ("rollback", "SELECT setval('stocker_rebuild.plan_disputes_sequence_seq',1,true)"),
+        ):
+            with db.transaction(force_rollback=True):
+                db.execute(change)
+                staged, current = candidate(label)
+                with pytest.raises(ValueError):
+                    local._prune(tmp_path, current, staged=staged)
+                assert files.verify(prior, REV, digest) == original
+            db.execute("SELECT setval('stocker_rebuild.plan_disputes_sequence_seq',2,true)")
+
+        db.execute("""UPDATE stocker_rebuild.plan_disputes
+                      SET reviewed_at=now(), decision='retire', evidence='reviewed'""")
+        staged, reviewed = candidate("reviewed")
+        local._prune(tmp_path, reviewed, staged=staged)
+        assert not prior.exists()
+        retained = tmp_path / f"{FIRST}-{reviewed.result()['sha256']}"
+        db.execute("UPDATE stocker_rebuild.plan_disputes SET evidence='changed'")
+        staged, changed = candidate("changed")
+        with pytest.raises(ValueError):
+            local._prune(tmp_path, changed, staged=staged)
+        assert files.verify(retained, REV, reviewed.result()["sha256"]) == reviewed
 
 
 def test_pending_and_settled_rows_survive_larger_exports(disposable_database, tmp_path):

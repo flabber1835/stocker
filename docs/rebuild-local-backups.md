@@ -38,6 +38,13 @@ dates. Other conflicts continue to block verification.
 
 ## Contents and guarantees
 
+Before replacing or pruning a verified generation, preserve every prior close
+(including refusals), rejected capture and dispute with its original incoming
+evidence. A pending dispute may acquire a single complete review with a time,
+decision and nonblank evidence. Once recorded, those fields are immutable.
+The dispute sequence must never move backwards, including across skipped values.
+Compare the planning journal even when the publication date is unchanged.
+
 Use a private unencrypted directory under the RC1 state, with mode 0700 directories and 0600 files. Use a separate immutable directory per distinct snapshot. Bind the manifest to the release, simulated identity, exact journal exports, publication, and every retained capture, daily receipt and dated review by size and SHA-256. Exclude system settings, credential files, raw PostgreSQL directories, sockets, logs and dashboard output. Reject links, unexpected content, incomplete exports and changes during capture. Preserve population history, unresolved decisions and original inputs even when a price can be downloaded again.
 
 One older RC1 schema is supported for input. The unused approval table may lack both later review columns. Require that exact table shape and a fully empty PAPER journal before exporting an empty stream. Restore the current schema. Never add the columns to the source cluster or manufacture a review.
