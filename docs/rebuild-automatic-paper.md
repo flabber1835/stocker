@@ -28,3 +28,40 @@ date is a no-op. After interruption, retain the durable intent and use supervise
 lookup and reconciliation for any uncertain result. Never infer failure from a
 timeout or generate a replacement order. This code confers no authority on a
 backup, a restored database, a reboot or a fresh installation.
+
+## Separate opt-in on a qualified Dell
+
+The user timer for this job is separate from the ordinary shadow stage. The
+command `python -IB rebuild/deploy/paper_host.py stage REVISION STATE NEW_DIRECTORY`
+only renders the opening service and timer into a new private directory. It
+creates no policy, grants no authority and starts nothing. The existing RC1 DB
+and failure alert units must be available. The service uses the deployed venv,
+the same cluster pin as the shadow, the dedicated local paper journal as its
+coordinator and the dedicated PAPER market binding. No general broker URL,
+session, input file or order can be supplied to the service.
+
+Keep the timer absent until the supervised pilot, statement comparison and host
+qualification succeed and the owner explicitly authorizes automation. Follow
+the [trading-day contract](rebuild-trading-day.md), including its economic
+equivalence check for the 55% versus 100% exposure difference. Check
+the first completed minute of real-time SIP is available for a resize. Without
+that entitlement an affected opening stops. Separately verify the account,
+BIL identity, shadow identity, release and host pin. A private, single-link
+0600 regular file `STATE/paper-automation.json` must contain exactly these
+fields with no duplicate keys.
+
+| Field | Required value |
+| --- | --- |
+| mode | Literal `RC1_PAPER_CONTINUATION_V1` |
+| revision, pin | Release commit and private host digest from this stage |
+| paper, shadow, bill | Canonical nonzero UUID strings for the dedicated account, shadow and BIL |
+| first, last | Inclusive New York dates in YYYY-MM-DD format |
+
+The 09:32 New York timer has no catch-up or automatic restart. Holidays are
+idle. An expired or absent policy, wrong host, changed settings, unsafe database durability, missed window
+or unresolved predecessor stops the session and triggers the existing failure
+alert. Check the journal and use [supervised recovery](rebuild-paper-check.md)
+after any interruption. To withdraw authority remove the private policy and
+disable the dedicated timer. A withdrawal while dispatch is pending can leave
+an UNKNOWN claim. Keep this file out of every backup. Re-provisioning requires
+a fresh pin, new authorization and a supervised restart.

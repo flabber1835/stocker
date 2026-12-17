@@ -1,0 +1,11 @@
+[Unit]
+Description=One RC1 PAPER opening attempt
+OnFailure=stocker-rc1-alert.service
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:32:00 America/New_York
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

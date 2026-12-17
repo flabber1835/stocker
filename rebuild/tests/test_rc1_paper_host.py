@@ -1,0 +1,132 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from unittest.mock import Mock, patch
+from uuid import UUID
+
+import pytest
+
+from deploy import paper_host as host, provision, shadow_host
+from stocker_batch import paper_morning, paper_orders
+from test_rc1_auto_open import NOW, TODAY
+from test_shadow_host import SHA, bundle, command
+
+OWNER = UUID(int=23)
+ACCOUNT = UUID(int=90)
+PIN = "b" * 64
+
+
+def authority(state, *, pin=PIN, owner=str(OWNER)):
+    data = dict(mode="RC1_PAPER_CONTINUATION_V1", revision=SHA, pin=pin, shadow=owner,
+                paper=str(ACCOUNT), bill=str(UUID(int=77)), first=str(TODAY), last=str(TODAY))
+    path = state / "paper-automation.json"
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+    return path, data
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "extra", "pin", "shadow", "revision", "mode", "owner",
+                                   "permissions", "symlink", "linked", "expired", "credentials", "journal"])
+def test_disabled_before_any_session(monkeypatch, tmp_path, fault):
+    shadow = {"STOCKER_RC1_SHADOW_ACCOUNT": str(OWNER), "STOCKER_PLANNING_DSN": "planning"}
+    monkeypatch.setattr(shadow_host, "inspect", lambda *a: (shadow, PIN))
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: NOW)
+    start = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(paper_orders, "run_paper_session", start)
+    path, data = authority(tmp_path)
+    if fault in {"pin", "shadow", "revision", "mode", "extra"}:
+        path.write_text(json.dumps(data | {fault: "wrong"}))
+    if fault == "owner":
+        path.write_text(json.dumps(data | {"paper": data["shadow"]}))
+    if fault == "missing":
+        path.unlink()
+    if fault == "duplicate":
+        path.write_text('{"pin":"' + PIN + '",' + path.read_text()[1:])
+    if fault == "permissions":
+        path.chmod(0o644)
+    if fault in {"linked", "symlink"}:
+        other = path.rename(tmp_path / "other")
+        (path.symlink_to if fault == "symlink" else path.hardlink_to)(other)
+    if fault == "expired":
+        path.write_text(json.dumps(data | {"first": "2026-12-01", "last": "2026-12-09"}))
+    if fault not in {"credentials", "journal"}:
+        fake = {"STOCKER_ALPACA_PAPER_ACCOUNT_ID": str(ACCOUNT)}
+        monkeypatch.setattr(host, "_settings", lambda *_: ("paper", fake))
+    else:
+        create_bindings(tmp_path, fault)
+    with patch.dict(os.environ, {"STOCKER_PAPER_DSN": "another"}):
+        result = host.run(tmp_path, tmp_path, SHA, PIN)
+    assert result["status"] == "blocked"
+    start.assert_not_called()
+
+
+def create_bindings(state, fault=None):
+    dsn = f"postgresql://rc1_paper@/paper?host={state}/socket"
+    market = dict.fromkeys(shadow_host.BINDINGS, "synthetic")
+    market["STOCKER_ALPACA_PAPER_ACCOUNT_ID"] = str(ACCOUNT if fault != "credentials" else OWNER)
+    paper = dict(STOCKER_PAPER_DSN=dsn, STOCKER_PAPER_COORDINATOR_DSN="other" if fault == "journal" else dsn)
+    for name, fields in [("market", market), ("paper", paper)]:
+        path = state / (name + ".env")
+        path.write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
+        path.chmod(0o600)
+
+
+def test_separate_staging_private_journal_and_revocation(tmp_path, monkeypatch):
+    binaries = Path(os.environ.get("STOCKER_TEST_PG_BIN", "/usr/lib/postgresql/16/bin"))
+    if not (binaries / "initdb").exists():
+        pytest.skip("Local PostgreSQL 16 binaries unavailable")
+    release = bundle(tmp_path, binaries)
+    state, units, staged = tmp_path / "db", tmp_path / "units", tmp_path / "separate"
+    provision.provision(binaries, state)
+    shadow_host.stage(release, state, SHA, units)
+    assert not list(units.glob("*opening*"))
+    host.stage(release, state, SHA, staged)
+    assert not (state / "paper-automation.json").exists()
+    timer, service = staged / "stocker-rc1-opening.timer", staged / "stocker-rc1-opening.service"
+    assert "Persistent=false" in timer.read_text() and "09:32:00 America/New_York" in timer.read_text()
+    assert "Restart=no" in service.read_text() and "OnFailure=stocker-rc1-alert.service" in service.read_text()
+    shadow, pin = shadow_host.inspect(release, state, SHA)
+    assert command(service)[-4:] == ["run", SHA, str(state), pin]
+    if shutil.which("systemd-analyze") and Path("/usr/bin/logger").exists():
+        subprocess.run(["systemd-analyze", "verify", "--man=no", *units.iterdir(), timer, service], check=True)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: NOW)
+    assert host.run(release, state, SHA, pin)["status"] == "blocked"
+    policy, data = authority(state, pin=pin, owner=shadow["STOCKER_RC1_SHADOW_ACCOUNT"])
+    create_bindings(state)
+    control = [binaries / "pg_ctl", "-D", state / "data", "-w"]
+    subprocess.run([*control, "-l", state / "test.log", "start"], check=True)
+    try:
+        def guarded(db, client, planning, mandate, authorize, build):
+            assert planning == shadow["STOCKER_PLANNING_DSN"] and client.account_id == ACCOUNT
+            assert set(os.environ) == shadow_host.BINDINGS and build is host.rc1_paper_inputs.build
+            assert authorize(db) == mandate
+            with db.transaction(force_rollback=True):
+                db.execute("REVOKE UPDATE ON stocker_rebuild.paper_plan_approvals FROM rc1_paper")
+                with pytest.raises(host.PaperReadBlocked):
+                    authorize(db)
+            assert authorize(db) == mandate
+            config = state / "shadow.env"
+            original = config.read_text()
+            config.write_text(original.replace(data["shadow"], str(ACCOUNT)))
+            with pytest.raises(host.PaperReadBlocked):
+                authorize(db)
+            config.write_text(original)
+            policy.unlink()
+            with pytest.raises(host.PaperReadBlocked):
+                authorize(db)
+            return dict(status="verified", filled=0, account=str(ACCOUNT), extra="secret")
+
+        with patch.dict(os.environ, {"PGHOSTADDR": "invalid"}):
+            callback = Mock(side_effect=guarded)
+            monkeypatch.setattr(host.rc1_auto_open, "opening", callback)
+            assert host.run(release, state, SHA, pin) == dict(status="verified", filled=0)
+            callback.assert_called_once()
+            assert not os.environ
+            assert host.run(release, state, SHA, pin)["status"] == "blocked"
+            authority(state, pin=pin, owner=data["shadow"])
+            callback.side_effect = RuntimeError("secret")
+            assert host.run(release, state, SHA, pin) == dict(status="unknown", reason="RC1_REVIEW_REQUIRED")
+    finally:
+        subprocess.run([*control, "-m", "fast", "stop"], check=True)
