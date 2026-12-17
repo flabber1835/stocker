@@ -165,6 +165,18 @@ def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
                             (sid,)).fetchone() == (D("1.5625"),)
 
     price_and_close()
+    from stocker_batch import rc1_targets
+    from stocker_batch.planning import PlanningRefused
+
+    symbols = r.plan["action_tickers"]
+    assets = {t: UUID(k) for k, t in symbols.items()} | {"BIL": UUID(int=902), ticker: new}
+    balances = {symbols[k]: str(q) for k, q in r.db.execute("SELECT security_id, shares FROM stocker_sim.positions")}
+    account = rc1_targets.Account(account=UUID(int=888), session=r.plan["target_session"], prior_equity="125000",
+                                  cash="0", balances=balances, assets=assets, quotes={})
+    assert rc1_targets.propose(r.db, r.day, account)["legs"] == []
+    for wrong in (old, UUID(int=999)):
+        with pytest.raises(PlanningRefused):
+            rc1_targets.propose(r.db, r.day, account.model_copy(update=dict(assets=assets | {ticker: wrong})))
     prior_capture = r.actions
     r.next()
     r.actions = prior_capture

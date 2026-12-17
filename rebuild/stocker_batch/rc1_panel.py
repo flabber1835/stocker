@@ -136,7 +136,7 @@ def _leader_ratio(actions, asset, day):
             if row.get("symbol") == asset.ticker and (row.get("ex_date") or row.get("effective_date")) == str(day)]
     if not rows:
         return None
-    if len(rows) != 1 or rows[0].get("ex_date") != str(day) or rows[0].get("effective_date", str(day)) != str(day):
+    if len(rows) != 1 or rows[0].get("ex_date") != str(day) or rows[0].get("effective_date") not in (None, str(day)):
         raise _invalid()
     row = rows[0]
     try:
@@ -197,7 +197,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
             if previous.catalog is None:
                 continuous = (old and old.valid_through == days[-2] and old.asset == asset
                               and item.observed == item.since == day)
-            if split and (not old or not old_entry or prior_key == key and not continuous
+            if split and (not old or prior_key != key and not old_entry or prior_key == key and not continuous
                           or (old.permanent_id or prior_key) != split[1]
                           or old.asset.model_copy(update={"asset_id": key}) != asset
                           or prior_key != key and (prior_key in catalog.entries or key in previous.catalog.entries)):

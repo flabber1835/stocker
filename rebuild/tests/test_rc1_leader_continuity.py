@@ -19,7 +19,7 @@ def test_unowned_split_or_missing_close_never_corrupts_rolling_prices(rehearsal,
     symbol = r.catalog.entries[UUID(sid)].asset.ticker
     r.next()
     row = dict(symbol=symbol, id=ID, cusip=symbol.zfill(9), ex_date=str(r.day),
-               process_date=str(r.day), new_rate=2, old_rate=1)
+               process_date=str(r.day), effective_date=None, new_rate=2, old_rate=1)
     quote = r.prices.equities[symbol]
     signal = 400 if mode == "adjusted" else 200
     bar = quote.bars[-1].model_copy(update=dict(raw_close=Decimal(200), signal_close=float(signal)))
