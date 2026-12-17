@@ -128,6 +128,49 @@ def test_exact_uncalled_deadline_intent_has_an_auditable_resolution(journal, mon
         rc1_approval._journal(journal, client.account_id)
 
 
+@pytest.mark.parametrize("side,damage", [
+    ("sell", "shares=shares+1"),
+    ("sell", "security_id='OTHER'"),
+    ("sell", "kind='paper_entry'"),
+    ("sell", "previous_order_id=client_order_id"),
+    ("sell", "client_order_id='other-id'"),
+    ("buy", "notional=notional+1"),
+    ("buy", "kind='paper_exit'"),
+    ("buy", "shares=notional, notional=NULL"),
+])
+def test_unsent_review_requires_exact_intent_columns(journal, monkeypatch, disposable_database, side, damage):
+    client, digest = setup(monkeypatch, journal)
+    sale = side == "sell"
+    with monkeypatch.context() as late:
+        late.setattr(paper_sell if sale else paper_buy, "past_deadline", Mock(side_effect=[False, False, True]))
+        result = rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    assert result["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
+    oid, receipt = journal.execute(f"""
+        SELECT client_order_id, result FROM {execution.INTENTS} WHERE result->>'status'='blocked'
+    """).fetchone()
+    _, resolve = review(monkeypatch, journal, client, digest)
+    fields = dict(unsent_id=oid, unattempted=["BIL"] if sale else [])
+    update = f"UPDATE {execution.INTENTS} SET {damage} WHERE client_order_id=%s RETURNING result"
+    with journal.transaction(force_rollback=True):
+        assert journal.execute(update, (oid,)).fetchone() == (receipt,)
+        with pytest.raises(PaperReadBlocked):
+            resolve(**fields)
+
+    assert resolve(**fields) == dict(status="resolved", filled=int(not sale))
+    assert not rc1_approval.pending(journal)
+    assert rc1_approval._journal(journal, client.account_id)
+    page, ok = rc1_operations.render(disposable_database, OPEN)
+    assert ok and "REVIEWED UNSENT" in page
+
+    assert journal.execute(update, (oid,)).fetchone() == (receipt,)
+    assert rc1_approval.pending(journal) == [OPEN]
+    with pytest.raises(PaperReadBlocked, match="RC1_UNRESOLVED_INTENT"):
+        rc1_approval._journal(journal, client.account_id)
+    page, ok = rc1_operations.render(disposable_database, OPEN + timedelta(days=1))
+    assert not ok and "BLOCKED" in page and "REVIEWED UNSENT" not in page
+    assert len(client.accepted) == int(not sale)
+
+
 @pytest.mark.parametrize("side", ["sell", "buy"])
 def test_interruption_before_claim_rolls_back_intent(journal, monkeypatch, side):
     client, digest = setup(monkeypatch, journal)
