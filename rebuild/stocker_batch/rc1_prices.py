@@ -1,5 +1,6 @@
 """Acquire the literal SIP inputs for one RC1 rehearsal without broker access."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -90,13 +91,18 @@ def _download(source, batch, days, close):
 def _chunk(root, source, batch, days, close):
     scope = f"rc1-sip-1|{days}|{','.join(batch)}".encode()
     path = root / (sha256(scope).hexdigest() + ".gz")
+    if path.is_symlink():
+        raise _invalid()
     if path.exists():
         frozen = path.read_bytes()
         if sha256(scope + frozen[32:]).digest() != frozen[:32]:
             raise _invalid()
         saved = Chunk.model_validate_json(gzip.decompress(frozen[32:]))
+        if set(saved.equities) != set(batch) or len(saved.benchmark) != (0 if batch else len(days)):
+            raise _invalid()
         for quotes in saved.equities.values():
-            if len(quotes.bars) != len(days):
+            if (len(quotes.bars) != len(days) or any(
+                    bar and bar.session != day for bar, day in zip(quotes.bars, days))):
                 raise _invalid()
             check_opening(quotes.raw_open, quotes.signal_open, quotes.bars[-1])
         return saved
@@ -118,10 +124,13 @@ def capture(root: Path, source: MarketData | None, session: date, symbols: set[s
     if now < close + SIP_DELAY:
         raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Wait for delayed SIP prices")
     days = list(calendar.sessions_window(session, -300).date) if initial else [session]
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if source is not None:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
     equities = {}
-    with (root / ".capture.lock").open("a") as lock:
-        flock(lock, LOCK_EX)
+    # Read-only recovery consumes immutable batches even on a read-only filesystem.
+    with ((root / ".capture.lock").open("a") if source is not None else nullcontext()) as lock:
+        if lock is not None:
+            flock(lock, LOCK_EX)
         spy_days = days if initial else list(calendar.sessions_window(session, -2).date)
         benchmark = _chunk(root, source, [], spy_days, close).benchmark
         for batch in symbol_batches(symbols | {BILL}):

@@ -9,7 +9,7 @@ import sys
 from time import sleep
 from uuid import UUID
 
-from . import rc1_rehearsal, rc1_universe
+from . import rc1_daily, rc1_rehearsal, rc1_universe
 from .alpaca_data import MARKET_ZONE
 from .planning import closing_calendar
 
@@ -17,7 +17,7 @@ from .planning import closing_calendar
 RETRY = frozenset({
     "RC1_DISTRIBUTION_REVIEW_REQUIRED",
     "PAPER_BROKER_UNAVAILABLE",  # Read-only inventory check.
-    "ALPACA_DATA_UNAVAILABLE", "RC1_FIGI_UNAVAILABLE",
+    "ALPACA_DATA_UNAVAILABLE", "RC1_FIGI_UNAVAILABLE", "RC1_FIGI_BUSY",
 })
 DIAGNOSTICS = RETRY | {
     "PAPER_ACCOUNT_MISMATCH", "PAPER_ACCESS_DENIED", "ALPACA_DATA_ACCESS_DENIED",
@@ -25,7 +25,9 @@ DIAGNOSTICS = RETRY | {
     "RC1_DISTRIBUTION_DISCREPANCY", "RC1_SHADOW_CONFIGURATION_INVALID",
     "RC1_FIGI_ACCESS_DENIED", "RC1_FIGI_RESPONSE_INVALID",
     "RC1_INVENTORY_INVALID", "RC1_NO_ELIGIBLE_LISTINGS", "RC1_FIGI_DATE_INVALID",
-    "ALPACA_CLOSE_NOT_READY", "RC1_CLOCK_INVALID",
+    "ALPACA_CLOSE_NOT_READY", "RC1_CLOCK_INVALID", "RC1_DAILY_INVALID",
+    "RC1_ACTION_CAPTURE_INVALID", "RC1_PRICE_CAPTURE_INVALID", "RC1_CAPTURE_CHANGED",
+    "RC1_ACTION_CAPTURE_MISSING", "RC1_PRICE_CAPTURE_MISSING",
 }
 INTERVAL = timedelta(minutes=5)
 ATTEMPTS = 9
@@ -48,12 +50,13 @@ def _configured(env):
             and not env.get("STOCKER_PAPER_DSN") and not env.get("STOCKER_PAPER_COORDINATOR_DSN"))
 
 
-def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False):
+def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_only=False):
     day = None
     attempt = 0
+    job = "rc1-inventory" if inventory_only else "rc1-capture" if capture_only else "rc1-shadow"
 
     def event(status, reason=None):
-        print(json.dumps(dict(job="rc1-inventory" if inventory_only else "rc1-shadow",
+        print(json.dumps(dict(job=job,
                               session=str(day), attempt=attempt,
                               status=status, reason=reason)), flush=True,
               file=sys.stderr if status == "alert" else sys.stdout)
@@ -67,16 +70,19 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False):
         day = now.date()
         if not closing_calendar(day).is_session(day):
             return event("skipped")
-        if not _configured(env):
+        if not _configured(env) or (capture_only and inventory_only):
             return event("alert", "RC1_SHADOW_CONFIGURATION_INVALID")
         start = datetime.combine(day, time(16, 16), MARKET_ZONE)
         deadline = datetime.combine(day, time(17), MARKET_ZONE)
         if inventory_only:
             start, deadline = datetime.combine(day, time(12, 30), MARKET_ZONE), start
+        root = Path(env["STOCKER_RC1_DIRECTORY"])
         sealed = False
         dsn = env["STOCKER_PLANNING_DSN"]
         while start <= now < deadline:
             attempt += 1
+            if capture_only and rc1_daily.receipt_path(root, day).exists():
+                sealed = True
             if not sealed:
                 inventory = rc1_universe.refresh_summary(dsn, day)
                 after = clock()
@@ -93,11 +99,15 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False):
             if sealed and inventory_only:
                 return event("classified")
             if sealed:
-                result = rc1_rehearsal.evening(dsn, env, now=now)
+                if capture_only:
+                    result = rc1_daily.run(dsn, root, day, now, clock=clock)
+                else:
+                    result = rc1_rehearsal.evening(dsn, env, now=now)
             if result.get("session") != day.isoformat():
                 return event("alert", "RC1_SESSION_MISMATCH")
-            if result.get("status") == "projected":
-                return event("projected")
+            success = "captured" if capture_only else "projected"
+            if result.get("status") == success:
+                return event(success)
             reason = result.get("reason")
             if result.get("status") != "blocked" or reason not in RETRY:
                 return event("alert", reason if reason in DIAGNOSTICS else "RC1_REVIEW_REQUIRED")

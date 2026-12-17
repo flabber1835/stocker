@@ -1,6 +1,7 @@
 """A single paged, dated source for ranking boundaries and opening evidence."""
 
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -109,15 +110,19 @@ def capture(root: Path, source: MarketData | None, first: date, last: date) -> C
     if first > last:
         raise _invalid()
     start, end = action_window(first, last)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if source is not None:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
     result, ids = defaultdict(list), set()
     current = start
-    with (root / ".actions.lock").open("a") as lock:
-        flock(lock, LOCK_EX)
+    with ((root / ".actions.lock").open("a") if source is not None else nullcontext()) as lock:
+        if lock is not None:
+            flock(lock, LOCK_EX)
         while current <= end:
             through = min(date(current.year, 12, 31), end)
             path = root / f"actions-v1-{current}-{through}-asof-{last}.gz"
             scope = path.name.encode()
+            if path.is_symlink():
+                raise _invalid()
             if path.exists():
                 raw = path.read_bytes()
                 if raw[:32] != sha256(scope + raw[32:]).digest():

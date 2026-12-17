@@ -1,0 +1,149 @@
+"""Capture one dated RC1 market observation independently of close publication."""
+
+from datetime import date, datetime, timezone
+from hashlib import sha256
+import os
+from pathlib import Path
+from typing import Annotated, Literal
+
+import psycopg
+from pydantic import AwareDatetime, Field
+
+from . import figi, postgres, rc1_actions, rc1_collect, rc1_prices, sentinel_checkpoints
+from .alpaca_data import MARKET_ZONE, SIP_DELAY, MarketData
+from .paper_price_refresh import publish_bytes
+from .planning import Contract, PlanningRefused, Session, closing_calendar
+from .v3_allocation import BILL
+
+
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class Receipt(Contract):
+    version: Literal["rc1-daily-1"]
+    session: Session
+    captured_at: AwareDatetime
+    catalog_sha256: Digest
+    input_sha256: Digest
+
+    def encode(self):
+        return postgres.canonical_json(self.model_dump(mode="json"))
+
+
+def _invalid():
+    return PlanningRefused("RC1_DAILY_INVALID", "Check the original daily capture and dated catalog")
+
+
+def receipt_path(root: Path, day: date) -> Path:
+    path = root / "daily" / f"{day}.json"
+    if root.resolve() != root or path.parent.is_symlink() or path.is_symlink():
+        raise _invalid()
+    return path
+
+
+def _ready(day, stamp):
+    cal = closing_calendar(day)
+    if (stamp.utcoffset() is None or stamp.astimezone(MARKET_ZONE).date() != day
+            or not cal.is_session(day) or stamp < cal.session_close(day).to_pydatetime() + SIP_DELAY):
+        raise _invalid()
+
+
+def _inventory(db, day):
+    catalog, eligible = rc1_collect.inventory(db, day)
+    if not eligible or catalog.session != day:
+        raise _invalid()
+    rows = []
+    for key, entry in sorted(catalog.entries.items()):
+        if (key != entry.asset.asset_id or entry.observed > day or not entry.since or entry.since > day):
+            raise _invalid()
+        rows.append(dict(asset=entry.asset.model_dump(mode="json"), observed=str(entry.observed),
+                         since=str(entry.since), decision=entry.decision.model_dump(mode="json")))
+    if len({v.asset.ticker for v in catalog.entries.values()}) != len(rows):
+        raise _invalid()
+    digest = sha256(postgres.canonical_json(dict(session=str(day), policy=figi.POLICY, rows=rows)))
+    return {v.asset.ticker for v in eligible.values()}, digest.hexdigest()
+
+
+def _read(root, day, symbols, fingerprint, receipt):
+    if receipt.session != day or receipt.catalog_sha256 != fingerprint:
+        raise _invalid()
+    _ready(day, receipt.captured_at)
+    prices, actions = rc1_collect.recover_inputs(
+        root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
+    if (prices.equities.keys() != symbols | {BILL} or not prices.equities[BILL].bars[-1]
+            or set(prices.spy) != {day, closing_calendar(day).previous_session(day).date()}):
+        raise _invalid()
+    return prices, actions
+
+
+def verify_day(db, root: Path, day: date) -> tuple[rc1_prices.Prices, rc1_actions.Capture]:
+    """Read the original files and full dated catalog. Never repair missing evidence."""
+    path = receipt_path(root, day)
+    try:
+        if not path.is_file() or path.stat().st_size > 1024:
+            raise _invalid()
+        data = path.read_bytes()
+        receipt = Receipt.model_validate_json(data)
+        if data != receipt.encode():
+            raise _invalid()
+        return _read(root, day, *_inventory(db, day), receipt)
+    except (ValueError, OSError, EOFError):
+        raise _invalid() from None
+
+
+def _batches(root, day, symbols, now, source):
+    prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
+    actions = rc1_actions.capture(root, source, day, day)
+    return rc1_collect.input_digest(prices, actions)
+
+
+def capture_day(db, root: Path, day: date, now: datetime, *, clock):
+    _ready(day, now)
+    path = receipt_path(root, day)
+    if path.exists():
+        return verify_day(db, root, day)
+    symbols, fingerprint = _inventory(db, day)
+    prepared = db.execute("SELECT input_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
+                          (day,)).fetchone()
+    if prepared:
+        if not prepared[0]:
+            raise _invalid()
+        digest = prepared[0]
+    else:
+        try:
+            # Publication may have been interrupted after the last durable batch.
+            digest = _batches(root, day, symbols, now, None)
+        except PlanningRefused as error:
+            if error.reason not in {"RC1_PRICE_CAPTURE_MISSING", "RC1_ACTION_CAPTURE_MISSING"}:
+                raise
+            if path.exists():
+                return verify_day(db, root, day)
+            digest = _batches(root, day, symbols, now, MarketData())
+    stamp = clock()
+    if stamp.utcoffset() is None or stamp < now:
+        raise _invalid()
+    receipt = Receipt(version="rc1-daily-1", session=str(day), captured_at=stamp.astimezone(timezone.utc),
+                      catalog_sha256=fingerprint, input_sha256=digest.hex())
+    result = _read(root, day, symbols, fingerprint, receipt)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(root, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        publish_bytes(path, receipt.encode())
+    except FileExistsError:
+        return verify_day(db, root, day)
+    return result
+
+
+def run(dsn, root, day, now, *, clock):
+    try:
+        with psycopg.connect(dsn, autocommit=True) as db:
+            with db.transaction():
+                sentinel_checkpoints.lock_offline(db)
+            capture_day(db, root, day, now, clock=clock)
+        return dict(session=str(day), status="captured")
+    except PlanningRefused as error:
+        return dict(session=str(day), status="blocked", reason=error.reason)
