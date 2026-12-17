@@ -52,7 +52,7 @@ _SIM = {
 }
 _PAPER = {
     "paper_plan_approvals": (1, "approval_id plan_request_id account_id target_session nonce "
-                                "rc1_verified_at rc1_review"),
+                                "rc1_verified_at rc1_review rc1_cash_digest"),
     "paper_submission_claims": (1, "client_order_id approval_id owner"),
 }
 TABLES = {
@@ -107,9 +107,9 @@ def _schema(db, name):
             expected = set(TABLES[name][key][1].split())
             _require(kind == "r" and not secured)
             if key == "stocker_rebuild.paper_plan_approvals" and name == "paper":
-                # The older private simulator has neither review column.
-                # Both schemas must pass the empty-journal check before export.
-                _require(set(columns) in (expected, expected - {"rc1_verified_at", "rc1_review"}))
+                # Only empty journals are portable, including both older layouts.
+                prior = expected - {"rc1_cash_digest"}
+                _require(set(columns) in (expected, prior, prior - {"rc1_verified_at", "rc1_review"}))
             else:
                 _require(set(columns) == expected)
 

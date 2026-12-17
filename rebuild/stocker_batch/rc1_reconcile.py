@@ -161,7 +161,7 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
 
 
-def progress(db, selected, approval_id, observed, *, unsent=None, cash_links=()):
+def progress(db, selected, approval_id, observed, *, unsent=None, cash_links=(), reviewed_cash=()):
     """Verify an exact prefix of a supervised opening. No submission or settlement."""
     try:
         with localcontext() as ctx:
@@ -174,7 +174,9 @@ def progress(db, selected, approval_id, observed, *, unsent=None, cash_links=())
             sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
             completed = sequence[:len(receipts)]
             _require(set(completed) == receipts.keys())
-            _, extra, trades = _activity(observed, set())
+            seen = frozenset(link.identifier for link in reviewed_cash)
+            _require(len(seen) == len(reviewed_cash))
+            _, extra, trades = _activity(observed, seen)
             cash, holdings = account.cash, account.balances.copy()
             for symbol in completed:
                 leg, receipt = legs[symbol], receipts[symbol]
@@ -188,10 +190,11 @@ def progress(db, selected, approval_id, observed, *, unsent=None, cash_links=())
             if cash_links:
                 # Positions are already proven above. Check only the non-trade
                 # statement, without using any credits to fund the fill prefix.
+                claims = {link.claim.action: link.claim for link in reviewed_cash}
                 prior = v3_statement.Statement(account=account.account, session=selected.saved["reviewed_close"],
-                                               cash=str(account.cash))
-                nontrade = replace(observed, cash=observed.cash - (cash - account.cash),
-                                   activity=tuple(extra), positions=())
+                                               cash=str(cash), outstanding=reviewed_cash,
+                                               seen=seen, claims=tuple(claims.values()))
+                nontrade = replace(observed, activity=tuple(extra), positions=())
                 v3_statement.reconcile(prior, nontrade, cash_links, {}, {})
             else:
                 _require(not extra and observed.cash == cash)
