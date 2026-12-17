@@ -103,8 +103,7 @@ def _terms(sid, kind, row, session, listing, identifier, change):
     if kind in ("forward_splits", "reverse_splits"):
         reverse = kind == "reverse_splits"
         ratio = _ratio(row.get("new_rate"), row.get("old_rate"))
-        if change and (change.provider_id != identifier or change.ratio != ratio or "new_cusip" not in row
-                       or row.get("effective_date", str(session)) != str(session)):
+        if change and (change.provider_id != identifier or change.ratio != ratio or "new_cusip" not in row):
             raise refuse()
         old_cusip = change.previous.cusip if change else listing.cusip
         if (row.get("ex_date") != session.isoformat() or ratio == 1 or (ratio < 1) != reverse
@@ -245,6 +244,9 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                     when = session_input(row.get("ex_date") or row.get("effective_date"))
                 except ValueError:
                     raise refuse() from None
+                if (kind in ("forward_splits", "reverse_splits")
+                        and row.get("effective_date") not in (None, row.get("ex_date"))):
+                    raise refuse()
                 if not start <= processed <= end:
                     raise refuse()
                 if kind in MERGERS and row.get("acquiree_symbol") in batch:

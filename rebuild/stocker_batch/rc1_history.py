@@ -29,6 +29,7 @@ class Boundary:
     session: date
     ratio: float | None = None
     acquisition: str | None = None
+    identity: str | None = None
 
 
 def _invalid():
@@ -60,7 +61,7 @@ def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
 
 def action_index(groups: dict[str, list[dict]]) -> dict[str, tuple[Boundary, ...]]:
     """Index a complete capture, preserving participants on both sides of an event."""
-    by_symbol = defaultdict(set)
+    by_symbol = defaultdict(list)
     for kind, rows in groups.items():
         if kind == "cash_dividends":
             continue
@@ -72,7 +73,7 @@ def action_index(groups: dict[str, list[dict]]) -> dict[str, tuple[Boundary, ...
             if not all(isinstance(s, str) and s.strip() == s for s in values):
                 raise _invalid()
             symbols = set(values)
-            change = _boundary(kind, row, symbols)
+            change = replace(_boundary(kind, row, symbols), identity=fingerprint(kind, row))
             for symbol in symbols:
                 event = change
                 if (kind in ("stock_mergers", "stock_and_cash_mergers") and row.get("id")
@@ -80,8 +81,8 @@ def action_index(groups: dict[str, list[dict]]) -> dict[str, tuple[Boundary, ...
                     event = replace(change, acquisition=fingerprint(kind, row))
                 if kind == "name_changes" and symbol == row["new_symbol"] and row.get("id"):
                     event = replace(change, acquisition=fingerprint(kind, row))
-                by_symbol[symbol].add(event)
-    return {key: tuple(sorted(items, key=lambda b: (b.session, b.ratio or 0)))
+                by_symbol[symbol].append(event)
+    return {key: tuple(sorted(items, key=lambda b: (b.session, b.ratio or 0, b.identity)))
             for key, items in by_symbol.items()}
 
 
@@ -96,8 +97,10 @@ def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: da
             continue
         if event.ratio is None:
             through = max(through, event.session)
-        elif splits.setdefault(event.session, event.ratio) != event.ratio:
+        elif event.session in splits:
             raise _invalid()
+        else:
+            splits[event.session] = event.ratio
 
     prior = None
     for bar in series.bars:
@@ -126,12 +129,16 @@ def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: da
 
 def confirm_retained(series: Series, events: tuple[Boundary, ...]) -> None:
     """A newly reported break must not silently alter a previous ranking."""
+    seen_splits = set()
     for event in events:
         if not series.valid_from <= event.session <= series.valid_through:
             continue
         if not any(bar and bar.session <= event.session for bar in series.bars):
             continue
         if event.ratio is not None:
+            if event.session in seen_splits:
+                raise _invalid()
+            seen_splits.add(event.session)
             index = next((i for i, bar in enumerate(series.bars) if bar and bar.session == event.session), None)
             if index and series.bars[index - 1]:
                 pair = series.bars[index - 1:index + 1]
