@@ -33,7 +33,8 @@ def test_automatic_ack_does_not_repeat_a_post(monkeypatch, journal, case):
             if case in ("duplicate", "short"):
                 rows = client.positions()
                 if case == "short":
-                    rows[0] = rows[0].model_copy(update=dict(side="short"))
+                    rows = [p.model_copy(update=dict(side="short")) if p.symbol == raw["symbol"] else p
+                            for p in rows]
                 else:
                     rows += rows
                 monkeypatch.setattr(client, "positions", lambda: rows)
