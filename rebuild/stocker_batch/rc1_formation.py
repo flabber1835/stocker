@@ -38,6 +38,7 @@ class Panel:
     domestic_special: dict = field(default_factory=dict)
     continuing: dict = field(default_factory=dict)
     bill: Decimal | None = None
+    grouped: dict = field(default_factory=dict)
 
     def histories(self, end):
         session = self.days[end]
@@ -95,18 +96,22 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None):
     if len(stocks) != len(verified):
         raise inputs.invalid()
     foreign = dividends.capture(root, days, close, stocks, events, source)
+    grouped = dividends.capture(root, days, close, stocks, events, source, ordinary_groups=True)
     where, provider, binding = evidence if evidence is not None else (root, source, client)
     special = dividends.capture(where, days, close, stocks, events, provider, domestic_special=True)
     result = Panel(days, {k: float(v) for k, v in benchmarks["SPY"].items()}, stocks, boundaries,
-                   events, foreign, special, bill=benchmarks["BIL"][day])
+                   events, foreign, special, bill=benchmarks["BIL"][day], grouped=grouped)
     result.continuing.update(leaders.capture(where, result, actions.groups, provider, binding))
     return result
 
 
 def _actions(panel, session, key):
+    records = panel.events.get((session, key), ())
+    if len(records) > 1 and any(kind == "cash_dividends" for kind, _, _ in records):
+        return dividends.review_group(panel, session, key)
     seen = set()
     result = []
-    for kind, row, matched in panel.events.get((session, key), ()):
+    for kind, row, matched in records:
         if not matched or kind in seen:
             raise PlanningRefused("RC1_FORMATION_ACTION_UNRESOLVED", "Review dated action identity and terms")
         seen.add(kind)
@@ -170,15 +175,15 @@ def replay(panel, cash):
         observation = sentinel_replay.Observation.from_marks(signals, nav, float(peak))
         decision = sentinel_replay.advance(calendar, checkpoint, observation)
         checkpoint, prior = decision.checkpoint, current.book
+        payments = [row for sid in {event.security_id for event in market.events}
+                    for kind, row, _ in panel.events[session, sid] if kind == "cash_dividends"]
         trail.append(dict(session=str(session), opening=str(decision.next_open),
                           exposure=decimal_text(decision.target), nav=decimal_text(current.nav),
                           cash=decimal_text(prior.cash), peak=decimal_text(peak),
                           holdings=len(prior.holdings), entries=len(prior.entries),
                           buys=len(current.bought), sales=len(current.sold), actions=len(market.events),
-                          foreign=sum((session, event.security_id) in panel.foreign for event in market.events),
-                          special=sum(row.get("special") is True for event in market.events
-                                      for kind, row, _ in panel.events[session, event.security_id]
-                                      if kind == "cash_dividends"),
+                          foreign=sum(row.get("foreign") is True for row in payments),
+                          special=sum(row.get("special") is True for row in payments),
                           continued=continued, observation=observation.model_dump(mode="json"),
                           book=sha256(prior.model_dump_json().encode()).hexdigest(),
                           owned=checkpoint.owned_cap, recovering=checkpoint.recovering,
