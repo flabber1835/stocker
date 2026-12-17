@@ -145,6 +145,7 @@ def run(dsn, day, path, *, observe=False):
         return dict(status="preview", evidence="paper_observed" if observe else "operator_only",
                     session=str(day), opening=proposal["session"], plan_digest=proposal["plan_digest"],
                     preview_digest=saved["request_id"], exposure=proposal["exposure"], legs=legs,
+                    funding=proposal.get("funding", "exact"),
                     cash=decimal_text(account.cash), buys=decimal_text(buys), shortfall=decimal_text(shortfall))
     except PlanningRefused as error:
         return dict(blocked, reason=error.reason)

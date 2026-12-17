@@ -57,6 +57,7 @@ class Asset(BaseModel):
 
 class MarketOrder(PaperOrder):
     asset_id: str | None = None
+    filled_at: str | None = None
     type: Literal["market"]
     time_in_force: Literal["day"]
     filled_qty: FillDecimal
@@ -74,6 +75,9 @@ class MarketOrder(PaperOrder):
             and self.filled_qty >= 0
             and ("broker_order_id" not in pending or pending["broker_order_id"] == str(self.id))
             and self.filled_qty >= Decimal(pending.get("filled_shares", "0"))
+            and ("filled_at" not in pending or self.filled_at == pending["filled_at"])
+            and ("filled_shares" not in pending or self.filled_qty > Decimal(pending["filled_shares"])
+                 or price == Decimal(pending["fill_price"]))
             and (self.filled_qty == 0 or (price is not None and price > 0))
             and (self.status not in {"filled", "partially_filled"} or self.filled_qty > 0)
         )
@@ -169,6 +173,30 @@ def prepare_submission(connection, claims: SubmissionClaims | None, prepare: Cal
 
 def past_deadline(deadline: float) -> bool:
     return monotonic() >= deadline
+
+
+class GuardedClient:
+    """Delegate reads. Only the final submission helper may issue a write."""
+
+    def __init__(self, client, guard):
+        self.client, self.guard = client, guard
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def request(self, path, **kwargs):
+        if kwargs.get("order") is not None:
+            raise PaperReadBlocked("RC1_AUTOMATION_HELD")
+        return self.client.request(path, **kwargs)
+
+
+def submit_order(client, deadline, order):
+    if isinstance(client, GuardedClient):
+        client.guard()
+        client = client.client
+    if past_deadline(deadline):
+        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+    return client.request("/v2/orders", order=order)
 
 
 def check_market_and_asset(client: PaperClient, session: date, symbol: str, asset_id: str | None = None) -> float:
