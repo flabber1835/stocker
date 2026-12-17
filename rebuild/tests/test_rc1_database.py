@@ -51,6 +51,23 @@ def replace_disputes(db, folder, journal):
         journal.tables[key] = portable._table(db, key, portable.TABLES["planning"][key], stream)
 
 
+def test_first_export_requires_reproducible_dispute_sequence(disposable_database):
+    with psycopg.connect(disposable_database) as db:
+        build(db, "planning")
+        seed(db, str(uuid4()))
+        for option in ("INCREMENT BY 2", "CACHE 2", "CYCLE", "MAXVALUE 100"):
+            with db.transaction(force_rollback=True):
+                db.execute(f"ALTER SEQUENCE {portable.SEQUENCE} {option}")
+                with pytest.raises(ValueError):
+                    portable._journal(db, "planning")
+        maximum = 2**63 - 1
+        db.execute(f"SELECT setval('{portable.SEQUENCE}', %s, false)", (maximum,))
+        assert portable._journal(db, "planning").last_value == maximum
+        assert db.execute(f"SELECT nextval('{portable.SEQUENCE}')").fetchone() == (maximum,)
+        with pytest.raises(ValueError):
+            portable._journal(db, "planning")
+
+
 def test_first_export_checks_every_dispute(disposable_database, tmp_path):
     with psycopg.connect(disposable_database) as db:
         build(db, "planning")
