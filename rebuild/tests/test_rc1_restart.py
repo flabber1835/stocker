@@ -363,6 +363,24 @@ def interrupt_publication(r, monkeypatch):
     return staged[0]
 
 
+def test_replay_refuses_replaced_prepared_rehearsal(sealed, monkeypatch):
+    r = sealed
+    interrupt_publication(r, monkeypatch)
+    rehearse = rc1_rehearsal.rehearse_locked
+
+    def replace_prepared(db, dsn, day, *args, **kwargs):
+        saved = rehearse(db, dsn, day, *args, **kwargs)
+        r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET review=review WHERE session=%s", (day,))
+        return saved
+
+    monkeypatch.setattr(rc1_rehearsal, "rehearse_locked", replace_prepared)
+    result = recover(r, True, through=r.days[0])
+    assert result["reason"] == "RC1_RESTART_CONFLICT"
+    assert result["last_verified"] == str(r.origin) and result["replayed"] == 0
+    assert recover(r, True, through=r.days[0])["status"] == "ready"
+    assert counts(r) == (2, 1, 20)
+
+
 def test_interrupted_publication_keeps_verified_panel_and_reuses_opening(sealed, monkeypatch):
     r = sealed
     day = r.days[0]

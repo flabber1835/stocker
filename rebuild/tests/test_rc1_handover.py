@@ -9,7 +9,7 @@ import psycopg
 import pytest
 
 from stocker_batch import execution, figi_cache, postgres, rc1_collect, rc1_handover as handover
-from stocker_batch import rc1_prices, rc1_project, rc1_report, rc1_targets, sentinel_checkpoints
+from stocker_batch import rc1_prices, rc1_project, rc1_report, rc1_restart, rc1_targets, sentinel_checkpoints
 from stocker_batch import v3_cycle, v3_feed, v3_posting
 from stocker_batch.planning import PlanningRefused
 from test_figi_cache import YES
@@ -121,7 +121,8 @@ def test_verified_cli_publishes_once_and_recovers_first_open(
     assert db.execute(unknown).fetchone() == (0,)
     assert db.execute("SELECT balance FROM stocker_sim.cash").fetchone() == balance
     assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
-    assert db.execute(f"SELECT count(*) FROM {sentinel_checkpoints.TABLE}").fetchone() == (127,)
+    tail, formation = rc1_restart._checkpoints(db, ())
+    assert tail == OPEN and len(formation) == 127
 
     entries, quotes = {}, {}
     for stock in data.stocks.values():
@@ -136,7 +137,14 @@ def test_verified_cli_publishes_once_and_recovers_first_open(
     following = rc1_project.project(db, OPEN, SIM)
     assert "formation" not in following["plan"]
     assert following["plan"]["action_parent"] == key
-    assert db.execute(f"SELECT count(*) FROM {sentinel_checkpoints.TABLE}").fetchone() == (128,)
+    assert len(rc1_restart._checkpoints(db, formation)[1]) == 128
+    # Only the final formation checkpoint has a matching publication.
+    with db.transaction(force_rollback=True):
+        assert db.execute(f"UPDATE {sentinel_checkpoints.TABLE} SET payload=payload WHERE previous_id IS NULL "
+                          "RETURNING session").fetchone()[0] < DAY
+        with pytest.raises(PlanningRefused) as changed:
+            rc1_restart._checkpoints(db, formation)
+        assert changed.value.reason == "RC1_RESTART_CONFLICT"
     assert rc1_report.report(dsn, OPEN)["status"] == "observed"
     assert handover.main(args) == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "RC1_HANDOVER_CONFLICT"
