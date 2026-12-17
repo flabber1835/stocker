@@ -1,7 +1,10 @@
 """A completed RC1 session from SIP observations and simulated fills."""
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from enum import Enum, auto
+from functools import cache
 from hashlib import sha256
 import json
 import os
@@ -88,7 +91,78 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, obse
         raise PlanningRefused("RC1_PREPARED_QUOTE_CHANGED", "Verify original opening prices")
 
 
-def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *, offline=False, audit=None):
+def _opening_listings(plan, catalog, review, settlement, prior_state):
+    """Check continuing identities and price exceptional cash exits before posting."""
+    symbols = {v.asset.ticker for v in catalog.entries.values() if v.decision.status == "eligible"}
+    replacements = {c.security_id: c for c in settlement.split_changes}
+    entries = {e["security_id"] for e in plan["shadow_book"]["entries"]}
+    continuing = plan["action_tickers"].copy()
+    cash_marks = {}
+    for rename in settlement.renames:
+        sid = rename.security_id
+        if (sid not in review.listings or continuing.get(sid) != rename.previous
+                or any(item.asset.ticker == rename.previous for item in catalog.entries.values())):
+            raise _invalid()
+        continuing[sid] = review.listings[sid].ticker
+    for deal in settlement.reviews:
+        event = deal.terms
+        if (isinstance(event, Conversion) and event.delivered not in continuing
+                or event.security_id not in continuing or event.security_id not in review.listings
+                or review.listings[event.security_id].asset_id in catalog.entries
+                or continuing[event.security_id] in symbols):
+            raise _invalid()
+        if event.kind == "cash":
+            sid = event.security_id
+            if sid in entries or "action_parent" not in plan:
+                raise _invalid()
+            asset = review.listings[sid].asset_id
+            old = prior_state().series.get(asset)
+            if (not old or str(old.permanent_id or asset) != sid or old.asset.ticker != continuing[sid]
+                    or not old.bars[-1] or not old.bars[-1].signal_close
+                    or str(old.bars[-1].session) != plan["close_session"]):
+                raise _invalid()
+            bar = old.bars[-1]
+            if sid in plan["measurement_state"]["prices"]:
+                if plan["measurement_state"]["prices"][sid] != bar.signal_close:
+                    raise _invalid()
+                cash_marks[sid] = float(event.cash_per_share * Decimal(str(bar.signal_close)) / bar.raw_close)
+        del continuing[event.security_id]
+    for sid, ticker in continuing.items():
+        listing = review.listings.get(sid)
+        if not listing or listing.ticker != ticker:
+            raise _invalid()
+        item = catalog.entries.get(listing.asset_id)
+        if not item or item.decision.status != "eligible" or item.asset.ticker != ticker:
+            raise _invalid()
+        if sid in replacements:
+            old = replacements[sid].previous.asset_id
+            if old != listing.asset_id and old in catalog.entries:
+                raise _invalid()
+        elif str(listing.asset_id) != sid:
+            if UUID(sid) in catalog.entries or "action_parent" not in plan:
+                raise _invalid()
+            # prepare checks retained holdings against the parent directory.
+            # A re-entry has no holding there, so use the ranked panel.
+            if sid in entries:
+                old = prior_state().series.get(listing.asset_id)
+                if not old or old.asset != item.asset or str(old.permanent_id) != sid:
+                    raise _invalid()
+    return symbols, continuing, cash_marks
+
+
+class _Stage(Enum):
+    NEEDS_INVENTORY = auto()
+    PUBLISHED = auto()
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    digest: str
+    captured: tuple[rc1_prices.Prices, rc1_actions.Capture]
+
+
+def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *,
+           offline=False, audit=None) -> _Stage | _Prepared:
     calendar = closing_calendar(day)
     if (not account.int or review.session != day or review.unresolved or not calendar.is_session(day)
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
@@ -126,76 +200,24 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                 raise _invalid()
             if not db.execute("SELECT 1 FROM stocker_rebuild.rc1_publication WHERE session=%s", (day,)).fetchone():
                 raise PlanningRefused("RC1_RESTART_PANEL_PENDING", "Review the unfinished shadow publication")
-            return "collected", None
+            return _Stage.PUBLISHED
         if previous:
             if frozen is None:
                 frozen = prepared_inputs(db, root, day, now, previous[4])
             observations = reviewed_actions(frozen[1], day, review, settlement)
             verify_prepared(db, day, *prior, plan, review, settlement, frozen[0], observations, offline=offline)
-            return prior[1], frozen
+            return _Prepared(prior[1], frozen)
         if catalog is None:
-            return None, None
+            return _Stage.NEEDS_INVENTORY
         if catalog.session != day or catalog.missing:
             raise _invalid()
-        symbols = {v.asset.ticker for v in catalog.entries.values() if v.decision.status == "eligible"}
-        replacements = {c.security_id: c for c in settlement.split_changes}
-        entries = {e["security_id"] for e in plan["shadow_book"]["entries"]}
-        prior_state = None
-        continuing = plan["action_tickers"].copy()
-        cash_marks = {}
-        for rename in settlement.renames:
-            sid = rename.security_id
-            if (sid not in review.listings or continuing.get(sid) != rename.previous
-                    or any(item.asset.ticker == rename.previous for item in catalog.entries.values())):
-                raise _invalid()
-            continuing[sid] = review.listings[sid].ticker
-        for deal in settlement.reviews:
-            event = deal.terms
-            if (isinstance(event, Conversion) and event.delivered not in continuing
-                    or event.security_id not in continuing or event.security_id not in review.listings
-                    or review.listings[event.security_id].asset_id in catalog.entries
-                    or continuing[event.security_id] in symbols):
-                raise _invalid()
-            if event.kind == "cash":
-                sid = event.security_id
-                if sid in entries or "action_parent" not in plan:
-                    raise _invalid()
-                if prior_state is None:
-                    _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
-                asset = review.listings[sid].asset_id
-                old = prior_state.series.get(asset)
-                if (not old or str(old.permanent_id or asset) != sid or old.asset.ticker != continuing[sid]
-                        or not old.bars[-1] or not old.bars[-1].signal_close
-                        or str(old.bars[-1].session) != plan["close_session"]):
-                    raise _invalid()
-                bar = old.bars[-1]
-                if sid in plan["measurement_state"]["prices"]:
-                    if plan["measurement_state"]["prices"][sid] != bar.signal_close:
-                        raise _invalid()
-                    cash_marks[sid] = float(event.cash_per_share * Decimal(str(bar.signal_close)) / bar.raw_close)
-            del continuing[event.security_id]
-        for sid, ticker in continuing.items():
-            listing = review.listings.get(sid)
-            if not listing or listing.ticker != ticker:
-                raise _invalid()
-            item = catalog.entries.get(listing.asset_id)
-            if not item or item.decision.status != "eligible" or item.asset.ticker != ticker:
-                raise _invalid()
-            if sid in replacements:
-                old = replacements[sid].previous.asset_id
-                if old != listing.asset_id and old in catalog.entries:
-                    raise _invalid()
-            elif str(listing.asset_id) != sid:
-                if UUID(sid) in catalog.entries or "action_parent" not in plan:
-                    raise _invalid()
-                # prepare checks retained holdings against the parent directory.
-                # A re-entry has no holding there, so use the ranked panel.
-                if sid in entries:
-                    if prior_state is None:
-                        _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
-                    old = prior_state.series.get(listing.asset_id)
-                    if not old or old.asset != item.asset or str(old.permanent_id) != sid:
-                        raise _invalid()
+
+        @cache
+        def prior_state():
+            # Cash deals, re-entries and leader checks share this transaction's prior panel.
+            return rc1_collect.restore(db, rc1_collect.latest(db))[1]
+
+        symbols, continuing, cash_marks = _opening_listings(plan, catalog, review, settlement, prior_state)
         source = None if sealed else MarketData()
         actions = frozen[1] if sealed else rc1_actions.capture(root, source, day, day)
         prior_day = calendar.previous_session(day).date()
@@ -216,14 +238,13 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         marks, confirmation = {}, None
         unheld = plan["measurement_state"]["prices"].keys() - plan["action_tickers"].keys()
         if settlement.leader_exchanges or any(UUID(k) not in catalog.entries for k in unheld):
-            if prior_state is None:
-                _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
+            previous_series = prior_state().series
             if offline or now.astimezone(MARKET_ZONE).date() != day:
                 source = None
             elif sealed and not settlement.leader_exchanges:
                 source = MarketData()  # Only same-day leader confirmation, never historical recovery.
             marks, confirmation = rc1_leaders.terminal_marks(
-                plan, prior_state.series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
+                plan, previous_series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
         marks.update(cash_marks)
         opens = {sid: str(value) for sid, value in _opening_quotes(continuing, prices).items()}
         db.execute("DELETE FROM stocker_sim.quotes")
@@ -234,7 +255,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """, (day, account, pin, *prior, Jsonb(opens), Jsonb(marks),
               Jsonb(confirmation) if confirmation else None, rc1_collect.input_digest(prices, actions)))
-        return prior[1], (prices, actions)
+        return _Prepared(prior[1], (prices, actions))
 
 
 def review_pin(root, review, settlement):
@@ -260,26 +281,26 @@ def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement(), a
 
 def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, offline=False, audit=None):
     pin = review_pin(root, review, settlement)
-    digest, captured = _stage(db, day, account, root, review, settlement, pin, now, offline=offline, audit=audit)
-    if digest is None:
+    stage = _stage(db, day, account, root, review, settlement, pin, now, offline=offline, audit=audit)
+    if stage is _Stage.NEEDS_INVENTORY:
         if offline:
             raise _invalid()
         catalog = rc1_universe.observe(dsn, day)
         if audit:
             audit.stamp("inventory")
-        digest, captured = _stage(db, day, account, root, review, settlement, pin, now, catalog, audit=audit)
-    if digest != "collected":
-        if captured is None:
-            raise _invalid()
-        receipt = execution.run_simulated_open(dsn, day, v3_digest=digest)
+        stage = _stage(db, day, account, root, review, settlement, pin, now, catalog, audit=audit)
+    if isinstance(stage, _Prepared):
+        receipt = execution.run_simulated_open(dsn, day, v3_digest=stage.digest)
         if receipt.get("status") not in ("reconciled", "no_trade"):
             raise PlanningRefused("RC1_OPENING_UNRESOLVED", "Confirm every simulated fill")
         if audit:
             audit.stamp("simulation")
+    elif stage is not _Stage.PUBLISHED:
+        raise _invalid()
     # Keep committed opening outcomes. Advance the singleton panel only with its publication.
     with postgres.read_committed_transaction(db):
-        if digest != "collected":
-            panel = rc1_collect.collect(dsn, root, day, now, captured=captured, connection=db)
+        if isinstance(stage, _Prepared):
+            panel = rc1_collect.collect(dsn, root, day, now, captured=stage.captured, connection=db)
             if panel["status"] != "collected":
                 raise _invalid()
         if audit:
