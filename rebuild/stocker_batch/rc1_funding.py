@@ -1,0 +1,52 @@
+"""Reconstruct RC1 buy terms from a signed maximum and the original sale receipts."""
+
+from decimal import Decimal, localcontext
+
+from .alpaca_paper import PaperReadBlocked
+from .planning import decimal_text
+
+
+POLICY = "posted-sales-v1"
+
+
+def _require(ok):
+    if not ok:
+        raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
+
+
+def funded_legs(selected, legs, receipts, *, opening=False):
+    """Return a derived view only. An incomplete sale prefix can still be backed up."""
+    proposal = selected.saved["proposal"]
+    sales, buys = selected.plan.exits, selected.plan.buys
+    if "funding" not in proposal or not opening and buys.keys().isdisjoint(receipts):
+        return legs
+    _require(proposal["funding"] == POLICY and sales and buys)
+    with localcontext() as ctx:
+        ctx.prec = 64
+        cash = Decimal(proposal["account"]["cash"])
+        for symbol, shares in sales.items():
+            sale = receipts.get(symbol)
+            _require(sale and sale["status"] == "reconciled" and sale["broker_status"] == "filled"
+                     and sale["security_id"] == symbol and sale["asset_id"] == legs[symbol]["asset_id"]
+                     and Decimal(sale["filled_shares"]) == shares and sale["remaining_shares"] == legs[symbol]["retain"])
+            price = Decimal(sale["fill_price"])
+            _require(price.is_finite() and price > 0)
+            cash += round(shares * price, 2)
+
+        total = sum(buys.values()) * 100
+        available = min(int(cash * 100), total)
+        result = legs.copy()
+        for symbol, maximum in buys.items():
+            # Floor in integer cents, including at exact pro-rata boundaries.
+            cents = maximum * 100
+            _require(cents == int(cents))
+            amount = (cents * available // total) / 100
+            if amount <= 0:
+                raise PaperReadBlocked("INSUFFICIENT_CASH")
+            terms = dict(approved_notional=decimal_text(maximum), notional=decimal_text(amount),
+                         cash_before=decimal_text(cash))
+            if symbol in receipts:
+                _require(all(receipts[symbol].get(k) == v for k, v in terms.items()))
+            result[symbol] = legs[symbol] | terms
+            cash -= amount
+        return result
