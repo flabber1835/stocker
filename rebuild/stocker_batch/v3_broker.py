@@ -44,6 +44,12 @@ def _check(condition):
         raise PaperReadBlocked("RC1_BROKER_EVIDENCE_INVALID")
 
 
+def require_long_positions(positions: tuple[Position, ...]) -> None:
+    """Apply the same position rules to statements and current broker reads."""
+    _check(all(p.asset_id.int and p.side == "long" and p.shares > 0 for p in positions))
+    _check(len({p.asset_id for p in positions}) == len({p.symbol for p in positions}) == len(positions))
+
+
 def capture(session: date, rows: list[dict]) -> tuple[Activity, ...]:
     seen = {}
     for row in rows:
@@ -73,8 +79,7 @@ def observe(client: PaperClient, account: UUID, session: date) -> Snapshot:
         raw = client.request("/v2/positions")
         _check(isinstance(raw, list))
         positions = tuple(Position.model_validate(p) for p in raw)
-        _check(all(p.asset_id.int and p.side == "long" and p.shares > 0 for p in positions))
-        _check(len({p.asset_id for p in positions}) == len({p.symbol for p in positions}) == len(positions))
+        require_long_positions(positions)
         rows = client.request(f"/v2/account/activities?date={session.isoformat()}&page_size=100")
         _check(isinstance(rows, list) and len(rows) < 100)
         _check(bound.cash >= 0)

@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from uuid import UUID
 
-from . import execution, paper_coordination, postgres, rc1_preview, v3_statement
+from . import execution, paper_coordination, postgres, rc1_preview, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .paper_buy import filled_buy_matches
 from .paper_orders import fill_matches_session
@@ -167,6 +167,7 @@ def progress(db, selected, approval_id, observed, *, unsent=None):
         with localcontext() as ctx:
             ctx.prec = 64
             _require(selected.saved["status"] == "rc1_supervised")
+            v3_broker.require_long_positions(observed.positions)
             legs, receipts = _receipts(db, db, selected, approval_id, observed, progress=True, unsent=unsent)
             account = Account.model_validate(selected.saved["proposal"]["account"])
             _require(account.session == observed.session and account.account == observed.account)
