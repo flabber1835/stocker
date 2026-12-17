@@ -1,6 +1,6 @@
 # Can cold-start checks recover a gap?
 
-**Use them to investigate a gap and to test a proposed reconstruction. They cannot certify an uninterrupted history on their own.** The most encouraging result was the separately observed December 16 close. A group selected solely from the previous price panel reproduced the investment plan after its identities and the day's evidence were confirmed. The full input record, request ID and plan digest differed. No account approval was requested or tested. Several short historical comparisons also changed the book, even where the percentage invested was unchanged.
+**Use the cold-start checks to investigate a gap.** The model reproduced the December 16 investment decision with that day's stock list withheld, using recorded prices and explicit assumptions. It missed changes in the eligible list. In a separate test, a simulated one-day interruption changed holdings in four of 125 two-session windows. Exposure agreed every time. See the [restricted comparison](#4-can-the-model-predict-the-close-without-seeing-the-daily-list) and [interruption tests](#5-what-if-one-stock-disappears-for-one-day).
 
 Read the [updated design](rebuild-startup-recovery.md) and [remaining acceptance tests](rebuild-startup-recovery-tests.md). No recovery behavior has been deployed.
 
@@ -8,7 +8,7 @@ Read the [updated design](rebuild-startup-recovery.md) and [remaining acceptance
 
 The study used [rebuild 4983a0c4](https://github.com/flabber1835/stocker/tree/4983a0c43846f2440371300bbfc979d62d50e9d3) and the Dell's verified RC1 captures. It ran as temporary analysis in isolated Linux with external networking disabled and the originals read-only. The original database stayed stopped. No legacy source data, broker call, credential, backup or NAS was needed. Nothing here adds a recovery command or changes eligibility rules.
 
-**Known results.** The December 15 formation contains 426 exchange sessions. The first 299 supply history. The following 127 decisions cover June 16 through December 15, 2026. The separate December 16 close starts with an already formed strategy and a newly funded simulated account. There is only one independent daily listing observation after formation in this material. There are no consecutive daily inventories for a genuine multi-day comparison.
+**Known results.** The December 15 formation contains 426 exchange sessions. The first 299 supply history. The following 127 decisions cover June 16 through December 15, 2026. The separate December 16 close starts with an already formed strategy and a newly funded simulated account. Two dated inventories cover only one transition. They cannot supply an uninterrupted reference for a multi-day outage.
 
 | Private reference | SHA-256 |
 | --- | --- |
@@ -106,11 +106,71 @@ On June 24 an additional holding had a foreign cash dividend. The original run h
 
 The conclusion is narrower than a successful outage drill. Replaying the same starting state and evidence is reproducible. Choosing a different historical population changes which evidence the book needs. In the real system, even a previously unheld name can affect leadership. A missing price or leader check in a sensitivity run establishes a limit of that variant, not a failure of the recorded ordinary day. The current daily path uses observed classifications. Applying the cold-start primary closing check to each missed day is a proposed diagnostic, not the normal membership rule.
 
+## 4. Can the model predict the close without seeing the daily list?
+
+**December 16 matched on the investment decision and missed on the directory.** This follow-up kept the day's eligibility answers out of the calculation. The earlier result was already known, so this is a retrospective check of the data flow. It cannot establish how often this will work.
+
+The earlier RC1 inventory store contains December 15 only. All 13,280 identities and classification answers matched the formation inputs. The handover records that the formation directory retrieval began on December 15 in New York and the classification batches finished on December 16. The session label does not prove every answer was available by the previous close. The subsequent store contains December 16 only. That gives one transition across two stores. It does not add a third observation or establish independent providers. The original databases remained stopped. Temporary isolated views used read-only transactions.
+
+1. A separate process used the verified December 15 formation, prior observations and 127 controller decisions. Before requesting prices it committed to three lists by hash. Each list included the asset ID, ticker, exchange and full classification decision. The process requested quotes for the 2,864 supported names plus BIL and the SPY benchmark.
+2. A scorer used the observed inventory to resolve the [original price batches](../rebuild/stocker_batch/rc1_prices.py#L90-L129) and checked their combined digest with the actions. It returned flat quotes for the requested names only, benchmark values and the market-wide action groups. All 2,865 requested rows including BIL had a bar. It supplied no batch keys, daily directory, classifications, opening receipts, review, subsequent book or reference decision to the predictor.
+3. The normal [inventory check](../rebuild/stocker_batch/rc1_collect.py#L184-L188) on the earlier store stopped with `RC1_COLLECTION_INVENTORY_REQUIRED`. Passing the old list directly to the next day's history check stopped with `RC1_CATALOG_INCOMPLETE`. Only the separate calculation assumed the earlier supported identities remained eligible, preserving their prior observation dates in memory. It assumed no held events or exceptional leader adjustments. It issued no review or approval.
+4. After freezing the output, the scorer compared it with the saved projection and controller record. The recorded market also had no held events. This test did not simulate the account opening, execution or fills. The separate 17-fill check in section 2 belongs to the full reference.
+
+| Earlier group | Earlier size | Same ID, ticker, exchange and decision on December 16 |
+| --- | ---: | ---: |
+| All listings | 13,280 | 13,273 |
+| Eligible listings | 5,905 | 5,904 |
+| Supported price histories | 2,864 | 2,864 |
+
+The eligible list gained an ID and one existing identity changed. One earlier eligible ticker had no coverage in the observed price map. Treat that request as unresolved. Lack of a captured quote cannot establish a delisting.
+
+**What matched.** The entire projected market with 1,440 securities, the controller observation and all nine [projection fields](../rebuild/stocker_batch/v3_cycle.py#L154-L167) agreed, including the checkpoint, measurement state, book, value of $97,429.86 and next exposure of 55%. The strategy kept 16 holdings with zero modeled purchases or sales. The only difference in the input measurement window was the closing price map, with 2,864 versus 5,776 entries. The calculation used recorded prices selected by the scorer. Reacquiring those inputs after an outage and verifying the full rolling panel remain open questions.
+
+For a repeat comparison, sort each group by asset UUID. Hash the canonical JSON array of rows containing UUID text, ticker, exchange and the classification decision in JSON mode, including null fields. The predictor committed to these SHA-256 values before receiving the new quotes.
+
+| Prediction | SHA-256 |
+| --- | --- |
+| All prior listings | `d73f1f7153957e94d40b544ad2640cbaff85bd5d4fa4477bd76a8e36d0afa862` |
+| Earlier eligible listings | `2cbb5ce2e0e3c27a7be84bfc73ba70949affb9f72219a329bcdf8e0346bc1441` |
+| Supported earlier group | `402c6d874aaf96f62270c43bc0ca8b28a2594551b61dead01da2299b527f8c11` |
+
+## 5. What if one stock disappears for one day?
+
+**Controlled changes to historical inputs.** The uninterrupted control again matched the 127 saved decisions and the formation report hash. Each trial restored a verified predecessor. One stock was omitted on the first close and returned under the same identity on the second. Prices, actions and the other histories were unchanged. The returning stock started with its current observation and 299 empty slots, following the [daily continuity rule](../rebuild/stocker_batch/rc1_panel.py#L219-L255). Its old prices remained available in the source, while the ranking required 127 qualifying closes. These are simulated changes to eligibility in the formation calculation. The underlying population still comes from retrospective formation.
+
+### Selection using only the preceding decision
+
+For every overlapping two-session window after the first close, choose the first stock in the previous [durable ranking](../rebuild/stocker_batch/ranking.py#L110-L114) outside holdings, pending entries, claims, cooling periods, any temporary preference and the controller's previous [recent-return leaders](../rebuild/stocker_batch/v3_warmup.py#L64-L73). Freeze that choice before checking either later decision. This deliberately stresses highly ranked names. The test found a candidate in all 125 windows and completed every window without a refusal.
+
+| Result compared with uninterrupted calculation | Windows with a difference on either close |
+| --- | ---: |
+| Rank history | 124 |
+| Book including rank history | 124 |
+| Controller's recent-return leader set | 26 |
+| Measurement state | 30 |
+| Pending entry records | 6 |
+| Identity of stocks held | 4 |
+| Strategy value | 4 |
+| Controller checkpoint value | 1 |
+| Target exposure | 0 |
+
+Counts overlap. The four holding changes followed interruptions on August 14, August 24, August 25 and October 2, 2026. Only one window matched both daily records and the compared book, measurements, controller and peak on both closes. Even there the stock history had changed. These counts cannot estimate the chance of a real outage producing a wrong trade.
+
+### Controls and deliberate stress cases
+
+- **A direct purchase test.** Select each post-initialization entry that became a modeled holding the following session. For all 17 cases, exclude that stock on the selection date and return it on the modeled purchase date. All 34 unchanged control steps matched. All 17 interrupted cases bought a different stock, changed the holding set and changed portfolio value. None changed the exposure percentage. Choosing the eventual purchase uses hindsight by design.
+- **A distant candidate.** On December 14 a lower-ranked interruption outside both leading groups left both daily records and the compared strategy state unchanged through December 15. Removing a held name instead stopped with `RC1_FORMATION_MARK_REQUIRED`. Removing a required unheld leader stopped with `RC1_CONTINUING_LEADER_UNPROVEN`.
+- **A threshold case.** On June 25 removing a name outside both leading groups reduced the ranked count from 1,451 to 1,450. Both top groups shrank from 146 to 145. Rank history and leader membership changed. Pending entries, holdings and exposure agreed over the two sessions.
+- **Return before the decision.** Move the interruption one session earlier for those same 17 entries. The candidate was already back on the selection date. For each candidate, exercise the daily panel builder separately with the recorded prices and actions, a synthetic continuing listing and a separate reappearance after absence. Confirm the same identity and same latest bar, at least 127 consecutive bars on the continuing path and exactly one bar on the other. The subsequent three-close formation comparison matched all 51 unchanged control steps. All 17 interrupted choices changed on the return date and produced different modeled purchases, holdings and portfolio values the next session. Exposure agreed throughout. This reuses the same selected examples and adds no independent observations.
+
+For example, in the simulated July 28 interruption the stock reappeared on July 29. The day's quoted price and listing matched across both paths, while the histories differed. The July 29 choice changed and the July 30 book held a different stock. The exercise tests the effect of a hypothetical gap. It makes no claim that this stock actually left the market.
+
 ## Decision and next test
 
 1. **Reuse the verified book and available data.** Never restart the 126-day formation to erase a gap. Use the cold-start proof checks to investigate continuity and identify exactly which evidence is missing.
 2. **Separate an exact result from an estimate.** Complete dated records can support normal replay. An approximate reconstruction remains a research result even if a target, final balance or entire economic plan happens to match. Keep the original dated inventory and all account approvals intact.
-3. **Run a genuine withheld-data comparison before deciding on a second data source.** Use a run with independent daily observations for the predecessor, missing dates and subsequent sessions. Hide the middle inventories, later decisions and original answers from the recovery process. Measure what it can actually recover using the earlier state and independently accessible evidence. Compare every session and the following decisions against the untouched originals. Include a real change in identity or eligibility. Repeat with several non-overlapping intervals.
+3. **Run a multi-day comparison with independently acquired data.** Start with four dated closes. Keep the predecessor, hide one session's inventory and compare the return day and the following decision. Keep the reference results and batch identities away from the predictor. Include a real change in identity or eligibility. Repeat over longer, non-overlapping intervals. Score missing coverage, refusals and economic matches separately.
 4. **No automatic release on gap length alone.** A short gap can matter. No fixed maximum gap is established here. Data recovery, account reconciliation and authority to submit orders remain separate. A restored copy requires the same historical checks plus proof that any later account activity has been resolved.
 
 This study did not validate a powered-off host, point-in-time recovery of a full universe, end-to-end trading after a restore, or backup portability. The remaining steps are in the [acceptance plan](rebuild-startup-recovery-tests.md#next-experiment-with-real-dated-inventories).

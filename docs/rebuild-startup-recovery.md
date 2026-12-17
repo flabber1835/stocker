@@ -16,7 +16,7 @@
 | Older copy from a period with possible trading | Bring the model forward if evidence permits | Prove sole control and reconstruct actual events and local authority. Trading can stay blocked even with a current model |
 | NAS unavailable while the Dell is healthy | Continue normal operation | A future transfer warning must have no effect on trading eligibility |
 
-**Historical check.** The [historical comparison](rebuild-recovery-evidence.md) reproduced the December 16 investment plan from the previous supported group using the observed day’s evidence. Other three-session comparisons changed the portfolio. Identical controller percentages did not prove identical portfolios. The proposed first step is to test a local comparison before deciding whether to add any infrastructure.
+**What the tests showed.** With the December 16 stock list hidden, the [restricted replay](rebuild-recovery-evidence.md#4-can-the-model-predict-the-close-without-seeing-the-daily-list) reproduced the strategy decision using recorded quotes and explicit assumptions. It missed changes in the directory. In [125 two-session stress tests](rebuild-recovery-evidence.md#5-what-if-one-stock-disappears-for-one-day), changing one stock's eligibility changed holdings in four windows. Exposure agreed in all 125. The same exposure can conceal a different portfolio.
 
 The first operational deliverable should be a **read-only readiness report**. The first proof of recovery should use an isolated simulator. Backups stay deferred until the recovery tests pass and the limits of supported outages have been accepted. A green simulation cannot authorize PAPER. LIVE remains forbidden.
 
@@ -36,7 +36,7 @@ A fresh installation with no valid state follows the separate cold-start procedu
 
 ## The evidence problem
 
-Consider two histories with the same Friday state and the same visible Thursday directory. In one, a stock was eligible on Monday and ranked highly before it disappeared. In the other, it stopped qualifying before Monday. Its historical prices could be identical. The two Monday rankings can differ, changing the holdings or the controller's breadth measurement. Thursday's directory and a price download cannot distinguish the histories. This also matters for stocks the account never owned.
+Imagine a stock that qualified on Friday and appears under the same identity on Tuesday. If it qualified on Monday, its history can continue. If it dropped out on Monday and returned on Tuesday without a verified continuation, the daily rules restart its history. In both cases the downloaded prices and Tuesday's raw listing can look identical. Only the first history may meet the 127-close ranking requirement. Even a stock the account never owned can change a later purchase.
 
 | Evidence | What can be obtained later | What must survive or be proved independently |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ Scope each review from that session's predecessor after replay reaches it. Allow
 
 ### Use the last verified population before requiring new infrastructure
 
-The [historical investigation](rebuild-recovery-evidence.md) changes the order of work. Test a local reconstruction first. It can produce a useful comparison without requiring a permanent second computer. There is no evidence for an automatic one-day, three-day or twenty-day exemption.
+Start with the local evidence. The [historical investigation](rebuild-recovery-evidence.md) found that even one uncertain session can change the book. Gap length alone cannot establish safety.
 
 1. **Start with what Stocker knew.** Preserve the complete earlier catalog, decisions and unresolved identities, historical series including those approaching ranking age, held and pending names, issuer links, prior leaders, rolling histories, action claims and all dated reviews. Include excluded names when checking changes. Do not reduce a real recovery point to the 2,864 names in the formation experiment.
 2. **Acquire the missing dates.** Compare saved identities with later listings and actions. Track both ends of renames, splits, mergers, delistings, changes of exchange, entirely new listings and possible ticker reuse. Use dated option or dividend links, literal raw and split bars, volume and official exchange closes as corroboration. Preserve the actual acquisition date. Require independent review and posting evidence where applicable. Never backdate today's directory or treat matching endpoints as proof about the intervening days.
@@ -78,6 +78,15 @@ The [historical investigation](rebuild-recovery-evidence.md) changes the order o
 5. **Bind identity to evidence.** Even if the quantities and target match, changed inputs can change a request and its digest. Never relabel a reconstruction as the original result, copy approvals or submit an old order. A recovered proposal still needs the account and approval checks below.
 
 The daily collector normally observes dated listings. The cold-start auction requirement is an additional historical identity test. Applying it blindly every day would introduce a different membership rule. This design keeps that test diagnostic wherever it cannot establish the ordinary daily facts.
+
+### Can uncertainty be shown to have no effect?
+
+Use this analysis only to explain a gap and prioritize the evidence to find. It confers no publication or trading authority.
+
+- **Separate new listings from returning ones.** A genuinely new, unrelated security with no qualifying history cannot rank until it accumulates 127 qualifying closes. Check for an older identity, reviewed successor or existing holding before relying on that observation. Carry forward the possible start dates for future decisions. An established name can lose its history after a single absence.
+- **Count the stocks that could rank.** Both [momentum selection](../rebuild/stocker_batch/ranking.py#L110-L114) and [recent-return leadership](../rebuild/stocker_batch/v3_warmup.py#L64-L73) take the larger of 25 and one tenth of the ranked count rounded up. Check every feasible count, including the minimum of 25. If the cutoff moves, a low-ranked stock can affect both groups. Check ordering and ties within each group separately.
+- **Check consequences over time.** Where possible compare every history consistent with the evidence or prove bounds that cover all of them. Include held and pending names, claims, successor links, previous leaders, preferences, cooling periods, previous ranks and retained price histories. Compare the first different input, first different decision and any later divergence separately. If the range is unknown or any path requires review, show the earliest unresolved date and reason.
+- **Keep the verified state intact.** Agreement today can coexist with different rolling histories tomorrow. Report a matching decision as a diagnostic result with its assumptions. Resume authoritative replay only with verified dated evidence and completed reviews. A restart and a manually restored state use this same rule.
 
 ## One startup procedure
 
@@ -187,6 +196,6 @@ These references describe the reviewed base. The implementation proposal above g
 
 ## Decision before implementation
 
-First run the [remaining qualification plan](rebuild-startup-recovery-tests.md) on several genuinely separate daily observations. Withhold the missing inventories from the recovery side. Compare the local approach against untouched ordinary daily results, including through a change of membership. No permanent recorder, new subscription or NAS connection is assumed. If exact reconstruction still lacks evidence, decide whether to accept a review stop or qualify an independent source. An independent source is necessary for a general exactness guarantee where the ordinary inputs cannot be reconstructed. It is optional for the local diagnostic path. Both paths still require separate proof of account history.
+The next test requires genuinely separate daily observations. Follow the [remaining qualification plan](rebuild-startup-recovery-tests.md) with the middle inventories withheld. Test the first case with a verified predecessor, a missed day, its return day and a following decision. Then extend the intervals. No permanent recorder, new subscription or NAS connection is assumed. If independent evidence remains unavailable, support captured sessions and a clear stop at the first unverified day. Exact unattended coverage of those missing sessions would require a separately qualified source. Account history has its own proof requirements.
 
 The proposed first release blocks ambiguous account history and produces previews only. A separate review must settle the missed-resize sizing policy and whether loss of local trading authority is an acceptable manual recovery case. No change here grants automatic trading or starts backup work.

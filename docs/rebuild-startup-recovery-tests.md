@@ -1,6 +1,6 @@
 # Proving startup and restore recovery
 
-**Proposed acceptance tests for [the recovery design](rebuild-startup-recovery.md).** The [completed historical investigation](rebuild-recovery-evidence.md) tested calculation restart, eligibility sensitivity and one preselected subset of an observed close. It did not run the full acceptance protocol, prove multi-day data availability or qualify a replacement host. No operational backup, NAS access, physical shutdown, broker connection or order is needed for the first tests.
+**Proposed acceptance tests for [the recovery design](rebuild-startup-recovery.md).** The [historical investigation](rebuild-recovery-evidence.md) tested calculation restart, one restricted daily prediction and simulated interruptions. The full acceptance protocol, multi-day data acquisition and replacement host remain untested. No operational backup, NAS access, physical shutdown, broker connection or order is needed for the first tests.
 
 ## Pass conditions
 
@@ -14,13 +14,19 @@ A successful first result says nothing about the second. A safe refusal passes a
 
 ## Next experiment with real dated inventories
 
-Use ordinary independently dated closes from the same unchanged strategy version. The investigation had only one such post-formation transition. For a twenty-session trial obtain a verified predecessor and twenty subsequent daily observations. Include non-overlapping short gaps, a change of membership, a dividend, an adjustment and a day with missing confirmation. If a required event is absent, test it separately in a labeled fixture. Only claim historical coverage for events actually observed.
+Begin with four ordinary closes under the same rules. Keep the first as the verified predecessor. Hide the second session's inventory, test the third as the first day back and compare the fourth for delayed effects. The two available dated inventories allow only [one restricted comparison](rebuild-recovery-evidence.md#4-can-the-model-predict-the-close-without-seeing-the-daily-list). For a twenty-session gap obtain a predecessor, twenty intervening observations and subsequent decisions. Include non-overlapping short gaps, a change of membership, a dividend, an adjustment and a day with missing confirmation. Test absent events separately in labeled fixtures. Claim historical coverage only for observed events.
 
 - Before revealing the reference, freeze the starting state, earlier eligible and excluded names, classification dependencies, permitted later sources, method, retry limits and evidence cutoff. The test driver may extract rows for that predeclared group from common market batches. Record dependencies on any data chosen using the withheld list.
 - First test a local reconstruction using the last verified population and records actually retrievable after the outage. Preserve the date on every response. Keep the ordinary daily inventories, decisions, prices as originally seen and reviews hidden unless the proposed source really supplies them independently. Never feed the withheld daily eligibility answers into this lane.
 - Separately supply identical recorded inputs to test the calculation path. Report the two lanes independently. Do not count a preselected subset verified against the observed directory as a blind reconstruction.
 - At each date report the first mismatch in identities, eligibility, ranking, measurement history, book, pending decisions, exposure and plan. Compare the economic result and its evidence separately. An economic match with a changed digest still fails exact equivalence. Compare the following decisions to catch delayed divergence.
 - Reproduce the August 20 missing-print pattern and the June 24 extra action case. A disappearing print must not erase earlier membership. An extra holding without independent terms must not silently receive either a credit or a zero. Show that a matching target percentage with a different book fails.
+
+### Controls against accidental disclosure
+
+Freeze the predicted directory, complete eligible decisions and supported histories separately before accessing the next day's capture. Keep the scorer and predictor separate. The scorer can unpack the original batches, whose membership and keys reveal the answer. Return only flat, predeclared quotes and permitted evidence. Record unknown coverage separately from delisting. Exclude future classification and continuity dates, reviews, receipts, plan identifiers and ledger results. Seal the prediction before scoring. Repeat using independently reacquired inputs to test actual availability.
+
+Replay two synthetic histories with identical visible endpoint identities, prices and actions. Interrupt a mature listing for one hidden day in only one history. Require distinct rolling histories on return. Test a real ranking cutoff, a lower-ranked name away from the cutoff, a required holding and a previous leader. Report changed pending entries, held identities and controller state separately from exposure. The predictor must declare uncertainty when indistinguishable evidence permits different outcomes. With each complete dated history supplied, it must reproduce that history's own control. Repeat until different start dates have ceased to affect the retained state or the first unresolved effect is documented.
 
 ## The decisive experiment
 
