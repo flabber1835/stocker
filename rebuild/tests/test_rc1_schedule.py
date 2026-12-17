@@ -19,6 +19,22 @@ def blocked(reason):
     return dict(session=DAY, status="blocked", reason=reason)
 
 
+@pytest.mark.parametrize("options", [
+    dict(inventory_only=True, capture_only=True), dict(review_mode="late", capture_only=True),
+    dict(inventory_only=True, review_mode="automatic"), dict(review_mode="run"),
+    dict(capture_only="yes"),
+])
+def test_no_implicit_job_on_ambiguous_selection(monkeypatch, capsys, options):
+    forbidden = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(job.rc1_universe, "refresh_summary", forbidden)
+    monkeypatch.setattr(job, "_review", forbidden)
+    monkeypatch.setattr(job.rc1_rehearsal, "evening", forbidden)
+    monkeypatch.setattr(job.rc1_daily, "run", forbidden)
+    assert job.supervise(ENV, clock=lambda: START, **options) == 1
+    assert json.loads(capsys.readouterr().err)["reason"] == "RC1_SHADOW_CONFIGURATION_INVALID"
+    forbidden.assert_not_called()
+
+
 def run(monkeypatch, capsys, outcomes, *, now=START, env=ENV, interval=300):
     current = now
     sleeps = []

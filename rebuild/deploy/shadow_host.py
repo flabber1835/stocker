@@ -75,6 +75,14 @@ def inspect(release, state, revision):
     return shadow, sha256(repr(identity).encode()).hexdigest()
 
 
+def render_unit(template, release, state, revision, pin):
+    text = template.read_text()
+    for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
+                       ("@SHA@", revision), ("@PIN@", pin)):
+        text = text.replace(key, value)
+    return text
+
+
 def stage(release, state, revision, destination):
     _, pin = inspect(release, state, revision)
     templates = release / "rebuild/deploy/rc1-shadow"
@@ -84,11 +92,7 @@ def stage(release, state, revision, destination):
                  "replay.service", "replay.timer", "backup.service", "backup.timer",
                  "repair.service", "repair.timer"):
         name = "stocker-rc1-" + unit
-        text = (templates / name).read_text()
-        for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
-                           ("@SHA@", revision), ("@PIN@", pin)):
-            text = text.replace(key, value)
-        (destination / name).write_text(text)
+        (destination / name).write_text(render_unit(templates / name, release, state, revision, pin))
 
 
 def refresh(state, shadow, mode, *, now=None):
@@ -181,16 +185,11 @@ def main():
     os.environ.clear()
     os.environ.update(shadow | bindings)
     sys.path.insert(0, str(RELEASE / "rebuild"))
-    from stocker_batch.rc1_schedule import supervise
-
-    if args.command == "inventory":
-        return supervise(os.environ, inventory_only=True)
     if args.command == "repair":
         from stocker_batch import rc1_repair
         return rc1_repair.run(os.environ)
-    if args.command == "capture":
-        return supervise(os.environ, capture_only=True)
-    return supervise(os.environ, review_mode="late" if args.command == "review" else "automatic")
+    from stocker_batch.rc1_schedule import Mode, run_job
+    return run_job(os.environ, Mode(args.command))
 
 
 if __name__ == "__main__":

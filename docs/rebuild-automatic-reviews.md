@@ -89,3 +89,17 @@ this step. It never acquires missing batches, backdates a review, retries
 the opening or advances the book. The repair command itself still performs
 collection only. Replay and backup run in their original isolated services
 afterward, including on failure. A remaining gap requires attention.
+
+## Job selection and staging
+
+Select exactly one supervisor mode before any provider or database work.
+The host maps `inventory`, `capture`, `run` and `review` to inventory,
+capture, automatic evening and late review respectively. Only `run`
+selects the automatic evening. The direct supervisor still defaults to
+manual review and accepts its previous keyword combinations. Reject an
+unknown mode or conflicting selections. Repair retains its own command.
+
+The host scripts share template substitutions only. Keep separate explicit
+lists for the ordinary sixteen units, the opt-in opening pair and the
+opt-in opening monitor pair. Rendering any set leaves the other sets absent
+from the new directory and never installs or enables a job.
