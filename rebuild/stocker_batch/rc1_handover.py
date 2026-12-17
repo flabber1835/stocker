@@ -45,8 +45,14 @@ def _capture(panel, book, evidence):
 
 def _replay(db, result):
     parent = None
+    peak = Decimal(result["capital"])
     for item in result["trail"]:
         observation = sentinel_replay.Observation.model_validate_json(postgres.canonical_json(item["observation"]))
+        nav = Decimal(item["nav"])
+        peak = max(peak, nav)
+        if (nav <= 0 or Decimal(item["peak"]) != peak or observation.shadow_nav != float(nav)
+                or observation.shadow_drawdown != sentinel_replay.research_drawdown(float(nav), float(peak))):
+            raise _invalid()
         parent, decision = journal.replay_locked(db, observation, previous_id=parent)
         if (str(observation.session) != item["session"] or str(decision.next_open) != item["opening"]
                 or decimal_text(decision.target) != item["exposure"]):

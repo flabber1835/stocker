@@ -6,6 +6,8 @@ from math import isfinite
 
 import numpy as np
 
+from .sentinel_replay import research_drawdown
+
 PEER_DAYS = 252
 MIN_PAIRS = 120
 PeerKey = tuple[str, str, str]
@@ -83,7 +85,7 @@ def measure(held: tuple[Member, ...], lagged_spy_returns: tuple[float, ...]) -> 
                 raise ValueError("invalid split-adjusted history")
             returns = _residuals(prior, benchmark)
             shared[sid] = member, prior, returns
-        drawdown = mark / member.peak - 1
+        drawdown = research_drawdown(float(mark), float(member.peak))
         r21 = mark / prior[-21] - 1
         green.append(bool(drawdown > -.075 and r21 > 0 and (member.age < 63 or mark > prior[-63])))
         red.append(bool(drawdown <= -.10 and r21 < 0))

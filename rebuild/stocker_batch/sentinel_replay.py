@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from math import isfinite
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .planning import adjacent_sessions
 
 Fraction = Annotated[float, Field(ge=0, le=1)]
+DEEP_DRAWDOWN, IMPAIRED_DRAWDOWN, REARM_DRAWDOWN = DRAWDOWN_LIMITS = (-.155, -.10, -.06)
 
 
 class _ShadowMark(BaseModel):
@@ -42,8 +44,19 @@ class Measurements(BaseModel):
         return self
 
 
+def research_drawdown(mark: float, peak: float) -> float:
+    """Preserve the reference order of operations at strict decision boundaries."""
+    if not 0 < mark <= peak or not isfinite(peak):
+        raise ValueError("Require a positive mark and updated finite peak")
+    return mark / peak - 1.0
+
+
 class Observation(Measurements, _ShadowMark):
     """Keep the original mark-first field order for existing checkpoint IDs."""
+
+    @classmethod
+    def from_marks(cls, signals: Measurements, nav: float, peak: float) -> "Observation":
+        return cls(**vars(signals), shadow_nav=nav, shadow_drawdown=research_drawdown(nav, peak))
 
 
 @dataclass(frozen=True)
@@ -120,7 +133,7 @@ def _accelerating(o: Observation, history: tuple[float, ...]) -> bool:
 
 def _stress(old: Stress, o: Observation, fast_trigger: bool, healthy: bool) -> Stress:
     # The two base stresses start the slow-loss clock. Only FAST and SLOW force zero.
-    deep = o.shadow_drawdown <= -.155
+    deep = o.shadow_drawdown <= DEEP_DRAWDOWN
     ordinary_entry = deep and old.ordinary_armed and old.ordinary is None
     stabilizing = o.shadow_r20 is not None and o.shadow_r20 > 0 and o.stops20 <= 2
     ordinary = _episode(old.ordinary, ordinary_entry, stabilizing, minimum=21, release=3)
@@ -134,7 +147,7 @@ def _stress(old: Stress, o: Observation, fast_trigger: bool, healthy: bool) -> S
         and o.damaged_breadth >= .75 and o.green_breadth <= .25
     )
     fast_entry = fast_trigger and old.fast_armed and old.fast is None
-    rearm = o.shadow_drawdown > -.06
+    rearm = o.shadow_drawdown > REARM_DRAWDOWN
     return Stress(
         ordinary=ordinary, ordinary_armed=not deep or (old.ordinary_armed and not ordinary_entry),
         base_fast=base, base_armed=rearm or (old.base_armed and not base_entry),
@@ -159,7 +172,7 @@ def advance_verified(prior: Checkpoint | None, o: Observation, opening: date) ->
         if closes >= required and value is None:
             raise ValueError("Missing return after warmup")
     history = prior.damage_history if prior else ()
-    impaired = o.shadow_drawdown <= -.10 and o.damaged_breadth >= .88 and o.green_breadth <= .20
+    impaired = o.shadow_drawdown <= IMPAIRED_DRAWDOWN and o.damaged_breadth >= .88 and o.green_breadth <= .20
     healthy = (o.shadow_r20 is not None and o.shadow_r20 > 0
                and o.damaged_breadth <= .63 and o.green_breadth >= .20)
     stress = _stress(prior.stress if prior else Stress(), o, impaired and _accelerating(o, history), healthy)
@@ -183,7 +196,7 @@ def advance_verified(prior: Checkpoint | None, o: Observation, opening: date) ->
     # The historical divergence test also consults native exposure two closes ago.
     divergence = prior is not None and prior.divergence and leadership < 8
     if (not stress.defensive and not (prior and prior.prior_defensive)
-            and o.shadow_drawdown <= -.10 and o.recent_r20 is not None and o.recent_r20 <= -.085
+            and o.shadow_drawdown <= IMPAIRED_DRAWDOWN and o.recent_r20 is not None and o.recent_r20 <= -.085
             and o.spy_r20 >= 0):
         divergence = True
 

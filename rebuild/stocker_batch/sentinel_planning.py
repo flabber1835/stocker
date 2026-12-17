@@ -97,7 +97,7 @@ def publish(connection, key: str, inputs: SentinelInput, payload: dict, session:
         marked = mark_close(inputs, target_session=session, full_risk_only=False)
         peak = max(marked.nav, inputs.prior.peak_nav)
         nav = float(marked.nav)
-        observation = Observation(**vars(inputs.signals), shadow_nav=nav, shadow_drawdown=nav / float(peak) - 1)
+        observation = Observation.from_marks(inputs.signals, nav, float(peak))
         parent = inputs.prior.checkpoint_id
         checkpoint_id, decision = journal.replay_locked(
             connection, observation, previous_id=None if parent == "origin" else parent,

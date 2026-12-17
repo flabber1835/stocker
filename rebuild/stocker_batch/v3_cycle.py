@@ -128,7 +128,7 @@ def _advance(connection, key: str, frozen: dict, close: Close, prior: wealth_v3.
     signals = close.signals
     if isinstance(signals, (rc1_signals.Start, rc1_signals.Window)):
         signals, state = rc1_signals.measure(day, close.market, signals, state)
-    observation = Observation(**vars(signals), shadow_nav=nav, shadow_drawdown=nav / float(peak) - 1)
+    observation = Observation.from_marks(signals, nav, float(peak))
     checkpoint, decision = journal.replay_locked(
         connection, observation, previous_id=parent,
         shadow=journal.ShadowContext(prior.session, opening, float(prior_peak)),
