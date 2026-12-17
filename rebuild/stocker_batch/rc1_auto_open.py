@@ -85,19 +85,6 @@ def _previous(db, client, planning, mandate, day, close):
     return current
 
 
-class _Guarded:
-    def __init__(self, client, guard):
-        self.client, self.guard = client, guard
-
-    def __getattr__(self, name):
-        return getattr(self.client, name)
-
-    def request(self, path, **kwargs):
-        if kwargs.get("order") is not None:
-            self.guard()
-        return self.client.request(path, **kwargs)
-
-
 def opening(db, client, planning, mandate, authorize, build):
     """Recheck private authority on the locked connection, before approval and at dispatch."""
     day, close = window(mandate)
@@ -122,4 +109,4 @@ def opening(db, client, planning, mandate, authorize, build):
     if approved["status"] != "approved":
         return approved
     guard()
-    return rc1_supervised.run(db, _Guarded(client, guard), "open", day, digest, planning)
+    return rc1_supervised.run(db, paper_orders.GuardedClient(client, guard), "open", day, digest, planning)

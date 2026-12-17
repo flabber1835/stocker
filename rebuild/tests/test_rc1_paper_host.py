@@ -1,3 +1,4 @@
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -84,20 +85,35 @@ def test_separate_staging_private_journal_and_revocation(tmp_path, monkeypatch):
     assert not list(units.glob("*opening*"))
     host.stage(release, state, SHA, staged)
     assert not (state / "paper-automation.json").exists()
+    watch = tmp_path / "monitor"
+    monkeypatch.setattr(host, "RELEASE", release)
+    assert host.main(["stage-watch", SHA, str(state), str(watch)]) == 0
+    assert len(list(units.iterdir())) == 16 and len(list(staged.iterdir())) == len(list(watch.iterdir())) == 2
     timer, service = staged / "stocker-rc1-opening.timer", staged / "stocker-rc1-opening.service"
     assert "Persistent=false" in timer.read_text() and "09:32:00 America/New_York" in timer.read_text()
     assert "Restart=no" in service.read_text() and "OnFailure=stocker-rc1-alert.service" in service.read_text()
     shadow, pin = shadow_host.inspect(release, state, SHA)
     assert command(service)[-4:] == ["run", SHA, str(state), pin]
+    guard = watch / "stocker-rc1-opening-watch.service"
+    assert command(guard)[-4:] == ["watch", SHA, str(state), pin]
+    assert "RestrictAddressFamilies=AF_UNIX" in guard.read_text()
+    assert "OnFailure=stocker-rc1-alert.service" in guard.read_text()
     if shutil.which("systemd-analyze") and Path("/usr/bin/logger").exists():
-        subprocess.run(["systemd-analyze", "verify", "--man=no", *units.iterdir(), timer, service], check=True)
+        subprocess.run(["systemd-analyze", "verify", "--man=no", *units.iterdir(), timer, service,
+                        *watch.iterdir()], check=True)
     monkeypatch.setattr(paper_morning, "utcnow", lambda: NOW)
     assert host.run(release, state, SHA, pin)["status"] == "blocked"
     policy, data = authority(state, pin=pin, owner=shadow["STOCKER_RC1_SHADOW_ACCOUNT"])
-    create_bindings(state)
     control = [binaries / "pg_ctl", "-D", state / "data", "-w"]
     subprocess.run([*control, "-l", state / "test.log", "start"], check=True)
     try:
+        # No market credentials or broker path for this local check.
+        with monkeypatch.context() as monitor:
+            monitor.setattr(host, "run", Mock(side_effect=AssertionError))
+            monitor.setattr(paper_morning, "utcnow", lambda: NOW + timedelta(days=3))
+            assert host.main(["watch", SHA, str(state), pin]) == 1
+        create_bindings(state)
+
         def guarded(db, client, planning, mandate, authorize, build):
             assert planning == shadow["STOCKER_PLANNING_DSN"] and client.account_id == ACCOUNT
             assert set(os.environ) == shadow_host.BINDINGS and build is host.rc1_paper_inputs.build

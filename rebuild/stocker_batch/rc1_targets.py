@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 from uuid import UUID
 
-from . import v3_allocation, v3_batch, v3_cycle, v3_history
+from . import rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_history
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
 from .ranking import Name
@@ -113,6 +113,9 @@ def propose(db, day: date, account: Account):
     plan = v3_cycle.approved(db, account.session, *row[:2])
     if plan["close_session"] != str(day) or not plan.get("measurement_state"):
         raise _invalid()
-    return dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
-                exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"),
-                legs=_size(plan, account, identities=_identities(db, day, row[2], plan)))
+    legs = _size(plan, account, identities=_identities(db, day, row[2], plan))
+    proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
+                    exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs)
+    if any("shares" in leg for leg in legs) and any("notional" in leg for leg in legs):
+        proposal["funding"] = rc1_funding.POLICY
+    return proposal

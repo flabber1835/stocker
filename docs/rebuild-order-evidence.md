@@ -12,3 +12,18 @@ null or contradiction cannot confirm the order. An omitted ID retains
 the existing checks on the frozen plan, asset lookup, order identity,
 session, symbol, terms and quantities. Preserve uncertain intents for
 lookup and never infer a failed submission from mismatched evidence.
+
+## Final dispatch and continued evidence
+
+For RC1, require the approved asset UUID on the matching held position
+when increasing or reducing it and when checking remaining shares.
+The directory check alone cannot vouch for a separate position response.
+Keep the stricter of the local and broker-derived monotonic deadlines
+through the last authorization read. Recheck immediately before handing
+each order to the client. If the final guard fails after claim commit,
+preserve the unresolved intent and its claim for supervised review.
+
+For every later lookup preserve an observed fill timestamp and the
+average price at unchanged positive quantity. An increase in quantity
+may change the average. A conflict must leave the original journal
+unchanged, allowing a later consistent lookup and a verified backup.

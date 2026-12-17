@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_resolution
+from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_funding, rc1_resolution
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.paper_buy import filled_buy_matches, realized_buy_cost
 from stocker_batch.paper_orders import TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
@@ -56,6 +56,8 @@ def _outcome(receipt, leg, day, owner):
         _require(units == Decimal(leg["shares"]) and receipt["remaining_shares"] == leg["retain"])
     else:
         _require(filled_buy_matches(Decimal(leg["notional"]), units, price))
+        if "approved_notional" in leg:
+            _require(realized_buy_cost(units, price) == Decimal(leg["notional"]))
 
 
 def _opening(db, account, selected, approval, verified, review):
@@ -71,6 +73,7 @@ def _opening(db, account, selected, approval, verified, review):
         SELECT client_order_id, security_id, kind, shares, notional, result
         FROM {execution.INTENTS} WHERE plan_request_id=%s
     """, (key,))}
+    legs = rc1_funding.funded_legs(selected, legs, {row[0]: row[-1] for row in intents.values()})
     claims = dict(db.execute(f"SELECT client_order_id, owner FROM {coord.CLAIMS} WHERE approval_id=%s", (approval,)))
     sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
     excluded = {}
