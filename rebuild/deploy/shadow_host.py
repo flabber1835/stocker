@@ -1,6 +1,9 @@
 """Render and validate RC1 user units. No installation or service management."""
 
 import argparse
+from datetime import datetime, time, timedelta
+import json
+import tempfile
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -76,7 +79,8 @@ def stage(release, state, revision, destination):
     _, pin = inspect(release, state, revision)
     templates = release / "rebuild/deploy/rc1-shadow"
     destination.mkdir(mode=0o700, exist_ok=False)
-    for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service", "inventory.timer"):
+    for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service",
+                 "inventory.timer", "watch.service", "watch.timer"):
         name = "stocker-rc1-" + unit
         text = (templates / name).read_text()
         for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
@@ -85,9 +89,66 @@ def stage(release, state, revision, destination):
         (destination / name).write_text(text)
 
 
+def refresh(state, shadow, mode, *, now=None):
+    from stocker_batch import dashboard, rc1_report
+    from stocker_batch.alpaca_data import MARKET_ZONE
+    from stocker_batch.planning import closing_calendar
+
+    private(state, stat.S_IFDIR | 0o700)
+    clock = now or datetime.now(MARKET_ZONE)
+    require(clock.utcoffset() is not None and mode in ("publish", "watch"))
+    local = clock.astimezone(MARKET_ZONE)
+    day = local.date()
+    calendar = closing_calendar(day)
+    if mode == "publish":
+        if not calendar.is_session(day):
+            return 0
+        require(local.time() >= time(16, 16))
+    else:
+        if calendar.is_session(day) and time(16, 16) <= local.time() < time(17):
+            return 0
+        if local.time() < time(17):
+            day -= timedelta(days=1)
+        day = calendar.date_to_session(day, direction="previous").date()
+
+    path = state / "dashboard.html"
+    if os.path.lexists(path):
+        try:
+            private(path, stat.S_IFREG | 0o600)
+        except ValueError:
+            return 1
+    try:
+        snapshot = rc1_report.report(shadow["STOCKER_PLANNING_DSN"], day)
+        rendered = subprocess.run([sys.executable, "-IB", dashboard.__file__, str(day)], env={},
+                                  input=json.dumps(snapshot, allow_nan=False).encode(), capture_output=True,
+                                  timeout=30)
+        page = rendered.stdout
+        require(rendered.returncode in (0, 1) and page.startswith(b"<!doctype html>") and b"<head>" in page)
+        ok = rendered.returncode == 0
+    except Exception:
+        page = b"<!doctype html><html><head></head><body>Snapshot unavailable</body></html>"
+        ok = False
+    page = page.replace(b"<head>", b'<head><meta http-equiv="refresh" content="300">', 1)
+    same = path.exists() and path.read_bytes() == page
+    if not same:
+        with tempfile.NamedTemporaryFile(dir=state, delete=False) as out:
+            temp = Path(out.name)
+            try:
+                out.write(page)
+                out.flush()
+                os.fsync(out.fileno())
+                os.replace(temp, path)
+            finally:
+                temp.unlink(missing_ok=True)
+    if not ok or mode == "watch" and not same:
+        print(f"RC1 dashboard needs review for {day}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("stage", "check", "run", "inventory"))
+    parser.add_argument("command", choices=("stage", "check", "run", "inventory", "publish", "watch"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
@@ -101,6 +162,10 @@ def main():
     if args.command == "check":
         return 0
 
+    if args.command in ("publish", "watch"):
+        os.environ.clear()
+        sys.path.insert(0, str(RELEASE / "rebuild"))
+        return refresh(args.state, shadow, args.command)
     market = args.state / "market.env"
     bindings = settings(market) if os.path.lexists(market) else {}
     require(not bindings or bindings.keys() == BINDINGS)
