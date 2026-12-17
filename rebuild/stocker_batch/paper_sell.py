@@ -18,7 +18,7 @@ from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     fill_matches_session, lookup_order, past_deadline, prepare_submission, require_trading_enabled, run_paper_order,
-    submit_order,
+    confirm_acknowledged, submit_order,
 )
 from .planning import decimal_text
 
@@ -103,10 +103,13 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
         else:
             client.account()
             raw = lookup_order(client, order_id)
-        return reconcile(connection, client, pending, raw)
+        result = reconcile(connection, client, pending, raw)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**pending, "reason": reason}
+    if deadline is None:
+        return result
+    return confirm_acknowledged(client, deadline, result, lambda saved: settle(connection, client, saved))
 
 
 def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit, expected: Decimal,

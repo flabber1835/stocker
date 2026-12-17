@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import re
-from time import monotonic
+from time import monotonic, sleep
 from typing import Annotated, Callable, Literal
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -197,6 +197,28 @@ def submit_order(client, deadline, order):
     if past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     return client.request("/v2/orders", order=order)
+
+
+def confirm_acknowledged(client, deadline, result, lookup):
+    """Only wait within the invocation that recorded a broker acknowledgement."""
+    if not isinstance(client, GuardedClient):
+        return result
+    for delay in (1, 2, 4, 8):
+        if (result["status"] != "unknown" or not result.get("broker_order_id")
+                or result.get("broker_status") not in {"accepted", "pending_new", "new", "partially_filled", "filled"}
+                or result.get("reason") not in {"RECONCILIATION_REQUIRED", "PAPER_POSITION_STILL_OPEN",
+                                                "PAPER_POSITION_EVIDENCE_MISMATCH"}
+                or monotonic() + delay >= deadline):
+            break
+        sleep(delay)
+        try:
+            client.guard()
+        except PaperReadBlocked as exc:
+            return {**result, "reason": str(exc)}
+        if past_deadline(deadline):
+            break
+        result = lookup(result)
+    return result
 
 
 def check_market_and_asset(client: PaperClient, session: date, symbol: str, asset_id: str | None = None) -> float:
