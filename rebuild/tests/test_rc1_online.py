@@ -160,10 +160,13 @@ def test_checksum_failure_never_refetches(tmp_path):
 
 
 @pytest.mark.parametrize("first, offset", [("2025-10-08", "-04:00"), ("2026-02-03", "-05:00")])
-def test_auction_request_starts_at_market_midnight_and_rejects_spillover(first, offset):
+def test_auction_request_starts_at_market_midnight_and_rejects_spillover(tmp_path, first, offset):
     session = datetime.fromisoformat(first).date()
-    reader = Mock()
-    reader.pages.return_value = [{"A": [dict(d=str(session - timedelta(days=1)))]}]
+    source = Mock()
+    auctions = {"A": [dict(d=str(session - timedelta(days=1)))]}
+    source._get_json.return_value = dict(auctions=auctions, next_page_token=None)
+    reader = ref.Reader(tmp_path, DAY, source, None)
     with pytest.raises(PlanningRefused):
         ref.confirmed(reader, (session, DAY), {"A": None}, {"A": session}, CLOSE)
-    assert reader.pages.call_args.args[2]["start"] == first + "T00:00:00" + offset
+    assert source._get_json.call_args.args[2]["start"] == first + "T00:00:00" + offset
+    assert not list(tmp_path.iterdir())
