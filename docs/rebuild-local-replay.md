@@ -69,6 +69,18 @@ authority.
    unverified panel as complete. Recheck the published state after each close.
    Running the same request again must add no fills or duplicate decisions.
 
+   During a single replay, check every published plan at entry and again
+   on the last requested close. Between those checks, verify each new plan
+   against the preceding verified request and digest. Under the offline
+   lock in each fresh read-only transaction, require exactly one appended
+   session and compare the ordered PostgreSQL row versions of every earlier
+   publication, frozen close, equity mark, checkpoint and rehearsal. A changed,
+   replaced or missing row stops replay, including on the final check.
+   Keep these versions in memory only for this invocation. They cannot
+   release a dispute or replace checks on the account, simulator or panel.
+   Discard them on failure. Assessment, backup and retry each begin with
+   full verification.
+
 The result gives the requested date, last verified close, pending count,
 number replayed and the first blocking session and reason where applicable.
 Keep data collection running independently while recovery is blocked. Tests

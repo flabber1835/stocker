@@ -19,9 +19,8 @@ def _invalid():
     return PlanningRefused("RC1_RESTART_CONFLICT", "Verify the original contiguous shadow journal")
 
 
-def _history(db, publications, account, calendar):
-    predecessor = (None, None)
-    for day, owner, mark, key, digest, seed, checkpoint, staged, staged_digest, parent, prior_digest in publications:
+def _history(db, publications, account, calendar, *, predecessor=(None, None)):
+    for day, owner, mark, key, digest, seed, checkpoint, staged, staged_digest, parent, prior_digest, _ in publications:
         opening = calendar.next_session(day).date()
         # approved checks the canonical plan digest, frozen request hash and checkpoint link.
         plan = v3_cycle.approved(db, opening, key, digest)
@@ -35,25 +34,33 @@ def _history(db, publications, account, calendar):
         predecessor = (key, digest)
 
 
-def _verified(db, account, through, calendar):
-    """Return the verified head and its outstanding exchange sessions."""
+def _verified(db, account, through, calendar, *, prefix=(), final=False):
+    """Return the verified head, outstanding sessions and row versions for this replay only."""
+    skip = len(prefix) if not final else 0
     with db.transaction():
         db.execute("SET TRANSACTION READ ONLY")
         journal.lock_offline(db)
+        # Only skip decoding old snapshots if the entire locked prefix still matches below.
         publications = db.execute(f"""
             SELECT p.session, p.account, e.session, p.request_id, p.plan_digest, p.seed, j.checkpoint_id,
-                   r.request_id, r.plan_digest, frozen.prior_request_id, frozen.prior_digest
+                   r.request_id, r.plan_digest, frozen.prior_request_id, frozen.prior_digest,
+                   ROW(p.xmin, p.ctid, c.xmin, c.ctid, e.xmin, e.ctid,
+                       j.xmin, j.ctid, r.xmin, r.ctid)::text
             FROM stocker_rebuild.rc1_publication p
             LEFT JOIN {postgres.TABLE} c ON c.request_id = p.request_id
             LEFT JOIN stocker_sim.closing_equity e ON e.plan_request_id = p.request_id
             LEFT JOIN {journal.TABLE} j ON j.session = p.session
             LEFT JOIN stocker_rebuild.rc1_rehearsal r ON r.session = p.session
-            LEFT JOIN LATERAL json_to_record((c.frozen_input->>'snapshot')::json)
+            LEFT JOIN LATERAL json_to_record(
+                CASE WHEN p.session <= %s THEN NULL ELSE (c.frozen_input->>'snapshot')::json END)
                 AS frozen(prior_request_id text, prior_digest text) ON true
             ORDER BY p.session
-        """).fetchall()
+        """, (prefix[-1][0] if skip else None,)).fetchall()
         if not publications:
             raise PlanningRefused("RC1_ORIGIN_REQUIRED", "Restore or qualify an offline origin")
+        versions = tuple((row[0], row[-1]) for row in publications)
+        if prefix and versions[:-1] != prefix:
+            raise _invalid()
         first, last = publications[0][0], publications[-1][0]
         if (last > through or not calendar.is_session(first)
                 or [r[0] for r in publications] != list(calendar.sessions_in_range(first, last).date)):
@@ -71,7 +78,8 @@ def _verified(db, account, through, calendar):
             LIMIT 1
         """).fetchone():
             raise _invalid()
-        _history(db, publications, account, calendar)
+        predecessor = publications[skip - 1][3:5] if skip else (None, None)
+        _history(db, publications[skip:], account, calendar, predecessor=predecessor)
         panel = rc1_collect.latest(db)
         if panel and panel[0] > last:
             raise PlanningRefused("RC1_RESTART_PANEL_PENDING", "Review the unfinished shadow publication")
@@ -84,7 +92,7 @@ def _verified(db, account, through, calendar):
             WHERE account<>%s OR session>%s OR session>%s LIMIT 1
         """, (account, tail, through)).fetchone():
             raise _invalid()
-        return last, tuple(calendar.sessions_in_range(last, through).date)[1:]
+        return last, tuple(calendar.sessions_in_range(last, through).date)[1:], versions
 
 
 def _review(root, day):
@@ -164,7 +172,7 @@ def verify_backup(db, account, session, due, *, source_root=None):
     now = datetime.now(timezone.utc)
     if not calendar.is_session(due) or now < calendar.session_close(due).to_pydatetime() + SIP_DELAY:
         raise _invalid()
-    last, pending = _verified(db, account, due, calendar)
+    last, pending, _ = _verified(db, account, due, calendar)
     if last != session:
         raise _invalid()
     pins = verify_published_receipts(db, source_root) if source_root is not None else {}
@@ -194,7 +202,7 @@ def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, 
             return result | dict(reason="ALPACA_CLOSE_NOT_READY")
         with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
             rc1_rehearsal.lock_rehearsal(db)
-            last, days = _verified(db, account, through, calendar)
+            last, days, prefix = _verified(db, account, through, calendar)
             result.update(last_verified=str(last), pending=len(days))
             # Standalone manual rehearsals can use a review outside the dated collection.
             if scheduled or os.path.lexists(root / "daily") or os.path.lexists(root / "reviews"):
@@ -215,7 +223,7 @@ def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, 
                     offline=True, audit=rc1_qualify.Observation())
                 if saved["status"] != "projected":
                     raise _invalid()
-                last, remaining = _verified(db, account, through, calendar)
+                last, remaining, prefix = _verified(db, account, through, calendar, prefix=prefix, final=day == through)
                 if last != day:
                     raise _invalid()
                 result.update(last_verified=str(day), pending=len(remaining), replayed=result["replayed"] + 1)
