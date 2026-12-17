@@ -14,6 +14,7 @@ import pytest
 
 from stocker_batch import execution, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_rehearsal
 from stocker_batch import rc1_qualify, rc1_restart, sentinel_checkpoints
+from stocker_batch.planning import PlanningRefused
 from test_rc1_rehearsal_actions import Rehearsal
 
 
@@ -268,12 +269,82 @@ def test_prepared_quote_tampering_or_unverifiable_leader_stops_recovery(sealed, 
         assert counts(r) == (1, 1, 0)
 
 
-def test_interrupted_publication_requires_review(sealed, monkeypatch):
-    r = sealed
+def interrupt_publication(r, monkeypatch):
+    staged = []
+
+    def stop(self, db, day, account):
+        staged.append(rc1_collect.latest(db))
+        raise InterruptedError("private")
+
     with monkeypatch.context() as mp:
-        mp.setattr(rc1_qualify.Observation, "project", Mock(side_effect=OSError("private")))
+        mp.setattr(rc1_qualify.Observation, "project", stop)
         failed = recover(r, True)
         assert failed["status"] == "blocked" and "private" not in json.dumps(failed)
+    assert len(staged) == 1 and staged[0][0] == r.days[0]
     assert counts(r) == (1, 1, 20)
-    assert recover(r, True)["reason"] == "RC1_RESTART_PANEL_PENDING"
+    clock = Mock()
+    clock.now.return_value = r.now()
+    monkeypatch.setattr(rc1_restart, "datetime", clock)
+    return staged[0]
+
+
+def test_interrupted_publication_keeps_verified_panel_and_reuses_opening(sealed, monkeypatch):
+    r = sealed
+    day = r.days[0]
+    original = rc1_collect.latest(r.db)
+    staged = interrupt_publication(r, monkeypatch)
+    assert rc1_collect.latest(r.db) == original
+    assert recover(r)["last_verified"] == str(r.origin)
+    rc1_restart.verify_backup(r.db, r.account, r.origin, r.day, source_root=r.root)
+
+    def opening():
+        # Include row versions to detect an identical replacement of committed evidence.
+        return [r.db.execute(f"SELECT xmin::text, * FROM {table} ORDER BY 2").fetchall() for table in (
+            "stocker_sim.quotes", "stocker_sim.fills", "stocker_rebuild.open_intents",
+            "stocker_rebuild.rc1_rehearsal")]
+
+    saved = opening()
+    forbidden = Mock(side_effect=AssertionError("completed opening"))
+    monkeypatch.setattr(execution, "submit_simulated", forbidden)
+    monkeypatch.setattr(execution, "reconcile", forbidden)
+    assert recover(r, True, through=day)["replayed"] == 1
+    assert rc1_collect.latest(r.db) == staged
+    assert recover(r, True, through=day)["replayed"] == 0
+    rc1_restart.verify_backup(r.db, r.account, day, day, source_root=r.root)
+    assert counts(r) == (2, 1, 20) and opening() == saved
+    forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", ["review", "quotes", "orphan_panel"])
+def test_interrupted_publication_still_blocks_conflicts(sealed, monkeypatch, damage):
+    r = sealed
+    interrupt_publication(r, monkeypatch)
+    if damage == "review":
+        r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET review=%s", (bytes(32),))
+    elif damage == "quotes":
+        r.db.execute("UPDATE stocker_sim.quotes SET price=401 WHERE security_id='BIL'")
+    else:
+        # A standalone collector wins the writer lock after opening verification.
+        day = r.days[0]
+        simulate = execution.run_simulated_open
+
+        def competing_collection(*args, **kwargs):
+            receipt = simulate(*args, **kwargs)
+            rc1_collect.collect(r.dsn, r.root, day, r.now())
+            return receipt
+
+        with monkeypatch.context() as mp:
+            mp.setattr(execution, "run_simulated_open", competing_collection)
+            assert recover(r, True)["reason"] == "RC1_REHEARSAL_INVALID"
+        assert rc1_collect.latest(r.db)[0] == day
+        result = rc1_rehearsal.run(r.dsn, day, str(r.account), r.root,
+                                   r.root / "reviews" / f"{day}.json", now=r.now())
+        assert result["reason"] == "RC1_RESTART_PANEL_PENDING"
+    for apply in False, True:
+        result = recover(r, apply)
+        assert result["status"] == "blocked" and result["replayed"] == 0
+        if damage == "orphan_panel":
+            assert result["reason"] == "RC1_RESTART_PANEL_PENDING"
+    with pytest.raises(PlanningRefused):
+        rc1_restart.verify_backup(r.db, r.account, r.origin, r.day, source_root=r.root)
     assert counts(r) == (1, 1, 20)

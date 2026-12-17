@@ -1,5 +1,6 @@
 """Collect inputs in the offline planning journal. No order transport."""
 
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
 import gzip
 import json
@@ -208,7 +209,7 @@ def recover_inputs(root, day, now, symbols, expected):
     return prices, actions
 
 
-def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel: str | None = None):
+def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel: str | None = None, connection=None):
     if import_panel is not None and captured is not None:
         raise _invalid()
     calendar = closing_calendar(day)
@@ -216,7 +217,8 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
         raise PlanningRefused("ALPACA_CLOSE_NOT_READY", "Require a completed session after the SIP delay")
     key, verified, observations = interval_claims(day, intervals)
-    with psycopg.connect(dsn, autocommit=True) as db, postgres.read_committed_transaction(db):
+    session = psycopg.connect(dsn, autocommit=True) if connection is None else nullcontext(connection)
+    with session as db, postgres.read_committed_transaction(db):
         sentinel_checkpoints.lock_offline(db)
         row = latest(db)
         if row and import_panel is not None:
