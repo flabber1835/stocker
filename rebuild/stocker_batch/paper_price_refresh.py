@@ -5,7 +5,6 @@ from decimal import Decimal
 from fcntl import LOCK_EX, flock
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from .alpaca_data import MarketData, SIP_DELAY, positive_bar_value
 from .paper_orders import valid_paper_symbol
@@ -82,13 +81,17 @@ def write_new_window(path: Path, window: ScheduledWindow) -> None:
 
 
 def publish_bytes(path: Path, content: bytes) -> None:
-    with NamedTemporaryFile(dir=path.parent) as draft:
-        draft.write(content)
-        draft.flush()
-        os.fsync(draft.fileno())
-        os.link(draft.name, path)
-    fd = os.open(path.parent, os.O_RDONLY)
+    """Publish one complete Linux capture without a visible temporary name."""
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        # A process exit before linkat drops the unnamed inode. After linkat
+        # the immutable destination is its only name, even without cleanup.
+        raw = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=fd)
+        with os.fdopen(raw, "wb") as draft:
+            draft.write(content)
+            draft.flush()
+            os.fsync(raw)
+            os.link(f"/proc/self/fd/{raw}", path.name, dst_dir_fd=fd, follow_symlinks=True)
         os.fsync(fd)
     finally:
         os.close(fd)
