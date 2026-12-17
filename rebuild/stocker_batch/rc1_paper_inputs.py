@@ -6,7 +6,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import alpaca_data, disputes, execution, paper_morning, paper_orders, rc1_integrity
+from . import alpaca_data, disputes, execution, paper_morning, paper_orders, postgres, rc1_integrity
 from . import rc1_paper_check as check, rc1_preview, rc1_report, rc1_supervised, rc1_targets, v3_broker, v3_cycle
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar
@@ -14,7 +14,7 @@ from .v3_allocation import BILL
 
 
 @contextmanager
-def _publication(dsn, close, opening, paper, shadow):
+def _publication(dsn, previous, close, opening, paper, shadow):
     with check._planning_connection(dsn) as db:
         db.read_only = True
         db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
@@ -24,8 +24,25 @@ def _publication(dsn, close, opening, paper, shadow):
         if disputes.held(db, opening):
             raise PaperReadBlocked("PLAN_DISPUTED")
         snapshot = rc1_report._snapshot(db, close)
-        key, owner = db.execute("SELECT request_id, account FROM stocker_rebuild.rc1_publication WHERE session=%s",
-                                (close,)).fetchone()
+        row = db.execute(f"""
+            SELECT p.request_id, p.account FROM stocker_rebuild.rc1_publication p
+            JOIN {postgres.TABLE} c ON c.request_id = p.request_id
+            JOIN LATERAL json_to_record((c.frozen_input->>'snapshot')::json)
+                AS frozen(prior_request_id text, prior_digest text) ON true
+            LEFT JOIN stocker_rebuild.rc1_rehearsal r ON r.session = p.session
+            LEFT JOIN stocker_rebuild.rc1_publication prev ON prev.session = %s
+            WHERE p.session = %s AND (
+                (p.seed IS NOT NULL AND r.session IS NULL AND c.result->'plan'->>'action_parent' IS NULL
+                    AND frozen.prior_request_id IS NULL AND frozen.prior_digest IS NULL
+                    AND NOT EXISTS (SELECT FROM stocker_rebuild.rc1_publication WHERE session < p.session))
+                OR (p.seed IS NULL AND prev.account = p.account AND r.account = p.account
+                    AND c.result->'plan'->>'action_parent' = prev.request_id
+                    AND (frozen.prior_request_id, frozen.prior_digest) = (prev.request_id, prev.plan_digest)
+                    AND (r.request_id, r.plan_digest) = (prev.request_id, prev.plan_digest)))
+        """, (previous, close)).fetchone()
+        if not row:
+            raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
+        key, owner = row
         if not owner.int or owner == paper or (shadow is not None and owner != shadow):
             raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
         yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"])
@@ -91,10 +108,10 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
     if not isinstance(client, PaperClient) or not client.account_id.int:
         raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
     calendar = closing_calendar(close)
-    _, opening = adjacent_sessions(calendar, close)
+    previous, opening = adjacent_sessions(calendar, close)
     opened = calendar.session_open(opening).to_pydatetime()
     deadline = rc1_supervised._deadline(opening)
-    source = planning_dsn, close, opening, client.account_id, shadow_account
+    source = planning_dsn, previous, close, opening, client.account_id, shadow_account
     try:
         with _publication(*source) as (db, original):
             key, digest, owner, _ = original

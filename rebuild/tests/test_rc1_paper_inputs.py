@@ -6,10 +6,12 @@ from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from stocker_batch import alpaca_data, execution, paper_morning, rc1_paper_inputs as inputs, rc1_preview, v3_broker
 from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
 from stocker_batch.planning import PlanningRefused, closing_calendar
+from stocker_batch.sentinel_planning import _digest
 from test_rc1_handover import CASH, DAY, OPEN, SIM, account, database, environment, handover, prepare
 from test_rc1_rehearsal_actions import rehearsal
 
@@ -70,6 +72,35 @@ def test_formation_uses_only_the_opening_sip_minute(database, disposable_databas
     rows["/v2/assets/" + next(iter(plan["action_tickers"].values()))]["id"] = str(UUID(int=177))
     with pytest.raises(PlanningRefused):
         inputs.build(disposable_database, DAY, client)
+
+
+@pytest.mark.parametrize("damage", ["account", "parent", "staged", "frozen"])
+def test_wrong_predecessor_blocks_before_paper_reads(rehearsal, monkeypatch, damage):
+    r = rehearsal
+    opening = closing_calendar(r.day).next_session(r.day).date()
+    client, _, _ = broker(monkeypatch, opening, {})
+    if damage == "account":
+        r.db.execute("UPDATE stocker_rebuild.rc1_publication SET account=%s WHERE session < %s",
+                     (UUID(int=55), r.day))
+    elif damage == "parent":
+        # The new projection is internally consistent but its parent is unrelated.
+        key, result = r.db.execute("SELECT request_id, result FROM stocker_rebuild.close_runs "
+                                   "WHERE target_session=%s", (opening,)).fetchone()
+        result["plan"]["action_parent"] = "d" * 64
+        result["plan_digest"] = _digest(key, result["plan"])
+        r.db.execute("UPDATE stocker_rebuild.close_runs SET result=%s WHERE request_id=%s", (Jsonb(result), key))
+        r.db.execute("UPDATE stocker_rebuild.rc1_publication SET plan_digest=%s WHERE session=%s",
+                     (result["plan_digest"], r.day))
+    elif damage == "staged":
+        r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET request_id="
+                     "(SELECT request_id FROM stocker_rebuild.rc1_publication WHERE session=%s)", (r.day,))
+    else:
+        # Even if both tables agree, the current frozen input names the original digest.
+        r.db.execute("UPDATE stocker_rebuild.rc1_publication SET plan_digest=%s WHERE session < %s", ("b" * 64, r.day))
+        r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET plan_digest=%s", ("b" * 64,))
+    with pytest.raises(PaperReadBlocked, match="PREDECESSOR_MISMATCH"):
+        inputs.build(r.dsn, r.day, client, shadow_account=r.account)
+    client.request.assert_not_called()
 
 
 def test_steady_exposure_uses_paper_positions_and_rechecks_the_account(rehearsal, monkeypatch):

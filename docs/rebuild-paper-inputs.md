@@ -10,6 +10,12 @@ in a read-only planning snapshot. Check the same publication again in
 a fresh snapshot after the provider reads. Respect the exchange calendar,
 local time, monotonic deadline and the current broker clock.
 
+Each continuing publication must name the preceding exchange session's
+publication on the same shadow account. Check the plan's parent, the
+frozen input's prior request and digest, and the staged simulation's
+request and digest against that row in both snapshots. Only an initial
+seed with no earlier publication or staging record can omit these links.
+
 On every account read require the configured PAPER identity, active USD
 status, both blocking flags clear, matching last equity and posted cash.
 This includes the account recheck before each position and activity read.
