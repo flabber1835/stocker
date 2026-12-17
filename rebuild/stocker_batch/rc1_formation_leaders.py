@@ -39,7 +39,8 @@ def capture(root, panel, groups, source, client):
         kind, row, role, other = rows[0]
         code = row.get(role + "_cusip")
         counterpart = row.get(other + "_cusip")
-        if (not alpaca_paper.parse_nonzero_uuid(row.get("id"))
+        if (boundaries[0].identity != rc1_actions.fingerprint(kind, row)
+                or not alpaca_paper.parse_nonzero_uuid(row.get("id"))
                 or any(row.get(k) not in (None, str(day)) for k in ("ex_date", "effective_date"))
                 or not row.get(other + "_symbol") or row[other + "_symbol"] == ticker
                 or not rc1_evidence.valid_cusip(code) or not rc1_evidence.valid_cusip(counterpart)

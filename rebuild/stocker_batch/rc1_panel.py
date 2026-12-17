@@ -128,7 +128,7 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
     day = days[-1]
     retained = tuple(record for record in old.acquisitions if record[0] >= days[0])
     if acquisition:
-        if rc1_history.Boundary(day, acquisition=acquisition) not in events:
+        if sum(a.session == day and a.acquisition == acquisition and a.ratio is None for a in events) != 1:
             raise _invalid()
         retained += ((day, acquisition),)
     if retained:
@@ -142,7 +142,8 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
                 or not observed.signal_open or not observed.raw_open
                 or abs(float(observed.signal_open / observed.raw_open) * float(bar.raw_close)
                        / bar.signal_close - 1) > rc1_history.TOLERANCE
-                or latest[asset.ticker] != (rc1_history.Boundary(day, float(ratio)),)):
+                or len(latest[asset.ticker]) != 1 or latest[asset.ticker][0].ratio != float(ratio)
+                or latest[asset.ticker][0].acquisition is not None):
             raise _invalid()
         if (float(bar.raw_close) == bar.signal_close and observed.raw_open == observed.signal_open
                 and prior.signal_close == float(prior.raw_close * scale)):
