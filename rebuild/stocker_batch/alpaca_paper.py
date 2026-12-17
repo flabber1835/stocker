@@ -65,8 +65,17 @@ class PaperClient:
         self._key_id = key_id
         self._secret = secret
         self._opener = build_opener(RefuseRedirects)
+        self.opening_budget = None
 
     def request(self, path: str, *, order: dict | None = None, allow_missing: bool = False):
+        budget = self.opening_budget
+        started = budget.charge() if budget is not None else None
+        result = self._request(path, order=order, allow_missing=allow_missing)
+        if budget is not None and order is None:
+            budget.pace(started)
+        return result
+
+    def _request(self, path: str, *, order: dict | None, allow_missing: bool):
         headers = {"Accept": "application/json"}
         if order is not None:
             headers["Content-Type"] = "application/json"
