@@ -65,6 +65,13 @@ def waiting(book: Book, pending: list[dict], balances: dict) -> tuple[Book, list
 
 
 def slot_limit(connection, key: str, session: date) -> Decimal:
+    # Historical fixture journals can predate the RC1 publication tables.
+    if connection.execute("SELECT to_regclass('stocker_rebuild.rc1_publication')").fetchone()[0]:
+        from . import rc1_integrity
+
+        equity = rc1_integrity.verify_current(connection, publication=(key, session))
+        if equity is not None:
+            return slot_budget(equity)
     row = connection.execute("""
         SELECT equity FROM stocker_sim.closing_equity WHERE plan_request_id = %s AND session = %s
     """, (key, session)).fetchone()

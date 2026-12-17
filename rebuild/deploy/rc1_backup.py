@@ -56,11 +56,11 @@ def _recheck(state, manifest):
     require(dsn == f"postgresql://rc1_shadow@/planning?host={state}/socket")
     root = state / "captures"
     session = date.fromisoformat(manifest.database.session)
-    require(_observed(dsn, session) == manifest.publication)
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
         db.read_only = True
         rc1_rehearsal.lock_rehearsal(db)
         rc1_restart.verify_backup(db, UUID(manifest.database.account), session, manifest.due)
+        require(_observed(dsn, session) == manifest.publication)
         for path in sorted((root / "daily").glob("*.json")):
             rc1_daily.verify_day(db, root, date.fromisoformat(path.stem))
 
@@ -229,13 +229,14 @@ def _prepare(binaries, state, revision, due, work, dsn):
         size, = db.execute("SELECT pg_database_size(current_database())").fetchone()
         session, = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()
         require(session and session <= due)
-        publication = _observed(dsn, session)
         inventory = files.captures(root, sealed=False)
         evidence = sum(row.size for row in inventory.values())
         _space(work, 3 * size + 2 * evidence)
         _space(state.parent, 2 * size + evidence)
         account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
+        # Verify first so the report's blocked response cannot mask a journal conflict.
         rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
+        publication = _observed(dsn, session)
         snapshot = database.export(binaries, state, work / "database",
                                    check_space=lambda needed: _space(work, needed + evidence))
         require(snapshot["session"] == str(session))

@@ -7,8 +7,8 @@ import json
 from typing import NamedTuple
 from uuid import UUID
 
-from . import execution, postgres, v3_batch, v3_feed, v3_posting
-from .planning import Contract, PlanningRefused, Session
+from . import execution, postgres, rc1_collect, v3_batch, v3_cycle, v3_feed, v3_posting
+from .planning import Contract, PlanningRefused, Session, closing_calendar
 from .v3_actions import CashDeal, Dividend, Split
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
@@ -172,34 +172,62 @@ def _orders(db, day, key, digest, frozen, pending):
     return list(zip(expected[:len(receipts)], receipts, strict=True))
 
 
-def _mark(db, key, bill, cash, positions):
+def _bill(db, session, capture):
+    panel = rc1_collect.latest(db)
+    if not panel:
+        raise _invalid()
+    _, state = rc1_collect.restore(db, panel)
+    if panel[0] == session and panel[3] == capture:
+        return state.bill
+    # Collection replaces the panel before a direct projection can be retried.
+    if (panel[0] == closing_calendar(session).next_session(session).date()
+            and state.previous_bill and state.previous_bill[0] == capture.hex()):
+        return state.previous_bill[1]
+    raise _invalid()
+
+
+def _mark(db, session, key, bill, cash, positions):
     from .rc1_project import closing_equity
 
-    equity, snapshot = db.execute(f"""
-        SELECT e.equity, c.frozen_input->>'snapshot'
-        FROM stocker_sim.closing_equity e JOIN {postgres.TABLE} c ON c.request_id=e.plan_request_id
-        WHERE e.plan_request_id=%s
-    """, (key,)).fetchone()
+    row = db.execute(f"""
+        SELECT e.equity, c.frozen_input->>'snapshot', p.capture
+        FROM stocker_rebuild.rc1_publication p JOIN {postgres.TABLE} c USING (request_id)
+        JOIN stocker_sim.closing_equity e ON (e.plan_request_id, e.session) = (p.request_id, p.session)
+        WHERE p.request_id=%s AND p.session=%s
+    """, (key, session)).fetchone()
+    if not row or v3_cycle._request_id(row[1].encode()) != key:
+        raise _invalid()
+    equity, snapshot, capture = row
     market = json.loads(snapshot)["market"]["securities"]
     held = {sid: shares for sid, shares in positions.items() if shares}
+    if BILL in held and bill is None:
+        bill = _bill(db, session, capture)
     marks = {sid: Decimal(market[sid]["raw_close"]) for sid in held if sid in market}
     if closing_equity(cash, held.items(), marks, bill) != equity:
         raise _invalid()
+    return equity
 
 
-def verify_current(db, account):
-    """Check under the offline lock before staging or publishing, even on a retry."""
-    last = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()[0]
-    if last is None:
+def verify_current(db, account=None, *, publication=None):
+    """Check under the offline lock or a read-only report snapshot, even on a retry."""
+    latest = db.execute("""
+        SELECT session, request_id, account FROM stocker_rebuild.rc1_publication ORDER BY session DESC LIMIT 1
+    """).fetchone()
+    if not latest:
+        if publication is not None:
+            return None  # An independent historical fixture with no RC1 publications.
         if db.execute("""SELECT 1 FROM stocker_sim.claims UNION ALL SELECT 1 FROM stocker_sim.action_ids
                          UNION ALL SELECT 1 FROM stocker_sim.opening_actions LIMIT 1""").fetchone():
             raise _invalid()
         return
+    last, head, owner = latest
+    if (account is not None and account != owner) or (publication is not None and publication != (head, last)):
+        raise _invalid()
     try:
-        _replay(db, account, last)
+        return _replay(db, owner, last, head)
     except PlanningRefused:
         raise
-    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, OSError, EOFError):
         # Damaged stored evidence must block the evening without exposing its contents.
         raise _invalid() from None
 
@@ -207,10 +235,10 @@ def verify_current(db, account):
 def verify(db, account, last, bill):
     """Verify a scheduled rehearsal and its last published mark on restart or backup."""
     head, = db.execute("SELECT request_id FROM stocker_rebuild.rc1_publication WHERE session=%s", (last,)).fetchone()
-    _replay(db, account, last, head, bill)
+    _replay(db, account, last, head, bill, scheduled=True)
 
 
-def _replay(db, account, last, head=None, bill=None):
+def _replay(db, account, last, head, bill=None, *, scheduled=False):
     """Check each fill at its own opening, before later trades or corporate actions."""
     cash, seed_equity, snapshot = db.execute(f"""
         SELECT p.seed, e.equity, c.frozen_input->>'snapshot'
@@ -250,12 +278,14 @@ def _replay(db, account, last, head=None, bill=None):
             # Direct RC1 projections can use a manually prepared opening. Recovery
             # requires the stronger scheduled rehearsal record for every opening.
             if (owner != account or not evidence or evidence["account"] != str(account)
-                    or evidence["digest"] != digest or ((head or rehearsed is not None) and rehearsed != digest)):
+                    or evidence["digest"] != digest or ((scheduled or rehearsed is not None) and rehearsed != digest)):
                 raise _invalid()
             pending = day > last
-            if pending and head:
+            if pending:
+                if key != head:
+                    raise _invalid()
                 # A staged successor can have postings and fills after the published mark.
-                _mark(db, head, bill, cash, positions)
+                equity = _mark(db, last, head, bill, cash, positions)
             claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None)
             cash = _settled(evidence, day, account, positions, cash, claims)
             for order, receipt in _orders(db, day, key, digest, frozen, pending):
@@ -280,10 +310,11 @@ def _replay(db, account, last, head=None, bill=None):
                 # A crash can leave a durable fill before reconciliation. Never resolve it here.
                 if receipt != expected and not (pending and status == "unknown"):
                     raise _invalid()
-        if not pending and head:
-            _mark(db, head, bill, cash, positions)
+        if not pending:
+            equity = _mark(db, last, head, bill, cash, positions)
     claims.check(db)
     if (fills or rejected or db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() != (observed,)
             or db.execute("SELECT balance FROM stocker_sim.cash").fetchall() != [(cash,)]
             or dict(db.execute("SELECT security_id, shares FROM stocker_sim.positions")) != positions):
         raise _invalid()
+    return equity

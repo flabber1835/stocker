@@ -2,13 +2,15 @@
 
 from decimal import Decimal
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 
-from stocker_batch import execution
+from stocker_batch import execution, rc1_collect, rc1_project, rc1_report, v3_history
+from stocker_batch.planning import PlanningRefused
 from test_rc1_rehearsal_actions import rehearsal as rehearsal
 from test_rc1_restart import counts, recover, sealed as sealed
-from test_v3_feed import CASH, ID
+from test_v3_feed import CASH, ID, listing
 
 
 @pytest.mark.parametrize("damage", ["cash", "position", "equity", "lost", "changed", "id", "offset"])
@@ -54,7 +56,27 @@ def test_restart_checks_prepared_fill_without_resolving_unknown(sealed, monkeypa
     assert counts(r) == (5, 4, 20)
 
 
-def test_mark_uses_only_posted_cash_and_includes_bills_after_resize(rehearsal):
+def test_changed_latest_mark_blocks_report_retry_sizing_and_next_stage(rehearsal):
+    r = rehearsal
+    key, equity = r.db.execute("""
+        SELECT plan_request_id, equity FROM stocker_sim.closing_equity WHERE session=%s
+    """, (r.day,)).fetchone()
+    assert Decimal(rc1_report.report(r.dsn, r.day)["simulator_equity"]) == equity
+    assert v3_history.slot_limit(r.db, key, r.day) == v3_history.slot_budget(equity)
+    r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+123 WHERE session=%s", (r.day,))
+    before = counts(r)
+    assert rc1_report.report(r.dsn, r.day) == dict(
+        status="blocked", mode="shadow", session=str(r.day), reason="RC1_RESTART_CONFLICT")
+    with pytest.raises(PlanningRefused):
+        v3_history.slot_limit(r.db, key, r.day)
+    with pytest.raises(PlanningRefused):
+        rc1_project.project(r.db, r.day, r.account)
+    r.next()
+    assert r.run()["reason"] == "RC1_RESTART_CONFLICT"
+    assert counts(r) == before
+
+
+def test_mark_uses_only_posted_cash_and_includes_bills_after_resize(rehearsal, monkeypatch):
     r = rehearsal
     r.next()
     sid, item = next(iter(r.directory.items()))
@@ -70,7 +92,23 @@ def test_mark_uses_only_posted_cash_and_includes_bills_after_resize(rehearsal):
                                                 balance="6.87", status="posted")])
     assert r.close() == "0.55"
     assert r.cash() == Decimal("6.87") and recover(r)["status"] == "ready"
+    prior = r.day
+    original = rc1_report.report(r.dsn, prior)
+    assert original["status"] == "observed"
     r.next("320")
-    r.close()
+    with monkeypatch.context() as crash:
+        crash.setattr(rc1_collect, "collect", Mock(side_effect=OSError("stop after resize")))
+        assert r.run()["status"] == "blocked"
     assert r.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id='BIL'").fetchone()[0] > 0
+    assert rc1_report.report(r.dsn, prior) == original
+    r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+123 WHERE session=%s", (prior,))
+    assert rc1_report.report(r.dsn, prior)["reason"] == "RC1_RESTART_CONFLICT"
+    assert r.run()["reason"] == "RC1_RESTART_CONFLICT"
+    r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity-123 WHERE session=%s", (prior,))
+    r.close()
     assert recover(r)["status"] == "ready"
+    # Verify the old BIL mark even when collection replaces the rolling panel.
+    r.next("321")
+    r.directory["BIL"] = listing(r.day, ticker="BIL", asset_id=UUID(int=902)).model_dump(mode="json")
+    r.close()
+    assert rc1_report.report(r.dsn, r.day)["status"] == "observed"
