@@ -15,7 +15,7 @@ from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     fill_matches_session, lookup_order,
-    past_deadline, prepare_submission, require_trading_enabled, run_paper_order,
+    past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
 from .planning import decimal_text
 from .postgres import TABLE as PLANS
@@ -27,7 +27,6 @@ FILL_TOLERANCE = Decimal("0.01")
 
 class BuyOrder(MarketOrder):
     notional: FiniteDecimal
-    filled_at: str | None = None
 
 
 def realized_buy_cost(shares: Decimal, price: Decimal) -> Fraction:
@@ -58,6 +57,8 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
         existing = [p.shares for p in positions if p.symbol == symbol]
         if len(existing) > 1 or (existing[0] if existing else Decimal(0)) != Decimal(starting):
             raise PaperReadBlocked("PAPER_STARTING_BALANCE_MISMATCH")
+        if asset_id and any(p.symbol == symbol and str(p.asset_id) != asset_id for p in positions):
+            raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
     if new_position and any(position.symbol == symbol and position.shares > 0 for position in positions):
         raise PaperReadBlocked("PAPER_ADMISSION_POSITION_EXISTS")
     if client.open_orders():
@@ -93,11 +94,11 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
     return finish(connection, result) if result != pending else pending
 
 
-def settle(connection, client: PaperClient, pending: dict, *, submit: bool = False) -> dict:
+def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None) -> dict:
     order_id = pending["client_order_id"]
     try:
-        if submit:
-            raw_order = client.request("/v2/orders", order={
+        if deadline is not None:
+            raw_order = submit_order(client, deadline, {
                 "client_order_id": order_id, "symbol": pending["security_id"], "side": "buy",
                 "notional": pending["notional"], "type": "market", "time_in_force": "day",
             })
@@ -161,7 +162,7 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                                    shares=None, notional=notional, kind="paper_entry")
 
         pending, ready = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
-        return settle(connection, client, pending, submit=True) if ready else pending
+        return settle(connection, client, pending, deadline=deadline) if ready else pending
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:
@@ -220,7 +221,7 @@ def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dic
     if past_deadline(deadline):
         return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
 
-    return settle(connection, client, pending, submit=True)
+    return settle(connection, client, pending, deadline=deadline)
 
 
 def run_paper_buy(dsn: str, session: date, symbol: str) -> dict:
