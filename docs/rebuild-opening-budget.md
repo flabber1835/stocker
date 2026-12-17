@@ -7,6 +7,10 @@ Charge each transport call once, including negative lookups and failed
 requests. Allow at most 512 calls, enough for a 20-stock exit, BIL entry
 and four pairs of order and account reads per leg under ordinary paging.
 This is a local limit, independent of the provider's limits.
+At 280 calls for the immediate-fill example, four account and order
+reads per leg add 168 calls. Repeated lagging sale positions can add
+another 80 reads and exhaust the cap. Stop for operator review in that
+case, even if the clock would allow more work.
 
 Pace successful reads to half a second each including transport time.
 Never wait between the final authority check and submission, before storing
