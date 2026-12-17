@@ -87,6 +87,10 @@ class Snapshot(_Record):
     paper_account: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class SnapshotBusy(ValueError):
+    """An active local writer prevented a consistent snapshot."""
+
+
 def _require(ok):
     if not ok:
         raise ValueError("RC1 database snapshot check failed")
@@ -219,7 +223,8 @@ def _local(state, name, *, reading):
         # Disputes can commit independently of account operations. Acquire both
         # session locks before taking the snapshot, including for the sequence.
         for key in (ACCOUNT_LOCK, REVIEW_LOCK):
-            _require(db.execute(f"SELECT {lock}(%s, %s)", key).fetchone()[0])
+            if not db.execute(f"SELECT {lock}(%s, %s)", key).fetchone()[0]:
+                raise SnapshotBusy("RC1 database journal busy")
         with db.transaction():
             if reading:
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

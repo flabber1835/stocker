@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from time import monotonic, sleep
 from uuid import UUID
 
 
@@ -18,9 +19,10 @@ if __name__ == "__main__":
 
 import psycopg
 
-from deploy import rc1_backup, rc1_files, shadow_host
+from deploy import rc1_backup, rc1_database, rc1_files, shadow_host
 from stocker_batch import rc1_daily, rc1_restart, sentinel_checkpoints
 from stocker_batch.alpaca_data import MARKET_ZONE
+from stocker_batch.planning import PlanningRefused
 
 
 def due(clock):
@@ -71,7 +73,8 @@ def command(args, clock):
         return dict(status="pending" if pending(env, session, clock) else "idle", session=str(session))
     if action == "backup":
         report = rc1_backup.backup(pg, args.state, args.revision, session)
-        if not report["captured"] or report["published"] != str(session) or report.get("missing_receipts"):
+        if report["status"] == "verified" and (
+                not report["captured"] or report["published"] != str(session) or report.get("missing_receipts")):
             report.update(status="attention", reason="RC1_DAILY_INCOMPLETE", backup_verified=True)
         return report
     report = rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
@@ -91,12 +94,40 @@ def command(args, clock):
     return report
 
 
+def _attempt(args, clock):
+    try:
+        return command(args, clock)
+    except PlanningRefused as error:
+        if error.reason != "RC1_SHADOW_BUSY":
+            raise
+    except (BlockingIOError, rc1_database.SnapshotBusy, psycopg.errors.LockNotAvailable):
+        pass
+    return dict(status="blocked", reason="RC1_LOCAL_BUSY")
+
+
+def _scheduled(args):
+    """One short contention retry within the original systemd job timeout."""
+    start = monotonic()
+    clock = datetime.now(MARKET_ZONE)
+    report = _attempt(args, clock)
+    if (report.get("status") != "blocked" or report.get("reason") not in {"RC1_LOCAL_BUSY", "RC1_SHADOW_BUSY"}
+            or monotonic() - start >= 120):
+        return report
+    sleep(120)
+    wake = datetime.now(MARKET_ZONE)
+    if wake.timestamp() < clock.timestamp() + 120 or due(wake) != due(clock):
+        return report
+    return _attempt(args, wake)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     tasks = parser.add_subparsers(dest="command", required=True)
     for name in ("assess", "replay", "backup", "verify", "restore", "drill", "pending"):
         task = tasks.add_parser(name)
         task.add_argument("revision", help="installed release commit")
+        if name in {"backup", "replay"}:
+            task.add_argument("--scheduled", action="store_true")
         if name in {"verify", "restore", "drill"}:
             task.add_argument("source", type=Path)
             task.add_argument("sha256", help="independently retained manifest digest")
@@ -109,7 +140,9 @@ def main(argv=None):
             task.add_argument("pin", help="cluster and settings digest from staged units")
     args = parser.parse_args(argv)
     try:
-        report = command(args, datetime.now(MARKET_ZONE))
+        report = _scheduled(args) if getattr(args, "scheduled", False) else command(args, datetime.now(MARKET_ZONE))
+    except rc1_backup.ReviewConflict:
+        report = dict(status="blocked", reason="RC1_PUBLISHED_REVIEW_CONFLICT")
     except Exception as error:
         low = (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
                or isinstance(error, psycopg.errors.DiskFull))

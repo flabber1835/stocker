@@ -3,14 +3,11 @@ Description=Stocker RC1 offline model catch-up
 Requires=stocker-rc1-db.service
 After=stocker-rc1-db.service stocker-rc1-capture.service stocker-rc1-shadow.service
 OnFailure=stocker-rc1-alert.service
-StartLimitIntervalSec=30min
-StartLimitBurst=3
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/recovery.py replay @SHA@ @STATE@ @PIN@
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/recovery.py replay @SHA@ @STATE@ @PIN@ --scheduled
 TimeoutStartSec=90min
 UMask=0077
 RestrictAddressFamilies=AF_UNIX
-Restart=on-failure
-RestartSec=120s
+Restart=no

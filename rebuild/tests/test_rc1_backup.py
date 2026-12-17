@@ -113,12 +113,12 @@ def test_no_rotation_when_drill_fails_and_retry_is_idempotent(tmp_path, monkeypa
     store.mkdir(mode=0o700)
     old = [generation(store, FIRST + timedelta(days=d))[0] for d in (0, 1, 2, 3, 6, 7, 8)]
     day = FIRST + timedelta(days=9)
-    monkeypatch.setattr(local, "_prepare", lambda pg, root, rev, date, staging, dsn: (meta(staging, date), []))
+    monkeypatch.setattr(local, "_prepare", lambda pg, root, rev, date, staging, dsn: (meta(staging, date), [], None))
     monkeypatch.setattr(local, "_drill", Mock(side_effect=RuntimeError))
     with pytest.raises(RuntimeError):
         local.backup(Path("/unused"), state, REV, day)
     assert set(store.iterdir()) == set(old)
-    drill = Mock(side_effect=lambda pg, src, rev, digest, parent: files.verify(src, rev, digest))
+    drill = Mock(side_effect=lambda pg, src, rev, digest, parent: (files.verify(src, rev, digest), None))
     monkeypatch.setattr(local, "_drill", drill)
     result = local.backup(Path("/unused"), state, REV, day)
     assert local.backup(Path("/unused"), state, REV, day) == result

@@ -41,7 +41,7 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 def test_required_deployment_evidence(tmp_path, fault):
     root = ElementTree.Element("testsuite")
     required = "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history"
-    assert required in offline_ci.REQUIRED and len(offline_ci.REQUIRED) == 12
+    assert required in offline_ci.REQUIRED and len(offline_ci.REQUIRED) == 14
     for key in offline_ci.REQUIRED:
         module, name = key.split("::")
         case = ElementTree.SubElement(root, "testcase", classname=module, name=name)

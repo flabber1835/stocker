@@ -10,7 +10,7 @@ from uuid import UUID
 import psycopg
 
 from . import postgres, rc1_collect, rc1_daily, rc1_integrity, rc1_qualify, rc1_rehearsal, rc1_report
-from . import sentinel_checkpoints as journal, v3_cycle
+from . import sentinel_checkpoints as journal, v3_cycle, v3_posting
 from .v3_allocation import BILL
 from .alpaca_data import SIP_DELAY
 from .planning import PlanningRefused, closing_calendar
@@ -126,6 +126,15 @@ def _review(root, day):
     if review.session != day or not review.reference.strip() or review.unresolved:
         raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Resolve the dated review")
     return review, settlement
+
+
+def matches_ordinary_review(review, settlement, account, digest, evidence):
+    """Compare a completed close to its journal without rebinding the original path."""
+    if settlement != rc1_rehearsal.Settlement():
+        return False
+    request = v3_posting._request(str(account), digest, review.listings, (), movements=(), reviews=(),
+                                  renames=(), split_changes=(), distributions=review)
+    return v3_posting._matches(evidence, request)
 
 
 def _scope(db, day, review, settlement, prepared, prices, observations, *, backup=False):
