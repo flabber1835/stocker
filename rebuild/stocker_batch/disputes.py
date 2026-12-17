@@ -51,7 +51,8 @@ def paper_database(connection) -> bool:
 @contextmanager
 def report_to(dsn: str):
     with coordination.connect(dsn) as shared, shared.transaction():
-        if not paper_database(shared):
+        shared.execute("SELECT pg_advisory_xact_lock(%s, %s)", REVIEW_LOCK)
+        if not paper_database(shared) or coordination.dedicated(shared):
             raise coordination.CoordinationUnavailable
         yield shared
 

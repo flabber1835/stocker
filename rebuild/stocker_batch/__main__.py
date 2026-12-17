@@ -37,7 +37,8 @@ def main() -> int:
     collect.add_argument("session", type=date.fromisoformat)
     collect.add_argument("directory", type=Path)
     collect.add_argument("--intervals", type=Path)
-    commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
+    paper = commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
+    paper.add_argument("--rc1", action="store_true", help="Reserve an empty journal for supervised RC1")
     review = commands.add_parser("review-plan", help="Record verified evidence for one disputed close")
     review.add_argument("plan_request_id")
     review.add_argument("conflict_request_id")
@@ -348,6 +349,8 @@ def main() -> int:
             if connection.execute(f"SELECT {conflict}").fetchone()[0]:
                 print(json.dumps(dict(status="blocked", reason="JOURNAL_MODE_CONFLICT")))
                 return 1
+            if on_paper:
+                connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", disputes.REVIEW_LOCK)
             initialize(connection)
             execution.initialize(connection)
             if args.command == "init-db":
@@ -358,9 +361,15 @@ def main() -> int:
                 figi_cache.initialize(connection)
                 rc1_collect.initialize(connection)
             else:
-                from .paper_coordination import initialize as initialize_coordination
+                from . import paper_coordination
 
-                initialize_coordination(connection)
+                paper_coordination.initialize(connection)
+                if args.rc1 and not paper_coordination.reserve_rc1(connection):
+                    connection.rollback()
+                    print(json.dumps(dict(status="blocked", reason="JOURNAL_MODE_CONFLICT")))
+                    return 1
+                if paper_coordination.dedicated(connection):
+                    return 0
                 connection.commit()
                 connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", execution.ACCOUNT_LOCK)
                 if not disputes.forward_pending(connection, os.getenv("STOCKER_PAPER_COORDINATOR_DSN")):

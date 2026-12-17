@@ -13,6 +13,43 @@ APPROVALS = "stocker_rebuild.paper_plan_approvals"
 CLAIMS = "stocker_rebuild.paper_submission_claims"
 
 
+_RESERVATION = "stocker.rc1-supervised/1"
+
+
+def dedicated(connection) -> bool:
+    """Check the actual database, including pre-reservation RC1 installations."""
+    return connection.execute(f"""
+        SELECT EXISTS (
+            SELECT FROM pg_class WHERE oid=to_regclass(%s)
+                AND (pg_get_userbyid(relowner)='rc1_paper' OR obj_description(oid,'pg_class')=%s)
+        ) OR EXISTS (
+            SELECT FROM stocker_rebuild.close_runs WHERE result->>'status'='rc1_supervised'
+        ) OR EXISTS (
+            SELECT FROM {APPROVALS} a WHERE to_jsonb(a)->>'rc1_verified_at' IS NOT NULL
+                                       OR to_jsonb(a)->>'rc1_review' IS NOT NULL
+        )
+    """, (APPROVALS, _RESERVATION)).fetchone()[0]
+
+
+def reserve_rc1(connection) -> bool:
+    """Caller owns the account and review locks. Never reassign a used database."""
+    if dedicated(connection):
+        return True
+    connection.execute(f"LOCK TABLE {APPROVALS} IN SHARE UPDATE EXCLUSIVE MODE")
+    if connection.execute(f"""
+        SELECT obj_description(%s::regclass,'pg_class') IS NOT NULL
+            OR EXISTS (SELECT FROM {APPROVALS}) OR EXISTS (SELECT FROM {CLAIMS})
+            OR EXISTS (SELECT FROM stocker_rebuild.close_runs)
+            OR EXISTS (SELECT FROM stocker_rebuild.open_intents)
+            OR EXISTS (SELECT FROM stocker_rebuild.open_preflight)
+            OR EXISTS (SELECT FROM stocker_rebuild.paper_account)
+            OR EXISTS (SELECT FROM stocker_rebuild.plan_disputes)
+    """, (APPROVALS,)).fetchone()[0]:
+        return False
+    connection.execute(f"COMMENT ON TABLE {APPROVALS} IS '{_RESERVATION}'")
+    return True
+
+
 class CoordinationUnavailable(Exception):
     pass
 

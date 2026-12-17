@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool
 
-from . import execution
+from . import execution, paper_coordination
 from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
 from .execution import ACCOUNT_LOCK
 from .planning import closing_calendar, decimal_text
@@ -156,9 +156,7 @@ def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments,
             return dict(status="blocked", reason=simulator_reason)
         if not paper:
             return dict(status="blocked", reason="PAPER_JOURNAL_NOT_INITIALIZED")
-        if not supervised and connection.execute(f"""
-            SELECT FROM {execution.PLANS} WHERE result->>'status'='rc1_supervised' LIMIT 1
-        """).fetchone() is not None:
+        if not supervised and paper_coordination.dedicated(connection):
             return dict(status="blocked", reason="RC1_DEDICATED_JOURNAL")
         return execute(connection, client, *arguments)
 

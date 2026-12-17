@@ -80,6 +80,8 @@ def start_once(connection, client, coordinator_dsn: str, prepared: PaperBootstra
         rank = bootstrap_ranking(prepared)
         with coordination.connect(coordinator_dsn) as coordinator:
             try:
+                if coordination.dedicated(coordinator):
+                    raise PaperReadBlocked("RC1_DEDICATED_JOURNAL")
                 claims_ready, = coordinator.execute("SELECT to_regclass(%s) IS NOT NULL", (coordination.CLAIMS,)).fetchone()
             except psycopg.Error:
                 raise coordination.CoordinationUnavailable from None

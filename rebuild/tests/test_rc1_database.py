@@ -121,8 +121,10 @@ def test_drill(tmp_path, monkeypatch):
         with portable._local(state, "planning", reading=False) as db:
             seed(db, account)
         with portable._local(state, "paper", reading=False) as db:
+            assert paper_coordination.dedicated(db)
             db.execute("ALTER TABLE stocker_rebuild.paper_plan_approvals "
                        "DROP COLUMN rc1_verified_at, DROP COLUMN rc1_review")
+            assert paper_coordination.dedicated(db)
         snapshot = portable.export(binaries, state, files)
         assert snapshot["account"] == account
         assert snapshot["session"] == "2026-12-16"

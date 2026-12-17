@@ -111,7 +111,21 @@ def save_result(connection, key: str, result: dict, *, target=None, payload=None
     return row[0] if row else load_result(connection, key)
 
 
+def dedicated_close(connection) -> bool:
+    """A generic close must never write to the supervised PAPER journal."""
+    if not disputes.paper_database(connection):
+        return False
+    # Protect the first write against an RC1 reservation. Once a plan or a
+    # refusal exists, the journal cannot be repurposed. Do not delay disputes
+    # against published plans behind a running opening's account lock.
+    if not connection.execute(f"SELECT 1 FROM {TABLE} LIMIT 1").fetchone():
+        connection.execute("SELECT pg_advisory_xact_lock(%s, %s)", ACCOUNT_LOCK)
+    return paper_coordination.dedicated(connection)
+
+
 def block(connection, key: str, reason: str, detail: str) -> dict:
+    if dedicated_close(connection):
+        return {"status": "blocked", "reason": "RC1_DEDICATED_JOURNAL"}
     result = {"status": "blocked", "request_id": key, "reason": reason, "detail": detail}
     saved = save_result(connection, key, result)
     if saved is None:
@@ -212,6 +226,8 @@ def publish_close(connection, key: str | None, inputs: CloseInput, payload: dict
 
 def run_close(connection, raw: bytes, *, paper_coordinator_dsn: str | None = None) -> dict:
     with read_committed_transaction(connection):
+        if dedicated_close(connection):
+            return {"status": "blocked", "reason": "RC1_DEDICATED_JOURNAL"}
         try:
             payload = json.loads(raw, object_pairs_hook=unique_keys)
             content = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
