@@ -43,3 +43,41 @@ review, an opening outcome or the authority to trade. A network failure,
 invalid binding or an outage during collection can still leave a gap.
 Keep collecting subsequent dates. Replay requires the original ordered
 checks and an independent review wherever the ordinary day requires one.
+
+## Recovery of missed collections
+
+Run the pinned `shadow_host.py repair` command with the same revision, state
+directory and settings pin as capture. This is an RC1 simulation command.
+It can read market providers and write capture evidence. It cannot open
+the book, submit orders, create a review or grant trading authority.
+
+Give today's completed session priority, including a late same-day inventory
+refresh when required. Check outstanding earlier exchange sessions after
+the last published close in order, including on weekends. Also recover a
+missing receipt for the latest published non-seed day from the exact
+staged files, never from a fresh market request. Existing receipts
+are immutable. The offline replay step verifies them again. Limit a pass to
+five older collections requiring work and report the first unresolved date.
+A later run can continue. Missing historical listings never prevent today's
+collection. Never request today's asset list or a new OpenFIGI decision as
+a substitute for a missing past observation.
+
+A past day needs its own original, complete dated inventory. Recover from
+the saved market batches first. Only when the opening has never been staged
+may missing batches be requested from Alpaca for the original interval.
+An interrupted opening requires the exact original files and digest.
+A damaged receipt, inconsistent inventory or unverifiable adjustment holds
+the session. For a retrospective collection reject a changed split basis
+between raw and split-adjusted prices. Preserve real gaps as in daily
+collection and keep all original opening, leader, event and publication
+checks. Never reprice a published decision.
+
+Keep the original same-day receipt format and time checks. Record a later
+completion as `rc1-daily-recovered-1`, explicitly dated after the session
+in New York. Revalidate its timestamp, inventory and market digests offline.
+This records the version available at recovery. Provider corrections mean
+it cannot establish exactly what a missed original download would have
+returned. It is usable for the private simulation only. Any missing
+independent review or conflict still holds replay at the first affected
+session. A missing dated inventory needs investigation and may be
+irrecoverable. Never shift today's observation back to make a gap disappear.

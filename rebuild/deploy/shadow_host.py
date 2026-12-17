@@ -155,7 +155,7 @@ def publish_dashboard(state, shadow, day, *, watch=False) -> bool:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("stage", "check", "run", "inventory", "capture", "publish", "watch"))
+    parser.add_argument("command", choices=("stage", "check", "run", "inventory", "capture", "repair", "publish", "watch"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
@@ -183,6 +183,9 @@ def main():
 
     if args.command == "inventory":
         return supervise(os.environ, inventory_only=True)
+    if args.command == "repair":
+        from stocker_batch import rc1_repair
+        return rc1_repair.run(os.environ)
     if args.command == "capture":
         return supervise(os.environ, capture_only=True)
     return supervise(os.environ)
