@@ -66,6 +66,8 @@ def _distributions(root, days, universe, groups, verified, source, client):
         for ticker in sorted(stocks.keys() & verified.keys()):
             asset = stocks[ticker]
             for kind, row in by_symbol[ticker]:
+                if session_input(row["ex_date"]) not in days:
+                    raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Require a trading session for each ex-date")
                 code = row.get("old_cusip" if kind == "reverse_splits" else "cusip")
                 matched = rc1_evidence.valid_cusip(code) and rc1_evidence.matches(
                     reader.read(alpaca_paper.PAPER_ORIGIN, "/v2/assets/" + code, None), asset, code)

@@ -24,6 +24,7 @@ class Settlement(Contract):
     movements: tuple[v3_posting.Movement, ...] = ()
     split_changes: tuple[v3_feed.SplitChange, ...] = ()
     reviews: tuple[v3_feed.ReviewedDeal, ...] = ()
+    renames: tuple[v3_feed.Rename, ...] = ()
     leader_exchanges: tuple[rc1_leaders.Exchange, ...] = ()
 
 
@@ -73,13 +74,37 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         entries = {e["security_id"] for e in plan["shadow_book"]["entries"]}
         prior_state = None
         continuing = plan["action_tickers"].copy()
+        cash_marks = {}
+        for rename in settlement.renames:
+            sid = rename.security_id
+            if (sid not in review.listings or continuing.get(sid) != rename.previous
+                    or any(item.asset.ticker == rename.previous for item in catalog.entries.values())):
+                raise _invalid()
+            continuing[sid] = review.listings[sid].ticker
         for deal in settlement.reviews:
             event = deal.terms
-            if (not isinstance(event, Conversion) or event.delivered not in continuing
+            if (isinstance(event, Conversion) and event.delivered not in continuing
                     or event.security_id not in continuing or event.security_id not in review.listings
                     or review.listings[event.security_id].asset_id in catalog.entries
                     or continuing[event.security_id] in symbols):
                 raise _invalid()
+            if event.kind == "cash":
+                sid = event.security_id
+                if sid in entries or "action_parent" not in plan:
+                    raise _invalid()
+                if prior_state is None:
+                    _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
+                asset = review.listings[sid].asset_id
+                old = prior_state.series.get(asset)
+                if (not old or str(old.permanent_id or asset) != sid or old.asset.ticker != continuing[sid]
+                        or not old.bars[-1] or not old.bars[-1].signal_close
+                        or str(old.bars[-1].session) != plan["close_session"]):
+                    raise _invalid()
+                bar = old.bars[-1]
+                if sid in plan["measurement_state"]["prices"]:
+                    if plan["measurement_state"]["prices"][sid] != bar.signal_close:
+                        raise _invalid()
+                    cash_marks[sid] = float(event.cash_per_share * Decimal(str(bar.signal_close)) / bar.raw_close)
             del continuing[event.security_id]
         for sid, ticker in continuing.items():
             listing = review.listings.get(sid)
@@ -105,11 +130,18 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                         raise _invalid()
         source = MarketData()
         actions = rc1_actions.capture(root, source, day, day)
+        prior_day = calendar.previous_session(day).date()
+        for kind in ("cash_dividends", "forward_splits", "reverse_splits"):
+            for row in actions.groups.get(kind, ()):
+                if (row["symbol"] in continuing.values()
+                        and str(prior_day) < row["ex_date"] < str(day)):
+                    raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Require a trading session for each ex-date")
         if audit:
             audit.stamp("actions")
         v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
                            movements=settlement.movements, split_changes=settlement.split_changes,
-                           reviews=settlement.reviews, distributions=review, expected_account=account)
+                           reviews=settlement.reviews, renames=settlement.renames,
+                           distributions=review, expected_account=account)
         prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
         if audit:
             audit.stamp("sip")
@@ -120,6 +152,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                 _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
             marks, confirmation = rc1_leaders.terminal_marks(
                 plan, prior_state.series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
+        marks.update(cash_marks)
         opens = {}
         for sid, ticker in (continuing | {BILL: BILL}).items():
             quote = prices.equities[ticker]

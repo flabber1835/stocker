@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
+from . import rc1_actions
 from . import figi_cache, rc1_history, rc1_prices, rc1_signals, rc1_universe, v3_warmup
 from .figi import Identity
 from .planning import PlanningRefused, closing_calendar
@@ -36,12 +37,16 @@ class Panel(History):
 
     def closing_inputs(self, held: dict[str, str], events=(), *, terminal=None):
         session = self.catalog.session
+        retired = {e.security_id for e in events if e.kind == "cash"}
+        held = {sid: ticker for sid, ticker in held.items() if sid not in retired}
         if terminal and terminal.keys() & held.keys():
             raise _invalid()
         conversions = {e.security_id: e for e in events if isinstance(e, Conversion)}
         held = {sid: ticker for sid, ticker in held.items() if sid not in conversions}
         histories = rc1_universe.histories(session, self.catalog, self.series, held=held)
         days = v3_warmup.validate_panel(session, histories)
+        if retired & histories.keys():
+            raise _invalid()
         ranked, marks = v3_warmup.ranking(histories, len(days) - 1)
         if terminal:
             if terminal.keys() & histories.keys():
@@ -80,6 +85,28 @@ def _split_terms(opening):
         before = changes[sid]["previous"] if sid in changes else listing
         terms[UUID(listing["asset_id"])] = (UUID(before["asset_id"]), UUID(sid), Decimal(event["ratio"]))
     return terms
+
+
+def _renames(previous, opening, catalog, actions):
+    result = {}
+    for rename in opening.get("renames", ()):
+        sid = rename["security_id"]
+        listing = opening["listings"][sid]
+        key = UUID(listing["asset_id"])
+        old = previous.series.get(key)
+        item = catalog.entries.get(key)
+        rows = [r for r in actions.get("name_changes", ()) if r.get("id") == rename["provider_id"]]
+        if (not previous.catalog or key not in previous.catalog.entries or not old or not item
+                or str(old.permanent_id or key) != sid or old.asset.ticker != rename["previous"]
+                or item.since != catalog.session or item.observed != catalog.session
+                or old.asset.model_copy(update={"ticker": listing["ticker"]}) != item.asset
+                or any(e.asset.ticker == listing["ticker"] for e in previous.catalog.entries.values())
+                or any(e.asset.ticker == rename["previous"] for e in catalog.entries.values())
+                or len(rows) != 1 or rows[0]["old_symbol"] != rename["previous"]
+                or rows[0]["new_symbol"] != listing["ticker"] or key in result):
+            raise _invalid()
+        result[key] = rc1_actions.fingerprint("name_changes", rows[0])
+    return result
 
 
 def _acquisitions(previous, opening):
@@ -169,6 +196,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
         spy[day] = spy[days[-2]] * (prices.spy[day] / prices.spy[days[-2]])
     index = rc1_history.action_index(actions)
     splits = _split_terms(opening) if opening else {}
+    renames = _renames(previous, opening, catalog, actions) if opening else {}
     acquisitions = _acquisitions(previous, opening) if opening else {}
     remaining = dict(leaders or {})
     series = {}
@@ -202,9 +230,14 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                           or old.asset.model_copy(update={"asset_id": key}) != asset
                           or prior_key != key and (prior_key in catalog.entries or key in previous.catalog.entries)):
                 raise _invalid()
-            if split or continuous:
+            rename = renames.pop(key, None)
+            if split or continuous or rename:
                 stable = old.permanent_id or (prior_key if prior_key != key else None)
                 acquisition = acquisitions.pop(str(stable or key), None)
+                if rename:
+                    if split or acquisition or not old.bars[-1] or old.valid_through != days[-2]:
+                        raise _invalid()
+                    acquisition = rename
                 ratio = split[2] if split else None
                 sid = str(stable or key)
                 if sid in remaining:
@@ -219,6 +252,6 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)
-    if remaining or verified or splits or acquisitions or not series:
+    if remaining or verified or splits or renames or acquisitions or not series:
         raise _invalid()
     return Panel(catalog, series, spy, prices)
