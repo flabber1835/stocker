@@ -48,20 +48,24 @@ class Reader:
         self.digest.update(frozen[:32])
         return checked
 
-    def pages(self, origin, path, params, key, kind):
+    def pages(self, origin, path, params, key, kind, *, parse=None):
         seen = set()
+
+        def validate(page):
+            if not alpaca_data._valid_page(page) or not isinstance(page.get(key), kind):
+                raise ev.invalid()
+            items, token = page[key], page["next_page_token"]
+            if token is not None and (
+                    not isinstance(token, str) or not token.strip() or token in seen
+                    or not items or kind is dict and not any(items.values())):
+                raise ev.invalid()
+            return (parse(items) if parse else items), token
+
         while True:
-            page = self.read(origin, path, params)
-            if (not isinstance(page, dict) or "error" in page or "next_page_token" not in page
-                    or not isinstance(page.get(key), kind)):
-                raise ev.invalid()
-            yield page[key]
-            token = page["next_page_token"]
-            if token in (None, ""):
+            items, token = self.read(origin, path, params, validate=validate)
+            yield items
+            if token is None:
                 return
-            if (not isinstance(token, str) or not token.strip() or token in seen
-                    or not page[key] or kind is dict and not any(page[key].values())):
-                raise ev.invalid()
             seen.add(token)
             params = dict(params, page_token=token)
 
@@ -92,16 +96,30 @@ def confirmed(reader, days, assets, dates, end):
         params = dict(symbols=",".join(batch), asof="-", start=start.isoformat(), end=end.isoformat(),
                       limit=10000, feed="sip")
         rows = defaultdict(list)
-        for page in reader.pages(alpaca_data.DATA_ORIGIN, "/v2/stocks/auctions", params, "auctions", dict):
+        sessions = set(days[days.index(first):])
+        seen = set()
+
+        def parse(page):
+            accepted = defaultdict(list)
             for symbol, records in page.items():
                 if symbol not in batch or not isinstance(records, list):
                     raise ev.invalid()
                 for row in records:
-                    day = session_input(row["d"])
-                    if day < first or day > days[-1]:
+                    try:
+                        day = session_input(row["d"])
+                    except (KeyError, TypeError, ValueError):
+                        raise ev.invalid() from None
+                    if day not in sessions or (symbol, day) in seen:
                         raise ev.invalid()
+                    seen.add((symbol, day))
                     if day >= dates[symbol]:
-                        rows[symbol].append(row)
+                        accepted[symbol].append(row)
+            return accepted
+
+        for page in reader.pages(alpaca_data.DATA_ORIGIN, "/v2/stocks/auctions", params, "auctions", dict,
+                                 parse=parse):
+            for symbol, records in page.items():
+                rows[symbol].extend(records)
         for symbol in batch:
             if ev.auctions(rows[symbol], assets[symbol], set(days[days.index(dates[symbol]):])):
                 result[symbol] = dates[symbol]

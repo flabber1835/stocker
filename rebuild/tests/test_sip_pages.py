@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from stocker_batch import alpaca_data, rc1_formation_inputs
+from stocker_batch import alpaca_data, rc1_formation_inputs, rc1_reference
 from stocker_batch.planning import PlanningRefused
 
 
@@ -48,3 +48,52 @@ def test_error_page_cannot_satisfy_daily_or_historical_requests():
     with pytest.raises(PlanningRefused):
         market.daily_rows({"ABC"}, DAY, "raw", CLOSE)
     assert not any(market._bars.values())
+
+
+def auction_history(root, source):
+    reader = rc1_reference.Reader(root, DAY, source, None)
+    assets = {name: Mock(exchange="NYSE") for name in ("ABC", "XYZ", "GAP")}
+    return rc1_reference.confirmed(reader, (DAY,), assets, dict.fromkeys(assets, DAY), CLOSE)
+
+
+PRINT = dict(d=str(DAY), c=[dict(x="N", c="M", p=Decimal(3), t=CLOSE.isoformat())])
+
+
+@pytest.mark.parametrize("invalid", [
+    dict(error="partial"), dict(errors=["partial"]), dict(next_page_token=""),
+    dict(next_page_token=" "), dict(next_page_token=7), dict(next_page_token="more"),
+    dict(auctions={"ABC": [PRINT]}), dict(auctions={"OTHER": [PRINT]}),
+    dict(auctions={"XYZ": [dict(d="invalid")]}), dict(auctions={"XYZ": [PRINT, PRINT]}),
+    dict(auctions={}, next_page_token="another"),
+])
+def test_auction_retry_reuses_only_valid_pages(tmp_path, invalid):
+    first = dict(auctions={"ABC": [PRINT]}, next_page_token="more")
+    last = dict(auctions={"XYZ": [PRINT]}, next_page_token=None)
+    source = Mock()
+    source._get_json.side_effect = [first, last | invalid, last]
+    with pytest.raises(PlanningRefused):
+        auction_history(tmp_path, source)
+    assert len(list(tmp_path.iterdir())) == 1
+    assert auction_history(tmp_path, source) == {"ABC": DAY, "XYZ": DAY}
+    assert source._get_json.call_count == 3
+    assert auction_history(tmp_path, None) == {"ABC": DAY, "XYZ": DAY}
+
+
+@pytest.mark.parametrize("metadata", [
+    {}, dict(next_page_token=""), dict(next_page_token=None, error="partial"),
+    dict(next_page_token=None, errors=["partial"]),
+])
+def test_reference_pager_refuses_invalid_contract_pages_on_download_and_replay(tmp_path, metadata):
+    source = Mock()
+    source._get_json.return_value = dict(option_contracts=[{}], **metadata)
+    args = ("origin", "/v2/options/contracts", {})
+    reader = rc1_reference.Reader(tmp_path, DAY, source, None)
+    with pytest.raises(PlanningRefused):
+        list(reader.pages(*args, "option_contracts", list))
+    assert not list(tmp_path.iterdir())
+
+    # A checksum alone cannot establish that an older retained response was valid.
+    reader.read(*args)
+    offline = rc1_reference.Reader(tmp_path, DAY, None, None)
+    with pytest.raises(PlanningRefused):
+        list(offline.pages(*args, "option_contracts", list))
