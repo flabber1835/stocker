@@ -111,7 +111,7 @@ def test_mixed_batch_whole_cent_floors_and_insufficient_funds():
         rc1_preview._compile(proposal | dict(funding="different"), bind_account=False)
     details = {leg["symbol"]: leg for leg in legs}
     sale = dict(status="reconciled", broker_status="filled", security_id="A", asset_id=str(a.assets["A"]),
-                filled_shares=details["A"]["shares"], remaining_shares=details["A"]["retain"], fill_price="99.99")
+                filled_shares=details["A"]["shares"], remaining_shares=details["A"]["retain"], fill_price="74.99")
 
     def terms(**change):
         return rc1_funding.funded_legs(plan, details, {"A": sale | change}, opening=True)
@@ -119,6 +119,7 @@ def test_mixed_batch_whole_cent_floors_and_insufficient_funds():
     assert terms(fill_price="300")["BIL"]["notional"] == details["BIL"]["notional"]
     for symbol in plan.plan.buys:
         budget = round(D(sale["filled_shares"]) * D(sale["fill_price"]), 2)
+        assert budget < sum(plan.plan.buys.values())
         amount = plan.plan.buys[symbol] * budget / sum(plan.plan.buys.values())
         assert D(terms()[symbol]["notional"]) == amount.quantize(D(".01"), rounding="ROUND_DOWN")
     for fault in ({"status": "unknown"}, {"filled_shares": "0"}, {"fill_price": "0.00001"}):
