@@ -11,20 +11,11 @@ from uuid import UUID
 import psycopg
 
 from . import rc1_daily, rc1_rehearsal, rc1_schedule, rc1_universe, sentinel_checkpoints
-from .alpaca_data import MARKET_ZONE, SIP_DELAY
-from .planning import PlanningRefused, closing_calendar
+from .alpaca_data import MARKET_ZONE
+from .planning import PlanningRefused
 
 
 MAX_OLDER = 5
-
-
-def _due(now):
-    day = now.date()
-    calendar = closing_calendar(day)
-    last = calendar.date_to_session(day, direction="previous").date()
-    if now < calendar.session_close(last).to_pydatetime() + SIP_DELAY:
-        last = calendar.previous_session(last).date()
-    return calendar, last
 
 
 def _reason(error):
@@ -43,10 +34,8 @@ def repair(env, *, clock=rc1_schedule._clock):
         account = UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"])
         root = Path(env["STOCKER_RC1_DIRECTORY"])
         start = clock()
-        if start.utcoffset() is None:
-            raise PlanningRefused("RC1_CLOCK_INVALID", "Require an aware clock")
+        calendar, due = rc1_daily.completed_session(start)
         today = start.astimezone(MARKET_ZONE).date()
-        calendar, due = _due(start.astimezone(MARKET_ZONE))
         with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
             db.read_only = True
             rc1_rehearsal.lock_rehearsal(db)

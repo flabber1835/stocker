@@ -20,19 +20,12 @@ import psycopg
 
 from deploy import rc1_backup, rc1_files, shadow_host
 from stocker_batch import rc1_daily, rc1_restart, sentinel_checkpoints
-from stocker_batch.alpaca_data import MARKET_ZONE, SIP_DELAY
-from stocker_batch.planning import closing_calendar
+from stocker_batch.alpaca_data import MARKET_ZONE
 
 
 def due(clock):
     """A persistent wake may have happened after midnight or on a holiday."""
-    shadow_host.require(clock.utcoffset() is not None)
-    local = clock.astimezone(MARKET_ZONE)
-    cal = closing_calendar(local.date())
-    day = cal.date_to_session(local.date(), direction="previous").date()
-    if local < cal.session_close(day).to_pydatetime() + SIP_DELAY:
-        day = cal.previous_session(day).date()
-    return day
+    return rc1_daily.completed_session(clock)[1]
 
 
 def pending(env, session, clock):

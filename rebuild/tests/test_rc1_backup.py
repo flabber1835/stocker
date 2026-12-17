@@ -155,9 +155,23 @@ def test_low_space_and_unsafe_inputs(tmp_path, monkeypatch):
     ("2026-11-27T18:15:00Z", "2026-11-27"),
     ("2026-11-30T02:00:00Z", "2026-11-27"),
     ("2026-12-16T21:15:00Z", "2026-12-16"),
+    ("2026-03-09T20:14:59Z", "2026-03-06"),
+    ("2026-03-09T20:15:00Z", "2026-03-09"),
+    ("2026-11-02T21:14:59Z", "2026-10-30"),
+    ("2026-11-02T21:15:00Z", "2026-11-02"),
+    ("2026-11-26T22:00:00Z", "2026-11-25"),
+    ("2026-11-28T03:15:00+09:00", "2026-11-27"),
 ])
 def test_restart_uses_completed_exchange_session(clock, expected):
-    assert str(recovery.due(datetime.fromisoformat(clock))) == expected
+    instant = datetime.fromisoformat(clock)
+    calendar, session = recovery.rc1_daily.completed_session(instant)
+    assert calendar.is_session(session)
+    assert str(recovery.due(instant)) == str(session) == expected
+
+
+def test_naive_clock_cannot_choose_a_recovery_date():
+    with pytest.raises(ValueError, match="aware clock"):
+        recovery.due(datetime(2026, 12, 16, 21, 15))
 
 
 def test_no_execution_dependency_or_private_error(tmp_path, monkeypatch, capsys):

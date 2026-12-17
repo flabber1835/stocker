@@ -1,5 +1,12 @@
 # Daily market evidence during a trading interruption
 
+Repair, replay and local backup share one cutoff for choosing the latest
+completed session. Convert an aware clock to New York time and use the
+exchange calendar's actual close plus the market data delay. The cutoff
+is inclusive. Before it, use the preceding exchange session. The dashboard
+keeps its own grace period for publication and does not determine which
+session is eligible for recovery.
+
 RC1 needs to remember each observed market day even when a simulated opening,
 a review or the previous day's calculation is unresolved. A separate optional
 capture job runs on the [evening schedule](rebuild-trading-day.md#scheduled-rc1-retries-and-alerts)
