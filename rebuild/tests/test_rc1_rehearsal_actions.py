@@ -128,6 +128,35 @@ def restart(r):
     return rc1_restart.recover(r.dsn, r.root, r.account, r.day, now=r.now())
 
 
+@pytest.mark.parametrize("source,target", [("BIL", None), ("BIL", "A"), ("A", "BIL")])
+def test_replay_rejects_bill_as_a_merger_party(source, target):
+    terms = dict(kind="cash", security_id=source, cash_per_share="2")
+    if target:
+        successor = listing(ticker=target)
+        terms.update(kind="conversion", delivered=target, issuer_id=successor.issuer_id,
+                     source_scale="1", ratio="1", residual_price="400")
+    review = dict(reference="dated", effective=str(DAY), terms=terms)
+    if target:
+        review["successor"] = successor.model_dump(mode="json")
+    term = rc1_integrity._Term.model_validate(dict(action=ID, event=terms, payable=str(DAY)))
+    with pytest.raises(PlanningRefused) as refused:
+        rc1_integrity._reviewed_deals(DAY, dict(reviews=[review], listings={}), {source: term}, {})
+    assert refused.value.reason == "RC1_RESTART_CONFLICT"
+
+
+def test_replay_rejects_bill_identity_transition():
+    prior = listing(DAY.replace(day=23), ticker="BIL").model_dump(mode="json")
+    current = listing(ticker="BIL", asset_id=UUID(int=8), cusip="998877665").model_dump(mode="json")
+    change = dict(provider_id=ID, security_id="BIL", previous=prior, current=current,
+                  reference="confirmed split", ratio="0.1")
+    term = rc1_integrity._Term.model_validate(dict(
+        action=ID, event=dict(kind="split", security_id="BIL", ratio="0.1"), payable=None))
+    evidence = dict(listings={"BIL": current}, split_changes=[change])
+    with pytest.raises(PlanningRefused) as refused:
+        rc1_integrity._reviewed_splits(DAY, evidence, {"BIL": term}, {"BIL": prior})
+    assert refused.value.reason == "RC1_RESTART_CONFLICT"
+
+
 def test_bill_claim_requires_one_original_reviewed_rate():
     def term(identifier, rate):
         event = dict(kind="dividend", security_id="BIL", source=identifier, per_share=rate)
@@ -299,6 +328,16 @@ def test_penny_payment_survives_interruption_and_native_sentinel_resizes(rehears
     assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (41,)
 
 
+def _reject_opening_change(r, **changes):
+    with r.db.transaction(force_rollback=True):
+        assert r.db.execute("""
+            UPDATE stocker_sim.opening_actions SET evidence=evidence || %s::jsonb WHERE session=%s
+        """, (json.dumps(changes), r.day)).rowcount == 1
+        with pytest.raises(PlanningRefused) as refused:
+            rc1_integrity.verify_current(r.db, r.account)
+        assert refused.value.reason == "RC1_RESTART_CONFLICT"
+
+
 def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
     r = rehearsal
     sid, ticker = next(iter(r.plan["action_tickers"].items()))
@@ -334,8 +373,26 @@ def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
                             (sid,)).fetchone() == (D("1.5625"),)
 
     price_and_close()
+    _reject_opening_change(r, movements=[dict(move, action_id=str(UUID(int=505)))])
+    _reject_opening_change(r, split_changes=[dict(change, ratio="0.2")])
+    _reject_opening_change(r, split_changes=[])
+    with r.db.transaction(force_rollback=True):
+        assert r.db.execute("""
+            UPDATE stocker_sim.opening_actions SET evidence=evidence #- ARRAY['listings', %s]
+            WHERE session=%s
+        """, (sid, previous["session"])).rowcount == 1
+        with pytest.raises(PlanningRefused) as refused:
+            rc1_integrity.verify_current(r.db, r.account)
+        assert refused.value.reason == "RC1_RESTART_CONFLICT"
+    _reject_opening_change(r, split_changes=[dict(change, previous=dict(previous, cusip="100000001"))])
+    _reject_opening_change(r, split_changes=[dict(change, current=dict(current, asset_id=str(old)))])
+    # Matching cash, shares and equity cannot establish a missing or wrong split.
+    with r.db.transaction(force_rollback=True):
+        r.db.execute("UPDATE stocker_sim.positions SET shares=15.625 WHERE security_id=%s", (sid,))
+        r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+56250 WHERE session=%s", (r.day,))
+        _reject_opening_change(r, movements=[])
+        _reject_opening_change(r, movements=[dict(move, after="15.625")])
     from stocker_batch import rc1_targets
-    from stocker_batch.planning import PlanningRefused
 
     symbols = r.plan["action_tickers"]
     assets = {t: UUID(k) for k, t in symbols.items()} | {"BIL": UUID(int=902), ticker: new}
@@ -388,6 +445,18 @@ def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(r
     assert sum(h["security_id"] == target for h in r.plan["shadow_book"]["holdings"]) == 2
     assert r.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s",
                         (target,)).fetchone() == (D("30.625"),)
+    _reject_opening_change(r, reviews=[])
+    _reject_opening_change(r, reviews=[dict(deal, terms=dict(terms, source_scale="2"))])
+    other = dict(new, asset_id=str(UUID(int=907)))
+    _reject_opening_change(r, successors={})
+    _reject_opening_change(r, successors={target: other})
+    _reject_opening_change(r, successors={target: other}, reviews=[dict(deal, successor=other)])
+    with r.db.transaction(force_rollback=True):
+        # A balanced extra share is still inconsistent with floor delivery.
+        r.db.execute("UPDATE stocker_sim.positions SET shares=shares+1 WHERE security_id=%s", (target,))
+        r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+400 WHERE session=%s", (r.day,))
+        extra = dict(move["delivery"], shares="16", after="31.625")
+        _reject_opening_change(r, movements=[dict(move, delivery=extra)])
     assert r.cash() == 0
     overlap = r.actions
     r.next()

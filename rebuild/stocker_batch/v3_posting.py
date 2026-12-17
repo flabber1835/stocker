@@ -178,6 +178,30 @@ def _reserve(connection, identifier, key):
         raise _invalid()
 
 
+def _request(account, digest, listings, postings, *, movements, reviews, renames, split_changes, distributions):
+    # Keep the original request shape for journals without stock deliveries.
+    request = dict(account=account, digest=digest,
+                   reviews=[r.model_dump(mode="json", exclude_none=True) for r in reviews],
+                   movements=[m.model_dump(mode="json", exclude_none=True) for m in movements],
+                   listings={sid: r.model_dump(mode="json") for sid, r in listings.items()},
+                   postings=[p.model_dump(mode="json") for p in postings])
+    if renames:
+        request["renames"] = [r.model_dump(mode="json") for r in renames]
+    if split_changes:
+        request["split_changes"] = [r.model_dump(mode="json") for r in split_changes]
+    if distributions is not None:
+        if distributions.listings != listings:
+            raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the distribution scope")
+        request["distributions"] = distributions.model_dump(mode="json", exclude={"listings"})
+    return request
+
+
+def _matches(evidence, request):
+    return (bool(evidence) and all((k in evidence) == (k in request)
+                                   for k in ("renames", "split_changes", "distributions"))
+            and all(evidence.get(k) == v for k, v in request.items()))
+
+
 def prepare(connection, market, session: date, key: str, digest: str,
             listings: dict[str, v3_feed.Listing], postings: tuple[Posting, ...] = (),
             *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
@@ -194,25 +218,11 @@ def prepare(connection, market, session: date, key: str, digest: str,
             raise _invalid()
         if "formation" in plan and distributions is None:
             raise _invalid()
-        # Keep the original request shape for journals without stock deliveries.
-        request = dict(account=account, digest=digest,
-                       reviews=[r.model_dump(mode="json", exclude_none=True) for r in reviews],
-                       movements=[m.model_dump(mode="json", exclude_none=True) for m in movements],
-                       listings={sid: r.model_dump(mode="json") for sid, r in listings.items()},
-                       postings=[p.model_dump(mode="json") for p in postings])
-        if renames:
-            request["renames"] = [r.model_dump(mode="json") for r in renames]
-        if split_changes:
-            request["split_changes"] = [r.model_dump(mode="json") for r in split_changes]
-        if distributions is not None:
-            if distributions.listings != listings:
-                raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the distribution scope")
-            request["distributions"] = distributions.model_dump(mode="json", exclude={"listings"})
+        request = _request(account, digest, listings, postings, movements=movements, reviews=reviews,
+                           renames=renames, split_changes=split_changes, distributions=distributions)
         saved = _saved(connection, key)
         if saved:
-            if (not saved[2] or any((k in saved[2]) != (k in request)
-                                    for k in ("renames", "split_changes", "distributions"))
-                    or any(saved[2].get(k) != v for k, v in request.items())):
+            if not _matches(saved[2], request):
                 raise _invalid()
             if saved[0] != session or saved[2].get("events") != saved[1]:
                 raise _invalid()

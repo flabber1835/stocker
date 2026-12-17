@@ -64,6 +64,52 @@ class _Claim(NamedTuple):
     activity: str | None = None
 
 
+def _reviewed_deals(day, evidence, sources, positions):
+    deals = {sid: t.event for sid, t in sources.items() if isinstance(t.event, (CashDeal, Conversion))}
+    successors = evidence.get("successors", {})
+    targets = set()
+    for raw in evidence.get("reviews", []):
+        review = v3_feed.ReviewedDeal.model_validate(raw)
+        event = review.terms
+        if (event.security_id == BILL or not review.reference.strip() or review.effective != day
+                or deals.pop(event.security_id, None) != event):
+            raise _invalid()
+        if isinstance(event, Conversion):
+            target = review.successor
+            sid = event.delivered
+            if (not target or target.session != day or target.issuer_id != event.issuer_id
+                    or sid == BILL or sid in sources or sid in targets):
+                raise _invalid()
+            listing = target.model_dump(mode="json")
+            if sid in evidence["listings"] and evidence["listings"][sid] != listing:
+                raise _invalid()
+            # A pending, unheld source can lack a saved successor. A delivery cannot.
+            if (positions.get(event.security_id) or sid in successors) and successors.get(sid) != listing:
+                raise _invalid()
+            targets.add(sid)
+        elif review.successor is not None:
+            raise _invalid()
+    if deals or successors.keys() - targets:
+        raise _invalid()
+
+
+def _reviewed_splits(day, evidence, sources, previous):
+    splits = {sid: t for sid, t in sources.items() if isinstance(t.event, Split)}
+    for raw in evidence.get("split_changes", []):
+        change = v3_feed.SplitChange.model_validate(raw)
+        sid = change.security_id
+        term = splits.pop(sid, None)
+        if (sid == BILL or not term or not change.reference.strip()
+                or term.action != change.provider_id or term.event.ratio != change.ratio
+                or change.current.session != day or change.previous.session >= day
+                or change.current.model_dump(mode="json") != evidence["listings"].get(sid)
+                or change.previous.model_dump(mode="json") != previous.get(sid)):
+            raise _invalid()
+    for sid in splits.keys() & previous.keys():
+        if any(previous[sid][field] != evidence["listings"][sid][field] for field in ("asset_id", "cusip")):
+            raise _invalid()
+
+
 class _Claims:
     """Rebuild entitlements independently of the mutable simulator claim rows."""
 
@@ -71,6 +117,7 @@ class _Claims:
         self.registered = dict(db.execute("SELECT action_id, plan_request_id FROM stocker_sim.action_ids"))
         self.expected: dict[UUID, _Claim] = {}
         self.paid: set[str] = set()
+        self.listings = {}
 
     def opening(self, day, key, evidence, events, positions, *, scheduled):
         for rename in evidence.get("renames", []):
@@ -86,29 +133,41 @@ class _Claims:
                 review.compare(day, terms)
             except (KeyError, TypeError, ValueError):
                 raise _invalid() from None
-        if (len({term.event.security_id for term in terms}) != len(terms)
-                or events != evidence["events"]
+        sources = {term.event.security_id: term for term in terms}
+        if (len(sources) != len(terms) or events != evidence["events"]
                 or events != [t.event.model_dump(mode="json") for t in terms if t.event.security_id != BILL]):
             raise _invalid()
+        _reviewed_deals(day, evidence, sources, positions)
+        _reviewed_splits(day, evidence, sources, self.listings)
+        self.listings = evidence["listings"] | evidence.get("successors", {})
+        required = {}
         for term in terms:
             event = term.event
-            if self.registered.pop(term.action, None) != key:
+            if not term.action.int or self.registered.pop(term.action, None) != key:
                 raise _invalid()
+            shares = positions.get(event.security_id)
             if isinstance(event, Split):
+                if term.payable is not None or event.ratio == 1:
+                    raise _invalid()
+                if shares:
+                    required[term.action] = event, None
                 continue
             ordinary = isinstance(event, Dividend)
             if (not term.payable or term.payable < day or ordinary and event.source != str(term.action)):
                 raise _invalid()
-            shares = positions.get(event.security_id)
             if not shares:
                 continue
             rate = event.per_share if ordinary else event.cash_per_share
             amount = shares * (rate or Decimal(0))
+            units = None
             if isinstance(event, Conversion):
-                _, residual = v3_posting._consideration(event, Fraction(shares))
+                units, residual = v3_posting._consideration(event, Fraction(shares))
                 amount += residual
+            if not ordinary:
+                required[term.action] = event, units
             if amount:
                 self.expected[term.action] = _Claim(event.security_id, amount, term.payable, term.ordinary_dividend)
+        return required
 
     def settle(self, posting):
         claim = self.expected.get(posting.action_id)
@@ -139,7 +198,7 @@ class _Claims:
             raise _invalid()
 
 
-def _settled(evidence, day, account, positions, cash, claims):
+def _settled(evidence, day, account, positions, cash, claims, required):
     # Use the posted amount, which can differ from the gross dividend claim.
     for record in evidence["postings"]:
         posting = v3_posting.Posting.model_validate(record)
@@ -147,17 +206,28 @@ def _settled(evidence, day, account, positions, cash, claims):
         cash += posting.amount
         if (posting.account, posting.session, posting.balance) != (account, day, cash):
             raise _invalid()
+    # Use pre-opening balances for every source and successor, independent of receipt order.
+    changes = {}
     for record in evidence["movements"]:
         move = v3_posting.Movement.model_validate(record)
-        if (move.account, move.session, move.before) != (account, day, positions.get(move.security_id)):
+        event, units = required.pop(move.action_id, (None, None))
+        if (not event or move.security_id != event.security_id or move.account != account
+                or move.session != day or move.before != positions.get(move.security_id)):
             raise _invalid()
-        positions[move.security_id] = move.after
+        after = Fraction(move.before) * Fraction(event.ratio) if isinstance(event, Split) else 0
+        if Fraction(move.after) != after or bool(move.delivery) != isinstance(event, Conversion):
+            raise _invalid()
+        changes[move.security_id] = move.after
         delivery = move.delivery
         if delivery:
-            previous = positions.get(delivery.security_id) or None
-            if previous != delivery.before or (previous and previous + delivery.shares != delivery.after):
+            previous = positions.get(event.delivered) or None
+            if (delivery.security_id != event.delivered or delivery.shares != units
+                    or delivery.before != previous or delivery.after != (previous + units if previous else None)):
                 raise _invalid()
-            positions[delivery.security_id] = delivery.after if previous else delivery.shares
+            changes[event.delivered] = delivery.after if previous else delivery.shares
+    if required:
+        raise _invalid()
+    positions.update(changes)
     return cash
 
 
@@ -286,8 +356,8 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
                     raise _invalid()
                 # A staged successor can have postings and fills after the published mark.
                 equity = _mark(db, last, head, bill, cash, positions)
-            claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None)
-            cash = _settled(evidence, day, account, positions, cash, claims)
+            required = claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None)
+            cash = _settled(evidence, day, account, positions, cash, claims, required)
             for order, receipt in _orders(db, day, key, digest, frozen, pending):
                 observed += 1
                 oid, status = order["client_order_id"], receipt["status"]

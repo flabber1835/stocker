@@ -56,6 +56,35 @@ def test_restart_checks_prepared_fill_without_resolving_unknown(sealed, monkeypa
     assert counts(r) == (5, 4, 20)
 
 
+def test_prepared_split_requires_original_movement(rehearsal, monkeypatch):
+    r = rehearsal
+    r.next()
+    sid, listing = next(iter(r.directory.items()))
+    r.actions = {"forward_splits": [dict(id=ID, symbol=listing["ticker"], cusip=listing["cusip"],
+                                         old_rate=Decimal(1), new_rate=Decimal(2),
+                                         process_date=str(r.day), ex_date=str(r.day))]}
+    move = dict(account=str(r.account), session=str(r.day), action_id=ID, security_id=sid,
+                before="15.625", after="31.25", status="confirmed")
+    r.review["settlement"] = dict(movements=[move])
+    with monkeypatch.context() as crash:
+        crash.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+        assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
+    # Even mutually consistent journal rows have to match the pinned settlement.
+    other = str(UUID(int=506))
+    assert r.db.execute("UPDATE stocker_sim.action_ids SET action_id=%s WHERE action_id=%s",
+                        (other, ID)).rowcount == 1
+    assert r.db.execute("""
+        UPDATE stocker_sim.opening_actions
+        SET evidence=jsonb_set(jsonb_set(evidence, '{terms,0,action}', to_jsonb(%s::text)),
+                               '{movements,0,action_id}', to_jsonb(%s::text))
+        WHERE session=%s
+    """, (other, other, r.day)).rowcount == 1
+    simulated = Mock(return_value={"status": "unknown"})
+    monkeypatch.setattr(execution, "run_simulated_open", simulated)
+    assert r.run()["status"] == "blocked"
+    simulated.assert_not_called()
+
+
 def test_changed_latest_mark_blocks_report_retry_sizing_and_next_stage(rehearsal):
     r = rehearsal
     key, equity = r.db.execute("""
