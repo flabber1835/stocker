@@ -8,7 +8,7 @@ import os
 
 import psycopg
 
-from . import execution, postgres, rc1_collect, sentinel_checkpoints, v3_cycle
+from . import execution, postgres, rc1_collect, rc1_integrity, sentinel_checkpoints, v3_cycle
 from .planning import PlanningRefused, closing_calendar
 
 
@@ -78,7 +78,9 @@ def report(dsn: str, session: date) -> dict:
             if db.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL} OR EXISTS "
                           f"(SELECT 1 FROM {execution.PAPER_ACCOUNT})").fetchone()[0]:
                 return blocked | dict(reason="SENTINEL_OFFLINE_REQUIRED")
-            return _snapshot(db, session)
+            snapshot = _snapshot(db, session)
+            rc1_integrity.verify_current(db)
+            return snapshot
     except PlanningRefused as error:
         return blocked | dict(reason=error.reason)
     except (psycopg.Error, ValueError, TypeError, KeyError, ArithmeticError, AttributeError):

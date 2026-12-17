@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 import psycopg
-from pydantic import field_validator
+from pydantic import Field, field_validator
 
 from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints, v3_open, v3_posting
 from .alpaca_data import MarketData, SIP_DELAY
@@ -57,6 +57,7 @@ class Rolling(Contract):
     spy: dict[date, float]
     opens: dict[str, tuple[Positive, Positive]]
     bill: Positive
+    previous_bill: tuple[str, Positive] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def initialize(db):
@@ -253,8 +254,10 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
         elif not postgres.planning_journal_empty(db):
             raise _invalid()
         catalog, eligible = inventory(db, day)
+        previous_bill = None
         if row:
             old_catalog, state = restore(db, row)
+            previous_bill = (row[3].hex(), str(state.bill))
             previous = rc1_panel.History(old_catalog, state.series, state.spy)
         if not row:
             _, short = coverage(db, day, calendar, eligible, catalog, verified, observations)
@@ -294,7 +297,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
                  if q.raw_open and q.signal_open}
         state = Rolling(series=panel.series, spy=panel.spy, opens=opens,
-                        bill=str(prices.equities[BILL].bars[-1].raw_close))
+                        bill=str(prices.equities[BILL].bars[-1].raw_close), previous_bill=previous_bill)
         digest, data = encode(day, not previous, key, state)
         if import_panel is not None:
             if import_panel == "inspect":
