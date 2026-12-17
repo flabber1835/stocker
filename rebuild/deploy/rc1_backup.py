@@ -126,6 +126,27 @@ def _headers(folder):
             yield path, header
 
 
+def retained_receipts(state, account, session, due, days):
+    """Read only agreed receipt bytes. Never wait for a backup holding the rehearsal lock."""
+    shadow_host.private(state, files.DIRECTORY)
+    receipts = {}
+    with _exclusive(state) as folder:
+        for path, header in _headers(folder):
+            saved = files.verify(path, header.revision, header.result()["sha256"])
+            require(saved.database.account == str(account) and saved.due <= due
+                    and saved.database.session <= str(session))
+            for day in days:
+                name = f"daily/{day}.json"
+                original = saved.captures.get(name)
+                if original is None:
+                    continue
+                require(original.size <= 1024)
+                data = (path / "captures" / name).read_bytes()
+                require(len(data) == original.size and sha256(data).hexdigest() == original.sha256
+                        and receipts.setdefault(day, data) == data)
+    return receipts
+
+
 def _retained_name(saved, name, original, inventory):
     if inventory.get(name) == original:
         return name

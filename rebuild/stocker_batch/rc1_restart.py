@@ -160,7 +160,7 @@ def verify_backup(db, account, session, due, *, source_root=None):
             _inspect(db, source_root, day, *_review(source_root, day), first=True, backup=True)
 
 
-def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, now=None) -> dict:
+def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, now=None, scheduled=False) -> dict:
     """Ready with pending > 0 means evidence is present. It grants no trade authority."""
     target = str(through) if type(through) is date else None
     result = dict(status="blocked", reason="RC1_RESTART_INVALID", through=target,
@@ -179,6 +179,14 @@ def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, 
             rc1_rehearsal.lock_rehearsal(db)
             last, days = _verified(db, account, through, calendar)
             result.update(last_verified=str(last), pending=len(days))
+            # Standalone manual rehearsals can use a review outside the dated collection.
+            if scheduled or os.path.lexists(root / "daily") or os.path.lexists(root / "reviews"):
+                with db.transaction():
+                    db.execute("SET TRANSACTION READ ONLY")
+                    journal.lock_offline(db)
+                    for day, pin in rc1_daily.publication_pins(db).items():
+                        result["session"] = str(day)
+                        rc1_daily.verify_day(db, root, day, expected=pin)
             for day in days:
                 result["session"] = str(day)
                 review, settlement = _review(root, day)

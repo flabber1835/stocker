@@ -53,11 +53,21 @@ the book, submit orders, create a review or grant trading authority.
 
 Give today's completed session priority, including a late same-day inventory
 refresh when required. Check outstanding earlier exchange sessions after
-the last published close in order, including on weekends. Also recover a
-missing receipt for the latest published non-seed day from the exact
-staged files, never from a fresh market request. Existing receipts
-are immutable. The offline replay step verifies them again. Limit a pass to
-five older collections requiring work and report the first unresolved date.
+the last published close in order, including on weekends. Also check the
+latest seven non-seed publications, covering one local retention window.
+A newer close cannot clear a missing receipt within that window. Scheduled
+assessment, replay and the late timer check the same window. A standalone
+manual rehearsal without daily collection or dated reviews keeps its
+original contract. Older history remains subject to backup verification.
+
+For each published day require its rehearsal on the same account, linked
+to the preceding plan and digest. Match the receipt and original files
+to the staged input digest. Only repair may complete a missing published
+receipt in this recovery path. It uses the original inventory and local
+files only. Missing proof, changed data or a conflicting receipt requires
+attention. Never overwrite an existing receipt or repeat a simulated
+opening to restore one. Limit a pass to five older collections requiring
+work and report the first unresolved date.
 A later run can continue. Missing historical listings never prevent today's
 collection. Never request today's asset list or a new OpenFIGI decision as
 a substitute for a missing past observation.
@@ -72,8 +82,19 @@ between raw and split-adjusted prices. Preserve real gaps as in daily
 collection and keep all original opening, leader, event and publication
 checks. Never reprice a published decision.
 
-Keep the original same-day receipt format and time checks. Record a later
-completion as `rc1-daily-recovered-1`, explicitly dated after the session
+Before completing a missing published receipt, check retained local
+[backups](rebuild-local-backups.md) once under the nonblocking backup lock.
+Verify the generations as for retention, including identity and chronology.
+All copies of that receipt must agree. Recheck those exact bytes against
+the current dated inventory, original market files and rehearsal digest.
+Restore only the missing receipt using no-replace publication. Preserve
+its original completion time. An invalid generation or conflicting copy
+blocks recovery. This check cannot restore other files, rotate a backup
+or change the journal.
+
+Keep the original same-day receipt format and time checks. When no backup
+contains the receipt, record a later completion as
+`rc1-daily-recovered-1`, explicitly dated after the session
 in New York. Revalidate its timestamp, inventory and market digests offline.
 This records the version available at recovery. Provider corrections mean
 it cannot establish exactly what a missed original download would have
