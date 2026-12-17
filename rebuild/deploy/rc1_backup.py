@@ -1,0 +1,190 @@
+"""Local-only backup generations and isolated restore for the unbound RC1 simulator."""
+
+from contextlib import contextmanager
+from datetime import date
+import fcntl
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+from uuid import UUID
+
+import psycopg
+
+from deploy import rc1_database as database, rc1_files as files, shadow_host
+from deploy.rc1_files import require
+from stocker_batch import figi_cache, postgres, rc1_daily, rc1_rehearsal, rc1_report, rc1_restart
+
+
+KEEP = 7
+RESERVE = 1024**3
+GENERATION = re.compile(rf"({files.DAY})-([0-9a-f]{{64}})")
+
+
+def _space(folder, needed):
+    if shutil.disk_usage(folder).free < needed + RESERVE:
+        raise OSError("Insufficient local space for the isolated drill")
+
+
+def _observed(dsn, session):
+    report = rc1_report.report(dsn, session)
+    require(report["status"] == "observed" and report["session"] == str(session))
+    return sha256(postgres.canonical_json(report)).hexdigest()
+
+
+@contextmanager
+def _exclusive(state):
+    folder = state / "backups"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    shadow_host.private(folder, files.DIRECTORY)
+    files.sync(state)
+    descriptor = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield folder
+    finally:
+        os.close(descriptor)
+
+
+def _recheck(state, manifest):
+    shadow = shadow_host.settings(state / "shadow.env")
+    require(shadow["STOCKER_RC1_SHADOW_ACCOUNT"] == manifest.database.account)
+    dsn = shadow["STOCKER_PLANNING_DSN"]
+    require(dsn == f"postgresql://rc1_shadow@/planning?host={state}/socket")
+    root = state / "captures"
+    session = date.fromisoformat(manifest.database.session)
+    require(_observed(dsn, session) == manifest.publication)
+    check = rc1_restart.recover(dsn, root, UUID(manifest.database.account), session)
+    require(check["status"] == "ready" and check["last_verified"] == str(session))
+    with psycopg.connect(dsn) as db:
+        db.read_only = True
+        for path in sorted((root / "daily").glob("*.json")):
+            rc1_daily.verify_day(db, root, date.fromisoformat(path.stem))
+
+
+def _restore(binaries, source, revision, expected, destination):
+    require(not os.path.lexists(destination) and destination.resolve() == destination
+            and not destination.is_relative_to(source))
+    manifest = files.verify(source, revision, expected)
+
+    def finalize():
+        files.copy_inputs(source / "captures", destination / "captures", manifest.captures)
+        with database._temporary(binaries, destination):
+            _recheck(destination, manifest)
+        require(files.verify(source, revision, expected) == manifest)
+        files.sync(destination)
+
+    database.restore(binaries, source / "database", manifest.database.model_dump(mode="json"),
+                     destination, finalize=finalize)
+    require(not (destination / "data/postmaster.pid").exists())
+    files.sync(destination)
+    files.sync(destination.parent)
+    return manifest
+
+
+def restore(binaries: Path, source: Path, revision: str, expected: str, destination: Path):
+    """The caller supplies a digest retained separately from the trusted local backup."""
+    require(source.is_absolute() and destination.is_absolute()
+            and not destination.is_relative_to(source.parent))
+    shadow_host.private(destination.parent, files.DIRECTORY)
+    manifest = files.verify(source, revision, expected)
+    require(source.name == f"{manifest.due}-{expected}")
+    _space(destination.parent, 3 * sum(f.stat().st_size for f in source.rglob("*") if f.is_file()))
+    return _restore(binaries, source, revision, expected, destination).result() | {"status": "restored-stopped"}
+
+
+def _drill(binaries, source, revision, expected, parent):
+    # A unique private parent prevents accidentally using an existing installation.
+    work = Path(tempfile.mkdtemp(dir=parent, prefix=".rc1-"))
+    dest = work / "d"
+    try:
+        return _restore(binaries, source, revision, expected, dest)
+    finally:
+        if not os.path.lexists(dest / "data/postmaster.pid") and work.resolve() == work:
+            shutil.rmtree(work)
+
+
+def drill(binaries, source, revision, expected, parent):
+    shadow_host.private(parent, files.DIRECTORY)
+    require(source.name == f"{files.verify(source, revision, expected).due}-{expected}")
+    _space(parent, 3 * sum(f.stat().st_size for f in source.rglob("*") if f.is_file()))
+    return _drill(binaries, source, revision, expected, parent).result()
+
+
+def _prune(folder, current):
+    # Check the entire set before removing anything. Distrust calendar and identity changes.
+    inventory = []
+    for path in folder.iterdir():
+        match = GENERATION.fullmatch(path.name)
+        if not match:
+            continue
+        digest = match[2]
+        shadow_host.private(path, files.DIRECTORY)
+        require(files.fingerprint(path / "manifest.json").sha256 == digest)
+        header = files.Manifest.model_validate_json((path / "manifest.json").read_bytes())
+        saved = files.verify(path, header.revision, digest)
+        require(saved.database.account == current.database.account and str(saved.due) == match[1]
+                and saved.due <= current.due and saved.database.session <= current.database.session)
+        require(all(current.captures.get(k) == v for k, v in saved.captures.items()))
+        require(saved.database.session != current.database.session or saved.publication == current.publication)
+        inventory.append((saved.due, path))
+    newest = folder / f"{current.due}-{current.result()['sha256']}"
+    require((current.due, newest) in inventory)
+    keep = set(sorted({day for day, _ in inventory}, reverse=True)[:KEEP])
+    for day, path in inventory:
+        if day not in keep or (day == current.due and path != newest):
+            require(path.parent == folder and path.resolve() == path and path != newest)
+            retired = folder / (".retired-" + path.name)
+            require(not os.path.lexists(retired))
+            path.rename(retired)
+            files.sync(folder)
+            shutil.rmtree(retired)
+    files.sync(folder)
+
+
+def _prepare(binaries, state, revision, due, work, dsn):
+    root = state / "captures"
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
+        rc1_rehearsal.lock_rehearsal(db)
+        require(db.execute("SELECT pg_try_advisory_lock(%s)", (figi_cache.LOCK,)).fetchone()[0])
+        size, = db.execute("SELECT pg_database_size(current_database())").fetchone()
+        session, = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()
+        require(session and session <= due)
+        publication = _observed(dsn, session)
+        inventory = files.captures(root, sealed=False)
+        evidence = sum(row.size for row in inventory.values())
+        _space(work, 3 * size + 2 * evidence)
+        _space(state.parent, 2 * size + evidence)
+        snapshot = database.export(binaries, state, work / "database")
+        require(snapshot["session"] == str(session))
+        files.copy_inputs(root, work / "captures", inventory)
+        require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
+    return files.Manifest(revision=revision, due=due, database=database.Snapshot.model_validate(snapshot),
+                          publication=publication, captures=inventory)
+
+
+def backup(binaries: Path, state: Path, revision: str, due: date):
+    """A failed copy or drill never replaces a completed generation."""
+    shadow_host.private(state, files.DIRECTORY)
+    shadow_host.private(state.parent, files.DIRECTORY)
+    dsn = f"postgresql://rc1_shadow@/planning?host={state}/socket"
+    with _exclusive(state) as folder:
+        work = Path(tempfile.mkdtemp(dir=folder, prefix=".pending-"))
+        try:
+            manifest = _prepare(binaries, state, revision, due, work, dsn)
+            digest = files.seal(work, manifest)
+            complete = folder / f"{due}-{digest}"
+            if os.path.lexists(complete):
+                require(files.verify(complete, revision, digest) == manifest)
+            else:
+                require(_drill(binaries, work, revision, digest, state.parent) == manifest)
+                require(not os.path.lexists(complete))
+                work.rename(complete)
+                files.sync(folder)
+            _prune(folder, manifest)
+            return manifest.result()
+        finally:
+            if work.exists() and work.resolve() == work:
+                shutil.rmtree(work)

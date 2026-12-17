@@ -80,7 +80,8 @@ def stage(release, state, revision, destination):
     templates = release / "rebuild/deploy/rc1-shadow"
     destination.mkdir(mode=0o700, exist_ok=False)
     for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service",
-                 "inventory.timer", "watch.service", "watch.timer"):
+                 "inventory.timer", "watch.service", "watch.timer", "capture.service", "capture.timer",
+                 "replay.service", "replay.timer", "backup.service", "backup.timer"):
         name = "stocker-rc1-" + unit
         text = (templates / name).read_text()
         for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
@@ -148,7 +149,7 @@ def refresh(state, shadow, mode, *, now=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("stage", "check", "run", "inventory", "publish", "watch"))
+    parser.add_argument("command", choices=("stage", "check", "run", "inventory", "capture", "publish", "watch"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
@@ -176,6 +177,8 @@ def main():
 
     if args.command == "inventory":
         return supervise(os.environ, inventory_only=True)
+    if args.command == "capture":
+        return supervise(os.environ, capture_only=True)
     return supervise(os.environ)
 
 

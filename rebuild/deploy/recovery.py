@@ -1,0 +1,89 @@
+"""Pinned, local RC1 backup and startup commands. No provider bindings or broker access."""
+
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import sys
+from uuid import UUID
+
+
+RELEASE = Path(__file__).resolve().parents[2]
+if __name__ == "__main__":
+    os.umask(0o077)
+    os.environ.clear()
+    sys.path.insert(0, str(RELEASE / "rebuild"))
+
+from deploy import rc1_backup, rc1_files, shadow_host
+from stocker_batch import rc1_restart
+from stocker_batch.alpaca_data import MARKET_ZONE, SIP_DELAY
+from stocker_batch.planning import closing_calendar
+
+
+def due(clock):
+    """A persistent wake may have happened after midnight or on a holiday."""
+    shadow_host.require(clock.utcoffset() is not None)
+    local = clock.astimezone(MARKET_ZONE)
+    cal = closing_calendar(local.date())
+    day = cal.date_to_session(local.date(), direction="previous").date()
+    if local < cal.session_close(day).to_pydatetime() + SIP_DELAY:
+        day = cal.previous_session(day).date()
+    return day
+
+
+def command(args, clock):
+    pg = RELEASE / "runtime/pg16/bin"
+    action = args.command
+    if action in {"verify", "restore", "drill"}:
+        shadow_host.private(RELEASE, rc1_files.DIRECTORY)
+        shadow_host.require((RELEASE / "REVISION").read_text().strip() == args.revision)
+        bundle = (args.source, args.revision, args.sha256)
+        if action == "verify":
+            return rc1_files.verify(*bundle).result()
+        if action == "drill":
+            return rc1_backup.drill(pg, *bundle, args.parent)
+        shadow_host.require(not args.destination.is_relative_to(RELEASE))
+        return rc1_backup.restore(pg, *bundle, args.destination)
+
+    env, pin = shadow_host.inspect(RELEASE, args.state, args.revision)
+    shadow_host.require(pin == args.pin)
+    session = due(clock)
+    if action == "backup":
+        report = rc1_backup.backup(pg, args.state, args.revision, session)
+        if not report["captured"] or report["published"] != str(session):
+            report.update(status="attention", reason="RC1_DAILY_INCOMPLETE", backup_verified=True)
+        return report
+    return rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
+                               UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), session, apply=action == "replay",
+                               now=clock)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    tasks = parser.add_subparsers(dest="command", required=True)
+    for name in ("assess", "replay", "backup", "verify", "restore", "drill"):
+        task = tasks.add_parser(name)
+        task.add_argument("revision", help="installed release commit")
+        if name in {"verify", "restore", "drill"}:
+            task.add_argument("source", type=Path)
+            task.add_argument("sha256", help="independently retained manifest digest")
+            if name == "restore":
+                task.add_argument("destination", type=Path, help="new private installation state path")
+            if name == "drill":
+                task.add_argument("parent", type=Path, help="private scratch parent directory")
+        else:
+            task.add_argument("state", type=Path)
+            task.add_argument("pin", help="cluster and settings digest from staged units")
+    args = parser.parse_args(argv)
+    try:
+        report = command(args, datetime.now(MARKET_ZONE))
+    except Exception:
+        report = dict(status="blocked", reason="RC1_LOCAL_RECOVERY_FAILED")
+    failed = report["status"] not in ("ready", "verified", "restored-stopped")
+    print(json.dumps(report, sort_keys=True), file=sys.stderr if failed else sys.stdout)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
