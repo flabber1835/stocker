@@ -9,7 +9,7 @@ import sys
 
 import psycopg
 
-from . import disputes, execution, simulator
+from . import disputes, execution, rc1_cli, simulator
 from .postgres import block, canonical_json, initialize, record_unavailable_snapshot, request_id, run_close, unique_keys
 
 
@@ -17,26 +17,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Create the planning, execution and simulator tables")
-    history = commands.add_parser("rc1-history-coverage", help="Inspect offline listing coverage without fetching")
-    history.add_argument("session", type=date.fromisoformat)
-    history.add_argument("--intervals", type=Path)
-    history.add_argument("--details", action="store_true")
-    classify = commands.add_parser("refresh-rc1-universe", help="Classify active US listings for offline RC1")
-    classify.add_argument("session", type=date.fromisoformat)
-    commands.add_parser("rc1-shadow-evening", help="Rehearse today's completed exchange session offline")
-    rehearse = commands.add_parser("rehearse-rc1", help="Replay an offline session with simulated fills")
-    rehearse.add_argument("session", type=date.fromisoformat)
-    rehearse.add_argument("account")
-    rehearse.add_argument("directory", type=Path)
-    rehearse.add_argument("review", type=Path)
-    project = commands.add_parser("project-rc1-close", help="Project a collected RC1 simulation")
-    project.add_argument("session", type=date.fromisoformat)
-    project.add_argument("account")
-    project.add_argument("--cash")
-    collect = commands.add_parser("collect-rc1-close", help="Collect an offline RC1 closing panel")
-    collect.add_argument("session", type=date.fromisoformat)
-    collect.add_argument("directory", type=Path)
-    collect.add_argument("--intervals", type=Path)
+    rc1_cli.register(commands)
     paper = commands.add_parser("init-paper-db", help="Create the planning and execution tables for PAPER")
     paper.add_argument("--rc1", action="store_true", help="Reserve an empty journal for supervised RC1")
     review = commands.add_parser("review-plan", help="Record verified evidence for one disputed close")
@@ -209,47 +190,8 @@ def main() -> int:
     if not dsn:
         parser.error(f"set {dsn_variable} to the isolated rebuild PostgreSQL database")
 
-    if args.command == "rc1-shadow-evening":
-        from .rc1_rehearsal import evening
-
-        result = evening(dsn, os.environ)
-        print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] in {"projected", "skipped"} else 1
-
-    if args.command == "rehearse-rc1":
-        from .rc1_rehearsal import run
-
-        result = run(dsn, args.session, args.account, args.directory, args.review)
-        print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] == "projected" else 1
-
-    if args.command == "project-rc1-close":
-        from .rc1_project import run
-
-        result = run(dsn, args.session, args.account, args.cash)
-        print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] == "projected" else 1
-
-    if args.command == "rc1-history-coverage":
-        from .rc1_coverage import inspect
-
-        result = inspect(dsn, args.session, args.intervals, details=args.details)
-        print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] == "inspected" else 1
-
-    if args.command == "collect-rc1-close":
-        from .rc1_collect import run
-
-        result = run(dsn, args.directory, args.session, args.intervals)
-        print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] in {"collected", "reused"} else 1
-
-    if args.command == "refresh-rc1-universe":
-        from .rc1_universe import refresh_summary
-
-        result = refresh_summary(dsn, args.session)
-        print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] == "classified" else 1
+    if hasattr(args, "rc1_handler"):
+        return args.rc1_handler(dsn, args)
 
     if args.command == "paper-status":
         from .paper_status import paper_session_status
