@@ -38,6 +38,26 @@ def review(monkeypatch, db, client, digest):
     return rows, resolve
 
 
+def test_past_statement_cannot_hide_shorts_in_matching_quantities(journal, monkeypatch):
+    client, digest = setup(monkeypatch, journal)
+    with monkeypatch.context() as crash:
+        crash.setattr(rc1_supervised, "_verify", Mock(side_effect=SystemExit))
+        with pytest.raises(SystemExit):
+            rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    _, resolve = review(monkeypatch, journal, client, digest)
+    positions = [dict(symbol=p.symbol, qty=str(p.shares), side=p.side, asset_id=str(p.asset_id))
+                 for p in client.positions()]
+    first, second = positions
+    for change in (dict(side="short"), dict(qty="0"), dict(qty="-1"),
+                   dict(asset_id=second["asset_id"]), dict(symbol=second["symbol"])):
+        with pytest.raises(PaperReadBlocked):
+            resolve(positions=[first | change, second])
+        assert rc1_approval.pending(journal) == [OPEN]
+    assert resolve(positions=positions) == dict(status="verified", filled=2)
+    assert not rc1_approval.pending(journal)
+    assert len(client.accepted) == 2
+
+
 def test_past_statement_requires_exact_activities_and_balances(journal, monkeypatch):
     client, digest = setup(monkeypatch, journal)
     with monkeypatch.context() as crash:
