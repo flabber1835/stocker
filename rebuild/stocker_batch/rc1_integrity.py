@@ -34,6 +34,14 @@ class _Term(Contract):
         return self.acquisition is None
 
 
+def verify_terms(evidence, observations):
+    """Compare the original capture with the ordered journal, including older untyped claims."""
+    terms = (_Term.model_validate(raw) for raw in evidence["terms"])
+    stored = tuple(v3_feed.Evidence(t.event, t.action, t.payable, t.acquisition) for t in terms)
+    if stored != observations:
+        raise _invalid()
+
+
 def roundable_dividend(connection, account, posting):
     """Check a later credit against the registered opening's frozen terms."""
     row = connection.execute("""

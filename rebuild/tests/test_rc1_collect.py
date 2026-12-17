@@ -83,6 +83,11 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
             if mode in ("crash", "divergence"):
                 # Both retries must reread the frozen files before attempting publication.
                 capture.rc1_prices.capture.side_effect = [daily, daily]
+                # On retry the action reader has no source. It returns a local
+                # capture whose get() filters stored data without a provider call.
+                window = capture.rc1_actions.action_window(current.session, current.session)
+                frozen = capture.rc1_actions.Capture(*window, {})
+                capture.rc1_actions.capture.side_effect = [source, frozen]
             if mode == "crash":
                 with monkeypatch.context() as failed:
                     failed.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
@@ -138,6 +143,8 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
                 run(review.model_copy(update={"reference": "changed"}))
             replay.rc1_universe.observe.assert_called_once()
             source._get_json.assert_called_once()
+            if mode in ("crash", "divergence"):
+                assert capture.rc1_actions.capture.call_args.args == (tmp_path, None, current.session, current.session)
             assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
             if mode == "rehearse":
                 assert capture.rc1_prices.capture.call_count == 2

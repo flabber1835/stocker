@@ -411,8 +411,7 @@ def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
     assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
 
 
-def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(rehearsal):
-    r = rehearsal
+def _held_successor(r):
     r.next()
     prior = r.plan["measurement_state"]
     source, target = sorted(r.directory.keys() & prior["prices"].keys())[:2]
@@ -437,6 +436,53 @@ def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(r
     assert dict(r.db.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE security_id IN (%s,%s)",
                              (source, target))) == {source: D("15.625"), target: D("15.625")}
     r.review["settlement"] = dict(reviews=[deal], movements=[move])
+    return prior, source, target, new, row, terms, deal, move
+
+
+def test_interrupted_merger_requires_pinned_payable(rehearsal, monkeypatch):
+    from stocker_batch import execution, v3_feed
+
+    r = rehearsal
+    _, _, _, _, row, *_ = _held_successor(r)
+    due = r.day.replace(day=16)
+    assert due > r.day
+    row["payable_date"] = str(due)
+    with monkeypatch.context() as crash:
+        crash.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+        assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
+
+    review = v3_feed.DistributionReview.model_validate({k: v for k, v in r.review.items() if k != "settlement"})
+    settlement = daily.Settlement.model_validate(r.review["settlement"])
+
+    def assess():
+        rc1_restart._inspect(r.db, r.root, r.day, review, settlement, first=True, backup=True)
+
+    assess()
+    for payable in (r.day, due):
+        assert r.db.execute("UPDATE stocker_sim.claims SET payable=%s WHERE action_id=%s",
+                            (payable, ID)).rowcount == 1
+        assert r.db.execute("""
+            UPDATE stocker_sim.opening_actions
+            SET evidence=jsonb_set(evidence,'{terms,0,payable}',to_jsonb(%s::text)) WHERE session=%s
+        """, (str(payable), r.day)).rowcount == 1
+        if payable == r.day:
+            with pytest.raises(PlanningRefused) as refused:
+                assess()
+            assert refused.value.reason == "RC1_RESTART_CONFLICT"
+            with monkeypatch.context() as guarded:
+                simulated = Mock(return_value={"status": "unknown"})
+                guarded.setattr(execution, "run_simulated_open", simulated)
+                assert r.run()["reason"] == "RC1_RESTART_CONFLICT"
+                simulated.assert_not_called()
+            assert r.cash() == 0
+    assess()
+    assert r.close() == "1"
+    assert r.cash() == 0
+
+
+def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(rehearsal):
+    r = rehearsal
+    prior, source, target, new, row, terms, deal, move = _held_successor(r)
     assert r.close() == "1"
     state = r.plan["measurement_state"]
     assert source not in state["prices"] and source not in r.plan["action_tickers"]

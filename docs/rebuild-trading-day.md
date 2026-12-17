@@ -2051,7 +2051,11 @@ Require a saved successor for a delivery to the simulated account.
 Older cash mergers and unheld sources need no successor record.
 Before resuming an interrupted opening, compare
 the saved review and settlement receipts with the independently pinned
-review supplied for that session. Keep the existing evidence format and
+review supplied for that session. Rebuild the ordered action terms from
+the original pinned capture on both assessment and retry. Match the
+provider IDs, events, payable dates and acquisition fingerprints before
+using the opening, even when the saved cash claim agrees with the journal.
+Keep the existing evidence format and
 the exact-only treatment of older untyped dividend claims. Verification
 cannot change positions or post cash.
 
