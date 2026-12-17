@@ -80,8 +80,10 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
             capture.rc1_actions.capture.return_value = source
             def run(evidence=review):
                 return replay.rehearse(dsn, current.session, account, tmp_path, evidence, NOW + timedelta(days=1))
-            if mode == "crash":
+            if mode in ("crash", "divergence"):
+                # Both retries must reread the frozen files before attempting publication.
                 capture.rc1_prices.capture.side_effect = [daily, daily]
+            if mode == "crash":
                 with monkeypatch.context() as failed:
                     failed.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
                     with pytest.raises(PlanningRefused, match="simulated fill"):
@@ -108,6 +110,7 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
                     with monkeypatch.context() as changed:
                         changed.setattr(rc1_project, "project", drift)
                         assert observe()["reason"] == "RC1_REPLAY_DIVERGED"
+                    assert capture.latest(db)[0] == day
                     assert db.execute("SELECT count(*) FROM stocker_rebuild.rc1_publication").fetchone() == (1,)
                     assert db.execute("SELECT count(*) FROM stocker_sim.closing_equity").fetchone() == (1,)
                 report = observe()

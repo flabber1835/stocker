@@ -113,6 +113,8 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         if latest[0] == day:
             if not previous:
                 raise _invalid()
+            if not db.execute("SELECT 1 FROM stocker_rebuild.rc1_publication WHERE session=%s", (day,)).fetchone():
+                raise PlanningRefused("RC1_RESTART_PANEL_PENDING", "Review the unfinished shadow publication")
             return "collected", None
         if previous:
             if frozen is None:
@@ -261,11 +263,16 @@ def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, off
             raise PlanningRefused("RC1_OPENING_UNRESOLVED", "Confirm every simulated fill")
         if audit:
             audit.stamp("simulation")
-        rc1_collect.collect(dsn, root, day, now, captured=captured)
-    if audit:
-        audit.stamp("panel")
-        return audit.project(db, day, account)
-    return rc1_project.project(db, day, account)
+    # Keep committed opening outcomes. Advance the singleton panel only with its publication.
+    with postgres.read_committed_transaction(db):
+        if digest != "collected":
+            panel = rc1_collect.collect(dsn, root, day, now, captured=captured, connection=db)
+            if panel["status"] != "collected":
+                raise _invalid()
+        if audit:
+            audit.stamp("panel")
+            return audit.project(db, day, account)
+        return rc1_project.project(db, day, account)
 
 
 def read_review(review_path):
