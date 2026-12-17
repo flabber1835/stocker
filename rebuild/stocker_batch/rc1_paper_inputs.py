@@ -14,7 +14,7 @@ from .v3_allocation import BILL
 
 
 @contextmanager
-def _publication(dsn, previous, close, opening, paper, shadow):
+def _publication(dsn, previous, close, opening, paper, shadow, *, account=None):
     with check._planning_connection(dsn) as db:
         db.read_only = True
         db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
@@ -23,7 +23,12 @@ def _publication(dsn, previous, close, opening, paper, shadow):
             raise PaperReadBlocked("SENTINEL_OFFLINE_REQUIRED")
         if disputes.held(db, opening):
             raise PaperReadBlocked("PLAN_DISPUTED")
-        snapshot = rc1_report._snapshot(db, close)
+        if account is None:
+            saved = None
+            snapshot = rc1_report._snapshot(db, close)
+        else:
+            saved, capture = rc1_preview._current(db, close, account)
+            snapshot = rc1_report._decision(db, close, capture)
         row = db.execute(f"""
             SELECT p.request_id, p.account FROM stocker_rebuild.rc1_publication p
             JOIN {postgres.TABLE} c ON c.request_id = p.request_id
@@ -45,7 +50,7 @@ def _publication(dsn, previous, close, opening, paper, shadow):
         key, owner = row
         if not owner.int or owner == paper or (shadow is not None and owner != shadow):
             raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
-        yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"])
+        yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"]), saved
 
 
 def _observe(client, opening, opened, resize):
@@ -113,7 +118,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
     deadline = rc1_supervised._deadline(opening)
     source = planning_dsn, previous, close, opening, client.account_id, shadow_account
     try:
-        with _publication(*source) as (db, original):
+        with _publication(*source) as (db, original, _):
             key, digest, owner, _ = original
             rc1_integrity.verify_current(db, owner, publication=(key, close))
             plan = v3_cycle.approved(db, opening, key, digest)
@@ -129,10 +134,9 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
         )
         if _observe(client, opening, opened, resize) != (prior, cash, positions):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
-        with _publication(*source) as (db, current):
+        with _publication(*source, account=account) as (_, current, saved):
             if original != current:
                 raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
-            saved = rc1_preview.preview(db, close, account, bind_account=False).saved
         if paper_orders.past_deadline(deadline):
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
         return account, saved["request_id"]
