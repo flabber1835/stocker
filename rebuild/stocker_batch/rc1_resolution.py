@@ -32,14 +32,13 @@ def _unsent(db, selected, key, statement):
     if oid is None:
         return None
     result = db.execute(f"""
-        SELECT result FROM {execution.INTENTS} WHERE client_order_id=%s
-          AND plan_request_id=%s AND NOT EXISTS (SELECT FROM {coord.CLAIMS} WHERE client_order_id=%s)
-    """, (oid, selected.saved["request_id"], oid)).fetchone()
+        SELECT i.result FROM {execution.INTENTS} i WHERE i.client_order_id=%s
+          AND i.plan_request_id=%s AND i.result->>'plan_approval_id'=%s
+          AND ({rc1_approval.UNSENT_INTENT})
+    """, (oid, selected.saved["request_id"], key)).fetchone()
     _require(oid and result)
     receipt = result[0]
-    _require(receipt.get("status") == "blocked" and receipt.get("reason") == "PAPER_MARKET_WINDOW_ELAPSED"
-             and receipt.get("plan_approval_id") == key and receipt.get("client_order_id") == oid
-             and not {"broker_order_id", "broker_status", "filled_at", "filled_shares", "fill_price"} & receipt.keys())
+    _require(not {"broker_order_id", "broker_status", "filled_at", "filled_shares", "fill_price"} & receipt.keys())
     return receipt
 
 

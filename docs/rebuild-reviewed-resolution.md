@@ -22,7 +22,12 @@ original receipt. Do not overwrite intents, verification history or claims.
 Write a durable, approval-specific statement digest, activity digest and
 any exact excluded receipt under the same account lock and synchronous
 transaction. An exclusion is invalid if a claim reappears or the intent
-changes. Preserve the original blocked record on its date. Display all
+changes. At review and whenever the exclusion is reused, match the client,
+plan, approval, session and symbol to the proven receipt. An exit has only
+the approved shares and an entry has only the approved notional. Neither
+can carry a predecessor. A mismatch restores the hold in the journal,
+pending session list and operations report.
+Preserve the original blocked record on its date. Display all
 unresolved blocked records across dates. The command grants no permission
 to submit an order. An operator still needs to review any portfolio drift
 before a subsequent approval, which retains all ordinary checks.

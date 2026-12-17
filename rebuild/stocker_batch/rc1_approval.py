@@ -6,12 +6,26 @@ from . import disputes, execution, paper_coordination as coord, postgres, rc1_pa
 from .alpaca_paper import PaperReadBlocked
 
 
+# Compare the journal to the receipt proven against the approved leg. Match
+# decimal_text without casting potentially damaged JSON to a numeric type.
+UNSENT_INTENT = f"""
+    i.result->>'status'='blocked' AND i.result->>'reason'='PAPER_MARKET_WINDOW_ELAPSED'
+    AND i.client_order_id=i.result->>'client_order_id'
+    AND i.plan_request_id=i.result->>'plan_request_id'
+    AND i.security_id=i.result->>'security_id'
+    AND i.previous_order_id IS NULL AND NOT (i.result ? 'previous_client_order_id')
+    AND ((i.kind='paper_exit' AND i.notional IS NULL AND NOT (i.result ? 'notional')
+          AND trim_scale(i.shares)::text=i.result->>'shares')
+      OR (i.kind='paper_entry' AND i.shares IS NULL AND NOT (i.result ? 'shares')
+          AND trim_scale(i.notional)::text=i.result->>'notional'))
+    AND NOT EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.client_order_id=i.client_order_id)
+"""
+
 REVIEWED_UNSENT = f"""
-    i.result->>'status'='blocked' AND EXISTS (
-        SELECT FROM {coord.APPROVALS} a WHERE a.approval_id=i.result->>'plan_approval_id'
+    EXISTS (SELECT FROM {coord.APPROVALS} a WHERE a.approval_id=i.result->>'plan_approval_id'
         AND a.plan_request_id=i.plan_request_id AND a.rc1_verified_at IS NOT NULL
-        AND a.rc1_review->'unsent'=i.result AND i.client_order_id=i.result->>'client_order_id'
-        AND NOT EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.client_order_id=i.client_order_id))
+        AND a.target_session::text=i.result->>'target_session'
+        AND a.rc1_review->'unsent'=i.result AND ({UNSENT_INTENT}))
 """
 
 
