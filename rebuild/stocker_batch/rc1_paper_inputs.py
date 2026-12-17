@@ -32,8 +32,7 @@ def _publication(dsn, close, opening, paper, shadow):
 
 
 def _observe(client, opening, opened, resize):
-    equity = client.account(check.Equity)
-    paper_orders.require_trading_enabled(equity)
+    equity = v3_broker.opening_account(client)
     clock = paper_orders.MarketClock.model_validate(client.request("/v2/clock"))
     now = paper_morning.utcnow()
     start = opened + timedelta(minutes=1) if resize else opened
@@ -42,7 +41,7 @@ def _observe(client, opening, opened, resize):
             or abs(now - clock.timestamp) > timedelta(minutes=2)
             or clock.next_close != closing_calendar(opening).session_close(opening).to_pydatetime()):
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
-    actual = v3_broker.observe(client, client.account_id, opening)
+    actual = v3_broker.observe(client, client.account_id, opening, expected=equity)
     if actual.activity or actual.cash != equity.cash:
         raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
     return equity.last_equity, actual.cash, {p.symbol: (p.asset_id, p.shares) for p in actual.positions}

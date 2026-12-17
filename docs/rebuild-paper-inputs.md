@@ -10,8 +10,10 @@ in a read-only planning snapshot. Check the same publication again in
 a fresh snapshot after the provider reads. Respect the exchange calendar,
 local time, monotonic deadline and the current broker clock.
 
-Use the configured PAPER identity, active USD account, last equity and
-posted cash. Require matching observations around the asset and price
+On every account read require the configured PAPER identity, active USD
+status, both blocking flags clear, matching last equity and posted cash.
+This includes the account recheck before each position and activity read.
+Require matching observations around the asset and price
 reads, including exact long share balances and asset IDs, no open orders
 and no activity for the opening day. Require active, tradable, fractionable
 US equities. Match every Core ticker and broker UUID to the dated decision

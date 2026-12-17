@@ -87,6 +87,24 @@ def test_steady_exposure_uses_paper_positions_and_rechecks_the_account(rehearsal
     assert actual.balances == dict.fromkeys(assets, Decimal("1.123456789"))
     assert inputs.check.review(r.dsn, r.day, actual, client, digest)["proposal"]["legs"] == []
 
+    with monkeypatch.context() as changed:
+        original = inputs.rc1_report._snapshot
+        calls = 0
+
+        def snapshot(db, close):
+            nonlocal calls
+            calls += 1
+            result = original(db, close)
+            return result if calls == 1 else dict(result, capture="a" * 64)
+
+        changed.setattr(inputs.rc1_report, "_snapshot", snapshot)
+        with pytest.raises(PaperReadBlocked, match="PROPOSAL_CHANGED"):
+            inputs.build(r.dsn, r.day, client)
+    with monkeypatch.context() as expired:
+        expired.setattr(inputs.paper_orders, "past_deadline", lambda deadline: True)
+        with pytest.raises(PaperReadBlocked, match="WINDOW_ELAPSED"):
+            inputs.build(r.dsn, r.day, client)
+
     def change(path):
         if path == "/v2/assets/BIL":
             rows["/v2/positions"][0]["qty"] = "1.1"
@@ -144,3 +162,18 @@ def test_unusable_account_or_clock_blocks(monkeypatch, fault):
                                     "negative": dict(cash="-1")}[fault])
     with pytest.raises(PaperReadBlocked):
         inputs._observe(client, OPEN, opened, True)
+
+
+@pytest.mark.parametrize("first,second", [
+    (dict(status="SUSPENDED"), {}),
+    ({}, dict(account_blocked=True)),
+    ({}, dict(last_equity="125001")),
+])
+def test_each_account_read_must_be_active_enabled_and_consistent(monkeypatch, first, second):
+    client, rows, opened = broker(monkeypatch, OPEN, {})
+    account = rows["/v2/account"]
+    reads = iter([account | first, account | second])
+    client.request.side_effect = lambda path: next(reads) if path == "/v2/account" else rows[path]
+    with pytest.raises(PaperReadBlocked):
+        inputs._observe(client, OPEN, opened, True)
+    assert all(call.args[0] in ("/v2/account", "/v2/clock") for call in client.request.call_args_list)
