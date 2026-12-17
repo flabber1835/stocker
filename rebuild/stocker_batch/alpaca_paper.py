@@ -33,6 +33,7 @@ class PaperAccount(BaseModel):
 
 class PaperPosition(BaseModel):
     symbol: NonEmptyText
+    asset_id: UUID | None = None
     shares: FiniteDecimal = Field(validation_alias="qty")
     side: Literal["long", "short"]
 

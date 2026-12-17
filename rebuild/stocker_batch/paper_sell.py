@@ -18,13 +18,13 @@ from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     fill_matches_session, lookup_order, past_deadline, prepare_submission, require_trading_enabled, run_paper_order,
+    submit_order,
 )
 from .planning import decimal_text
 
 
 class SellOrder(MarketOrder):
     qty: FillDecimal
-    filled_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,10 +51,12 @@ def exit_order_id(broker_key: str, previous_id: str | None = None) -> str:
     return f"paper-{sha256(key.encode()).hexdigest()[:40]}"
 
 
-def position_shares(client: PaperClient, symbol: str) -> Decimal:
+def position_shares(client: PaperClient, symbol: str, asset_id: str | None = None) -> Decimal:
     positions = [position for position in client.positions() if position.symbol == symbol]
     if not positions:
         return Decimal(0)
+    if asset_id and str(positions[0].asset_id) != asset_id:
+        raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
     if len(positions) != 1 or positions[0].side != "long" or positions[0].shares < 0:
         raise PaperReadBlocked("PAPER_POSITION_EVIDENCE_MISMATCH")
     return positions[0].shares
@@ -78,7 +80,7 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
     if filled:
         result["filled_at"] = order.filled_at
     if filled or terminal:
-        remaining = position_shares(client, pending["security_id"])
+        remaining = position_shares(client, pending["security_id"], pending.get("asset_id"))
         result["remaining_shares"] = decimal_text(remaining)
         expected = Decimal(pending.get("retained_shares", "0")) + shares - order.filled_qty
         if remaining != expected:
@@ -90,11 +92,11 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
     return finish(connection, result) if result != pending else pending
 
 
-def settle(connection, client: PaperClient, pending: dict, *, submit: bool = False) -> dict:
+def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None) -> dict:
     order_id = pending["client_order_id"]
     try:
-        if submit:
-            raw = client.request("/v2/orders", order={
+        if deadline is not None:
+            raw = submit_order(client, deadline, {
                 "client_order_id": order_id, "symbol": pending["security_id"], "side": "sell",
                 "qty": pending["shares"], "type": "market", "time_in_force": "day",
             })
@@ -132,7 +134,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
             deadline = min(deadline, plan.submission_deadline)
         if client.open_orders():
             return {**blocked, "reason": "PAPER_OPEN_ORDERS_EXIST"}
-        shares = position_shares(client, symbol)
+        shares = position_shares(client, symbol, plan.asset_id)
         if expected <= 0 or shares != expected + plan.retain:
             reason = "PAPER_POSITION_DIFFERS_FROM_REMAINDER" if resume_after else plan.position_mismatch
             return {**blocked, "reason": reason}
@@ -174,7 +176,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
 
         pending, ready = prepare_submission(connection, plan.claims, prepare, lambda: past_deadline(deadline),
                                             check_before_claim=True)
-        return settle(connection, client, pending, submit=True) if ready else pending
+        return settle(connection, client, pending, deadline=deadline) if ready else pending
 
 
 def sell_once(connection, client: PaperClient, session: date, symbol: str, *, resume_after: str | None = None) -> dict:

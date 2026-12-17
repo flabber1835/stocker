@@ -5,8 +5,8 @@ from uuid import UUID
 
 import pytest
 
-from stocker_batch import paper_orders, rc1_reconcile
-from stocker_batch.alpaca_paper import PaperReadBlocked
+from stocker_batch import paper_buy, paper_orders, paper_sell, rc1_reconcile
+from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
 
 
 ASSET = str(UUID(int=1))
@@ -53,3 +53,52 @@ def test_conflicting_fill_id_on_complete_sale():
     row = dict(side="sell", symbol="ABC", qty="1", price="20", asset_id=OTHER)
     with pytest.raises(PaperReadBlocked):
         rc1_reconcile._match(leg, receipt, [row], {"ABC": Decimal(1)})
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_authorization_consumes_broker_deadline(monkeypatch, side):
+    client = Mock()
+    clock = Mock(return_value=100)
+    monkeypatch.setattr(paper_orders, "monotonic", clock)
+
+    def authorize():
+        clock.return_value = 101
+
+    guarded = paper_orders.GuardedClient(client, authorize)
+    pending = dict(status="unknown", client_order_id="test", security_id="A", shares="1", notional="10")
+    settle = paper_buy.settle if side == "buy" else paper_sell.settle
+    assert settle(None, guarded, pending, deadline=101) == dict(pending, reason="PAPER_MARKET_WINDOW_ELAPSED")
+    client.request.assert_not_called()
+    assert clock.return_value == 101
+
+
+@pytest.mark.parametrize("held", [None, OTHER])
+def test_position_check_uses_identity_even_when_directory_matches(held):
+    client = PaperClient("test", "test", UUID(int=3))
+    row = dict(symbol="ABC", side="long", qty="2")
+    if held:
+        row["asset_id"] = held
+    client.request = Mock(side_effect=[*responses("09:32:00"), [row], [row]])
+    with pytest.raises(PaperReadBlocked, match="ASSET_ID_MISMATCH"):
+        paper_buy.check_new_order(client, Mock(cash=Decimal(100), trading_blocked=False, account_blocked=False),
+                                  date(2026, 12, 16), "ABC", Decimal(10), starting="2", asset_id=ASSET)
+    with pytest.raises(PaperReadBlocked, match="ASSET_ID_MISMATCH"):
+        paper_sell.position_shares(client, "ABC", ASSET)
+
+
+@pytest.mark.parametrize("conflict", ["price", "timestamp"])
+def test_lookup_cannot_rewrite_recorded_fill(conflict):
+    stamp = "2026-12-16T09:32:00-05:00"
+    pending = dict(status="unknown", client_order_id="order", security_id="ABC", filled_shares="1",
+                   fill_price="20", shares="1", target_session="2026-12-16")
+    report = dict(id=UUID(int=3), client_order_id="order", side="sell", symbol="ABC", status="filled",
+                  type="market", time_in_force="day", qty="1", filled_qty="1", filled_avg_price="20", filled_at=stamp)
+    if conflict == "price":
+        report["filled_avg_price"] = "19.99"
+    else:
+        pending["filled_at"] = stamp
+        report["filled_at"] = "2026-12-16T09:32:05-05:00"
+    db = Mock()
+    result = paper_sell.reconcile(db, Mock(), pending, report)
+    assert result == dict(pending, reason="PAPER_ORDER_EVIDENCE_MISMATCH")
+    db.execute.assert_not_called()
