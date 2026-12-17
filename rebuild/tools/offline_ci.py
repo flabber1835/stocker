@@ -1,0 +1,68 @@
+"""CI-only evidence for the rebuild. Local pytest selection stays unchanged."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+from xml.etree import ElementTree
+
+
+REQUIRED = frozenset({
+    "tests.test_provision::test_real_restart_and_journal_separation",
+    "tests.test_shadow_host::test_private_database_start",
+    "tests.test_rc1_paper_host::test_separate_staging_private_journal_and_revocation",
+    "tests.test_rc1_database::test_drill",
+    "tests.test_rc1_backup_recovery::test_backup_prepared_next_opening_and_recover_original",
+    "tests.test_rc1_backup_recovery::test_review_correction_survives_rotation_and_restore",
+    "tests.test_rc1_paper_state::test_paper_drill",
+    "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
+    "tests.test_rc1_receipt_history::test_repair_before_publication_restores_retained_receipts",
+    "tests.test_rc1_receipt_history::test_prior_missing_receipt_alerts_despite_current_capture",
+    "tests.test_rc1_receipt_history::test_source_and_drill_verify_published_input_pins",
+    "tests.test_rc1_receipt_history::test_exact_receipt_repair_preserves_next_backup",
+})
+
+
+def preflight(binaries: Path) -> None:
+    for name in ("initdb", "pg_ctl", "pg_controldata", "postgres", "psql"):
+        version = subprocess.check_output([binaries / name, "--version"], text=True)
+        if "(PostgreSQL) 16." not in version:
+            raise ValueError(f"Expected PostgreSQL 16 for {name}")
+    for name in ("systemd-analyze", "/usr/bin/logger"):
+        subprocess.run([name, "--version"], check=True)
+
+
+def verify(report: Path) -> None:
+    cases = {}
+    for case in ElementTree.parse(report).iter("testcase"):
+        key = f"{case.get('classname')}::{case.get('name')}"
+        if key in REQUIRED:
+            passed = all(case.find(tag) is None for tag in ("skipped", "error", "failure"))
+            cases[key] = passed and key not in cases
+    missing = sorted(key for key in REQUIRED if not cases.get(key))
+    if missing:
+        raise ValueError("Expected one pass per required test\n" + "\n".join(missing))
+    print(f"Verified {len(REQUIRED)} required deployment and recovery tests.")
+
+
+def coverage(report: Path) -> None:
+    data = json.loads(report.read_text(encoding="utf-8"))
+    if not data["meta"]["branch_coverage"]:
+        raise ValueError("Missing branch coverage")
+    totals = data["totals"]
+    print("### Rebuild Python coverage in the pytest process")
+    print("Includes `stocker_batch` and `deploy`. Child processes are outside the measurement.\n")
+    for label, hits, count in (("Lines", "covered_lines", "num_statements"),
+                               ("Branches", "covered_branches", "num_branches")):
+        covered, total = totals[hits], totals[count]
+        if not 0 <= covered <= total or not total:
+            raise ValueError(f"Invalid coverage totals for {label}")
+        print(f"- {label} {covered:,} / {total:,} ({covered / total:.2%})")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("preflight", "verify", "coverage"))
+    parser.add_argument("path", type=Path)
+    args = parser.parse_args()
+    {"preflight": preflight, "verify": verify, "coverage": coverage}[args.command](args.path)
