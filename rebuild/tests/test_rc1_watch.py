@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from deploy import shadow_host
+from deploy import recovery, shadow_host
 from stocker_batch import rc1_report
 from test_dashboard import DAY, sample
 
@@ -67,3 +68,70 @@ def test_watch_runs_without_market_environment():
     assert "17:05:00 America/New_York" in timer and "OnStartupSec=" in timer
     service = (units / "stocker-rc1-watch.service").read_text()
     assert "shadow_host.py watch " in service and "OnFailure=stocker-rc1-alert.service" in service
+    after, = (line.split("=", 1)[1].split() for line in service.splitlines() if line.startswith("After="))
+    assert {"stocker-rc1-replay.service", "stocker-rc1-shadow.service"} <= set(after)
+
+
+@pytest.fixture
+def replay(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    env = dict(STOCKER_PLANNING_DSN="private", STOCKER_RC1_DIRECTORY=str(tmp_path / "captures"),
+               STOCKER_RC1_SHADOW_ACCOUNT="00000000-0000-0000-0000-000000000001")
+    monkeypatch.setattr(shadow_host, "inspect", Mock(return_value=(env, "pin")))
+    journal = Mock()
+    monkeypatch.setattr(recovery.rc1_restart, "recover", journal)
+    report = Mock()
+    monkeypatch.setattr(rc1_report, "report", report)
+    args = SimpleNamespace(command="replay", state=tmp_path, revision="a"*40, pin="pin")
+    return args, journal, report
+
+
+@pytest.mark.parametrize("stamp,day,opening,count", [
+    ("2026-12-08T22:01:00Z", "2026-12-08", "2026-12-09", 4),
+    ("2026-12-09T13:10:00Z", "2026-12-08", "2026-12-09", 0),
+    ("2026-12-12T18:00:00Z", "2026-12-11", "2026-12-14", 1),
+    ("2026-11-27T18:15:00Z", "2026-11-27", "2026-11-30", 1),
+])
+def test_replay_publishes_recovered_session_before_watch(replay, stamp, day, opening, count):
+    args, journal, report = replay
+    journal.return_value = dict(status="ready", last_verified=day, pending=0, replayed=count)
+    report.return_value = sample() | dict(session=day, opening=opening)
+    assert recovery.command(args, datetime.fromisoformat(stamp)) == journal.return_value
+    assert journal.call_args.kwargs["apply"] is True
+    report.assert_called_once_with("private", date.fromisoformat(day))
+    page = args.state / "dashboard.html"
+    saved = page.read_bytes()
+    assert b"55%" in saved
+    assert check(args.state, stamp) == 0
+    assert page.read_bytes() == saved
+
+
+def test_assessment_and_blocked_or_inconsistent_replay_never_publish(replay):
+    args, journal, report = replay
+    now = datetime.fromisoformat("2026-12-08T22:01:00Z")
+    args.command = "assess"
+    journal.return_value = dict(status="ready", last_verified="2026-12-07", pending=1, replayed=0)
+    assert recovery.command(args, now) == journal.return_value
+    assert journal.call_args.kwargs["apply"] is False
+    args.command = "replay"
+    assert recovery.command(args, now)["status"] == "blocked"
+    journal.return_value = dict(status="blocked", reason="RC1_DAILY_INVALID", replayed=2)
+    assert recovery.command(args, now) == journal.return_value
+    report.assert_not_called()
+    assert not (args.state / "dashboard.html").exists()
+
+
+@pytest.mark.parametrize("failure", ["read", "write"])
+def test_dashboard_failure_preserves_completed_replay(replay, monkeypatch, failure):
+    args, journal, report = replay
+    journal.return_value = dict(status="ready", last_verified=str(DAY), pending=0, replayed=3)
+    report.return_value = sample()
+    if failure == "read":
+        report.side_effect = RuntimeError("private details")
+    else:
+        monkeypatch.setattr(shadow_host.os, "replace", Mock(side_effect=OSError("private details")))
+    result = recovery.command(args, datetime.fromisoformat("2026-12-08T22:01:00Z"))
+    assert result == dict(status="attention", reason="RC1_DASHBOARD_FAILED", last_verified=str(DAY),
+                          pending=0, replayed=3)
+    if failure == "read":
+        assert "Snapshot unavailable" in (args.state / "dashboard.html").read_text()

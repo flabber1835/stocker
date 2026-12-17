@@ -297,23 +297,28 @@ def _verify_fills(connection, expected, receipts):
     fills = {oid: rest for oid, *rest in rows}
     for order, result in zip(expected, receipts, strict=True):
         fill = fills.get(order["client_order_id"])
-        if not fill or fill[0] != order["security_id"]:
+        if result != _fill_receipt(order, fill):
             raise _invalid()
-        _, shares, price, notional, proceeds, balance = fill
-        fields = dict(order, status="reconciled", filled_shares=decimal_text(shares))
-        if "shares" in order:
-            if (balance != Decimal(order.get("retain", "0")) or not proceeds or notional
-                    or shares != Decimal(order["shares"])):
-                raise _invalid()
-            if "opening_price" in order and Fraction(proceeds) != Fraction(shares) * Fraction(order["opening_price"]):
-                raise _invalid()
-            fields.update(remaining_shares=decimal_text(balance), filled_proceeds=decimal_text(proceeds))
-        else:
-            if (not price or notional != Decimal(order["notional"]) or Fraction(shares) * Fraction(price) != notional
-                    or Fraction(shares) + Fraction(order.get("starting_shares", "0")) != balance
-                    or ("opening_price" in order and price != Decimal(order["opening_price"]))):
-                raise _invalid()
-            fields.update(position_shares=decimal_text(balance), fill_price=decimal_text(price),
-                          filled_notional=order["notional"])
-        if result != fields:
+
+
+def _fill_receipt(order, fill):
+    """Verify a fill at its own opening balance and return the exact expected receipt."""
+    if not fill or fill[0] != order["security_id"]:
+        raise _invalid()
+    _, shares, price, notional, proceeds, balance = fill
+    fields = dict(order, status="reconciled", filled_shares=decimal_text(shares))
+    if "shares" in order:
+        if (balance != Decimal(order.get("retain", "0")) or not proceeds or notional
+                or shares != Decimal(order["shares"])):
             raise _invalid()
+        if "opening_price" in order and Fraction(proceeds) != Fraction(shares) * Fraction(order["opening_price"]):
+            raise _invalid()
+        fields.update(remaining_shares=decimal_text(balance), filled_proceeds=decimal_text(proceeds))
+    else:
+        if (not price or notional != Decimal(order["notional"]) or Fraction(shares) * Fraction(price) != notional
+                or Fraction(shares) + Fraction(order.get("starting_shares", "0")) != balance
+                or ("opening_price" in order and price != Decimal(order["opening_price"]))):
+            raise _invalid()
+        fields.update(position_shares=decimal_text(balance), fill_price=decimal_text(price),
+                      filled_notional=order["notional"])
+    return fields

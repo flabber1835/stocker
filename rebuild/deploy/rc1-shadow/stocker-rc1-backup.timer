@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule RC1 verified local backup
+OnFailure=stocker-rc1-alert.service
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17:05:00 America/New_York
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

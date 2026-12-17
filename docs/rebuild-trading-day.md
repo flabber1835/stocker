@@ -2166,6 +2166,10 @@ persistent user manager, durable storage, clock, restart and missed-run
 behavior on the proposed host before scheduling. Keep the existing PAPER
 timers off for RC1.
 
+### Local RC1 recovery
+
+The [local backup and recovery procedure](rebuild-local-backups.md) adds optional independent capture, verified consecutive simulation replay and a local restore drill. Collection must continue when the model or an order is blocked, subject to market access and storage. Preserve unresolved evidence and keep the original review requirements. The separate replay job performs the previously manual catch-up only from complete dated observations. The backup job has no authority to enable trading or overwrite an installation.
+
 ### Scheduled RC1 retries and alerts
 
 The optional scheduler wraps the same simulation as `rc1-shadow-evening`.

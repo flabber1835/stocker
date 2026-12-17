@@ -10,7 +10,7 @@ import sys
 from uuid import uuid4
 
 
-def provision(binaries: Path, root: Path):
+def provision(binaries: Path, root: Path, *, initialized: bool = True):
     user = pwd.getpwuid(os.getuid()).pw_name
     if (sys.platform != "linux" or not os.getuid() or not re.fullmatch(r"[a-z_][a-z0-9_-]*", user)
             or not root.is_absolute() or root.resolve() != root or not binaries.is_absolute()
@@ -43,7 +43,7 @@ def provision(binaries: Path, root: Path):
 
     def init(command, variables):
         subprocess.run([sys.executable, "-B", "-m", "stocker_batch", command],
-                       cwd=Path(__file__).resolve().parents[1], env=env | variables, check=True)
+                       cwd=Path(__file__).resolve().parents[1], env=env | variables, check=True, capture_output=True)
 
     pg("pg_ctl", "-D", data, "-l", root / "postgres.log", "-w", "start")
     try:
@@ -65,7 +65,8 @@ def provision(binaries: Path, root: Path):
                     f.write(f"{key}='{value}'\n")
     finally:
         pg("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
-    (root / "initialized").touch(mode=0o600, exist_ok=False)
+    if initialized:
+        (root / "initialized").touch(mode=0o600, exist_ok=False)
 
 
 if __name__ == "__main__":

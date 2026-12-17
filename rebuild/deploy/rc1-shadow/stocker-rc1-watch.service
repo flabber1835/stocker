@@ -1,7 +1,7 @@
 [Unit]
 Description=Stocker RC1 read-only dashboard and missed close check
 Requires=stocker-rc1-db.service
-After=stocker-rc1-db.service
+After=stocker-rc1-db.service stocker-rc1-shadow.service stocker-rc1-replay.service
 OnFailure=stocker-rc1-alert.service
 
 [Service]

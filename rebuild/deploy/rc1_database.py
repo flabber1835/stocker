@@ -1,0 +1,286 @@
+"""Data-only, local PostgreSQL 16 snapshots of a provisioned RC1 shadow installation."""
+
+from contextlib import contextmanager
+from datetime import date
+from hashlib import file_digest, sha256
+import os
+from pathlib import Path
+import stat
+import subprocess
+from typing import Annotated, Literal
+from uuid import UUID
+
+import psycopg
+from pydantic import BaseModel, ConfigDict, Field
+
+from deploy import provision, shadow_host
+from stocker_batch.postgres import ACCOUNT_LOCK
+
+
+# All SQL names, paths and load order come from this release. Each tuple starts
+# with the stable sort key's width, followed by the columns in COPY order.
+_COMMON = {
+    "close_runs": (1, "request_id target_session frozen_input result"),
+    "alpaca_rejected_captures": (1, "selection_id request_id frozen_input"),
+    "plan_disputes": (1, "sequence target_session plan_request_id conflict_request_id recorded_at "
+                         "reviewed_at incoming decision evidence"),
+    "open_intents": (1, "client_order_id plan_request_id security_id shares result notional kind previous_order_id"),
+    "open_preflight": (2, "target_session plan_request_id result"),
+    "paper_account": (1, "singleton account_id"),
+}
+_SHADOW = {
+    "sentinel_checkpoints": (1, "session checkpoint_id previous_id payload"),
+    "figi_inventory": (1, "session policy listings"),
+    "figi_answers": (2, "observed asset_id decision"),
+    "rc1_rehearsal": (1, "session account review request_id plan_digest quotes leader_marks "
+                         "leader_confirmation input_digest"),
+    "rc1_publication": (1, "session capture account seed request_id plan_digest"),
+    "rc1_panel": (1, "singleton session initial evidence digest payload"),
+}
+_SIM = {
+    "positions": (1, "security_id shares"),
+    "closing_equity": (1, "plan_request_id session equity"),
+    "opening_actions": (1, "plan_request_id session events evidence"),
+    "action_ids": (1, "action_id plan_request_id"),
+    "claims": (1, "action_id security_id amount payable activity_id ordinary_dividend"),
+    "opening_lots": (3, "plan_request_id security_id slot shares"),
+    "cash": (1, "account balance"),
+    "quotes": (1, "security_id price"),
+    "fills": (1, "client_order_id security_id shares price notional proceeds"),
+    "rejections": (1, "client_order_id security_id shares notional reason"),
+    "order_ids": (1, "client_order_id"),
+}
+_PAPER = {
+    "paper_plan_approvals": (1, "approval_id plan_request_id account_id target_session nonce "
+                                "rc1_verified_at rc1_review"),
+    "paper_submission_claims": (1, "client_order_id approval_id owner"),
+}
+TABLES = {
+    "planning": {f"stocker_rebuild.{k}": v for k, v in (_COMMON | _SHADOW).items()}
+                | {f"stocker_sim.{k}": v for k, v in _SIM.items()},
+    "paper": {f"stocker_rebuild.{k}": v for k, v in (_COMMON | _PAPER).items()},
+}
+SEQUENCE = "stocker_rebuild.plan_disputes_sequence_seq"
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Table(_Record):
+    rows: Annotated[int, Field(ge=0)]
+    sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+
+
+class Journal(_Record):
+    last_value: Annotated[int, Field(ge=1, lt=2**63)]
+    is_called: bool
+    tables: dict[str, Table]
+
+
+class Snapshot(_Record):
+    version: Literal["rc1-pg16-v1"]
+    account: str
+    session: str | None
+    journals: dict[str, Journal]
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError("RC1 database snapshot check failed")
+
+
+def _schema(db, name):
+    rows = db.execute("""
+        SELECT n.nspname || '.' || c.relname, c.relkind::text, array_agg(a.attname::text), c.relrowsecurity
+          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+          LEFT JOIN pg_catalog.pg_attribute a
+            ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+         WHERE n.nspname IN ('stocker_rebuild', 'stocker_sim') AND c.relkind NOT IN ('i', 'I')
+         GROUP BY c.oid, n.nspname, c.relname, c.relkind, c.relrowsecurity
+    """).fetchall()
+    _require({key for key, *_ in rows} == TABLES[name].keys() | {SEQUENCE})
+    for key, kind, columns, secured in rows:
+        if key == SEQUENCE:
+            _require(kind == "S")
+        else:
+            expected = set(TABLES[name][key][1].split())
+            _require(kind == "r" and not secured)
+            if key == "stocker_rebuild.paper_plan_approvals" and name == "paper":
+                # The older private simulator has neither review column.
+                # Both schemas must pass the empty-journal check before export.
+                _require(set(columns) in (expected, expected - {"rc1_verified_at", "rc1_review"}))
+            else:
+                _require(set(columns) == expected)
+
+
+def _identity(db, account):
+    _require(not db.execute("""
+        SELECT EXISTS (SELECT FROM stocker_rebuild.paper_account)
+            OR EXISTS (SELECT FROM stocker_rebuild.open_intents WHERE kind IN ('paper_entry', 'paper_exit'))
+            OR EXISTS (SELECT FROM stocker_rebuild.rc1_publication WHERE account <> %s)
+            OR EXISTS (SELECT FROM stocker_rebuild.rc1_rehearsal WHERE account <> %s)
+    """, (UUID(account), UUID(account))).fetchone()[0])
+    day, = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()
+    return day.isoformat() if day else None
+
+
+def _table(db, key, spec, output=None, check_space=None):
+    width, fields = spec
+    order = ",".join(str(i + 1) for i in range(width))
+    projection = "*" if key == "stocker_rebuild.paper_plan_approvals" else ",".join(fields.split())
+    statement = f"COPY (SELECT {projection} FROM {key} ORDER BY {order}) TO STDOUT (FORMAT BINARY)"
+    digest = sha256()
+    remaining = 0
+    with db.cursor() as cursor:
+        with cursor.copy(statement) as stream:
+            for data in stream:
+                digest.update(data)
+                if output is not None:
+                    if check_space is not None and len(data) > remaining:
+                        remaining = max(len(data), 8 * 1024**2)
+                        check_space(remaining)
+                    output.write(data)
+                    remaining -= len(data)
+        return Table(rows=cursor.rowcount, sha256=digest.hexdigest())
+
+
+def _journal(db, name, folder=None, *, check_space=None):
+    last, called = db.execute(f"SELECT last_value, is_called FROM {SEQUENCE}").fetchone()
+    maximum, = db.execute("SELECT max(sequence) FROM stocker_rebuild.plan_disputes").fetchone()
+    _require(maximum is None or maximum < last + int(called))
+    if name == "paper":
+        _require((last, called) == (1, False))
+        for key in TABLES[name]:
+            _require(db.execute(f"SELECT 1 FROM {key} LIMIT 1").fetchone() is None)
+    tables = {}
+    for key, spec in TABLES[name].items():
+        if folder is None:
+            tables[key] = _table(db, key, spec)
+        else:
+            with (folder / f"{name}.{key}.bin").open("xb") as output:
+                os.fchmod(output.fileno(), 0o600)
+                tables[key] = _table(db, key, spec, output, check_space)
+                output.flush()
+                os.fsync(output.fileno())
+    return Journal(last_value=last, is_called=called, tables=tables)
+
+
+@contextmanager
+def _local(state, name, *, reading):
+    _require(not any(os.getenv(k) for k in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS")))
+    user = {"planning": "rc1_shadow", "paper": "rc1_paper"}[name]
+    socket = str(state / "socket")
+    shadow_host.private(state / "socket", stat.S_IFDIR | 0o700)
+    with psycopg.connect(host=socket, dbname=name, user=user, autocommit=True, connect_timeout=5) as db:
+        _require(160000 <= db.info.server_version < 170000 and db.info.host == socket)
+        _require(db.execute("""
+            SELECT current_database(), current_user, current_setting('listen_addresses'),
+                   inet_server_addr() IS NULL, pg_try_advisory_lock(%s, %s)
+        """, ACCOUNT_LOCK).fetchone() == (name, user, "", True, True))
+        with db.transaction():
+            if reading:
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            db.execute("SET LOCAL lock_timeout='5s'")
+            _schema(db, name)
+            yield db
+
+
+def export(binaries: Path, state: Path, destination: Path, *, check_space=None) -> dict:
+    """Read only the private journals. The host caller checks the release and cluster pin."""
+    _require(binaries.is_absolute() and destination.is_absolute() and destination.resolve() == destination)
+    account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
+    _require(UUID(account).int and str(UUID(account)) == account)
+    destination.mkdir(mode=0o700)
+    with _local(state, "paper", reading=True) as paper, _local(state, "planning", reading=True) as planning:
+        session = _identity(planning, account)
+        journals = {"paper": _journal(paper, "paper", destination, check_space=check_space),
+                    "planning": _journal(planning, "planning", destination, check_space=check_space)}
+    return Snapshot(version="rc1-pg16-v1", account=account, session=session, journals=journals).model_dump(mode="json")
+
+
+@contextmanager
+def _binary(path):
+    shadow_host.private(path, stat.S_IFREG | 0o600)
+    info = path.lstat()
+    _require(info.st_nlink == 1)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        _require(os.path.samestat(info, os.fstat(stream.fileno())))
+        yield stream
+
+
+def validate(source: Path, metadata: dict) -> None:
+    """Check the complete inventory and bytes without running any database process."""
+    snapshot = Snapshot.model_validate(metadata)
+    _require(str(UUID(snapshot.account)) == snapshot.account and UUID(snapshot.account).int)
+    _require(snapshot.session is None or date.fromisoformat(snapshot.session).isoformat() == snapshot.session)
+    _require(snapshot.journals.keys() == TABLES.keys())
+    shadow_host.private(source, stat.S_IFDIR | 0o700)
+    expected = {f"{name}.{key}.bin" for name in TABLES for key in TABLES[name]}
+    _require({p.name for p in source.iterdir()} == expected)
+    for name, tables in TABLES.items():
+        journal = snapshot.journals[name]
+        _require(journal.tables.keys() == tables.keys())
+        if name == "paper":
+            _require((journal.last_value, journal.is_called) == (1, False))
+        for key in tables:
+            item = journal.tables[key]
+            _require(not item.rows or (name == "planning" and key != "stocker_rebuild.paper_account"))
+            path = source / f"{name}.{key}.bin"
+            with _binary(path) as stream:
+                _require(file_digest(stream, "sha256").hexdigest() == item.sha256)
+
+
+def _load(db, source, name, snapshot):
+    _require(all(t.rows == 0 for t in _journal(db, name).tables.values()))
+    saved = snapshot.journals[name]
+    for key, (_, fields) in TABLES[name].items():
+        sql = f"COPY {key} ({','.join(fields.split())}) FROM STDIN (FORMAT BINARY)"
+        digest = sha256()
+        with _binary(source / f"{name}.{key}.bin") as stream, db.cursor() as cursor:
+            with cursor.copy(sql) as copy:
+                while data := stream.read(1024 * 1024):
+                    digest.update(data)
+                    copy.write(data)
+        _require(digest.hexdigest() == saved.tables[key].sha256)
+    db.execute(f"SELECT setval('{SEQUENCE}', %s, %s)", (saved.last_value, saved.is_called))
+    _require(_journal(db, name) == saved)
+    if name == "planning":
+        _require(_identity(db, snapshot.account) == snapshot.session)
+
+
+@contextmanager
+def _temporary(binaries, root):
+    options = dict(check=True, capture_output=True, env=dict(PATH="/usr/bin:/bin", HOME=str(root), LC_ALL="C"))
+    pg = [binaries / "pg_ctl", "-D", root / "data", "-w"]
+    subprocess.run([*pg, "-l", root / "postgres.log", "start"], **options)
+    try:
+        yield
+    finally:
+        subprocess.run([*pg, "-m", "fast", "stop"], **options)
+
+
+def restore(binaries: Path, source: Path, metadata: dict, destination: Path, *, finalize=None) -> None:
+    """Only create a new, separately provisioned and stopped shadow host."""
+    validate(source, metadata)
+    snapshot = Snapshot.model_validate(metadata)
+    _require(not os.path.lexists(destination) and not destination.resolve().is_relative_to(source))
+    provision.provision(binaries, destination, initialized=False)
+    marker = destination / "initialized"
+    with _temporary(binaries, destination):
+        for name in TABLES:
+            with _local(destination, name, reading=False) as db:
+                _load(db, source, name, snapshot)
+    shadow = destination / "shadow.env"
+    generated = shadow_host.settings(shadow)["STOCKER_RC1_SHADOW_ACCOUNT"]
+    with shadow.open("r+") as config:
+        text = config.read().replace(generated, snapshot.account)
+        config.seek(0)
+        config.write(text)
+        config.truncate()
+        config.flush()
+        os.fsync(config.fileno())
+    _require(shadow_host.settings(shadow)["STOCKER_RC1_SHADOW_ACCOUNT"] == snapshot.account)
+    if finalize is not None:
+        finalize()
+    marker.touch(mode=0o600, exist_ok=False)

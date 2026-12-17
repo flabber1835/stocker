@@ -1,0 +1,11 @@
+[Unit]
+Description=Stocker RC1 independent daily market collection
+Requires=stocker-rc1-db.service
+After=stocker-rc1-db.service
+OnFailure=stocker-rc1-alert.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py capture @SHA@ @STATE@ @PIN@
+TimeoutStartSec=90min
+UMask=0077

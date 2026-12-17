@@ -80,6 +80,9 @@ def _candidate(sid, asset, yesterday, catalog, symbols, candidates):
 
 
 def _confirm(reader, reviews, related):
+    if reader is None:
+        # An offline catch-up cannot confirm a past identity with a current lookup.
+        raise _invalid()
     assets = {}
     for review in reviews:
         for listing, status in ((review.source, "inactive"), (review.successor, "active")):

@@ -4,17 +4,19 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
+from pydantic import TypeAdapter
 
-from . import execution, postgres, rc1_actions, rc1_collect, rc1_prices, rc1_project, rc1_universe
+from . import execution, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_project, rc1_universe
 from . import rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
-from .planning import Contract, PlanningRefused, closing_calendar
+from .planning import Contract, PlanningRefused, Positive, closing_calendar
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
 
@@ -32,7 +34,51 @@ def _invalid():
     return PlanningRefused("RC1_REHEARSAL_INVALID", "Check the rehearsal session, review and opening")
 
 
-def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *, audit=None):
+_QUOTES = TypeAdapter(dict[str, Positive])
+
+
+def prepared_inputs(db, root, day, now, digest):
+    """An interrupted opening can precede the separate daily receipt."""
+    _, eligible = rc1_collect.inventory(db, day)
+    symbols = {item.asset.ticker for item in eligible.values()}
+    return rc1_collect.recover_inputs(root, day, now, symbols, digest)
+
+
+def _opening_quotes(symbols, prices):
+    expected = {}
+    for sid, ticker in (symbols | {BILL: BILL}).items():
+        quote = prices.equities[ticker]
+        if not quote.raw_open or not quote.bars[-1] or not quote.bars[-1].volume:
+            raise _invalid()
+        expected[sid] = quote.raw_open
+    return expected
+
+
+def verify_prepared(db, day, key, digest, plan, review, settlement, prices, *, offline=True):
+    """Verify an unpublished opening without relying on its mutable simulator quotes."""
+    saved = v3_posting._saved(db, key)
+    listings = {sid: row.model_dump(mode="json") for sid, row in review.listings.items()}
+    renames = [item.model_dump(mode="json") for item in settlement.renames]
+    if (not saved or saved[0] != day or not saved[2] or saved[2].get("listings") != listings
+            or saved[2].get("renames", []) != renames or saved[2].get("events") != saved[1]
+            or saved[2].get("account") != plan["action_account"] or saved[2].get("digest") != digest):
+        raise _invalid()
+    quotes, marks, confirmation = db.execute("""
+        SELECT quotes, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
+        WHERE session=%s AND request_id=%s AND plan_digest=%s
+    """, (day, key, digest)).fetchone()
+    if offline and (marks != {} or confirmation is not None or settlement.leader_exchanges):
+        raise PlanningRefused("RC1_LEADER_REVIEW_REQUIRED", "Review unpublished terminal marks")
+    symbols = rc1_collect.current_symbols(plan, saved[2])
+    for deal in settlement.reviews:
+        del symbols[deal.terms.security_id]
+    expected = _opening_quotes(symbols, prices)
+    actual = dict(db.execute("SELECT security_id, price FROM stocker_sim.quotes"))
+    if actual != expected or _QUOTES.validate_python(quotes) != expected:
+        raise PlanningRefused("RC1_PREPARED_QUOTE_CHANGED", "Verify original opening prices")
+
+
+def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *, offline=False, audit=None):
     calendar = closing_calendar(day)
     if (not account.int or review.session != day or review.unresolved or not calendar.is_session(day)
             or now < calendar.session_close(day).to_pydatetime() + SIP_DELAY):
@@ -46,11 +92,20 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             raise _invalid()
         plan = v3_cycle.approved(db, day, *prior)
         previous = db.execute("""
-            SELECT account, review, request_id, plan_digest, quotes, input_digest
+            SELECT account, review, request_id, plan_digest, input_digest
             FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
         """, (day,)).fetchone()
         if previous and previous[:4] != (account, pin, *prior):
             raise _invalid()
+        frozen = None
+        sealed = offline or os.path.lexists(rc1_daily.receipt_path(root, day))
+        if sealed:
+            frozen = rc1_daily.verify_day(db, root, day)
+            if previous and previous[4] != rc1_collect.input_digest(*frozen):
+                raise PlanningRefused("RC1_CAPTURE_CHANGED", "Check the original prepared observations")
+            catalog, _ = rc1_collect.inventory(db, day)
+            if audit:
+                audit.stamp("inventory")
         latest = db.execute("SELECT session FROM stocker_rebuild.rc1_panel").fetchone()
         if not latest or latest[0] not in (day, calendar.previous_session(day).date()):
             raise _invalid()
@@ -59,12 +114,10 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                 raise _invalid()
             return "collected", None
         if previous:
-            actual = dict(db.execute("SELECT security_id, price FROM stocker_sim.quotes"))
-            if actual != {sid: Decimal(value) for sid, value in previous[4].items()}:
-                raise _invalid()
-            _, eligible = rc1_collect.inventory(db, day)
-            symbols = {item.asset.ticker for item in eligible.values()}
-            return prior[1], rc1_collect.recover_inputs(root, day, now, symbols, previous[5])
+            if frozen is None:
+                frozen = prepared_inputs(db, root, day, now, previous[4])
+            verify_prepared(db, day, *prior, plan, review, settlement, frozen[0], offline=offline)
+            return prior[1], frozen
         if catalog is None:
             return None, None
         if catalog.session != day or catalog.missing:
@@ -128,8 +181,8 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                     old = prior_state.series.get(listing.asset_id)
                     if not old or old.asset != item.asset or str(old.permanent_id) != sid:
                         raise _invalid()
-        source = MarketData()
-        actions = rc1_actions.capture(root, source, day, day)
+        source = None if sealed else MarketData()
+        actions = frozen[1] if sealed else rc1_actions.capture(root, source, day, day)
         prior_day = calendar.previous_session(day).date()
         for kind in ("cash_dividends", "forward_splits", "reverse_splits"):
             for row in actions.groups.get(kind, ()):
@@ -142,7 +195,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                            movements=settlement.movements, split_changes=settlement.split_changes,
                            reviews=settlement.reviews, renames=settlement.renames,
                            distributions=review, expected_account=account)
-        prices = rc1_prices.capture(root, source, day, symbols, now, initial=False)
+        prices = frozen[0] if sealed else rc1_prices.capture(root, source, day, symbols, now, initial=False)
         if audit:
             audit.stamp("sip")
         marks, confirmation = {}, None
@@ -150,15 +203,14 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         if settlement.leader_exchanges or any(UUID(k) not in catalog.entries for k in unheld):
             if prior_state is None:
                 _, prior_state = rc1_collect.restore(db, rc1_collect.latest(db))
+            if offline or now.astimezone(MARKET_ZONE).date() != day:
+                source = None
+            elif sealed and not settlement.leader_exchanges:
+                source = MarketData()  # Only same-day leader confirmation, never historical recovery.
             marks, confirmation = rc1_leaders.terminal_marks(
                 plan, prior_state.series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
         marks.update(cash_marks)
-        opens = {}
-        for sid, ticker in (continuing | {BILL: BILL}).items():
-            quote = prices.equities[ticker]
-            if not quote.raw_open or not quote.bars[-1] or not quote.bars[-1].volume:
-                raise _invalid()
-            opens[sid] = str(quote.raw_open)
+        opens = {sid: str(value) for sid, value in _opening_quotes(continuing, prices).items()}
         db.execute("DELETE FROM stocker_sim.quotes")
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,%s)", list(opens.items()))
         db.execute("""
@@ -170,43 +222,66 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         return prior[1], (prices, actions)
 
 
-def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement(), audit=None):
+def review_pin(root, review, settlement):
     evidence = dict(directory=str(root.resolve()), review=review.model_dump(mode="json"))
     supplied = settlement.model_dump(mode="json", exclude_defaults=True)
     if supplied:
         evidence["settlement"] = supplied
-    pin = sha256(postgres.canonical_json(evidence)).digest()
+    return sha256(postgres.canonical_json(evidence)).digest()
+
+
+def lock_rehearsal(db):
+    """Serialize the simulated evening and local restart until their connection closes."""
+    if not db.execute("SELECT pg_try_advisory_lock(721503, 1)").fetchone()[0]:
+        raise PlanningRefused("RC1_SHADOW_BUSY", "Another rehearsal or recovery owns the journal")
+
+
+def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement(), audit=None):
     with psycopg.connect(dsn, autocommit=True) as db:
-        digest, captured = _stage(db, day, account, root, review, settlement, pin, now)
-        if digest is None:
-            catalog = rc1_universe.observe(dsn, day)
-            if audit:
-                audit.stamp("inventory")
-            digest, captured = _stage(db, day, account, root, review, settlement, pin, now, catalog, audit=audit)
-        if digest != "collected":
-            receipt = execution.run_simulated_open(dsn, day, v3_digest=digest)
-            if receipt.get("status") not in ("reconciled", "no_trade"):
-                raise PlanningRefused("RC1_OPENING_UNRESOLVED", "Confirm every simulated fill")
-            if audit:
-                audit.stamp("simulation")
-            rc1_collect.collect(dsn, root, day, now, captured=captured)
+        lock_rehearsal(db)
+        return rehearse_locked(db, dsn, day, account, root, review, now, settlement, audit=audit)
+
+
+def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, offline=False, audit=None):
+    pin = review_pin(root, review, settlement)
+    digest, captured = _stage(db, day, account, root, review, settlement, pin, now, offline=offline, audit=audit)
+    if digest is None:
+        if offline:
+            raise _invalid()
+        catalog = rc1_universe.observe(dsn, day)
         if audit:
-            audit.stamp("panel")
-            return audit.project(db, day, account)
-        return rc1_project.project(db, day, account)
+            audit.stamp("inventory")
+        digest, captured = _stage(db, day, account, root, review, settlement, pin, now, catalog, audit=audit)
+    if digest != "collected":
+        if captured is None:
+            raise _invalid()
+        receipt = execution.run_simulated_open(dsn, day, v3_digest=digest)
+        if receipt.get("status") not in ("reconciled", "no_trade"):
+            raise PlanningRefused("RC1_OPENING_UNRESOLVED", "Confirm every simulated fill")
+        if audit:
+            audit.stamp("simulation")
+        rc1_collect.collect(dsn, root, day, now, captured=captured)
+    if audit:
+        audit.stamp("panel")
+        return audit.project(db, day, account)
+    return rc1_project.project(db, day, account)
+
+
+def read_review(review_path):
+    try:
+        data = review_path.read_bytes()
+    except FileNotFoundError:
+        raise PlanningRefused("RC1_DISTRIBUTION_REVIEW_REQUIRED", "Supply the dated review") from None
+    fields = json.loads(data, object_pairs_hook=postgres.unique_keys, parse_float=Decimal)
+    if not isinstance(fields, dict):
+        raise _invalid()
+    settlement = Settlement.model_validate(fields.pop("settlement", {}))
+    return v3_feed.DistributionReview.model_validate(fields), settlement
 
 
 def run(dsn, day, account, root, review_path, *, now=None, audit=None):
     try:
-        try:
-            data = review_path.read_bytes()
-        except FileNotFoundError:
-            return dict(status="blocked", reason="RC1_DISTRIBUTION_REVIEW_REQUIRED")
-        fields = json.loads(data, object_pairs_hook=postgres.unique_keys, parse_float=Decimal)
-        if not isinstance(fields, dict):
-            raise _invalid()
-        settlement = Settlement.model_validate(fields.pop("settlement", {}))
-        review = v3_feed.DistributionReview.model_validate(fields)
+        review, settlement = read_review(review_path)
         if audit:
             audit.stamp("review")
         saved = rehearse(dsn, day, UUID(account), root, review, now or datetime.now(timezone.utc),

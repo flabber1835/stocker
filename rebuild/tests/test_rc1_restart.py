@@ -1,0 +1,279 @@
+"""Consecutive RC1 startup and restore through real local receipts and simulator tables."""
+
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+import json
+import shutil
+from unittest.mock import Mock
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from stocker_batch import execution, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_rehearsal
+from stocker_batch import rc1_qualify, rc1_restart, sentinel_checkpoints
+from test_rc1_rehearsal_actions import Rehearsal
+
+
+@pytest.fixture
+def sealed(disposable_database, tmp_path, monkeypatch):
+    with sealed_history(disposable_database, tmp_path, monkeypatch) as history:
+        yield history
+
+
+@contextmanager
+def sealed_history(disposable_database, tmp_path, monkeypatch):
+    prices, actions = rc1_prices.capture, rc1_actions.capture
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        r = Rehearsal(db, disposable_database, tmp_path, monkeypatch)
+        monkeypatch.setattr(rc1_prices, "capture", prices)
+        monkeypatch.setattr(rc1_actions, "capture", actions)
+        provider = Mock()
+        provider._get_json.return_value = dict(corporate_actions={}, next_page_token=None)
+        provider.historical_rows.side_effect = lambda symbols, days, adjustment, close: {
+            t: {d: dict(o=Decimal(400), c=Decimal(400), v=Decimal(1000000)) for d in days} for t in symbols}
+        monkeypatch.setattr(rc1_daily, "MarketData", Mock(return_value=provider))
+        r.origin = r.day
+        r.days = []
+        (tmp_path / "reviews").mkdir(exist_ok=True)
+        for _ in range(4):
+            r.next()
+            r.days.append(r.day)
+            rc1_daily.capture_day(db, tmp_path, r.day, r.now(), clock=r.now)
+            (tmp_path / "reviews" / f"{r.day}.json").write_text(json.dumps(r.review))
+        forbidden = Mock(side_effect=AssertionError("recovery cannot download"))
+        for module in rc1_daily, rc1_collect, rc1_rehearsal:
+            monkeypatch.setattr(module, "MarketData", forbidden)
+        r.observe.side_effect = AssertionError("recovery cannot refresh listings")
+        yield r
+        forbidden.assert_not_called()
+        r.observe.assert_not_called()
+
+
+def recover(r, apply=False, **changes):
+    args = dict(dsn=r.dsn, root=r.root, account=r.account, through=r.day, apply=apply, now=r.now())
+    return rc1_restart.recover(**(args | changes))
+
+
+def counts(r):
+    return tuple(r.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in (
+        "stocker_rebuild.rc1_publication", "stocker_rebuild.rc1_rehearsal", "stocker_sim.fills"))
+
+
+def test_inspect_then_replay_across_weekend_and_repeat(sealed, monkeypatch):
+    r = sealed
+    files = {p: p.stat().st_mtime_ns for p in r.root.rglob("*")}
+    verify = rc1_daily.verify_day
+
+    def checked(db, root, day):
+        assert db.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        return verify(db, root, day)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rc1_daily, "verify_day", checked)
+        assert recover(r) == dict(status="ready", reason=None, through=str(r.day), session=str(r.day),
+                                  last_verified=str(r.origin), pending=4, replayed=0, evidence_only=True)
+    assert counts(r) == (1, 0, 0)
+    assert (r.days[-1] - r.days[-2]).days == 3
+    result = recover(r, True)
+    assert result == dict(status="ready", reason=None, through=str(r.day), session=str(r.day),
+                          last_verified=str(r.day), pending=0, replayed=4)
+    assert counts(r) == (5, 4, 20)
+    assert recover(r, True) == recover(r) == result | dict(replayed=0)
+    assert counts(r) == (5, 4, 20)
+    assert {p: p.stat().st_mtime_ns for p in r.root.rglob("*")} == files
+
+
+def test_catch_up_matches_all_four_ordinary_simulated_closes(sealed, disposable_databases, monkeypatch):
+    r = sealed
+    other = disposable_databases()
+    with psycopg.connect(other, autocommit=True) as reference:
+        # Seed the same origin. Both paths then see identical dated input files.
+        with monkeypatch.context() as mp:
+            Rehearsal(reference, other, r.root, mp)
+        for day in r.days:
+            observed = rc1_rehearsal.run(other, day, str(r.account), r.root,
+                                         r.root / "reviews" / f"{day}.json", now=r.now())
+            assert observed["status"] == "projected", observed
+        assert recover(r, True)["replayed"] == 4
+        for table in ("stocker_rebuild.rc1_publication", "stocker_rebuild.rc1_rehearsal",
+                      "stocker_rebuild.rc1_panel", "stocker_rebuild.close_runs", sentinel_checkpoints.TABLE,
+                      "stocker_sim.cash", "stocker_sim.positions", "stocker_sim.fills", "stocker_sim.closing_equity"):
+            query = f"SELECT * FROM {table} ORDER BY 1"
+            assert reference.execute(query).fetchall() == r.db.execute(query).fetchall(), table
+
+
+def test_stop_at_first_missing_date_and_resume_without_duplicating_open(sealed):
+    r = sealed
+    missing = rc1_daily.receipt_path(r.root, r.days[1])
+    data = missing.read_bytes()
+    missing.unlink()
+    review = r.root / "reviews" / f"{r.days[2]}.json"
+    review.unlink()
+    probe = recover(r)
+    assert probe["status"] == "blocked" and probe["session"] == str(r.days[1])
+    assert counts(r) == (1, 0, 0)
+    result = recover(r, True)
+    assert result["status"] == "blocked" and result["reason"] == "RC1_DAILY_INVALID"
+    assert result["last_verified"] == str(r.days[0]) and result["pending"] == 3
+    assert counts(r) == (2, 1, 20)
+    missing.write_bytes(data)
+    held = r.root / "reviews" / f"{r.days[1]}.json"
+    original = held.read_bytes()
+    fields = json.loads(original)
+    fields["listings"].popitem()
+    held.write_text(json.dumps(fields))
+    assert recover(r)["reason"] == "RC1_RESTART_CONFLICT"
+    assert counts(r) == (2, 1, 20)
+    held.write_bytes(original)
+    next_stop = recover(r, True)
+    assert next_stop["reason"] == "RC1_DISTRIBUTION_REVIEW_REQUIRED"
+    assert next_stop["last_verified"] == str(r.days[1]) and next_stop["replayed"] == 1
+    assert counts(r) == (3, 2, 20)
+
+
+def test_prepared_open_requires_original_review_and_prices(sealed, monkeypatch):
+    r = sealed
+    with monkeypatch.context() as mp:
+        mp.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+        assert recover(r, True)["reason"] == "RC1_OPENING_UNRESOLVED"
+    assert counts(r) == (1, 1, 0)
+    review = r.root / "reviews" / f"{r.days[0]}.json"
+    previous = review.read_bytes()
+    review.write_text(json.dumps(json.loads(previous) | dict(reference="different")))
+    assert recover(r)["reason"] == "RC1_RESTART_CONFLICT"
+    assert recover(r, True)["status"] == "blocked"
+    review.write_bytes(previous)
+    moved = r.root / "relocated"
+    for part in ("reviews", "daily"):
+        shutil.copytree(r.root / part, moved / part)
+    for batch in r.root.glob("*.gz"):
+        shutil.copyfile(batch, moved / batch.name)
+    assert recover(r, True, root=moved)["status"] == "blocked"
+    assert counts(r) == (1, 1, 0)
+    batches = list(r.root.glob("*.gz"))
+    for p in batches:
+        p.rename(p.with_suffix(".tmp"))
+    assert recover(r, True)["status"] == "blocked"
+    assert counts(r) == (1, 1, 0)
+    for p in batches:
+        p.with_suffix(".tmp").rename(p)
+    assert recover(r, True)["replayed"] == 4
+    assert counts(r) == (5, 4, 20)
+
+
+def test_too_early_wrong_account_contention_and_corruption_block(sealed):
+    r = sealed
+    assert recover(r, True, now=r.now() - timedelta(hours=3))["reason"] == "ALPACA_CLOSE_NOT_READY"
+    assert recover(r, True, account=UUID(int=5))["status"] == "blocked"
+    assert recover(r, True, through=r.origin - timedelta(days=1))["status"] == "blocked"
+    with psycopg.connect(r.dsn, autocommit=True) as owner:
+        rc1_rehearsal.lock_rehearsal(owner)
+        assert recover(r, True)["reason"] == "RC1_SHADOW_BUSY"
+    r.db.execute(f"UPDATE {sentinel_checkpoints.TABLE} SET payload='broken'")
+    assert recover(r, True)["reason"] == "SENTINEL_CHECKPOINT_INVALID"
+    assert counts(r) == (1, 0, 0)
+
+
+def test_fresh_leader_confirmation_only_on_same_day_outside_recovery(
+        disposable_database, tmp_path, monkeypatch):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        r = Rehearsal(db, disposable_database, tmp_path, monkeypatch)
+        r.next()
+        sid = sorted(r.plan["measurement_state"]["prices"].keys() - r.directory.keys())[0]
+        entries = r.catalog.entries.copy()
+        retiring = entries.pop(UUID(sid))
+        key = UUID(int=902)
+        ticker = retiring.asset.ticker
+        entries[key] = replace(retiring, asset=retiring.asset.model_copy(update={"asset_id": key, "ticker": "NEW"}),
+                               observed=r.day, since=r.day)
+        r.catalogs[r.day] = replace(r.catalog, entries=entries)
+        r.prices.equities["NEW"] = r.prices.equities.pop(ticker)
+        r.actions = dict(stock_mergers=[dict(
+            id=str(UUID(int=910)), process_date=str(r.day), effective_date=str(r.day), payable_date=str(r.day),
+            acquiree_symbol=ticker, acquiree_cusip="000000222", acquiree_rate=Decimal(1),
+            acquirer_symbol="NEW", acquirer_cusip="000000111", acquirer_rate=Decimal(1))])
+        (tmp_path / "reviews").mkdir()
+        (tmp_path / "reviews" / f"{r.day}.json").write_text(json.dumps(r.review))
+        monkeypatch.setattr(rc1_daily, "MarketData", Mock())
+        rc1_daily.capture_day(db, tmp_path, r.day, r.now(), clock=r.now)
+        assert recover(r, True)["reason"] == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        rc1_rehearsal.MarketData.assert_not_called()
+        assert counts(r) == (1, 0, 0)
+        lookup = rc1_rehearsal.MarketData.return_value._get_json
+        saved = rc1_daily.receipt_path(tmp_path, r.day)
+        body = saved.read_bytes()
+        saved.unlink()
+        late = rc1_rehearsal.run(r.dsn, r.day, str(r.account), r.root,
+                                 r.root / "reviews" / f"{r.day}.json", now=r.now() + timedelta(days=1))
+        assert late["reason"] == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        lookup.assert_not_called()
+        saved.write_bytes(body)
+        lookup.side_effect = [
+            {"class": "us_equity", "id": sid, "symbol": ticker, "status": "inactive"},
+            {"class": "us_equity", "id": str(key), "symbol": "NEW", "status": "active"}]
+        monkeypatch.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+        assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
+        assert lookup.call_count == 2 and counts(r) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("change", ["digest", "frozen", "rehearsal"])
+def test_earlier_publication_damage_blocks_before_next_simulated_open(sealed, change):
+    r = sealed
+    assert recover(r, True, through=r.days[1])["replayed"] == 2
+    assert recover(r)["status"] == "ready"
+    day = r.days[0]
+    if change == "digest":
+        r.db.execute("UPDATE stocker_rebuild.rc1_publication SET plan_digest=%s WHERE session=%s",
+                     ("0" * 64, day))
+    elif change == "frozen":
+        r.db.execute("""
+            UPDATE stocker_rebuild.close_runs c
+            SET frozen_input=jsonb_build_object('snapshot', (c.frozen_input->>'snapshot') || ' ')
+            FROM stocker_rebuild.rc1_publication p
+            WHERE c.request_id=p.request_id AND p.session=%s
+        """, (day,))
+    else:
+        r.db.execute("DELETE FROM stocker_rebuild.rc1_rehearsal WHERE session=%s", (day,))
+    before = counts(r)
+    for apply in (False, True):
+        failed = recover(r, apply)
+        assert failed["status"] == "blocked" and failed["replayed"] == 0
+        assert counts(r) == before
+
+
+@pytest.mark.parametrize("change", ["BIL", "marks", "confirmation"])
+def test_prepared_quote_tampering_or_unverifiable_leader_stops_recovery(sealed, change, monkeypatch):
+    r = sealed
+    with monkeypatch.context() as mp:
+        mp.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+        assert recover(r, True)["reason"] == "RC1_OPENING_UNRESOLVED"
+    assert recover(r)["status"] == "ready"
+    if change == "BIL":
+        # The two local copies agree with each other and disagree with the sealed raw open.
+        r.db.execute("UPDATE stocker_sim.quotes SET price=401 WHERE security_id='BIL'")
+        r.db.execute("""UPDATE stocker_rebuild.rc1_rehearsal
+                        SET quotes=jsonb_set(quotes, '{BIL}', to_jsonb('401'::text))""")
+        reason = "RC1_PREPARED_QUOTE_CHANGED"
+    else:
+        if change == "marks":
+            r.db.execute("""UPDATE stocker_rebuild.rc1_rehearsal SET leader_marks='{"other":1}'""")
+        else:
+            r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET leader_confirmation='{}'")
+        reason = "RC1_LEADER_REVIEW_REQUIRED"
+    for apply in (False, True):
+        assert recover(r, apply)["reason"] == reason
+        assert counts(r) == (1, 1, 0)
+
+
+def test_interrupted_publication_requires_review(sealed, monkeypatch):
+    r = sealed
+    with monkeypatch.context() as mp:
+        mp.setattr(rc1_qualify.Observation, "project", Mock(side_effect=OSError("private")))
+        failed = recover(r, True)
+        assert failed["status"] == "blocked" and "private" not in json.dumps(failed)
+    assert counts(r) == (1, 1, 20)
+    assert recover(r, True)["reason"] == "RC1_RESTART_PANEL_PENDING"
+    assert counts(r) == (1, 1, 20)
