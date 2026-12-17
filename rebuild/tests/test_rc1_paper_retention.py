@@ -47,12 +47,17 @@ def test_lookup_progress_and_automatic_reverification(capture, journal, monkeypa
     working = capture()
     rc1_retention.verify_history(*unknown, *working)
     for fault in (dict(cash_before="999"), dict(broker_order_id=str(uuid4())),
-                  dict(filled_shares="0.5"), dict(fill_price="99")):
+                  dict(filled_shares="0.5"), dict(fill_price="99"),
+                  dict(filled_shares="2", fill_price="49"), dict(filled_shares="2", fill_price="50")):
         with journal.transaction(force_rollback=True):
             journal.execute(f"UPDATE {execution.INTENTS} SET result=result || %s WHERE client_order_id=%s",
                             (Jsonb(fault), oid))
             with pytest.raises(ValueError):
                 rc1_retention.verify_history(*working, *capture())
+    with journal.transaction(force_rollback=True):
+        journal.execute(f"UPDATE {execution.INTENTS} SET result=result || %s WHERE client_order_id=%s",
+                        (Jsonb(dict(filled_shares="2", fill_price="50.01")), oid))
+        rc1_retention.verify_history(*working, *capture())
     with journal.transaction(force_rollback=True):
         for table in (coord.CLAIMS, execution.INTENTS):
             journal.execute(f"DELETE FROM {table} WHERE client_order_id=%s", (oid,))
