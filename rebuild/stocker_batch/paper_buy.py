@@ -78,6 +78,9 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if order.filled_qty and price is not None:
         realized = realized_buy_cost(order.filled_qty, price)
+        if ("approved_notional" in pending and
+                (realized > notional or order.status == "filled" and realized != notional)):
+            return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
         if (realized > notional + FILL_TOLERANCE
                 or (order.status == "filled" and not full_buy_cost_matches(notional, realized))
                 or (approved and order.status in TERMINAL_WITHOUT_FULL_FILL and realized >= notional)):
@@ -113,6 +116,7 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
                         *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
+                        expected_cash: Decimal | None = None,
                         new_position: bool = False) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
@@ -139,6 +143,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
         account = client.account(TradingAccount)
+        if expected_cash is not None and account.cash != expected_cash:
+            return {**blocked, "reason": "RC1_ACCOUNT_DISCREPANCY"}
         previous = existing_order(client, order_id)
         if previous is not None:
             return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "broker_order_id": str(previous.id)}

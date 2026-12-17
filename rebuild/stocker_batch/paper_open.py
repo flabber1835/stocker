@@ -249,6 +249,19 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             return {**day, **outcome, "orders": results}
         bind_account = False
 
+    funded = selected.rc1 and "funding" in selected.saved["proposal"]
+    if funded:
+        from .rc1_funding import funded_legs
+
+        # A recovery lookup skips earlier legs. Derive the original terms
+        # from their journal entries, never from today's remaining cash.
+        receipts = connection.execute(f"""
+            SELECT security_id, result FROM {INTENTS} WHERE plan_request_id=%s
+        """, (plan_id,)).fetchall()
+        if len(dict(receipts)) != len(receipts):
+            raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
+        details = funded_legs(selected, details, dict(receipts), opening=True)
+
     cash_limit = None
     order = buys.items() if selected.rc1 else sorted(buys.items())
     for index, (symbol, notional) in enumerate(order, 1):
@@ -258,9 +271,15 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         intent = {**day, "security_id": symbol, "notional": decimal_text(notional), "client_order_id": exit_order_id(key)}
         if selected.rc1:
             intent.update(starting_shares=details[symbol]["starting_shares"], asset_id=details[symbol]["asset_id"])
+        expected = None
+        if funded:
+            leg = details[symbol]
+            intent.update(notional=leg["notional"], approved_notional=leg["approved_notional"])
+            expected = Decimal(leg["cash_before"])
         with guard():
             outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                           submission_deadline=submission_deadline, cash_limit=cash_limit,
+                                          expected_cash=expected,
                                           new_position=symbol == selected.admission_candidate)
         if count == 1 or recovery_symbol is not None:
             return outcome
