@@ -20,7 +20,7 @@ Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 class Receipt(Contract):
-    version: Literal["rc1-daily-1"]
+    version: Literal["rc1-daily-1", "rc1-daily-recovered-1"]
     session: Session
     captured_at: AwareDatetime
     catalog_sha256: Digest
@@ -41,11 +41,22 @@ def receipt_path(root: Path, day: date) -> Path:
     return path
 
 
-def _ready(day, stamp):
+def _ready(day, stamp, *, later=False):
     cal = closing_calendar(day)
-    if (stamp.utcoffset() is None or stamp.astimezone(MARKET_ZONE).date() != day
-            or not cal.is_session(day) or stamp < cal.session_close(day).to_pydatetime() + SIP_DELAY):
+    if (stamp.utcoffset() is None or not cal.is_session(day)
+            or stamp < cal.session_close(day).to_pydatetime() + SIP_DELAY):
         raise _invalid()
+    observed = stamp.astimezone(MARKET_ZONE).date()
+    if (observed <= day if later else observed != day):
+        raise _invalid()
+
+
+def _basis(prices):
+    # A later split can rescale a historical quote. Do not silently use the new basis.
+    for quote in prices.equities.values():
+        bar = quote.bars[-1]
+        if bar and (quote.raw_open != quote.signal_open or float(bar.raw_close) != bar.signal_close):
+            raise PlanningRefused("RC1_PRICE_BASIS_CONFLICT", "Review retrospective split adjustments")
 
 
 def _inventory(db, day):
@@ -83,8 +94,14 @@ def verify_day(db, root: Path, day: date) -> tuple[rc1_prices.Prices, rc1_action
         symbols, fingerprint = _inventory(db, day)
         if data != receipt.encode() or receipt.session != day or receipt.catalog_sha256 != fingerprint:
             raise _invalid()
-        _ready(day, receipt.captured_at)
-        return _read(root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
+        later = receipt.version == "rc1-daily-recovered-1"
+        _ready(day, receipt.captured_at, later=later)
+        result = _read(root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
+        if later:
+            if receipt.captured_at > datetime.now(timezone.utc):
+                raise _invalid()
+            _basis(result[0])
+        return result
     except (ValueError, OSError, EOFError):
         raise _invalid() from None
 
@@ -96,7 +113,16 @@ def _batches(root, day, symbols, now, source):
 
 
 def capture_day(db, root: Path, day: date, now: datetime, *, clock):
-    _ready(day, now)
+    return _capture(db, root, day, now, clock=clock, later=False)
+
+
+def recover_day(db, root: Path, day: date, now: datetime, *, clock):
+    """Materialize a missing retrospective receipt without changing its inventory."""
+    return _capture(db, root, day, now, clock=clock, later=True)
+
+
+def _capture(db, root, day, now, *, clock, later):
+    _ready(day, now, later=later)
     path = receipt_path(root, day)
     if path.exists():
         return verify_day(db, root, day)
@@ -118,11 +144,14 @@ def capture_day(db, root: Path, day: date, now: datetime, *, clock):
                 return verify_day(db, root, day)
             digest = _batches(root, day, symbols, now, MarketData())
     result = _read(root, day, now, symbols, digest)
+    if later:
+        _basis(result[0])
     stamp = clock()
-    _ready(day, stamp)
-    if stamp < now:
+    _ready(day, stamp, later=later)
+    if stamp < now or stamp.astimezone(MARKET_ZONE).date() != now.astimezone(MARKET_ZONE).date():
         raise _invalid()
-    receipt = Receipt(version="rc1-daily-1", session=str(day), captured_at=stamp.astimezone(timezone.utc),
+    version = "rc1-daily-recovered-1" if later else "rc1-daily-1"
+    receipt = Receipt(version=version, session=str(day), captured_at=stamp.astimezone(timezone.utc),
                       catalog_sha256=fingerprint, input_sha256=digest.hex())
     path.parent.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(root, os.O_DIRECTORY)
