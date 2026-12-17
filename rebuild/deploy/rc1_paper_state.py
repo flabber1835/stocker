@@ -6,7 +6,7 @@ from uuid import UUID
 
 from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_resolution
 from stocker_batch.alpaca_paper import PaperReadBlocked
-from stocker_batch.paper_buy import filled_buy_matches
+from stocker_batch.paper_buy import filled_buy_matches, realized_buy_cost
 from stocker_batch.paper_orders import TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
 from stocker_batch.paper_sell import exit_order_id, planned_order_key
 from stocker_batch.planning import decimal_text
@@ -44,6 +44,12 @@ def _outcome(receipt, leg, day, owner):
     if status != "reconciled":
         _require(broker in TERMINAL_WITHOUT_FULL_FILL and receipt["reason"] == f"PAPER_ORDER_{broker.upper()}"
                  and filled == (status == "partial") and not (filled and broker == "rejected"))
+        if "shares" in leg:
+            sold = units if filled else Decimal(0)
+            _require(sold < Decimal(leg["shares"])
+                     and Decimal(receipt["remaining_shares"]) == Decimal(leg["starting_shares"]) - sold)
+        elif filled:
+            _require(realized_buy_cost(units, price) < Decimal(leg["notional"]))
         return
     _require(filled and broker == "filled" and fill_matches_session(receipt["filled_at"], str(day)))
     if "shares" in leg:
@@ -89,10 +95,13 @@ def _opening(db, account, selected, approval, verified, review):
         if sell:
             _require(kind == "paper_exit" and notional is None and "notional" not in result
                      and decimal_text(shares) == result["shares"] == leg["shares"]
-                     and result.get("retained_shares", "0") == leg["retain"])
+                     and result.get("retained_shares", "0") == leg["retain"]
+                     and Decimal(leg["starting_shares"]) - shares == Decimal(leg["retain"]) >= 0)
         else:
+            cash = Decimal(result["cash_before"])
             _require(kind == "paper_entry" and shares is None and "shares" not in result
                      and decimal_text(notional) == result["notional"] == leg["notional"]
+                     and cash.is_finite() and cash >= notional and decimal_text(cash) == result["cash_before"]
                      and result["starting_shares"] == leg["starting_shares"])
         owner = claims.pop(oid, None)
         _outcome(result, leg, day, owner)

@@ -1,11 +1,13 @@
 """Private RC1 PAPER snapshots, using only the existing synthetic broker."""
 
+from decimal import Decimal
 import os
 from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 import pytest
 
 from deploy import provision, rc1_database as portable, shadow_host
@@ -63,6 +65,8 @@ def test_first_backup_checks_each_attempt_and_approval(journal, planning, monkey
         f"UPDATE {postgres.TABLE} SET frozen_input=frozen_input-'legs'",
         f"UPDATE {execution.INTENTS} SET shares=shares+1 WHERE kind='paper_exit'",
         f"UPDATE {execution.INTENTS} SET result=result-'asset_id'",
+        f"UPDATE {execution.INTENTS} SET result=result-'cash_before' WHERE kind='paper_entry'",
+        f"""UPDATE {execution.INTENTS} SET result=result || '{{"cash_before":"899.99"}}' WHERE kind='paper_entry'""",
         f"""UPDATE {execution.INTENTS} SET result=result || '{{"broker_status":"new"}}'
             WHERE result->>'status'='unknown'""",
         f"UPDATE {execution.INTENTS} SET kind='sim_batch'",
@@ -78,6 +82,28 @@ def test_first_backup_checks_each_attempt_and_approval(journal, planning, monkey
     assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "reconciled"
     assert rc1_supervised.run(journal, client, "verify", OPEN, digest)["status"] == "verified"
     assert capture().tables[execution.INTENTS].rows == 2
+
+
+@pytest.mark.parametrize("sell", [True, False])
+def test_terminal_partial_preserves_only_the_confirmed_remainder(journal, planning, monkeypatch, sell):
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = 1 if sell else 2
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    oid = list(client.accepted)[-1]
+    client.accepted[oid].update(status="canceled", filled_qty="1")
+    client.held["A" if sell else "BIL"] = Decimal("15" if sell else "1")
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "partial"
+    capture = snapshot_reader(journal, planning, client.account_id)
+    assert capture().tables[coord.CLAIMS].rows == client.interrupt
+    faults = ([dict(remaining_shares="14"), dict(filled_shares="7.2", remaining_shares="8.8")]
+              if sell else [dict(filled_shares="9")])
+    for fault in faults:
+        with journal.transaction(force_rollback=True):
+            journal.execute(f"UPDATE {execution.INTENTS} SET result=result || %s WHERE client_order_id=%s",
+                            (Jsonb(fault), oid))
+            with pytest.raises(ValueError):
+                capture()
 
 
 def test_quiet_receipt_and_reviewed_cash(journal, planning, monkeypatch):
