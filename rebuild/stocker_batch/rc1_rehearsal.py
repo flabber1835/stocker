@@ -54,7 +54,14 @@ def _opening_quotes(symbols, prices):
     return expected
 
 
-def verify_prepared(db, day, key, digest, plan, review, settlement, prices, *, offline=True):
+def reviewed_actions(actions, day, review, settlement):
+    items = v3_feed.observe(actions, day, review.listings, settlement.reviews,
+                            renames=settlement.renames, split_changes=settlement.split_changes)
+    review.compare(day, items)
+    return items
+
+
+def verify_prepared(db, day, key, digest, plan, review, settlement, prices, observations, *, offline=True):
     """Verify an unpublished opening without relying on its mutable simulator quotes."""
     saved = v3_posting._saved(db, key)
     request = v3_posting._request(plan["action_account"], digest, review.listings, settlement.postings,
@@ -64,6 +71,8 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, *, o
     if (not saved or saved[0] != day or not v3_posting._matches(saved[2], request)
             or saved[2].get("events") != saved[1]):
         raise _invalid()
+    # The review pins the deal but its payable date comes from the captured feed.
+    rc1_integrity.verify_terms(saved[2], observations)
     quotes, marks, confirmation = db.execute("""
         SELECT quotes, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
         WHERE session=%s AND request_id=%s AND plan_digest=%s
@@ -120,7 +129,8 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         if previous:
             if frozen is None:
                 frozen = prepared_inputs(db, root, day, now, previous[4])
-            verify_prepared(db, day, *prior, plan, review, settlement, frozen[0], offline=offline)
+            observations = reviewed_actions(frozen[1], day, review, settlement)
+            verify_prepared(db, day, *prior, plan, review, settlement, frozen[0], observations, offline=offline)
             return prior[1], frozen
         if catalog is None:
             return None, None

@@ -8,7 +8,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import postgres, rc1_collect, rc1_daily, rc1_integrity, rc1_qualify, rc1_rehearsal, rc1_report, v3_feed
+from . import postgres, rc1_collect, rc1_daily, rc1_integrity, rc1_qualify, rc1_rehearsal, rc1_report
 from . import sentinel_checkpoints as journal, v3_cycle
 from .v3_allocation import BILL
 from .alpaca_data import SIP_DELAY
@@ -105,7 +105,7 @@ def _review(root, day):
     return review, settlement
 
 
-def _scope(db, day, review, settlement, prepared, prices, *, backup=False):
+def _scope(db, day, review, settlement, prepared, prices, observations, *, backup=False):
     previous = closing_calendar(day).previous_session(day).date()
     key, digest = db.execute("""
         SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
@@ -113,7 +113,8 @@ def _scope(db, day, review, settlement, prepared, prices, *, backup=False):
     plan = v3_cycle.approved(db, day, key, digest)
     if prepared:
         # A partially executed simulator opening may already have changed BIL ownership.
-        rc1_rehearsal.verify_prepared(db, day, key, digest, plan, review, settlement, prices, offline=not backup)
+        rc1_rehearsal.verify_prepared(db, day, key, digest, plan, review, settlement, prices, observations,
+                                      offline=not backup)
         return
     book = plan["shadow_book"]
     changed = {r.security_id: r.previous for r in settlement.renames}
@@ -144,11 +145,9 @@ def _inspect(db, root, day, review, settlement, *, first, backup=False):
         if prepared and prepared != (rc1_rehearsal.review_pin(root, review, settlement),
                                      rc1_collect.input_digest(prices, actions)):
             raise _invalid()
+        observations = rc1_rehearsal.reviewed_actions(actions, day, review, settlement)
         if first:
-            _scope(db, day, review, settlement, prepared, prices, backup=backup)
-        observations = v3_feed.observe(actions, day, review.listings, settlement.reviews,
-                                       renames=settlement.renames, split_changes=settlement.split_changes)
-        review.compare(day, observations)
+            _scope(db, day, review, settlement, prepared, prices, observations, backup=backup)
 
 
 def verify_published_receipts(db, root):
