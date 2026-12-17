@@ -7,5 +7,6 @@ OnFailure=stocker-rc1-alert.service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py run @SHA@ @STATE@ @PIN@
+ExecStartPost=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py publish @SHA@ @STATE@ @PIN@
 TimeoutStartSec=90min
 UMask=0077
