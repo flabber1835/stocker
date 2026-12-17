@@ -16,7 +16,9 @@
 | Older copy from a period with possible trading | Bring the model forward if evidence permits | Prove sole control and reconstruct actual events and local authority. Trading can stay blocked even with a current model |
 | NAS unavailable while the Dell is healthy | Continue normal operation | A future transfer warning must have no effect on trading eligibility |
 
-The first deliverable should be a **read-only readiness report**. The first proof of recovery should use an isolated simulator. Backups stay deferred until the recovery tests pass and the limits of supported outages have been accepted. A green simulation cannot authorize PAPER. LIVE remains forbidden.
+**Historical check.** The [historical comparison](rebuild-recovery-evidence.md) reproduced the December 16 investment plan from the previous supported group using the observed day’s evidence. Other three-session comparisons changed the portfolio. Identical controller percentages did not prove identical portfolios. The proposed first step is to test a local comparison before deciding whether to add any infrastructure.
+
+The first operational deliverable should be a **read-only readiness report**. The first proof of recovery should use an isolated simulator. Backups stay deferred until the recovery tests pass and the limits of supported outages have been accepted. A green simulation cannot authorize PAPER. LIVE remains forbidden.
 
 For the evidence choices see [how to cover a power-off gap](#how-to-cover-a-real-power-off-gap). For the proposed go or stop tests see [the qualification plan](rebuild-startup-recovery-tests.md).
 
@@ -53,7 +55,7 @@ The [cold formation procedure](rebuild-formation.md) corroborates historical ide
 | Option | Result | Decision |
 | --- | --- | --- |
 | Dell alone with today's public interfaces and no surviving observations | Safe detection and partial progress up to the first missing required record. No general proof of exact catch-up. | Support this honest fallback. |
-| Independent daily recording of market evidence | Can cover complete power-off days if it captures the same accepted inputs and independent review evidence used for normal operation. | Preferred option to evaluate if unattended recovery matters. Requires separate approval and a real comparison trial. |
+| Independent daily recording of market evidence | Can cover complete power-off days if it captures the same accepted inputs and independent review evidence used for normal operation. | Evaluate only if exact unattended recovery is required and the local evidence is insufficient. Requires separate approval and a real comparison trial. |
 | A historical data service | Could fill a gap only for the dates, fields, timing and identities it can prove. Corrected history may differ from what was known at the close. | Qualify coverage before relying on it. No additional subscription assumed. |
 | Substitute today's stocks, freeze Friday's names, skip a date or run a new warm-up | May generate plausible numbers while changing rankings, timing and ownership. | Reject as exact recovery. A different economic policy requires its own decision. |
 
@@ -64,6 +66,18 @@ The recorder must capture enough to resolve **all** candidates, unheld leaders a
 For exact equality, normal processing and recovery must consume the same selected daily version. Two independent pulls minutes apart may differ. Compare a proposed recorder against ordinary captures before making it authoritative. If the recorder fails while the Dell is up, ordinary verified local collection can continue. Preserve which version won. A conflicting later version goes to review. A recorder outage alone must never invalidate an otherwise complete local day.
 
 Scope each review from that session's predecessor after replay reaches it. Allow a later independent review only if it can prove the required facts for that date under the existing rules. Record when the review actually happened. Never generate a silent all-clear from an empty feed. Some events can still require a person. Until this dependency is proved, describe the feature as **assisted recovery**. A valid retrospective review cannot establish that an opening could have traded on time.
+
+### Use the last verified population before requiring new infrastructure
+
+The [historical investigation](rebuild-recovery-evidence.md) changes the order of work. Test a local reconstruction first. It can produce a useful comparison without requiring a permanent second computer. There is no evidence for an automatic one-day, three-day or twenty-day exemption.
+
+1. **Start with what Stocker knew.** Preserve the complete earlier catalog, decisions and unresolved identities, historical series including those approaching ranking age, held and pending names, issuer links, prior leaders, rolling histories, action claims and all dated reviews. Include excluded names when checking changes. Do not reduce a real recovery point to the 2,864 names in the formation experiment.
+2. **Acquire the missing dates.** Compare saved identities with later listings and actions. Track both ends of renames, splits, mergers, delistings, changes of exchange, entirely new listings and possible ticker reuse. Use dated option or dividend links, literal raw and split bars, volume and official exchange closes as corroboration. Preserve the actual acquisition date. Require independent review and posting evidence where applicable. Never backdate today's directory or treat matching endpoints as proof about the intervening days.
+3. **Replay in isolation.** Advance from the real predecessor, one date at a time. Re-evaluate continuity as of each date. A later failed closing check must never erase a stock from an earlier ranking. A missing print proves a missing check only. Keep the unresolved name and date visible. Require review instead of deleting a holding, a leader or a candidate. A genuinely new listing starts its own history. Never let a later reappearance bridge an unproved interval.
+4. **Separate the results.** Only verified dated evidence can support exact replay under the existing rules. With weaker evidence, produce a labeled research comparison only. Keep it separate from the authoritative panel, plan and order journal. Compare candidate sets, ranking history, controller inputs, book and next decision independently. Where the range of plausible histories cannot be enumerated or bounded, report uncertainty even if sampled variants agree. Any material gap, changed outcome, missing review or unsupported holding stops advancement of the official state.
+5. **Bind identity to evidence.** Even if the quantities and target match, changed inputs can change a request and its digest. Never relabel a reconstruction as the original result, copy approvals or submit an old order. A recovered proposal still needs the account and approval checks below.
+
+The daily collector normally observes dated listings. The cold-start auction requirement is an additional historical identity test. Applying it blindly every day would introduce a different membership rule. This design keeps that test diagnostic wherever it cannot establish the ordinary daily facts.
 
 ## One startup procedure
 
@@ -173,6 +187,6 @@ These references describe the reviewed base. The implementation proposal above g
 
 ## Decision before implementation
 
-Proceed first with the [qualification plan](rebuild-startup-recovery-tests.md). The decisive question is whether an independent source of dated evidence is acceptable while the Dell is off. Without one, promise safe gap detection and replay of evidenced sessions only. With one, qualify an actual outage before claiming automatic catch-up. Neither choice removes the need to prove account history after a stale restore.
+First run the [remaining qualification plan](rebuild-startup-recovery-tests.md) on several genuinely separate daily observations. Withhold the missing inventories from the recovery side. Compare the local approach against untouched ordinary daily results, including through a change of membership. No permanent recorder, new subscription or NAS connection is assumed. If exact reconstruction still lacks evidence, decide whether to accept a review stop or qualify an independent source. An independent source is necessary for a general exactness guarantee where the ordinary inputs cannot be reconstructed. It is optional for the local diagnostic path. Both paths still require separate proof of account history.
 
 The proposed first release blocks ambiguous account history and produces previews only. A separate review must settle the missed-resize sizing policy and whether loss of local trading authority is an acceptable manual recovery case. No change here grants automatic trading or starts backup work.

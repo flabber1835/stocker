@@ -1,6 +1,6 @@
 # Proving startup and restore recovery
 
-**Proposed tests for [the recovery design](rebuild-startup-recovery.md). These tests have not been run.** The previous single-session rehearsal checked a restart with captured inputs. It did not establish recovery of missing days or lost order history. No operational backup, NAS access, physical shutdown, broker connection or order is needed for the first tests.
+**Proposed acceptance tests for [the recovery design](rebuild-startup-recovery.md).** The [completed historical investigation](rebuild-recovery-evidence.md) tested calculation restart, eligibility sensitivity and one preselected subset of an observed close. It did not run the full acceptance protocol, prove multi-day data availability or qualify a replacement host. No operational backup, NAS access, physical shutdown, broker connection or order is needed for the first tests.
 
 ## Pass conditions
 
@@ -11,6 +11,16 @@ A qualifying run must give three independent answers.
 3. **Account integrity.** Does the recovery report exactly what happened at the account, identify what remains unknown and avoid every historical submission?
 
 A successful first result says nothing about the second. A safe refusal passes a negative test but does not count as a successfully recovered outage. Count dates actually recovered and report every stop.
+
+## Next experiment with real dated inventories
+
+Use ordinary independently dated closes from the same unchanged strategy version. The investigation had only one such post-formation transition. For a twenty-session trial obtain a verified predecessor and twenty subsequent daily observations. Include non-overlapping short gaps, a change of membership, a dividend, an adjustment and a day with missing confirmation. If a required event is absent, test it separately in a labeled fixture. Only claim historical coverage for events actually observed.
+
+- Before revealing the reference, freeze the starting state, earlier eligible and excluded names, classification dependencies, permitted later sources, method, retry limits and evidence cutoff. The test driver may extract rows for that predeclared group from common market batches. Record dependencies on any data chosen using the withheld list.
+- First test a local reconstruction using the last verified population and records actually retrievable after the outage. Preserve the date on every response. Keep the ordinary daily inventories, decisions, prices as originally seen and reviews hidden unless the proposed source really supplies them independently. Never feed the withheld daily eligibility answers into this lane.
+- Separately supply identical recorded inputs to test the calculation path. Report the two lanes independently. Do not count a preselected subset verified against the observed directory as a blind reconstruction.
+- At each date report the first mismatch in identities, eligibility, ranking, measurement history, book, pending decisions, exposure and plan. Compare the economic result and its evidence separately. An economic match with a changed digest still fails exact equivalence. Compare the following decisions to catch delayed divergence.
+- Reproduce the August 20 missing-print pattern and the June 24 extra action case. A disappearing print must not erase earlier membership. An extra holding without independent terms must not silently receive either a credit or a zero. Show that a matching target percentage with a different book fails.
 
 ## The decisive experiment
 
