@@ -17,6 +17,11 @@ def _snapshot(db, session: date) -> dict:
     if not panel or panel[0] != session:
         raise PlanningRefused("RC1_PANEL_NOT_CURRENT", "Check the requested exchange close")
     rc1_collect.verify_capture(panel)
+    return _decision(db, session, panel[3])
+
+
+def _decision(db, session: date, capture: bytes) -> dict:
+    """Match the decision to a capture verified in this same planning snapshot."""
     row = db.execute(f"""
         SELECT p.request_id, p.plan_digest, p.account, e.equity, c.frozen_input->>'snapshot'
         FROM stocker_rebuild.rc1_publication p
@@ -24,7 +29,7 @@ def _snapshot(db, session: date) -> dict:
         JOIN {postgres.TABLE} c ON c.request_id = p.request_id
         WHERE p.session = %s AND p.capture = %s
           AND NOT EXISTS (SELECT 1 FROM stocker_rebuild.rc1_publication WHERE session > %s)
-    """, (session, panel[3], session)).fetchone()
+    """, (session, capture, session)).fetchone()
     if not row:
         raise PlanningRefused("RC1_PUBLICATION_UNAVAILABLE", "Check the panel, publication and simulator mark")
     key, digest, account, equity, snapshot = row
@@ -54,7 +59,7 @@ def _snapshot(db, session: date) -> dict:
 
     return dict(
         status="observed", mode="shadow", session=str(session), opening=str(opening),
-        plan_digest=digest, capture=bytes(panel[3]).hex(), simulator_equity=str(equity),
+        plan_digest=digest, capture=bytes(capture).hex(), simulator_equity=str(equity),
         shadow_nav=plan["shadow_nav"], shadow_cash=book["cash"], nav_history=measurement["navs"],
         exposure=plan["target_core_exposure"], previous=str(plan["prior_exposure"]), bills=plan["bil_weight"],
         observation=record.observation.model_dump(mode="json"),

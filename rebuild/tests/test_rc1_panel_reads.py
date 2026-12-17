@@ -1,0 +1,83 @@
+"""Snapshot-local work counts and independent evidence checks on disposable planning journals."""
+
+from unittest.mock import Mock
+from uuid import UUID
+
+import pytest
+
+from stocker_batch import rc1_collect, rc1_paper_check as check, rc1_paper_inputs as inputs, rc1_preview
+from stocker_batch.planning import PlanningRefused, closing_calendar
+from test_rc1_handover import CASH, DAY, OPEN, SIM, account, database, environment, handover, prepare
+from test_rc1_paper_inputs import broker, market
+from test_rc1_rehearsal_actions import rehearsal
+
+
+def _broker(r, monkeypatch):
+    opening = closing_calendar(r.day).next_session(r.day).date()
+    assets = {ticker: UUID(sid) for sid, ticker in r.plan["action_tickers"].items()}
+    return broker(monkeypatch, opening, assets | {"BIL": UUID(int=999)},
+                  cash="44.55", balances=dict.fromkeys(assets, "1.123456789"))[:2]
+
+
+def test_each_independent_snapshot_reads_and_hashes_the_panel_once(rehearsal, monkeypatch):
+    r = rehearsal
+    client, _ = _broker(r, monkeypatch)
+    latest = Mock(wraps=rc1_collect.latest)
+    verify = Mock(wraps=rc1_collect.verify_capture)
+    monkeypatch.setattr(rc1_collect, "latest", latest)
+    monkeypatch.setattr(rc1_collect, "verify_capture", verify)
+    actual, digest = inputs.build(r.dsn, r.day, client, shadow_account=r.account)
+    assert latest.call_count == verify.call_count == 2
+    reviewed = check.review(r.dsn, r.day, actual, client, digest)
+    assert latest.call_count == verify.call_count == 4
+    assert check._read(r.dsn, r.day, actual) == reviewed
+    assert latest.call_count == verify.call_count == 5
+    assert len({id(call.args[0]) for call in latest.call_args_list}) == 5
+    assert rc1_preview.preview(r.db, r.day, actual, bind_account=False).saved == reviewed
+    assert latest.call_count == verify.call_count == 6
+
+
+@pytest.mark.parametrize("phase", ["build", "review"])
+def test_panel_change_during_broker_observation_blocks_the_next_snapshot(rehearsal, monkeypatch, phase):
+    r = rehearsal
+    client, rows = _broker(r, monkeypatch)
+    if phase == "review":
+        actual, digest = inputs.build(r.dsn, r.day, client)
+
+    def read(path):
+        if path == "/v2/assets/BIL":
+            # Leave the publication and digest unchanged. The second read must hash the bytes again.
+            r.db.execute("UPDATE stocker_rebuild.rc1_panel SET payload = payload || 'x'::bytea")
+        return rows[path]
+
+    client.request.side_effect = read
+    with pytest.raises(PlanningRefused) as refusal:
+        if phase == "build":
+            inputs.build(r.dsn, r.day, client)
+        else:
+            check.review(r.dsn, r.day, actual, client, digest)
+    assert refusal.value.reason == "RC1_COLLECTION_CONFLICT"
+
+
+def test_formation_requires_current_bytes_even_without_dated_identities(
+        database, disposable_database, environment, monkeypatch):
+    root, _, digest = prepare(environment, monkeypatch)
+    handover.publish(database, root, DAY, CASH, SIM, digest)
+    plan = inputs.v3_cycle.approved(database, OPEN, *database.execute(
+        "SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication").fetchone())
+    expected = account(plan)
+    client, rows, opened = broker(monkeypatch, OPEN, expected.assets)
+    market(monkeypatch, expected.assets, opened)
+
+    def read(path):
+        if path == "/v2/assets/BIL":
+            database.execute("UPDATE stocker_rebuild.rc1_panel SET payload = payload || 'x'::bytea")
+        return rows[path]
+
+    client.request.side_effect = read
+    with pytest.raises(PlanningRefused) as refusal:
+        inputs.build(disposable_database, DAY, client)
+    assert refusal.value.reason == "RC1_COLLECTION_CONFLICT"
+    with pytest.raises(PlanningRefused) as refusal:
+        check._read(disposable_database, DAY, expected)
+    assert refusal.value.reason == "RC1_COLLECTION_CONFLICT"

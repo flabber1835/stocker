@@ -13,6 +13,12 @@ def preview(db, closing_day, account: rc1_targets.Account, *, bind_account: bool
     return _compile(rc1_targets.propose(db, closing_day, account), bind_account=bind_account)
 
 
+def _current(db, closing_day, account: rc1_targets.Account):
+    """Read the current panel here, including for a formation without continuing identities."""
+    proposal, capture = rc1_targets._propose(db, closing_day, account, require_panel=True)
+    return _compile(proposal, bind_account=False).saved, capture
+
+
 def _compile(proposal, *, bind_account):
     rows = proposal["legs"]
     sizes = {r["symbol"]: r["shares"] for r in rows if "shares" in r}

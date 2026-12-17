@@ -11,7 +11,7 @@ from pathlib import Path
 import psycopg
 
 from . import disputes
-from . import alpaca_paper, execution, paper_orders, postgres, rc1_collect, rc1_preview, rc1_targets, v3_broker
+from . import alpaca_paper, execution, paper_orders, postgres, rc1_preview, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
 
@@ -86,15 +86,17 @@ def _read(dsn, day, account):
             raise PaperReadBlocked("SENTINEL_OFFLINE_REQUIRED")
         if disputes.held(db, account.session):
             raise PaperReadBlocked("PLAN_DISPUTED")
-        panel = rc1_collect.latest(db)
-        if not panel or panel[0] != day:
+        # Scope the account using metadata only. The preview verifies the full panel in this transaction.
+        row = db.execute("""
+            SELECT p.session, u.account FROM stocker_rebuild.rc1_panel p
+            LEFT JOIN stocker_rebuild.rc1_publication u ON (u.session, u.capture) = (p.session, p.digest)
+        """).fetchone()
+        if not row or row[0] != day:
             raise PaperReadBlocked("RC1_PANEL_NOT_CURRENT")
-        rc1_collect.verify_capture(panel)
-        row = db.execute("SELECT account FROM stocker_rebuild.rc1_publication WHERE session=%s AND capture=%s",
-                         (day, panel[3])).fetchone()
-        if not row or row[0] == account.account or account.quotes.keys() - account.assets.keys():
+        if row[1] is None or row[1] == account.account or account.quotes.keys() - account.assets.keys():
             raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
-        return rc1_preview.preview(db, day, account, bind_account=False).saved
+        saved, _ = rc1_preview._current(db, day, account)
+        return saved
 
 
 def read_account(fields, client):
