@@ -12,7 +12,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from stocker_batch import execution, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_rehearsal
+from stocker_batch import disputes, execution, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_rehearsal
 from stocker_batch import rc1_qualify, rc1_restart, sentinel_checkpoints
 from stocker_batch.planning import PlanningRefused
 from test_rc1_rehearsal_actions import Rehearsal
@@ -85,6 +85,81 @@ def test_inspect_then_replay_across_weekend_and_repeat(sealed, monkeypatch):
     assert recover(r, True) == recover(r) == result | dict(replayed=0)
     assert counts(r) == (5, 4, 20)
     assert {p: p.stat().st_mtime_ns for p in r.root.rglob("*")} == files
+
+
+def test_replay_checks_new_plans_between_two_full_history_checks(sealed, monkeypatch):
+    r = sealed
+    history = rc1_restart._history
+    checked = []
+
+    def observe(db, publications, *args, **kwargs):
+        assert db.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        checked.append([row[0] for row in publications])
+        return history(db, publications, *args, **kwargs)
+
+    monkeypatch.setattr(rc1_restart, "_history", observe)
+    assert recover(r, True)["status"] == "ready"
+    complete = [r.origin, *r.days]
+    assert checked == [[r.origin], *[[day] for day in r.days[:-1]], complete]
+    checked.clear()
+    assert recover(r, True)["replayed"] == 0
+    assert checked == [complete]
+
+
+@pytest.mark.parametrize("change", ["snapshot", "mark", "checkpoint", "rehearsal", "final"])
+def test_replay_refuses_changed_or_replaced_prefix_before_advancing_again(sealed, monkeypatch, change):
+    r = sealed
+    rehearse = rc1_rehearsal.rehearse_locked
+
+    def competing_writer(db, dsn, day, *args, **kwargs):
+        saved = rehearse(db, dsn, day, *args, **kwargs)
+        if day != r.days[1]:
+            return saved
+        # A separate connection commits between publication and the next locked verification.
+        prior = (r.days[0],)
+        if change == "snapshot":
+            r.db.execute("""
+                UPDATE stocker_rebuild.close_runs
+                SET frozen_input=jsonb_build_object('snapshot', (frozen_input->>'snapshot') || ' ')
+                WHERE target_session=%s
+            """, prior)
+        elif change == "mark":
+            with r.db.transaction():
+                row = r.db.execute("DELETE FROM stocker_sim.closing_equity WHERE session=%s RETURNING *", prior)
+                r.db.execute("INSERT INTO stocker_sim.closing_equity VALUES (%s,%s,%s)", row.fetchone())
+        elif change == "checkpoint":
+            r.db.execute(f"UPDATE {sentinel_checkpoints.TABLE} SET payload=payload WHERE session=%s", prior)
+        elif change == "rehearsal":
+            r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET review=review WHERE session=%s", prior)
+        else:
+            r.db.execute("UPDATE stocker_rebuild.rc1_publication SET capture=capture WHERE session=%s", prior)
+        return saved
+
+    monkeypatch.setattr(rc1_rehearsal, "rehearse_locked", competing_writer)
+    result = recover(r, True, through=r.days[1] if change == "final" else r.day)
+    assert result["status"] == "blocked" and result["reason"] == "RC1_RESTART_CONFLICT"
+    assert result["last_verified"] == str(r.days[0]) and result["replayed"] == 1
+    assert counts(r) == (3, 2, 20)
+    # A retry checks actual content from scratch, even after an identical replacement.
+    assert recover(r)["status"] == ("blocked" if change == "snapshot" else "ready")
+
+
+def test_replay_observes_new_dispute_between_closes(sealed, monkeypatch):
+    r = sealed
+    rehearse = rc1_rehearsal.rehearse_locked
+
+    def dispute(db, dsn, day, *args, **kwargs):
+        saved = rehearse(db, dsn, day, *args, **kwargs)
+        if day == r.days[0]:
+            with r.db.transaction():
+                disputes.record(r.db, r.days[1], saved["request_id"], "0" * 64, {})
+        return saved
+
+    monkeypatch.setattr(rc1_rehearsal, "rehearse_locked", dispute)
+    result = recover(r, True)
+    assert result["reason"] == "RC1_OPENING_UNRESOLVED"
+    assert result["last_verified"] == str(r.days[0]) and result["replayed"] == 1
+    assert counts(r) == (2, 2, 20)
 
 
 def test_catch_up_matches_all_four_ordinary_simulated_closes(sealed, disposable_databases, monkeypatch):
