@@ -22,11 +22,12 @@ from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import PlanningRefused, closing_calendar
 
 
-def stage(release, state, revision, destination):
+def stage(release, state, revision, destination, *, monitor=False):
     _, pin = shadow_host.inspect(release, state, revision)
     destination.mkdir(mode=0o700, exist_ok=False)
+    stem = "stocker-rc1-opening-watch" if monitor else "stocker-rc1-opening"
     for suffix in ("service", "timer"):
-        name = "stocker-rc1-opening." + suffix
+        name = f"{stem}.{suffix}"
         text = (release / "rebuild/deploy/rc1-shadow" / name).read_text()
         for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
                            ("@SHA@", revision), ("@PIN@", pin)):
@@ -111,14 +112,26 @@ def run(release, state, revision, pin):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("stage", "run"))
+    parser.add_argument("command", choices=("stage", "stage-watch", "watch", "run"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
     args = parser.parse_args(argv)
-    if args.command == "stage":
-        stage(RELEASE, args.state, args.revision, Path(args.argument))
+    if args.command in ("stage", "stage-watch"):
+        stage(RELEASE, args.state, args.revision, Path(args.argument), monitor=args.command == "stage-watch")
         return 0
+    if args.command == "watch":
+        from deploy import opening_watch
+
+        shadow, pin = shadow_host.inspect(RELEASE, args.state, args.revision)
+        require(pin == args.argument)
+        mandate = _policy(args.state, args.revision, pin, shadow)
+        missed = opening_watch.check(args.state, mandate, paper_morning.utcnow())
+        if missed:
+            print(f"RC1 opening needs review for {missed}", file=sys.stderr)
+            return 1
+        return 0
+    require(args.command == "run")
     result = run(RELEASE, args.state, args.revision, args.argument)
     print(json.dumps(result, sort_keys=True))
     return int(result["status"] not in ("verified", "existing", "holiday"))

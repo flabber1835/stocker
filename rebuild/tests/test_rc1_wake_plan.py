@@ -37,7 +37,7 @@ def test_last_repair_has_time_for_replay_and_backup():
     hold = (DEPLOY / "Hold-RC1Window.ps1").read_text()
     start_at, end_at = (time.fromisoformat(value) for value in re.findall(r'TimeSpan.Parse\("([0-9:]+)"', hold))
     task = (DEPLOY / "New-RC1WakeTask.ps1").read_text()
-    hours = int(re.search(r"ExecutionTimeLimit \(New-TimeSpan -Hours (\d+)\)", task)[1])
+    hours = int(re.search(r"\$limit = New-TimeSpan -Hours (\d+)", task)[1])
     local = ZoneInfo("America/New_York")
     for day in (date(2026, 3, 6), date(2026, 3, 9), date(2026, 10, 30), date(2026, 11, 2)):
         start = datetime.combine(day, start_at, timezone.utc)
@@ -46,3 +46,23 @@ def test_last_repair_has_time_for_replay_and_backup():
         assert end - start < timedelta(hours=hours)
         last = datetime.combine(day, time(23, 40), local).astimezone(timezone.utc)
         assert last + timedelta(minutes=timeout + 25) <= end
+
+
+def test_separate_opening_wake_covers_both_offsets_and_the_alert():
+    task = (DEPLOY / "New-RC1WakeTask.ps1").read_text()
+    hold = (DEPLOY / "Hold-RC1Window.ps1").read_text()
+    assert "if ($Opening)" in task and "$arguments += ' -Opening'" in task
+    assert "$trigger.StartBoundary = $boundary" in task and "-ExecutionTimeLimit $limit" in task
+    begin, finish = map(int, re.findall(r"opening \? day.AddHours\((\d+)\)", hold))
+    assert f"T{begin:02}:00:00Z" in task and finish - begin < 3 and "-Hours 3" in task
+    units = DEPLOY / "rc1-shadow"
+    timer = (units / "stocker-rc1-opening.timer").read_text()
+    check = (units / "stocker-rc1-opening-watch.timer").read_text()
+    assert "09:32:00 America/New_York" in timer and "Persistent=false" in timer
+    assert "09:48:00 America/New_York" in check and "Persistent=true" in check and "OnStartupSec=" in check
+    local = ZoneInfo("America/New_York")
+    for day in (date(2026, 3, 6), date(2026, 3, 9), date(2026, 10, 30), date(2026, 11, 2)):
+        start = datetime.combine(day, time(begin), timezone.utc)
+        end = datetime.combine(day, time(finish), timezone.utc)
+        assert start + timedelta(minutes=30) <= datetime.combine(day, time(9, 32), local)
+        assert datetime.combine(day, time(9, 48), local) + timedelta(minutes=3) <= end
