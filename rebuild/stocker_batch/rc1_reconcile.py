@@ -161,7 +161,7 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
 
 
-def progress(db, selected, approval_id, observed, *, unsent=None):
+def progress(db, selected, approval_id, observed, *, unsent=None, cash_links=()):
     """Verify an exact prefix of a supervised opening. No submission or settlement."""
     try:
         with localcontext() as ctx:
@@ -175,17 +175,26 @@ def progress(db, selected, approval_id, observed, *, unsent=None):
             completed = sequence[:len(receipts)]
             _require(set(completed) == receipts.keys())
             _, extra, trades = _activity(observed, set())
-            _require(not extra)
             cash, holdings = account.cash, account.balances.copy()
             for symbol in completed:
                 leg, receipt = legs[symbol], receipts[symbol]
                 _require(account.assets[symbol] == UUID(leg["asset_id"]))
                 cash += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings)
                 _require(cash >= 0)
-            _require(not trades and observed.cash == cash)
+            _require(not trades)
             expected = {s: (account.assets[s], q) for s, q in holdings.items()}
             actual = {p.symbol: (p.asset_id, p.shares) for p in observed.positions}
             _require(len(actual) == len(observed.positions) and actual == expected)
+            if cash_links:
+                # Positions are already proven above. Check only the non-trade
+                # statement, without using any credits to fund the fill prefix.
+                prior = v3_statement.Statement(account=account.account, session=selected.saved["reviewed_close"],
+                                               cash=str(account.cash))
+                nontrade = replace(observed, cash=observed.cash - (cash - account.cash),
+                                   activity=tuple(extra), positions=())
+                v3_statement.reconcile(prior, nontrade, cash_links, {}, {})
+            else:
+                _require(not extra and observed.cash == cash)
             return len(completed)
     except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None

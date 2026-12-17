@@ -57,3 +57,46 @@ Retain those excluded IDs with the review. Later evidence of an attempt
 reopens the hold on future approvals. The closed opening cannot be resumed.
 Report it as resolved with only the confirmed number of fills. Never insert
 an intent, synthesize a fill or send a catch-up order during review.
+
+## Complete activity and separately reviewed cash
+
+For both current observation and past resolution, use the
+[Alpaca account activities pagination contract](https://docs.alpaca.markets/us/docs/account-activities).
+Read the single requested date in the same default direction throughout.
+After every full 100-row page, send the last activity ID as the encoded
+page_token. Require a short or empty final page within 100 requests.
+Missing, oversized, repeated, malformed or wrong-session pages keep the
+hold. Hash all returned rows in order for the historical review.
+
+Only past resolution accepts an optional cash_links array in the private
+statement. Each entry supplies a separate review reference, the broker
+activity identifier, code, signed decimal amount and claim. For example,
+
+```json
+{
+  "cash_links": [{
+    "reference": "distribution review 41",
+    "identifier": "dividend-42",
+    "code": "DIV",
+    "amount": "1.25",
+    "claim": {
+      "action": "00000000-0000-0000-0000-000000000071",
+      "symbol": "ABC",
+      "payable": "2026-12-09",
+      "kind": "dividend",
+      "gross": "1.25"
+    }
+  }]
+}
+```
+
+Bind the claim to the authenticated account internally. Include the links
+in the statement digest. Apply the existing independent cash reconciliation
+to executed USD dividend (DIV) and merger (MA) credits and linked dividend
+tax debits (DIVFT or DIVNRA). Require a distinct activity for every link
+and exact amounts, dates, symbols and reviewed entitlements. Fees, prior
+session reversals and any other unexplained posting keep the hold.
+Match all fills and positions separately, using only starting cash and
+confirmed trades to fund purchases. Remove the net effect of matched
+trades from closing cash before checking the reviewed cash movements.
+This review grants no buying power and cannot authorize opening or resumption.

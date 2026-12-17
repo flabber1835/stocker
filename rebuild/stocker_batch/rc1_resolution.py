@@ -6,7 +6,7 @@ from hashlib import sha256
 from psycopg.types.json import Jsonb
 
 from . import execution, paper_coordination as coord, paper_morning, paper_orders, postgres
-from . import rc1_approval, rc1_reconcile, v3_broker
+from . import rc1_approval, rc1_reconcile, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .paper_sell import exit_order_id, planned_order_key
 from .planning import Contract, Session, ShadowCash
@@ -20,6 +20,7 @@ class Statement(Contract):
     positions: tuple[v3_broker.Position, ...]
     unsent_id: str | None = None
     unattempted: tuple[str, ...] = ()
+    cash_links: tuple[v3_statement.Link, ...] = ()
 
 
 def _require(ok):
@@ -43,9 +44,22 @@ def _unsent(db, selected, key, statement):
     return receipt
 
 
+def _statement(fields, account):
+    supplied = fields.get("cash_links", [])
+    _require(isinstance(supplied, list))
+    links = []
+    for entry in supplied:
+        claim = entry["claim"]
+        _require(isinstance(claim, dict) and "account" not in claim)
+        links.append(dict(entry, claim=dict(claim, account=account)))
+    statement = Statement.model_validate(dict(fields, cash_links=links))
+    _require(all(link.reference.strip() != statement.reference.strip() for link in statement.cash_links))
+    return statement
+
+
 def _proof(db, selected, key, statement, observed):
     unsent = _unsent(db, selected, key, statement)
-    count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent)
+    count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent, cash_links=statement.cash_links)
     sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
     if not sequence:
         rc1_reconcile._receipts(db, db, selected, key, observed)
@@ -69,7 +83,7 @@ def _proof(db, selected, key, statement, observed):
 def resolve(db, client, day, digest, fields):
     """The caller holds ACCOUNT_LOCK. Never change, retry or expire any intent."""
     try:
-        statement = Statement.model_validate(fields)
+        statement = _statement(fields, client.account_id)
         _require(statement.session == day and statement.preview_digest == digest and statement.reference.strip())
         now = paper_morning.utcnow()
         _require(day < now.astimezone(paper_orders.MARKET_ZONE).date())
@@ -82,10 +96,8 @@ def resolve(db, client, day, digest, fields):
         clock = datetime.fromisoformat(client.request("/v2/clock")["timestamp"])
         _require(clock.tzinfo and abs(now - clock) <= timedelta(minutes=2)
                  and day < clock.astimezone(paper_orders.MARKET_ZONE).date())
-        rows = client.request(f"/v2/account/activities?date={day.isoformat()}&page_size=100")
-        _require(isinstance(rows, list) and len(rows) < 100)
-        observed = v3_broker.Snapshot(client.account_id, day, statement.cash, statement.positions,
-                                      v3_broker.capture(day, rows))
+        rows, activities = v3_broker.activity_history(client, day)
+        observed = v3_broker.Snapshot(client.account_id, day, statement.cash, statement.positions, activities)
         count, unsent, excluded = _proof(db, selected, key, statement, observed)
         if unsent:
             _require(paper_orders.lookup_order(client, unsent["client_order_id"]) is None)
