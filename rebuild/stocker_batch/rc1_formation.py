@@ -167,8 +167,7 @@ def replay(panel, cash):
         signals, state = rc1_signals.measure(current, market, measurements, state)
         peak = max(peak, current.nav)
         nav = float(current.nav)
-        observation = sentinel_replay.Observation(**vars(signals), shadow_nav=nav,
-                                                  shadow_drawdown=nav / float(peak) - 1)
+        observation = sentinel_replay.Observation.from_marks(signals, nav, float(peak))
         decision = sentinel_replay.advance(calendar, checkpoint, observation)
         checkpoint, prior = decision.checkpoint, current.book
         trail.append(dict(session=str(session), opening=str(decision.next_open),

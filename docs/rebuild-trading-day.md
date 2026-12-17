@@ -408,6 +408,9 @@ book and its running peak using the historical float comparison. When
 continuing from the preceding checkpoint, its NAV and the starting peak
 must reproduce the saved drawdown to within 1e-15 in absolute terms.
 This allowance covers binary float rounding in the consistency check only.
+Both values must give the same result at every drawdown threshold. Formation
+handover has all the original marks and requires exact agreement. See
+[drawdown parity](rebuild-drawdown-parity.md).
 Refuse missing or conflicting evidence. A caller cannot supply the exposure.
 This step uses prepared returns and breadth. It does not independently
 reconstruct those measurements or qualify multi-session book formation.

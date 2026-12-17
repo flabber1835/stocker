@@ -90,8 +90,13 @@ def replay_close(connection, observation: Observation | dict, *, previous_id: st
 def _check_prior(saved: _Record, shadow: ShadowContext, session: date) -> None:
     if saved.observation.session != shadow.previous or saved.decision.next_open != session:
         raise PlanningRefused("SESSION_GAP", "Sentinel and the starting shadow book must end on the same close")
-    drawdown = saved.observation.shadow_nav / shadow.prior_peak - 1
-    if abs(drawdown - saved.observation.shadow_drawdown) > 1e-15:
+    try:
+        drawdown = sentinel_replay.research_drawdown(saved.observation.shadow_nav, shadow.prior_peak)
+    except ValueError as exc:
+        raise PlanningRefused("SENTINEL_PEAK_MISMATCH", "Invalid starting peak") from exc
+    recorded = saved.observation.shadow_drawdown
+    if abs(drawdown - recorded) > 1e-15 or any(
+            (drawdown <= limit) != (recorded <= limit) for limit in sentinel_replay.DRAWDOWN_LIMITS):
         raise PlanningRefused("SENTINEL_PEAK_MISMATCH", "The starting peak conflicts with the prior close")
 
 
