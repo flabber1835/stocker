@@ -9,9 +9,11 @@ import sys
 from time import sleep
 from uuid import UUID
 
+import psycopg
+
 from . import rc1_daily, rc1_rehearsal, rc1_universe
 from .alpaca_data import MARKET_ZONE
-from .planning import closing_calendar
+from .planning import PlanningRefused, closing_calendar
 
 
 RETRY = frozenset({
@@ -28,6 +30,7 @@ DIAGNOSTICS = RETRY | {
     "ALPACA_CLOSE_NOT_READY", "RC1_CLOCK_INVALID", "RC1_DAILY_INVALID",
     "RC1_ACTION_CAPTURE_INVALID", "RC1_PRICE_CAPTURE_INVALID", "RC1_CAPTURE_CHANGED",
     "RC1_ACTION_CAPTURE_MISSING", "RC1_PRICE_CAPTURE_MISSING",
+    "RC1_AUTO_REVIEW_REQUIRED", "RC1_ACTION_UNRESOLVED",
 }
 INTERVAL = timedelta(minutes=5)
 ATTEMPTS = 9
@@ -50,10 +53,43 @@ def _configured(env):
             and not env.get("STOCKER_PAPER_DSN") and not env.get("STOCKER_PAPER_COORDINATOR_DSN"))
 
 
-def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_only=False):
+class _InvalidClock(Exception):
+    pass
+
+
+def _checked_clock(clock):
+    previous = None
+
+    def read():
+        nonlocal previous
+        stamp = clock()
+        if stamp.utcoffset() is None or previous is not None and stamp < previous:
+            raise _InvalidClock()
+        previous = stamp
+        return stamp
+
+    return read
+
+
+def _review(env, now, clock):
+    from . import rc1_auto_review
+
+    try:
+        with psycopg.connect(env["STOCKER_PLANNING_DSN"], autocommit=True, connect_timeout=5) as db:
+            db.read_only = True
+            outcome = rc1_auto_review.publish(db, Path(env["STOCKER_RC1_DIRECTORY"]), now.date(),
+                                              UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), clock=clock)
+        return None if outcome in ("existing", "published") else "RC1_REVIEW_REQUIRED"
+    except PlanningRefused as error:
+        return error.reason if error.reason in DIAGNOSTICS else "RC1_REVIEW_REQUIRED"
+
+
+def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_only=False, review_mode="manual"):
     day = None
     attempt = 0
     job = "rc1-inventory" if inventory_only else "rc1-capture" if capture_only else "rc1-shadow"
+    if review_mode == "late":
+        job = "rc1-review"
 
     def event(status, reason=None):
         print(json.dumps(dict(job=job,
@@ -63,15 +99,20 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
         return int(status == "alert")
 
     try:
-        first = clock()
-        if first.utcoffset() is None:
-            return event("alert", "RC1_CLOCK_INVALID")
-        now = first.astimezone(MARKET_ZONE)
+        clock = _checked_clock(clock)
+        now = clock().astimezone(MARKET_ZONE)
         day = now.date()
         if not closing_calendar(day).is_session(day):
             return event("skipped")
-        if not _configured(env) or (capture_only and inventory_only):
+        if (not _configured(env) or review_mode not in ("manual", "automatic", "late")
+                or sum((capture_only, inventory_only, review_mode != "manual")) > 1):
             return event("alert", "RC1_SHADOW_CONFIGURATION_INVALID")
+        if review_mode == "late":
+            if now.time() < time(17, 40):
+                return event("skipped")
+            attempt = 1
+            reason = _review(env, now, clock)
+            return event("alert", reason) if reason else event("reviewed")
         start = datetime.combine(day, time(16, 16), MARKET_ZONE)
         deadline = datetime.combine(day, time(17), MARKET_ZONE)
         if inventory_only:
@@ -81,14 +122,13 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
         dsn = env["STOCKER_PLANNING_DSN"]
         while start <= now < deadline:
             attempt += 1
-            if capture_only and rc1_daily.receipt_path(root, day).exists():
+            # Both the reviewer and rehearsal verify a sealed receipt against
+            # the complete dated catalog. Never refresh its inventory online.
+            if (capture_only or review_mode == "automatic") and rc1_daily.receipt_path(root, day).exists():
                 sealed = True
             if not sealed:
                 inventory = rc1_universe.refresh_summary(dsn, day)
-                after = clock()
-                if after.utcoffset() is None or after < now:
-                    return event("alert", "RC1_CLOCK_INVALID")
-                now = after.astimezone(MARKET_ZONE)
+                now = clock().astimezone(MARKET_ZONE)
                 if now >= deadline:
                     return event("alert", "RC1_OUTSIDE_WINDOW")
                 sealed = inventory.get("status") == "classified" and inventory.get("session") == day.isoformat()
@@ -102,7 +142,14 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
                 if capture_only:
                     result = rc1_daily.run(dsn, root, day, now, clock=clock)
                 else:
-                    result = rc1_rehearsal.evening(dsn, env, now=now)
+                    reason = None
+                    if review_mode == "automatic":
+                        reason = _review(env, now, clock)
+                        now = clock().astimezone(MARKET_ZONE)
+                        if now >= deadline:
+                            return event("alert", "RC1_OUTSIDE_WINDOW")
+                    result = (dict(status="blocked", reason=reason, session=str(day)) if reason
+                              else rc1_rehearsal.evening(dsn, env, now=now))
             if result.get("session") != day.isoformat():
                 return event("alert", "RC1_SESSION_MISMATCH")
             success = "captured" if capture_only else "projected"
@@ -114,17 +161,17 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
             if attempt >= ATTEMPTS:
                 return event("alert", reason)
             later = clock()
-            if later.utcoffset() is None or later < now:
-                return event("alert", "RC1_CLOCK_INVALID")
             if later + INTERVAL >= deadline:
                 return event("alert", reason)
             event("waiting", reason)
             wait(INTERVAL.total_seconds())
             wake = clock()
-            if wake.utcoffset() is None or wake < later + INTERVAL:
+            if wake < later + INTERVAL:
                 return event("alert", "RC1_CLOCK_INVALID")
             now = wake.astimezone(MARKET_ZONE)
         return event("alert", "RC1_OUTSIDE_WINDOW")
+    except _InvalidClock:
+        return event("alert", "RC1_CLOCK_INVALID")
     except Exception:
         # Provider responses, connection exceptions and validation errors can contain secrets.
         return event("alert", "RC1_JOB_FAILED")

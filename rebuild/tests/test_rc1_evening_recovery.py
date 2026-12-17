@@ -36,12 +36,13 @@ def test_order_and_boundaries_of_extra_wakes():
     assert "12:15:00 America/New_York" in timer and "Persistent=true" in timer
     service = (units / "stocker-rc1-repair.service").read_text()
     assert "recovery.py pending @SHA@ @STATE@ @PIN@" in service
-    assert "shadow_host.py repair @SHA@ @STATE@ @PIN@" in service
+    repair = service.index("shadow_host.py repair @SHA@ @STATE@ @PIN@")
+    review = service.index("shadow_host.py review @SHA@ @STATE@ @PIN@")
     assert "TimeoutStartSec=25min" in service and "market.env" not in service
     follow = "stocker-rc1-replay.service stocker-rc1-backup.service"
     assert f"Before={follow}" in service
     assert f"OnFailure=stocker-rc1-alert.service {follow}" in service
-    assert f"ExecStartPost=/usr/bin/systemctl --user --no-block start {follow}" in service
+    assert repair < review < service.index(f"ExecStartPost=/usr/bin/systemctl --user --no-block start {follow}")
     for job in ("replay", "backup"):
         isolated = (units / f"stocker-rc1-{job}.service").read_text()
         assert "RestrictAddressFamilies=AF_UNIX" in isolated

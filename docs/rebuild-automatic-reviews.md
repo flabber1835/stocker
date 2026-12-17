@@ -67,3 +67,25 @@ leader exceptions. Keep unfinished openings pinned to their original
 directory. A changed review or an exceptional settlement requires manual
 review. Reject a raw versus split-adjusted price difference on either date
 for any name under review, even when both dividend queries are quiet.
+
+## Scheduling and recovery
+
+The staged `shadow_host.py run` supervisor requests an automatic review
+before attempting the simulated evening. The standalone rehearsal and
+direct supervisor retain their manual default. No timer is installed or
+enabled by staging. A valid review can already exist. Otherwise wait for
+the independent collection that starts at 16:17 New York time. Use the
+existing nine attempts at five-minute intervals for a missing receipt or
+transient provider failure. Once the daily receipt exists, validate the
+frozen inventory without another online inventory refresh. Check the
+clock throughout the review and again before starting the simulation.
+Reject a reversal between any two readings, including across the return
+from a provider lookup. The scheduled evening cannot start at or after 17:00.
+
+After a successful scheduled repair, a separate `shadow_host.py review`
+step can supply today's missing review once, from 17:40 New York time
+through the end of that day. A morning, weekend or holiday wake skips
+this step. It never acquires missing batches, backdates a review, retries
+the opening or advances the book. The repair command itself still performs
+collection only. Replay and backup run in their original isolated services
+afterward, including on failure. A remaining gap requires attention.

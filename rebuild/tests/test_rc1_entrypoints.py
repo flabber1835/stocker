@@ -65,7 +65,7 @@ def launcher(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("command, options", [
     ("inventory", {"inventory_only": True}), ("capture", {"capture_only": True}),
-    ("run", {}), ("repair", None),
+    ("run", {"review_mode": "automatic"}), ("review", {"review_mode": "late"}), ("repair", None),
 ])
 def test_jobs_forward_only_scoped_settings_and_exit_status(launcher, tmp_path, command, options):
     launch, calls, shadow, fake = launcher
