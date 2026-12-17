@@ -41,7 +41,8 @@ def _inputs(db, day, account, cash, row):
         raise _invalid()
     plan = v3_cycle.approved(db, day, *prior[:2])
     events = v3_posting.require_prepared(db, prior[0], plan)
-    market, signals = panel.closing_inputs(plan["action_tickers"], events, terminal=prior[2])
+    symbols = rc1_collect.current_symbols(plan, v3_posting._saved(db, prior[0])[2])
+    market, signals = panel.closing_inputs(symbols, events, terminal=prior[2])
     inputs = v3_cycle.Continuation(source="historical", action_account=account, prior_request_id=prior[0],
                                    prior_digest=prior[1], market=market.model_copy(update={"events": events}),
                                    signals=signals)

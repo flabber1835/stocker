@@ -92,6 +92,16 @@ def _invalid():
     return PlanningRefused("RC1_COLLECTION_CONFLICT", "Verify the saved RC1 collection and preceding close")
 
 
+def current_symbols(plan, opening):
+    tickers = plan["action_tickers"].copy()
+    for rename in opening.get("renames", ()):
+        sid = rename["security_id"]
+        if tickers.get(sid) != rename["previous"]:
+            raise _invalid()
+        tickers[sid] = opening["listings"][sid]["ticker"]
+    return tickers
+
+
 def latest(db):
     return db.execute("""
         SELECT session, initial, evidence, digest, payload FROM stocker_rebuild.rc1_panel
@@ -278,7 +288,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
                                    opening=opening, leaders=leaders)
         if previous:
             events = v3_posting.require_prepared(db, prior, plan)
-            _, signals = panel.closing_inputs(plan["action_tickers"], events, terminal=terminal)
+            _, signals = panel.closing_inputs(current_symbols(plan, opening), events, terminal=terminal)
             if not required.keys() <= signals.prices.keys():
                 raise _invalid()
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
