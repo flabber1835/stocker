@@ -2,6 +2,7 @@
 
 from codecs import getincrementaldecoder
 from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 import json
 from struct import unpack
@@ -131,6 +132,9 @@ def _paper_result(old, new):
         prior = Decimal(before["filled_shares"])
         current = Decimal(after.get("filled_shares", "0"))
         require(current >= prior and (current > prior or before["fill_price"] == after["fill_price"]))
+        if current > prior:
+            require(Fraction(current) * Fraction(Decimal(after["fill_price"]))
+                    > Fraction(prior) * Fraction(Decimal(before["fill_price"])))
 
 
 def _journal(name, previous, saved, candidate, current, immutable, mutable):
