@@ -36,7 +36,8 @@ def pending(db, *, resume=None):
         SELECT a.target_session FROM {coord.APPROVALS} a
         JOIN {postgres.TABLE} p ON p.request_id=a.plan_request_id
         WHERE p.result->>'status'='rc1_supervised' AND a.approval_id IS DISTINCT FROM %s
-          AND (EXISTS (SELECT FROM {coord.CLAIMS} c WHERE (a.rc1_review->'unattempted') ? c.client_order_id)
+          AND (a.rc1_cash_digest IS DISTINCT FROM a.rc1_review->'cash_proof'->>'digest'
+            OR EXISTS (SELECT FROM {coord.CLAIMS} c WHERE (a.rc1_review->'unattempted') ? c.client_order_id)
             OR EXISTS (SELECT FROM {execution.INTENTS} i WHERE (a.rc1_review->'unattempted') ? i.client_order_id)
             OR (a.rc1_review->>'unsent' IS NOT NULL AND NOT EXISTS (
                 SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id

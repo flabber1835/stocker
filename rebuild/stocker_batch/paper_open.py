@@ -201,7 +201,7 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         if details is None:
             return {**day, "status": "blocked", "reason": "RC1_PREVIEW_MISMATCH"}
         if selected.saved.get("status") == "rc1_supervised" and coordinator.execute(f"""
-            SELECT FROM {coordination.APPROVALS} WHERE approval_id=%s AND rc1_review IS NULL
+            SELECT FROM {coordination.APPROVALS} WHERE approval_id=%s AND rc1_review IS NULL AND rc1_cash_digest IS NULL
         """, (approval_id,)).fetchone() is None:
             return {**day, "status": "blocked", "reason": "RC1_OPENING_CLOSED"}
     count = len(exits) + len(buys)

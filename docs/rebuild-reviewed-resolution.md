@@ -102,6 +102,39 @@ tax debits (DIVFT or DIVNRA). Require a distinct activity for every link
 and exact amounts, dates, symbols and reviewed entitlements. Fees, prior
 session reversals and any other unexplained posting keep the hold.
 Match all fills and positions separately, using only starting cash and
-confirmed trades to fund purchases. Remove the net effect of matched
-trades from closing cash before checking the reviewed cash movements.
+confirmed trades to fund purchases. Verify the trades first, then apply reviewed cash movements to the
+proven post-trade balance and compare with actual closing cash.
 This review grants no buying power and cannot authorize opening or resumption.
+
+### Repeated manual reviews
+
+A manual review must remember which gross payments and tax deductions
+were accepted for that account on earlier dates. Save the reviewed cash
+links, including an empty list for a day with no cash movements, in the
+same transaction as the approval review. Retain a digest of each private
+reference in place of its text. Bind the evidence to the account, date,
+approval and both original digests. Never copy statement files into the
+journal.
+
+For a new cash review, check those records before saving and again under
+the account lock in the saving transaction. Keep each activity ID unique
+and allow one gross payment and one tax deduction per unchanged claim
+across dates. A later tax debit may match a previously reviewed gross
+payment. Continue to reject reversals in manual resolution. A missing,
+conflicting, out-of-order or damaged prior manual review keeps a new cash
+review on hold. Earlier digest-only reviews cannot prove that their cash
+history was empty. They require separate review before accepting further
+cash movements. Fill-only resolution remains available without cash links.
+
+The original approved opening balance remains the starting cash each
+day. Prior payments provide evidence only and never add to that balance.
+This rule concerns manual statement resolution in the isolated journal.
+It does not post cash or authorize any order.
+
+Store a separate nullable rc1_cash_digest on the approval. A new manual
+review writes this digest together with its evidence. Losing the review
+cannot make the approval look like an automatically verified opening.
+Automatic verification and execution require both review fields to be
+empty. The additive column is created during journal initialization.
+Empty historical simulator journals remain eligible for local backup
+under either prior schema. Never migrate or bind a running account here.

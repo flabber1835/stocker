@@ -56,9 +56,46 @@ def _statement(fields, account):
     return statement
 
 
+def _cash_digest(account, day, key, entries, statement_digest, activities_digest):
+    data = dict(account=str(account), day=str(day), approval=key, links=entries,
+                statement=statement_digest, activities=activities_digest)
+    return sha256(postgres.canonical_json(data)).hexdigest()
+
+
+def _cash_proof(account, day, key, links, statement_digest, activities_digest):
+    entries = [dict(link.model_dump(mode="json"), reference=sha256(link.reference.encode()).hexdigest())
+               for link in links]
+    return dict(links=entries, digest=_cash_digest(account, day, key, entries, statement_digest, activities_digest))
+
+
+def _cash_history(db, account, day):
+    """Recover only reviewed components. Never carry their cash forward again."""
+    history = []
+    for session, key, review, verified, digest in db.execute(f"""
+        SELECT target_session, approval_id, rc1_review, rc1_verified_at, rc1_cash_digest
+        FROM {coord.APPROVALS} WHERE account_id=%s AND (rc1_review IS NOT NULL OR rc1_cash_digest IS NOT NULL)
+        ORDER BY target_session
+    """, (account,)):
+        _require(verified and session < day and review and digest)
+        proof = review["cash_proof"]
+        entries = proof["links"]
+        _require(isinstance(entries, list) and digest == proof["digest"] == _cash_digest(
+            account, session, key, entries, review["statement"], review["activities"]))
+        for entry in entries:
+            link = v3_statement.Link.model_validate(entry)
+            _require(link.claim.account == account and link.claim.payable <= session and link.reverses is None)
+            history.append(link)
+    return tuple(history)
+
+
 def _proof(db, selected, key, statement, observed):
     unsent = _unsent(db, selected, key, statement)
-    count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent, cash_links=statement.cash_links)
+    history = ()
+    if statement.cash_links:
+        _require(all(link.reverses is None for link in statement.cash_links))
+        history = _cash_history(db, observed.account, observed.session)
+    count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent,
+                                   cash_links=statement.cash_links, reviewed_cash=history)
     sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
     if not sequence:
         rc1_reconcile._receipts(db, db, selected, key, observed)
@@ -108,11 +145,13 @@ def resolve(db, client, day, digest, fields):
             review = dict(statement=sha256(postgres.canonical_json(fields)).hexdigest(),
                           activities=sha256(postgres.canonical_json(rows)).hexdigest(),
                           unsent=unsent, unattempted=excluded)
+            review["cash_proof"] = _cash_proof(client.account_id, day, key, statement.cash_links,
+                                               review["statement"], review["activities"])
             changed = db.execute(f"""
-                UPDATE {coord.APPROVALS} SET rc1_review=%s, rc1_verified_at=clock_timestamp()
+                UPDATE {coord.APPROVALS} SET rc1_review=%s, rc1_cash_digest=%s, rc1_verified_at=clock_timestamp()
                 WHERE approval_id=%s AND account_id=%s AND target_session=%s
-                  AND rc1_verified_at IS NULL AND rc1_review IS NULL
-            """, (Jsonb(review), key, client.account_id, day))
+                  AND rc1_verified_at IS NULL AND rc1_review IS NULL AND rc1_cash_digest IS NULL
+            """, (Jsonb(review), review["cash_proof"]["digest"], key, client.account_id, day))
             _require(changed.rowcount == 1)
         return dict(status="resolved" if unsent or excluded else "verified", filled=count)
     except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):

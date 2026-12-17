@@ -27,6 +27,7 @@ def dedicated(connection) -> bool:
         ) OR EXISTS (
             SELECT FROM {APPROVALS} a WHERE to_jsonb(a)->>'rc1_verified_at' IS NOT NULL
                                        OR to_jsonb(a)->>'rc1_review' IS NOT NULL
+                                       OR to_jsonb(a)->>'rc1_cash_digest' IS NOT NULL
         )
     """, (APPROVALS, _RESERVATION)).fetchone()[0]
 
@@ -75,7 +76,8 @@ def initialize(connection) -> None:
     """)
     connection.execute(f"""
         ALTER TABLE {APPROVALS} ADD COLUMN IF NOT EXISTS rc1_verified_at timestamptz,
-            ADD COLUMN IF NOT EXISTS rc1_review jsonb
+            ADD COLUMN IF NOT EXISTS rc1_review jsonb,
+            ADD COLUMN IF NOT EXISTS rc1_cash_digest text
     """)
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {CLAIMS} (
