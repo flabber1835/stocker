@@ -58,6 +58,15 @@ def _credit(connection, account, session, posting):
             or connection.execute("SELECT 1 FROM stocker_sim.claims WHERE activity_id=%s",
                                   (posting.activity_id,)).fetchone()):
         raise _invalid()
+    # A damaged mutable claim cannot undo a previously recorded payment.
+    # The offline lock serializes writers. Identical prepared retries have
+    # already returned their original evidence before reaching this point.
+    if connection.execute("""
+        SELECT 1 FROM stocker_sim.opening_actions a
+        CROSS JOIN LATERAL jsonb_array_elements(a.evidence->'postings') AS p(item)
+        WHERE (p.item->>'action_id')::uuid=%s::uuid OR p.item->>'activity_id'=%s LIMIT 1
+    """, (posting.action_id, posting.activity_id)).fetchone():
+        raise _invalid()
     updated = connection.execute("""
         UPDATE stocker_sim.claims SET activity_id=%s
         FROM (VALUES (%s::numeric)) AS credit(paid)

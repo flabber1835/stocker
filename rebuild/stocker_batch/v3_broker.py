@@ -92,6 +92,7 @@ def compare(snapshot: Snapshot, account: UUID, session: date, cash: Decimal,
             holdings: dict[str, Decimal], listings: dict[str, Listing], activities: dict[str, str]):
     """Expected balances include only independently explained changes."""
     _check(snapshot.account == account and snapshot.session == session)
+    require_long_positions(snapshot.positions)
     expected = {}
     for sid, quantity in holdings.items():
         item = listings.get(sid)

@@ -107,6 +107,25 @@ def test_claim_uses_account_shares_requires_exact_posting_and_survives_restart(c
     with pytest.raises(PlanningRefused):
         c.stage(feed(), (receipt.model_copy(update={"session": c.day, "activity_id": "another"}),))
     assert c.cash() == D("14.25")
+    # A lost paid marker must not let a later submission repeat the same
+    # action even with a new activity ID and a plausible running balance.
+    c.db.execute("UPDATE stocker_sim.claims SET activity_id=NULL")
+    repeated = receipt.model_copy(update={"session": c.day, "activity_id": "another", "balance": D("28.50")})
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(), (repeated,))
+    assert c.cash() == D("14.25")
+    assert not c.db.execute("SELECT 1 FROM stocker_sim.opening_actions WHERE session=%s", (c.day,)).fetchone()
+
+    # Another real entitlement still needs a distinct payment identity.
+    other = UUID(int=987)
+    next_dividend = dict(data, id=str(other), ex_date=str(c.day), process_date=str(c.day), payable_date=str(c.day))
+    another = repeated.model_copy(update={"action_id": other})
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(cash_dividends=[next_dividend]), (another.model_copy(update={"activity_id": "one"}),))
+    assert c.cash() == D("14.25")
+    c.db.execute("UPDATE stocker_sim.claims SET activity_id='one'")
+    c.stage(feed(cash_dividends=[next_dividend]), (another,))
+    assert c.cash() == D("28.50")
 
 
 def test_directory_must_cover_plan_without_ticker_substitution(cycle):
