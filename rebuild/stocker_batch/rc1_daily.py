@@ -132,7 +132,8 @@ def _verify_receipt(db, root, day, data, expected, *, now=None):
 def restore_receipt(db, root, day, data, pin, now):
     """Validate a retained receipt against the running installation before linking it."""
     path = receipt_path(root, day)
-    if not pin or len(data) > 1024:
+    # A retained observation may precede the opening. Only then is there no pin.
+    if pin == b"" or len(data) > 1024:
         raise _invalid()
     _verify_receipt(db, root, day, data, pin, now=now)
     try:

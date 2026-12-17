@@ -82,11 +82,16 @@ between raw and split-adjusted prices. Preserve real gaps as in daily
 collection and keep all original opening, leader, event and publication
 checks. Never reprice a published decision.
 
-Before completing a missing published receipt, check retained local
+Before completing any missing receipt, including today's capture awaiting
+review or an interrupted opening, check retained local
 [backups](rebuild-local-backups.md) once under the nonblocking backup lock.
 Verify the generations as for retention, including identity and chronology.
 All copies of that receipt must agree. Recheck those exact bytes against
-the current dated inventory, original market files and rehearsal digest.
+the current dated inventory, original market files and any prepared or
+published rehearsal digest. A retained receipt can predate preparation.
+Do not refresh a directory or download market data to restore it. If
+there is no backup store or no retained copy, the ordinary same-day
+collection still runs first. A busy or unverifiable store requires retry.
 Restore only the missing receipt using no-replace publication. Preserve
 its original completion time. An invalid generation or conflicting copy
 blocks recovery. This check cannot restore other files, rotate a backup

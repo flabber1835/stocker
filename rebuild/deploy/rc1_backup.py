@@ -61,8 +61,11 @@ def _recheck(state, manifest):
         rc1_rehearsal.lock_rehearsal(db)
         rc1_restart.verify_backup(db, UUID(manifest.database.account), session, manifest.due)
         require(_observed(dsn, session) == manifest.publication)
+        published = rc1_restart.verify_published_receipts(db, root)
         for path in sorted((root / "daily").glob("*.json")):
-            rc1_daily.verify_day(db, root, date.fromisoformat(path.stem))
+            day = date.fromisoformat(path.stem)
+            if day not in published:
+                rc1_daily.verify_day(db, root, day)
 
 
 def _restore(binaries, source, revision, expected, destination):
@@ -235,7 +238,7 @@ def _prepare(binaries, state, revision, due, work, dsn):
         _space(state.parent, 2 * size + evidence)
         account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
         # Verify first so the report's blocked response cannot mask a journal conflict.
-        rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
+        pins = rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
         publication = _observed(dsn, session)
         snapshot = database.export(binaries, state, work / "database",
                                    check_space=lambda needed: _space(work, needed + evidence))
@@ -243,8 +246,9 @@ def _prepare(binaries, state, revision, due, work, dsn):
         files.copy_inputs(root, work / "captures", inventory)
         require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
         _preserve_reviews(db, root, work, account, session, inventory)
-    return files.Manifest(revision=revision, due=due, database=database.Snapshot.model_validate(snapshot),
-                          publication=publication, captures=inventory)
+    manifest = files.Manifest(revision=revision, due=due, database=database.Snapshot.model_validate(snapshot),
+                              publication=publication, captures=inventory)
+    return manifest, [str(day) for day in pins if f"daily/{day}.json" not in inventory]
 
 
 def backup(binaries: Path, state: Path, revision: str, due: date):
@@ -257,7 +261,7 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
     with _exclusive(state) as folder:
         work = Path(tempfile.mkdtemp(dir=folder, prefix=".pending-"))
         try:
-            manifest = _prepare(binaries, state, revision, due, work, dsn)
+            manifest, missing = _prepare(binaries, state, revision, due, work, dsn)
             digest = files.seal(work, manifest)
             complete = folder / f"{due}-{digest}"
             if os.path.lexists(complete):
@@ -267,7 +271,10 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
                 _space(state.parent, 3 * sum(f.stat().st_size for f in work.rglob("*") if f.is_file()))
                 require(_drill(binaries, work, revision, digest, state.parent) == manifest)
                 _prune(folder, manifest, staged=work)
-            return manifest.result()
+            report = manifest.result()
+            if missing:
+                report["missing_receipts"] = missing
+            return report
         finally:
             if work.exists() and work.resolve() == work:
                 shutil.rmtree(work)
