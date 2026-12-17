@@ -1,0 +1,132 @@
+"""Stage a separate, normally absent opening timer or run one authorized continuation."""
+
+import argparse
+from datetime import date
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+from uuid import UUID
+
+RELEASE = Path(__file__).resolve().parents[2]
+if __name__ == "__main__":
+    os.umask(0o077)
+    os.environ.clear()
+    sys.path.insert(0, str(RELEASE / "rebuild"))
+
+from deploy import shadow_host
+from deploy.shadow_host import require
+from stocker_batch import paper_morning, paper_orders, postgres, rc1_auto_open, rc1_manual, rc1_paper_inputs
+from stocker_batch.alpaca_paper import PaperReadBlocked
+from stocker_batch.planning import PlanningRefused, closing_calendar
+
+
+def stage(release, state, revision, destination):
+    _, pin = shadow_host.inspect(release, state, revision)
+    destination.mkdir(mode=0o700, exist_ok=False)
+    for suffix in ("service", "timer"):
+        name = "stocker-rc1-opening." + suffix
+        text = (release / "rebuild/deploy/rc1-shadow" / name).read_text()
+        for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
+                           ("@SHA@", revision), ("@PIN@", pin)):
+            text = text.replace(key, value)
+        (destination / name).write_text(text)
+
+
+def _policy(state, revision, pin, shadow):
+    path = state / "paper-automation.json"
+    shadow_host.private(state, stat.S_IFDIR | 0o700)
+    fd = os.open(path, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as src:
+        info = os.fstat(fd)
+        require(info.st_uid == os.getuid() and info.st_mode == stat.S_IFREG | 0o600
+                and info.st_nlink == 1 and 0 < info.st_size <= 2048)
+        raw = src.read(2049)
+        require(len(raw) == info.st_size and os.path.samestat(path.lstat(), info))
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=postgres.unique_keys)
+    paper, owner, bill = (UUID(data[key]) for key in ("paper", "shadow", "bill"))
+    start, end = (date.fromisoformat(data[key]) for key in ("first", "last"))
+    require(data == dict(mode="RC1_PAPER_CONTINUATION_V1", revision=revision, pin=pin,
+                         paper=str(paper), shadow=str(owner), bill=str(bill), first=str(start), last=str(end)))
+    require(str(owner) == shadow["STOCKER_RC1_SHADOW_ACCOUNT"] and start <= end
+            and all(x.int for x in (owner, paper, bill)) and len({owner, paper, bill}) == 3)
+    return rc1_auto_open.Mandate(paper, owner, bill, start, end)
+
+
+def _settings(state, mandate):
+    journal = f"postgresql://rc1_paper@/paper?host={state}/socket"
+    require(shadow_host.settings(state / "paper.env") == dict(
+        STOCKER_PAPER_DSN=journal, STOCKER_PAPER_COORDINATOR_DSN=journal))
+    market = shadow_host.settings(state / "market.env")
+    require(market.keys() == shadow_host.BINDINGS and market["STOCKER_ALPACA_PAPER_ACCOUNT_ID"] == str(mandate.paper))
+    return journal, market
+
+
+def run(release, state, revision, pin):
+    started = False
+    try:
+        shadow, actual = shadow_host.inspect(release, state, revision)
+        require(pin == actual)
+        today = paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date()
+        if not closing_calendar(today).is_session(today):
+            return dict(status="holiday")
+        mandate = _policy(state, revision, pin, shadow)
+        rc1_auto_open.window(mandate)
+        journal, bindings = _settings(state, mandate)
+
+        def authorize(db):
+            try:
+                require(db.info.host == str(state / "socket") and 160000 <= db.info.server_version < 170000)
+                require(db.execute("""
+                    SELECT current_database(), current_user, current_setting('listen_addresses'),
+                           inet_server_addr() IS NULL, current_setting('transaction_read_only'),
+                           current_setting('fsync'), current_setting('full_page_writes'),
+                           has_table_privilege('stocker_rebuild.paper_plan_approvals','UPDATE')
+                """).fetchone() == ("paper", "rc1_paper", "", True, "off", "on", "on", True))
+                require(shadow_host.settings(state / "shadow.env") == shadow)
+                require(_settings(state, mandate) == (journal, bindings))
+                return _policy(state, revision, pin, shadow)
+            except Exception:
+                raise PaperReadBlocked("RC1_AUTOMATION_HELD") from None
+
+        os.environ.clear()
+        os.environ.update(bindings)
+        try:
+            started = True
+            result = paper_orders.run_paper_session(
+                journal, rc1_auto_open.opening, shadow["STOCKER_PLANNING_DSN"], mandate, authorize,
+                rc1_paper_inputs.build, supervised=True)
+            return dict(status="existing") if result.get("status") == "existing" else rc1_manual._report(result)
+        finally:
+            os.environ.clear()
+    except (PlanningRefused, PaperReadBlocked) as exc:
+        reason = exc.reason if isinstance(exc, PlanningRefused) else str(exc)
+        return rc1_manual._report(dict(status="blocked", reason=reason))
+    except (Exception, KeyboardInterrupt):
+        if started:
+            return dict(status="unknown", reason="RC1_REVIEW_REQUIRED")
+        return dict(status="blocked", reason="RC1_AUTOMATION_HELD")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("stage", "run"))
+    parser.add_argument("revision")
+    parser.add_argument("state", type=Path)
+    parser.add_argument("argument", help="new staging directory or pinned settings digest")
+    args = parser.parse_args(argv)
+    if args.command == "stage":
+        stage(RELEASE, args.state, args.revision, Path(args.argument))
+        return 0
+    result = run(RELEASE, args.state, args.revision, args.argument)
+    print(json.dumps(result, sort_keys=True))
+    return int(result["status"] not in ("verified", "existing", "holiday"))
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception:
+        print("RC1 opening requires review.", file=sys.stderr)
+        raise SystemExit(1) from None
