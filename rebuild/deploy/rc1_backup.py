@@ -40,12 +40,17 @@ def _review_issue(db, root, session, inventory):
         return None
     account, digest, leaders, confirmation, evidence = row
     seal = rc1_daily.automatic_digest(evidence.get("distributions", {}).get("reference"))
+    present = f"reviews/{session}.json" in inventory
     if seal is None:  # Manual rehearsals can use reviews outside the daily collection.
+        if present:
+            dated, _ = rc1_rehearsal.read_review(root / "reviews" / f"{session}.json")
+            if rc1_daily.automatic_digest(dated.reference) is not None:
+                raise ReviewConflict()
         return None
     receipt = inventory.get(f"daily/{session}.json")
     if receipt is None or receipt.sha256 != seal.hex():
         raise ReviewConflict()
-    if f"reviews/{session}.json" not in inventory:
+    if not present:
         return "RC1_PUBLISHED_REVIEW_MISSING"
     review, settlement = rc1_restart._review(root, session)
     if not rc1_restart.matches_ordinary_review(review, settlement, account, digest, evidence):
