@@ -52,7 +52,9 @@ def _invalid():
     return PlanningRefused("RC1_ACTION_MISMATCH", "Confirm the prepared actions and posted cash")
 
 
-def _credit(connection, account, session, posting):
+def _credit(connection, account, session, posting, items=()):
+    from . import rc1_integrity
+
     if (posting.session != session or str(posting.account) != account or not posting.activity_id.strip()
             or posting.activity_id != posting.activity_id.strip()
             or connection.execute("SELECT 1 FROM stocker_sim.claims WHERE activity_id=%s",
@@ -67,12 +69,16 @@ def _credit(connection, account, session, posting):
         WHERE (p.item->>'action_id')::uuid=%s::uuid OR p.item->>'activity_id'=%s LIMIT 1
     """, (posting.action_id, posting.activity_id)).fetchone():
         raise _invalid()
+    # Same-day dividends can pay before this opening's evidence is inserted.
+    fresh = any(item.provider_id == posting.action_id and isinstance(item.event, Dividend)
+                and item.event.security_id == posting.security_id for item in items)
+    can_round = fresh or rc1_integrity.roundable_dividend(connection, account, posting)
     updated = connection.execute("""
         UPDATE stocker_sim.claims SET activity_id=%s
         FROM (VALUES (%s::numeric)) AS credit(paid)
         WHERE action_id=%s AND security_id=%s AND payable<=%s AND activity_id IS NULL
-        AND (amount=paid OR (ordinary_dividend AND paid=round(amount, 2) AND abs(amount-paid)<0.005))
-    """, (posting.activity_id, posting.amount, posting.action_id, posting.security_id, session))
+        AND (amount=paid OR (ordinary_dividend AND %s AND paid=round(amount, 2) AND abs(amount-paid)<0.005))
+    """, (posting.activity_id, posting.amount, posting.action_id, posting.security_id, session, can_round))
     if updated.rowcount != 1 or connection.execute("""
         UPDATE stocker_sim.cash SET balance=%s WHERE account AND balance + %s = %s
     """, (posting.balance, posting.amount, posting.balance)).rowcount != 1:
@@ -300,7 +306,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
         if remaining:
             raise _invalid()
         for posting in postings:
-            _credit(connection, account, session, posting)
+            _credit(connection, account, session, posting, items)
         events = tuple(i.event for i in items if i.event.security_id != BILL)
         records = [e.model_dump(mode="json") for e in events]
         request["events"] = records

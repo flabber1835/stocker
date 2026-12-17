@@ -171,6 +171,40 @@ def test_dividend_rounds_once_on_the_account_total_and_pins_actual_cash(cycle, g
         c.stage(feed(), (receipt.model_copy(update=dict(amount=D(gross), balance=D(gross))),))
 
 
+def test_changed_flag_cannot_enable_rounding_without_typed_opening_evidence(cycle):
+    c = cycle
+    sid, item = next(iter(c.directory().items()))
+    row = dict(CASH, symbol=sid, cusip=item.cusip, ex_date=str(c.day), rate=D(".1001"),
+               payable_date="2026-07-23", process_date="2026-07-23")
+    events = c.stage(feed(cash_dividends=[row]))
+    c.db.execute("""UPDATE stocker_sim.opening_actions
+                    SET evidence=evidence #- '{terms,0,acquisition}' WHERE session=%s""", (c.day,))
+    c.db.execute("UPDATE stocker_sim.claims SET ordinary_dividend=false")
+    assert c.open()["status"] == "no_trade"
+    c.advance(events)
+    c.db.execute("UPDATE stocker_sim.claims SET ordinary_dividend=true")
+    receipt = v3_posting.Posting(status="posted", account=ACCOUNT, action_id=ID, activity_id="div",
+                                 security_id=sid, session=str(c.day), amount="2.50", balance="2.50")
+    with pytest.raises(PlanningRefused):
+        c.stage(feed(), (receipt,))
+    assert c.cash() == 0
+    assert c.db.execute("SELECT activity_id FROM stocker_sim.claims").fetchall() == [(None,)]
+    exact = D("2.5025")
+    c.stage(feed(), (receipt.model_copy(update=dict(amount=exact, balance=exact)),))
+    assert c.cash() == exact
+
+
+def test_new_ordinary_dividend_can_round_on_its_ex_date(cycle):
+    c = cycle
+    sid, item = next(iter(c.directory().items()))
+    row = dict(CASH, symbol=sid, cusip=item.cusip, ex_date=str(c.day), rate=D(".1001"),
+               payable_date=str(c.day), process_date=str(c.day))
+    receipt = v3_posting.Posting(status="posted", account=ACCOUNT, action_id=ID, activity_id="div",
+                                 security_id=sid, session=str(c.day), amount="2.50", balance="2.50")
+    c.stage(feed(cash_dividends=[row]), (receipt,))
+    assert c.cash() == D("2.50")
+
+
 def test_half_cent_tie_has_no_unique_rounded_payment(cycle):
     c = cycle
     sid, item = next(iter(c.directory().items()))

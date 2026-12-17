@@ -24,12 +24,43 @@ class _Term(Contract):
     payable: Session | None
     acquisition: str | None = None
 
+    @property
+    def ordinary_dividend(self) -> bool | None:
+        """A missing field spans both sides of the claim-flag migration."""
+        if not isinstance(self.event, Dividend):
+            return False
+        if "acquisition" not in self.model_fields_set:
+            return None
+        return self.acquisition is None
+
+
+def roundable_dividend(connection, account, posting):
+    """Check a later credit against the registered opening's frozen terms."""
+    row = connection.execute("""
+        SELECT c.payable, a.evidence->'terms'
+        FROM stocker_sim.claims c JOIN stocker_sim.action_ids i USING (action_id)
+        JOIN stocker_sim.opening_actions a USING (plan_request_id)
+        WHERE c.action_id=%s AND c.amount<>%s AND a.evidence->>'account'=%s
+    """, (posting.action_id, posting.amount, account)).fetchone()
+    if not row:
+        return False
+    try:
+        terms = [_Term.model_validate(raw) for raw in row[1]]
+    except (TypeError, ValueError):
+        return False
+    matches = [term for term in terms if term.action == posting.action_id]
+    if len(matches) != 1:
+        return False
+    term = matches[0]
+    return (term.ordinary_dividend is True and term.event.source == str(posting.action_id)
+            and term.event.security_id == posting.security_id and term.payable == row[0])
+
 
 class _Claim(NamedTuple):
     security: str
     amount: Decimal
     payable: date
-    ordinary: bool
+    ordinary: bool | None
     activity: str | None = None
 
 
@@ -40,8 +71,6 @@ class _Claims:
         self.registered = dict(db.execute("SELECT action_id, plan_request_id FROM stocker_sim.action_ids"))
         self.expected: dict[UUID, _Claim] = {}
         self.paid: set[str] = set()
-        self.exact_only = {row[0] for row in db.execute(
-            "SELECT action_id FROM stocker_sim.claims WHERE NOT ordinary_dividend")}
 
     def opening(self, day, key, evidence, events, positions, *, scheduled):
         for rename in evidence.get("renames", []):
@@ -79,11 +108,7 @@ class _Claims:
                 _, residual = v3_posting._consideration(event, Fraction(shares))
                 amount += residual
             if amount:
-                # Old untyped claims predate the acquisition field. They may
-                # settle at the exact gross amount only, never a rounded cent.
-                if term.action in self.exact_only and "acquisition" not in term.model_fields_set:
-                    ordinary = False
-                self.expected[term.action] = _Claim(event.security_id, amount, term.payable, ordinary)
+                self.expected[term.action] = _Claim(event.security_id, amount, term.payable, term.ordinary_dividend)
 
     def settle(self, posting):
         claim = self.expected.get(posting.action_id)
@@ -94,7 +119,7 @@ class _Claims:
             raise _invalid()
         # As in _credit, permit a unique nearest cent only on an ordinary dividend.
         if posting.amount != claim.amount and not (
-            claim.ordinary and posting.amount == round(claim.amount, 2)
+            claim.ordinary is True and posting.amount == round(claim.amount, 2)
             and abs(posting.amount - claim.amount) < Decimal("0.005")
         ):
             raise _invalid()
@@ -105,7 +130,12 @@ class _Claims:
         rows = db.execute("""
             SELECT action_id, security_id, amount, payable, ordinary_dividend, activity_id FROM stocker_sim.claims
         """)
-        if self.registered or self.expected != {key: _Claim(*values) for key, *values in rows}:
+        saved = {key: _Claim(*values) for key, *values in rows}
+        for key, claim in self.expected.items():
+            # Either flag was possible before #812. Neither authorizes rounding.
+            if claim.ordinary is None and key in saved:
+                saved[key] = saved[key]._replace(ordinary=None)
+        if self.registered or self.expected != saved:
             raise _invalid()
 
 

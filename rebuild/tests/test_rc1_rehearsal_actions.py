@@ -176,7 +176,8 @@ def test_claim_and_term_cannot_disagree_with_original_distribution_review(rehear
     assert restart(r)["reason"] == "RC1_RESTART_CONFLICT"
 
 
-def test_untyped_historical_dividend_is_still_exact_only(rehearsal):
+@pytest.mark.parametrize("ordinary", [False, True])
+def test_untyped_historical_dividend_is_still_exact_only(rehearsal, ordinary):
     r = rehearsal
     r.next()
     sid, item = next(iter(r.directory.items()))
@@ -189,6 +190,9 @@ def test_untyped_historical_dividend_is_still_exact_only(rehearsal):
                     SET evidence=evidence #- '{terms,0,acquisition}' WHERE session=%s""", (r.day,))
     amount, = r.db.execute("UPDATE stocker_sim.claims SET ordinary_dividend=false RETURNING amount").fetchone()
     assert amount != D("6.87") and restart(r)["status"] == "ready"
+    if ordinary:
+        # #807-811 could record a true flag with exactly these old terms.
+        r.db.execute("UPDATE stocker_sim.claims SET ordinary_dividend=true")
     r.next()
     posting = dict(account=str(r.account), session=payable, action_id=ID, activity_id="exact", security_id=sid,
                    amount=str(amount), balance=str(amount), status="posted")
@@ -199,6 +203,9 @@ def test_untyped_historical_dividend_is_still_exact_only(rehearsal):
                     SET evidence=jsonb_set(evidence, '{postings,0}', %s::jsonb) WHERE session=%s""",
                  (json.dumps(dict(posting, amount="6.87", balance="6.87")), r.day))
     r.db.execute("UPDATE stocker_sim.cash SET balance=6.87")
+    # Match the new cash in the mark so that only the payment check can reject this history.
+    r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+6.87-%s WHERE session=%s", (amount, r.day))
+    assert restart(r)["reason"] == "RC1_RESTART_CONFLICT"
     with pytest.raises(PlanningRefused):
         rc1_project.project(r.db, r.day, r.account)
 
