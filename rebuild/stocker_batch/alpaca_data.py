@@ -94,6 +94,11 @@ def processed_dividend_matches(row: dict, event: AlpacaDividend, ex_date: date) 
             and rate.is_finite() and rate == event.cash_per_share)
 
 
+def _valid_page(payload):
+    return (isinstance(payload, dict) and "next_page_token" in payload
+            and "error" not in payload and "errors" not in payload)
+
+
 class MarketData:
     def __init__(self):
         key_id, secret = (os.getenv(name, "").strip() for name in PAPER_BINDINGS[:2])
@@ -125,7 +130,7 @@ class MarketData:
 
     def get(self, path: str, params: dict) -> dict:
         payload = self._get_json(DATA_ORIGIN, path, params)
-        if not isinstance(payload, dict) or "next_page_token" not in payload:
+        if not _valid_page(payload):
             raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing market-data response metadata")
         if payload["next_page_token"] not in (None, ""):
             raise PlanningRefused("ALPACA_DATA_INCOMPLETE", "Additional Alpaca market-data pages are required")
@@ -248,6 +253,9 @@ class MarketData:
             cached.update(verified)
         return {symbol: cached[symbol] for symbol in sorted(symbols)}
 
+    def _bar_page(self, params, validate):
+        return validate(self._get_json(DATA_ORIGIN, "/v2/stocks/bars", params))
+
     def historical_rows(self, symbols: set[str], sessions: list[date], adjustment: str,
                         close_time: datetime) -> dict[str, dict[date, dict]]:
         expected = {datetime.combine(day, time.min, MARKET_ZONE): day for day in sessions}
@@ -260,9 +268,9 @@ class MarketData:
                 "asof": "-", "limit": 10000,
             }
             seen = set()
-            while True:
-                payload = self._get_json(DATA_ORIGIN, "/v2/stocks/bars", params)
-                if not isinstance(payload, dict) or "next_page_token" not in payload:
+
+            def validate(payload):
+                if not _valid_page(payload):
                     raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Missing historical bar page metadata")
                 bars = payload.get("bars")
                 if not isinstance(bars, dict) or not set(batch).issuperset(bars):
@@ -276,10 +284,16 @@ class MarketData:
                             raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"Unexpected or duplicate daily bar for {symbol}")
                         rows[symbol][day] = bar
                 token = payload["next_page_token"]
-                if token is None or token == "":
-                    break
-                if not isinstance(token, str) or token in seen or not any(bars.values()):
+                if token is None:
+                    return None
+                if not isinstance(token, str) or not token.strip() or token in seen or not any(bars.values()):
                     raise PlanningRefused("ALPACA_DATA_INCOMPLETE", "Invalid historical SIP bar continuation")
+                return token
+
+            while True:
+                token = self._bar_page(params, validate)
+                if token is None:
+                    break
                 seen.add(token)
                 params = {**params, "page_token": token}
         return rows

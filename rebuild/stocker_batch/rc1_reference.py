@@ -20,10 +20,11 @@ class Reader:
         self.source, self.client = source, client
         self.digest = sha256()
 
-    def read(self, origin, path, params):
+    def read(self, origin, path, params, *, validate=None):
         scope = postgres.canonical_json(["rc1-reference-1", str(self.day), origin, path, params])
         file = self.root / ("ref-" + sha256(scope).hexdigest() + ".gz")
-        if file.exists():
+        saved = file.exists()
+        if saved:
             frozen = file.read_bytes()
             if frozen[:32] != sha256(scope + frozen[32:]).digest():
                 raise ev.invalid()
@@ -36,6 +37,8 @@ class Reader:
                 result = self.client.request(path, allow_missing=True)
             else:
                 result = self.source._get_json(origin, path, params)
+        checked = validate(result) if validate else result
+        if not saved:
             raw = json.dumps(result, default=rc1_actions._encode, allow_nan=False).encode()
             if json.loads(raw, object_hook=rc1_actions._decode) != result:
                 raise ev.invalid()
@@ -43,7 +46,7 @@ class Reader:
             frozen = sha256(scope + compressed).digest() + compressed
             publish_bytes(file, frozen)
         self.digest.update(frozen[:32])
-        return result
+        return checked
 
     def pages(self, origin, path, params, key, kind):
         seen = set()

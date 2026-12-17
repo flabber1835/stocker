@@ -218,8 +218,8 @@ class Bars(api.MarketData):
     def __init__(self, root, day, source):
         self.reader = rc1_reference.Reader(root / "quotes", day, source, None)
 
-    def _get_json(self, origin, path, params):
-        return self.reader.read(origin, path, params)
+    def _bar_page(self, params, validate):
+        return self.reader.read(api.DATA_ORIGIN, "/v2/stocks/bars", params, validate=validate)
 
 
 def benchmarks(market, days, close):
