@@ -114,23 +114,71 @@ def drill(binaries, source, revision, expected, parent):
     return _drill(binaries, source, revision, expected, parent).result()
 
 
+def _headers(folder):
+    for path in folder.iterdir():
+        match = GENERATION.fullmatch(path.name)
+        if match:
+            shadow_host.private(path, files.DIRECTORY)
+            require(files.fingerprint(path / "manifest.json").sha256 == match[2])
+            header = files.Manifest.model_validate_json((path / "manifest.json").read_bytes())
+            require(header.database.session and str(header.due) == match[1]
+                    and header.result()["sha256"] == match[2])
+            yield path, header
+
+
+def _retained_name(saved, name, original, inventory):
+    if inventory.get(name) == original:
+        return name
+    # Only the active, unpublished dated review may move. Sealed inventory
+    # validation requires that the moved bytes prove an unresolved review.
+    match = re.fullmatch(rf"reviews/({files.DAY})\.json", name)
+    require(match and match[1] > saved.database.session and name in inventory)
+    return f"reviews/{match[1]}.{original.sha256}.unresolved.json"
+
+
+def _preserve_reviews(db, root, work, account, session, inventory):
+    """Carry prior unresolved bytes only into staging. Recheck all generations at promotion."""
+    target = work / "captures"
+    for path, saved in _headers(work.parent):
+        require(saved.database.account == account)
+        for name, original in saved.captures.items():
+            if not name.startswith("reviews/") or inventory.get(name) == original:
+                continue
+            if files.REVIEW_HISTORY.fullmatch(name.removeprefix("reviews/")):
+                retained = name
+            else:
+                retained = _retained_name(saved, name, original, inventory)
+                review, settlement = rc1_rehearsal.read_review(target / name)
+                pin = db.execute("SELECT review FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
+                                 (review.session,)).fetchone()
+                if pin is not None:
+                    require(pin == (rc1_rehearsal.review_pin(root, review, settlement),))
+                else:
+                    require(review.session > session)
+            if retained not in inventory:
+                source = path / "captures" / name
+                require(files.fingerprint(source) == original)
+                _space(work, original.size)
+                files.copy_file(source, target / retained, original)
+                inventory[retained] = original
+            require(inventory[retained] == original)
+            if retained != name:
+                require(rc1_rehearsal.read_review(target / retained)[0].unresolved)
+    files.sync(target / "reviews")
+
+
 def _prune(folder, current, *, staged=None):
     # Check the entire set before removing anything. Distrust calendar and identity changes.
     newest = folder / f"{current.due}-{current.result()['sha256']}"
     candidate = staged or newest
     inventory = []
-    for path in folder.iterdir():
-        match = GENERATION.fullmatch(path.name)
-        if not match:
-            continue
-        digest = match[2]
-        shadow_host.private(path, files.DIRECTORY)
-        require(files.fingerprint(path / "manifest.json").sha256 == digest)
-        header = files.Manifest.model_validate_json((path / "manifest.json").read_bytes())
-        saved = files.verify(path, header.revision, digest)
-        require(saved.database.account == current.database.account and str(saved.due) == match[1]
+    for path, header in _headers(folder):
+        saved = files.verify(path, header.revision, header.result()["sha256"])
+        require(saved.database.account == current.database.account
                 and saved.due <= current.due and saved.database.session <= current.database.session)
-        require(all(current.captures.get(k) == v for k, v in saved.captures.items()))
+        for name, original in saved.captures.items():
+            retained = _retained_name(saved, name, original, current.captures)
+            require(current.captures.get(retained) == original)
         require(saved.database.session != current.database.session or saved.publication == current.publication)
         rc1_retention.verify_history(path / "database", saved.database, candidate / "database", current.database)
         inventory.append((saved.due, path))
@@ -172,6 +220,7 @@ def _prepare(binaries, state, revision, due, work, dsn):
         require(snapshot["session"] == str(session))
         files.copy_inputs(root, work / "captures", inventory)
         require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
+        _preserve_reviews(db, root, work, account, session, inventory)
     return files.Manifest(revision=revision, due=due, database=database.Snapshot.model_validate(snapshot),
                           publication=publication, captures=inventory)
 

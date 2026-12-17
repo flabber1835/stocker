@@ -11,7 +11,18 @@ This is the offline RC1 implementation of the [restart design](https://github.co
 
 ## Retention
 
-Keep the latest seven distinct exchange dates with verified local backups for the same simulated identity. Each successful generation must pass a fresh isolated restore before publication. A repeat of identical input reuses the verified generation. A changed same-day retry can supersede a previous copy only after successful publication and without regressing the verified close. Never prune on failed creation or a regressed clock. Before pruning check all recognized generations and their hashes again. Refuse rotation if any previously backed-up source file is missing or has changed. Skip unknown directories, preserve damaged or foreign generations and alert the operator if the set cannot be verified. Never follow links or delete from the source installation. An interrupted cleanup may temporarily leave extra files.
+Keep the latest seven distinct exchange dates with verified local backups for the same simulated identity. Each successful generation must pass a fresh isolated restore before publication. A repeat of identical input reuses the verified generation. A changed same-day retry can supersede a previous copy only after successful publication and without regressing the verified close. Never prune on failed creation or a regressed clock. Before pruning check all recognized generations and their hashes again. Refuse rotation if any previously backed-up source file is missing or has changed, except for the review correction below. Skip unknown directories, preserve damaged or foreign generations and alert the operator if the set cannot be verified. Never follow links or delete from the source installation. An interrupted cleanup may temporarily leave extra files.
+
+An explicitly unresolved distribution review can be corrected before its
+opening is prepared. Preserve its original bytes in each later backup as
+`captures/reviews/YYYY-MM-DD.<sha256>.unresolved.json`. Restore that history
+alongside the active dated file. Replay reads only `YYYY-MM-DD.json`. Require
+the original session, hash, unresolved status and active file, and keep
+the ordinary private file and link checks. Copy prior versions into private
+staging, never into the running source. If replay has since prepared the
+opening, the correction must match the original directory-bound journal
+pin. Never replace a resolved review or change a pin. A missing correction,
+mismatched pin or damaged older version blocks promotion and rotation.
 
 Before publishing a replacement, compare the immutable journal rows of each
 retained generation with the new export. The old rows must remain unchanged

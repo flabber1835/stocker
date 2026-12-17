@@ -15,6 +15,7 @@ from stocker_batch import postgres, rc1_daily, rc1_rehearsal
 
 DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 BATCH = re.compile(rf"(?:[0-9a-f]{{64}}|actions-v1-{DAY}-{DAY}-asof-{DAY})\.gz")
+REVIEW_HISTORY = re.compile(rf"({DAY})\.([0-9a-f]{{64}})\.unresolved\.json")
 SUBDIRS = {"daily", "reviews"}
 Digest = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
 DIRECTORY = stat.S_IFDIR | 0o700
@@ -73,6 +74,7 @@ def captures(root, *, sealed):
     """Use a closed set of locations. Never walk a settings or state directory."""
     require(root.resolve(strict=True) == root and root.is_dir())
     result = {}
+    active_reviews = set()
     folders = [root]
     for folder in folders:
         if sealed:
@@ -90,15 +92,33 @@ def captures(root, *, sealed):
                     continue
                 require(BATCH.fullmatch(name))
             else:
-                require(re.fullmatch(rf"{DAY}\.json", name))
-            result[item.relative_to(root).as_posix()] = fingerprint(item, sealed=sealed)
+                revision = folder.name == "reviews" and REVIEW_HISTORY.fullmatch(name)
+                require(revision or re.fullmatch(rf"{DAY}\.json", name))
+            evidence = fingerprint(item, sealed=sealed)
+            result[item.relative_to(root).as_posix()] = evidence
             if folder != root:
                 record = (rc1_daily.Receipt.model_validate_json(item.read_bytes()) if folder.name == "daily"
                           else rc1_rehearsal.read_review(item)[0])
-                require(str(record.session) == item.stem)
+                if revision:
+                    require(str(record.session) == revision[1] and evidence.sha256 == revision[2]
+                            and record.unresolved)
+                    active_reviews.add(f"reviews/{record.session}.json")
+                else:
+                    require(str(record.session) == item.stem)
+    require(active_reviews <= result.keys())
     if sealed:
         require(len(folders) == 3)
     return result
+
+
+def copy_file(source, path, original):
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src, path.open("xb") as dst:
+        os.fchmod(dst.fileno(), 0o600)
+        while chunk := src.read(1024 * 1024):
+            dst.write(chunk)
+        dst.flush()
+        os.fsync(dst.fileno())
+    require(fingerprint(path) == original)
 
 
 def copy_inputs(source, target, expected):
@@ -114,14 +134,7 @@ def copy_inputs(source, target, expected):
         p.mkdir(mode=0o700, exist_ok=True)
         shadow_host.private(p, DIRECTORY)
     for name, original in actual.items():
-        path = target / name
-        with os.fdopen(os.open(source / name, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src, path.open("xb") as dst:
-            os.fchmod(dst.fileno(), 0o600)
-            while chunk := src.read(1024 * 1024):
-                dst.write(chunk)
-            dst.flush()
-            os.fsync(dst.fileno())
-        require(fingerprint(path) == original)
+        copy_file(source / name, target / name, original)
     for folder in SUBDIRS:
         sync(target / folder)
     sync(target)
