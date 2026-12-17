@@ -71,14 +71,14 @@ def _reviewed_deals(day, evidence, sources, positions):
     for raw in evidence.get("reviews", []):
         review = v3_feed.ReviewedDeal.model_validate(raw)
         event = review.terms
-        if (not review.reference.strip() or review.effective != day
+        if (event.security_id == BILL or not review.reference.strip() or review.effective != day
                 or deals.pop(event.security_id, None) != event):
             raise _invalid()
         if isinstance(event, Conversion):
             target = review.successor
             sid = event.delivered
             if (not target or target.session != day or target.issuer_id != event.issuer_id
-                    or sid in sources or sid in targets):
+                    or sid == BILL or sid in sources or sid in targets):
                 raise _invalid()
             listing = target.model_dump(mode="json")
             if sid in evidence["listings"] and evidence["listings"][sid] != listing:
@@ -99,11 +99,11 @@ def _reviewed_splits(day, evidence, sources, previous):
         change = v3_feed.SplitChange.model_validate(raw)
         sid = change.security_id
         term = splits.pop(sid, None)
-        if (not term or not change.reference.strip()
+        if (sid == BILL or not term or not change.reference.strip()
                 or term.action != change.provider_id or term.event.ratio != change.ratio
                 or change.current.session != day or change.previous.session >= day
                 or change.current.model_dump(mode="json") != evidence["listings"].get(sid)
-                or sid in previous and change.previous.model_dump(mode="json") != previous[sid]):
+                or change.previous.model_dump(mode="json") != previous.get(sid)):
             raise _invalid()
     for sid in splits.keys() & previous.keys():
         if any(previous[sid][field] != evidence["listings"][sid][field] for field in ("asset_id", "cusip")):
