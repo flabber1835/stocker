@@ -1,0 +1,13 @@
+[Unit]
+Description=Check for missed RC1 PAPER openings using the local journal
+Requires=stocker-rc1-db.service
+After=stocker-rc1-db.service
+OnFailure=stocker-rc1-alert.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/paper_host.py watch @SHA@ @STATE@ @PIN@
+TimeoutStartSec=2min
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+Restart=no

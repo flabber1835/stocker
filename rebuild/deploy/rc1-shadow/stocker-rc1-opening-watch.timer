@@ -1,0 +1,12 @@
+[Unit]
+Description=Check completed RC1 PAPER openings on startup and after the opening window
+OnFailure=stocker-rc1-alert.service
+
+[Timer]
+OnStartupSec=2min
+OnCalendar=Mon..Fri *-*-* 09:48:00 America/New_York
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

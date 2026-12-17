@@ -29,3 +29,19 @@ if (!$task.Settings.WakeToRun -or $task.Settings.Enabled -or !$task.Settings.Sta
     $task.Triggers[0].StartBoundary -ne '2026-01-05T16:10:00Z' -or $task.Triggers[0].DaysOfWeek -ne 62 -or
     $task.Actions[0].Arguments -notlike '*Hold-RC1Window.ps1"') {throw 'Unexpected disabled task settings'}
 Write-Output 'Validated unregistered task, disabled, UTC, weekdays, limited, S4U, AC power only'
+
+$opening = & (Join-Path $deploy 'New-RC1WakeTask.ps1') -Opening
+if (!$opening.Settings.WakeToRun -or $opening.Settings.Enabled -or !$opening.Settings.DisallowStartIfOnBatteries -or
+    $opening.Triggers[0].StartBoundary -ne '2026-01-05T13:00:00Z' -or $opening.Triggers[0].DaysOfWeek -ne 62 -or
+    $opening.Actions[0].Arguments -notlike '*Hold-RC1Window.ps1" -Opening') {throw 'Unexpected opening wake task'}
+foreach ($instant in @(
+    @('2026-03-06T12:59:59Z',0),
+    @('2026-03-06T13:00:00Z',7200),
+    @('2026-03-06T09:32:00-05:00',1680),
+    @('2026-03-09T09:32:00-04:00',5280),
+    @('2026-11-02T09:48:00-05:00',720),
+    @('2026-11-02T15:00:00Z',0),
+    @('2026-11-07T14:00:00Z',0))) {
+    $seconds = & (Join-Path $deploy 'Hold-RC1Window.ps1') -Opening -InspectAt ([datetimeoffset]::Parse($instant[0]))
+    if ($seconds -ne $instant[1]) {throw "Simulated opening wake interval incorrect at $($instant[0])"}
+}

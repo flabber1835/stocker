@@ -40,3 +40,33 @@ plugged-in host. Observe the earlier inventory, close, rolling page,
 by checking the persistent failure marker on the next startup. A power
 outage, forced sleep, disabled timer or unavailable guest can still
 prevent a run. A successful task definition test cannot prove wake-up.
+
+## Separate opening window and missed-opening alert
+
+The simulation wake starts too late for the optional [PAPER opening](rebuild-automatic-paper.md).
+Before unattended operation, qualify continuous availability or inspect a second,
+independent Windows task definition with `New-RC1WakeTask.ps1 -Opening`.
+Use a separate task name and keep both definitions disabled during staging.
+On AC power the opening task covers 13:00 through 15:00 UTC on weekdays.
+This covers 09:32 New York time in both seasons, including at least 30 minutes
+for host readiness and the 09:48 check. It does not start WSL or an opening.
+Confirm the user manager, clock, database and alerts independently.
+
+Use `python -IB rebuild/deploy/paper_host.py stage-watch REVISION STATE NEW_DIRECTORY`
+for the separate opening monitor pair. This only renders files. The monitor
+requires the existing local DB and alert units and a pinned opening policy.
+It runs at 09:48 New York time on weekdays and two minutes after manager
+startup. Only the monitor catches up after downtime. The opening still
+runs once with no catch-up. Never make the monitor a prerequisite for trading.
+
+Check every exchange session in the current policy range whose opening
+cutoff has elapsed, even on return after expiration. Require a verified
+opening for the pinned account and BIL, including the no-trade receipt
+on a quiet day. A missed, unresolved or manually closed exception, unreadable
+journal or missing policy triggers the existing local attention marker.
+The check reads a single local snapshot, needs no market credentials, cannot
+send orders and never clears an alert. It cannot warn while the guest is off.
+Investigate before replacing the policy since earlier ranges are not retained
+by this monitor. After an exception follow supervised recovery and begin
+any newly authorized range at a clean baseline. Disable the monitor too
+when retiring automation.
