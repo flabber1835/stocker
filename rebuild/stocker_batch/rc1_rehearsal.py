@@ -109,9 +109,10 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         if previous and previous[:4] != (account, pin, *prior):
             raise _invalid()
         frozen = None
-        sealed = offline or os.path.lexists(rc1_daily.receipt_path(root, day))
+        sealed = (offline or rc1_daily.automatic_digest(review.reference) is not None
+                  or os.path.lexists(rc1_daily.receipt_path(root, day)))
         if sealed:
-            frozen = rc1_daily.verify_day(db, root, day)
+            frozen = rc1_daily.reviewed_day(db, root, day, review)
             if previous and previous[4] != rc1_collect.input_digest(*frozen):
                 raise PlanningRefused("RC1_CAPTURE_CHANGED", "Check the original prepared observations")
             catalog, _ = rc1_collect.inventory(db, day)
@@ -237,6 +238,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
 
 
 def review_pin(root, review, settlement):
+    rc1_daily.check_automatic(review, settlement)
     evidence = dict(directory=str(root.resolve()), review=review.model_dump(mode="json"))
     supplied = settlement.model_dump(mode="json", exclude_defaults=True)
     if supplied:
@@ -295,7 +297,9 @@ def read_review(review_path):
     if not isinstance(fields, dict):
         raise _invalid()
     settlement = Settlement.model_validate(fields.pop("settlement", {}))
-    return v3_feed.DistributionReview.model_validate(fields), settlement
+    review = v3_feed.DistributionReview.model_validate(fields)
+    rc1_daily.check_automatic(review, settlement)
+    return review, settlement
 
 
 def run(dsn, day, account, root, review_path, *, now=None, audit=None):

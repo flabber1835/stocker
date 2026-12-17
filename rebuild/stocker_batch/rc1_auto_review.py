@@ -1,0 +1,236 @@
+"""Same-day review of a sealed RC1 collection. No execution or settlement."""
+
+from datetime import date, timedelta
+import os
+from pathlib import Path
+from uuid import UUID
+
+from . import figi, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_evidence
+from . import rc1_formation_dividends as dividends
+from . import rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
+from .alpaca_data import MarketData, action_window
+from .alpaca_paper import PAPER_ORIGIN
+from .planning import PlanningRefused, closing_calendar
+from .v3_allocation import BILL
+
+
+def _required():
+    return PlanningRefused("RC1_AUTO_REVIEW_REQUIRED", "Check the original listings and distribution evidence")
+
+
+def _cash(source, symbols, first, last):
+    # MarketData.get refuses incomplete pages. A partial response is never a quiet day.
+    params = dict(symbols=",".join(sorted(symbols)), start=str(first), end=str(last), data_quality="all", limit=1000)
+    groups = source.get(rc1_actions.PATH, params).get("corporate_actions")
+    if not isinstance(groups, dict) or not all(isinstance(rows, list) for rows in groups.values()):
+        raise _required()
+    rc1_actions._validate(groups, first, last, set())
+    if (any(rows for kind, rows in groups.items() if kind != "cash_dividends")
+            or any(row.get("symbol") not in symbols for row in groups.get("cash_dividends", []))):
+        raise _required()
+    return groups.get("cash_dividends", [])
+
+
+def _listings(source, plan, held_bill, previous, today, reviewed):
+    book = plan["shadow_book"]
+    issuers = {lot["security_id"]: lot["issuer_id"] for lot in book["entries"] + book["holdings"]}
+    tickers = plan["action_tickers"].copy()
+    if issuers.keys() != tickers.keys() or BILL in issuers:
+        raise _required()
+    if held_bill:
+        if BILL not in reviewed:
+            raise _required()
+        issuers[BILL], tickers[BILL] = reviewed[BILL].issuer_id, BILL
+    if not tickers or len(set(tickers.values())) != len(tickers):
+        raise _required()
+    new = tickers.keys() - reviewed.keys()
+    if not new <= {lot["security_id"] for lot in book["entries"]}:
+        raise _required()
+    known = {}
+    if new:
+        end = previous.session
+        start = end - timedelta(days=300)
+        rows = _cash(source, {tickers[sid] for sid in new}, start, end)
+        days = list(closing_calendar(end).sessions_in_range(start, end).date)
+        known, conflicts = rc1_evidence.dividend_ids(rows, days, end)
+        if conflicts:
+            raise _required()
+    listings = {}
+    for sid, ticker in sorted(tickers.items()):
+        old = reviewed.get(sid)
+        key = old.asset_id if old else UUID(sid)
+        entry = today.entries.get(key)
+        if (not entry or previous.entries.get(key) != entry or entry.asset.ticker != ticker
+                or not entry.since or entry.since > previous.session):
+            raise _required()
+        decision = entry.decision
+        if (not decision.composite or not decision.share_class or not decision.broad
+                or decision.status != ("excluded" if sid == BILL else "eligible")
+                or sid != BILL and figi.TYPES.get(decision.kind) != decision.broad):
+            raise _required()
+        if old:
+            if (old.session != previous.session or old.ticker != ticker or old.issuer_id != issuers[sid]):
+                raise _required()
+            code = old.cusip
+        else:
+            if ticker not in known or known[ticker][1] < entry.since:
+                raise _required()
+            code = known[ticker][0]
+        if not rc1_evidence.valid_cusip(code):
+            raise _required()
+        record = source._get_json(PAPER_ORIGIN, "/v2/assets/" + code, {})
+        if not rc1_evidence.matches(record, entry.asset, code):
+            raise _required()
+        listings[sid] = v3_feed.Listing(session=str(today.session), asset_id=key, ticker=ticker,
+                                        issuer_id=issuers[sid], cusip=code)
+    return listings
+
+
+def _scoped(capture, names):
+    codes = set(names.values())
+    for kind, rows in capture.groups.items():
+        for row in rows:
+            if (names.keys().isdisjoint(rc1_actions._symbols(row))
+                    and not any(k.endswith("cusip") and v in codes for k, v in row.items())):
+                continue
+            if (kind != "cash_dividends" or row.get("symbol") not in names
+                    or names[row["symbol"]] != row.get("cusip")):
+                raise _required()
+            yield row
+
+
+def _actions(source, day, listings, prior, sealed):
+    names = {item.ticker: item.cusip for item in listings.values()}
+    first, last = action_window(day, day)
+    rows = _cash(source, names, first, last)
+
+    def records(items, *, historical=False):
+        return {rc1_actions.fingerprint("cash", row) for row in items
+                if not historical or (row["process_date"] >= str(first) and row["ex_date"] < str(day))}
+
+    previous = closing_calendar(day).previous_session(day).date()
+    earlier = list(_scoped(prior, names))
+    scheduled = records(row for row in earlier if row["ex_date"] == str(day))
+    if (any(str(previous) < row["ex_date"] < str(day) for row in rows)
+            or not scheduled <= records(rows)
+            or records(rows) != records(_scoped(sealed, names))
+            or records(rows, historical=True) != records(earlier, historical=True)):
+        raise _required()
+    fresh = rc1_actions.Capture(first, last, {"cash_dividends": rows})
+    evidence = v3_feed.observe(fresh, day, listings)
+    return {item.event.security_id: v3_feed.OrdinaryUSD(per_share=str(item.event.per_share),
+                                                        payable=str(item.payable)) for item in evidence}
+
+
+def _prices(source, listings, ordinary, before, after):
+    names = {item.ticker for item in listings.values()}
+    days = [before.sessions[-1], after.sessions[-1]]
+    close = closing_calendar(days[-1]).session_close(days[-1]).to_pydatetime()
+    raw = source.historical_rows(names, days, "raw", close)
+    adjusted = source.historical_rows(names, days, "dividend", close)
+    proof = []
+    for sid, item in listings.items():
+        ticker = item.ticker
+        scales = []
+        for day, prices in zip(days, (before, after), strict=True):
+            quote = prices.equities[ticker]
+            bar, changed = raw[ticker].get(day), adjusted[ticker].get(day)
+            if (not quote.raw_open or not quote.bars[-1] or quote.raw_open != quote.signal_open
+                    or float(quote.bars[-1].raw_close) != quote.bars[-1].signal_close):
+                raise _required()
+            opening = quote.raw_open, quote.signal_open
+            scales.append(dividends._scale(bar, changed, quote.bars[-1], opening))
+            if sid not in ordinary and any(bar[k] != changed[k] for k in "ohlc"):
+                raise _required()
+            proof.append([ticker, str(day), bar, changed])
+        if sid in ordinary:
+            dividends.confirm_gross(raw[ticker][days[0]]["c"], ordinary[sid].per_share, *scales)
+    return rc1_actions.fingerprint("sip", proof)
+
+
+def _inputs(db, root, previous, day, now):
+    prior, settlement = rc1_restart._review(root, previous)
+    pin = rc1_rehearsal.review_pin(root, prior, settlement)
+    row = db.execute("""
+        SELECT p.request_id, p.plan_digest, r.input_digest, r.request_id, r.review, r.account, r.plan_digest,
+               r.leader_marks, r.leader_confirmation, a.evidence
+        FROM stocker_rebuild.rc1_publication p JOIN stocker_rebuild.rc1_rehearsal r USING (session)
+        JOIN stocker_sim.opening_actions a ON (a.session, a.plan_request_id) = (r.session, r.request_id)
+        WHERE p.session=%s AND r.account=p.account
+          AND NOT EXISTS (SELECT 1 FROM stocker_rebuild.rc1_rehearsal WHERE session>%s)
+    """, (previous, previous)).fetchone()
+    if not row or not row[2]:
+        raise _required()
+    if row[4] != pin:
+        # A completed close can move to another directory. Compare the full
+        # ordinary review with its journal, never an unfinished opening.
+        if settlement != rc1_rehearsal.Settlement() or row[7] != {} or row[8] is not None:
+            raise _required()
+        request = v3_posting._request(str(row[5]), row[6], prior.listings, (), movements=(), reviews=(),
+                                      renames=(), split_changes=(), distributions=prior)
+        if not v3_posting._matches(row[9], request):
+            raise _required()
+    plan = v3_cycle.approved(db, day, *row[:2])
+    if plan.get("action_parent") != row[3]:
+        raise _required()
+    held_bill = bool(db.execute("SELECT 1 FROM stocker_sim.positions WHERE security_id=%s AND shares>0",
+                                (BILL,)).fetchone())
+    before = rc1_daily.verify_day(db, root, previous, expected=row[2])
+    rc1_rehearsal.reviewed_actions(before[1], previous, prior, settlement)
+    after, seal = rc1_daily.verified_receipt(db, root, day, now=now)
+    catalogs = tuple(rc1_collect.inventory(db, d)[0] for d in (previous, day))
+    return (plan, held_bill, *catalogs, prior.listings), before, after, row[1], seal
+
+
+def _existing(db, root, day):
+    review, _ = rc1_restart._review(root, day)
+    if rc1_daily.automatic_digest(review.reference) is not None:
+        rc1_daily.reviewed_day(db, root, day, review)
+    return "existing"
+
+
+def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=MarketData):
+    """Use an autocommit planning connection. Never hold a database lock during network reads."""
+    path = root / "reviews" / f"{day}.json"
+    if root.resolve() != root or path.parent.is_symlink() or path.is_symlink():
+        raise _required()
+    if os.path.lexists(path):
+        return _existing(db, root, day)
+    now = clock()
+    rc1_daily._ready(day, now)
+    if not os.path.lexists(rc1_daily.receipt_path(root, day)):
+        raise PlanningRefused("RC1_DISTRIBUTION_REVIEW_REQUIRED", "Wait for today's sealed collection")
+    calendar = closing_calendar(day)
+    previous = calendar.previous_session(day).date()
+    last, _, _ = rc1_restart._verified(db, account, previous, calendar)
+    if last != previous:
+        raise _required()
+    with db.transaction():
+        db.execute("SET TRANSACTION READ ONLY")
+        sentinel_checkpoints.lock_offline(db)
+        scope, before, after, digest, seal = _inputs(db, root, previous, day, now)
+    source = source_factory()
+    listings = _listings(source, *scope)
+    ordinary = _actions(source, day, listings, before[1], after[1])
+    prices = _prices(source, listings, ordinary, before[0], after[0])
+    proof = rc1_actions.fingerprint("rc1-review-1", [digest, prices, rc1_collect.input_digest(*before).hex(),
+                                                    rc1_collect.input_digest(*after).hex()])
+    with db.transaction():
+        db.execute("SET TRANSACTION READ ONLY")
+        sentinel_checkpoints.lock_offline(db)
+        if _inputs(db, root, previous, day, now) != (scope, before, after, digest, seal):
+            raise _required()
+        stamp = clock()
+        rc1_daily._ready(day, stamp)
+        if stamp < now:
+            raise _required()
+        review = v3_feed.DistributionReview(reference="pending", session=str(day),
+                                            listings=listings, ordinary=ordinary, unresolved=())
+        reference = rc1_daily.review_reference(review, int(stamp.timestamp()), seal, bytes.fromhex(proof)[:8])
+        review = review.model_copy(update={"reference": reference})
+        review.compare(day, v3_feed.observe(after[1], day, listings))
+        try:
+            rc1_daily._publish(root, path, postgres.canonical_json(review.model_dump(mode="json")))
+        except FileExistsError:
+            return _existing(db, root, day)
+    return "published"

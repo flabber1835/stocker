@@ -1,9 +1,11 @@
 """Capture one dated RC1 market observation independently of close publication."""
 
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import date, datetime, timezone
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 from typing import Annotated, Literal
 
 import psycopg
@@ -113,22 +115,77 @@ def publication_pins(db) -> dict[date, bytes]:
     return {day: digest or b"" for day, digest in reversed(rows)}
 
 
-def verify_day(db, root: Path, day: date, *, expected=None) -> tuple[rc1_prices.Prices, rc1_actions.Capture]:
+def review_reference(review, seconds, receipt_digest, fingerprint):
+    prefix = f"auto:{seconds:010d}:"
+    content = postgres.canonical_json(review.model_dump(mode="json", exclude={"reference"}))
+    body = receipt_digest + fingerprint
+    checksum = sha256(prefix.encode() + body + content).digest()[:8]
+    return prefix + urlsafe_b64encode(body + checksum).decode("ascii")
+
+
+def check_automatic(review, settlement):
+    ref = review.reference
+    seal = automatic_digest(ref)
+    if seal is not None:
+        _, seconds, payload = ref.split(":")
+        fingerprint = urlsafe_b64decode(payload)[32:40]
+        if (settlement.model_dump(exclude_defaults=True)
+                or ref != review_reference(review, int(seconds), seal, fingerprint)):
+            raise _invalid()
+
+
+def automatic_digest(reference):
+    if not reference or not re.match(r"auto:[0-9]", reference):
+        return None
+    if not re.fullmatch(r"auto:[0-9]{10}:[A-Za-z0-9_-]{64}", reference):
+        raise _invalid()
+    return urlsafe_b64decode(reference.rsplit(":", 1)[1])[:32]
+
+
+def pinned_receipt(db, day):
+    row = db.execute("""
+        SELECT a.evidence->'distributions'->>'reference'
+        FROM stocker_rebuild.rc1_rehearsal r JOIN stocker_sim.opening_actions a
+          ON (a.plan_request_id, a.session) = (r.request_id, r.session)
+        WHERE r.session=%s
+    """, (day,)).fetchone()
+    return automatic_digest(row[0]) if row else None
+
+
+def verify_day(db, root: Path, day: date, *, expected=None, now=None) -> tuple[rc1_prices.Prices, rc1_actions.Capture]:
     """Read the original files and full dated catalog. Never repair missing evidence."""
+    return verified_receipt(db, root, day, expected=expected, now=now)[0]
+
+
+def reviewed_day(db, root, day, review):
+    seal = automatic_digest(review.reference)
+    if seal is None:
+        return verify_day(db, root, day)
+    frozen, digest = verified_receipt(db, root, day)
+    if digest != seal:
+        raise _invalid()
+    return frozen
+
+
+def verified_receipt(db, root, day, *, expected=None, now=None):
+    """Hash exactly the receipt bytes used to verify the input and catalog."""
     path = receipt_path(root, day)
     try:
         if not path.is_file() or path.stat().st_size > 1024:
             raise _invalid()
-        return _verify_receipt(db, root, day, path.read_bytes(), expected)
+        data = path.read_bytes()
+        return _verify_receipt(db, root, day, data, expected, now=now), sha256(data).digest()
     except (ValueError, OSError, EOFError):
         raise _invalid() from None
 
 
 def _verify_receipt(db, root, day, data, expected, *, now=None):
     receipt = Receipt.model_validate_json(data)
+    seal = pinned_receipt(db, day) if expected is not None else None
     symbols, fingerprint = _inventory(db, day)
     if (data != receipt.encode() or receipt.session != day or receipt.catalog_sha256 != fingerprint
             or expected is not None and receipt.input_sha256 != expected.hex()
+            or seal is not None and sha256(data).digest() != seal
             or now is not None and receipt.captured_at > now):
         raise _invalid()
     later = receipt.version == "rc1-daily-recovered-1"
@@ -181,7 +238,7 @@ def _capture(db, root, day, now, *, clock, later, expected):
     if expected is not None and prepared != (expected,):
         raise _invalid()
     if prepared:
-        if not prepared[0]:
+        if not prepared[0] or pinned_receipt(db, day) is not None:
             raise _invalid()
         digest = prepared[0]
     else:
