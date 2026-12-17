@@ -10,7 +10,7 @@ import psycopg
 import pytest
 
 from deploy import provision, rc1_database as portable, shadow_host
-from stocker_batch import execution, figi_cache, paper_coordination, postgres, rc1_collect
+from stocker_batch import disputes, execution, figi_cache, paper_coordination, postgres, rc1_collect
 from stocker_batch import sentinel_checkpoints, simulator
 
 
@@ -42,6 +42,67 @@ def seed(db, account):
     db.execute("INSERT INTO stocker_rebuild.rc1_publication VALUES ('2026-12-16',%s,%s,100,'plan','digest')",
                (b"\x00\xff", UUID(account)))
     db.execute("INSERT INTO stocker_sim.cash(balance) VALUES (100.123456789)")
+
+
+def replace_disputes(db, folder, journal):
+    """Emulate a checksummed stream from an older exporter without qualifying its rows."""
+    key = disputes.DISPUTES
+    with (folder / f"planning.{key}.bin").open("wb") as stream:
+        journal.tables[key] = portable._table(db, key, portable.TABLES["planning"][key], stream)
+
+
+def test_first_export_checks_every_dispute(disposable_database, tmp_path):
+    with psycopg.connect(disposable_database) as db:
+        build(db, "planning")
+        seed(db, str(uuid4()))
+        # A later valid, reviewed report must not hide damage to an older pending one.
+        disputes.record(db, date(2026, 12, 17), "plan", "later", {"legacy": {"reason": "SESSION_ALREADY_PLANNED"}})
+        db.commit()
+        assert disputes.review(db, "plan", "later", "retire", "source", paper=False)["status"] == "reviewed"
+        for change in (
+            "reviewed_at=now()",
+            "decision='confirm-original', evidence='source'",
+            "reviewed_at=now(), decision='retire', evidence=chr(160)",
+            "reviewed_at='infinity', decision='retire', evidence='source'",
+            "recorded_at='-infinity'",
+            "conflict_request_id=plan_request_id",
+            "conflict_request_id=chr(160)",
+            "plan_request_id='unknown'",
+            "target_session='2026-12-18'",
+            "incoming='null'",
+        ):
+            with db.transaction(force_rollback=True):
+                db.execute(f"UPDATE stocker_rebuild.plan_disputes SET {change} WHERE sequence=1")
+                with pytest.raises(ValueError):
+                    portable._journal(db, "planning", tmp_path)
+        with db.transaction(force_rollback=True):
+            db.execute("""INSERT INTO stocker_rebuild.plan_disputes
+                          (sequence,target_session,plan_request_id,conflict_request_id,incoming)
+                          OVERRIDING SYSTEM VALUE VALUES (0,'2026-12-17','plan','bad','{}')""")
+            with pytest.raises(ValueError):
+                portable._journal(db, "planning", tmp_path)
+        assert not list(tmp_path.iterdir())
+        pending = portable._journal(db, "planning")
+        assert pending.last_value == 3 and pending.tables[disputes.DISPUTES].rows == 2
+        db.commit()
+        assert disputes.review(db, "plan", "other", "confirm-original", "ref", paper=False)["status"] == "reviewed"
+        assert portable._journal(db, "planning", tmp_path).last_value == 3
+
+
+def test_restore_checks_disputes_without_a_prior_generation(disposable_database, tmp_path):
+    account = str(uuid4())
+    with psycopg.connect(disposable_database) as db:
+        build(db, "planning")
+        with db.transaction(force_rollback=True):
+            seed(db, account)
+            journal = portable._journal(db, "planning", tmp_path)
+            db.execute("""UPDATE stocker_rebuild.plan_disputes
+                          SET decision='confirm-original', evidence='missing review time'""")
+            replace_disputes(db, tmp_path, journal)
+        snapshot = portable.Snapshot(version="rc1-pg16-v1", account=account, session="2026-12-16",
+                                     journals={"planning": journal})
+        with pytest.raises(ValueError):
+            portable._load(db, tmp_path, "planning", snapshot)
 
 
 def test_journals(disposable_databases, tmp_path):

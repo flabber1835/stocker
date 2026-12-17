@@ -145,14 +145,37 @@ def _table(db, key, spec, output=None, check_space=None):
         return Table(rows=cursor.rowcount, sha256=digest.hexdigest())
 
 
+def _disputes(db, next_sequence):
+    # Stream the review fields so Python applies the same Unicode whitespace
+    # check as review-plan. Keep potentially large incoming snapshots in SQL.
+    with db.cursor(name="rc1_disputes") as rows:
+        rows.execute("""
+            SELECT d.plan_request_id, d.conflict_request_id, d.reviewed_at IS NOT NULL,
+                   d.decision, d.evidence,
+                   d.sequence > 0 AND d.sequence < %s
+                   AND isfinite(d.recorded_at) AND isfinite(d.target_session)
+                   AND p.target_session = d.target_session
+                   AND jsonb_typeof(d.incoming) = 'object'
+                   AND (d.reviewed_at IS NULL OR isfinite(d.reviewed_at))
+              FROM stocker_rebuild.plan_disputes d
+              LEFT JOIN stocker_rebuild.close_runs p ON p.request_id = d.plan_request_id
+        """, (next_sequence,))
+        for plan, conflict, reviewed, decision, evidence, valid in rows:
+            _require(valid and plan and plan.strip() and conflict and conflict.strip() and plan != conflict)
+            if reviewed:
+                _require(decision in ("confirm-original", "retire") and evidence and evidence.strip())
+            else:
+                _require(decision is None and evidence is None)
+
+
 def _journal(db, name, folder=None, *, check_space=None):
     last, called = db.execute(f"SELECT last_value, is_called FROM {SEQUENCE}").fetchone()
-    maximum, = db.execute("SELECT max(sequence) FROM stocker_rebuild.plan_disputes").fetchone()
-    _require(maximum is None or maximum < last + int(called))
     if name == "paper":
         _require((last, called) == (1, False))
         for key in TABLES[name]:
             _require(db.execute(f"SELECT 1 FROM {key} LIMIT 1").fetchone() is None)
+    else:
+        _disputes(db, last + int(called))
     tables = {}
     for key, spec in TABLES[name].items():
         if folder is None:
