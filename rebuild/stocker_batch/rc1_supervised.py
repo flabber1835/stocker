@@ -54,7 +54,7 @@ def _attest(db, account, key, verified):
         updated = db.execute(f"""
             UPDATE {paper_coordination.APPROVALS}
             SET rc1_verified_at=CASE WHEN %s THEN clock_timestamp() ELSE NULL END
-            WHERE approval_id=%s AND account_id=%s AND target_session=%s
+            WHERE approval_id=%s AND account_id=%s AND target_session=%s AND rc1_review IS NULL
         """, (verified, key, account.account, account.session))
         if updated.rowcount != 1:
             raise PaperReadBlocked("RC1_APPROVAL_MISMATCH")

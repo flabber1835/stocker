@@ -197,6 +197,10 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         details = verified_legs(coordinator, client.account_id, session, selected, approval_id)
         if details is None:
             return {**day, "status": "blocked", "reason": "RC1_PREVIEW_MISMATCH"}
+        if selected.saved.get("status") == "rc1_supervised" and coordinator.execute(f"""
+            SELECT FROM {coordination.APPROVALS} WHERE approval_id=%s AND rc1_review IS NULL
+        """, (approval_id,)).fetchone() is None:
+            return {**day, "status": "blocked", "reason": "RC1_OPENING_CLOSED"}
     count = len(exits) + len(buys)
     if recovery_symbol is not None and recovery_symbol not in exits and recovery_symbol not in buys:
         return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}

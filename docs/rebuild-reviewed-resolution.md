@@ -26,3 +26,34 @@ changes. Preserve the original blocked record on its date. Display all
 unresolved blocked records across dates. The command grants no permission
 to submit an order. An operator still needs to review any portfolio drift
 before a subsequent approval, which retains all ordinary checks.
+
+## Interruptions during a supervised opening
+
+In the dedicated RC1 database, commit each order intent and its submission
+claim together before contacting the broker. Check the deadline again after
+commit. If it expired, remove only that exact claim and record the deadline
+refusal in one transaction. An interruption before the initial commit leaves
+no new attempt. Report a failed claim as blocked before dispatch only if
+the shared connection confirms rollback and neither the intent nor the
+claim exists for that order. Preserve UNKNOWN if uncertain.
+An interruption after commit can leave an UNKNOWN intent
+with its claim, even if the process never made the request. Only the
+original order lookup can reconcile it. Absence at the broker never clears
+an UNKNOWN.
+
+After the session date has passed, the same supervised resolution can close
+an interrupted opening with a proven sequence of fills and no later attempt.
+Include `unattempted` in the statement as the exact ordered array of remaining
+symbols, for example `["BIL"]` after a completed sale. If the next order
+has a deadline refusal, include its `unsent_id` separately and list only
+symbols after that refusal. Omit the array when no orders remain. Require
+the saved approval, every earlier receipt and claim, complete historical
+activity and matching closing balances. Require no local intent or claim
+for any unattempted order and a negative broker lookup for each original
+client order ID. Do not use this path to waive missing receipts for an
+attempted order or to approve a different sequence.
+
+Retain those excluded IDs with the review. Later evidence of an attempt
+reopens the hold on future approvals. The closed opening cannot be resumed.
+Report it as resolved with only the confirmed number of fills. Never insert
+an intent, synthesize a fill or send a catch-up order during review.

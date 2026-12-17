@@ -11,11 +11,11 @@ from pydantic import ValidationError
 from . import disputes
 from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
-from .paper_coordination import CoordinationUnavailable, SubmissionClaims
+from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     fill_matches_session, lookup_order,
-    past_deadline, require_trading_enabled, run_paper_order,
+    past_deadline, prepare_submission, require_trading_enabled, run_paper_order,
 )
 from .planning import decimal_text
 from .postgres import TABLE as PLANS
@@ -152,21 +152,16 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             return {**blocked, "reason": "PLAN_DISPUTED"}
         if past_deadline(deadline):
             return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-        with connection.transaction() if bind_account else nullcontext():
-            if bind_account:
-                connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-            pending = save_intent(connection, {**intent, "cash_before": decimal_text(account.cash)},
-                                  shares=None, notional=notional, kind="paper_entry")
-        try:
-            owner = claims.claim(order_id)
-            if owner is None:
-                return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
-            if past_deadline(deadline):
-                claims.release_unsent(order_id, owner)
-                return finish(connection, {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"})
-        except CoordinationUnavailable:
-            return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
-        return settle(connection, client, pending, submit=True)
+
+        def prepare():
+            with connection.transaction() if bind_account else nullcontext():
+                if bind_account:
+                    connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+                return save_intent(connection, {**intent, "cash_before": decimal_text(account.cash)},
+                                   shares=None, notional=notional, kind="paper_entry")
+
+        pending, ready = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
+        return settle(connection, client, pending, submit=True) if ready else pending
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:

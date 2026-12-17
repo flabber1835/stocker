@@ -143,8 +143,10 @@ class SubmissionClaims:
         try:
             with self.connection.transaction():
                 self.connection.execute("SET LOCAL synchronous_commit = on")
-                self.connection.execute(f"""
+                deleted = self.connection.execute(f"""
                     DELETE FROM {CLAIMS} WHERE client_order_id = %s AND approval_id = %s AND owner = %s
                 """, (order_id, self.approval_id, owner))
+                if deleted.rowcount != 1:
+                    raise CoordinationUnavailable
         except psycopg.Error:
             raise CoordinationUnavailable from None
