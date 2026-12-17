@@ -16,6 +16,34 @@ from stocker_batch import __main__ as cli, paper_price_refresh, rc1_repair, rc1_
 from stocker_batch.planning import PlanningRefused
 
 
+def test_inspect_reads_only_shadow_settings(tmp_path, monkeypatch):
+    release, state = tmp_path / "release", tmp_path / "state"
+    release.mkdir()
+    (state / "data").mkdir(parents=True)
+    (state / "socket").mkdir()
+    (state / "captures/reviews").mkdir(parents=True)
+    (release / "REVISION").write_text("a" * 40)
+    (state / "initialized").touch()
+    (state / "data/PG_VERSION").write_text("16")
+    shadow = state / "shadow.env"
+    shadow.write_text(
+        f"STOCKER_PLANNING_DSN=postgresql://rc1_shadow@/planning?host={state}/socket\n"
+        f"STOCKER_RC1_DIRECTORY={state}/captures\n"
+        "STOCKER_RC1_SHADOW_ACCOUNT=00000000-0000-0000-0000-000000000001\n"
+    )
+    (state / "market.env").write_text("UNEXPECTED=synthetic\n")
+    monkeypatch.setattr(host, "os", SimpleNamespace(getuid=lambda: 1000, path=os.path))
+    monkeypatch.setattr(host, "private", Mock())
+    read = Mock(wraps=host.settings)
+    monkeypatch.setattr(host, "settings", read)
+    monkeypatch.setattr(host.subprocess, "check_output", Mock(side_effect=[
+        "", str(state / "socket"), str(state / "data"), "on",
+        "Database system identifier: 42\nData page checksum version: 1\n",
+    ]))
+    host.inspect(release, state, "a" * 40)
+    read.assert_called_once_with(shadow)
+
+
 @pytest.fixture
 def launcher(tmp_path, monkeypatch):
     shadow = {"STOCKER_RC1_DIRECTORY": str(tmp_path / "captures")}
