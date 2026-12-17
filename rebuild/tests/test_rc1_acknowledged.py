@@ -1,8 +1,10 @@
 """Only scripted responses and a virtual wait inside an automatic invocation."""
 
+from decimal import Decimal
+
 import pytest
 
-from stocker_batch import paper_orders
+from stocker_batch import execution, paper_orders, paper_sell
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import journal
 from test_rc1_auto_open import continuation, MANDATE
@@ -69,3 +71,71 @@ def test_automatic_ack_does_not_repeat_a_post(monkeypatch, journal, case):
         assert waits == {"working": [1, 2, 4, 8], "timeout": [], "decreasing": [1, 2]}.get(case, [1])
     count = {"confirmed": 2, "working": 4, "contradiction": 1, "duplicate": 1, "short": 1, "decreasing": 2}.get(case, 0)
     assert lookups == [posts[0]] * count
+
+
+@pytest.mark.parametrize("polled", [False, True])
+def test_confirmed_sale_saved_before_failed_position_read(monkeypatch, journal, polled):
+    client, run = continuation(journal, monkeypatch)
+    request, positions = client.request, client.positions
+    waits, posts = [], []
+
+    def receipt():
+        return journal.execute(f"SELECT result FROM {execution.INTENTS} WHERE client_order_id=%s",
+                               (posts[0]["client_order_id"],)).fetchone()[0]
+
+    def unavailable():
+        saved = receipt()
+        assert saved["status"] == "unknown" and saved["filled_at"] == posts[0]["filled_at"]
+        assert saved["broker_order_id"] == str(posts[0]["id"]) and "remaining_shares" not in saved
+        raise PaperReadBlocked("PAPER_POSITION_EVIDENCE_MISMATCH")
+
+    def delay(path, *, order=None, allow_missing=False):
+        raw = request(path, order=order, allow_missing=allow_missing)
+        if order is not None:
+            posts.append(raw)
+            monkeypatch.setattr(client, "positions", unavailable)
+            if polled:
+                return dict(raw, status="accepted", filled_qty="0", filled_at=None, filled_avg_price=None)
+        return raw
+
+    monkeypatch.setattr(client, "request", delay)
+    monkeypatch.setattr(paper_orders, "sleep", waits.append)
+    assert run()["status"] == "unknown" and waits == ([1] if polled else [])
+    assert len(posts) == 1
+    saved = receipt()
+    monkeypatch.setattr(client, "positions", positions)
+    for field, value in (("filled_avg_price", "110"), ("id", MANDATE.shadow)):
+        changed = paper_sell.reconcile(journal, client, saved, dict(posts[0], **{field: value}))
+        assert changed["reason"] == "PAPER_ORDER_EVIDENCE_MISMATCH" and receipt() == saved
+    assert paper_sell.settle(journal, client, saved)["status"] == "reconciled"
+    assert len(posts) == 1
+
+
+@pytest.mark.parametrize("case", ["late_buy", "lag", "too_many", "too_few"])
+def test_only_consistent_delays_can_continue(monkeypatch, journal, case):
+    client, run = continuation(journal, monkeypatch)
+    request, positions = client.request, client.positions
+    waits, posts = [], []
+
+    def reading():
+        monkeypatch.setattr(client, "positions", positions)
+        amount = Decimal({"lag": "9", "too_many": "10", "too_few": "7"}[case])
+        return [p.model_copy(update=dict(shares=amount)) if p.symbol == "BIL" else p for p in positions()]
+
+    def delay(path, *, order=None, allow_missing=False):
+        raw = request(path, order=order, allow_missing=allow_missing)
+        if order is not None:
+            posts.append(order["client_order_id"])
+            if case == "late_buy" and order["side"] == "buy":
+                return dict(raw, status="accepted", filled_qty="0", filled_at=None, filled_avg_price=None)
+            if case != "late_buy" and order["side"] == "sell":
+                monkeypatch.setattr(client, "positions", reading)
+        return raw
+
+    monkeypatch.setattr(client, "request", delay)
+    monkeypatch.setattr(paper_orders, "sleep", waits.append)
+    if case in ("lag", "late_buy"):
+        assert run()["status"] == "verified" and waits == [1]
+        assert len(set(posts)) == len(posts) == 2
+    else:
+        assert run()["status"] == "unknown" and not waits and len(posts) == 1

@@ -42,6 +42,12 @@ fill value. Keep the account lock and all existing holds.
 Recheck authority and the deadline before each lookup. A poll cannot
 submit an order. Continue the batch only on a reconciled fill.
 
+Save each matching final sale response as unresolved before reading the
+position. A failed position read preserves that evidence for recovery and
+ends the wait. Only a successful read may establish a lagging balance.
+Reject a held asset under a different ticker in either direction before
+using its balance or concluding that a position is absent.
+
 Missing or inconsistent evidence, failed transport, terminal non-fill,
 revocation or exhaustion stops the batch. Unresolved results retain their
 claim and require supervised recovery. No new run polls on startup and no

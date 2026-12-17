@@ -205,6 +205,11 @@ def submit_order(client, deadline, order):
     return client.request("/v2/orders", order=order)
 
 
+def check_position_identity(positions, symbol, asset_id):
+    if asset_id and any((p.symbol == symbol) != (str(p.asset_id) == asset_id) for p in positions):
+        raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
+
+
 def _waiting(result):
     if result["status"] != "unknown" or not result.get("broker_order_id"):
         return False
@@ -212,7 +217,8 @@ def _waiting(result):
         if result.get("reason") not in {"PAPER_POSITION_STILL_OPEN", "PAPER_POSITION_EVIDENCE_MISMATCH"}:
             return False
         retain = Decimal(result.get("retained_shares", "0"))
-        return retain < Decimal(result["remaining_shares"]) <= retain + Decimal(result["shares"])
+        return ("remaining_shares" in result
+                and retain < Decimal(result["remaining_shares"]) <= retain + Decimal(result["shares"]))
     return (result.get("reason") == "RECONCILIATION_REQUIRED"
             and result.get("broker_status") in {"accepted", "pending_new", "new", "partially_filled"})
 
