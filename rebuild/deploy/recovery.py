@@ -50,9 +50,10 @@ def pending(env, session, clock):
         if last < session:
             return True
         root = Path(env["STOCKER_RC1_DIRECTORY"])
-        if not rc1_daily.receipt_path(root, session).exists():
-            return True
-        rc1_daily.verify_day(db, root, session)
+        for day, pin in ({session: None} | rc1_daily.publication_pins(db)).items():
+            if not rc1_daily.receipt_path(root, day).exists():
+                return True
+            rc1_daily.verify_day(db, root, day, expected=pin)
         return False
 
 
@@ -82,7 +83,7 @@ def command(args, clock):
         return report
     report = rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
                                  UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), session, apply=action == "replay",
-                                 now=clock)
+                                 now=clock, scheduled=True)
     if action != "replay" or report["status"] != "ready":
         return report
     if report["last_verified"] != str(session) or report["pending"] != 0:

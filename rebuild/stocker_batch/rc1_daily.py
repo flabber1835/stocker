@@ -17,6 +17,7 @@ from .v3_allocation import BILL
 
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+PUBLISHED_WINDOW = 7
 
 
 class Receipt(Contract):
@@ -83,27 +84,62 @@ def _read(root, day, now, symbols, digest):
     return prices, actions
 
 
-def verify_day(db, root: Path, day: date) -> tuple[rc1_prices.Prices, rc1_actions.Capture]:
+def publication_pins(db) -> dict[date, bytes]:
+    """Oldest first. A missing link must never send a published day to the provider."""
+    rows = db.execute("""
+        SELECT p.session, r.input_digest
+        FROM stocker_rebuild.rc1_publication p
+        LEFT JOIN stocker_rebuild.rc1_rehearsal r
+          ON (r.session, r.account) = (p.session, p.account)
+         AND (r.request_id, r.plan_digest) = (
+             SELECT prev.request_id, prev.plan_digest FROM stocker_rebuild.rc1_publication prev
+             WHERE prev.session < p.session AND prev.account = p.account
+             ORDER BY prev.session DESC LIMIT 1)
+        WHERE p.seed IS NULL ORDER BY p.session DESC LIMIT %s
+    """, (PUBLISHED_WINDOW,)).fetchall()
+    # None means unpublished to the capture path. Empty bytes are an invalid pin.
+    return {day: digest or b"" for day, digest in reversed(rows)}
+
+
+def verify_day(db, root: Path, day: date, *, expected=None) -> tuple[rc1_prices.Prices, rc1_actions.Capture]:
     """Read the original files and full dated catalog. Never repair missing evidence."""
     path = receipt_path(root, day)
     try:
         if not path.is_file() or path.stat().st_size > 1024:
             raise _invalid()
-        data = path.read_bytes()
-        receipt = Receipt.model_validate_json(data)
-        symbols, fingerprint = _inventory(db, day)
-        if data != receipt.encode() or receipt.session != day or receipt.catalog_sha256 != fingerprint:
-            raise _invalid()
-        later = receipt.version == "rc1-daily-recovered-1"
-        _ready(day, receipt.captured_at, later=later)
-        result = _read(root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
-        if later:
-            if receipt.captured_at > datetime.now(timezone.utc):
-                raise _invalid()
-            _basis(result[0])
-        return result
+        return _verify_receipt(db, root, day, path.read_bytes(), expected)
     except (ValueError, OSError, EOFError):
         raise _invalid() from None
+
+
+def _verify_receipt(db, root, day, data, expected, *, now=None):
+    receipt = Receipt.model_validate_json(data)
+    symbols, fingerprint = _inventory(db, day)
+    if (data != receipt.encode() or receipt.session != day or receipt.catalog_sha256 != fingerprint
+            or expected is not None and receipt.input_sha256 != expected.hex()
+            or now is not None and receipt.captured_at > now):
+        raise _invalid()
+    later = receipt.version == "rc1-daily-recovered-1"
+    _ready(day, receipt.captured_at, later=later)
+    result = _read(root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
+    if later:
+        if receipt.captured_at > datetime.now(timezone.utc):
+            raise _invalid()
+        _basis(result[0])
+    return result
+
+
+def restore_receipt(db, root, day, data, pin, now):
+    """Validate a retained receipt against the running installation before linking it."""
+    path = receipt_path(root, day)
+    if not pin or len(data) > 1024:
+        raise _invalid()
+    _verify_receipt(db, root, day, data, pin, now=now)
+    try:
+        _publish(root, path, data)
+    except FileExistsError:
+        if receipt_path(root, day).read_bytes() != data:
+            raise _invalid() from None
 
 
 def _batches(root, day, symbols, now, source):
@@ -112,23 +148,25 @@ def _batches(root, day, symbols, now, source):
     return rc1_collect.input_digest(prices, actions)
 
 
-def capture_day(db, root: Path, day: date, now: datetime, *, clock):
-    return _capture(db, root, day, now, clock=clock, later=False)
+def capture_day(db, root: Path, day: date, now: datetime, *, clock, expected=None):
+    return _capture(db, root, day, now, clock=clock, later=False, expected=expected)
 
 
-def recover_day(db, root: Path, day: date, now: datetime, *, clock):
+def recover_day(db, root: Path, day: date, now: datetime, *, clock, expected=None):
     """Materialize a missing retrospective receipt without changing its inventory."""
-    return _capture(db, root, day, now, clock=clock, later=True)
+    return _capture(db, root, day, now, clock=clock, later=True, expected=expected)
 
 
-def _capture(db, root, day, now, *, clock, later):
+def _capture(db, root, day, now, *, clock, later, expected):
     _ready(day, now, later=later)
     path = receipt_path(root, day)
     if path.exists():
-        return verify_day(db, root, day)
+        return verify_day(db, root, day, expected=expected)
     symbols, fingerprint = _inventory(db, day)
     prepared = db.execute("SELECT input_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
                           (day,)).fetchone()
+    if expected is not None and prepared != (expected,):
+        raise _invalid()
     if prepared:
         if not prepared[0]:
             raise _invalid()
@@ -153,17 +191,21 @@ def _capture(db, root, day, now, *, clock, later):
     version = "rc1-daily-recovered-1" if later else "rc1-daily-1"
     receipt = Receipt(version=version, session=str(day), captured_at=stamp.astimezone(timezone.utc),
                       catalog_sha256=fingerprint, input_sha256=digest.hex())
+    try:
+        _publish(root, path, receipt.encode())
+    except FileExistsError:
+        return verify_day(db, root, day, expected=expected)
+    return result
+
+
+def _publish(root, path, data):
     path.parent.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(root, os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
-    try:
-        publish_bytes(path, receipt.encode())
-    except FileExistsError:
-        return verify_day(db, root, day)
-    return result
+    publish_bytes(path, data)
 
 
 def run(dsn, root, day, now, *, clock):

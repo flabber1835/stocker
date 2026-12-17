@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -57,46 +58,52 @@ def repair(env, *, clock=rc1_schedule._clock):
             if not last or not valid or last > due or not calendar.is_session(last):
                 raise PlanningRefused("RC1_REPAIR_ORIGIN_INVALID", "Check the shadow origin and date")
             result["through"] = str(due)
-            # A successful publication can precede the daily receipt. Only the
-            # exact staged inputs can complete it, even after an overnight outage.
-            seed, pinned = db.execute("""
-                SELECT p.seed IS NOT NULL, r.input_digest IS NOT NULL
-                FROM stocker_rebuild.rc1_publication p
-                LEFT JOIN stocker_rebuild.rc1_rehearsal r ON r.session=p.session AND r.account=p.account
-                WHERE p.session=%s
-            """, (last,)).fetchone()
-            older = [d for d in calendar.sessions_in_range(last, due).date if d < today and (d > last or not seed)]
+            published = rc1_daily.publication_pins(db)
+            older = [d for d in published if d < today]
+            older.extend(d for d in calendar.sessions_in_range(last, due).date if last < d < today)
             dates = ([today] if today == due else []) + older
             attempts = 0
+            retained = None
             for day in dates:
                 now = clock()
                 if now < start or now.astimezone(MARKET_ZONE).date() != today:
                     raise PlanningRefused("RC1_CLOCK_INVALID", "Restart collection on the correct date")
                 try:
-                    if rc1_daily.receipt_path(root, day).exists():
-                        rc1_daily.verify_day(db, root, day)
-                        continue
-                    if day == last and not seed and not pinned:
+                    pin = published.get(day)
+                    if pin == b"":
                         raise PlanningRefused("RC1_REPAIR_ORIGIN_INVALID", "Restore the original opening")
+                    if rc1_daily.receipt_path(root, day).exists():
+                        rc1_daily.verify_day(db, root, day, expected=pin)
+                        continue
                     if day == today and day != last:
                         inventory = rc1_universe.refresh_summary(dsn, today)
                         if inventory.get("status") != "classified" or inventory.get("session") != str(today):
                             raise PlanningRefused(inventory.get("reason", "RC1_INVENTORY_INVALID"),
                                                   "Check the same-day inventory")
-                    if day == today:
-                        rc1_daily.capture_day(db, root, day, now, clock=clock)
-                    else:
+                    if day != today:
                         if attempts >= MAX_OLDER:
                             raise PlanningRefused("RC1_REPAIR_PENDING", "Continue the next bounded pass")
                         # An unavailable historical directory cannot consume the provider budget.
                         rc1_daily._inventory(db, day)
                         attempts += 1
-                        rc1_daily.recover_day(db, root, day, now, clock=clock)
+                    if pin and retained is None and os.path.lexists(root.parent / "backups"):
+                        from deploy import rc1_backup
+
+                        try:
+                            retained = rc1_backup.retained_receipts(root.parent, account, last, due, published)
+                        except (OSError, ValueError):
+                            raise PlanningRefused("RC1_REPAIR_BACKUP_INVALID", "Verify retained receipts") from None
+                    if retained and day in retained:
+                        rc1_daily.restore_receipt(db, root, day, retained[day], pin, now)
+                    elif day == today:
+                        rc1_daily.capture_day(db, root, day, now, clock=clock, expected=pin)
+                    else:
+                        rc1_daily.recover_day(db, root, day, now, clock=clock, expected=pin)
                     result["recovered"].append(str(day))
                 except (PlanningRefused, OSError, ValueError, EOFError) as error:
                     if result["session"] is None or str(day) < result["session"]:
                         result.update(session=str(day), reason=_reason(error))
-                    if attempts >= MAX_OLDER:
+                    if attempts >= MAX_OLDER or _reason(error) == "RC1_REPAIR_BACKUP_INVALID":
                         break
         if not result["reason"]:
             result["status"] = "complete"
