@@ -22,7 +22,7 @@ def prepare(monkeypatch, journal, planning, *, adjustment="0", legacy=False):
     a = account(account=Broker.account_id, session=str(OPEN))
     plan = projection("0") | dict(close_session=str(CLOSE), target_session=str(OPEN), measurement_state={"live": False})
     monkeypatch.setattr(rc1_targets.v3_cycle, "approved", lambda *args: plan)
-    monkeypatch.setattr(rc1_targets, "_identities", lambda *args: {})
+    monkeypatch.setattr(rc1_targets, "_identities", lambda *args, require_panel: {})
     proposal = rc1_targets.propose(planning, CLOSE, a)
     assert proposal["funding"] == rc1_funding.POLICY
     if legacy:
