@@ -78,7 +78,7 @@ def command(args, clock):
         return dict(status="pending" if pending(env, session, clock) else "idle", session=str(session))
     if action == "backup":
         report = rc1_backup.backup(pg, args.state, args.revision, session)
-        if not report["captured"] or report["published"] != str(session):
+        if not report["captured"] or report["published"] != str(session) or report.get("missing_receipts"):
             report.update(status="attention", reason="RC1_DAILY_INCOMPLETE", backup_verified=True)
         return report
     report = rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),

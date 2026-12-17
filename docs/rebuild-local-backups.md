@@ -34,6 +34,18 @@ positions and the rolling panel may change
 through the normal simulation. Verify the journal and closing valuation
 independently during recovery. A conflict prevents promotion and rotation.
 
+On the source and during the isolated restore, check the most recent
+seven non-seed publications against the rehearsal input digests required
+by scheduled restart. A missing pin, changed digest or conflicting daily
+receipt blocks qualification. If a receipt has not been written, verify
+the dated inventory and original local batches against that pin without
+creating the receipt or reporting the missing capture as complete.
+The scheduled backup report lists missing dates from this window and
+requests attention even if today's receipt is present. A recoverable
+generation remains verified. The alert does not change the saved format.
+The [repair job](rebuild-collection.md) restores any retained receipt
+byte for byte, including a capture that preceded publication.
+
 A backup can preserve one interrupted opening immediately following the last
 publication, through the due date. Check its original directory-bound review,
 plan, account and original observations on the source. A shutdown can

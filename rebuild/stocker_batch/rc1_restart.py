@@ -143,6 +143,21 @@ def _inspect(db, root, day, review, settlement, *, first, backup=False):
         review.compare(day, observations)
 
 
+def verify_published_receipts(db, root):
+    """Check the same recent pins on the source and in the isolated restore."""
+    pins = rc1_daily.publication_pins(db)
+    for day, pin in pins.items():
+        if not pin:
+            raise _invalid()
+        if os.path.lexists(rc1_daily.receipt_path(root, day)):
+            rc1_daily.verify_day(db, root, day, expected=pin)
+        else:
+            # A close can precede collection. Verify the original files without issuing a receipt.
+            symbols, _ = rc1_daily._inventory(db, day)
+            rc1_daily._read(root, day, datetime.now(timezone.utc), symbols, pin)
+    return pins
+
+
 def verify_backup(db, account, session, due, *, source_root=None):
     """Verify a published prefix without advancing or clearing a staged successor."""
     calendar = closing_calendar(due)
@@ -152,12 +167,14 @@ def verify_backup(db, account, session, due, *, source_root=None):
     last, pending = _verified(db, account, due, calendar)
     if last != session:
         raise _invalid()
+    pins = verify_published_receipts(db, source_root) if source_root is not None else {}
     if pending and source_root is not None:
         day = pending[0]
         # Only the original directory can prove the review pin. A drill compares
         # the exact journal and files and must never rebind this opening.
         if db.execute("SELECT 1 FROM stocker_rebuild.rc1_rehearsal WHERE session=%s", (day,)).fetchone():
             _inspect(db, source_root, day, *_review(source_root, day), first=True, backup=True)
+    return pins
 
 
 def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, now=None, scheduled=False) -> dict:

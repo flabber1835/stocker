@@ -184,7 +184,7 @@ def test_changed_history_blocks_promotion_before_pruning(tmp_path, monkeypatch):
         data = b"changed"
         (work / "database" / f"planning.{table}.bin").write_bytes(data)
         manifest.database.journals["planning"].tables[table] = database.Table(rows=0, sha256=sha256(data).hexdigest())
-        return manifest
+        return manifest, []
 
     monkeypatch.setattr(local, "_prepare", damaged)
     monkeypatch.setattr(local, "_drill", lambda pg, src, rev, sha, parent: files.verify(src, rev, sha))
