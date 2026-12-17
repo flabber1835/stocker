@@ -66,7 +66,7 @@ def _match(leg, receipt, rows, holdings):
     return round(cost, 2) if sell else -round(cost, 2)
 
 
-def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False):
+def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False, unsent=None):
     day, account = observed.session, observed.account
     legs = rc1_preview.verified_legs(coordinator, account, day, selected, approval_id)
     _require(legs is not None)
@@ -76,6 +76,27 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
         SELECT client_order_id, security_id, kind, result, plan_request_id, shares, notional FROM {execution.INTENTS}
         WHERE plan_request_id = %s OR result->>'target_session' = %s
     """, (key, str(day))).fetchall()
+    if unsent is not None:
+        _require(progress and unsent.get("status") == "blocked"
+                 and unsent.get("reason") == "PAPER_MARKET_WINDOW_ELAPSED")
+        sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
+        _require(0 < len(intents) <= len(sequence))
+        symbol = sequence[len(intents) - 1]
+        leg = legs[symbol]
+        side = "sell" if "shares" in leg else "buy"
+        order_key = planned_order_key(account, day, f"{side}:{symbol}" if len(legs) > 1 else None)
+        oid = exit_order_id(order_key)
+        expected = ("paper_exit", Decimal(leg["shares"]), None) if side == "sell" else (
+            "paper_entry", None, Decimal(leg["notional"]))
+        kind, shares, notional = expected
+        _require((oid, symbol, kind, unsent, key, shares, notional) in intents
+                 and unsent["security_id"] == symbol and unsent["asset_id"] == leg["asset_id"]
+                 and unsent["plan_request_id"] == key and unsent["plan_approval_id"] == approval_id
+                 and unsent["target_session"] == str(day) and unsent["client_order_id"] == oid
+                 and (unsent.get("shares"), unsent.get("notional")) == (leg.get("shares"), leg.get("notional"))
+                 and unsent.get("retained_shares", "0") == leg.get("retain", "0")
+                 and (side == "sell" or unsent["starting_shares"] == leg["starting_shares"]))
+        intents = [i for i in intents if i[0] != oid]
     if progress:
         claim_count, = coordinator.execute(f"""
             SELECT count(*) FROM {paper_coordination.CLAIMS} WHERE approval_id=%s
@@ -140,13 +161,13 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
 
 
-def progress(db, selected, approval_id, observed):
+def progress(db, selected, approval_id, observed, *, unsent=None):
     """Verify an exact prefix of a supervised opening. No submission or settlement."""
     try:
         with localcontext() as ctx:
             ctx.prec = 64
             _require(selected.saved["status"] == "rc1_supervised")
-            legs, receipts = _receipts(db, db, selected, approval_id, observed, progress=True)
+            legs, receipts = _receipts(db, db, selected, approval_id, observed, progress=True, unsent=unsent)
             account = Account.model_validate(selected.saved["proposal"]["account"])
             _require(account.session == observed.session and account.account == observed.account)
             sequence = sorted(selected.plan.exits) + list(selected.plan.buys)

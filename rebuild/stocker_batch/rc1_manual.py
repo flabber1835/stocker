@@ -13,11 +13,14 @@ from .alpaca_paper import PaperReadBlocked
 from .planning import PlanningRefused
 
 
-ACTIONS = ("approve", "open", "recover", "verify")
-SUCCESS = {"approve": "approved", "open": "verified", "verify": "verified", "recover": "reconciled"}
+ACTIONS = ("approve", "open", "recover", "verify", "resolve")
+SUCCESS = {"approve": "approved", "open": "verified", "verify": "verified", "recover": "reconciled", "resolve": "resolved"}
 
 
 def _step(db, client, action, day, digest, planning, fields):
+    if action == "resolve":
+        from .rc1_resolution import resolve
+        return resolve(db, client, day, digest, fields)
     if action == "approve":
         account = rc1_paper_check.read_account(fields, client)
         return rc1_approval.approve(db, client, planning, day, account, digest)
@@ -38,7 +41,7 @@ def _confirm(action, day):
 
 def _report(result):
     status = result["status"]
-    if status not in {"approved", "verified", "reconciled", "blocked", "unknown", "partial"}:
+    if status not in {"approved", "verified", "reconciled", "blocked", "unknown", "partial", "resolved"}:
         return dict(status="unknown", reason="RC1_REVIEW_REQUIRED")
     report = dict(status=status)
     reason = result.get("reason")
@@ -53,7 +56,7 @@ def run(action, day, path=None):
     journal = os.getenv("STOCKER_PAPER_DSN")
     coordinator = os.getenv("STOCKER_PAPER_COORDINATOR_DSN")
     planning = os.getenv("STOCKER_PLANNING_DSN")
-    if action not in ACTIONS or (path is not None) != (action == "approve"):
+    if action not in ACTIONS or (path is not None) != (action in ("approve", "resolve")):
         return dict(status="blocked", reason="RC1_ARGUMENTS_INVALID")
     if not journal or not journal.strip() or journal != coordinator:
         return dict(status="blocked", reason="RC1_DEDICATED_COORDINATOR_REQUIRED")
@@ -91,6 +94,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     result = run(args.action, args.day, args.account_file)
     print(json.dumps(result, sort_keys=True))
+    if args.action == "resolve" and result["status"] == "verified":
+        return 0
     return int(result["status"] != SUCCESS[args.action])
 
 

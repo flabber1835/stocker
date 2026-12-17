@@ -32,17 +32,18 @@ def _read(db, day):
     if not initialized:
         raise ValueError("Wrong journal")
     rows = db.execute(f"""
-        SELECT security_id, result->>'target_session', result->>'status',
+        SELECT security_id, result->>'target_session',
+               CASE WHEN {rc1_approval.REVIEWED_UNSENT} THEN 'reviewed unsent' ELSE result->>'status' END,
                shares, notional, result->>'filled_shares', result->>'fill_price'
-        FROM {journal.INTENTS}
+        FROM {journal.INTENTS} i
         WHERE result->>'target_session' = %s OR result->>'target_session' IS NULL
-           OR coalesce(result->>'status', '') NOT IN ('reconciled', 'blocked')
+           OR (coalesce(result->>'status', '') != 'reconciled' AND NOT ({rc1_approval.REVIEWED_UNSENT}))
         ORDER BY result->>'target_session', security_id, client_order_id
     """, (str(day),))
     lines = []
     unknown = blocked = 0
     for ticker, session, status, shares, notional, filled, price in rows:
-        if status not in ("reconciled", "partial", "blocked") or session is None:
+        if status not in ("reconciled", "partial", "blocked", "reviewed unsent") or session is None:
             status = "unknown"
         unknown += status == "unknown"
         blocked += status in ("blocked", "partial")
