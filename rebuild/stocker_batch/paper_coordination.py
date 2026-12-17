@@ -37,7 +37,8 @@ def initialize(connection) -> None:
         )
     """)
     connection.execute(f"""
-        ALTER TABLE {APPROVALS} ADD COLUMN IF NOT EXISTS rc1_verified_at timestamptz
+        ALTER TABLE {APPROVALS} ADD COLUMN IF NOT EXISTS rc1_verified_at timestamptz,
+            ADD COLUMN IF NOT EXISTS rc1_review jsonb
     """)
     connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {CLAIMS} (

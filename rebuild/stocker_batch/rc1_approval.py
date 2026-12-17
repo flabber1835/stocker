@@ -6,17 +6,28 @@ from . import disputes, execution, paper_coordination as coord, postgres, rc1_pa
 from .alpaca_paper import PaperReadBlocked
 
 
+REVIEWED_UNSENT = f"""
+    i.result->>'status'='blocked' AND EXISTS (
+        SELECT FROM {coord.APPROVALS} a WHERE a.approval_id=i.result->>'plan_approval_id'
+        AND a.plan_request_id=i.plan_request_id AND a.rc1_verified_at IS NOT NULL
+        AND a.rc1_review->'unsent'=i.result AND i.client_order_id=i.result->>'client_order_id'
+        AND NOT EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.client_order_id=i.client_order_id))
+"""
+
+
 def pending(db, *, resume=None):
     # The first intent commits before dispatch. Claims and no-trade receipts
     # independently attest an attempt even if another record is missing.
     return [day for day, in db.execute(f"""
         SELECT a.target_session FROM {coord.APPROVALS} a
         JOIN {postgres.TABLE} p ON p.request_id=a.plan_request_id
-        WHERE p.result->>'status'='rc1_supervised' AND a.rc1_verified_at IS NULL
-          AND a.approval_id IS DISTINCT FROM %s
-          AND (EXISTS (SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id)
+        WHERE p.result->>'status'='rc1_supervised' AND a.approval_id IS DISTINCT FROM %s
+          AND ((a.rc1_review->>'unsent' IS NOT NULL AND NOT EXISTS (
+                SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id
+                    AND a.rc1_review->'unsent'=i.result AND ({REVIEWED_UNSENT})))
+            OR (a.rc1_verified_at IS NULL AND (EXISTS (SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id)
             OR EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.approval_id=a.approval_id)
-            OR EXISTS (SELECT FROM {execution.PREFLIGHT} f WHERE f.plan_request_id=a.plan_request_id))
+            OR EXISTS (SELECT FROM {execution.PREFLIGHT} f WHERE f.plan_request_id=a.plan_request_id))))
         ORDER BY a.target_session
     """, (resume,))]
 
@@ -33,7 +44,8 @@ def _journal(db, account_id):
     """).fetchone()[0]:
         raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
     if db.execute(f"""
-        SELECT FROM {execution.INTENTS} WHERE result->>'status' IS DISTINCT FROM 'reconciled' LIMIT 1
+        SELECT FROM {execution.INTENTS} i WHERE result->>'status' IS DISTINCT FROM 'reconciled'
+        AND NOT ({REVIEWED_UNSENT}) LIMIT 1
     """).fetchone() is not None:
         raise PaperReadBlocked("RC1_UNRESOLVED_INTENT")
     if db.execute(f"""
