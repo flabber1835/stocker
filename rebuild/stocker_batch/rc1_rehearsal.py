@@ -57,11 +57,12 @@ def _opening_quotes(symbols, prices):
 def verify_prepared(db, day, key, digest, plan, review, settlement, prices, *, offline=True):
     """Verify an unpublished opening without relying on its mutable simulator quotes."""
     saved = v3_posting._saved(db, key)
-    listings = {sid: row.model_dump(mode="json") for sid, row in review.listings.items()}
-    renames = [item.model_dump(mode="json") for item in settlement.renames]
-    if (not saved or saved[0] != day or not saved[2] or saved[2].get("listings") != listings
-            or saved[2].get("renames", []) != renames or saved[2].get("events") != saved[1]
-            or saved[2].get("account") != plan["action_account"] or saved[2].get("digest") != digest):
+    request = v3_posting._request(plan["action_account"], digest, review.listings, settlement.postings,
+                                  movements=settlement.movements, reviews=settlement.reviews,
+                                  renames=settlement.renames, split_changes=settlement.split_changes,
+                                  distributions=review)
+    if (not saved or saved[0] != day or not v3_posting._matches(saved[2], request)
+            or saved[2].get("events") != saved[1]):
         raise _invalid()
     quotes, marks, confirmation = db.execute("""
         SELECT quotes, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal

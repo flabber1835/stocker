@@ -2035,6 +2035,26 @@ An interrupted opening can resume only with the original receipts. Use
 the independent shadow book and the native Sentinel measurements at every
 close, including sessions with a simulated payment.
 
+During simulator recovery, reconstruct each split or merger from the
+shares held before any opening movement. Require one confirmed movement
+per held source, keyed by the registered provider action ID. Recheck
+the exact split quantity or full removal, and any successor delivery and
+prior balance, using the original rounding rule. Reject unmatched,
+duplicate or missing receipts even when the final balances agree.
+Dividends and unheld positions cannot authorize a movement.
+
+Compare merger terms and reviewed split changes with the dated reviews
+saved at preparation. When a prior listing is available, require a split
+review for a changed asset UUID or CUSIP and match both dated listings.
+Check each saved successor against its review and any existing listing.
+Require a saved successor for a delivery to the simulated account.
+Older cash mergers and unheld sources need no successor record.
+Before resuming an interrupted opening, compare
+the saved review and settlement receipts with the independently pinned
+review supplied for that session. Keep the existing evidence format and
+the exact-only treatment of older untyped dividend claims. Verification
+cannot change positions or post cash.
+
 For splits, supply `settlement.movements` and any reviewed
 `settlement.split_changes`. A verified same-ticker reverse split may
 carry the prior price window to a replacement asset UUID only on the

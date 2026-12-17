@@ -299,6 +299,16 @@ def test_penny_payment_survives_interruption_and_native_sentinel_resizes(rehears
     assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (41,)
 
 
+def _reject_opening_change(r, **changes):
+    with r.db.transaction(force_rollback=True):
+        assert r.db.execute("""
+            UPDATE stocker_sim.opening_actions SET evidence=evidence || %s::jsonb WHERE session=%s
+        """, (json.dumps(changes), r.day)).rowcount == 1
+        with pytest.raises(PlanningRefused) as refused:
+            rc1_integrity.verify_current(r.db, r.account)
+        assert refused.value.reason == "RC1_RESTART_CONFLICT"
+
+
 def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
     r = rehearsal
     sid, ticker = next(iter(r.plan["action_tickers"].items()))
@@ -334,6 +344,17 @@ def test_reviewed_split_continues_native_prices_orders_and_sentinel(rehearsal):
                             (sid,)).fetchone() == (D("1.5625"),)
 
     price_and_close()
+    _reject_opening_change(r, movements=[dict(move, action_id=str(UUID(int=505)))])
+    _reject_opening_change(r, split_changes=[dict(change, ratio="0.2")])
+    _reject_opening_change(r, split_changes=[])
+    _reject_opening_change(r, split_changes=[dict(change, previous=dict(previous, cusip="100000001"))])
+    _reject_opening_change(r, split_changes=[dict(change, current=dict(current, asset_id=str(old)))])
+    # Matching cash, shares and equity cannot establish a missing or wrong split.
+    with r.db.transaction(force_rollback=True):
+        r.db.execute("UPDATE stocker_sim.positions SET shares=15.625 WHERE security_id=%s", (sid,))
+        r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+56250 WHERE session=%s", (r.day,))
+        _reject_opening_change(r, movements=[])
+        _reject_opening_change(r, movements=[dict(move, after="15.625")])
     from stocker_batch import rc1_targets
     from stocker_batch.planning import PlanningRefused
 
@@ -388,6 +409,18 @@ def test_held_successor_uses_its_own_history_and_source_leaves_leadership_once(r
     assert sum(h["security_id"] == target for h in r.plan["shadow_book"]["holdings"]) == 2
     assert r.db.execute("SELECT shares FROM stocker_sim.positions WHERE security_id=%s",
                         (target,)).fetchone() == (D("30.625"),)
+    _reject_opening_change(r, reviews=[])
+    _reject_opening_change(r, reviews=[dict(deal, terms=dict(terms, source_scale="2"))])
+    other = dict(new, asset_id=str(UUID(int=907)))
+    _reject_opening_change(r, successors={})
+    _reject_opening_change(r, successors={target: other})
+    _reject_opening_change(r, successors={target: other}, reviews=[dict(deal, successor=other)])
+    with r.db.transaction(force_rollback=True):
+        # A balanced extra share is still inconsistent with floor delivery.
+        r.db.execute("UPDATE stocker_sim.positions SET shares=shares+1 WHERE security_id=%s", (target,))
+        r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+400 WHERE session=%s", (r.day,))
+        extra = dict(move["delivery"], shares="16", after="31.625")
+        _reject_opening_change(r, movements=[dict(move, delivery=extra)])
     assert r.cash() == 0
     overlap = r.actions
     r.next()
