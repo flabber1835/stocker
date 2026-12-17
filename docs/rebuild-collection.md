@@ -81,3 +81,14 @@ returned. It is usable for the private simulation only. Any missing
 independent review or conflict still holds replay at the first affected
 session. A missing dated inventory needs investigation and may be
 irrecoverable. Never shift today's observation back to make a gap disappear.
+
+## Interruption during publication
+
+On Linux, write and sync an unnamed file in the destination directory.
+Publish it once with a no-replace link through the open file descriptor,
+then sync the directory. A process exit before the link leaves no name.
+An exit after it leaves exactly one complete file. A retry must never
+overwrite a competing observation. Require filesystem support for unnamed
+temporary files and access to the process's own file descriptors in procfs.
+Report an error if either is unavailable. Never ignore unexpected directory
+entries or remove an earlier file automatically during a retry.
