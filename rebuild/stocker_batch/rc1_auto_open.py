@@ -7,6 +7,7 @@ from uuid import UUID
 from . import disputes, paper_coordination as coord, paper_morning, paper_orders
 from . import rc1_approval, rc1_paper_check as check, rc1_reconcile, rc1_supervised, v3_broker
 from .alpaca_paper import PaperReadBlocked
+from .rc1_budget import OpeningBudget
 from .planning import closing_calendar
 
 
@@ -87,6 +88,16 @@ def _previous(db, client, planning, mandate, day, close):
 
 def opening(db, client, planning, mandate, authorize, build):
     """Recheck private authority on the locked connection, before approval and at dispatch."""
+    if vars(client).get("opening_budget") is not None:
+        raise PaperReadBlocked("RC1_AUTOMATION_HELD")
+    client.opening_budget = OpeningBudget()
+    try:
+        return _opening(db, client, planning, mandate, authorize, build)
+    finally:
+        client.opening_budget = None
+
+
+def _opening(db, client, planning, mandate, authorize, build):
     day, close = window(mandate)
 
     def guard():
