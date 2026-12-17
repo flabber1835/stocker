@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_DOWN, localcontext
+from functools import cache
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -255,6 +256,12 @@ def closing_calendar(session: date):
     if not CALENDAR_START < session < CALENDAR_END:
         raise PlanningRefused("INVALID_SESSION", "Closing session is outside the supported XNYS calendar")
 
+    return _xnys()
+
+
+@cache
+def _xnys():
+    """Keep our fixed range even if another consumer requests a different XNYS span."""
     from exchange_calendars import get_calendar
 
     return get_calendar("XNYS", start=CALENDAR_START.isoformat(), end=CALENDAR_END.isoformat())
