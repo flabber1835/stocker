@@ -52,7 +52,7 @@ def launcher(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "path", sys.path.copy())
     monkeypatch.setattr(host, "inspect", Mock(return_value=(shadow, "expected")))
     actions = {}
-    for module, name in ((host, "stage"), (host, "refresh"), (rc1_repair, "run"), (rc1_schedule, "supervise")):
+    for module, name in ((host, "stage"), (host, "refresh"), (rc1_repair, "run"), (rc1_schedule, "run_job")):
         actions[name] = Mock(return_value=75)
         monkeypatch.setattr(module, name, actions[name])
 
@@ -63,11 +63,11 @@ def launcher(tmp_path, monkeypatch):
     return launch, actions, shadow, fake
 
 
-@pytest.mark.parametrize("command, options", [
-    ("inventory", {"inventory_only": True}), ("capture", {"capture_only": True}),
-    ("run", {"review_mode": "automatic"}), ("review", {"review_mode": "late"}), ("repair", None),
+@pytest.mark.parametrize("command, mode", [
+    ("inventory", rc1_schedule.Mode.INVENTORY), ("capture", rc1_schedule.Mode.CAPTURE),
+    ("run", rc1_schedule.Mode.AUTOMATIC), ("review", rc1_schedule.Mode.LATE_REVIEW), ("repair", None),
 ])
-def test_jobs_forward_only_scoped_settings_and_exit_status(launcher, tmp_path, command, options):
+def test_jobs_forward_only_scoped_settings_and_exit_status(launcher, tmp_path, command, mode):
     launch, calls, shadow, fake = launcher
     bindings = {f"STOCKER_ALPACA_PAPER_{suffix}": "synthetic"
                 for suffix in ("KEY_ID", "SECRET_KEY", "ACCOUNT_ID")}
@@ -75,10 +75,10 @@ def test_jobs_forward_only_scoped_settings_and_exit_status(launcher, tmp_path, c
     market.write_text("".join(f"{k}={v}\n" for k, v in bindings.items()))
     market.chmod(0o600)
     assert launch(command) == 75
-    if options is None:
+    if mode is None:
         calls["run"].assert_called_once_with(shadow | bindings)
     else:
-        calls["supervise"].assert_called_once_with(shadow | bindings, **options)
+        calls["run_job"].assert_called_once_with(shadow | bindings, mode)
     assert fake.environ == shadow | bindings
     assert sum(call.call_count for call in calls.values()) == 1
 
@@ -93,7 +93,7 @@ def test_read_only_modes_never_open_market_settings(launcher, tmp_path, monkeypa
     if command != "check":
         calls["refresh"].assert_called_once_with(tmp_path, shadow, command)
         assert fake.environ == {}
-    assert not calls["supervise"].called and not calls["run"].called
+    assert not calls["run_job"].called and not calls["run"].called
     forbidden.assert_not_called()
 
 

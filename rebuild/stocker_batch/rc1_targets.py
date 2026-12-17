@@ -76,14 +76,17 @@ def _size(plan, account, *, identities=None):
     return legs
 
 
-def _identities(db, day, capture, plan):
-    if "formation" in plan:
+def _identities(db, day, capture, plan, *, require_panel):
+    if "formation" in plan and not require_panel:
         return {}
     from . import rc1_collect
 
     row = rc1_collect.latest(db)
     if not row or row[0] != day or row[3] != capture:
         raise _invalid()
+    if "formation" in plan:
+        rc1_collect.verify_capture(row)
+        return {}
     catalog, state = rc1_collect.restore(db, row)
     if catalog is None:
         raise _invalid()
@@ -105,6 +108,10 @@ def _identities(db, day, capture, plan):
 
 
 def propose(db, day: date, account: Account):
+    return _propose(db, day, account, require_panel=False)[0]
+
+
+def _propose(db, day: date, account: Account, *, require_panel: bool):
     row = db.execute("""
         SELECT request_id, plan_digest, capture FROM stocker_rebuild.rc1_publication WHERE session=%s
     """, (day,)).fetchone()
@@ -113,9 +120,10 @@ def propose(db, day: date, account: Account):
     plan = v3_cycle.approved(db, account.session, *row[:2])
     if plan["close_session"] != str(day) or not plan.get("measurement_state"):
         raise _invalid()
-    legs = _size(plan, account, identities=_identities(db, day, row[2], plan))
+    identities = _identities(db, day, row[2], plan, require_panel=require_panel)
+    legs = _size(plan, account, identities=identities)
     proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
                     exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs)
     if any("shares" in leg for leg in legs) and any("notional" in leg for leg in legs):
         proposal["funding"] = rc1_funding.POLICY
-    return proposal
+    return proposal, row[2]

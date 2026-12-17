@@ -88,6 +88,7 @@ def test_supervised_formation_then_automated_quiet_opening(disposable_databases,
     mandate = rc1_auto_open.Mandate(client.account_id, shadow.account, assets["BIL"], second, second)
 
     def scheduled():
+        monkeypatch.setattr("stocker_batch.rc1_budget.sleep", lambda seconds: None)
         return paper_orders.run_paper_session(journal, rc1_auto_open.opening, planning, mandate,
                                               lambda _: mandate, rc1_paper_inputs.build, supervised=True)
 

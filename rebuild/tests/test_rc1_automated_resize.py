@@ -14,7 +14,7 @@ import pytest
 
 from deploy import paper_host, rc1_paper_state, shadow_host
 from stocker_batch import execution, paper_orders, rc1_approval, rc1_auto_open, rc1_daily
-from stocker_batch import rc1_paper_inputs, rc1_project, rc1_supervised
+from stocker_batch import rc1_budget, rc1_paper_inputs, rc1_project, rc1_supervised
 from stocker_batch.alpaca_paper import PAPER_ORIGIN, PaperClient
 from stocker_batch.planning import closing_calendar
 from test_rc1_handoff import Broker
@@ -124,6 +124,8 @@ def test_automated_defense_waits_for_first_sale(installation, monkeypatch):
     monkeypatch.setattr(client._opener, "open", http)
     monkeypatch.setattr(paper_orders, "client_from_environment", lambda: client)
     monkeypatch.setattr(paper_orders, "sleep", lambda seconds: None)
+    waits = []
+    monkeypatch.setattr(rc1_budget, "sleep", waits.append)
     mandate = rc1_auto_open.Mandate(client.account_id, r.account, assets["BIL"], opening, opening)
     mock_env = dict.fromkeys(shadow_host.BINDINGS, "test")
     mock_env["STOCKER_ALPACA_PAPER_ACCOUNT_ID"] = str(client.account_id)
@@ -131,6 +133,7 @@ def test_automated_defense_waits_for_first_sale(installation, monkeypatch):
     monkeypatch.setattr(paper_host, "_settings", lambda *a: (journal, mock_env))
     with patch.dict(os.environ, {}, clear=True):
         assert paper_host.run(release, state, SHA, pin) == dict(status="verified", filled=21)
+        assert client.opening_budget is None and waits
         assert paper_host.run(release, state, SHA, pin) == dict(status="existing")
     assert lookups == [posted[0], posted[0]] and len(posted) == len(set(posted)) == 21
     assert ledger.held == {"BIL": 250} and ledger.cash == 0

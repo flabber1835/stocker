@@ -16,6 +16,13 @@ SHA = "e" * 40
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 
 
+def test_shared_template_expansion_changes_only_the_four_fields(tmp_path):
+    template = tmp_path / "example.service"
+    template.write_text("@RELEASE@/@STATE@ @SHA@ @PIN@ @STATE@\n$@ $1\n")
+    assert host.render_unit(template, Path("package"), Path("private"), SHA, "pin") == (
+        f"package/private {SHA} pin private\n$@ $1\n")
+
+
 def command(unit, key="ExecStart"):
     line, = (s for s in unit.read_text().splitlines() if s.startswith(key + "="))
     return shlex.split(line.split("=", 1)[1])
@@ -110,8 +117,11 @@ def test_private_database_start(tmp_path, monkeypatch):
     package.mkdir()
     (package / "__init__.py").touch()
     (package / "rc1_schedule.py").write_text(
-        "def supervise(env, *, review_mode):\n"
-        "    assert review_mode == 'automatic'\n"
+        "from enum import Enum\n"
+        "class Mode(Enum):\n"
+        "    AUTOMATIC = 'run'\n"
+        "def run_job(env, mode):\n"
+        "    assert mode is Mode.AUTOMATIC\n"
         "    assert len(env) == 6 and env['STOCKER_ALPACA_PAPER_KEY_ID'] == 'synthetic'\n"
         "    assert 'STOCKER_PAPER_DSN' not in env and 'PGHOSTADDR' not in env\n"
         "    return 0\n")

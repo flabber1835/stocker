@@ -46,6 +46,8 @@ Keep order terms and original pre-trade cash unchanged. An UNKNOWN order
 may acquire broker evidence or resolve under its original client ID.
 Preserve any observed broker ID and recorded fill time. Confirmed fill
 quantity cannot fall, and the price for an unchanged quantity must agree.
+When quantity increases, total fill value must strictly increase, even
+if the reported average price falls. Compare the products without rounding.
 Keep every terminal receipt unchanged. A fresh verification can clear
 and replace the automatic verification timestamp. Once a statement
 review is recorded, preserve the timestamp, review and cash digest

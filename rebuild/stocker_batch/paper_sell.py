@@ -18,7 +18,7 @@ from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     fill_matches_session, lookup_order, past_deadline, prepare_submission, require_trading_enabled, run_paper_order,
-    check_position_identity, confirm_acknowledged, submit_order,
+    GuardedClient, check_position_identity, confirm_acknowledged, submit_order,
 )
 from .planning import decimal_text
 
@@ -150,6 +150,8 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         if expected <= 0 or shares != expected + plan.retain:
             reason = "PAPER_POSITION_DIFFERS_FROM_REMAINDER" if resume_after else plan.position_mismatch
             return {**blocked, "reason": reason}
+        if isinstance(client, GuardedClient):
+            client.opening_budget.require_available()
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**blocked, "reason": reason}
