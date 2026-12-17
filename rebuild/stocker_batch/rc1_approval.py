@@ -84,7 +84,7 @@ def _journal(db, account_id):
     return bound
 
 
-def approve(db, client, planning_dsn, close: date, account, digest: str):
+def approve(db, client, planning_dsn, close: date, account, digest: str, *, before_save=None):
     """Caller holds the account lock. Journal and coordinator share one transaction."""
     _journal(db, client.account_id)
     reviewed = check.review(planning_dsn, close, account, client, digest)
@@ -104,6 +104,8 @@ def approve(db, client, planning_dsn, close: date, account, digest: str):
             load(db, client.account_id, day, existing.approval_id)
             approval_id = existing.approval_id
         else:
+            if before_save is not None:
+                before_save()
             if not bound:
                 if not coord.reserve_rc1(db):
                     raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
