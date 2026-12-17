@@ -10,9 +10,10 @@ needs local PostgreSQL 16 tools for provisioning and restoring isolated
 clusters, plus `systemd-analyze` and the logger executable for offline
 service verification. Check those tools before running pytest. After
 pytest, including a failed run, require a passing result for each of the
-fourteen named deployment and recovery cases that can skip without local
-PostgreSQL, including missing and conflicting automatic reviews during
-backup and recovery. Reject missing, skipped, duplicate or failed cases. Review
+fifteen named deployment and recovery cases that can skip without local
+PostgreSQL. These include a 21-order automatic transition with a delayed
+sale and missing or conflicting automatic reviews during backup and
+recovery. Reject missing, skipped, duplicate or failed cases. Review
 changes to those names alongside any test split or replacement.
 
 Run branch measurement separately so tracing cannot consume the required
