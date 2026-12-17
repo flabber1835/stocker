@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal, DecimalException, localcontext
 import re
 
+import psycopg
 from pydantic import ValidationError
 
 from . import disputes, paper_coordination as coordination
@@ -133,6 +134,8 @@ def approval_for(journal, coordinator, client: PaperClient, session: date, selec
                  *, deadline: float | None = None) -> str | dict:
     blocked = {"target_session": session.isoformat(), "plan_request_id": selected.saved["request_id"], "status": "blocked"}
     with disputes.approval_lock(journal, coordinator):
+        if coordination.dedicated(journal) or coordination.dedicated(coordinator):
+            return {**blocked, "reason": "RC1_DEDICATED_JOURNAL"}
         prior = coordination.find_session_approval(coordinator, client.account_id, session)
         if prior is not None:
             if not coordination.approval_matches(prior, selected.saved, client.account_id, session):
@@ -287,6 +290,11 @@ def open_once(connection, client: PaperClient, coordinator_dsn: str, session: da
     try:
         with coordination.connect(coordinator_dsn) as coordinator:
             approval = coordination.find_approval(coordinator, approval_id)
+            try:
+                if coordination.dedicated(coordinator):
+                    return {**blocked, "reason": "RC1_DEDICATED_JOURNAL"}
+            except psycopg.Error:
+                raise coordination.CoordinationUnavailable from None
             if approval is None:
                 return {**blocked, "reason": "PAPER_APPROVAL_NOT_FOUND"}
             if not coordination.approval_matches(approval, selected.saved, client.account_id, session):

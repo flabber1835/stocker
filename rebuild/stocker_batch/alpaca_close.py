@@ -20,7 +20,7 @@ from .planning import (
 )
 from .postgres import (
     TABLE, alpaca_capture_id, block, canonical_json, captured_plan_matches, load_rejected_capture, load_result,
-    lock_account_for_close, lock_close_session, publish_close,
+    dedicated_close, lock_account_for_close, lock_close_session, publish_close,
     read_committed_transaction, request_id, require_empty_planning_journal, session_conflict, unique_keys,
 )
 from .ranking import FrozenRanking, MINIMUM_LEADERS, RankCooldown, RankDay, RankHistory, select_candidate
@@ -77,6 +77,8 @@ def run_alpaca_close(
     refresh_ranking: bool = False, bootstrap: BootstrapBinding | None = None,
 ) -> dict:
     with read_committed_transaction(connection):
+        if dedicated_close(connection):
+            return {"status": "blocked", "reason": "RC1_DEDICATED_JOURNAL"}
         prior = None
         try:
             if raw_prior is not None:

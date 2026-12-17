@@ -54,6 +54,16 @@ def _journal(db, account_id):
         SELECT FROM {postgres.TABLE} WHERE result->>'status' IS DISTINCT FROM 'rc1_supervised' LIMIT 1
     """).fetchone() is not None:
         raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
+    if bound and not coord.dedicated(db):
+        raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
+    if db.execute(f"""
+        SELECT FROM {coord.APPROVALS} a
+        WHERE a.account_id<>%s OR NOT EXISTS (
+            SELECT FROM {postgres.TABLE} p WHERE p.request_id=a.plan_request_id
+                AND p.target_session=a.target_session AND p.result->>'status'='rc1_supervised')
+        LIMIT 1
+    """, (account_id,)).fetchone() is not None:
+        raise PaperReadBlocked("RC1_APPROVAL_MISMATCH")
     if pending(db):
         raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
     return bound
@@ -80,6 +90,8 @@ def approve(db, client, planning_dsn, close: date, account, digest: str):
             approval_id = existing.approval_id
         else:
             if not bound:
+                if not coord.reserve_rc1(db):
+                    raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
                 db.execute(f"INSERT INTO {execution.PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
             if db.execute(f"SELECT FROM {postgres.TABLE} WHERE request_id=%s OR target_session=%s",
                           (key, day)).fetchone() is not None:
