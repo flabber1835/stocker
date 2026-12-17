@@ -17,7 +17,7 @@ namespace RC1 {
         private static extern uint SetThreadExecutionState(uint flags);
 
         private static readonly TimeSpan Start = TimeSpan.Parse("16:10:00", System.Globalization.CultureInfo.InvariantCulture);
-        private static readonly TimeSpan End = TimeSpan.Parse("05:15:00", System.Globalization.CultureInfo.InvariantCulture);
+        private static readonly TimeSpan End = TimeSpan.Parse("08:30:00", System.Globalization.CultureInfo.InvariantCulture);
 
         public static int Seconds(DateTimeOffset clock) {
             var now = clock.UtcDateTime;
