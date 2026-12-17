@@ -35,8 +35,10 @@ Only the automatic worker that just received and saved a matching broker ID
 can wait for a working order. For accepted, pending-new, new or partially
 filled responses, query the original client ID after 1, 2, 4 and 8 seconds
 at most. A filled sale whose position has not updated can use the same
-limited checks. Require the same account, original terms, broker ID and
-nonregressing fill evidence. Keep the account lock and all existing holds.
+limited checks only for a single long balance between the expected and
+starting shares. Contradictory positions require review. Require the same
+account, original terms, broker ID and nonregressing quantity and cumulative
+fill value. Keep the account lock and all existing holds.
 Recheck authority and the deadline before each lookup. A poll cannot
 submit an order. Continue the batch only on a reconciled fill.
 

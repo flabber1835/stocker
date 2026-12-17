@@ -114,7 +114,7 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
         return {**pending, "reason": reason}
     if deadline is None:
         return result
-    return confirm_acknowledged(client, deadline, result, lambda saved: settle(connection, client, saved))
+    return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(connection, saved, raw))
 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,

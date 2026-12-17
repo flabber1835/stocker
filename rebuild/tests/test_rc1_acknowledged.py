@@ -8,7 +8,8 @@ from test_rc1_approval import journal
 from test_rc1_auto_open import continuation, MANDATE
 
 
-@pytest.mark.parametrize("case", ["confirmed", "working", "timeout", "contradiction", "revoked", "elapsed"])
+@pytest.mark.parametrize("case", ["confirmed", "working", "timeout", "contradiction", "revoked", "elapsed",
+                                  "slow", "duplicate", "short", "decreasing"])
 def test_automatic_ack_does_not_repeat_a_post(monkeypatch, journal, case):
     client, run = continuation(journal, monkeypatch)
     request = client.request
@@ -29,6 +30,16 @@ def test_automatic_ack_does_not_repeat_a_post(monkeypatch, journal, case):
             lookups.append(raw["client_order_id"])
             if case == "contradiction":
                 return dict(raw, symbol="X")
+            if case in ("duplicate", "short"):
+                rows = client.positions()
+                if case == "short":
+                    rows[0] = rows[0].model_copy(update=dict(side="short"))
+                else:
+                    rows += rows
+                monkeypatch.setattr(client, "positions", lambda: rows)
+                return raw
+            if case == "decreasing" and len(lookups) == 1:
+                return dict(raw, status="partially_filled", filled_qty="0.8", filled_avg_price="150", filled_at=None)
             if len(lookups) == 1 or case == "working":
                 return dict(raw, status="partially_filled", filled_qty="0.5", filled_at=None)
         return raw
@@ -37,6 +48,13 @@ def test_automatic_ack_does_not_repeat_a_post(monkeypatch, journal, case):
     monkeypatch.setattr(paper_orders, "sleep", waits.append)
     if case == "elapsed":
         monkeypatch.setattr(paper_orders, "monotonic", lambda: 99999 if waits else 0)
+    if case == "slow":
+        original_account = client.account
+        def account(*args):
+            if waits:
+                monkeypatch.setattr(paper_orders, "monotonic", lambda: float("inf"))
+            return original_account(*args)
+        monkeypatch.setattr(client, "account", account)
     result = run(authorize=lambda _: None if waits and case == "revoked" else MANDATE)
     if case == "confirmed":
         assert result["status"] == "verified" and result["filled"] == 2
@@ -47,6 +65,6 @@ def test_automatic_ack_does_not_repeat_a_post(monkeypatch, journal, case):
         with pytest.raises(PaperReadBlocked, match="UNRESOLVED_INTENT"):
             run()
         assert len(posts) == 1
-        assert waits == {"working": [1, 2, 4, 8], "timeout": []}.get(case, [1])
-    count = {"confirmed": 2, "working": 4, "contradiction": 1}.get(case, 0)
+        assert waits == {"working": [1, 2, 4, 8], "timeout": [], "decreasing": [1, 2]}.get(case, [1])
+    count = {"confirmed": 2, "working": 4, "contradiction": 1, "duplicate": 1, "short": 1, "decreasing": 2}.get(case, 0)
     assert lookups == [posts[0]] * count

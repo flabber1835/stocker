@@ -109,7 +109,7 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
         return {**pending, "reason": reason}
     if deadline is None:
         return result
-    return confirm_acknowledged(client, deadline, result, lambda saved: settle(connection, client, saved))
+    return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(connection, client, saved, raw))
 
 
 def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit, expected: Decimal,
