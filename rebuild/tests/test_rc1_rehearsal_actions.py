@@ -11,10 +11,11 @@ import psycopg
 import pytest
 
 from stocker_batch import rc1_actions, rc1_collect, rc1_prices, rc1_project, rc1_rehearsal as daily
+from stocker_batch import rc1_integrity, rc1_restart
 from stocker_batch.alpaca_data import PAPER_ORIGIN, action_window
-from stocker_batch.planning import closing_calendar
+from stocker_batch.planning import PlanningRefused, closing_calendar
 from test_rc1_panel import start
-from test_v3_feed import CASH, ID
+from test_v3_feed import CASH, DAY, ID, listing
 from test_v3_history import initialize
 
 
@@ -98,6 +99,167 @@ def rehearsal(disposable_database, tmp_path, monkeypatch):
         assert r.close() == "1"
         assert len(r.plan["shadow_book"]["holdings"]) == 20
         yield r
+
+
+def test_claim_replay_rejects_orphans_before_opening_and_publication(rehearsal, monkeypatch):
+    r = rehearsal
+    assert restart(r)["status"] == "ready"
+    clock = Mock()
+    clock.now.return_value = r.now()
+    monkeypatch.setattr(rc1_restart, "datetime", clock)
+    rc1_restart.verify_backup(r.db, r.account, r.day, r.day)
+    r.db.execute("""
+        INSERT INTO stocker_sim.claims (action_id, security_id, amount, payable)
+        VALUES (%s, 'orphan', 1, %s)
+    """, (ID, r.day))
+    assert restart(r)["reason"] == "RC1_RESTART_CONFLICT"
+    with pytest.raises(PlanningRefused) as refused:
+        rc1_restart.verify_backup(r.db, r.account, r.day, r.day)
+    assert refused.value.reason == "RC1_RESTART_CONFLICT"
+    with pytest.raises(PlanningRefused) as refused:
+        rc1_project.project(r.db, r.day, r.account)
+    assert refused.value.reason == "RC1_RESTART_CONFLICT"
+    r.next()
+    assert r.run()["reason"] == "RC1_RESTART_CONFLICT"
+    assert r.db.execute("SELECT count(*) FROM stocker_rebuild.rc1_rehearsal").fetchone() == (1,)
+
+
+def restart(r):
+    return rc1_restart.recover(r.dsn, r.root, r.account, r.day, now=r.now())
+
+
+def test_bill_claim_requires_one_original_reviewed_rate():
+    def term(identifier, rate):
+        event = dict(kind="dividend", security_id="BIL", source=identifier, per_share=rate)
+        return dict(action=identifier, event=event, payable=str(DAY))
+
+    def replay(*terms):
+        db = Mock()
+        db.execute.return_value = [(UUID(t["action"]), "plan") for t in terms]
+        ledger = rc1_integrity._Claims(db)
+        evidence = dict(events=[], terms=terms, listings={"BIL": listing(ticker="BIL").model_dump(mode="json")},
+                        distributions=dict(reference="review", session=str(DAY), unresolved=[],
+                                           ordinary={"BIL": dict(per_share="0.57", payable=str(DAY))}))
+        ledger.opening(DAY, "plan", evidence, [], {"BIL": D(2)}, scheduled=True)
+        return ledger.expected[UUID(ID)].amount
+
+    original = term(ID, "0.57")
+    assert replay(original) == D("1.14")
+    with pytest.raises(PlanningRefused):
+        replay(term(ID, "0.59"))
+    with pytest.raises(PlanningRefused):
+        replay(term(str(UUID(int=9)), "0.57"), original)
+
+
+def test_claim_and_term_cannot_disagree_with_original_distribution_review(rehearsal):
+    r = rehearsal
+    r.next()
+    sid, item = next(iter(r.directory.items()))
+    payable = "2026-12-11"
+    r.actions = {"cash_dividends": [dict(CASH, symbol=item["ticker"], cusip=item["cusip"], rate=D("0.4395"),
+                                         ex_date=str(r.day), process_date=payable, payable_date=payable)]}
+    r.review["ordinary"][sid] = dict(per_share="0.4395", payable=payable)
+    r.close()
+    assert restart(r)["status"] == "ready"
+    # A shifted date still agrees with the claim and the stock event has no date.
+    with r.db.transaction(force_rollback=True):
+        assert r.db.execute("UPDATE stocker_sim.claims SET payable=payable+1").rowcount == 1
+        assert r.db.execute("""
+            UPDATE stocker_sim.opening_actions
+            SET evidence=jsonb_set(evidence, '{terms,0,payable}', to_jsonb('2026-12-12'::text))
+            WHERE session=%s
+        """, (r.day,)).rowcount == 1
+        with pytest.raises(PlanningRefused) as refused:
+            rc1_project.project(r.db, r.day, r.account)
+        assert refused.value.reason == "RC1_RESTART_CONFLICT"
+    r.db.execute("UPDATE stocker_sim.opening_actions SET evidence=evidence-'distributions' WHERE session=%s", (r.day,))
+    assert restart(r)["reason"] == "RC1_RESTART_CONFLICT"
+
+
+def test_untyped_historical_dividend_is_still_exact_only(rehearsal):
+    r = rehearsal
+    r.next()
+    sid, item = next(iter(r.directory.items()))
+    payable = "2026-12-11"
+    r.actions = {"cash_dividends": [dict(CASH, symbol=item["ticker"], cusip=item["cusip"], rate=D("0.4395"),
+                                         ex_date=str(r.day), process_date=payable, payable_date=payable)]}
+    r.review["ordinary"][sid] = dict(per_share="0.4395", payable=payable)
+    r.close()
+    r.db.execute("""UPDATE stocker_sim.opening_actions
+                    SET evidence=evidence #- '{terms,0,acquisition}' WHERE session=%s""", (r.day,))
+    amount, = r.db.execute("UPDATE stocker_sim.claims SET ordinary_dividend=false RETURNING amount").fetchone()
+    assert amount != D("6.87") and restart(r)["status"] == "ready"
+    r.next()
+    posting = dict(account=str(r.account), session=payable, action_id=ID, activity_id="exact", security_id=sid,
+                   amount=str(amount), balance=str(amount), status="posted")
+    r.review["settlement"] = {"postings": [posting]}
+    r.close()
+    assert restart(r)["status"] == "ready" and r.cash() == amount
+    r.db.execute("""UPDATE stocker_sim.opening_actions
+                    SET evidence=jsonb_set(evidence, '{postings,0}', %s::jsonb) WHERE session=%s""",
+                 (json.dumps(dict(posting, amount="6.87", balance="6.87")), r.day))
+    r.db.execute("UPDATE stocker_sim.cash SET balance=6.87")
+    with pytest.raises(PlanningRefused):
+        rc1_project.project(r.db, r.day, r.account)
+
+
+def test_claim_replay_preserves_unpaid_terms_and_prevents_double_payment(rehearsal):
+    r = rehearsal
+    r.next()
+    sid, item = next(iter(r.directory.items()))
+    payable = "2026-12-11"
+    r.actions = {"cash_dividends": [dict(CASH, symbol=item["ticker"], cusip=item["cusip"], rate=D("0.4395"),
+                                         ex_date=str(r.day), process_date=payable, payable_date=payable)]}
+    r.review["ordinary"][sid] = dict(per_share="0.4395", payable=payable)
+    r.close()
+    assert restart(r)["status"] == "ready"
+    for mutation in ("DELETE FROM stocker_sim.claims", "UPDATE stocker_sim.claims SET amount=1",
+                     "UPDATE stocker_sim.claims SET security_id='other'",
+                     "UPDATE stocker_sim.claims SET ordinary_dividend=false",
+                     "UPDATE stocker_sim.claims SET payable=payable+1",
+                     "UPDATE stocker_sim.claims SET activity_id='early'"):
+        with r.db.transaction(force_rollback=True):
+            r.db.execute(mutation)
+            with pytest.raises(PlanningRefused) as refused:
+                rc1_project.project(r.db, r.day, r.account)
+            assert refused.value.reason == "RC1_RESTART_CONFLICT", mutation
+
+    r.next()
+    posting = dict(account=str(r.account), session=payable, action_id=ID, activity_id="p1", security_id=sid,
+                   amount="6.87", balance="6.87", status="posted")
+    r.review["settlement"] = {"postings": [posting]}
+    r.close()
+    assert restart(r)["status"] == "ready"
+    assert r.cash() == D("6.87")
+    # Even matching cash and the last paid marker cannot justify replaying a
+    # second credit for the same action under a different payment identity.
+    with r.db.transaction(force_rollback=True):
+        r.db.execute("""
+            UPDATE stocker_sim.opening_actions
+            SET evidence = jsonb_set(evidence, '{postings,1}', %s::jsonb)
+            WHERE session=%s
+        """, (json.dumps(dict(posting, activity_id="p2", balance="13.74")), r.day))
+        r.db.execute("UPDATE stocker_sim.cash SET balance=13.74")
+        r.db.execute("UPDATE stocker_sim.claims SET activity_id='p2'")
+        with pytest.raises(PlanningRefused) as refused:
+            rc1_project.project(r.db, r.day, r.account)
+        assert refused.value.reason == "RC1_RESTART_CONFLICT"
+    with r.db.transaction(force_rollback=True):
+        r.db.execute("""
+            UPDATE stocker_sim.opening_actions SET evidence=jsonb_set(evidence, '{terms}', 'null')
+            WHERE session=%s
+        """, (r.day,))
+        with pytest.raises(PlanningRefused) as refused:
+            rc1_project.project(r.db, r.day, r.account)
+        assert refused.value.reason == "RC1_RESTART_CONFLICT"
+    r.db.execute("UPDATE stocker_sim.claims SET activity_id=NULL")
+    assert restart(r)["reason"] == "RC1_RESTART_CONFLICT"
+    r.next()
+    r.review["settlement"] = {"postings": [dict(posting, session=str(r.day), balance="13.74")]}
+    assert r.run()["reason"] == "RC1_RESTART_CONFLICT"
+    assert r.cash() == D("6.87")
+    assert r.db.execute("SELECT activity_id FROM stocker_sim.claims").fetchone() == (None,)
+    assert not r.db.execute("SELECT 1 FROM stocker_sim.opening_actions WHERE session=%s", (r.day,)).fetchone()
 
 
 def test_penny_payment_survives_interruption_and_native_sentinel_resizes(rehearsal, monkeypatch):

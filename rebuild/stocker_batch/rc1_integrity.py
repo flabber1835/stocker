@@ -1,20 +1,119 @@
 """Check the offline simulator against its own transaction evidence. Never repair it."""
 
+from datetime import date
 from decimal import Decimal, localcontext
+from fractions import Fraction
 import json
+from typing import NamedTuple
+from uuid import UUID
 
-from . import execution, postgres, rc1_project, v3_batch, v3_posting
-from .planning import PlanningRefused
+from . import execution, postgres, v3_batch, v3_feed, v3_posting
+from .planning import Contract, PlanningRefused, Session
+from .v3_actions import CashDeal, Dividend, Split
+from .v3_allocation import BILL
+from .v3_distributions import Conversion
 
 
 def _invalid():
     return PlanningRefused("RC1_RESTART_CONFLICT", "Check the original simulator receipts and balances")
 
 
-def _settled(evidence, day, account, positions, cash):
+class _Term(Contract):
+    action: UUID
+    event: Dividend | CashDeal | Conversion | Split
+    payable: Session | None
+    acquisition: str | None = None
+
+
+class _Claim(NamedTuple):
+    security: str
+    amount: Decimal
+    payable: date
+    ordinary: bool
+    activity: str | None = None
+
+
+class _Claims:
+    """Rebuild entitlements independently of the mutable simulator claim rows."""
+
+    def __init__(self, db):
+        self.registered = dict(db.execute("SELECT action_id, plan_request_id FROM stocker_sim.action_ids"))
+        self.expected: dict[UUID, _Claim] = {}
+        self.paid: set[str] = set()
+        self.exact_only = {row[0] for row in db.execute(
+            "SELECT action_id FROM stocker_sim.claims WHERE NOT ordinary_dividend")}
+
+    def opening(self, day, key, evidence, events, positions, *, scheduled):
+        for rename in evidence.get("renames", []):
+            if self.registered.pop(UUID(rename["provider_id"]), None) != key:
+                raise _invalid()
+        terms = [_Term.model_validate(t) for t in evidence["terms"]]
+        # Stock events omit BIL and carry no payable date. Recheck the
+        # independent review even if a claim agrees with a damaged term.
+        if scheduled or "distributions" in evidence:
+            try:
+                review = v3_feed.DistributionReview.model_validate(
+                    {**evidence["distributions"], "listings": evidence["listings"]})
+                review.compare(day, terms)
+            except (KeyError, TypeError, ValueError):
+                raise _invalid() from None
+        if (len({term.event.security_id for term in terms}) != len(terms)
+                or events != evidence["events"]
+                or events != [t.event.model_dump(mode="json") for t in terms if t.event.security_id != BILL]):
+            raise _invalid()
+        for term in terms:
+            event = term.event
+            if self.registered.pop(term.action, None) != key:
+                raise _invalid()
+            if isinstance(event, Split):
+                continue
+            ordinary = isinstance(event, Dividend)
+            if (not term.payable or term.payable < day or ordinary and event.source != str(term.action)):
+                raise _invalid()
+            shares = positions.get(event.security_id)
+            if not shares:
+                continue
+            rate = event.per_share if ordinary else event.cash_per_share
+            amount = shares * (rate or Decimal(0))
+            if isinstance(event, Conversion):
+                _, residual = v3_posting._consideration(event, Fraction(shares))
+                amount += residual
+            if amount:
+                # Old untyped claims predate the acquisition field. They may
+                # settle at the exact gross amount only, never a rounded cent.
+                if term.action in self.exact_only and "acquisition" not in term.model_fields_set:
+                    ordinary = False
+                self.expected[term.action] = _Claim(event.security_id, amount, term.payable, ordinary)
+
+    def settle(self, posting):
+        claim = self.expected.get(posting.action_id)
+        activity = posting.activity_id
+        if (not claim or claim.activity is not None or posting.security_id != claim.security
+                or posting.session < claim.payable or not activity.strip()
+                or activity.strip() != activity or activity in self.paid):
+            raise _invalid()
+        # As in _credit, permit a unique nearest cent only on an ordinary dividend.
+        if posting.amount != claim.amount and not (
+            claim.ordinary and posting.amount == round(claim.amount, 2)
+            and abs(posting.amount - claim.amount) < Decimal("0.005")
+        ):
+            raise _invalid()
+        self.expected[posting.action_id] = claim._replace(activity=activity)
+        self.paid.add(activity)
+
+    def check(self, db):
+        rows = db.execute("""
+            SELECT action_id, security_id, amount, payable, ordinary_dividend, activity_id FROM stocker_sim.claims
+        """)
+        if self.registered or self.expected != {key: _Claim(*values) for key, *values in rows}:
+            raise _invalid()
+
+
+def _settled(evidence, day, account, positions, cash, claims):
     # Use the posted amount, which can differ from the gross dividend claim.
     for record in evidence["postings"]:
         posting = v3_posting.Posting.model_validate(record)
+        claims.settle(posting)
         cash += posting.amount
         if (posting.account, posting.session, posting.balance) != (account, day, cash):
             raise _invalid()
@@ -44,6 +143,8 @@ def _orders(db, day, key, digest, frozen, pending):
 
 
 def _mark(db, key, bill, cash, positions):
+    from .rc1_project import closing_equity
+
     equity, snapshot = db.execute(f"""
         SELECT e.equity, c.frozen_input->>'snapshot'
         FROM stocker_sim.closing_equity e JOIN {postgres.TABLE} c ON c.request_id=e.plan_request_id
@@ -52,11 +153,34 @@ def _mark(db, key, bill, cash, positions):
     market = json.loads(snapshot)["market"]["securities"]
     held = {sid: shares for sid, shares in positions.items() if shares}
     marks = {sid: Decimal(market[sid]["raw_close"]) for sid in held if sid in market}
-    if rc1_project.closing_equity(cash, held.items(), marks, bill) != equity:
+    if closing_equity(cash, held.items(), marks, bill) != equity:
         raise _invalid()
 
 
+def verify_current(db, account):
+    """Check under the offline lock before staging or publishing, even on a retry."""
+    last = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()[0]
+    if last is None:
+        if db.execute("""SELECT 1 FROM stocker_sim.claims UNION ALL SELECT 1 FROM stocker_sim.action_ids
+                         UNION ALL SELECT 1 FROM stocker_sim.opening_actions LIMIT 1""").fetchone():
+            raise _invalid()
+        return
+    try:
+        _replay(db, account, last)
+    except PlanningRefused:
+        raise
+    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+        # Damaged stored evidence must block the evening without exposing its contents.
+        raise _invalid() from None
+
+
 def verify(db, account, last, bill):
+    """Verify a scheduled rehearsal and its last published mark on restart or backup."""
+    head, = db.execute("SELECT request_id FROM stocker_rebuild.rc1_publication WHERE session=%s", (last,)).fetchone()
+    _replay(db, account, last, head, bill)
+
+
+def _replay(db, account, last, head=None, bill=None):
     """Check each fill at its own opening, before later trades or corporate actions."""
     cash, seed_equity, snapshot = db.execute(f"""
         SELECT p.seed, e.equity, c.frozen_input->>'snapshot'
@@ -67,7 +191,7 @@ def verify(db, account, last, bill):
     origin = json.loads(snapshot)
     if cash != seed_equity or cash != Decimal((origin.get("formation") or origin["prior"])["cash"]):
         raise _invalid()
-    head, = db.execute("SELECT request_id FROM stocker_rebuild.rc1_publication WHERE session=%s", (last,)).fetchone()
+    claims = _Claims(db)
     fills = {oid: values for oid, *values in db.execute("""
         SELECT client_order_id, security_id, shares, price, notional, proceeds FROM stocker_sim.fills
     """)}
@@ -79,25 +203,31 @@ def verify(db, account, last, bill):
         raise _invalid()
 
     openings = db.execute(f"""
-        SELECT r.session, r.request_id, r.plan_digest, a.evidence, f.result
-        FROM stocker_rebuild.rc1_rehearsal r
-        LEFT JOIN stocker_sim.opening_actions a ON (a.plan_request_id,a.session)=(r.request_id,r.session)
-        LEFT JOIN {execution.PREFLIGHT} f ON (f.plan_request_id,f.target_session)=(r.request_id,r.session)
-        ORDER BY r.session
+        SELECT a.session, a.plan_request_id, p.plan_digest, a.evidence, f.result, a.events,
+               r.plan_digest, p.account
+        FROM stocker_sim.opening_actions a
+        FULL JOIN stocker_rebuild.rc1_rehearsal r ON (a.plan_request_id,a.session)=(r.request_id,r.session)
+        LEFT JOIN stocker_rebuild.rc1_publication p ON p.request_id=a.plan_request_id
+        LEFT JOIN {execution.PREFLIGHT} f ON (f.plan_request_id,f.target_session)=(a.plan_request_id,a.session)
+        ORDER BY a.session
     """)
     positions = {}
     observed = 0
     pending = False
     with localcontext() as ctx:
         ctx.prec = 64
-        for day, key, digest, evidence, frozen in openings:
+        for day, key, digest, evidence, frozen, events, rehearsed, owner in openings:
+            # Direct RC1 projections can use a manually prepared opening. Recovery
+            # requires the stronger scheduled rehearsal record for every opening.
+            if (owner != account or not evidence or evidence["account"] != str(account)
+                    or evidence["digest"] != digest or ((head or rehearsed is not None) and rehearsed != digest)):
+                raise _invalid()
             pending = day > last
-            if pending:
+            if pending and head:
                 # A staged successor can have postings and fills after the published mark.
                 _mark(db, head, bill, cash, positions)
-            if not evidence or evidence["account"] != str(account) or evidence["digest"] != digest:
-                raise _invalid()
-            cash = _settled(evidence, day, account, positions, cash)
+            claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None)
+            cash = _settled(evidence, day, account, positions, cash, claims)
             for order, receipt in _orders(db, day, key, digest, frozen, pending):
                 observed += 1
                 oid, status = order["client_order_id"], receipt["status"]
@@ -120,8 +250,9 @@ def verify(db, account, last, bill):
                 # A crash can leave a durable fill before reconciliation. Never resolve it here.
                 if receipt != expected and not (pending and status == "unknown"):
                     raise _invalid()
-        if not pending:
+        if not pending and head:
             _mark(db, head, bill, cash, positions)
+    claims.check(db)
     if (fills or rejected or db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() != (observed,)
             or db.execute("SELECT balance FROM stocker_sim.cash").fetchall() != [(cash,)]
             or dict(db.execute("SELECT security_id, shares FROM stocker_sim.positions")) != positions):

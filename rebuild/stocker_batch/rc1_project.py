@@ -6,7 +6,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import postgres, rc1_collect, rc1_panel, rc1_prices, sentinel_checkpoints, v3_cycle, v3_posting
+from . import postgres, rc1_collect, rc1_integrity, rc1_panel, rc1_prices, sentinel_checkpoints, v3_cycle, v3_posting
 from .planning import PlanningRefused, closing_calendar
 from .v3_allocation import BILL
 
@@ -68,6 +68,7 @@ def project(db, day: date, account: UUID, cash: Decimal | None = None):
         row = rc1_collect.latest(db)
         if (not account.int or not row or row[0] != day or row[1] != (cash is not None)):
             raise _invalid()
+        rc1_integrity.verify_current(db, account)
         saved = db.execute("""
             SELECT capture, account, seed, request_id, plan_digest FROM stocker_rebuild.rc1_publication
             WHERE session=%s
