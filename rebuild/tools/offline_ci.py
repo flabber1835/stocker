@@ -20,6 +20,8 @@ REQUIRED = frozenset({
     "tests.test_rc1_receipt_history::test_prior_missing_receipt_alerts_despite_current_capture",
     "tests.test_rc1_receipt_history::test_source_and_drill_verify_published_input_pins",
     "tests.test_rc1_receipt_history::test_exact_receipt_repair_preserves_next_backup",
+    "tests.test_rc1_review_continuity::test_missing_automatic_review_alerts_on_source_drill_and_restore",
+    "tests.test_rc1_review_continuity::test_conflicting_automatic_review_blocks_first_backup",
 })
 
 
