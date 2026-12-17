@@ -41,9 +41,9 @@ startup checks pass. Restoring this data grants no trading authority.
 
 ## Populated PAPER journals
 
-The database exporter accepts a populated journal only when the caller
-opts in with `include_paper=True`. Leave that option off in the scheduled
-backup until rotation also protects the PAPER history. Use `rc1-pg16-v2`
+The [local backup job](rebuild-local-backups.md) opts in to populated
+journals with `include_paper=True` and checks the PAPER history before
+publishing or rotating a generation. Use `rc1-pg16-v2`
 for the populated case and include the distinct bound PAPER UUID only
 in the private manifest. Require the current schema and the dedicated
 [RC1 approval and submission coordinator](rebuild-paper-check.md) in

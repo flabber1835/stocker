@@ -1,4 +1,4 @@
-"""Local-only backup generations and isolated restore for the unbound RC1 simulator."""
+"""Local-only backups and isolated restore for the RC1 planning and PAPER journals."""
 
 from contextlib import contextmanager
 from datetime import date
@@ -230,6 +230,9 @@ def _prepare(binaries, state, revision, due, work, dsn):
         rc1_rehearsal.lock_rehearsal(db)
         require(db.execute("SELECT pg_try_advisory_lock(%s)", (figi_cache.LOCK,)).fetchone()[0])
         size, = db.execute("SELECT pg_database_size(current_database())").fetchone()
+        # Each private role has CONNECT only for its own database.
+        with database._local(state, "paper", reading=True) as paper:
+            size += paper.execute("SELECT pg_database_size(current_database())").fetchone()[0]
         session, = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()
         require(session and session <= due)
         inventory = files.captures(root, sealed=False)
@@ -240,7 +243,7 @@ def _prepare(binaries, state, revision, due, work, dsn):
         # Verify first so the report's blocked response cannot mask a journal conflict.
         pins = rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
         publication = _observed(dsn, session)
-        snapshot = database.export(binaries, state, work / "database",
+        snapshot = database.export(binaries, state, work / "database", include_paper=True,
                                    check_space=lambda needed: _space(work, needed + evidence))
         require(snapshot["session"] == str(session))
         files.copy_inputs(root, work / "captures", inventory)

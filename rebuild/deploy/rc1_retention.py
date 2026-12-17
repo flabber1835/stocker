@@ -1,6 +1,7 @@
 """Require earlier immutable journal rows to survive in a later PG16 export."""
 
 from codecs import getincrementaldecoder
+from decimal import Decimal
 from hashlib import sha256
 import json
 from struct import unpack
@@ -23,6 +24,10 @@ SETTLEMENT = {"stocker_rebuild.open_intents": "result", "stocker_sim.claims": "a
 
 DISPUTES = "stocker_rebuild.plan_disputes"
 REVIEW = ("reviewed_at", "decision", "evidence")
+APPROVALS = "stocker_rebuild.paper_plan_approvals"
+ATTESTATION = ("rc1_verified_at", "rc1_review", "rc1_cash_digest")
+INTENTS = "stocker_rebuild.open_intents"
+PAPER_FIXED = tuple(key for key in database.TABLES["paper"] if key not in (DISPUTES, APPROVALS, INTENTS))
 
 
 def _review(stream, field, length, digest):
@@ -52,20 +57,39 @@ def _read(stream, size):
     return data
 
 
-def _rows(stream, key, count):
+def _hash_field(stream, digest, encoded, length):
+    digest.update(encoded)
+    while length > 0:
+        data = _read(stream, min(length, 1024 * 1024))
+        digest.update(data)
+        length -= len(data)
+
+
+def _rows(stream, name, key, count):
     """Hash exact binary COPY rows, including NULL and field lengths, in bounded memory."""
     require(_read(stream, 19) == b"PGCOPY\n\xff\r\n\0" + bytes(8))
-    fields = database.TABLES["planning"][key][1].split()
+    fields = database.TABLES[name][key][1].split()
     for _ in range(count):
         require(unpack("!h", _read(stream, 2))[0] == len(fields))
         digest = sha256()
         settled = None
         review = sha256()
         reviewed = 0
+        timestamp = False
         for field in fields:
             encoded = _read(stream, 4)
             length, = unpack("!i", encoded)
             require(length >= -1)
+            if key == APPROVALS and field in ATTESTATION:
+                # An automatic attestation is cleared before repeating the
+                # check. A manual review freezes its timestamp and proof.
+                if length != -1:
+                    if field == "rc1_verified_at":
+                        require(length == 8)
+                        timestamp = True
+                    reviewed += 1
+                    _hash_field(stream, review, encoded, length)
+                continue
             if key == DISPUTES and field in REVIEW:
                 if length != -1:
                     reviewed += 1
@@ -79,38 +103,63 @@ def _rows(stream, key, count):
                     value = _read(stream, length)
                     if field == "result":
                         require(value[:1] == b"\x01")
-                        if json.loads(value[1:])["status"] == "unknown":
+                        if name == "planning" and json.loads(value[1:])["status"] == "unknown":
                             continue
                     settled = value
                 continue
-            digest.update(encoded)
-            while length > 0:
-                data = _read(stream, min(length, 1024 * 1024))
-                digest.update(data)
-                length -= len(data)
-        require(reviewed in (0, len(REVIEW)))
+            _hash_field(stream, digest, encoded, length)
+        if key == APPROVALS:
+            require(reviewed in (int(timestamp), len(ATTESTATION)))
+            if reviewed == 1:
+                reviewed = 0  # Only the automatic timestamp may stand alone.
+        else:
+            require(reviewed in (0, len(REVIEW)))
         yield digest.digest(), review.digest() if reviewed else settled
     require(_read(stream, 2) == b"\xff\xff" and not stream.read(1))
 
 
-def verify_history(previous, saved, candidate, current):
+def _paper_result(old, new):
+    before, after = json.loads(old[1:]), json.loads(new[1:])
+    require(before["status"] == "unknown")
+    # A lookup may change status, add evidence and increase a partial fill.
+    # Keep every original order term, including cash observed before a buy.
+    evolving = {"status", "reason", "broker_status", "filled_shares", "fill_price", "remaining_shares"}
+    for field, value in before.items():
+        if field not in evolving:
+            require(field in after and after[field] == value)
+    if "filled_shares" in before:
+        prior = Decimal(before["filled_shares"])
+        current = Decimal(after.get("filled_shares", "0"))
+        require(current >= prior and (current > prior or before["fill_price"] == after["fill_price"]))
+
+
+def _journal(name, previous, saved, candidate, current, immutable, mutable):
     """The ordered prior rows must form a subsequence even when new keys sort first."""
-    prior_journal = saved.journals["planning"]
-    candidate_journal = current.journals["planning"]
+    prior_journal = saved.journals[name]
+    candidate_journal = current.journals[name]
     require((candidate_journal.last_value, candidate_journal.is_called)
             >= (prior_journal.last_value, prior_journal.is_called))
-    for key in (*IMMUTABLE, *SETTLEMENT, DISPUTES):
+    for key in (*immutable, *mutable, DISPUTES):
         old = prior_journal.tables[key]
         new = candidate_journal.tables[key]
         if old == new:
             continue
-        require(new.rows > old.rows or key not in IMMUTABLE and new.rows == old.rows)
-        name = f"planning.{key}.bin"
-        with database._binary(previous / name) as before, database._binary(candidate / name) as after:
-            prior = _rows(before, key, old.rows)
+        require(new.rows > old.rows or key not in immutable and new.rows == old.rows)
+        path = f"{name}.{key}.bin"
+        with database._binary(previous / path) as before, database._binary(candidate / path) as after:
+            prior = _rows(before, name, key, old.rows)
             wanted = next(prior, None)
-            for identity, settled in _rows(after, key, new.rows):
+            for identity, settled in _rows(after, name, key, new.rows):
                 if wanted and identity == wanted[0]:
-                    require(wanted[1] is None or wanted[1] == settled)
+                    if wanted[1] is not None and wanted[1] != settled:
+                        require(name == "paper" and key == INTENTS and settled is not None)
+                        _paper_result(wanted[1], settled)
                     wanted = next(prior, None)
             require(wanted is None)
+
+
+def verify_history(previous, saved, candidate, current):
+    if saved.paper_account is not None:
+        require(saved.paper_account == current.paper_account)
+        _journal("paper", previous, saved, candidate, current, PAPER_FIXED, (INTENTS, APPROVALS))
+    _journal("planning", previous, saved, candidate, current, IMMUTABLE, SETTLEMENT)

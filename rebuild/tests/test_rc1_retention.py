@@ -83,7 +83,7 @@ def test_pending_and_settled_rows_survive_larger_exports(disposable_database, tm
             folder = tmp_path / name
             folder.mkdir()
             journal = portable._journal(db, "planning", folder)
-            return folder, SimpleNamespace(journals={"planning": journal})
+            return folder, SimpleNamespace(journals={"planning": journal}, paper_account=None)
 
         pending = export("pending")
         db.execute("""INSERT INTO stocker_rebuild.open_intents

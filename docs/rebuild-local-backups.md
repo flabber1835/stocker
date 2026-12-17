@@ -1,6 +1,6 @@
 # RC1 local continuity and recovery
 
-This is the offline RC1 implementation of the [restart design](https://github.com/flabber1835/stocker/pull/858). It is for the private simulation on Linux under WSL. All timers remain opt-in. Keep the existing Dell deployment, its schedules and credentials separate. A backup has no trading authority.
+This is the local RC1 implementation of the [restart design](https://github.com/flabber1835/stocker/pull/858). It covers the private simulation and its separate dedicated PAPER journal on Linux under WSL. All timers remain opt-in. Keep the existing Dell deployment, its schedules and credentials separate. A backup has no trading authority.
 
 ## Daily operation
 
@@ -33,6 +33,23 @@ New fills and listing records can sort between older rows. Cash,
 positions and the rolling panel may change
 through the normal simulation. Verify the journal and closing valuation
 independently during recovery. A conflict prevents promotion and rotation.
+
+The scheduled and manual backup paths include the dedicated PAPER journal.
+An empty journal can acquire its first RC1 binding. Once bound, every later
+generation must retain that account and all previous plans, approvals,
+nonces, claim owners, no-trade receipts and disputes. Apply the same
+dispute review and sequence rules as in planning. Check all retained
+generations even when replacing an earlier snapshot of the same day.
+Never replace a populated history with an empty database.
+
+Keep order terms and original pre-trade cash unchanged. An UNKNOWN order
+may acquire broker evidence or resolve under its original client ID.
+Preserve any observed broker ID and recorded fill time. Confirmed fill
+quantity cannot fall, and the price for an unchanged quantity must agree.
+Keep every terminal receipt unchanged. A fresh verification can clear
+and replace the automatic verification timestamp. Once a statement
+review is recorded, preserve the timestamp, review and cash digest
+together. These comparisons cannot verify broker state or resume an order.
 
 On the source and during the isolated restore, check the most recent
 seven non-seed publications against the rehearsal input digests required
@@ -70,9 +87,17 @@ Compare the planning journal even when the publication date is unchanged.
 
 Use a private unencrypted directory under the RC1 state, with mode 0700 directories and 0600 files. Use a separate immutable directory per distinct snapshot. Bind the manifest to the release, simulated identity, exact journal exports, publication, and every retained capture, daily receipt and dated review by size and SHA-256. Exclude system settings, credential files, raw PostgreSQL directories, sockets, logs and dashboard output. Reject links, unexpected content, incomplete exports and changes during capture. Preserve population history, unresolved decisions and original inputs even when a price can be downloaded again.
 
-One older RC1 schema is supported for input. The unused approval table may lack both later review columns. Require that exact table shape and a fully empty PAPER journal before exporting an empty stream. Restore the current schema. Never add the columns to the source cluster or manufacture a review.
+The two earlier approval layouts qualify only for an empty PAPER database.
+Keep their original empty snapshot format. A populated journal requires
+the current schema and a verified link to the planning publications under
+the [portable state contract](rebuild-portable-state.md). Never add columns
+to the source cluster or manufacture a review.
 
-Only an offline planning journal and an unused PAPER journal qualify. Refuse active or bound PAPER state. Never export account credentials or equate a shadow restore with recovery of a funded account. Preserve the last usable generation across failures. Keep room for another generation and the restore check. Stop the backup before exhausting disk space and report low space. Storage on the same disk provides no protection against loss of the entire disk.
+Budget for both databases, files and the isolated restore. Never export
+account credentials or automation settings. Keep account identities
+private. Preserve the last usable generation across failures. Stop the
+backup before exhausting disk space and report low space. Storage on the
+same disk provides no protection against loss of the entire disk.
 
 Use a fresh owner-only drill directory alongside the private state.
 Keep the parent path at most 62 characters long to leave space for the
@@ -85,11 +110,11 @@ during export and against actual sizes before the drill. Report
 
 Stage away from completed snapshots. Verify file integrity and database metadata, then restore into a fresh private directory. Recreate the schema using the pinned release and import data only. Check the restored close and identity in a temporary local-only database, then stop it. Verify the restored evidence and the original snapshot again. Publish by atomic rename after file and directory sync. An interruption leaves at most uncommitted private work. A dot-prefixed staging directory is never a restore source. Record the digest independently before copying the directory. Checksums detect damage, but anyone who can replace both the manifest and the trusted digest can replace the backup.
 
-Restore only to an unused private location on a compatible installation with the exact release. The original host and original evidence stay intact. Rebuild connection settings locally. Never copy secrets, service configuration, approvals or authority from a different host. Keep the restored database stopped until supervised assessment. A different system identity needs fresh host validation and newly staged units. Resolve missing days, any real account changes and sole control before separate authorization could be considered.
+Restore only to an unused private location on a compatible installation with the exact release. The original host and original evidence stay intact. Rebuild connection settings locally. The private drill restores PAPER approvals as evidence and checks the populated copy's read-only default and revoked writes. Never copy secrets, service configuration or execution authority. Keep the restored database stopped until supervised assessment. A different system identity needs fresh host validation and newly staged units. Resolve missing days, any real account changes and sole control before separate authorization could be considered.
 
 ## Operating the private simulation
 
-The [independent collection](rebuild-collection.md), [local restart](rebuild-local-replay.md) and [portable database](rebuild-portable-state.md) contracts define the detailed checks. This feature is limited to the packaged RC1 simulation. Runtime files belong under the private Linux account, outside a synced directory or repository. Use the same verified release for creation and restore. Bring the release and its runtime separately when transferring hosts.
+The [independent collection](rebuild-collection.md), [local restart](rebuild-local-replay.md) and [portable database](rebuild-portable-state.md) contracts define the detailed checks. Replay applies only to the packaged RC1 simulation. Runtime files belong under the private Linux account, outside a synced directory or repository. Use the same verified release for creation and restore. Bring the release and its runtime separately when transferring hosts.
 
 The existing host staging procedure renders four additional pairs of user units. They remain disabled until the operator qualifies and installs the release, clock, wake window, private storage and alerts. The capture service uses the existing read-only market binding. Keep PAPER service units disabled. The replay and backup services use only Unix sockets, have no market binding and start independently of the success of the evening simulation.
 
