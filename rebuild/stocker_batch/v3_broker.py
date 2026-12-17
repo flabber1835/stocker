@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from typing import Literal
+from urllib.parse import quote
 from uuid import UUID
 
 from .alpaca_data import MARKET_ZONE
@@ -67,6 +68,25 @@ def capture(session: date, rows: list[dict]) -> tuple[Activity, ...]:
     return tuple(seen.values())
 
 
+def activity_history(client: PaperClient, session: date):
+    """Read one date through the short final page, preserving provider order."""
+    path = f"/v2/account/activities?date={session.isoformat()}&page_size=100"
+    request = path
+    rows, activities, seen = [], [], set()
+    for _ in range(100):
+        page = client.request(request)
+        _check(isinstance(page, list) and len(page) <= 100)
+        for activity in capture(session, page):
+            _check(activity.identifier not in seen)
+            seen.add(activity.identifier)
+            activities.append(activity)
+        rows.extend(page)
+        if len(page) < 100:
+            return rows, tuple(activities)
+        request = path + "&page_token=" + quote(activities[-1].identifier, safe="")
+    raise PaperReadBlocked("RC1_ACTIVITY_HISTORY_INCOMPLETE")
+
+
 def observe(client: PaperClient, account: UUID, session: date) -> Snapshot:
     """Current positions cannot be used to reconstruct an earlier date."""
     _check(account.int and client.account_id == account)
@@ -80,10 +100,9 @@ def observe(client: PaperClient, account: UUID, session: date) -> Snapshot:
         _check(isinstance(raw, list))
         positions = tuple(Position.model_validate(p) for p in raw)
         require_long_positions(positions)
-        rows = client.request(f"/v2/account/activities?date={session.isoformat()}&page_size=100")
-        _check(isinstance(rows, list) and len(rows) < 100)
+        _, activities = activity_history(client, session)
         _check(bound.cash >= 0)
-        return Snapshot(bound.id, session, bound.cash, positions, capture(session, rows))
+        return Snapshot(bound.id, session, bound.cash, positions, activities)
     except (TypeError, ValueError, KeyError, OverflowError):
         raise PaperReadBlocked("RC1_BROKER_EVIDENCE_INVALID") from None
 
