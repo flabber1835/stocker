@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 import os
 from pathlib import Path
 import re
+from typing import NamedTuple
 from uuid import UUID
 
 import psycopg
@@ -34,9 +35,33 @@ def _history(db, publications, account, calendar, *, predecessor=(None, None)):
         predecessor = (key, digest)
 
 
-def _verified(db, account, through, calendar, *, prefix=(), final=False):
+class _Versions(NamedTuple):
+    publications: tuple[tuple[date, str], ...] = ()
+    checkpoints: tuple[tuple[date, str], ...] = ()
+    rehearsals: tuple[tuple[date, str], ...] = ()
+
+
+def _checkpoints(db, prefix):
+    # Formation can write many checkpoints before the first published close.
+    previous = tail = None
+    versions = []
+    for day, key, parent, payload, version in db.execute(f"""
+        SELECT session, checkpoint_id, previous_id, payload, ROW(xmin, ctid)::text
+        FROM {journal.TABLE} ORDER BY session
+    """):
+        if parent != previous or tail is not None and tail != day:
+            raise _invalid()
+        tail = journal._restore(day, key, parent, payload).decision.next_open
+        previous = key
+        versions.append((day, version))
+    if prefix and tuple(versions[:-1]) != prefix:
+        raise _invalid()
+    return tail, tuple(versions)
+
+
+def _verified(db, account, through, calendar, *, prefix=_Versions(), final=False):
     """Return the verified head, outstanding sessions and row versions for this replay only."""
-    skip = len(prefix) if not final else 0
+    skip = len(prefix.publications) if not final else 0
     with db.transaction():
         db.execute("SET TRANSACTION READ ONLY")
         journal.lock_offline(db)
@@ -44,8 +69,7 @@ def _verified(db, account, through, calendar, *, prefix=(), final=False):
         publications = db.execute(f"""
             SELECT p.session, p.account, e.session, p.request_id, p.plan_digest, p.seed, j.checkpoint_id,
                    r.request_id, r.plan_digest, frozen.prior_request_id, frozen.prior_digest,
-                   ROW(p.xmin, p.ctid, c.xmin, c.ctid, e.xmin, e.ctid,
-                       j.xmin, j.ctid, r.xmin, r.ctid)::text
+                   ROW(p.xmin, p.ctid, c.xmin, c.ctid, e.xmin, e.ctid)::text
             FROM stocker_rebuild.rc1_publication p
             LEFT JOIN {postgres.TABLE} c ON c.request_id = p.request_id
             LEFT JOIN stocker_sim.closing_equity e ON e.plan_request_id = p.request_id
@@ -55,23 +79,17 @@ def _verified(db, account, through, calendar, *, prefix=(), final=False):
                 CASE WHEN p.session <= %s THEN NULL ELSE (c.frozen_input->>'snapshot')::json END)
                 AS frozen(prior_request_id text, prior_digest text) ON true
             ORDER BY p.session
-        """, (prefix[-1][0] if skip else None,)).fetchall()
+        """, (prefix.publications[-1][0] if skip else None,)).fetchall()
         if not publications:
             raise PlanningRefused("RC1_ORIGIN_REQUIRED", "Restore or qualify an offline origin")
         versions = tuple((row[0], row[-1]) for row in publications)
-        if prefix and versions[:-1] != prefix:
+        if prefix.publications and versions[:-1] != prefix.publications:
             raise _invalid()
         first, last = publications[0][0], publications[-1][0]
         if (last > through or not calendar.is_session(first)
                 or [r[0] for r in publications] != list(calendar.sessions_in_range(first, last).date)):
             raise _invalid()
-        previous = tail = None
-        for row in db.execute(f"SELECT session, checkpoint_id, previous_id, payload FROM {journal.TABLE} "
-                              "ORDER BY session"):
-            if row[2] != previous or tail is not None and tail != row[0]:
-                raise _invalid()
-            tail = journal._restore(*row).decision.next_open
-            previous = row[1]
+        tail, checkpoints = _checkpoints(db, prefix.checkpoints)
         if tail != calendar.next_session(last).date() or db.execute(f"""
             SELECT 1 FROM {postgres.TABLE} c WHERE target_session IS NOT NULL AND NOT EXISTS
                 (SELECT 1 FROM stocker_rebuild.rc1_publication p WHERE p.request_id=c.request_id)
@@ -86,13 +104,18 @@ def _verified(db, account, through, calendar, *, prefix=(), final=False):
         rc1_report._snapshot(db, last)
         _, state = rc1_collect.restore(db, panel)
         rc1_integrity.verify(db, account, last, state.bill)
-        # One prepared opening can be resumed. A future or foreign branch cannot.
-        if db.execute("""
-            SELECT 1 FROM stocker_rebuild.rc1_rehearsal
-            WHERE account<>%s OR session>%s OR session>%s LIMIT 1
-        """, (account, tail, through)).fetchone():
+        # An already prepared opening must survive publication without a rewrite.
+        rehearsals = tuple(db.execute("""
+            SELECT session, ROW(xmin, ctid)::text, account FROM stocker_rebuild.rc1_rehearsal
+            ORDER BY session
+        """))
+        if any(owner != account or day > tail or day > through for day, _, owner in rehearsals):
             raise _invalid()
-        return last, tuple(calendar.sessions_in_range(last, through).date)[1:], versions
+        staged = tuple((day, version) for day, version, _ in rehearsals)
+        if staged[:len(prefix.rehearsals)] != prefix.rehearsals:
+            raise _invalid()
+        verified = _Versions(versions, checkpoints, staged)
+        return last, tuple(calendar.sessions_in_range(last, through).date)[1:], verified
 
 
 def _review(root, day):
