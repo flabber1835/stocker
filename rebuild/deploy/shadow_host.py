@@ -81,7 +81,8 @@ def stage(release, state, revision, destination):
     destination.mkdir(mode=0o700, exist_ok=False)
     for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service",
                  "inventory.timer", "watch.service", "watch.timer", "capture.service", "capture.timer",
-                 "replay.service", "replay.timer", "backup.service", "backup.timer"):
+                 "replay.service", "replay.timer", "backup.service", "backup.timer",
+                 "repair.service", "repair.timer"):
         name = "stocker-rc1-" + unit
         text = (templates / name).read_text()
         for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),

@@ -2,17 +2,22 @@ $ErrorActionPreference = 'Stop'
 $deploy = Join-Path $PSScriptRoot '..\deploy'
 foreach($instant in @(
     @('2026-03-06T11:09:59-05:00',0),
-    @('2026-03-06T11:10:00-05:00',21900),
-    @('2026-03-09T12:10:00-04:00',21900),
-    @('2026-10-30T17:05:00-04:00',4200),
-    @('2026-11-02T17:05:00-05:00',600),
-    @('2026-11-02T17:15:00-05:00',0),
+    @('2026-03-06T11:10:00-05:00',47100),
+    @('2026-03-09T12:10:00-04:00',47100),
+    @('2026-10-30T17:05:00-04:00',29400),
+    @('2026-11-02T17:05:00-05:00',25800),
+    @('2026-11-02T23:40:00-05:00',2100),
+    @('2026-11-07T00:00:00Z',18900),
+    @('2026-11-07T05:14:59Z',1),
+    @('2026-11-07T05:15:00Z',0),
+    @('2026-11-08T00:00:00Z',0),
+    @('2026-11-09T04:00:00Z',0),
     @('2026-11-07T16:10:00Z',0),
     @('2026-11-08T16:10:00Z',0))) {
     $seconds = & (Join-Path $deploy 'Hold-RC1Window.ps1') -InspectAt ([datetimeoffset]::Parse($instant[0]))
     if ($seconds -ne $instant[1]) { throw "Simulated wake interval incorrect $seconds" }
 }
-Write-Output '8 simulated time checks passed'
+Write-Output '13 simulated time checks passed'
 $task = & (Join-Path $deploy 'New-RC1WakeTask.ps1')
 if (!$task.Settings.WakeToRun -or $task.Settings.Enabled -or !$task.Settings.StartWhenAvailable -or
     !$task.Settings.DisallowStartIfOnBatteries -or !$task.Settings.StopIfGoingOnBatteries -or

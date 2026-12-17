@@ -2189,8 +2189,9 @@ exhausted window or failure to complete must surface as a nonzero exit.
 Report a fixed local alert with the date, attempt and a safe reason to
 standard error. Never print an exception, payload, credential, DSN or
 account identifier. Service supervision must also flag startup failures
-that occur before Python can report. Operators must investigate missed
-days and replay them explicitly in order.
+that occur before Python can report. The separate optional recovery timer can
+retry missed collection and invoke the same ordered offline replay engine.
+A remaining evidence gap or conflict requires operator investigation.
 
 ### Late price history corrections
 

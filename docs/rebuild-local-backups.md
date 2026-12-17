@@ -61,15 +61,37 @@ Restore only to an unused private location on a compatible installation with the
 
 The [independent collection](rebuild-collection.md), [local restart](rebuild-local-replay.md) and [portable database](rebuild-portable-state.md) contracts define the detailed checks. This feature is limited to the packaged RC1 simulation. Runtime files belong under the private Linux account, outside a synced directory or repository. Use the same verified release for creation and restore. Bring the release and its runtime separately when transferring hosts.
 
-The existing host staging procedure renders three additional pairs of user units. They remain disabled until the operator qualifies and installs the release, clock, wake window, private storage and alerts. The capture service uses the existing read-only market binding. Keep PAPER service units disabled. The replay and backup services use only Unix sockets, have no market binding and start independently of the success of the evening simulation.
+The existing host staging procedure renders four additional pairs of user units. They remain disabled until the operator qualifies and installs the release, clock, wake window, private storage and alerts. The capture service uses the existing read-only market binding. Keep PAPER service units disabled. The replay and backup services use only Unix sockets, have no market binding and start independently of the success of the evening simulation.
 
 | User timer | New York time | Purpose |
 | --- | --- | --- |
 | `stocker-rc1-capture.timer` | 16:17 | Record the day independently, retry within the usual evening window |
 | `stocker-rc1-replay.timer` | 17:01 and two minutes after manager startup | Advance the offline model in order through the latest exchange close whose SIP delay has expired |
 | `stocker-rc1-backup.timer` | 17:05 | Save locally, run an isolated restore and rotate verified dates |
+| `stocker-rc1-repair.timer` | 17:40 to 23:40 hourly on weekdays, plus 12:15 daily | Retry missing collection, then run offline replay and local backup |
 
-Timers use persistent weekday wakes. On a late wake the backup and replay choose the latest completed eligible session, even on a holiday. Never label a missed observation as captured. The same-day collector skips non-sessions. Existing local alerts apply. The database must be running for commands against the current state. To check the installation, set `release`, `revision`, `state` and `pin` from the staged unit for that state. The pin binds the local database and shadow settings. Run these commands as the private Linux owner.
+Keep the ordinary close, replay and backup deadlines unchanged. The extra
+timer is opt-in. It makes one bounded recovery pass per wake and never holds
+the ordinary retry loop open. It skips a verified current collection and
+published close, and skips a delayed wake during the ordinary jobs from
+12:30 until 17:40. On startup a persistent timer may fire for missed work.
+The 12:15 pass can recover an earlier date even on weekends if the host is
+awake. It never acquires tomorrow's listings for a past date.
+
+The repair job starts only the isolated simulator services. The provider
+process exits before separate local-only replay and backup jobs run. Launch
+both even on partial failure so later evidence can be protected behind an
+older gap. Backup follows replay without requiring replay success.
+Successful replay refreshes the dashboard. A partial recovery, missing
+review or conflicting input leaves a local warning. A later success never
+clears the attention marker. Check the actual last published session and
+the backup status. Only a validated idle result can skip work. Reserve exit 42 for this
+result and translate it to a skipped service. Any other nonzero result,
+including an interpreter or import failure, must flag an error. A healthy
+close skips the extra work. Investigate a
+failed backup independently even if the book is current.
+
+The regular timers use persistent weekday wakes. On a late wake the backup and replay choose the latest completed eligible session, even on a holiday. Never label a missed observation as captured. The same-day collector skips non-sessions. Existing local alerts apply. The database must be running for commands against the current state. To check the installation, set `release`, `revision`, `state` and `pin` from the staged unit for that state. The pin binds the local database and shadow settings. Run these commands as the private Linux owner.
 
 ```sh
 py="$release/.venv/bin/python"
