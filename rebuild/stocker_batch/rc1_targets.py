@@ -27,7 +27,8 @@ def _invalid():
     return PlanningRefused("RC1_ACCOUNT_TARGETS_UNRESOLVED", "Confirm account scope and prior positions")
 
 
-def _size(plan, account):
+def _size(plan, account, *, identities=None):
+    identities = {} if identities is None else identities
     book = Book.model_validate(plan["shadow_book"])
     target = Decimal(plan["target_core_exposure"])
     prior = plan["prior_exposure"]
@@ -37,7 +38,7 @@ def _size(plan, account):
             or len(set(symbols.values())) != len(symbols) or set(symbols.values()) != account.assets.keys()
             or any(not valid_paper_symbol(t) for t in symbols.values())
             or len(set(account.assets.values())) != len(symbols) or not all(v.int for v in account.assets.values())
-            or any(str(account.assets[t]) != sid for sid, t in plan["action_tickers"].items())
+            or any(str(account.assets[t]) != identities.get(sid, sid) for sid, t in plan["action_tickers"].items())
             or not account.balances.keys() <= account.assets.keys()):
         raise _invalid()
     balances = {sid: account.balances[t] for sid, t in symbols.items() if t in account.balances}
@@ -75,15 +76,43 @@ def _size(plan, account):
     return legs
 
 
+def _identities(db, day, capture, plan):
+    if "formation" in plan:
+        return {}
+    from . import rc1_collect
+
+    row = rc1_collect.latest(db)
+    if not row or row[0] != day or row[3] != capture:
+        raise _invalid()
+    catalog, state = rc1_collect.restore(db, row)
+    if catalog is None:
+        raise _invalid()
+    result = {}
+    symbols = plan["action_tickers"]
+    for key, series in state.series.items():
+        sid = str(series.permanent_id or key)
+        if sid not in symbols:
+            continue
+        item = catalog.entries.get(key)
+        if (sid in result or not item or item.decision.status != "eligible" or item.asset != series.asset
+                or key != series.asset.asset_id or series.valid_through != day or series.asset.ticker != symbols[sid]
+                or str(key) != sid and UUID(sid) in catalog.entries):
+            raise _invalid()
+        result[sid] = str(key)
+    if result.keys() != symbols.keys():
+        raise _invalid()
+    return result
+
+
 def propose(db, day: date, account: Account):
     row = db.execute("""
-        SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
+        SELECT request_id, plan_digest, capture FROM stocker_rebuild.rc1_publication WHERE session=%s
     """, (day,)).fetchone()
     if not row:
         raise _invalid()
-    plan = v3_cycle.approved(db, account.session, *row)
+    plan = v3_cycle.approved(db, account.session, *row[:2])
     if plan["close_session"] != str(day) or not plan.get("measurement_state"):
         raise _invalid()
     return dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
                 exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"),
-                legs=_size(plan, account))
+                legs=_size(plan, account, identities=_identities(db, day, row[2], plan)))
