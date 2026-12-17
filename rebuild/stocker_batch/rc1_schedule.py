@@ -1,6 +1,7 @@
 """Bounded, local-only supervision of the RC1 simulated evening."""
 
 from datetime import datetime, time, timedelta
+from enum import Enum
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,14 @@ DIAGNOSTICS = RETRY | {
 }
 INTERVAL = timedelta(minutes=5)
 ATTEMPTS = 9
+
+
+class Mode(Enum):
+    MANUAL = "manual"
+    AUTOMATIC = "run"
+    LATE_REVIEW = "review"
+    INVENTORY = "inventory"
+    CAPTURE = "capture"
 
 
 def _clock():
@@ -85,11 +94,27 @@ def _review(env, now, clock):
 
 
 def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_only=False, review_mode="manual"):
+    """Compatibility entry point for direct callers. Only the five original selections are valid."""
+    match inventory_only, capture_only, review_mode:
+        case False, False, "manual":
+            mode = Mode.MANUAL
+        case False, False, "automatic":
+            mode = Mode.AUTOMATIC
+        case False, False, "late":
+            mode = Mode.LATE_REVIEW
+        case True, False, "manual":
+            mode = Mode.INVENTORY
+        case False, True, "manual":
+            mode = Mode.CAPTURE
+        case _:
+            mode = None
+    return run_job(env, mode, clock=clock, wait=wait)
+
+
+def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
     day = None
     attempt = 0
-    job = "rc1-inventory" if inventory_only else "rc1-capture" if capture_only else "rc1-shadow"
-    if review_mode == "late":
-        job = "rc1-review"
+    job = f"rc1-{mode.value}" if mode in (Mode.INVENTORY, Mode.CAPTURE, Mode.LATE_REVIEW) else "rc1-shadow"
 
     def event(status, reason=None):
         print(json.dumps(dict(job=job,
@@ -102,12 +127,13 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
         clock = _checked_clock(clock)
         now = clock().astimezone(MARKET_ZONE)
         day = now.date()
+        if not isinstance(mode, Mode):
+            return event("alert", "RC1_SHADOW_CONFIGURATION_INVALID")
         if not closing_calendar(day).is_session(day):
             return event("skipped")
-        if (not _configured(env) or review_mode not in ("manual", "automatic", "late")
-                or sum((capture_only, inventory_only, review_mode != "manual")) > 1):
+        if not _configured(env):
             return event("alert", "RC1_SHADOW_CONFIGURATION_INVALID")
-        if review_mode == "late":
+        if mode is Mode.LATE_REVIEW:
             if now.time() < time(17, 40):
                 return event("skipped")
             attempt = 1
@@ -115,7 +141,7 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
             return event("alert", reason) if reason else event("reviewed")
         start = datetime.combine(day, time(16, 16), MARKET_ZONE)
         deadline = datetime.combine(day, time(17), MARKET_ZONE)
-        if inventory_only:
+        if mode is Mode.INVENTORY:
             start, deadline = datetime.combine(day, time(12, 30), MARKET_ZONE), start
         root = Path(env["STOCKER_RC1_DIRECTORY"])
         sealed = False
@@ -124,7 +150,7 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
             attempt += 1
             # Both the reviewer and rehearsal verify a sealed receipt against
             # the complete dated catalog. Never refresh its inventory online.
-            if (capture_only or review_mode == "automatic") and rc1_daily.receipt_path(root, day).exists():
+            if mode in (Mode.CAPTURE, Mode.AUTOMATIC) and rc1_daily.receipt_path(root, day).exists():
                 sealed = True
             if not sealed:
                 inventory = rc1_universe.refresh_summary(dsn, day)
@@ -136,23 +162,25 @@ def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_on
                     if inventory.get("status") != "blocked":
                         return event("alert", "RC1_INVENTORY_INVALID")
                     result = dict(inventory, session=day.isoformat())
-            if sealed and inventory_only:
-                return event("classified")
             if sealed:
-                if capture_only:
+                if mode is Mode.INVENTORY:
+                    return event("classified")
+                if mode is Mode.CAPTURE:
                     result = rc1_daily.run(dsn, root, day, now, clock=clock)
-                else:
-                    reason = None
-                    if review_mode == "automatic":
-                        reason = _review(env, now, clock)
-                        now = clock().astimezone(MARKET_ZONE)
-                        if now >= deadline:
-                            return event("alert", "RC1_OUTSIDE_WINDOW")
+                elif mode is Mode.MANUAL:
+                    result = rc1_rehearsal.evening(dsn, env, now=now)
+                elif mode is Mode.AUTOMATIC:
+                    reason = _review(env, now, clock)
+                    now = clock().astimezone(MARKET_ZONE)
+                    if now >= deadline:
+                        return event("alert", "RC1_OUTSIDE_WINDOW")
                     result = (dict(status="blocked", reason=reason, session=str(day)) if reason
                               else rc1_rehearsal.evening(dsn, env, now=now))
+                else:
+                    return event("alert", "RC1_SHADOW_CONFIGURATION_INVALID")
             if result.get("session") != day.isoformat():
                 return event("alert", "RC1_SESSION_MISMATCH")
-            success = "captured" if capture_only else "projected"
+            success = "captured" if mode is Mode.CAPTURE else "projected"
             if result.get("status") == success:
                 return event(success)
             reason = result.get("reason")

@@ -28,11 +28,8 @@ def stage(release, state, revision, destination, *, monitor=False):
     stem = "stocker-rc1-opening-watch" if monitor else "stocker-rc1-opening"
     for suffix in ("service", "timer"):
         name = f"{stem}.{suffix}"
-        text = (release / "rebuild/deploy/rc1-shadow" / name).read_text()
-        for key, value in (("@RELEASE@", str(release)), ("@STATE@", str(state)),
-                           ("@SHA@", revision), ("@PIN@", pin)):
-            text = text.replace(key, value)
-        (destination / name).write_text(text)
+        template = release / "rebuild/deploy/rc1-shadow" / name
+        (destination / name).write_text(shadow_host.render_unit(template, release, state, revision, pin))
 
 
 def _policy(state, revision, pin, shadow):
