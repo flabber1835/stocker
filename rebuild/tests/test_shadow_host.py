@@ -110,7 +110,8 @@ def test_private_database_start(tmp_path, monkeypatch):
     package.mkdir()
     (package / "__init__.py").touch()
     (package / "rc1_schedule.py").write_text(
-        "def supervise(env):\n"
+        "def supervise(env, *, review_mode):\n"
+        "    assert review_mode == 'automatic'\n"
         "    assert len(env) == 6 and env['STOCKER_ALPACA_PAPER_KEY_ID'] == 'synthetic'\n"
         "    assert 'STOCKER_PAPER_DSN' not in env and 'PGHOSTADDR' not in env\n"
         "    return 0\n")

@@ -2216,10 +2216,11 @@ the independent review arrived locally at 16:19:37. Allow up to nine
 attempts five minutes apart, rechecking the wall clock before each attempt.
 The deadline limits starts. Never interrupt a publication to meet it.
 
-Retry only a missing dated review or a transient read failure for listings
-or market data. Reuse the same journal and frozen inputs. Never create the
-review, authorize an order, retry an uncertain opening, or treat an invalid
-review as absent. An unexpected result, invalid binding, clock reversal,
+The staged evening uses the [automatic reviewer](rebuild-automatic-reviews.md)
+for supported sessions. Retry only a missing dated review, a pending daily
+receipt or a transient read failure for listings or market data. Reuse the
+same journal and frozen inputs. Never authorize an order, retry an uncertain
+opening, or treat an invalid review as absent. An unexpected result, invalid binding, clock reversal,
 exhausted window or failure to complete must surface as a nonzero exit.
 Report a fixed local alert with the date, attempt and a safe reason to
 standard error. Never print an exception, payload, credential, DSN or
