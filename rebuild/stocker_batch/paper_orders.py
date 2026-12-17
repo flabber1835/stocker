@@ -3,14 +3,15 @@
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 import re
-from time import monotonic
+from time import monotonic, sleep
 from typing import Annotated, Callable, Literal
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import psycopg
-from pydantic import AwareDatetime, BaseModel, Field, StrictBool
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, ValidationError
 
 from . import execution, paper_coordination
 from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
@@ -65,6 +66,11 @@ class MarketOrder(PaperOrder):
 
     def matches(self, pending: dict, side: str) -> bool:
         price = self.filled_avg_price
+        if "filled_shares" in pending:
+            prior = Decimal(pending["filled_shares"])
+            if (self.filled_qty > prior and price is not None
+                    and Fraction(self.filled_qty) * Fraction(price) <= Fraction(prior) * Fraction(pending["fill_price"])):
+                return False
         return (
             self.id.int != 0
             and self.client_order_id == pending["client_order_id"]
@@ -197,6 +203,49 @@ def submit_order(client, deadline, order):
     if past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     return client.request("/v2/orders", order=order)
+
+
+def check_position_identity(positions, symbol, asset_id):
+    if asset_id and any((p.symbol == symbol) != (str(p.asset_id) == asset_id) for p in positions):
+        raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
+
+
+def _waiting(result):
+    if result["status"] != "unknown" or not result.get("broker_order_id"):
+        return False
+    if result.get("broker_status") == "filled":
+        if result.get("reason") not in {"PAPER_POSITION_STILL_OPEN", "PAPER_POSITION_EVIDENCE_MISMATCH"}:
+            return False
+        retain = Decimal(result.get("retained_shares", "0"))
+        return ("remaining_shares" in result
+                and retain < Decimal(result["remaining_shares"]) <= retain + Decimal(result["shares"]))
+    return (result.get("reason") == "RECONCILIATION_REQUIRED"
+            and result.get("broker_status") in {"accepted", "pending_new", "new", "partially_filled"})
+
+
+def confirm_acknowledged(client, deadline, result, reconcile):
+    """Only wait within the invocation that recorded a broker acknowledgement."""
+    if not isinstance(client, GuardedClient):
+        return result
+    for delay in (1, 2, 4, 8):
+        if not _waiting(result) or monotonic() + delay >= deadline:
+            break
+        sleep(delay)
+        try:
+            client.guard()
+            if past_deadline(deadline):
+                break
+            client.account()
+            client.guard()
+            if past_deadline(deadline):
+                break
+            raw = lookup_order(client, result["client_order_id"])
+            result = reconcile(result, raw)
+        except PaperReadBlocked as exc:
+            return {**result, "reason": str(exc)}
+        except ValidationError:
+            return {**result, "reason": "PAPER_RESPONSE_INVALID"}
+    return result
 
 
 def check_market_and_asset(client: PaperClient, session: date, symbol: str, asset_id: str | None = None) -> float:

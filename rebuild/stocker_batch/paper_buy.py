@@ -14,7 +14,7 @@ from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish,
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
-    fill_matches_session, lookup_order,
+    check_position_identity, confirm_acknowledged, fill_matches_session, lookup_order,
     past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
 from .planning import decimal_text
@@ -57,8 +57,7 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
         existing = [p.shares for p in positions if p.symbol == symbol]
         if len(existing) > 1 or (existing[0] if existing else Decimal(0)) != Decimal(starting):
             raise PaperReadBlocked("PAPER_STARTING_BALANCE_MISMATCH")
-        if asset_id and any(p.symbol == symbol and str(p.asset_id) != asset_id for p in positions):
-            raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
+    check_position_identity(positions, symbol, asset_id)
     if new_position and any(position.symbol == symbol and position.shares > 0 for position in positions):
         raise PaperReadBlocked("PAPER_ADMISSION_POSITION_EXISTS")
     if client.open_orders():
@@ -108,10 +107,13 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
         else:
             client.account()
             raw_order = lookup_order(client, order_id)
-        return reconcile(connection, pending, raw_order)
+        result = reconcile(connection, pending, raw_order)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**pending, "reason": reason}
+    if deadline is None:
+        return result
+    return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(connection, saved, raw))
 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
