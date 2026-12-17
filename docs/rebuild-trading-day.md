@@ -627,7 +627,9 @@ dependencies.
 
 Require the GitHub Actions `offline-planning` status check for pull requests
 into `rebuild` through a repository ruleset. Use the pinned Python patch and
-dependency versions in the rebuild workflow.
+dependency versions in the rebuild workflow. Allow up to 20 minutes for
+setup and the full offline suite, including disposable database and restore
+tests. A timeout leaves the required check incomplete and blocks merging.
 
 
 To run the first checks, install `rebuild/requirements.txt` in a Python 3.12
