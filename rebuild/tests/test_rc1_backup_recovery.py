@@ -1,6 +1,6 @@
 """Back up an interrupted simulation and protect the original verified generation."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import errno
 from hashlib import sha256
 import json
@@ -94,6 +94,79 @@ def test_backup_prepared_next_opening_and_recover_original(monkeypatch):
             with pytest.raises(ValueError, match="original simulator"):
                 local.backup(pg, state, REV, r.day)
             assert list(folder.iterdir()) == [good]
+
+
+def test_review_correction_survives_rotation_and_restore(monkeypatch):
+    pg = Path(os.environ.get("STOCKER_TEST_PG_BIN", "/usr/lib/postgresql/16/bin"))
+    if not (pg / "initdb").exists():
+        pytest.skip("Local PostgreSQL 16 binaries unavailable")
+    for name in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    with TemporaryDirectory() as private:
+        state = Path(private) / "state"
+        provision.provision(pg, state)
+        path = state / "shadow.env"
+        env = shadow_host.settings(path)
+        path.write_text(path.read_text().replace(env["STOCKER_RC1_SHADOW_ACCOUNT"], str(UUID(int=891))))
+        with database._temporary(pg, state), sealed_history(
+                env["STOCKER_PLANNING_DSN"], state / "captures", monkeypatch) as r:
+            clock = Mock(wraps=datetime)
+            clock.now.return_value = r.now() + timedelta(days=1)
+            monkeypatch.setattr(rc1_restart, "datetime", clock)
+            day = r.days[0]
+            active = r.root / "reviews" / f"{day}.json"
+            good = active.read_bytes()
+            unresolved = json.dumps(json.loads(good) | {"unresolved": ["requires review"]}).encode()
+            active.write_bytes(unresolved)
+            assert recover(r, True)["reason"] == "RC1_DISTRIBUTION_DISCREPANCY"
+            early = local.backup(pg, state, REV, r.day)
+            assert early["status"] == "verified" and early["published"] == str(r.origin)
+            store = state / "backups"
+            first = store / f"{r.day}-{early['sha256']}"
+            active.write_bytes(good)
+            assert recover(r, True)["replayed"] == 4
+            # No replacement can differ from the correction actually used by replay.
+            active.write_text(json.dumps(json.loads(good) | {"reference": "different"}))
+            with pytest.raises(ValueError):
+                local.backup(pg, state, REV, r.day)
+            assert list(store.iterdir()) == [first]
+            active.write_bytes(good)
+            previous = Path("captures/reviews") / f"{day}.{sha256(unresolved).hexdigest()}.unresolved.json"
+            for due in (r.day, r.day + timedelta(days=1)):
+                result = local.backup(pg, state, REV, due)
+                assert result["status"] == "verified" and result["published"] == str(r.day)
+                saved = store / f"{due}-{result['sha256']}"
+                assert (saved / previous).read_bytes() == unresolved and not first.exists()
+                assert not (state / previous).exists()
+            assert local.backup(pg, state, REV, due) == result
+            new = Path(private) / "copy"
+            assert local.restore(pg, saved, REV, result["sha256"], new)["status"] == "restored-stopped"
+            assert (new / previous).read_bytes() == unresolved
+            assert (new / active.relative_to(state)).read_bytes() == good
+            (saved / previous).write_bytes(good)
+            with pytest.raises(ValueError):
+                local.backup(pg, state, REV, due)
+            assert saved.exists()
+
+
+@pytest.mark.parametrize("bad", ["missing", "resolved", "name", "hash", "hardlink"])
+def test_review_history_requires_original_unresolved_bytes_and_active_review(tmp_path, bad):
+    reviews = tmp_path / "captures" / "reviews"
+    reviews.mkdir(parents=True)
+    review = dict(session=str(FIRST), reference="dated", listings={}, ordinary={}, unresolved=[])
+    current = reviews / f"{FIRST}.json"
+    if bad != "missing":
+        current.write_text(json.dumps(review))
+    if bad != "resolved":
+        review["unresolved"] = ["pending"]
+    data = json.dumps(review).encode()
+    digest = "0"*64 if bad == "hash" else sha256(data).hexdigest()
+    history = reviews / ("extra.json" if bad == "name" else f"{FIRST}.{digest}.unresolved.json")
+    history.write_bytes(data)
+    if bad == "hardlink":
+        (tmp_path / "link").hardlink_to(history)
+    with pytest.raises(ValueError):
+        files.captures(reviews.parent, sealed=False)
 
 
 def test_changed_history_blocks_promotion_before_pruning(tmp_path, monkeypatch):
