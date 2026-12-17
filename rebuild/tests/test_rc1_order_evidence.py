@@ -86,6 +86,21 @@ def test_position_check_uses_identity_even_when_directory_matches(held):
         paper_sell.position_shares(client, "ABC", ASSET)
 
 
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_approved_asset_under_another_ticker_is_never_absent(duplicate):
+    client = PaperClient("test", "test", UUID(int=3))
+    rows = [dict(symbol="OLD", side="long", qty="2", asset_id=ASSET)]
+    if duplicate:
+        rows.append(dict(rows[0], symbol="ABC"))
+    client.request = Mock(side_effect=[*responses("09:32:00"), rows, rows])
+    with pytest.raises(PaperReadBlocked, match="ASSET_ID_MISMATCH"):
+        paper_buy.check_new_order(client, Mock(cash=Decimal(100), trading_blocked=False, account_blocked=False),
+                                  date(2026, 12, 16), "ABC", Decimal(10),
+                                  starting="2" if duplicate else "0", asset_id=ASSET)
+    with pytest.raises(PaperReadBlocked, match="ASSET_ID_MISMATCH"):
+        paper_sell.position_shares(client, "ABC", ASSET)
+
+
 @pytest.mark.parametrize("conflict", ["price", "timestamp"])
 def test_lookup_cannot_rewrite_recorded_fill(conflict):
     stamp = "2026-12-16T09:32:00-05:00"
