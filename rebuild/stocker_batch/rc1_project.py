@@ -49,6 +49,19 @@ def _inputs(db, day, account, cash, row):
     return inputs, state.bill
 
 
+def closing_equity(cash, positions, marks, bill):
+    """Mark settled simulator assets at the frozen raw closes. Exclude unpaid claims."""
+    with localcontext() as ctx:
+        ctx.prec = 64
+        equity = cash
+        for sid, shares in positions:
+            mark = bill if sid == BILL else marks.get(sid)
+            if not mark:
+                raise _invalid()
+            equity += shares * mark
+        return equity
+
+
 def project(db, day: date, account: UUID, cash: Decimal | None = None):
     with postgres.read_committed_transaction(db):
         sentinel_checkpoints.lock_offline(db)
@@ -71,17 +84,12 @@ def project(db, day: date, account: UUID, cash: Decimal | None = None):
         result = v3_cycle.project(db, inputs.model_dump_json().encode())
         if result["status"] != "projected":
             raise _invalid()
-        with localcontext() as ctx:
-            ctx.prec = 64
-            balance = db.execute("SELECT balance FROM stocker_sim.cash WHERE account").fetchone()
-            if not balance:
-                raise _invalid()
-            equity = balance[0]
-            for sid, shares in db.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares>0"):
-                mark = inputs.market.securities.get(sid)
-                if sid != BILL and (not mark or not mark.raw_close):
-                    raise _invalid()
-                equity += shares * (bill if sid == BILL else mark.raw_close)
+        balance = db.execute("SELECT balance FROM stocker_sim.cash WHERE account").fetchone()
+        if not balance:
+            raise _invalid()
+        positions = db.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares>0")
+        marks = {sid: mark.raw_close for sid, mark in inputs.market.securities.items()}
+        equity = closing_equity(balance[0], positions, marks, bill)
         db.execute("INSERT INTO stocker_sim.closing_equity VALUES (%s,%s,%s)", (result["request_id"], day, equity))
         db.execute("INSERT INTO stocker_rebuild.rc1_publication VALUES (%s,%s,%s,%s,%s,%s)",
                    (day, row[3], account, cash, result["request_id"], result["plan_digest"]))

@@ -153,6 +153,30 @@ def test_unreceipted_prepared_opening_cannot_refetch_missing_batches(monkeypatch
     denied.assert_not_called()
 
 
+@pytest.mark.parametrize("elapsed", [timedelta(minutes=3), timedelta(days=1)])
+def test_receipt_clock_runs_after_rereading_the_files(provided, journal, tmp_path, monkeypatch, elapsed):
+    job.rc1_universe.observe(journal, DAY)
+    now = START
+    recover = rc1_collect.recover_inputs
+
+    def verify(*args):
+        nonlocal now
+        result = recover(*args)
+        now += elapsed
+        return result
+
+    monkeypatch.setattr(rc1_collect, "recover_inputs", verify)
+    path = daily.receipt_path(tmp_path, DAY)
+    with psycopg.connect(journal, autocommit=True) as db:
+        if elapsed.days:
+            with pytest.raises(PlanningRefused):
+                daily.capture_day(db, tmp_path, DAY, START, clock=lambda: now)
+            assert not path.exists()
+        else:
+            daily.capture_day(db, tmp_path, DAY, START, clock=lambda: now)
+            assert daily.Receipt.model_validate_json(path.read_bytes()).captured_at == START + elapsed
+
+
 def test_out_of_date_completion_cannot_create_receipt(provided, journal, tmp_path):
     job.rc1_universe.observe(journal, DAY)
     with psycopg.connect(journal, autocommit=True) as db:

@@ -13,6 +13,29 @@ This is the offline RC1 implementation of the [restart design](https://github.co
 
 Keep the latest seven distinct exchange dates with verified local backups for the same simulated identity. Each successful generation must pass a fresh isolated restore before publication. A repeat of identical input reuses the verified generation. A changed same-day retry can supersede a previous copy only after successful publication and without regressing the verified close. Never prune on failed creation or a regressed clock. Before pruning check all recognized generations and their hashes again. Refuse rotation if any previously backed-up source file is missing or has changed. Skip unknown directories, preserve damaged or foreign generations and alert the operator if the set cannot be verified. Never follow links or delete from the source installation. An interrupted cleanup may temporarily leave extra files.
 
+Before publishing a replacement, compare the immutable journal rows of each
+retained generation with the new export. The old rows must remain unchanged
+in stable key order. Preserve each intent and claim, including any final
+outcome or posted credit identity. Only an unresolved intent can acquire
+a final result and only an unpaid claim can acquire a credit identity.
+New fills and listing records can sort between older rows. Cash,
+positions and the rolling panel may change
+through the normal simulation. Verify the journal and closing valuation
+independently during recovery. A conflict prevents promotion and rotation.
+
+A backup can preserve one interrupted opening immediately following the last
+publication, through the due date. Check its original directory-bound review,
+plan, account and original observations on the source. A shutdown can
+precede the daily receipt. In that case check the dated inventory and
+original batches against the prepared digest, without writing a receipt.
+A present but invalid receipt blocks backup. Retain any saved terminal
+observations without clearing the review required for offline replay.
+The isolated restore must match those exact files and journal streams
+and verify the published prefix without applying the pending opening. Never issue a new review pin
+for the scratch path. The saved close stays stale and the attention alert
+stays active. Ordinary restart still checks its own path and all intervening
+dates. Other conflicts continue to block verification.
+
 ## Contents and guarantees
 
 Use a private unencrypted directory under the RC1 state, with mode 0700 directories and 0600 files. Use a separate immutable directory per distinct snapshot. Bind the manifest to the release, simulated identity, exact journal exports, publication, and every retained capture, daily receipt and dated review by size and SHA-256. Exclude system settings, credential files, raw PostgreSQL directories, sockets, logs and dashboard output. Reject links, unexpected content, incomplete exports and changes during capture. Preserve population history, unresolved decisions and original inputs even when a price can be downloaded again.
@@ -20,6 +43,15 @@ Use a private unencrypted directory under the RC1 state, with mode 0700 director
 One older RC1 schema is supported for input. The unused approval table may lack both later review columns. Require that exact table shape and a fully empty PAPER journal before exporting an empty stream. Restore the current schema. Never add the columns to the source cluster or manufacture a review.
 
 Only an offline planning journal and an unused PAPER journal qualify. Refuse active or bound PAPER state. Never export account credentials or equate a shadow restore with recovery of a funded account. Preserve the last usable generation across failures. Keep room for another generation and the restore check. Stop the backup before exhausting disk space and report low space. Storage on the same disk provides no protection against loss of the entire disk.
+
+Use a fresh owner-only drill directory alongside the private state.
+Keep the parent path at most 62 characters long to leave space for the
+unique scratch path within the 78-character provisioning limit. As during
+provisioning, the owner’s home may be group-readable but must be owned by
+the user and must not allow group or public writes. Leave permissions intact.
+Budget for the export, market evidence and temporary database. Recheck space
+during export and against actual sizes before the drill. Report
+`RC1_LOCAL_LOW_SPACE` on a failed space check, full disk or quota exhaustion.
 
 Stage away from completed snapshots. Verify file integrity and database metadata, then restore into a fresh private directory. Recreate the schema using the pinned release and import data only. Check the restored close and identity in a temporary local-only database, then stop it. Verify the restored evidence and the original snapshot again. Publish by atomic rename after file and directory sync. An interruption leaves at most uncommitted private work. A dot-prefixed staging directory is never a restore source. Record the digest independently before copying the directory. Checksums detect damage, but anyone who can replace both the manifest and the trusted digest can replace the backup.
 
@@ -51,7 +83,7 @@ Run assessment first. It reads only. Pending days still require the full model c
 
 The backup prints its due date, last published session, capture status and manifest digest. A nonzero outcome with `backup_verified=true` means there is a usable saved state but a missing capture or stale publication needs attention. All other failures require checking private storage, the current journal and the original evidence. Allow at least one GiB of free space beyond estimated staging and drill needs. Retain the digest separately. Check for uncommitted work after an interrupted job. Never use a hidden temporary directory for restore.
 
-For verification and relocation take `day` and `digest` from that record. Use a short, private, absolute parent directory outside the source and release for the local drill and a new destination for the restore. The commands do not replace a running installation.
+For verification and relocation take `day` and `digest` from that record. Use a short, private, absolute parent directory (up to 62 characters for drills) outside the source and release for the local drill and a new destination for the restore. The commands do not replace a running installation.
 
 ```sh
 source="$state/backups/$day-$digest"

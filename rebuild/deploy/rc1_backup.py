@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import date
+import errno
 import fcntl
 from hashlib import sha256
 import os
@@ -13,7 +14,7 @@ from uuid import UUID
 
 import psycopg
 
-from deploy import rc1_database as database, rc1_files as files, shadow_host
+from deploy import rc1_database as database, rc1_files as files, rc1_retention, shadow_host
 from deploy.rc1_files import require
 from stocker_batch import figi_cache, postgres, rc1_daily, rc1_rehearsal, rc1_report, rc1_restart
 
@@ -25,7 +26,7 @@ GENERATION = re.compile(rf"({files.DAY})-([0-9a-f]{{64}})")
 
 def _space(folder, needed):
     if shutil.disk_usage(folder).free < needed + RESERVE:
-        raise OSError("Insufficient local space for the isolated drill")
+        raise OSError(errno.ENOSPC, "Insufficient local space for the isolated drill")
 
 
 def _observed(dsn, session):
@@ -56,10 +57,10 @@ def _recheck(state, manifest):
     root = state / "captures"
     session = date.fromisoformat(manifest.database.session)
     require(_observed(dsn, session) == manifest.publication)
-    check = rc1_restart.recover(dsn, root, UUID(manifest.database.account), session)
-    require(check["status"] == "ready" and check["last_verified"] == str(session))
-    with psycopg.connect(dsn) as db:
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
         db.read_only = True
+        rc1_rehearsal.lock_rehearsal(db)
+        rc1_restart.verify_backup(db, UUID(manifest.database.account), session, manifest.due)
         for path in sorted((root / "daily").glob("*.json")):
             rc1_daily.verify_day(db, root, date.fromisoformat(path.stem))
 
@@ -113,8 +114,10 @@ def drill(binaries, source, revision, expected, parent):
     return _drill(binaries, source, revision, expected, parent).result()
 
 
-def _prune(folder, current):
+def _prune(folder, current, *, staged=None):
     # Check the entire set before removing anything. Distrust calendar and identity changes.
+    newest = folder / f"{current.due}-{current.result()['sha256']}"
+    candidate = staged or newest
     inventory = []
     for path in folder.iterdir():
         match = GENERATION.fullmatch(path.name)
@@ -129,8 +132,13 @@ def _prune(folder, current):
                 and saved.due <= current.due and saved.database.session <= current.database.session)
         require(all(current.captures.get(k) == v for k, v in saved.captures.items()))
         require(saved.database.session != current.database.session or saved.publication == current.publication)
+        rc1_retention.verify_history(path / "database", saved.database, candidate / "database", current.database)
         inventory.append((saved.due, path))
-    newest = folder / f"{current.due}-{current.result()['sha256']}"
+    if staged is not None:
+        require(not os.path.lexists(newest))
+        staged.rename(newest)
+        files.sync(folder)
+        inventory.append((current.due, newest))
     require((current.due, newest) in inventory)
     keep = set(sorted({day for day, _ in inventory}, reverse=True)[:KEEP])
     for day, path in inventory:
@@ -157,7 +165,10 @@ def _prepare(binaries, state, revision, due, work, dsn):
         evidence = sum(row.size for row in inventory.values())
         _space(work, 3 * size + 2 * evidence)
         _space(state.parent, 2 * size + evidence)
-        snapshot = database.export(binaries, state, work / "database")
+        account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
+        rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
+        snapshot = database.export(binaries, state, work / "database",
+                                   check_space=lambda needed: _space(work, needed + evidence))
         require(snapshot["session"] == str(session))
         files.copy_inputs(root, work / "captures", inventory)
         require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
@@ -168,7 +179,9 @@ def _prepare(binaries, state, revision, due, work, dsn):
 def backup(binaries: Path, state: Path, revision: str, due: date):
     """A failed copy or drill never replaces a completed generation."""
     shadow_host.private(state, files.DIRECTORY)
-    shadow_host.private(state.parent, files.DIRECTORY)
+    # Match provision's home policy. The scratch directory itself is private.
+    parent = state.parent.stat()
+    require(parent.st_uid == os.getuid() and not parent.st_mode & 0o022)
     dsn = f"postgresql://rc1_shadow@/planning?host={state}/socket"
     with _exclusive(state) as folder:
         work = Path(tempfile.mkdtemp(dir=folder, prefix=".pending-"))
@@ -178,12 +191,11 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
             complete = folder / f"{due}-{digest}"
             if os.path.lexists(complete):
                 require(files.verify(complete, revision, digest) == manifest)
+                _prune(folder, manifest)
             else:
+                _space(state.parent, 3 * sum(f.stat().st_size for f in work.rglob("*") if f.is_file()))
                 require(_drill(binaries, work, revision, digest, state.parent) == manifest)
-                require(not os.path.lexists(complete))
-                work.rename(complete)
-                files.sync(folder)
-            _prune(folder, manifest)
+                _prune(folder, manifest, staged=work)
             return manifest.result()
         finally:
             if work.exists() and work.resolve() == work:

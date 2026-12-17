@@ -1,6 +1,7 @@
 """Pinned, local RC1 backup and startup commands. No provider bindings or broker access."""
 
 import argparse
+import errno
 from datetime import datetime
 import json
 import os
@@ -14,6 +15,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     os.environ.clear()
     sys.path.insert(0, str(RELEASE / "rebuild"))
+
+import psycopg
 
 from deploy import rc1_backup, rc1_files, shadow_host
 from stocker_batch import rc1_restart
@@ -54,9 +57,21 @@ def command(args, clock):
         if not report["captured"] or report["published"] != str(session):
             report.update(status="attention", reason="RC1_DAILY_INCOMPLETE", backup_verified=True)
         return report
-    return rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
-                               UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), session, apply=action == "replay",
-                               now=clock)
+    report = rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
+                                 UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), session, apply=action == "replay",
+                                 now=clock)
+    if action != "replay" or report["status"] != "ready":
+        return report
+    if report["last_verified"] != str(session) or report["pending"] != 0:
+        return report | dict(status="blocked", reason="RC1_RESTART_CONFLICT")
+    try:
+        published = shadow_host.publish_dashboard(args.state, env, session)
+    except Exception:
+        # Preserve the verified close even if the private page could not be replaced.
+        published = False
+    if not published:
+        return report | dict(status="attention", reason="RC1_DASHBOARD_FAILED")
+    return report
 
 
 def main(argv=None):
@@ -78,8 +93,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         report = command(args, datetime.now(MARKET_ZONE))
-    except Exception:
-        report = dict(status="blocked", reason="RC1_LOCAL_RECOVERY_FAILED")
+    except Exception as error:
+        low = (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
+               or isinstance(error, psycopg.errors.DiskFull))
+        report = dict(status="blocked", reason="RC1_LOCAL_LOW_SPACE" if low else "RC1_LOCAL_RECOVERY_FAILED")
     failed = report["status"] not in ("ready", "verified", "restored-stopped")
     print(json.dumps(report, sort_keys=True), file=sys.stderr if failed else sys.stdout)
     return int(failed)

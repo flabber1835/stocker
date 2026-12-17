@@ -91,11 +91,9 @@ def stage(release, state, revision, destination):
 
 
 def refresh(state, shadow, mode, *, now=None):
-    from stocker_batch import dashboard, rc1_report
-    from stocker_batch.alpaca_data import MARKET_ZONE
+    from stocker_batch.alpaca_data import MARKET_ZONE, SIP_DELAY
     from stocker_batch.planning import closing_calendar
 
-    private(state, stat.S_IFDIR | 0o700)
     clock = now or datetime.now(MARKET_ZONE)
     require(clock.utcoffset() is not None and mode in ("publish", "watch"))
     local = clock.astimezone(MARKET_ZONE)
@@ -106,18 +104,29 @@ def refresh(state, shadow, mode, *, now=None):
             return 0
         require(local.time() >= time(16, 16))
     else:
-        if calendar.is_session(day) and time(16, 16) <= local.time() < time(17):
-            return 0
         if local.time() < time(17):
+            if calendar.is_session(day) and local >= calendar.session_close(day).to_pydatetime() + SIP_DELAY:
+                return 0
             day -= timedelta(days=1)
         day = calendar.date_to_session(day, direction="previous").date()
 
+    ok = publish_dashboard(state, shadow, day, watch=mode == "watch")
+    if not ok:
+        print(f"RC1 dashboard needs review for {day}", file=sys.stderr)
+    return int(not ok)
+
+
+def publish_dashboard(state, shadow, day, *, watch=False) -> bool:
+    """Use the exact requested session. Watch must also flag a previously stale page."""
+    from stocker_batch import dashboard, rc1_report
+
+    private(state, stat.S_IFDIR | 0o700)
     path = state / "dashboard.html"
     if os.path.lexists(path):
         try:
             private(path, stat.S_IFREG | 0o600)
         except ValueError:
-            return 1
+            return False
     try:
         snapshot = rc1_report.report(shadow["STOCKER_PLANNING_DSN"], day)
         rendered = subprocess.run([sys.executable, "-IB", dashboard.__file__, str(day)], env={},
@@ -141,10 +150,7 @@ def refresh(state, shadow, mode, *, now=None):
                 os.replace(temp, path)
             finally:
                 temp.unlink(missing_ok=True)
-    if not ok or mode == "watch" and not same:
-        print(f"RC1 dashboard needs review for {day}", file=sys.stderr)
-        return 1
-    return 0
+    return ok and (not watch or same)
 
 
 def main():

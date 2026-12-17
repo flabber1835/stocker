@@ -64,12 +64,8 @@ def _inventory(db, day):
     return {v.asset.ticker for v in eligible.values()}, digest.hexdigest()
 
 
-def _read(root, day, symbols, fingerprint, receipt):
-    if receipt.session != day or receipt.catalog_sha256 != fingerprint:
-        raise _invalid()
-    _ready(day, receipt.captured_at)
-    prices, actions = rc1_collect.recover_inputs(
-        root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
+def _read(root, day, now, symbols, digest):
+    prices, actions = rc1_collect.recover_inputs(root, day, now, symbols, digest)
     if (prices.equities.keys() != symbols | {BILL} or not prices.equities[BILL].bars[-1]
             or set(prices.spy) != {day, closing_calendar(day).previous_session(day).date()}):
         raise _invalid()
@@ -84,9 +80,11 @@ def verify_day(db, root: Path, day: date) -> tuple[rc1_prices.Prices, rc1_action
             raise _invalid()
         data = path.read_bytes()
         receipt = Receipt.model_validate_json(data)
-        if data != receipt.encode():
+        symbols, fingerprint = _inventory(db, day)
+        if data != receipt.encode() or receipt.session != day or receipt.catalog_sha256 != fingerprint:
             raise _invalid()
-        return _read(root, day, *_inventory(db, day), receipt)
+        _ready(day, receipt.captured_at)
+        return _read(root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
     except (ValueError, OSError, EOFError):
         raise _invalid() from None
 
@@ -119,12 +117,13 @@ def capture_day(db, root: Path, day: date, now: datetime, *, clock):
             if path.exists():
                 return verify_day(db, root, day)
             digest = _batches(root, day, symbols, now, MarketData())
+    result = _read(root, day, now, symbols, digest)
     stamp = clock()
-    if stamp.utcoffset() is None or stamp < now:
+    _ready(day, stamp)
+    if stamp < now:
         raise _invalid()
     receipt = Receipt(version="rc1-daily-1", session=str(day), captured_at=stamp.astimezone(timezone.utc),
                       catalog_sha256=fingerprint, input_sha256=digest.hex())
-    result = _read(root, day, symbols, fingerprint, receipt)
     path.parent.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(root, os.O_DIRECTORY)
     try:

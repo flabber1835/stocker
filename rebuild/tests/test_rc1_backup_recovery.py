@@ -1,0 +1,139 @@
+"""Back up an interrupted simulation and protect the original verified generation."""
+
+from datetime import datetime
+import errno
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from deploy import provision, rc1_backup as local, rc1_database as database, rc1_files as files
+from deploy import recovery, shadow_host
+from stocker_batch import execution, rc1_daily, rc1_restart
+from test_rc1_backup import FIRST, REV, generation, meta
+from test_rc1_restart import counts, recover, sealed_history
+
+
+def test_backup_prepared_next_opening_and_recover_original(monkeypatch):
+    pg = Path(os.environ.get("STOCKER_TEST_PG_BIN", "/usr/lib/postgresql/16/bin"))
+    if not (pg / "initdb").exists():
+        pytest.skip("Local PostgreSQL 16 binaries unavailable")
+    for name in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    with TemporaryDirectory() as private:
+        home = Path(private)
+        home.chmod(0o750)
+        state = home / "state"
+        provision.provision(pg, state)
+        path = state / "shadow.env"
+        env = shadow_host.settings(path)
+        original = env["STOCKER_RC1_SHADOW_ACCOUNT"]
+        path.write_text(path.read_text().replace(original, str(UUID(int=891))))
+        dsn = env["STOCKER_PLANNING_DSN"]
+        with database._temporary(pg, state), sealed_history(dsn, state / "captures", monkeypatch) as r:
+            clock = Mock(wraps=datetime)
+            clock.now.return_value = r.now()
+            monkeypatch.setattr(rc1_restart, "datetime", clock)
+            with monkeypatch.context() as mp:
+                mp.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+                assert recover(r, True)["reason"] == "RC1_OPENING_UNRESOLVED"
+            assert counts(r) == (1, 1, 0)
+            assert recover(r, through=r.origin)["status"] == "blocked"
+            # The opening can be staged before the independent collection receipt.
+            receipt = rc1_daily.receipt_path(r.root, r.days[0])
+            original_receipt = receipt.read_bytes()
+            receipt.unlink()
+            early = local.backup(pg, state, REV, r.day)
+            assert early["published"] == str(r.origin) and not receipt.exists()
+            assert recover(r, True)["reason"] == "RC1_DAILY_INVALID"
+            receipt.write_bytes(b"damaged")
+            with pytest.raises(ValueError):
+                local.backup(pg, state, REV, r.day)
+            receipt.write_bytes(original_receipt)
+            stale = local.backup(pg, state, REV, r.day)
+            assert early["sha256"] != stale["sha256"]
+            assert stale["published"] == str(r.origin) and stale["captured"]
+            folder = state / "backups"
+            saved = folder / f"{r.day}-{stale['sha256']}"
+            assert saved.is_dir() and counts(r) == (1, 1, 0)
+            assert home.stat().st_mode & 0o777 == 0o750
+            pin = r.db.execute("SELECT review FROM stocker_rebuild.rc1_rehearsal").fetchone()
+            r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET review=%s", (b"x"*32,))
+            with pytest.raises(ValueError, match="original contiguous"):
+                local.backup(pg, state, REV, r.day)
+            r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET review=%s", pin)
+            assert list(folder.iterdir()) == [saved]
+            parent = home / "isolated"
+            parent.mkdir(mode=0o700)
+            new = parent / "copy"
+            assert local.restore(pg, saved, REV, stale["sha256"], new)["status"] == "restored-stopped"
+            other = shadow_host.settings(new / "shadow.env")["STOCKER_PLANNING_DSN"]
+            with database._temporary(pg, new), psycopg.connect(other) as db:
+                assert db.execute("SELECT review FROM stocker_rebuild.rc1_rehearsal").fetchone() == pin
+                assert recover(r, dsn=other, root=new / "captures")["status"] == "blocked"
+                assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (0,)
+            assert recover(r, True)["replayed"] == 4
+            current = local.backup(pg, state, REV, r.day)
+            good = folder / f"{r.day}-{current['sha256']}"
+            assert current["published"] == str(r.day) and list(folder.iterdir()) == [good]
+            assert local.backup(pg, state, REV, r.day) == current
+            # Commit the damage in this disposable database so the backup connection sees it.
+            r.db.execute("UPDATE stocker_sim.cash SET balance=balance+1")
+            with pytest.raises(ValueError, match="original simulator"):
+                local.backup(pg, state, REV, r.day)
+            assert list(folder.iterdir()) == [good]
+            r.db.execute("UPDATE stocker_sim.cash SET balance=balance-1")
+            r.db.execute("DELETE FROM stocker_sim.fills WHERE ctid=(SELECT ctid FROM stocker_sim.fills LIMIT 1)")
+            with pytest.raises(ValueError, match="original simulator"):
+                local.backup(pg, state, REV, r.day)
+            assert list(folder.iterdir()) == [good]
+
+
+def test_changed_history_blocks_promotion_before_pruning(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    state = home / "state"
+    state.mkdir(mode=0o700)
+    folder = state / "backups"
+    folder.mkdir(mode=0o700)
+    good, _ = generation(folder, FIRST)
+
+    def damaged(pg, state, rev, day, work, dsn):
+        manifest = meta(work, day)
+        table = "stocker_sim.fills"
+        data = b"changed"
+        (work / "database" / f"planning.{table}.bin").write_bytes(data)
+        manifest.database.journals["planning"].tables[table] = database.Table(rows=0, sha256=sha256(data).hexdigest())
+        return manifest
+
+    monkeypatch.setattr(local, "_prepare", damaged)
+    monkeypatch.setattr(local, "_drill", lambda pg, src, rev, sha, parent: files.verify(src, rev, sha))
+    with pytest.raises(ValueError):
+        local.backup(Path("/unused"), state, REV, FIRST)
+    assert list(folder.iterdir()) == [good]
+    home.chmod(0o770)
+    monkeypatch.setattr(local, "_prepare", Mock(side_effect=AssertionError("unsafe home")))
+    with pytest.raises(ValueError):
+        local.backup(Path("/unused"), state, REV, FIRST)
+
+
+@pytest.mark.parametrize("failure", [OSError(errno.ENOSPC, "private"), OSError(errno.EDQUOT, "private"),
+                                     psycopg.errors.DiskFull("private"), None])
+def test_disk_shortage_is_distinct_and_private(monkeypatch, tmp_path, capsys, failure):
+    monkeypatch.setattr(local.shutil, "disk_usage", lambda path: SimpleNamespace(free=local.RESERVE))
+
+    def run(*args):
+        if failure is not None:
+            raise failure
+        local._space(tmp_path, 1)
+
+    monkeypatch.setattr(recovery, "command", run)
+    assert recovery.main(["backup", REV, str(tmp_path), "pin"]) == 1
+    assert json.loads(capsys.readouterr().err) == dict(status="blocked", reason="RC1_LOCAL_LOW_SPACE")

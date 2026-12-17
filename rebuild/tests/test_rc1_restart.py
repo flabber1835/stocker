@@ -1,5 +1,6 @@
 """Consecutive RC1 startup and restore through real local receipts and simulator tables."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -18,6 +19,12 @@ from test_rc1_rehearsal_actions import Rehearsal
 
 @pytest.fixture
 def sealed(disposable_database, tmp_path, monkeypatch):
+    with sealed_history(disposable_database, tmp_path, monkeypatch) as history:
+        yield history
+
+
+@contextmanager
+def sealed_history(disposable_database, tmp_path, monkeypatch):
     prices, actions = rc1_prices.capture, rc1_actions.capture
     with psycopg.connect(disposable_database, autocommit=True) as db:
         r = Rehearsal(db, disposable_database, tmp_path, monkeypatch)
@@ -30,7 +37,7 @@ def sealed(disposable_database, tmp_path, monkeypatch):
         monkeypatch.setattr(rc1_daily, "MarketData", Mock(return_value=provider))
         r.origin = r.day
         r.days = []
-        (tmp_path / "reviews").mkdir()
+        (tmp_path / "reviews").mkdir(exist_ok=True)
         for _ in range(4):
             r.next()
             r.days.append(r.day)

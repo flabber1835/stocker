@@ -1,13 +1,14 @@
 """Assess and advance an existing RC1 simulator from sealed local observations only."""
 
 from datetime import date, datetime, timezone
+import os
 from pathlib import Path
 import re
 from uuid import UUID
 
 import psycopg
 
-from . import postgres, rc1_collect, rc1_daily, rc1_qualify, rc1_rehearsal, rc1_report, v3_feed
+from . import postgres, rc1_collect, rc1_daily, rc1_integrity, rc1_qualify, rc1_rehearsal, rc1_report, v3_feed
 from . import sentinel_checkpoints as journal, v3_cycle
 from .v3_allocation import BILL
 from .alpaca_data import SIP_DELAY
@@ -75,7 +76,8 @@ def _verified(db, account, through, calendar):
         if panel and panel[0] > last:
             raise PlanningRefused("RC1_RESTART_PANEL_PENDING", "Review the unfinished shadow publication")
         rc1_report._snapshot(db, last)
-        rc1_collect.restore(db, panel)
+        _, state = rc1_collect.restore(db, panel)
+        rc1_integrity.verify(db, account, last, state.bill)
         # One prepared opening can be resumed. A future or foreign branch cannot.
         if db.execute("""
             SELECT 1 FROM stocker_rebuild.rc1_rehearsal
@@ -95,7 +97,7 @@ def _review(root, day):
     return review, settlement
 
 
-def _scope(db, day, review, settlement, prepared, prices):
+def _scope(db, day, review, settlement, prepared, prices, *, backup=False):
     previous = closing_calendar(day).previous_session(day).date()
     key, digest = db.execute("""
         SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
@@ -103,7 +105,7 @@ def _scope(db, day, review, settlement, prepared, prices):
     plan = v3_cycle.approved(db, day, key, digest)
     if prepared:
         # A partially executed simulator opening may already have changed BIL ownership.
-        rc1_rehearsal.verify_prepared(db, day, key, digest, plan, review, settlement, prices)
+        rc1_rehearsal.verify_prepared(db, day, key, digest, plan, review, settlement, prices, offline=not backup)
         return
     book = plan["shadow_book"]
     changed = {r.security_id: r.previous for r in settlement.renames}
@@ -120,22 +122,42 @@ def _scope(db, day, review, settlement, prepared, prices):
             raise _invalid()
 
 
-def _inspect(db, root, day, review, settlement, *, first):
+def _inspect(db, root, day, review, settlement, *, first, backup=False):
     """Verify local evidence without assuming any future simulated holding."""
     with db.transaction():
         db.execute("SET TRANSACTION READ ONLY")
         journal.lock_offline(db)
-        prices, actions = rc1_daily.verify_day(db, root, day)
         prepared = db.execute("SELECT review, input_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
                               (day,)).fetchone()
+        if backup and prepared and not os.path.lexists(rc1_daily.receipt_path(root, day)):
+            prices, actions = rc1_rehearsal.prepared_inputs(db, root, day, datetime.now(timezone.utc), prepared[1])
+        else:
+            prices, actions = rc1_daily.verify_day(db, root, day)
         if prepared and prepared != (rc1_rehearsal.review_pin(root, review, settlement),
                                      rc1_collect.input_digest(prices, actions)):
             raise _invalid()
         if first:
-            _scope(db, day, review, settlement, prepared, prices)
+            _scope(db, day, review, settlement, prepared, prices, backup=backup)
         observations = v3_feed.observe(actions, day, review.listings, settlement.reviews,
                                        renames=settlement.renames, split_changes=settlement.split_changes)
         review.compare(day, observations)
+
+
+def verify_backup(db, account, session, due, *, source_root=None):
+    """Verify a published prefix without advancing or clearing a staged successor."""
+    calendar = closing_calendar(due)
+    now = datetime.now(timezone.utc)
+    if not calendar.is_session(due) or now < calendar.session_close(due).to_pydatetime() + SIP_DELAY:
+        raise _invalid()
+    last, pending = _verified(db, account, due, calendar)
+    if last != session:
+        raise _invalid()
+    if pending and source_root is not None:
+        day = pending[0]
+        # Only the original directory can prove the review pin. A drill compares
+        # the exact journal and files and must never rebind this opening.
+        if db.execute("SELECT 1 FROM stocker_rebuild.rc1_rehearsal WHERE session=%s", (day,)).fetchone():
+            _inspect(db, source_root, day, *_review(source_root, day), first=True, backup=True)
 
 
 def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, now=None) -> dict:

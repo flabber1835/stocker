@@ -17,6 +17,15 @@ authority.
    preceding publication and account. A valid last close cannot clear an
    earlier conflict. An uninitialized
    state requires reviewed formation. Never create an origin to erase a gap.
+   Reconcile the simulator separately from the model. Start from the published
+   seed cash and verify each saved batch, order identity, fill and receipt.
+   Account for confirmed movements and posted cash in balance order. Exclude
+   unpaid claims. Match the latest published equity using the original raw
+   closes and the panel's BIL mark. Compare the resulting cash and share
+   balances with the simulator, including any committed effects of the one
+   dated opening still in progress. Keep that opening's unresolved outcomes
+   explicit. Its effects cannot change the previous closing mark. A conflict
+   blocks both replay and the isolated backup check without repairing records.
 3. A read-only assessment checks independent daily receipts, the corresponding
    inventories and original price and action files, and the presence and
    structure of dated distribution reviews. Report the first missing or

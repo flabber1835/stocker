@@ -17,14 +17,20 @@ five-minute retry limits. Missing reviews cannot stop this capture.
    complete corporate-action window. Preserve actual price gaps. Use the
    existing immutable, scoped files and writer locks. Retry only missing
    batches. A prepared rehearsal already pins its inputs and requires those
-   original files.
+   original files. Before resuming a simulated opening, both ordinary
+   retries and offline recovery compare every prepared and simulator
+   quote, including BIL, to the raw opening price in the original files.
+   This check also applies before the daily receipt exists. Ordinary retries
+   retain the original leader confirmations. Offline recovery still requires
+   review of unpublished terminal marks or exchange confirmations.
 3. Verify the stored files and bind them to the full catalog. Atomically
    publish a private, unencrypted `captures/daily/YYYY-MM-DD.json` receipt
    only after successful verification. Include the version, session,
    UTC completion time, a SHA-256 of the policy and all listing identities,
    decisions and observation intervals, and the existing input digest.
-   The time records completion of this check. It cannot attest to the
-   acquisition time of every earlier batch.
+   Sample the clock after rereading and verifying the stored files. If the
+   New York date has changed, leave the receipt unpublished. The timestamp
+   cannot attest to the acquisition time of every earlier batch.
 4. Repeat attempts with a receipt must verify the original inputs and
    catalog offline. Never replace a conflicted receipt. Local verification
    requires no directory creation, lock files or provider access. A missing

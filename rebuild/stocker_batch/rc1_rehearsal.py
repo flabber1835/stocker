@@ -10,12 +10,13 @@ from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
+from pydantic import TypeAdapter
 
 from . import execution, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_project, rc1_universe
 from . import rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
-from .planning import Contract, PlanningRefused, closing_calendar
+from .planning import Contract, PlanningRefused, Positive, closing_calendar
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
 
@@ -33,30 +34,47 @@ def _invalid():
     return PlanningRefused("RC1_REHEARSAL_INVALID", "Check the rehearsal session, review and opening")
 
 
-def verify_prepared(db, day, key, digest, plan, review, settlement, prices):
-    """Verify an unpublished opening without relying on its mutable simulator quotes."""
-    saved = v3_posting._saved(db, key)
-    listings = {sid: row.model_dump(mode="json") for sid, row in review.listings.items()}
-    if (not saved or saved[0] != day or not saved[2] or saved[2].get("listings") != listings
-            or saved[2].get("account") != plan["action_account"] or saved[2].get("digest") != digest):
-        raise _invalid()
-    quotes, marks, confirmation = db.execute("""
-        SELECT quotes, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
-        WHERE session=%s AND request_id=%s AND plan_digest=%s
-    """, (day, key, digest)).fetchone()
-    if marks != {} or confirmation is not None or settlement.leader_exchanges:
-        raise PlanningRefused("RC1_LEADER_REVIEW_REQUIRED", "Review unpublished terminal marks")
-    symbols = rc1_collect.current_symbols(plan, saved[2])
-    for deal in settlement.reviews:
-        del symbols[deal.terms.security_id]
+_QUOTES = TypeAdapter(dict[str, Positive])
+
+
+def prepared_inputs(db, root, day, now, digest):
+    """An interrupted opening can precede the separate daily receipt."""
+    _, eligible = rc1_collect.inventory(db, day)
+    symbols = {item.asset.ticker for item in eligible.values()}
+    return rc1_collect.recover_inputs(root, day, now, symbols, digest)
+
+
+def _opening_quotes(symbols, prices):
     expected = {}
     for sid, ticker in (symbols | {BILL: BILL}).items():
         quote = prices.equities[ticker]
         if not quote.raw_open or not quote.bars[-1] or not quote.bars[-1].volume:
             raise _invalid()
         expected[sid] = quote.raw_open
+    return expected
+
+
+def verify_prepared(db, day, key, digest, plan, review, settlement, prices, *, offline=True):
+    """Verify an unpublished opening without relying on its mutable simulator quotes."""
+    saved = v3_posting._saved(db, key)
+    listings = {sid: row.model_dump(mode="json") for sid, row in review.listings.items()}
+    renames = [item.model_dump(mode="json") for item in settlement.renames]
+    if (not saved or saved[0] != day or not saved[2] or saved[2].get("listings") != listings
+            or saved[2].get("renames", []) != renames or saved[2].get("events") != saved[1]
+            or saved[2].get("account") != plan["action_account"] or saved[2].get("digest") != digest):
+        raise _invalid()
+    quotes, marks, confirmation = db.execute("""
+        SELECT quotes, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
+        WHERE session=%s AND request_id=%s AND plan_digest=%s
+    """, (day, key, digest)).fetchone()
+    if offline and (marks != {} or confirmation is not None or settlement.leader_exchanges):
+        raise PlanningRefused("RC1_LEADER_REVIEW_REQUIRED", "Review unpublished terminal marks")
+    symbols = rc1_collect.current_symbols(plan, saved[2])
+    for deal in settlement.reviews:
+        del symbols[deal.terms.security_id]
+    expected = _opening_quotes(symbols, prices)
     actual = dict(db.execute("SELECT security_id, price FROM stocker_sim.quotes"))
-    if actual != expected or {sid: Decimal(value) for sid, value in quotes.items()} != expected:
+    if actual != expected or _QUOTES.validate_python(quotes) != expected:
         raise PlanningRefused("RC1_PREPARED_QUOTE_CHANGED", "Verify original opening prices")
 
 
@@ -74,7 +92,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             raise _invalid()
         plan = v3_cycle.approved(db, day, *prior)
         previous = db.execute("""
-            SELECT account, review, request_id, plan_digest, quotes, input_digest
+            SELECT account, review, request_id, plan_digest, input_digest
             FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
         """, (day,)).fetchone()
         if previous and previous[:4] != (account, pin, *prior):
@@ -83,7 +101,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         sealed = offline or os.path.lexists(rc1_daily.receipt_path(root, day))
         if sealed:
             frozen = rc1_daily.verify_day(db, root, day)
-            if previous and previous[5] != rc1_collect.input_digest(*frozen):
+            if previous and previous[4] != rc1_collect.input_digest(*frozen):
                 raise PlanningRefused("RC1_CAPTURE_CHANGED", "Check the original prepared observations")
             catalog, _ = rc1_collect.inventory(db, day)
             if audit:
@@ -95,18 +113,11 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             if not previous:
                 raise _invalid()
             return "collected", None
-        if previous and offline:
-            verify_prepared(db, day, *prior, plan, review, settlement, frozen[0])
-            return prior[1], frozen
         if previous:
-            actual = dict(db.execute("SELECT security_id, price FROM stocker_sim.quotes"))
-            if actual != {sid: Decimal(value) for sid, value in previous[4].items()}:
-                raise _invalid()
-            if frozen is not None:
-                return prior[1], frozen
-            _, eligible = rc1_collect.inventory(db, day)
-            symbols = {item.asset.ticker for item in eligible.values()}
-            return prior[1], rc1_collect.recover_inputs(root, day, now, symbols, previous[5])
+            if frozen is None:
+                frozen = prepared_inputs(db, root, day, now, previous[4])
+            verify_prepared(db, day, *prior, plan, review, settlement, frozen[0], offline=offline)
+            return prior[1], frozen
         if catalog is None:
             return None, None
         if catalog.session != day or catalog.missing:
@@ -199,12 +210,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             marks, confirmation = rc1_leaders.terminal_marks(
                 plan, prior_state.series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
         marks.update(cash_marks)
-        opens = {}
-        for sid, ticker in (continuing | {BILL: BILL}).items():
-            quote = prices.equities[ticker]
-            if not quote.raw_open or not quote.bars[-1] or not quote.bars[-1].volume:
-                raise _invalid()
-            opens[sid] = str(quote.raw_open)
+        opens = {sid: str(value) for sid, value in _opening_quotes(continuing, prices).items()}
         db.execute("DELETE FROM stocker_sim.quotes")
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,%s)", list(opens.items()))
         db.execute("""

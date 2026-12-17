@@ -125,22 +125,27 @@ def _identity(db, account):
     return day.isoformat() if day else None
 
 
-def _table(db, key, spec, output=None):
+def _table(db, key, spec, output=None, check_space=None):
     width, fields = spec
     order = ",".join(str(i + 1) for i in range(width))
     projection = "*" if key == "stocker_rebuild.paper_plan_approvals" else ",".join(fields.split())
     statement = f"COPY (SELECT {projection} FROM {key} ORDER BY {order}) TO STDOUT (FORMAT BINARY)"
     digest = sha256()
+    remaining = 0
     with db.cursor() as cursor:
         with cursor.copy(statement) as stream:
             for data in stream:
                 digest.update(data)
                 if output is not None:
+                    if check_space is not None and len(data) > remaining:
+                        remaining = max(len(data), 8 * 1024**2)
+                        check_space(remaining)
                     output.write(data)
+                    remaining -= len(data)
         return Table(rows=cursor.rowcount, sha256=digest.hexdigest())
 
 
-def _journal(db, name, folder=None):
+def _journal(db, name, folder=None, *, check_space=None):
     last, called = db.execute(f"SELECT last_value, is_called FROM {SEQUENCE}").fetchone()
     maximum, = db.execute("SELECT max(sequence) FROM stocker_rebuild.plan_disputes").fetchone()
     _require(maximum is None or maximum < last + int(called))
@@ -155,7 +160,7 @@ def _journal(db, name, folder=None):
         else:
             with (folder / f"{name}.{key}.bin").open("xb") as output:
                 os.fchmod(output.fileno(), 0o600)
-                tables[key] = _table(db, key, spec, output)
+                tables[key] = _table(db, key, spec, output, check_space)
                 output.flush()
                 os.fsync(output.fileno())
     return Journal(last_value=last, is_called=called, tables=tables)
@@ -181,7 +186,7 @@ def _local(state, name, *, reading):
             yield db
 
 
-def export(binaries: Path, state: Path, destination: Path) -> dict:
+def export(binaries: Path, state: Path, destination: Path, *, check_space=None) -> dict:
     """Read only the private journals. The host caller checks the release and cluster pin."""
     _require(binaries.is_absolute() and destination.is_absolute() and destination.resolve() == destination)
     account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
@@ -189,8 +194,8 @@ def export(binaries: Path, state: Path, destination: Path) -> dict:
     destination.mkdir(mode=0o700)
     with _local(state, "paper", reading=True) as paper, _local(state, "planning", reading=True) as planning:
         session = _identity(planning, account)
-        journals = {"paper": _journal(paper, "paper", destination),
-                    "planning": _journal(planning, "planning", destination)}
+        journals = {"paper": _journal(paper, "paper", destination, check_space=check_space),
+                    "planning": _journal(planning, "planning", destination, check_space=check_space)}
     return Snapshot(version="rc1-pg16-v1", account=account, session=session, journals=journals).model_dump(mode="json")
 
 
