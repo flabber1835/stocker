@@ -1,0 +1,11 @@
+[Unit]
+Description=Stocker RC1 same-day listing inventory
+Requires=stocker-rc1-db.service
+After=stocker-rc1-db.service
+OnFailure=stocker-rc1-alert.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py inventory @SHA@ @STATE@ @PIN@
+TimeoutStartSec=180min
+UMask=0077

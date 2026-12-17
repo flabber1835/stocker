@@ -61,6 +61,8 @@ def test_private_database_start(tmp_path, monkeypatch):
     units = tmp_path / "units"
     host.stage(release, root, SHA, units)
     db = units / "stocker-rc1-db.service"
+    assert "inventory" in command(units / "stocker-rc1-inventory.service")
+    assert "12:30:00 America/New_York" in (units / "stocker-rc1-inventory.timer").read_text()
     check = command(db, "ExecStartPre")
     start = command(db)
     run = command(units / "stocker-rc1-shadow.service")
