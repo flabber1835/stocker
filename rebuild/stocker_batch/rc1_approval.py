@@ -36,6 +36,10 @@ def _journal(db, account_id):
         SELECT FROM {execution.INTENTS} WHERE result->>'status' IS DISTINCT FROM 'reconciled' LIMIT 1
     """).fetchone() is not None:
         raise PaperReadBlocked("RC1_UNRESOLVED_INTENT")
+    if db.execute(f"""
+        SELECT FROM {postgres.TABLE} WHERE result->>'status' IS DISTINCT FROM 'rc1_supervised' LIMIT 1
+    """).fetchone() is not None:
+        raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
     if pending(db):
         raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
     return bound

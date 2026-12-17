@@ -71,7 +71,8 @@ def run(action, day, path=None):
         return dict(status="blocked", reason="RC1_CONFIRMATION_OR_INPUT_INVALID")
 
     try:
-        result = paper_orders.run_paper_session(journal, _step, action, day, digest, planning, fields)
+        result = paper_orders.run_paper_session(journal, _step, action, day, digest, planning, fields,
+                                                supervised=True)
         return _report(result)
     except (PlanningRefused, PaperReadBlocked) as exc:
         reason = exc.reason if isinstance(exc, PlanningRefused) else str(exc)

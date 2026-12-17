@@ -101,6 +101,8 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
             return _verify(db, client, account, selected, key, day)
         except PaperReadBlocked:
             return dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
+    if paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date() != day:
+        raise PaperReadBlocked("RC1_VERIFICATION_DATE_INVALID")
     _attest(db, account, key, False)
     return _verify(db, client, account, selected, key, day)
 

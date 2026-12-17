@@ -145,7 +145,7 @@ def valid_paper_symbol(symbol: str) -> bool:
 
 
 def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments,
-                      simulator_reason: str = "PAPER_JOURNAL_NOT_INITIALIZED") -> dict:
+                      simulator_reason: str = "PAPER_JOURNAL_NOT_INITIALIZED", supervised: bool = False) -> dict:
     client = client_from_environment()
     if isinstance(client, dict):
         return client
@@ -156,6 +156,10 @@ def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments,
             return dict(status="blocked", reason=simulator_reason)
         if not paper:
             return dict(status="blocked", reason="PAPER_JOURNAL_NOT_INITIALIZED")
+        if not supervised and connection.execute(f"""
+            SELECT FROM {execution.PLANS} WHERE result->>'status'='rc1_supervised' LIMIT 1
+        """).fetchone() is not None:
+            return dict(status="blocked", reason="RC1_DEDICATED_JOURNAL")
         return execute(connection, client, *arguments)
 
 
