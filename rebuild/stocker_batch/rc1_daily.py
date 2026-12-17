@@ -42,6 +42,18 @@ def receipt_path(root: Path, day: date) -> Path:
     return path
 
 
+def completed_session(clock: datetime):
+    """Return the calendar and latest exchange session eligible for recovery."""
+    if clock.utcoffset() is None:
+        raise PlanningRefused("RC1_CLOCK_INVALID", "Require an aware clock")
+    local = clock.astimezone(MARKET_ZONE)
+    calendar = closing_calendar(local.date())
+    day = calendar.date_to_session(local.date(), direction="previous").date()
+    if local < calendar.session_close(day).to_pydatetime() + SIP_DELAY:
+        day = calendar.previous_session(day).date()
+    return calendar, day
+
+
 def _ready(day, stamp, *, later=False):
     cal = closing_calendar(day)
     if (stamp.utcoffset() is None or not cal.is_session(day)
