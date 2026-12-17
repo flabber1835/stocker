@@ -13,6 +13,16 @@ startup checks pass. Restoring this data grants no trading authority.
   simulator receipts, disputes, unresolved intents and the controller
   chain. Preserve the simulated account UUID, latest publication date and
   dispute identity sequence including its next-call behavior.
+- Check every planning dispute before export and again after import, even
+  for the first snapshot. Require a positive sequence below the next
+  allocation, a finite recording time, distinct nonblank request IDs and
+  the original plan for the disputed opening session. Allow gaps from
+  retries. Keep incoming evidence as a JSON object, including legacy
+  reports and selections without a second published plan. A pending row
+  has no review fields. A completed review needs a finite review time,
+  `confirm-original` or `retire`, and evidence that contains more than
+  whitespace. Retention separately checks that earlier evidence and
+  completed reviews have not changed.
 - Take a separate view of the dedicated PAPER journal. Require it to be
   unused. Reject a binding, approval, claim, intent or any other row there.
   Reject a PAPER binding or PAPER intent in planning. This does not claim a

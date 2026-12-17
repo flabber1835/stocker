@@ -10,7 +10,7 @@ import pytest
 from deploy import rc1_backup as local, rc1_database as portable, rc1_files as files, rc1_retention
 from stocker_batch import execution, simulator
 from test_rc1_backup import FIRST, REV, meta
-from test_rc1_database import build, seed
+from test_rc1_database import build, replace_disputes, seed
 from test_rc1_restart import counts, recover, sealed as sealed
 
 
@@ -20,13 +20,16 @@ def test_rotation_preserves_disputes_rejections_and_sequence(disposable_database
         seed(db, str(UUID(int=1)))
         db.execute("INSERT INTO stocker_rebuild.alpaca_rejected_captures VALUES ('bad','plan','{}')")
 
-        def candidate(label):
+        def candidate(label, *, damage=None):
             folder = tmp_path / label
             folder.mkdir(mode=0o700)
             manifest = meta(folder, FIRST)
             for path in (folder / "database").glob("planning.*"):
                 path.unlink()
             manifest.database.journals["planning"] = portable._journal(db, "planning", folder / "database")
+            if damage:
+                db.execute(damage)
+                replace_disputes(db, folder / "database", manifest.database.journals["planning"])
             digest = files.seal(folder, manifest)
             return folder, files.verify(folder, REV, digest)
 
@@ -47,8 +50,11 @@ def test_rotation_preserves_disputes_rejections_and_sequence(disposable_database
             ("rollback", "SELECT setval('stocker_rebuild.plan_disputes_sequence_seq',1,true)"),
         ):
             with db.transaction(force_rollback=True):
-                db.execute(change)
-                staged, current = candidate(label)
+                if label in ("blank", "partial"):
+                    staged, current = candidate(label, damage=change)
+                else:
+                    db.execute(change)
+                    staged, current = candidate(label)
                 with pytest.raises(ValueError):
                     local._prune(tmp_path, current, staged=staged)
                 assert files.verify(prior, REV, digest) == original
