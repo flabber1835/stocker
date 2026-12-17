@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
 
 from . import execution, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_project, rc1_universe
-from . import rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
+from . import rc1_integrity, rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .planning import Contract, PlanningRefused, Positive, closing_calendar
@@ -90,6 +90,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         """, (calendar.previous_session(day).date(), account)).fetchone()
         if not prior:
             raise _invalid()
+        rc1_integrity.verify_current(db, account)
         plan = v3_cycle.approved(db, day, *prior)
         previous = db.execute("""
             SELECT account, review, request_id, plan_digest, input_digest

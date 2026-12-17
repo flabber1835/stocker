@@ -20,7 +20,21 @@ authority.
    Reconcile the simulator separately from the model. Start from the published
    seed cash and verify each saved batch, order identity, fill and receipt.
    Account for confirmed movements and posted cash in balance order. Exclude
-   unpaid claims. Match the latest published equity using the original raw
+   unpaid claims from equity. Rebuild the simulator's gross entitlements from
+   frozen action terms and the positive shares held before each opening,
+   including BIL and reviewed conversion residuals. Compare each dividend
+   rate and payable date with the separately recorded distribution review.
+   Scheduled rehearsals always require that review. Direct projections that
+   did not require a review at preparation retain their original contract.
+   Retain claims after sale.
+   Match the entire claim table, including security, amount, payable date,
+   dividend flag and payment identity. Apply the original payment rules in
+   session order. Each claim and each payment ID may settle only once.
+   Require this agreement before preparing or resuming a simulated opening,
+   publishing a close, restarting or qualifying a backup. Never repair an
+   inconsistency by replaying a credit or discarding an unpaid claim.
+
+   Match the latest published equity using the original raw
    closes and the panel's BIL mark. Compare the resulting cash and share
    balances with the simulator, including any committed effects of the one
    dated opening still in progress. Keep that opening's unresolved outcomes
