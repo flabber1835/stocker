@@ -117,14 +117,19 @@ def review(panel, session, key):
     def scale(day, i):
         return _scale(prices.raw.get(day), prices.adjusted.get(day), stock.bars[i], stock.opens.get(day))
 
-    lo, hi = scale(before, index - 1)
-    after_lo, after_hi = scale(session, index)
+    prior, current = scale(before, index - 1), scale(session, index)
+    confirm_gross(prices.raw[before]["c"], rate, prior, current)
+    return Dividend(security_id=key, source=str(identifier), per_share=rate)
+
+
+def confirm_gross(previous_close, rate, prior_scale, ex_scale):
+    lo, hi = prior_scale
+    after_lo, after_hi = ex_scale
     # Later dividend adjustments cancel across the two adjacent sessions.
-    close = Fraction(prices.raw[before]["c"])
+    close = Fraction(previous_close)
     lower = close * (1 - hi / after_lo)
     upper = close * (1 - lo / after_hi)
     gross = Fraction(rate)
     cent = Fraction(1, 100)
     if not (0 < lower < gross < upper < close and gross - cent < lower and upper < gross + cent):
         raise invalid()
-    return Dividend(security_id=key, source=str(identifier), per_share=rate)

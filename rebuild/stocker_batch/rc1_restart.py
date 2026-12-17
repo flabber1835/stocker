@@ -161,10 +161,11 @@ def _inspect(db, root, day, review, settlement, *, first, backup=False):
         journal.lock_offline(db)
         prepared = db.execute("SELECT review, input_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
                               (day,)).fetchone()
-        if backup and prepared and not os.path.lexists(rc1_daily.receipt_path(root, day)):
+        if (backup and prepared and rc1_daily.automatic_digest(review.reference) is None
+                and not os.path.lexists(rc1_daily.receipt_path(root, day))):
             prices, actions = rc1_rehearsal.prepared_inputs(db, root, day, datetime.now(timezone.utc), prepared[1])
         else:
-            prices, actions = rc1_daily.verify_day(db, root, day)
+            prices, actions = rc1_daily.reviewed_day(db, root, day, review)
         if prepared and prepared != (rc1_rehearsal.review_pin(root, review, settlement),
                                      rc1_collect.input_digest(prices, actions)):
             raise _invalid()
@@ -179,7 +180,7 @@ def verify_published_receipts(db, root):
     for day, pin in pins.items():
         if not pin:
             raise _invalid()
-        if os.path.lexists(rc1_daily.receipt_path(root, day)):
+        if os.path.lexists(rc1_daily.receipt_path(root, day)) or rc1_daily.pinned_receipt(db, day) is not None:
             rc1_daily.verify_day(db, root, day, expected=pin)
         else:
             # A close can precede collection. Verify the original files without issuing a receipt.
