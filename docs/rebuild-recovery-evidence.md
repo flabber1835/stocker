@@ -1,6 +1,6 @@
 # Can cold-start checks recover a gap?
 
-**Use them to investigate a gap and to test a proposed reconstruction. They cannot certify an uninterrupted history on their own.** The most encouraging result was the separately observed December 16 close. A group selected solely from the previous price panel reproduced the investment plan after its identities and the day's evidence were confirmed. The complete input record and approval identity differed. Several short historical comparisons also changed the book, even where the percentage invested was unchanged.
+**Use them to investigate a gap and to test a proposed reconstruction. They cannot certify an uninterrupted history on their own.** The most encouraging result was the separately observed December 16 close. A group selected solely from the previous price panel reproduced the investment plan after its identities and the day's evidence were confirmed. The full input record, request ID and plan digest differed. No account approval was requested or tested. Several short historical comparisons also changed the book, even where the percentage invested was unchanged.
 
 Read the [updated design](rebuild-startup-recovery.md) and [remaining acceptance tests](rebuild-startup-recovery-tests.md). No recovery behavior has been deployed.
 
@@ -51,7 +51,7 @@ The stock selection was fixed before the daily catalog was read. The SHA-256 of 
 | Investment plan contents | Same | Same |
 | Complete signal window, request ID and plan digest | Different | Different |
 
-The two market security mappings, opening quotes and market signals matched. The full controller input included additional prices. Newly observed series begin with little history and cannot immediately satisfy the [127-close ranking requirement](../rebuild/stocker_batch/v3_warmup.py#L43-L61). The full reference also reproduced the separate $125,983.00 simulated closing account and original independent ledger after restart, with 17 opening prices checked and no differences. The restricted projection shared that opening. This was not a second independent simulation of broker activity.
+The two market security mappings, opening quotes and market signals matched. The comparison checked the complete investment plan, including the book, measurement history and controller checkpoint. It did not compare actual broker portfolios. The full controller input included additional prices. Newly observed series begin with little history and cannot immediately satisfy the [127-close ranking requirement](../rebuild/stocker_batch/v3_warmup.py#L43-L61). The full reference also reproduced the separate $125,983.00 simulated closing account and original independent ledger after restart, with 17 opening prices checked and no differences. The restricted projection shared that opening. This was not a second independent simulation of broker activity.
 
 **What this proves.** In this one transition, the smaller candidate set was sufficient for the same investment decision. It did not reproduce the complete input record. The observed day's identities, review and action evidence were available to the experiment. It did not independently recreate those records after a genuine blackout. A different request ID or digest cannot inherit a prior approval.
 
@@ -80,7 +80,7 @@ Across all 290 first failures, 287 had a row without the required print and thre
 
 ### Replay from a known saved decision
 
-For each row, regenerate the reference up to the last pre-gap close. Restore the serialized book, measurement state, controller and exact peak there. Preserve the original event and prior state rules. For the sensitivity run, also admit candidates that passed the auction test up to that cut. Include their price history while their required confirmations continue. A name without the next confirmation falls out of this **diagnostic variant only**. Invoke the existing ranking and transition logic. Stop on an unproved required holding, leader or action. Compare daily book hashes, observations, decisions and final state to the known trail. This deliberately changes just one selection rule around an existing state. It does not claim the extra names were historically eligible.
+For each row, regenerate the reference up to the last pre-gap close. Restore the serialized book, measurement state, controller and exact peak there. Preserve the original event and prior state rules. For the sensitivity run, also admit candidates that passed the auction test up to that cut. Include their price history while their required confirmations continue. A name without the next confirmation falls out of this **diagnostic variant only**. It stays out for that run even if the print reappears. Do not use a later observation to fill an earlier gap. Invoke the existing ranking and transition logic. Stop on an unproved required holding, leader or action. Compare daily book hashes, observations, decisions and final state to the known trail. This deliberately changes just one selection rule around an existing state. It does not claim the extra names were historically eligible.
 
 | Last saved close | Through | Gap | Extra candidates at cut | First losses | Exact daily records | Result |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -96,7 +96,7 @@ For each row, regenerate the reference up to the last pre-gap close. Restore the
 | Jul 23 | Aug 20 | 20 | 290 | 282 | 0 of 19 completed | Holding or pending entry needs a mark on Aug 20 |
 | Sep 18 | Sep 25 | 5 | 7 | 2 | 0 of 2 completed | Leader evidence required on Sep 23 |
 
-For the four windows ending December 15, a second control using the unchanged formation population also matched every daily record and every end state. These windows overlap. Matching a day means matching the stored trail fields. It does not mean every unselected stock or input was identical. In the June and August three-session comparisons that completed, the final controller and peak still matched despite the different books. Looking at exposure alone would miss the disagreement.
+For the four windows ending December 15, a second control using the unchanged formation population also matched every daily record and every end state. These windows overlap. Matching a day means matching the stored trail fields. It does not mean every unselected stock or input was identical. In the June and August three-session comparisons that completed, the final controller and peak still matched despite the different books. Each cut starts with the original retrospective population’s earlier decisions. A stop can therefore reflect a mismatch between its saved state and the alternative population. Looking at exposure alone would miss the disagreement.
 
 ### Check the alternative against its own uninterrupted path
 
