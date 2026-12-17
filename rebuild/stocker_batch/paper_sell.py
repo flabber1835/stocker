@@ -14,10 +14,10 @@ from pydantic import ValidationError
 from . import disputes
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, outstanding_order_id, save_intent
-from .paper_coordination import CoordinationUnavailable, SubmissionClaims
+from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
-    fill_matches_session, lookup_order, past_deadline, require_trading_enabled, run_paper_order,
+    fill_matches_session, lookup_order, past_deadline, prepare_submission, require_trading_enabled, run_paper_order,
 )
 from .planning import decimal_text
 
@@ -146,44 +146,35 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
             return {**blocked, "reason": "PLAN_DISPUTED"}
         if past_deadline(deadline):
             return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-        # The session lock spans the committed intent and any broker request.
-        if unsent is None:
-            intent = {"target_session": day, "plan_request_id": plan.plan_request_id, "security_id": symbol,
-                      "client_order_id": order_id, "shares": decimal_text(expected)}
-            if plan.asset_id:
-                intent["asset_id"] = plan.asset_id
-            if plan.retain:
-                intent["retained_shares"] = decimal_text(plan.retain)
-            if resume_after:
-                intent["previous_client_order_id"] = resume_after
-            if plan.claims is not None:
-                intent["plan_approval_id"] = plan.claims.approval_id
-            with connection.transaction() if plan.bind_account else nullcontext():
-                if plan.bind_account:
-                    connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-                pending = save_intent(connection, intent, shares=expected, notional=None, kind="paper_exit",
-                                      previous_order_id=resume_after)
-        else:
+
+        def prepare():
+            if unsent is None:
+                intent = {"target_session": day, "plan_request_id": plan.plan_request_id, "security_id": symbol,
+                          "client_order_id": order_id, "shares": decimal_text(expected)}
+                if plan.asset_id:
+                    intent["asset_id"] = plan.asset_id
+                if plan.retain:
+                    intent["retained_shares"] = decimal_text(plan.retain)
+                if resume_after:
+                    intent["previous_client_order_id"] = resume_after
+                if plan.claims is not None:
+                    intent["plan_approval_id"] = plan.claims.approval_id
+                with connection.transaction() if plan.bind_account else nullcontext():
+                    if plan.bind_account:
+                        connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+                    return save_intent(connection, intent, shares=expected, notional=None, kind="paper_exit",
+                                       previous_order_id=resume_after)
             pending = {**unsent, "target_session": day, "status": "unknown", "reason": "RECONCILIATION_REQUIRED"}
             updated = connection.execute(f"""
                 UPDATE {INTENTS} SET result = %s WHERE client_order_id = %s AND kind = 'paper_exit' AND result = %s
             """, (Jsonb(pending), order_id, Jsonb(unsent)))
             if updated.rowcount != 1:
                 raise RuntimeError("The unsent exit changed before retry")
-        deadline_blocked = {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
-        if past_deadline(deadline):
-            return finish(connection, deadline_blocked)
-        if plan.claims is not None:
-            try:
-                owner = plan.claims.claim(order_id)
-                if owner is None:
-                    return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}
-                if past_deadline(deadline):
-                    plan.claims.release_unsent(order_id, owner)
-                    return finish(connection, deadline_blocked)
-            except CoordinationUnavailable:
-                return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}
-        return settle(connection, client, pending, submit=True)
+            return pending
+
+        pending, ready = prepare_submission(connection, plan.claims, prepare, lambda: past_deadline(deadline),
+                                            check_before_claim=True)
+        return settle(connection, client, pending, submit=True) if ready else pending
 
 
 def sell_once(connection, client: PaperClient, session: date, symbol: str, *, resume_after: str | None = None) -> dict:

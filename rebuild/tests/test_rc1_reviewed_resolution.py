@@ -2,9 +2,10 @@ from datetime import timedelta
 import json
 from unittest.mock import Mock
 
+import psycopg
 import pytest
 
-from stocker_batch import execution, paper_coordination as coord, paper_morning, paper_sell
+from stocker_batch import execution, paper_buy, paper_coordination as coord, paper_morning, paper_open, paper_sell
 from stocker_batch import rc1_approval, rc1_manual, rc1_operations, rc1_supervised
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import OPEN, journal
@@ -85,20 +86,165 @@ def test_exact_uncalled_deadline_intent_has_an_auditable_resolution(journal, mon
         resolve()
     with pytest.raises(PaperReadBlocked):
         resolve(unsent_id="wrong")
+    with pytest.raises(PaperReadBlocked):
+        resolve(unsent_id=oid)
     claims = coord.SubmissionClaims(journal, receipt["plan_approval_id"])
     owner = claims.claim(oid)
     with pytest.raises(PaperReadBlocked):
-        resolve(unsent_id=oid)
+        resolve(unsent_id=oid, unattempted=["BIL"])
     claims.release_unsent(oid, owner)
     with monkeypatch.context() as conflict:
         conflict.setattr("stocker_batch.paper_orders.lookup_order", lambda *args: {"id": "unexpected"})
         with pytest.raises(PaperReadBlocked):
-            resolve(unsent_id=oid)
-    assert resolve(unsent_id=oid) == dict(status="resolved", filled=0)
+            resolve(unsent_id=oid, unattempted=["BIL"])
+    assert resolve(unsent_id=oid, unattempted=["BIL"]) == dict(status="resolved", filled=0)
     assert rc1_approval._journal(journal, client.account_id)
     assert journal.execute(f"SELECT result FROM {execution.INTENTS}").fetchone()[0] == receipt
     assert rc1_operations.render(disposable_database, OPEN + timedelta(days=1))[1]
     assert not client.accepted
+    claims.claim(oid)
+    assert rc1_approval.pending(journal) == [OPEN]
+    with pytest.raises(PaperReadBlocked):
+        rc1_approval._journal(journal, client.account_id)
+
+
+@pytest.mark.parametrize("side", ["sell", "buy"])
+def test_interruption_before_claim_rolls_back_intent(journal, monkeypatch, side):
+    client, digest = setup(monkeypatch, journal)
+    claim = coord.SubmissionClaims.claim
+    request = client.request
+    prior = int(side == "buy")
+
+    def interrupted(self, oid):
+        if len(client.accepted) == prior:
+            assert journal.execute(f"SELECT 1 FROM {execution.INTENTS} WHERE client_order_id=%s", (oid,)).fetchone()
+            raise SystemExit
+        return claim(self, oid)
+
+    def observe(path, **kwargs):
+        assert journal.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        if "order" in kwargs:
+            oid = kwargs["order"]["client_order_id"]
+            assert journal.execute(f"""
+                SELECT i.result->>'status' FROM {execution.INTENTS} i JOIN {coord.CLAIMS} c USING (client_order_id)
+                WHERE i.client_order_id=%s
+            """, (oid,)).fetchone() == ("unknown",)
+        return request(path, **kwargs)
+
+    monkeypatch.setattr(client, "request", observe)
+    with monkeypatch.context() as crash:
+        crash.setattr(coord.SubmissionClaims, "claim", interrupted)
+        with pytest.raises(SystemExit):
+            rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    assert len(client.accepted) == prior
+    for table in (execution.INTENTS, coord.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (prior,)
+    assert rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")["status"] == "verified"
+    assert len(client.accepted) == 2
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_only_confirmed_claim_rollback_reports_blocked(journal, monkeypatch, after_commit):
+    client, digest = setup(monkeypatch, journal)
+    operation = "release_unsent" if after_commit else "claim"
+    original = getattr(coord.SubmissionClaims, operation)
+
+    def fail(self, *args):
+        original(self, *args)
+        raise coord.CoordinationUnavailable
+
+    monkeypatch.setattr(coord.SubmissionClaims, operation, fail)
+    if after_commit:
+        monkeypatch.setattr(paper_sell, "past_deadline", Mock(side_effect=[False, False, False, True]))
+    result = rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    assert not client.accepted
+    for table in (execution.INTENTS, coord.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (int(after_commit),)
+    if after_commit:
+        assert result["status"] == "unknown" and result["reason"] == "PAPER_COORDINATOR_UNAVAILABLE"
+        assert rc1_approval.pending(journal) == [OPEN]
+    else:
+        assert result["status"] == "blocked" and result["reason"] == "PAPER_CLAIM_ROLLED_BACK"
+        assert not rc1_approval.pending(journal)
+
+
+@pytest.mark.parametrize("side", ["sell", "buy"])
+def test_interruption_after_release_preserves_unknown_and_claim(journal, monkeypatch, side):
+    client, digest = setup(monkeypatch, journal)
+    release = coord.SubmissionClaims.release_unsent
+
+    def interrupted(self, oid, owner):
+        release(self, oid, owner)
+        raise SystemExit
+
+    with monkeypatch.context() as crash:
+        crash.setattr(coord.SubmissionClaims, "release_unsent", interrupted)
+        if side == "sell":
+            crash.setattr(paper_sell, "past_deadline", Mock(side_effect=[False, False, False, True]))
+        else:
+            crash.setattr(paper_buy, "past_deadline", Mock(side_effect=[False, False, True]))
+        with pytest.raises(SystemExit):
+            rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    oid, = journal.execute(f"""
+        SELECT i.client_order_id FROM {execution.INTENTS} i JOIN {coord.CLAIMS} c USING (client_order_id)
+        WHERE i.result->>'status'='unknown'
+    """).fetchone()
+    assert oid not in client.accepted
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"
+    with pytest.raises(PaperReadBlocked, match=execution.ORDER_PENDING):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    _, resolve = review(monkeypatch, journal, client, digest)
+    with pytest.raises(PaperReadBlocked):
+        resolve(unsent_id=oid, unattempted=["BIL"] if side == "sell" else [])
+    with pytest.raises(PaperReadBlocked):
+        resolve(unattempted=["A", "BIL"] if side == "sell" else ["BIL"])
+    assert rc1_approval.pending(journal) == [OPEN]
+    assert len(client.accepted) == int(side == "buy")
+
+
+def test_review_exact_unattempted_suffix_after_recovered_sale(journal, monkeypatch):
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = 1
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    sale = rc1_supervised.run(journal, client, "recover", OPEN, digest)
+    assert sale["status"] == "reconciled"
+    key = sale["plan_approval_id"]
+    oid = paper_sell.exit_order_id(paper_sell.planned_order_key(client.account_id, OPEN, "buy:BIL"))
+    claims = coord.SubmissionClaims(journal, key)
+    with monkeypatch.context() as later:
+        rows, resolve = review(later, journal, client, digest)
+        for invalid in ([], ["A"], ["BIL", "BIL"], ["A", "BIL"]):
+            with pytest.raises(PaperReadBlocked):
+                resolve(unattempted=invalid)
+        with pytest.raises(PaperReadBlocked):
+            resolve(unattempted=["BIL"], cash="0")
+        fill = rows.pop()
+        with pytest.raises(PaperReadBlocked):
+            resolve(unattempted=["BIL"])
+        rows.append(fill)
+        owner = claims.claim(oid)
+        with pytest.raises(PaperReadBlocked):
+            resolve(unattempted=["BIL"])
+        claims.release_unsent(oid, owner)
+        with monkeypatch.context() as conflict:
+            lookup = Mock(return_value={"id": "unexpected"})
+            conflict.setattr("stocker_batch.paper_orders.lookup_order", lookup)
+            with pytest.raises(PaperReadBlocked):
+                resolve(unattempted=["BIL"])
+            lookup.assert_called_once_with(client, oid)
+        assert rc1_approval.pending(journal) == [OPEN]
+        assert resolve(unattempted=["BIL"]) == dict(status="resolved", filled=1)
+    assert rc1_approval._journal(journal, client.account_id)
+    review_data, = journal.execute(f"SELECT rc1_review FROM {coord.APPROVALS}").fetchone()
+    assert review_data["unattempted"] == {oid: "BIL"}
+    assert journal.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() == (1,)
+    with pytest.raises(PaperReadBlocked):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    plan = rc1_approval.load(journal, client.account_id, OPEN, key)
+    assert paper_open.execute_approved(journal, client, journal, OPEN, plan, key,
+                                       planning_dsn="planning")["reason"] == "RC1_OPENING_CLOSED"
+    assert len(client.accepted) == 1
     claims.claim(oid)
     assert rc1_approval.pending(journal) == [OPEN]
     with pytest.raises(PaperReadBlocked):

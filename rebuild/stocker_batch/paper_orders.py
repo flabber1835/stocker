@@ -1,5 +1,6 @@
 """Shared preflight and order evidence for Alpaca PAPER."""
 
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import re
@@ -14,6 +15,7 @@ from pydantic import AwareDatetime, BaseModel, Field, StrictBool
 from . import execution
 from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
 from .execution import ACCOUNT_LOCK
+from .paper_coordination import CLAIMS, CoordinationUnavailable, SubmissionClaims
 from .planning import closing_calendar, decimal_text
 
 OPENING_WINDOW = timedelta(minutes=15)
@@ -105,6 +107,64 @@ def existing_order(client: PaperClient, order_id: str) -> PaperOrder | None:
 def require_trading_enabled(account: TradingAccount) -> None:
     if account.trading_blocked or account.account_blocked:
         raise PaperReadBlocked("PAPER_ACCOUNT_TRADING_BLOCKED")
+
+
+@contextmanager
+def _transition(connection, claims):
+    if claims is None or claims.connection is not connection:
+        # A separate coordinator retains its own durable submission transaction.
+        yield
+        return
+    if not connection.autocommit or connection.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+        raise PaperReadBlocked("PAPER_COMMIT_REQUIRED")
+    with connection.transaction():
+        connection.execute("SET LOCAL synchronous_commit = on")
+        yield
+
+
+class _AlreadyClaimed(Exception):
+    pass
+
+
+def prepare_submission(connection, claims: SubmissionClaims | None, prepare: Callable[[], dict],
+                       expired: Callable[[], bool], *, check_before_claim: bool = False) -> tuple[dict, bool]:
+    """In RC1 the intent and claim commit together. No broker I/O in either transition."""
+    claiming_locally = False
+    try:
+        with _transition(connection, claims):
+            pending = prepare()
+            order_id = pending["client_order_id"]
+            refused = {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+            if check_before_claim and expired():
+                return execution.finish(connection, refused), False
+            if claims is None:
+                return pending, True
+            claiming_locally = claims.connection is connection
+            owner = claims.claim(order_id)
+            claiming_locally = False
+            if owner is None:
+                raise _AlreadyClaimed
+        # The commit itself may have crossed the deadline.
+        if expired():
+            with _transition(connection, claims):
+                claims.release_unsent(order_id, owner)
+                return execution.finish(connection, refused), False
+        return pending, True
+    except _AlreadyClaimed:
+        return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}, False
+    except CoordinationUnavailable:
+        if (claiming_locally and not connection.closed
+                and connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE):
+            try:
+                absent, = connection.execute(f"""
+                    SELECT NOT EXISTS (SELECT FROM {execution.INTENTS} WHERE client_order_id=%s)
+                       AND NOT EXISTS (SELECT FROM {CLAIMS} WHERE client_order_id=%s)
+                """, (order_id, order_id)).fetchone()
+            except psycopg.Error:
+                absent = False
+            if absent:
+                return {**pending, "status": "blocked", "reason": "PAPER_CLAIM_ROLLED_BACK"}, False
+        return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}, False
 
 
 def past_deadline(deadline: float) -> bool:
