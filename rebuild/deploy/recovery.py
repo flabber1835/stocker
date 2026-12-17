@@ -2,7 +2,7 @@
 
 import argparse
 import errno
-from datetime import datetime
+from datetime import datetime, time
 import json
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ if __name__ == "__main__":
 import psycopg
 
 from deploy import rc1_backup, rc1_files, shadow_host
-from stocker_batch import rc1_restart
+from stocker_batch import rc1_daily, rc1_restart, sentinel_checkpoints
 from stocker_batch.alpaca_data import MARKET_ZONE, SIP_DELAY
 from stocker_batch.planning import closing_calendar
 
@@ -33,6 +33,27 @@ def due(clock):
     if local < cal.session_close(day).to_pydatetime() + SIP_DELAY:
         day = cal.previous_session(day).date()
     return day
+
+
+def pending(env, session, clock):
+    """ExecCondition for the optional late timer. Never contact a provider here."""
+    local = clock.astimezone(MARKET_ZONE)
+    if time(12, 30) <= local.time() < time(17, 40):
+        return False
+    with psycopg.connect(env["STOCKER_PLANNING_DSN"], connect_timeout=5) as db:
+        db.read_only = True
+        sentinel_checkpoints.lock_offline(db)
+        last, valid = db.execute("""
+            SELECT max(session), bool_and(account=%s) FROM stocker_rebuild.rc1_publication
+        """, (UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]),)).fetchone()
+        shadow_host.require(valid and last <= session)
+        if last < session:
+            return True
+        root = Path(env["STOCKER_RC1_DIRECTORY"])
+        if not rc1_daily.receipt_path(root, session).exists():
+            return True
+        rc1_daily.verify_day(db, root, session)
+        return False
 
 
 def command(args, clock):
@@ -52,6 +73,8 @@ def command(args, clock):
     env, pin = shadow_host.inspect(RELEASE, args.state, args.revision)
     shadow_host.require(pin == args.pin)
     session = due(clock)
+    if action == "pending":
+        return dict(status="pending" if pending(env, session, clock) else "idle", session=str(session))
     if action == "backup":
         report = rc1_backup.backup(pg, args.state, args.revision, session)
         if not report["captured"] or report["published"] != str(session):
@@ -77,7 +100,7 @@ def command(args, clock):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     tasks = parser.add_subparsers(dest="command", required=True)
-    for name in ("assess", "replay", "backup", "verify", "restore", "drill"):
+    for name in ("assess", "replay", "backup", "verify", "restore", "drill", "pending"):
         task = tasks.add_parser(name)
         task.add_argument("revision", help="installed release commit")
         if name in {"verify", "restore", "drill"}:
@@ -97,6 +120,11 @@ def main(argv=None):
         low = (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
                or isinstance(error, psycopg.errors.DiskFull))
         report = dict(status="blocked", reason="RC1_LOCAL_LOW_SPACE" if low else "RC1_LOCAL_RECOVERY_FAILED")
+    if args.command == "pending":
+        # Only the explicit idle code may be translated to a skipped ExecCondition.
+        code = {"pending": 0, "idle": 42}.get(report["status"], 255)
+        print(json.dumps(report, sort_keys=True), file=sys.stderr if code == 255 else sys.stdout)
+        return code
     failed = report["status"] not in ("ready", "verified", "restored-stopped")
     print(json.dumps(report, sort_keys=True), file=sys.stderr if failed else sys.stdout)
     return int(failed)

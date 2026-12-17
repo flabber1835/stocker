@@ -17,13 +17,14 @@ namespace RC1 {
         private static extern uint SetThreadExecutionState(uint flags);
 
         private static readonly TimeSpan Start = TimeSpan.Parse("16:10:00", System.Globalization.CultureInfo.InvariantCulture);
-        private static readonly TimeSpan End = TimeSpan.Parse("22:15:00", System.Globalization.CultureInfo.InvariantCulture);
+        private static readonly TimeSpan End = TimeSpan.Parse("05:15:00", System.Globalization.CultureInfo.InvariantCulture);
 
         public static int Seconds(DateTimeOffset clock) {
             var now = clock.UtcDateTime;
-            if (now.DayOfWeek == DayOfWeek.Saturday || now.DayOfWeek == DayOfWeek.Sunday ||
-                now.TimeOfDay < Start || now.TimeOfDay >= End) return 0;
-            return (int)Math.Ceiling((End - now.TimeOfDay).TotalSeconds);
+            var day = now.TimeOfDay < End ? now.Date.AddDays(-1) : now.Date;
+            if (day.DayOfWeek == DayOfWeek.Saturday || day.DayOfWeek == DayOfWeek.Sunday ||
+                now < day + Start) return 0;
+            return (int)Math.Ceiling((day.AddDays(1) + End - now).TotalSeconds);
         }
 
         public static void Hold() {
@@ -36,7 +37,7 @@ namespace RC1 {
                 var limit = System.Diagnostics.Stopwatch.StartNew();
                 while (limit.Elapsed.TotalSeconds < seconds) {
                     var clock = DateTimeOffset.UtcNow;
-                    if (clock.Date != start.Date || Seconds(clock) == 0) break;
+                    if (clock < start || clock >= start.AddSeconds(seconds) || Seconds(clock) == 0) break;
                     Thread.Sleep(1000);
                 }
             } finally {

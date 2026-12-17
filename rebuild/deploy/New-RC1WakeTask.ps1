@@ -6,7 +6,7 @@ $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\
 $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $owner -LogonType S4U -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -Disable -WakeToRun -StartWhenAvailable -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 7) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
+    -ExecutionTimeLimit (New-TimeSpan -Hours 14) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday `
     -At ([datetime]::Today.AddHours(16).AddMinutes(10))
 # Use a UTC boundary to keep the same window regardless of the Windows display zone.

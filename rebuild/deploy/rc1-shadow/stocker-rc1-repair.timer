@@ -1,0 +1,12 @@
+[Unit]
+Description=Retry missed RC1 collections on a bounded evening schedule
+OnFailure=stocker-rc1-alert.service
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17..23:40:00 America/New_York
+OnCalendar=*-*-* 12:15:00 America/New_York
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
