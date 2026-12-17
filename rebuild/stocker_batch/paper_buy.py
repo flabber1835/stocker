@@ -14,7 +14,7 @@ from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish,
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
-    check_position_identity, confirm_acknowledged, fill_matches_session, lookup_order,
+    GuardedClient, check_position_identity, confirm_acknowledged, fill_matches_session, lookup_order,
     past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
 from .planning import decimal_text
@@ -152,6 +152,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "broker_order_id": str(previous.id)}
         deadline = check_new_order(client, account, session, symbol, notional, new_position=new_position,
                                    starting=intent.get("starting_shares"), asset_id=intent.get("asset_id"))
+        if isinstance(client, GuardedClient):
+            client.opening_budget.require_available()
     except (PaperReadBlocked, ValidationError) as error:
         return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
     if submission_deadline is not None:

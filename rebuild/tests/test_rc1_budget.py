@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from stocker_batch import rc1_budget
+from stocker_batch import execution, paper_buy, paper_coordination, paper_sell, rc1_budget
 from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
 from test_rc1_approval import journal
 from test_rc1_auto_open import continuation
@@ -18,6 +18,26 @@ def test_reserve_before_first_dispatch(monkeypatch, journal):
         run()
     assert len(client.accepted) == 2  # supervised predecessor only
     assert client.opening_budget is None
+
+
+@pytest.mark.parametrize("side", ["sale", "buy"])
+def test_exhausted_after_final_read_leaves_no_claim(monkeypatch, journal, side):
+    client, run = continuation(journal, monkeypatch)
+    module, name = ((paper_sell, "position_shares") if side == "sale" else (paper_buy, "check_new_order"))
+    read = getattr(module, name)
+
+    def exhaust(*args, **kwargs):
+        value = read(*args, **kwargs)
+        client.opening_budget.calls = rc1_budget.LIMIT
+        return value
+
+    monkeypatch.setattr(module, name, exhaust)
+    result = run()
+    assert result["status"] == "blocked" and result["reason"] == "RC1_OPENING_BUDGET_EXHAUSTED"
+    expected = 2 if side == "sale" else 3
+    assert len(client.accepted) == expected
+    for table in (execution.INTENTS, paper_coordination.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == expected
 
 
 def test_twenty_sales_and_one_buy_use_observed_time(monkeypatch):

@@ -12,6 +12,10 @@ reads per leg add 168 calls. Repeated lagging sale positions can add
 another 80 reads and exhaust the cap. Stop for operator review in that
 case, even if the clock would allow more work.
 
+After the last pre-order read, check that one request remains before
+creating the order intent or its submission claim. The worker is serial.
+The submission itself still consumes the request at the transport boundary.
+
 Pace successful reads to half a second each including transport time.
 Never wait between the final authority check and submission, before storing
 a submission response, or after a failed read. Never retry a POST or
@@ -19,7 +23,8 @@ automatically repeat a rate-limited request.
 
 Before starting a nonempty batch, budget eight remaining calls per sale,
 seven per purchase and six for final observation. Use at least the greater
-of the pacing interval and observed mean request time. Reserve ten more
+of the pacing interval and elapsed time per request. This includes local
+work and can conservatively refuse an opening after a slow replay. Reserve ten more
 seconds for other work. Refuse a batch that already appears too large for
 the remaining time or request allowance. This estimate cannot predict
 later latency, partial fills, database work or pagination. Continue to

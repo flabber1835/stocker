@@ -13,9 +13,12 @@ class OpeningBudget:
         self.calls = 0
         self.started = monotonic()
 
-    def charge(self):
+    def require_available(self):
         if self.calls >= LIMIT:
             raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")
+
+    def charge(self):
+        self.require_available()
         self.calls += 1
         return monotonic()
 
