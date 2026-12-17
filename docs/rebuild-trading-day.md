@@ -1519,6 +1519,12 @@ rounded half-cent tie, a zero credit or an unexplained deduction. Keep
 older untyped claims and all merger proceeds exact. The dividend rule
 cannot establish cash in lieu or an issuer's allocation convention.
 
+Direct historical replay must also reject an action or activity already
+credited in any committed opening, even if a claim loses its paid marker.
+An identical retry of that same prepared opening still returns its original
+evidence. When comparing an independently supplied position snapshot, apply
+the same long-only and unique-position checks as a current account read.
+
 [Alpaca's fractional trading guide](https://docs.alpaca.markets/us/docs/fractional-trading)
 describes nearest-cent dividends. Its [PAPER rules](https://docs.alpaca.markets/us/docs/paper-trading)
 exclude dividend simulation. Use the rule for offline fixtures only.

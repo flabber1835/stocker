@@ -45,6 +45,13 @@ def check(paper, reviewed=(), cash="50"):
     broker.compare(snap, ACCOUNT, DAY, D(cash), {"stable": D("2.75")}, {"stable": listing(DAY)}, activity)
 
 
+def test_direct_statement_comparison_requires_long_shares():
+    position = broker.Position.model_validate(dict(POSITION, side="short"))
+    snapshot = broker.Snapshot(ACCOUNT, DAY, D("50"), (position,), ())
+    with pytest.raises(PaperReadBlocked):
+        broker.compare(snapshot, ACCOUNT, DAY, D("50"), {"stable": D("2.75")}, {"stable": listing(DAY)}, {})
+
+
 def test_quiet_feed_cannot_explain_missing_shares_credit_or_changed_activity():
     paper = client()
     check(paper)
