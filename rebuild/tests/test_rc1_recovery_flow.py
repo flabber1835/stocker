@@ -17,7 +17,7 @@ from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import closing_calendar
 from test_rc1_automated_resize import _shock
 from test_rc1_handoff import Broker
-from test_rc1_paper_inputs import broker
+from test_rc1_paper_inputs import broker, market
 from test_rc1_restart import counts, recover, sealed
 
 
@@ -74,7 +74,10 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
     _missed_session(r, monkeypatch)
     shadow = counts(r)
     opening = cal.next_session(r.day).date()
-    client, rows, _ = broker(monkeypatch, opening, assets)
+    client, rows, opened = broker(monkeypatch, opening, assets)
+    fetch, payload = market(monkeypatch, assets, opened)
+    for symbol, series in payload["bars"].items():
+        series[0]["o"] = Decimal(400 if symbol == "BIL" else 304)
     rows["/v2/account"]["last_equity"] = "100000"
     for offset in range((opening - prior).days):
         rows[f"/v2/account/activities?date={prior + timedelta(days=offset)}&page_size=100"] = []
@@ -117,6 +120,10 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
         return paper_orders.run_paper_session(journal, rc1_supervised.run, "open", opening, digest, r.dsn,
                                               supervised=True)
 
+    with monkeypatch.context() as revised:
+        revised.setitem(payload["bars"]["BIL"][0], "o", Decimal(401))
+        with pytest.raises(PaperReadBlocked, match="RC1_OPENING_PRICES_CHANGED"):
+            approve()
     gap = rows[f"/v2/account/activities?date={r.day}&page_size=100"]
     late = dict(id="late", activity_type="DIV", date=str(r.day), net_amount="0.01")
     gap.append(late)
@@ -130,6 +137,7 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
     assert not ledger.accepted
     gap.clear()
     result = dispatch()
+    assert fetch.call_count == 5
     assert result["status"] == "verified" and result["filled"] == len(ledger.accepted) == 21
     assert ledger.held == {"BIL": Decimal("237.5")} and ledger.cash == 0
     with psycopg.connect(journal, autocommit=True) as db:
