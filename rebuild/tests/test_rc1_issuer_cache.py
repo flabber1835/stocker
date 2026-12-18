@@ -13,7 +13,7 @@ import pytest
 from deploy import shadow_host as host
 from stocker_batch import rc1_issuer_cache as cache, rc1_issuer_reference as ref, rc1_schedule
 from stocker_batch.planning import PlanningRefused
-from test_rc1_issuer_reference import ADR, COMMON, DIRECTORY, EMAIL, Client, asset, payload, unresolved
+from test_rc1_issuer_reference import ADR, COMMON, DIRECTORY, EMAIL, URL, Client, asset, payload, reviewed_file, unresolved
 
 NOW = datetime(2026, 10, 28, 17, tzinfo=timezone.utc)
 
@@ -23,6 +23,7 @@ def source(monkeypatch, tmp_path):
     fake = Client()
     fake.now = NOW
     tmp_path.chmod(0o700)
+    reviewed_file(tmp_path)
     monkeypatch.setattr(ref, "build_opener", lambda *args: fake)
     monkeypatch.setattr(ref, "_now", lambda: fake.now)
     return fake
@@ -40,7 +41,7 @@ def test_private_read_and_single_daily_refresh(source, tmp_path):
     source.now += timedelta(hours=2)
     assert cache.maintain(tmp_path, EMAIL) == "current"
     assert cache.read(tmp_path).digest == saved.digest and path.read_bytes() == original
-    assert source.reads == [ref.DIRECTORY, ref.DISCLOSURE]
+    assert source.reads == [ref.DIRECTORY, URL]
     source.now += timedelta(days=30)
     with pytest.raises(PlanningRefused):
         cache.read(tmp_path)
@@ -134,7 +135,7 @@ def test_atomic_publish_failure_keeps_the_old_file(tmp_path, source, monkeypatch
         patcher.setattr(os, "replace", Mock(side_effect=OSError()))
         with pytest.raises(OSError):
             cache.maintain(tmp_path, EMAIL)
-    assert [p.name for p in tmp_path.iterdir()] == [cache.NAME]
+    assert {p.name for p in tmp_path.iterdir()} == {cache.NAME, "issuer-reviews.json"}
     assert (tmp_path / cache.NAME).read_bytes() == original
 
 
@@ -180,14 +181,14 @@ def test_no_provider_around_the_open(tmp_path, source):
 def test_disclosure_failure_alerts_while_refreshing_non_adr_evidence(tmp_path, source, monkeypatch, capsys):
     monkeypatch.setattr(host, "inspect", lambda *args: ({}, "pin"))
     issuer_env(tmp_path)
-    disclosure = source.responses[ref.DISCLOSURE]
-    source.responses[ref.DISCLOSURE] = TimeoutError()
+    disclosure = source.responses[URL]
+    source.responses[URL] = TimeoutError()
     assert invoke(tmp_path, "issuer-init") == 1
     assert json.loads(capsys.readouterr().out) == {"job": "rc1-issuer", "status": "partial"}
     saved = cache.read(tmp_path)
     assert saved.resolve(asset("AA"), COMMON, source.now) == "SEC_CIK:0000000001"
     unresolved(saved, asset("PBR.A"), ADR)
-    source.responses[ref.DISCLOSURE] = disclosure
+    source.responses[URL] = disclosure
     assert invoke(tmp_path, "issuer-refresh") == 1
     assert len(source.reads) == 2
     source.now += timedelta(hours=1)

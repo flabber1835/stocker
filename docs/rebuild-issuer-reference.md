@@ -25,14 +25,11 @@ from a name, a ticker prefix or OpenFIGI identifiers. Support common stock,
 REIT, MLP and limited partnership classifications from the legacy policy.
 Fund registrants cannot stand in for operating companies.
 
-For depositary receipts, require separate positive evidence identifying
-the underlying issuer. The reviewed [Petrobras disclosure](https://www.sec.gov/Archives/edgar/data/1119639/000129281426002168/ex2-4.htm)
-must identify Petróleo Brasileiro S.A. – Petrobras. Require adjacent rows
-for common and preferred shares and for ADSs representing two underlying
-common or preferred shares each. Both rows must link PBR/PBRA to the NYSE.
-Currency convertibility statements have no bearing on that claim. Require
-both PBR and PBR-A to map to NYSE CIK 0001119639. Block both if either link fails.
-Other depositary receipts remain unresolved until separately supported.
+For depositary receipts require separate [reviewed filing
+evidence](rebuild-issuer-filings.md) of the underlying operating issuer,
+the applicable share classes and venue. All admitted classes of a single
+issuer reserve one company. A directory match alone cannot qualify a
+receipt. Unreviewed or unsupported listings remain unresolved.
 
 ## Refresh and storage
 
@@ -41,10 +38,10 @@ Use the configured private SEC contact for the declared user agent. Never
 store the contact in a snapshot or error. Allow up to two fixed HTTPS GETs,
 four seconds per request with a two MiB response limit, without redirects,
 proxy inheritance or automatic retries. Failure to retrieve valid directory
-evidence cannot renew its age. If either Petrobras class is present and
-corroboration fails, publish the fresh directory with a partial maintenance
-status. Alert the operator, block the affected receipts, and permit retry
-after one hour. Unrelated verified companies remain usable.
+evidence cannot renew its age. If a configured filing cannot be confirmed,
+publish the fresh directory with a partial maintenance status. Alert the
+operator, block the affected issuer, and permit retry after one hour.
+Unrelated verified companies remain usable.
 
 Persist a versioned snapshot together with its independently checked
 SHA-256. Include the source URLs, response hashes, actual UTC request start,
