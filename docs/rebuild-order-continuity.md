@@ -14,6 +14,12 @@ fill timestamp. Treat a working order with that timestamp as contradictory.
 After a submission, preserve the unresolved intent and original identifier
 for a separate lookup. Do not poll past an inconsistent acknowledgement.
 
+If supplied, non-null `canceled_at`, `expired_at` and `failed_at` require
+`canceled`, `expired` and `rejected` respectively. A sell must report
+`filled` exactly when the full requested quantity has executed. A canceled
+or expired order can still report a partial execution. On a contradiction,
+keep the order UNKNOWN and stop before polling again or submitting another leg.
+
 Keep the duplicate-key rule in a dependency-free JSON reader. The
 PAPER transport, data reader and journal share it without pulling
 database coordination into broker response parsing.
