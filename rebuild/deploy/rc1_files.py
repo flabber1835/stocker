@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from deploy import rc1_database, shadow_host
-from stocker_batch import postgres, rc1_daily, rc1_rehearsal
+from stocker_batch import postgres, rc1_daily, rc1_rehearsal, rc1_review_evidence
 
 DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 BATCH = re.compile(rf"(?:[0-9a-f]{{64}}|actions-v1-{DAY}-{DAY}-asof-{DAY})\.gz")
@@ -87,7 +87,7 @@ def captures(root, *, sealed):
                     # External inputs. Retain only evidence used in pinned review files.
                     shadow_host.private(item, DIRECTORY)
                     continue
-                if name in SUBDIRS:
+                if name in SUBDIRS or name == rc1_review_evidence.FOLDER:
                     require(item.is_dir())
                     folders.append(item)
                     continue
@@ -100,6 +100,10 @@ def captures(root, *, sealed):
                 require(revision or re.fullmatch(rf"{DAY}\.json", name))
             evidence = fingerprint(item, sealed=sealed)
             result[item.relative_to(root).as_posix()] = evidence
+            if folder.name == rc1_review_evidence.FOLDER and folder != root:
+                _, digest = rc1_review_evidence.read(root, date.fromisoformat(item.stem))
+                require(evidence.sha256 == digest)
+                continue
             if folder != root:
                 record = (rc1_daily.Receipt.model_validate_json(item.read_bytes()) if folder.name == "daily"
                           else rc1_rehearsal.read_review(item)[0])
@@ -111,7 +115,7 @@ def captures(root, *, sealed):
                     require(str(record.session) == item.stem)
     require(active_reviews <= result.keys())
     if sealed:
-        require(len(folders) == 3)
+        require(SUBDIRS <= {folder.name for folder in folders[1:]})
     return result
 
 
@@ -133,13 +137,16 @@ def copy_inputs(source, target, expected):
     require(target.resolve(strict=True) == target and not set(target.iterdir()) - {target / "reviews"})
     # Provision creates captures implicitly with parents=True.
     target.chmod(0o700)
-    for folder in SUBDIRS:
+    folders = SUBDIRS.copy()
+    if (source / rc1_review_evidence.FOLDER).is_dir():
+        folders.add(rc1_review_evidence.FOLDER)
+    for folder in folders:
         p = target / folder
         p.mkdir(mode=0o700, exist_ok=True)
         shadow_host.private(p, DIRECTORY)
     for name, original in actual.items():
         copy_file(source / name, target / name, original)
-    for folder in SUBDIRS:
+    for folder in folders:
         sync(target / folder)
     sync(target)
 
