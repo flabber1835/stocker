@@ -38,12 +38,13 @@ def _unfinished(proposal, review, funded=None):
             if r and name == r["security_id"]:
                 amount = Decimal(r["notional"]) - round(
                     Decimal(r.get("filled_shares", "0")) * Decimal(r.get("fill_price", "0")), 2)
-            _require(0 < amount <= Decimal(legs[name]["notional"]))
+            zero = (funded is not None and name in review["unattempted"].values() and not r and amount == 0)
+            _require(zero or 0 < amount <= Decimal(legs[name]["notional"]))
             amounts[name] = decimal_text(amount)
     return amounts
 
 
-def _funded(db, selected):
+def _funded(db, selected, review):
     proposal = selected.saved["proposal"]
     if "funding" not in proposal:
         return None
@@ -53,7 +54,7 @@ def _funded(db, selected):
     if not all(receipts.get(s, {}).get("status") == "reconciled" for s in selected.plan.exits):
         return None
     legs = {leg["symbol"]: leg for leg in proposal["legs"]}
-    return rc1_funding.funded_legs(selected, legs, receipts, opening=True)
+    return rc1_funding.reviewed_caps(selected, legs, receipts, review)
 
 
 def _verified(db, account):
@@ -87,7 +88,7 @@ def _verified(db, account):
     no_fills = interrupted and held == {s: Decimal(q) for s, q in previous["balances"].items()}
     basis = dict(session=str(day), approval_id=key, request_id=proposal["request_id"],
                  plan_digest=proposal["plan_digest"], exposure=proposal["exposure"],
-                 unfinished=_unfinished(proposal, review, _funded(db, selected) if interrupted else None),
+                 unfinished=_unfinished(proposal, review, _funded(db, selected, review) if interrupted else None),
                  interrupted=interrupted, exits=exits, no_fills=no_fills,
                  omitted=proposal.get("issuer_admission", {}).get("omitted", {}),
                  reduced=previous.get("reduce_only", False),
