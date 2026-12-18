@@ -34,19 +34,44 @@ class OrdinaryUSD(Contract):
     payable: Session
 
 
+class Payment(OrdinaryUSD):
+    provider_id: UUID
+
+
+Payments = Annotated[tuple[Payment, ...], Field(min_length=2)]
+
+
+def ordinary_terms(evidence):
+    """Preserve the original singleton review and identify every member of a group."""
+    groups = {}
+    for item in evidence:
+        if isinstance(item.event, Dividend):
+            groups.setdefault(item.event.security_id, []).append(item)
+    result = {}
+    for sid, items in groups.items():
+        if len(items) == 1:
+            item = items[0]
+            result[sid] = OrdinaryUSD(per_share=str(item.event.per_share), payable=str(item.payable))
+            continue
+        ids = [item.event.source for item in items]
+        if (ids != sorted(set(ids)) or len({(i.event.per_share, i.payable) for i in items}) != len(items)
+                or not all(parse_nonzero_uuid(identifier) for identifier in ids)):
+            raise refuse()
+        result[sid] = tuple(Payment(provider_id=i.event.source, per_share=str(i.event.per_share),
+                                    payable=str(i.payable)) for i in items)
+    return result
+
+
 class DistributionReview(Contract):
     reference: Name
     session: Session
     listings: dict[Name, Listing]
-    ordinary: dict[Name, OrdinaryUSD]
+    ordinary: dict[Name, OrdinaryUSD | Payments]
     unresolved: tuple[Name, ...]
 
     def compare(self, session, evidence):
-        observed = {item.event.security_id: (item.event.per_share, item.payable)
-                    for item in evidence if isinstance(item.event, Dividend)}
-        expected = {sid: (term.per_share, term.payable) for sid, term in self.ordinary.items()}
         if (not self.reference.strip() or self.session != session
-                or self.unresolved or expected != observed):
+                or self.unresolved or self.ordinary != ordinary_terms(evidence)):
             raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the dated distribution terms")
 
 
@@ -174,9 +199,26 @@ def _check_name(row, session, processed, listings, by_symbol, pending):
         raise refuse()
 
 
+def _group(rows, session):
+    if not all(isinstance(item.event, Dividend) for _, item in rows):
+        raise refuse()
+    seen = set()
+    for row, item in rows:
+        terms = item.event.per_share, item.payable
+        try:
+            if (terms in seen or row.get("effective_date", str(session)) != str(session)
+                    or row.get("declaration_date") is not None and session_input(row["declaration_date"]) > session
+                    or row.get("record_date") is not None
+                    and not session <= session_input(row["record_date"]) <= item.payable):
+                raise refuse()
+        except ValueError:
+            raise refuse() from None
+        seen.add(terms)
+
+
 def observe(market: MarketData, session: date, listings: dict[str, Listing],
             reviews: tuple[ReviewedDeal, ...] = (), *, renames: tuple[Rename, ...] = (),
-            split_changes: tuple[SplitChange, ...] = ()) -> tuple[Evidence, ...]:
+            split_changes: tuple[SplitChange, ...] = (), allow_groups: bool = False) -> tuple[Evidence, ...]:
     """Only the reviewed security scope, including pending trades, is requested."""
     successors = {}
     for review in reviews:
@@ -261,17 +303,24 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                 if symbol not in batch or symbol not in by_symbol or not identifier or identifier in ids:
                     raise refuse()
                 sid = by_symbol[symbol]
-                if sid in result or sid in successors:
+                if sid in successors or sid in result and not allow_groups:
                     raise refuse()
                 ids.add(identifier)
                 try:
                     if kind in MERGERS:
-                        result[sid] = _merger(kind, row, session, listings[sid], identifier, expected.pop(sid, None))
+                        item = _merger(kind, row, session, listings[sid], identifier, expected.pop(sid, None))
                     else:
-                        result[sid] = _terms(sid, kind, row, session, listings[sid], identifier,
-                                             changes.pop(sid, None))
+                        item = _terms(sid, kind, row, session, listings[sid], identifier, changes.pop(sid, None))
                 except ValueError:
                     raise refuse() from None
+                result.setdefault(sid, []).append((row, item))
     if expected or pending or changes:
         raise refuse()
-    return tuple(result[sid] for sid in sorted(result))
+    evidence = []
+    for sid, rows in sorted(result.items()):
+        if len(rows) > 1:
+            if any(rename.security_id == sid for rename in renames):
+                raise refuse()
+            _group(rows, session)
+        evidence.extend(sorted((item for _, item in rows), key=lambda item: item.provider_id))
+    return tuple(evidence)

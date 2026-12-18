@@ -1,6 +1,7 @@
 """Same-day review of a sealed RC1 collection. No execution or settlement."""
 
 from datetime import date, timedelta
+from fractions import Fraction
 import os
 from pathlib import Path
 from uuid import UUID
@@ -117,9 +118,8 @@ def _actions(source, day, listings, prior, sealed):
             or records(rows, historical=True) != records(earlier, historical=True)):
         raise _required()
     fresh = rc1_actions.Capture(first, last, {"cash_dividends": rows})
-    evidence = v3_feed.observe(fresh, day, listings)
-    return {item.event.security_id: v3_feed.OrdinaryUSD(per_share=str(item.event.per_share),
-                                                        payable=str(item.payable)) for item in evidence}
+    evidence = v3_feed.observe(fresh, day, listings, allow_groups=True)
+    return v3_feed.ordinary_terms(evidence)
 
 
 def _prices(source, listings, ordinary, before, after):
@@ -144,7 +144,13 @@ def _prices(source, listings, ordinary, before, after):
                 raise _required()
             proof.append([ticker, str(day), bar, changed])
         if sid in ordinary:
-            dividends.confirm_gross(raw[ticker][days[0]]["c"], ordinary[sid].per_share, *scales)
+            terms = ordinary[sid]
+            previous = raw[ticker][days[0]]["c"]
+            if isinstance(terms, tuple):
+                rates = [Fraction(term.per_share) for term in terms]
+                dividends.confirm_gross(previous, sum(rates), *scales, minimum=min(rates))
+            else:
+                dividends.confirm_gross(previous, terms.per_share, *scales)
     return rc1_actions.fingerprint("sip", proof)
 
 
@@ -225,7 +231,7 @@ def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=M
                                             listings=listings, ordinary=ordinary, unresolved=())
         reference = rc1_daily.review_reference(review, int(stamp.timestamp()), seal, bytes.fromhex(proof)[:8])
         review = review.model_copy(update={"reference": reference})
-        review.compare(day, v3_feed.observe(after[1], day, listings))
+        review.compare(day, v3_feed.observe(after[1], day, listings, allow_groups=True))
         try:
             rc1_daily._publish(root, path, postgres.canonical_json(review.model_dump(mode="json")))
         except FileExistsError:

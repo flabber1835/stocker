@@ -274,7 +274,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
                     or lot.security_id == BILL):
                 raise _invalid()
         items = v3_feed.observe(market, session, listings, reviews, renames=renames,
-                                split_changes=split_changes)
+                                split_changes=split_changes, allow_groups=distributions is not None)
         if distributions is not None:
             distributions.compare(session, items)
         for rename in renames:
