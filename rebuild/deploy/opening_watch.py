@@ -8,6 +8,7 @@ import psycopg
 from deploy import rc1_paper_state
 from deploy.shadow_host import require
 from stocker_batch import paper_coordination, paper_orders, rc1_approval, rc1_targets
+from stocker_batch.execution import SIMULATOR_SQL
 from stocker_batch.planning import closing_calendar
 
 
@@ -28,6 +29,7 @@ class RestartRequired:
 
 
 def missing(db, mandate, days) -> date | RestartRequired | None:
+    require(not db.execute(f"SELECT {SIMULATOR_SQL}").fetchone()[0])
     rows = dict(db.execute(f"""
         SELECT target_session, approval_id FROM {paper_coordination.APPROVALS}
         WHERE account_id=%s AND target_session BETWEEN %s AND %s

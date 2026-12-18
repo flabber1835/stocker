@@ -46,6 +46,11 @@ def snapshot_reader(journal, planning, account):
 def test_first_backup_checks_each_attempt_and_approval(journal, planning, monkeypatch):
     client, digest = setup(monkeypatch, journal)
     capture = snapshot_reader(journal, planning, client.account_id)
+    portable._schema(journal, "paper")
+    with journal.transaction(force_rollback=True):
+        journal.execute("CREATE SCHEMA stocker_sim")
+        with pytest.raises(ValueError):
+            portable._schema(journal, "paper")
     assert capture().tables[coord.APPROVALS].rows == 1
     client.interrupt = 2
     with pytest.raises(SystemExit):

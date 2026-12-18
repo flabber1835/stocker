@@ -33,6 +33,22 @@ def test_supervised_approval_rejects_existing_generic_history(journal, monkeypat
         rc1_approval._journal(journal, client.account_id)
 
 
+def test_damaged_prior_plan_cannot_hide_a_current_unknown(journal, monkeypatch):
+    from stocker_batch import postgres
+
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = 1
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    original, = client.accepted
+    postgres.save_result(journal, "b" * 64, dict(status="rc1_supervised"), target=OPEN - timedelta(days=1),
+                         payload={})
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "reconciled"
+    with pytest.raises(PaperReadBlocked, match="RC1_PLAN_CONFLICT"):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    assert client.lookups == [original] and list(client.accepted) == [original]
+
+
 def test_generic_commands_never_enter_supervised_journal(journal, disposable_database, monkeypatch):
     client, digest = setup(monkeypatch, journal)
     monkeypatch.setattr(paper_orders, "client_from_environment", lambda: client)

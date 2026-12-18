@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from deploy import provision, rc1_paper_state, shadow_host
 from stocker_batch.disputes import REVIEW_LOCK
+from stocker_batch.execution import SIMULATOR_SQL
 from stocker_batch.postgres import ACCOUNT_LOCK
 
 
@@ -97,6 +98,8 @@ def _require(ok):
 
 
 def _schema(db, name):
+    if name == "paper":
+        _require(not db.execute(f"SELECT {SIMULATOR_SQL}").fetchone()[0])
     rows = db.execute("""
         SELECT n.nspname || '.' || c.relname, c.relkind::text, array_agg(a.attname::text), c.relrowsecurity
           FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
