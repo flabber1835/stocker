@@ -64,6 +64,8 @@ def _previous(db, client, planning, mandate, day, close):
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     key = prior.approval_id
     selected = rc1_approval.load(db, mandate.paper, close, key)
+    if selected.saved["proposal"]["account"].get("reduce_only"):
+        raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     if selected.saved["proposal"]["account"]["assets"].get("BIL") != str(mandate.bill):
         raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
     _publication(planning, mandate.shadow, selected)
@@ -111,6 +113,8 @@ def _opening(db, client, planning, mandate, authorize, build):
     if prior is False:
         return dict(status="existing")
     account, digest = build(planning, close, client, shadow_account=mandate.shadow)
+    if account.reduce_only or account.recover_from is not None:
+        raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     if (account.account != mandate.paper or account.session != day or account.assets.get("BIL") != mandate.bill
             or account.cash != prior.cash or {s: (account.assets[s], q) for s, q in account.balances.items()}
             != {p.symbol: (p.asset_id, p.shares) for p in prior.positions}):

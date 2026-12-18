@@ -115,9 +115,10 @@ def _journal(db, account_id):
 def admission(db, account, close, proposal, *, client=None):
     """Only the last verified opening can explain a missing shadow position."""
     rc1_admission.validate(proposal)
-    if account.recover_from:
+    if account.recover_from or account.reduce_only:
         from . import rc1_account_basis
-        rc1_account_basis.confirm(db, account, proposal, client)
+        basis = account.model_copy(update={"recover_from": close}) if account.reduce_only else account
+        rc1_account_basis.confirm(db, basis, proposal, client)
         return
     prior_state = db.execute(f"""
         SELECT a.target_session, a.rc1_review, c.frozen_input->'account'->>'reduce_only'

@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from . import rc1_admission, rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_history
 from .paper_orders import valid_paper_symbol
@@ -20,6 +20,7 @@ class Account(Contract):
     account: UUID
     session: Session
     prior_equity: Positive
+    reduce_only: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     recover_from: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     cash_review: OptionalReview = None
     cash: ShadowCash
@@ -140,6 +141,8 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
     if plan["close_session"] != str(day) or not plan.get("measurement_state"):
         raise _invalid()
     instruments, missing = {}, {}
+    if account.reduce_only and (not require_panel or account.recover_from):
+        raise _invalid()
     options = {"instruments": instruments} if require_panel else {}
     if account.recover_from:
         if not require_panel:
@@ -152,6 +155,10 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
         from . import rc1_catchup
         orders, symbols, missing, evidence = rc1_catchup.propose(db, day, plan, account, identities)
         legs = _legs(orders, symbols, account)
+    elif account.reduce_only:
+        from . import rc1_catchup, rc1_reductions
+        evidence["basis"] = rc1_catchup.prior_for_sales(db, day, plan, account)
+        legs, evidence["deferred_buys"] = rc1_reductions.sales(plan, account, identities)
     else:
         legs = _size(plan, account, identities=identities, carry=missing if require_panel else None)
     proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
