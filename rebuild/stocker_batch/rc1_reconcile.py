@@ -225,6 +225,14 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
             seen = frozenset(link.identifier for link in reviewed_cash)
             _require(len(seen) == len(reviewed_cash))
             _, extra, trades = _activity(observed, seen)
+            if account.cash_review is not None:
+                from . import rc1_opening_cash
+                rc1_opening_cash.basis(db, account)
+                identifiers = {link.identifier for link in account.cash_review.links}
+                postings = [item for item in extra if item.identifier in identifiers]
+                reviewed_cash += rc1_opening_cash.confirm(account, postings)
+                seen = seen.union(identifiers)
+                extra = [item for item in extra if item.identifier not in identifiers]
             cash, holdings = account.cash, account.balances.copy()
             for symbol in completed:
                 leg, receipt = legs[symbol], receipts[symbol]
