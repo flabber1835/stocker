@@ -85,6 +85,21 @@ settings or exception text. Keep a 1-hour minimum between attempted
 updates and skip fully successful refreshes for the rest of the New York day.
 Remember each attempt before network access on an existing installation.
 
+An incomplete refresh, a failed attempt or a timed-out inventory child
+leaves a private, empty `STATE/issuer-warning` marker with mode 0600.
+Check this marker and the generic journal alert after inventory. The next
+dashboard publication or watch displays a fixed maintenance warning while
+the marker exists. A banner change alone does not indicate a stale close.
+Keep the warning through skipped jobs, deferred retries and unrelated
+successes. Clear it only after a complete issuer update or verification of
+a complete, current New York day cache. A partial cache remains flagged.
+
+Keep the marker outside the transaction journal, capture tree and backups.
+Never include settings, contact details, response data or exception text.
+The marker grants no trading authority and has no effect on inventory,
+collection or the separate operator-managed `RC1-ATTENTION` alert.
+If marker storage fails, report that failure in the local journal.
+
 A nonblocking exclusive lock on the private state directory serializes
 writers. Atomically publish the digest-checked payload and retry timestamp
 in one 0600 regular file at `STATE/issuer-reference.json`. Reject linked

@@ -35,6 +35,24 @@ def test_success_refreshes_page_and_watch_replaces_stale_content(tmp_path, monke
     assert "Snapshot unavailable" in path.read_text() and "55%" not in path.read_text()
 
 
+def test_issuer_warning_is_visible_without_masking_a_stale_dashboard(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(rc1_report, "report", Mock(return_value=sample()))
+    assert check(tmp_path, "2026-12-08T21:21:00Z", "publish") == 0
+    path = tmp_path / "dashboard.html"
+    original = path.read_bytes()
+    warning = tmp_path / "issuer-warning"
+    warning.write_text("sensitive detail")
+    watched = "2026-12-08T22:05:00Z"
+    assert check(tmp_path, watched) == 0
+    assert "issuer reference needs review" in path.read_text() and "sensitive detail" not in path.read_text()
+    path.write_text("stale")
+    assert check(tmp_path, watched) == 1
+    assert "issuer reference needs review" in path.read_text() and warning.exists()
+    warning.unlink()
+    assert check(tmp_path, watched) == 0 and path.read_bytes() == original
+
+
 @pytest.mark.parametrize("stamp,expected", [
     ("2026-12-12T03:00:00Z", "2026-12-11"),
     ("2026-12-25T22:05:00Z", "2026-12-24"),

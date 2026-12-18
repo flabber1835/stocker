@@ -185,15 +185,55 @@ def test_disclosure_failure_alerts_while_refreshing_non_adr_evidence(tmp_path, s
     source.responses[URL] = TimeoutError()
     assert invoke(tmp_path, "issuer-init") == 1
     assert json.loads(capsys.readouterr().out) == {"job": "rc1-issuer", "status": "partial"}
+    warning = tmp_path / "issuer-warning"
+    assert warning.read_bytes() == b"" and warning.stat().st_mode & 0o777 == 0o600
     saved = cache.read(tmp_path)
     assert saved.resolve(asset("AA"), COMMON, source.now) == "SEC_CIK:0000000001"
     unresolved(saved, asset("PBR.A"), ADR)
     source.responses[URL] = disclosure
     assert invoke(tmp_path, "issuer-refresh") == 1
-    assert len(source.reads) == 2
+    assert len(source.reads) == 2 and warning.exists()
     source.now += timedelta(hours=1)
     assert invoke(tmp_path, "issuer-refresh") == 0
+    assert not warning.exists()
     assert cache.read(tmp_path).resolve(asset("PBR.A"), ADR, source.now) == "SEC_CIK:0001119639"
+
+
+def test_failed_refresh_keeps_warning_across_deferred_retry(tmp_path, source, monkeypatch, capsys):
+    monkeypatch.setattr(host, "inspect", lambda *args: ({}, "pin"))
+    issuer_env(tmp_path)
+    assert invoke(tmp_path, "issuer-init") == 0
+    directory = source.responses[ref.DIRECTORY]
+    source.responses[ref.DIRECTORY] = OSError(EMAIL)
+    source.now += timedelta(days=1)
+    with pytest.raises(PlanningRefused):
+        invoke(tmp_path, "issuer-refresh")
+    warning = tmp_path / "issuer-warning"
+    assert warning.read_bytes() == b""
+    source.responses[ref.DIRECTORY] = directory
+    assert invoke(tmp_path, "issuer-refresh") == 0 and warning.exists()
+    output = capsys.readouterr()
+    assert "deferred" in output.out and "needs review" in output.err and EMAIL not in output.out + output.err
+    source.now += timedelta(hours=1)
+    assert invoke(tmp_path, "issuer-refresh") == 0 and not warning.exists()
+    warning.touch(mode=0o600)
+    assert invoke(tmp_path, "issuer-refresh") == 0 and not warning.exists()
+    assert "current" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("damage", ["nonempty", "linked"])
+def test_complete_refresh_never_removes_an_unrelated_file(tmp_path, source, monkeypatch, damage):
+    monkeypatch.setattr(host, "inspect", lambda *args: ({}, "pin"))
+    issuer_env(tmp_path)
+    warning = tmp_path / "issuer-warning"
+    warning.touch(mode=0o600)
+    if damage == "linked":
+        (tmp_path / "other").hardlink_to(warning)
+    else:
+        warning.write_text("other data")
+    with pytest.raises(ValueError):
+        invoke(tmp_path, "issuer-init")
+    assert warning.exists() and cache.read(tmp_path).observed == NOW
 
 
 def test_refresh_runs_only_after_inventory_without_its_credentials(tmp_path, monkeypatch, capsys):
@@ -217,6 +257,25 @@ def test_refresh_runs_only_after_inventory_without_its_credentials(tmp_path, mon
     assert call.args[0][-4:] == ["issuer-refresh", "revision", str(tmp_path), "pin"]
     assert call.kwargs["env"] == {} and call.kwargs["timeout"] == 15 and call.kwargs["capture_output"]
     assert capsys.readouterr().err == "RC1 issuer reference needs review.\n"
+    warning = tmp_path / "issuer-warning"
+    assert warning.read_bytes() == b""
+    assert invoke(tmp_path, "capture") == 0 and warning.exists()
     monkeypatch.setattr(host, "datetime", SimpleNamespace(now=lambda zone: NOW.replace(hour=13).astimezone(zone)))
-    assert invoke(tmp_path, "inventory") == 0
+    assert invoke(tmp_path, "inventory") == 0 and warning.exists()
     process.assert_called_once()
+
+
+def test_inventory_keeps_success_on_child_error_and_unsafe_warning_path(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(host, "inspect", lambda *args: ({}, "pin"))
+    monkeypatch.setattr(host, "datetime", SimpleNamespace(now=lambda zone: NOW.astimezone(zone)))
+    monkeypatch.setattr(rc1_schedule, "run_job", Mock(return_value=0))
+    monkeypatch.setattr(host.subprocess, "run", Mock(side_effect=subprocess.CalledProcessError(1, EMAIL)))
+    contact = issuer_env(tmp_path)
+    warning = tmp_path / "issuer-warning"
+    assert invoke(tmp_path, "inventory") == 0 and warning.read_bytes() == b""
+    warning.unlink()
+    warning.symlink_to(contact)
+    assert invoke(tmp_path, "inventory") == 0 and warning.is_symlink()
+    assert contact.read_text() == f"SENTINEL_SEC_CONTACT_EMAIL={EMAIL}\n"
+    output = capsys.readouterr()
+    assert "warning unavailable" in output.err and EMAIL not in output.out + output.err

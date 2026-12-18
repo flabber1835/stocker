@@ -18,6 +18,8 @@ from uuid import UUID
 RELEASE = Path(__file__).resolve().parents[2]
 BINDINGS = {"STOCKER_ALPACA_PAPER_KEY_ID", "STOCKER_ALPACA_PAPER_SECRET_KEY",
             "STOCKER_ALPACA_PAPER_ACCOUNT_ID"}
+ISSUER_WARNING = "issuer-warning"
+ISSUER_MESSAGE = "RC1 issuer reference needs review."
 
 
 def require(condition):
@@ -144,8 +146,14 @@ def publish_dashboard(state, shadow, day, *, watch=False) -> bool:
         page = b"<!doctype html><html><head></head><body>Snapshot unavailable</body></html>"
         ok = False
     page = page.replace(b"<head>", b'<head><meta http-equiv="refresh" content="300">', 1)
-    same = path.exists() and path.read_bytes() == page
-    if not same:
+    # A change to this local maintenance notice alone does not mean a missed close.
+    banner = f'<aside role="alert"><strong>{ISSUER_MESSAGE}</strong></aside>'.encode()
+    warned = page.replace(b"<body>", b"<body>" + banner, 1)
+    previous = path.read_bytes() if path.exists() else None
+    same = previous in (page, warned)
+    if os.path.lexists(state / ISSUER_WARNING):
+        page = warned
+    if previous != page:
         with tempfile.NamedTemporaryFile(dir=state, delete=False) as out:
             temp = Path(out.name)
             try:
@@ -158,15 +166,54 @@ def publish_dashboard(state, shadow, day, *, watch=False) -> bool:
     return ok and (not watch or same)
 
 
+def _issuer_marker(state, *, active):
+    """Persist only the presence of a private warning, never any provider data."""
+    private(state, stat.S_IFDIR | 0o700)
+    path = state / ISSUER_WARNING
+    if os.path.lexists(path):
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0)
+        private(path, stat.S_IFREG | 0o600)
+        if active:
+            return
+        path.unlink()
+    elif active:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    else:
+        return
+    directory = os.open(state, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _issuer_alert(state):
+    print(ISSUER_MESSAGE, file=sys.stderr)
+    try:
+        _issuer_marker(state, active=True)
+    except (OSError, ValueError, RuntimeError):
+        print("RC1 issuer warning unavailable.", file=sys.stderr)
+
+
 def _issuer(state, *, initialize):
     from stocker_batch import rc1_issuer_cache
 
-    contact = state / "issuer.env"
-    info = contact.lstat()
-    require(info.st_nlink == 1 and 0 < info.st_size <= 512)
-    binding = settings(contact)
-    require(binding.keys() == {"SENTINEL_SEC_CONTACT_EMAIL"})
-    result = rc1_issuer_cache.maintain(state, binding["SENTINEL_SEC_CONTACT_EMAIL"], initialize=initialize)
+    try:
+        contact = state / "issuer.env"
+        info = contact.lstat()
+        require(info.st_nlink == 1 and 0 < info.st_size <= 512)
+        binding = settings(contact)
+        require(binding.keys() == {"SENTINEL_SEC_CONTACT_EMAIL"})
+        result = rc1_issuer_cache.maintain(state, binding["SENTINEL_SEC_CONTACT_EMAIL"], initialize=initialize)
+        require(result in {"refreshed", "current", "partial", "deferred"})
+        if result in {"refreshed", "current"}:
+            _issuer_marker(state, active=False)
+    except Exception:
+        _issuer_alert(state)
+        raise
+    if result == "partial":
+        _issuer_alert(state)
     print(json.dumps(dict(job="rc1-issuer", status=result)))
     return int(result == "partial")
 
@@ -185,7 +232,7 @@ def _after_inventory(state, revision, pin):
             subprocess.run([sys.executable, "-IB", __file__, "issuer-refresh", revision, str(state), pin],
                            env={}, timeout=15, check=True, stdin=subprocess.DEVNULL, capture_output=True)
     except Exception:
-        print("RC1 issuer reference needs review.", file=sys.stderr)
+        _issuer_alert(state)
 
 
 def main():
