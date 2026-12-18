@@ -10,8 +10,8 @@ from uuid import UUID
 
 from .alpaca_data import MARKET_ZONE
 from .alpaca_paper import PaperAccount, PaperClient, PaperPosition, PaperReadBlocked
-from .paper_orders import TradingAccount, require_trading_enabled
-from .planning import Positive, session_input
+from .paper_orders import OpeningAccount, opening_account
+from .planning import session_input
 from .postgres import canonical_json
 from .v3_feed import Listing
 
@@ -19,20 +19,6 @@ from .v3_feed import Listing
 class ActiveAccount(PaperAccount):
     status: Literal["ACTIVE"]
     trading_blocked: Literal[False]
-
-
-class OpeningAccount(TradingAccount):
-    status: Literal["ACTIVE"]
-    last_equity: Positive
-
-
-def opening_account(client: PaperClient) -> OpeningAccount:
-    try:
-        bound = client.account(OpeningAccount)
-    except ValueError:
-        raise PaperReadBlocked("RC1_BROKER_EVIDENCE_INVALID") from None
-    require_trading_enabled(bound)
-    return bound
 
 
 class Position(PaperPosition):

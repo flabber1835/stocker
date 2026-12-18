@@ -19,7 +19,7 @@ from .alpaca_paper import (
 )
 from .execution import ACCOUNT_LOCK
 from .paper_coordination import CLAIMS, CoordinationUnavailable, SubmissionClaims
-from .planning import closing_calendar, decimal_text
+from .planning import Positive, closing_calendar, decimal_text
 
 OPENING_WINDOW = timedelta(minutes=15)
 
@@ -43,6 +43,27 @@ def fill_matches_session(filled_at: object, session: str) -> bool:
 class TradingAccount(PaperAccount):
     trading_blocked: StrictBool
     account_blocked: StrictBool
+
+
+class OpeningAccount(TradingAccount):
+    status: Literal["ACTIVE"]
+    last_equity: Positive
+
+
+def opening_account(client: PaperClient) -> OpeningAccount:
+    try:
+        bound = client.account(OpeningAccount)
+    except ValueError:
+        raise PaperReadBlocked("RC1_BROKER_EVIDENCE_INVALID") from None
+    require_trading_enabled(bound)
+    return bound
+
+
+def order_account(client: PaperClient, prior_equity: Decimal | None) -> OpeningAccount:
+    bound = opening_account(client)
+    if bound.last_equity != prior_equity:
+        raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
+    return bound
 
 
 class MarketClock(BaseModel):

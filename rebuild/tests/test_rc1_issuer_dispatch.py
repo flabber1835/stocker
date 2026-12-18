@@ -18,7 +18,8 @@ DAY = date(2026, 12, 16)
 
 def selected(monkeypatch, *, status="rc1_supervised", symbol="ABC", start="0", approved_asset=ASSET):
     leg = dict(symbol=symbol, notional="10", starting_shares=start, asset_id=ASSET)
-    proposal = dict(session=str(DAY), legs=[leg], account=dict(assets={symbol: approved_asset}, balances={}, cash="100"))
+    proposal = dict(session=str(DAY), legs=[leg],
+                    account=dict(assets={symbol: approved_asset}, balances={}, cash="100", prior_equity="100"))
     preview = rc1_preview._compile(proposal, bind_account=False)
     monkeypatch.setattr(rc1_preview, "verified_legs", lambda *args: {symbol: leg})
     monkeypatch.setattr(rc1_paper_check, "planning_guard", lambda *args: nullcontext())
@@ -57,7 +58,8 @@ def test_new_purchase_rechecks_fresh_positions_before_intent(monkeypatch, fault,
     plan = selected(monkeypatch, approved_asset=OTHER if fault == "account" else ASSET)
     db, client = Mock(), Mock(account_id=UUID(int=11))
     db.execute.return_value.fetchone.return_value = None
-    client.account.return_value = Mock(cash=Decimal(100), trading_blocked=False, account_blocked=False)
+    client.account.return_value = Mock(cash=Decimal(100), last_equity=Decimal(100),
+                                       trading_blocked=False, account_blocked=False)
     clock, asset = responses("09:32:00")
     client.request.side_effect = [None, clock, dict(asset, id=OTHER if fault == "identity" else ASSET)]
     positions = [PaperPosition(symbol="OLD", asset_id=ASSET if fault == "alias" else OTHER, side="long", qty="1")]

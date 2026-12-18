@@ -151,6 +151,7 @@ def test_daily_backup_protects_interrupted_paper_history(common_catalog, install
     assets = {ticker: UUID(sid) for sid, ticker in r.plan["action_tickers"].items()} | {"BIL": UUID(int=900)}
     client = Broker(OPEN, assets, price=100, interrupt=1)
     client.cash = Decimal(125000)
+    client.last_equity = "125000"
     account = rc1_targets.Account(account=client.account_id, session=str(OPEN), cash="125000", prior_equity="125000",
                                   assets=assets, balances={}, quotes=dict.fromkeys(assets, "100"))
     monkeypatch.setattr(rc1_paper_check, "_observe", Mock())

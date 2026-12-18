@@ -8,13 +8,13 @@ from hashlib import sha256
 
 from pydantic import ValidationError
 
-from . import disputes, v3_broker
+from . import disputes
 from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked, parse_nonzero_uuid
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
-    GuardedClient, check_position_identity, confirm_acknowledged, fill_matches_session, lookup_order,
+    GuardedClient, check_position_identity, confirm_acknowledged, order_account, fill_matches_session, lookup_order,
     past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
 from .planning import decimal_text
@@ -125,7 +125,8 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
                         *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
                         expected_cash: Decimal | None = None, required_cash: Decimal | None = None,
-                        proposal: dict | None = None, new_position: bool = False) -> dict:
+                        prior_equity: Decimal | None = None, proposal: dict | None = None,
+                        new_position: bool = False) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
     blocked = {**intent, "status": "blocked"}
@@ -138,7 +139,12 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         if (stored[:3] != (order_id, symbol, notional) or not isinstance(pending, dict)
                 or any(pending.get(key) != value for key, value in intent.items())):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
-        return settle(connection, client, pending) if pending["status"] == "unknown" else pending
+        if pending["status"] == "unknown":
+            pending = settle(connection, client, pending)
+        if (expected_cash is not None and pending["status"] == "reconciled"
+                and pending.get("cash_before") != decimal_text(expected_cash)):
+            return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
+        return pending
 
     if disputes.paper_held(connection, claims.connection, session):
         return {**blocked, "reason": "PLAN_DISPUTED"}
@@ -154,7 +160,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
-        account = v3_broker.opening_account(client) if "asset_id" in intent else client.account(TradingAccount)
+        account = (order_account(client, prior_equity) if "asset_id" in intent
+                   else client.account(TradingAccount))
         if expected_cash is not None and account.cash != expected_cash:
             return {**blocked, "reason": "RC1_ACCOUNT_DISCREPANCY"}
         previous = existing_order(client, order_id)

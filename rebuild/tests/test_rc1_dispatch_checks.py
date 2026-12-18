@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 
 from stocker_batch import execution, paper_coordination, paper_morning, paper_open, postgres, rc1_approval
-from stocker_batch import rc1_paper_check as check, rc1_preview, rc1_supervised, v3_broker
+from stocker_batch import rc1_paper_check as check, rc1_preview, rc1_reconcile, rc1_supervised, v3_broker
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import CLOSE, OPEN, evidence, journal, preview
 from test_rc1_handoff import Broker
@@ -51,13 +51,7 @@ def test_first_purchase_uses_approved_cash_and_last_account_read(
         assert result["status"] == "verified" and client.cash == 0 and len(client.accepted) == 1
 
 
-@pytest.mark.parametrize("cash,credit,reason,count", [
-    ("199.99", "0", "INSUFFICIENT_CASH", 0),
-    ("200", "0.01", "RC1_ACCOUNT_DISCREPANCY", 1),
-    ("200", "0", None, 2),
-])
-def test_exact_purchases_reserve_the_suffix_and_use_actual_fill_cents(
-        journal, monkeypatch, cash, credit, reason, count):
+def two_buys(journal, cash):
     account = evidence()
     account = account.model_copy(update={"cash": Decimal(cash), "assets": {**account.assets, "A": UUID(int=2)}})
     proposal = preview(account)["proposal"]
@@ -67,6 +61,17 @@ def test_exact_purchases_reserve_the_suffix_and_use_actual_fill_cents(
     key = paper_coordination.approve(journal, selected.saved, account.account, OPEN)
     client = Broker(OPEN, account.assets, price=100, interrupt=None)
     client.account_id, client.cash, client.last_equity = account.account, account.cash, str(account.prior_equity)
+    return client, selected, key
+
+
+@pytest.mark.parametrize("cash,credit,reason,count", [
+    ("199.99", "0", "INSUFFICIENT_CASH", 0),
+    ("200", "0.01", "RC1_ACCOUNT_DISCREPANCY", 1),
+    ("200", "0", None, 2),
+])
+def test_exact_purchases_reserve_the_suffix_and_use_actual_fill_cents(
+        journal, monkeypatch, cash, credit, reason, count):
+    client, selected, key = two_buys(journal, cash)
     request = client.request
 
     def fill(path, **kwargs):
@@ -83,21 +88,61 @@ def test_exact_purchases_reserve_the_suffix_and_use_actual_fill_cents(
         assert result["status"] == "blocked" and result["reason"] == reason
     else:
         assert result["status"] == "reconciled" and result["orders"][1]["cash_before"] == "100.01"
+        assert paper_open.execute_approved(journal, client, journal, OPEN, selected, key) == result
+        args = journal, journal, selected, key, client.snapshot()
+        rc1_reconcile._receipts(*args)
+        # Even a sufficient pre-leg balance must reproduce the first fill's posted cents.
+        journal.execute(f"""UPDATE {execution.INTENTS} SET result=result || '{{"cash_before":"100"}}'
+                            WHERE security_id='A'""")
+        with pytest.raises(PaperReadBlocked, match="RC1_FUNDING_DISCREPANCY"):
+            rc1_reconcile._receipts(*args)
+        # Now it matches the posted cents, but exceeds the remaining unrounded budget.
+        journal.execute(f"""UPDATE {execution.INTENTS} SET result=result || '{{"fill_price":"100.004"}}'
+                            WHERE security_id='BIL'""")
+        with pytest.raises(PaperReadBlocked, match="RC1_FUNDING_DISCREPANCY"):
+            rc1_reconcile._receipts(*args)
     assert len(client.accepted) == count
     for table in (execution.INTENTS, paper_coordination.CLAIMS):
         assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (count,)
 
 
+def test_reused_receipt_cannot_inflate_the_conservative_purchase_limit(journal, monkeypatch):
+    client, selected, key = two_buys(journal, "200")
+    request = client.request
+
+    def fill(path, **kwargs):
+        response = request(path, **kwargs)
+        if kwargs.get("order", {}).get("symbol") == "BIL":
+            response["filled_avg_price"] = "100.004"
+        return response
+
+    monkeypatch.setattr(client, "request", fill)
+    args = journal, client, journal, OPEN, selected, key
+    assert paper_open.execute_approved(*args)["reason"] == "INSUFFICIENT_CASH"
+    assert client.cash == 100 and len(client.accepted) == 1
+    journal.execute(f"""UPDATE {execution.INTENTS} SET result=result || '{{"cash_before":"200.01"}}'""")
+    outcome = paper_open.execute_approved(*args)
+    assert outcome["status"] == "blocked" and outcome["reason"] == "PAPER_APPROVED_INTENT_MISMATCH"
+    assert len(client.accepted) == 1
+    for table in (execution.INTENTS, paper_coordination.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (1,)
+
+
 @pytest.mark.parametrize("after_sale", [False, True])
-def test_suspended_account_blocks_new_leg_even_with_flags_clear(journal, monkeypatch, after_sale):
+@pytest.mark.parametrize("field,value,reason", [
+    ("status", "SUSPENDED", "RC1_BROKER_EVIDENCE_INVALID"),
+    ("last_equity", "2000.01", "RC1_EQUITY_DISCREPANCY"),
+])
+def test_last_read_blocks_changed_account_even_with_flags_clear(
+        journal, monkeypatch, after_sale, field, value, reason):
     client, plan, key = batch(monkeypatch, journal)
     if after_sale:
         client.interrupt = 1
         with pytest.raises(SystemExit):
             paper_open.execute_approved(journal, client, journal, OPEN, plan, key, planning_dsn="planning")
-    client.status = "SUSPENDED"
+    setattr(client, field, value)
     result = paper_open.execute_approved(journal, client, journal, OPEN, plan, key, planning_dsn="planning")
-    assert result["status"] == "blocked" and result["reason"] == "RC1_BROKER_EVIDENCE_INVALID"
+    assert result["status"] == "blocked" and result["reason"] == reason
     assert len(client.accepted) == len(client.lookups) == int(after_sale)
     for table in (execution.INTENTS, paper_coordination.CLAIMS):
         assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (int(after_sale),)

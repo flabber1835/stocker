@@ -14,16 +14,19 @@ def _require(ok):
         raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
 
 
-def funded_legs(selected, legs, receipts, *, opening=False):
+def funded_legs(selected, legs, receipts, *, opening=False, lookup_symbol=None):
     """Return a derived view only. An incomplete sale prefix can still be backed up."""
-    proposal = selected.saved["proposal"]
-    sales, buys = selected.plan.exits, selected.plan.buys
-    if "funding" not in proposal or not opening and buys.keys().isdisjoint(receipts):
+    buys = selected.plan.buys
+    funded = "funding" in selected.saved["proposal"]
+    if buys.keys().isdisjoint(receipts) and not (funded and opening):
         return legs
-    result = _allocation(selected, legs, receipts)
-    if any(Decimal(result[name]["notional"]) <= 0 for name in buys):
-        raise PaperReadBlocked("INSUFFICIENT_CASH")
-    return result
+    cash = cash_after_sales(selected, legs, receipts)
+    if funded:
+        legs = _allocation(selected, legs, receipts, cash)
+        if any(Decimal(legs[name]["notional"]) <= 0 for name in buys):
+            raise PaperReadBlocked("INSUFFICIENT_CASH")
+    _verify_prefix(buys, legs, receipts, cash, lookup_symbol)
+    return legs
 
 
 def reviewed_caps(selected, legs, receipts, review):
@@ -31,7 +34,7 @@ def reviewed_caps(selected, legs, receipts, review):
     buys = selected.plan.buys.keys()
     if (review and buys.isdisjoint(receipts) and set(review["unattempted"].values()) == buys
             and not review.get("unsent") and not review.get("terminal")):
-        return _allocation(selected, legs, receipts)
+        return _allocation(selected, legs, receipts, cash_after_sales(selected, legs, receipts))
     return funded_legs(selected, legs, receipts, opening=True)
 
 
@@ -52,12 +55,43 @@ def cash_after_sales(selected, legs, receipts):
         return cash
 
 
-def _allocation(selected, legs, receipts):
+def remaining_limit(limit, before, notional, gross):
+    """Keep fractional costs and never spend more than the posted balance."""
+    return (before if limit is None else min(before, limit)) - max(notional, gross)
+
+
+def _verify_prefix(buys, legs, receipts, cash, lookup_symbol):
+    """Check the attempted purchase prefix, including its last unresolved intent."""
+    attempted = buys.keys() & receipts.keys()
+    if not attempted:
+        return
+    with localcontext() as ctx:
+        ctx.prec = 64
+        limit = cash
+        for symbol in buys:
+            _require(symbol in attempted)
+            notional = Decimal(legs[symbol]["notional"])
+            result = receipts[symbol]
+            _require(result.get("cash_before") == decimal_text(cash))
+            attempted.remove(symbol)
+            # A lookup can resolve an existing order without proving it was affordable.
+            if not attempted and symbol == lookup_symbol and result.get("status") == "unknown":
+                break
+            _require(notional <= min(cash, limit))
+            if not attempted:
+                break
+            _require(result.get("status") == "reconciled")
+            gross = Decimal(result["filled_shares"]) * Decimal(result["fill_price"])
+            _require(gross.is_finite() and gross > 0)
+            limit = remaining_limit(limit, cash, notional, gross)
+            cash -= round(gross, 2)
+
+
+def _allocation(selected, legs, receipts, cash):
     buys = selected.plan.buys
     _require(selected.saved["proposal"]["funding"] == POLICY and selected.plan.exits and buys)
     with localcontext() as ctx:
         ctx.prec = 64
-        cash = cash_after_sales(selected, legs, receipts)
         total = sum(buys.values()) * 100
         available = min(int(cash * 100), total)
         result = legs.copy()

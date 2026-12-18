@@ -183,7 +183,7 @@ def cash_after_buy(limit: Decimal | None, result: dict) -> Decimal | None:
             return None
         with localcontext() as context:
             context.prec = 64
-            return (before if limit is None else min(before, limit)) - max(notional, shares * price)
+            return rc1_funding.remaining_limit(limit, before, notional, shares * price)
     except (KeyError, DecimalException, TypeError, ValueError):
         return None
 
@@ -231,6 +231,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
 
     results = []
     bind_account = selected.bind_account
+    prior_equity = (Decimal(selected.saved["proposal"]["account"]["prior_equity"])
+                    if selected.rc1 and recovery_symbol is None else None)
     claims = coordination.SubmissionClaims(coordinator, approval_id)
     for symbol, shares in sorted(exits.items()):
         if recovery_symbol is not None and symbol != recovery_symbol:
@@ -239,7 +241,7 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         exit_plan = PaperExit(plan_id, symbol, shares, key, position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN",
                               bind_account=bind_account, claims=claims, submission_deadline=submission_deadline,
                               retain=Decimal(details.get(symbol, {}).get("retain", "0")),
-                              asset_id=details.get(symbol, {}).get("asset_id"))
+                              asset_id=details.get(symbol, {}).get("asset_id"), prior_equity=prior_equity)
         with guard():
             outcome = execute_exit(connection, client, session, exit_plan,
                                    resume_after=resume_after if resume_symbol == symbol else None)
@@ -260,12 +262,13 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         """, (plan_id,)).fetchall()
         if len(dict(receipts)) != len(receipts):
             raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
-        details = rc1_funding.funded_legs(selected, details, dict(receipts), opening=True)
+        details = rc1_funding.funded_legs(selected, details, dict(receipts), opening=True,
+                                          lookup_symbol=recovery_symbol if submission_deadline == 0 else None)
     elif selected.rc1 and buys and recovery_symbol is None:
         expected = rc1_funding.cash_after_sales(selected, details, {r["security_id"]: r for r in results})
         required = sum(buys.values())
 
-    cash_limit = None
+    cash_limit = expected
     order = buys.items() if selected.rc1 else sorted(buys.items())
     for index, (symbol, notional) in enumerate(order, 1):
         if recovery_symbol is not None and symbol != recovery_symbol:
@@ -285,7 +288,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         with guard():
             outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                           submission_deadline=submission_deadline, cash_limit=cash_limit,
-                                          expected_cash=expected, required_cash=required, proposal=proposal,
+                                          expected_cash=expected, required_cash=required, prior_equity=prior_equity,
+                                          proposal=proposal,
                                           new_position=proposal is not None or symbol == selected.admission_candidate)
         if count == 1 or recovery_symbol is not None:
             return outcome
