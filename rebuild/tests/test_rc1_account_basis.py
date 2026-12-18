@@ -26,6 +26,12 @@ def test_baseline_rejects_unknown_activity_and_mismatched_inventory(journal, mon
     monkeypatch.setattr(v3_broker, "activity_history", lambda _, day: ([], history.get(day, ())))
     record = basis.read(account)
     assert record["exposure"] == "0.55" and record["session"] == str(OPEN)
+    assert record["exits"] == {} and not record["no_fills"]
+    with monkeypatch.context() as pending:
+        from stocker_batch import rc1_approval
+        pending.setattr(rc1_approval, "pending", lambda _: [OPEN + timedelta(days=1)])
+        with pytest.raises(PaperReadBlocked):
+            basis.read(account)
     proposal = dict(basis=record)
     basis.confirm(journal, account, proposal, client)
     for change in [dict(cash=account.cash + 1), dict(balances={}),
@@ -49,6 +55,8 @@ def test_only_unspent_amount_in_an_exceptional_buy_survives():
     review = dict(terminal=terminal, unattempted={"one": "X", "two": "Y"})
     assert basis._unfinished(proposal, review) == {"A": "30", "Y": "20"}
     assert basis._unfinished(proposal, None) == {}
+    assert basis._unfinished(proposal, review, {"A": {"notional": "80"}, "Y": {"notional": "16"}}) == {
+        "A": "30", "Y": "16"}
     assert basis._unfinished(proposal, dict(unsent=dict(security_id="A", notional="35"),
                                             unattempted={})) == {"A": "35"}
     with pytest.raises(PaperReadBlocked):

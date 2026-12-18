@@ -7,7 +7,7 @@ import os
 
 import psycopg
 
-from . import disputes, paper_coordination as coord, postgres, v3_broker
+from . import disputes, execution, paper_coordination as coord, postgres, rc1_funding, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import decimal_text
 from .v3_allocation import BILL
@@ -18,7 +18,7 @@ def _require(ok):
         raise PaperReadBlocked("RC1_RECOVERY_UNPROVEN")
 
 
-def _unfinished(proposal, review):
+def _unfinished(proposal, review, funded=None):
     """An approved but unfinished buy has at most the original unspent budget."""
     if not review:
         return {}
@@ -33,7 +33,7 @@ def _unfinished(proposal, review):
         for name in sorted(names):
             if "notional" not in legs[name]:
                 continue
-            amount = Decimal(legs[name]["notional"])
+            amount = Decimal((funded or legs)[name]["notional"])
             r = review.get("terminal") or review.get("unsent")
             if r and name == r["security_id"]:
                 amount = Decimal(r["notional"]) - round(
@@ -43,6 +43,19 @@ def _unfinished(proposal, review):
     return amounts
 
 
+def _funded(db, selected):
+    proposal = selected.saved["proposal"]
+    if "funding" not in proposal:
+        return None
+    receipts = dict(db.execute(f"""
+        SELECT security_id, result FROM {execution.INTENTS} WHERE plan_request_id=%s
+    """, (selected.saved["request_id"],)))
+    if not all(receipts.get(s, {}).get("status") == "reconciled" for s in selected.plan.exits):
+        return None
+    legs = {leg["symbol"]: leg for leg in proposal["legs"]}
+    return rc1_funding.funded_legs(selected, legs, receipts, opening=True)
+
+
 def _verified(db, account):
     from . import rc1_approval, rc1_resolution
 
@@ -50,10 +63,15 @@ def _verified(db, account):
     _require(day and day < account.session and coord.dedicated(db))
     row = db.execute(f"""
         SELECT target_session, approval_id, rc1_review FROM {coord.APPROVALS}
-        WHERE account_id=%s AND target_session < %s
+        WHERE account_id=%s AND target_session < %s AND rc1_verified_at IS NOT NULL
         ORDER BY target_session DESC LIMIT 1
     """, (account.account, account.session)).fetchone()
     _require(row and row[0] == day and not disputes.paper_held(db, db, day))
+    _require(not any(d < account.session for d in rc1_approval.pending(db)))
+    _require(not db.execute(f"""
+        SELECT FROM {coord.APPROVALS} WHERE account_id=%s AND target_session > %s
+        AND target_session < %s AND rc1_review IS NOT NULL
+    """, (account.account, day, account.session)).fetchone())
     _, key, review = row
     selected = rc1_approval.load(db, account.account, day, key)
     proposal = selected.saved["proposal"]
@@ -64,12 +82,17 @@ def _verified(db, account):
              and all(previous["assets"].get(symbol) == str(account.assets.get(symbol))
                      for symbol in {*held, BILL}))
     interrupted = bool(review and (review.get("unsent") or review.get("terminal") or review.get("unattempted")))
+    exits = {leg["asset_id"]: leg["symbol"] for leg in proposal["legs"]
+             if leg.get("retain") == "0" and leg["symbol"] in held and leg["symbol"] != BILL}
+    no_fills = interrupted and held == {s: Decimal(q) for s, q in previous["balances"].items()}
     basis = dict(session=str(day), approval_id=key, request_id=proposal["request_id"],
                  plan_digest=proposal["plan_digest"], exposure=proposal["exposure"],
-                 unfinished=_unfinished(proposal, review), interrupted=interrupted,
+                 unfinished=_unfinished(proposal, review, _funded(db, selected) if interrupted else None),
+                 interrupted=interrupted, exits=exits, no_fills=no_fills,
                  omitted=proposal.get("issuer_admission", {}).get("omitted", {}),
                  reduced=previous.get("reduce_only", False),
-                 resizing=proposal.get("recovery_resize"))
+                 resizing=proposal.get("recovery_resize"),
+                 inherited=proposal.get("implemented_exposure") if no_fills else None)
     return basis, selected, review
 
 

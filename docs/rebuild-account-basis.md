@@ -6,9 +6,14 @@ writing during preview. Reconstruct the same basis on the locked journal
 before approval and before opening. The operator supplies no target
 quantities. Verify the reconstructed closing cash and all positions
 including asset IDs and BIL against the separate fresh account read.
-Require a verified baseline. No seed, later unresolved command, intervening
-approval, open order, intervening activity, correction or ownership ambiguity
-can be cleared here. The ordinary opening still verifies the exact latest
+Require a verified baseline. Ignore only a wholly unused approval with
+no command, claim, verification, review or no-trade receipt. A later
+attempt without verification, an open order, intervening activity,
+correction or ownership ambiguity blocks recovery. Carry any still-held
+full exits from a prior interrupted repair by exact identity. Apply
+posted-sales funding caps to downstream unattempted buys when all sales
+completed. Preserve a proven zero-execution reversal without resizing.
+The ordinary opening still verifies the exact latest
 plan, current clock, current account and absence of unexplained activity.
 Use the original receipt chain to corroborate the baseline day's activity
 again, including exact statement digests on a reviewed opening.
