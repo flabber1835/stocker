@@ -145,7 +145,7 @@ def _answers(path, query):
     return tuple(figi.Decision.model_validate(a) for a in row["answers"])
 
 
-def batches(root, universe):
+def _classified_batches(root, universe):
     for group, members in enumerate(batched(universe, 200)):
         eligible = {}
         for i, batch in enumerate(batched(members, 10)):
@@ -153,8 +153,13 @@ def batches(root, universe):
             answers = _answers(path, [_identity(a) for a in batch])
             for asset, decision in zip(batch, answers, strict=True):
                 if decision.status == "eligible":
-                    eligible[asset.ticker] = asset
+                    eligible[asset.ticker] = (asset, decision)
         yield group, eligible
+
+
+def batches(root, universe):
+    for group, eligible in _classified_batches(root, universe):
+        yield group, {symbol: asset for symbol, (asset, _) in eligible.items()}
 
 
 def identifiers(root, days, universe, actions, source):
@@ -233,12 +238,13 @@ def benchmarks(market, days, close):
 
 
 def equities(root, market, universe, days, close):
-    for _, stocks in batches(root, universe):
+    for _, stocks in _classified_batches(root, universe):
         if not stocks:
             continue
         raw = market.historical_rows(set(stocks), days, "raw", close)
         split = market.historical_rows(set(stocks), days, "split", close)
-        for symbol, asset in sorted(stocks.items()):
-            yield asset, rc1_prices._quotes(symbol, days, raw[symbol], split[symbol]), raw[symbol], split[symbol]
+        for symbol, (asset, decision) in sorted(stocks.items()):
+            quotes = rc1_prices._quotes(symbol, days, raw[symbol], split[symbol])
+            yield asset, quotes, raw[symbol], split[symbol], decision
         del raw, split
     freeze(root / "price-proof", market.reader.digest.hexdigest().encode(), market.reader.source is not None)
