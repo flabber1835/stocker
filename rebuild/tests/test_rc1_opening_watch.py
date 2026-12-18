@@ -33,6 +33,10 @@ def test_monitor_requires_approval_verification_and_quiet_receipt(journal, monke
     assert opening_watch.missing(journal, policy, [OPEN]) == OPEN
     assert rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")["status"] == "verified"
     assert not client.accepted
+    with journal.transaction(force_rollback=True):
+        journal.execute("CREATE SCHEMA stocker_sim")
+        with pytest.raises(ValueError):
+            opening_watch.missing(journal, policy, [OPEN])
     with journal.transaction():
         journal.execute("SET TRANSACTION READ ONLY")
         assert opening_watch.missing(journal, policy, [OPEN]) is None
@@ -51,7 +55,9 @@ def test_latest_verified_ordinary_opening_clears_restart_notice(monkeypatch):
     following = date(2026, 12, 10)
     policy = rc1_auto_open.Mandate(UUID(int=1), UUID(int=2), UUID(int=3), OPEN, following)
     db = Mock()
-    db.execute.return_value = [(OPEN, "sales"), (following, "ordinary")]
+    mode = Mock()
+    mode.fetchone.return_value = (False,)
+    db.execute.side_effect = [mode, [(OPEN, "sales")], mode, [(OPEN, "sales"), (following, "ordinary")]]
     def load(db, owner, day, key):
         account = SimpleNamespace(session=day, assets={"BIL": policy.bill}, reduce_only=key == "sales")
         return SimpleNamespace(saved={"proposal": {"account": account}})

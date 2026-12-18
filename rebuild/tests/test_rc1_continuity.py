@@ -12,6 +12,30 @@ from test_rc1_approval import OPEN, journal
 from test_rc1_auto_open import MANDATE, TODAY, continuation
 
 
+@pytest.mark.parametrize("stage", ["approve", "open", "verify"])
+def test_missing_quiet_approval_cannot_reset_the_baseline(journal, monkeypatch, stage):
+    client, _ = continuation(journal, monkeypatch, quiet=True)
+    saved = rc1_paper_check._read("planning", OPEN, None)
+    account = rc1_approval.rc1_targets.Account.model_validate(saved["proposal"]["account"])
+    digest = saved["request_id"]
+
+    def advance():
+        if stage == "approve":
+            return rc1_approval.approve(journal, client, "planning", OPEN, account, digest)
+        return rc1_supervised.run(journal, client, stage, TODAY, digest, "planning")
+
+    if stage != "approve":
+        assert rc1_approval.approve(journal, client, "planning", OPEN, account, digest)["status"] == "approved"
+    if stage == "verify":
+        assert rc1_supervised.run(journal, client, "open", TODAY, digest, "planning")["status"] == "verified"
+    with journal.transaction(force_rollback=True):
+        assert journal.execute(f"DELETE FROM {coord.APPROVALS} WHERE target_session=%s", (OPEN,)).rowcount == 1
+        with pytest.raises(PaperReadBlocked, match="RC1_PLAN_CONFLICT"):
+            advance()
+    assert advance()["status"] == ("approved" if stage == "approve" else "verified")
+    assert not client.accepted
+
+
 @pytest.mark.parametrize("stage", ["approve", "open", "restart"])
 @pytest.mark.parametrize("change", ["request_id", "plan_digest", "owner", "missing"])
 def test_supervised_continuation_requires_the_approved_parent(journal, monkeypatch, stage, change):

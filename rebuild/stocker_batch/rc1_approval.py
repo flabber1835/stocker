@@ -86,6 +86,19 @@ def pending(db, *, resume=None):
     """, (resume,))]
 
 
+def require_plan_pairs(db, account_id):
+    """Even a quiet plan must have its own approval, and vice versa."""
+    mismatch = db.execute(f"""
+        SELECT a.approval_id IS NULL FROM {postgres.TABLE} p FULL JOIN {coord.APPROVALS} a
+          ON (p.request_id, p.target_session) = (a.plan_request_id, a.target_session)
+        WHERE a.account_id IS DISTINCT FROM %s
+           OR p.result->>'status' IS DISTINCT FROM 'rc1_supervised'
+        LIMIT 1
+    """, (account_id,)).fetchone()
+    if mismatch:
+        raise PaperReadBlocked("RC1_PLAN_CONFLICT" if mismatch[0] else "RC1_APPROVAL_MISMATCH")
+
+
 def _journal(db, account_id):
     if not disputes.paper_database(db):
         raise PaperReadBlocked("PAPER_JOURNAL_NOT_INITIALIZED")
@@ -108,14 +121,7 @@ def _journal(db, account_id):
         raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
     if bound and not coord.dedicated(db):
         raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
-    if db.execute(f"""
-        SELECT FROM {coord.APPROVALS} a
-        WHERE a.account_id<>%s OR NOT EXISTS (
-            SELECT FROM {postgres.TABLE} p WHERE p.request_id=a.plan_request_id
-                AND p.target_session=a.target_session AND p.result->>'status'='rc1_supervised')
-        LIMIT 1
-    """, (account_id,)).fetchone() is not None:
-        raise PaperReadBlocked("RC1_APPROVAL_MISMATCH")
+    require_plan_pairs(db, account_id)
     if pending(db):
         raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
     from . import rc1_resolution

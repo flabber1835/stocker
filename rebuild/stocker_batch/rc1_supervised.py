@@ -73,6 +73,7 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
         raise PaperReadBlocked("RC1_PREVIEW_DIGEST_MISMATCH")
     if action == "recover":
         return _recover(db, client, day, selected, key)
+    rc1_approval.require_plan_pairs(db, client.account_id)
 
     account = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
     if action == "open":
