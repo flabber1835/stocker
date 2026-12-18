@@ -6,7 +6,8 @@ from uuid import UUID
 
 import psycopg
 
-from . import postgres, rc1_collect, rc1_integrity, rc1_panel, rc1_prices, sentinel_checkpoints, v3_cycle, v3_posting
+from . import postgres, rc1_collect, rc1_integrity, rc1_leaders, rc1_panel, rc1_prices, sentinel_checkpoints
+from . import v3_cycle, v3_posting
 from .planning import PlanningRefused, closing_calendar
 from .v3_allocation import BILL
 
@@ -32,17 +33,16 @@ def _inputs(db, day, account, cash, row):
         return origin, state.bill
     previous = closing_calendar(day).previous_session(day).date()
     prior = db.execute("""
-        SELECT p.request_id, p.plan_digest, r.leader_marks FROM stocker_rebuild.rc1_publication p
-        LEFT JOIN stocker_rebuild.rc1_rehearsal r
-          ON r.session=%s AND r.account=p.account AND r.request_id=p.request_id AND r.plan_digest=p.plan_digest
-        WHERE p.session=%s AND p.account=%s
-    """, (day, previous, account)).fetchone()
+        SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s AND account=%s
+    """, (previous, account)).fetchone()
     if not prior:
         raise _invalid()
-    plan = v3_cycle.approved(db, day, *prior[:2])
+    plan = v3_cycle.approved(db, day, *prior)
     events = v3_posting.require_prepared(db, prior[0], plan)
-    symbols = rc1_collect.current_symbols(plan, v3_posting._saved(db, prior[0])[2])
-    market, signals = panel.closing_inputs(symbols, events, terminal=prior[2])
+    evidence = v3_posting._saved(db, prior[0])[2]
+    symbols = rc1_collect.current_symbols(plan, evidence)
+    terminal = rc1_leaders.prepared_marks(db, day, account, *prior, evidence)
+    market, signals = panel.closing_inputs(symbols, events, terminal=terminal)
     inputs = v3_cycle.Continuation(source="historical", action_account=account, prior_request_id=prior[0],
                                    prior_digest=prior[1], market=market.model_copy(update={"events": events}),
                                    signals=signals)

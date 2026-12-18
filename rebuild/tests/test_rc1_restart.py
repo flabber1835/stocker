@@ -10,6 +10,7 @@ from unittest.mock import Mock
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 import pytest
 
 from stocker_batch import disputes, execution, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_rehearsal
@@ -290,9 +291,41 @@ def test_fresh_leader_confirmation_only_on_same_day_outside_recovery(
         lookup.side_effect = [
             {"class": "us_equity", "id": sid, "symbol": ticker, "status": "inactive"},
             {"class": "us_equity", "id": str(key), "symbol": "NEW", "status": "active"}]
-        monkeypatch.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
-        assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
+        with monkeypatch.context() as crash:
+            crash.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
+            assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
         assert lookup.call_count == 2 and counts(r) == (1, 1, 0)
+        forbidden = Mock(side_effect=AssertionError("a retry must reuse the original confirmation"))
+        monkeypatch.setattr(rc1_rehearsal, "MarketData", forbidden)
+        marks, confirmation, digest, plan = db.execute("""
+            SELECT leader_marks, leader_confirmation, input_digest, plan_digest FROM stocker_rebuild.rc1_rehearsal
+        """).fetchone()
+        assert digest == rc1_collect.input_digest(*rc1_daily.verify_day(db, tmp_path, r.day))
+        assert recover(r, True)["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+        simulate = execution.run_simulated_open
+        with monkeypatch.context() as checking:
+            checking.setattr(execution, "run_simulated_open", forbidden)
+            for prices, proof in (({sid: marks[sid] + 1}, confirmation), (marks, None), ({}, None), (None, None),
+                                  (marks, dict(confirmation, confirmed_at="changed"))):
+                db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET leader_marks=%s, leader_confirmation=%s",
+                           (Jsonb(prices), Jsonb(proof) if proof else None))
+                assert r.run()["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+                assert simulate(r.dsn, r.day, v3_digest=plan)["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+                assert counts(r) == (1, 1, 0)
+            db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET leader_marks=%s, leader_confirmation=%s",
+                       (Jsonb(marks), Jsonb(confirmation)))
+            evidence, = db.execute("SELECT evidence FROM stocker_sim.opening_actions").fetchone()
+            db.execute("UPDATE stocker_sim.opening_actions SET evidence=evidence-'terminal_pin'")
+            assert r.run()["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+            assert simulate(r.dsn, r.day, v3_digest=plan)["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+            db.execute("UPDATE stocker_sim.opening_actions SET evidence=%s", (Jsonb(evidence),))
+        result = r.run()
+        assert result["status"] == "projected" and r.run() == result
+        assert recover(r, True)["replayed"] == 0
+        # Completed publications from before the additional proof remain readable.
+        db.execute("UPDATE stocker_sim.opening_actions SET evidence=evidence-'terminal_pin'")
+        rc1_restart.verify_backup(db, r.account, r.day, r.day, source_root=tmp_path)
+        forbidden.assert_not_called()
 
 
 @pytest.mark.parametrize("change", ["digest", "frozen", "rehearsal"])

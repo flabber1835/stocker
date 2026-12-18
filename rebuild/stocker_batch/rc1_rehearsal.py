@@ -74,12 +74,13 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, obse
         raise _invalid()
     # The review pins the deal but its payable date comes from the captured feed.
     rc1_integrity.verify_terms(saved[2], observations)
-    quotes, marks, confirmation = db.execute("""
-        SELECT quotes, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
+    quotes, pin, inputs, marks, confirmation = db.execute("""
+        SELECT quotes, review, input_digest, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
         WHERE session=%s AND request_id=%s AND plan_digest=%s
     """, (day, key, digest)).fetchone()
     if offline and (marks != {} or confirmation is not None or settlement.leader_exchanges):
         raise PlanningRefused("RC1_LEADER_REVIEW_REQUIRED", "Review unpublished terminal marks")
+    rc1_leaders.verify_terminal(saved[2], pin, inputs, marks, confirmation)
     symbols = rc1_collect.current_symbols(plan, saved[2])
     for deal in settlement.reviews:
         del symbols[deal.terms.security_id]
@@ -232,10 +233,6 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                     raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Require a trading session for each ex-date")
         if audit:
             audit.stamp("actions")
-        v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
-                           movements=settlement.movements, split_changes=settlement.split_changes,
-                           reviews=settlement.reviews, renames=settlement.renames,
-                           distributions=review, expected_account=account, verified=verified)
         prices = frozen[0] if sealed else rc1_prices.capture(root, source, day, symbols, now, initial=False)
         if audit:
             audit.stamp("sip")
@@ -250,6 +247,12 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             marks, confirmation = rc1_leaders.terminal_marks(
                 plan, previous_series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
         marks.update(cash_marks)
+        inputs = rc1_collect.input_digest(prices, actions)
+        v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
+                           movements=settlement.movements, split_changes=settlement.split_changes,
+                           reviews=settlement.reviews, renames=settlement.renames,
+                           distributions=review, expected_account=account, verified=verified,
+                           terminal_pin=rc1_leaders.terminal_pin(pin, inputs, marks, confirmation))
         opens = {sid: str(value) for sid, value in _opening_quotes(continuing, prices).items()}
         db.execute("DELETE FROM stocker_sim.quotes")
         db.cursor().executemany("INSERT INTO stocker_sim.quotes VALUES (%s,%s)", list(opens.items()))
@@ -258,7 +261,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
                 (session, account, review, request_id, plan_digest, quotes, leader_marks, leader_confirmation, input_digest)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """, (day, account, pin, *prior, Jsonb(opens), Jsonb(marks),
-              Jsonb(confirmation) if confirmation else None, rc1_collect.input_digest(prices, actions)))
+              Jsonb(confirmation) if confirmation else None, inputs))
         return _Prepared(prior[1], (prices, actions))
 
 

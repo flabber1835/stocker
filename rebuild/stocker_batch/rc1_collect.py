@@ -11,7 +11,8 @@ from uuid import UUID
 import psycopg
 from pydantic import Field, field_validator, model_validator
 
-from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints, v3_open, v3_posting
+from . import figi_cache, postgres, rc1_actions, rc1_leaders, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints
+from . import v3_open, v3_posting
 from .alpaca_data import MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .figi import Decision, Identity
@@ -290,11 +291,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
                 raise _invalid()
         terminal, leaders = {}, {}
         if previous:
-            record = db.execute("""
-                SELECT leader_marks FROM stocker_rebuild.rc1_rehearsal
-                WHERE session=%s AND account=%s AND request_id=%s AND plan_digest=%s
-            """, (day, *bound[1:4])).fetchone()
-            terminal = (record[0] if record else None) or {}
+            terminal = rc1_leaders.prepared_marks(db, day, *bound[1:4], opening)
             required = plan["measurement_state"]["prices"]
             leaders = {sid: value for sid, value in required.items()
                        if sid not in plan["action_tickers"] and sid not in terminal}
