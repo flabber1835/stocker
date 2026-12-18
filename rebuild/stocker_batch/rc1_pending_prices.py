@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from . import rc1_actions, rc1_formation_dividends as dividends, v3_pending
+from . import rc1_actions, rc1_event_parser, rc1_formation_dividends as dividends, v3_pending
 from .planning import Contract, Session, closing_calendar
 
 
@@ -64,8 +64,9 @@ def notice(sid, listing, rows, pair: Pair, before, after):
         raw, adjusted = item.raw.model_dump(), item.adjusted.model_dump()
         scales.append(scale(prices, listing.ticker, item.session, raw, adjusted))
         proof.append([listing.ticker, str(item.session), raw, adjusted])
-    return v3_pending.notice(sid, listing.asset_id, listing.cusip, listing.ticker, day, rows,
-                             pair[0].raw.c, *scales, rc1_actions.fingerprint("sip", proof))
+    records = tuple(("cash_dividends", row, True) for row in rows)
+    group = rc1_event_parser.parse(sid, day, listing, records)
+    return group.notice(pair[0].raw.c, *scales, rc1_actions.fingerprint("sip", proof))
 
 
 def verify(review, before, after, previous, today):

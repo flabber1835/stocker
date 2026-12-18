@@ -12,11 +12,11 @@ from .alpaca_paper import parse_nonzero_uuid
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, DividendAmount, PlanningRefused, Session, session_input
 from .ranking import Name
-from .rc1_event_terms import Evidence, Listing, MERGERS, _merger, _terms, refuse
+from .rc1_event_terms import Evidence, Listing, MERGERS, _terms as _terms, refuse
 from .v3_actions import CashDeal, Dividend
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
-from . import v3_pending
+from . import rc1_event_parser, v3_pending
 from .rc1_dividend_resolution import Witness
 from .rc1_pending_prices import Pair
 
@@ -118,8 +118,6 @@ class ReviewedDeal(Contract):
     successor: Listing | None = None
 
 
-
-
 def _check_name(row, session, processed, listings, by_symbol, pending):
     start, end = action_window(session, session)
     identifier = parse_nonzero_uuid(row.get("id"))
@@ -143,23 +141,6 @@ def _check_name(row, session, processed, listings, by_symbol, pending):
         raise refuse()
 
 
-def _group(rows, session):
-    if not all(isinstance(item.event, Dividend) for _, item in rows):
-        raise refuse()
-    seen = set()
-    for row, item in rows:
-        terms = item.event.per_share, item.payable
-        try:
-            if (terms in seen or row.get("effective_date", str(session)) != str(session)
-                    or row.get("declaration_date") is not None and session_input(row["declaration_date"]) > session
-                    or row.get("record_date") is not None
-                    and not session <= session_input(row["record_date"]) <= item.payable):
-                raise refuse()
-        except ValueError:
-            raise refuse() from None
-        seen.add(terms)
-
-
 def observe(market: MarketData, session: date, listings: dict[str, Listing],
             reviews: tuple[ReviewedDeal, ...] = (), *, renames: tuple[Rename, ...] = (),
             split_changes: tuple[SplitChange, ...] = (), allow_groups: bool = False) -> tuple[Evidence, ...]:
@@ -177,8 +158,8 @@ def reviewed(market, session, review, reviews=(), *, renames=(), split_changes=(
 
 
 def _observe(market, session, listings, reviews, renames, split_changes, allow_groups, notices):
-    delayed = {n.security_id: [] for n in notices}
-    if not delayed.keys() <= listings.keys():
+    delayed = {n.security_id: n for n in notices}
+    if len(delayed) != len(notices) or not delayed.keys() <= listings.keys():
         raise refuse()
     successors = {}
     for review in reviews:
@@ -266,29 +247,19 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
                 if sid in successors or sid in result and not allow_groups:
                     raise refuse()
                 ids.add(identifier)
-                if sid in delayed:
-                    if kind != "cash_dividends":
-                        raise refuse()
-                    delayed[sid].append(row)
-                    continue
-                try:
-                    if kind in MERGERS:
-                        item = _merger(kind, row, session, listings[sid], identifier, expected.pop(sid, None))
-                    else:
-                        item = _terms(sid, kind, row, session, listings[sid], identifier, changes.pop(sid, None))
-                except ValueError:
-                    raise refuse() from None
-                result.setdefault(sid, []).append((row, item))
-    if expected or pending or changes:
+                result.setdefault(sid, []).append((kind, row, True))
+    if pending or (expected.keys() | changes.keys() | delayed.keys()) - result.keys():
         raise refuse()
-    for notice in notices:
-        sid = notice.security_id
-        v3_pending.match(notice, session, listings[sid], delayed[sid])
     evidence = []
-    for sid, rows in sorted(result.items()):
-        if len(rows) > 1:
-            if any(rename.security_id == sid for rename in renames):
+    for sid, records in sorted(result.items()):
+        if len(records) > 1 and any(rename.security_id == sid for rename in renames):
+            raise refuse()
+        group = rc1_event_parser.parse(sid, session, listings[sid], records,
+                                       change=changes.get(sid), deal=expected.get(sid))
+        if sid in delayed:
+            if group.kind != "cash_dividends":
                 raise refuse()
-            _group(rows, session)
-        evidence.extend(sorted((item for _, item in rows), key=lambda item: item.provider_id))
+            v3_pending.match(delayed[sid], session, listings[sid], group.rows)
+        else:
+            evidence.extend(group.evidence())
     return tuple(evidence)
