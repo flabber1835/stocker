@@ -93,6 +93,21 @@ for the scratch path. The saved close stays stale and the attention alert
 stays active. Ordinary restart still checks its own path and all intervening
 dates. Other conflicts continue to block verification.
 
+### Checking the restored publication
+
+In the isolated restore, compare the manifest's publication digest to the
+canonical report produced during the full scheduled restart check. Hold
+the rehearsal and offline journal locks and require a read-only transaction.
+Use the same verified rolling panel for the report and the BIL mark. Require
+the expected account, close, checkpoint chain and every opening, including
+the scheduled rehearsal evidence, execution receipts and resulting balances.
+One full simulator replay proves those facts for that check only.
+
+Repeat the full check on every new drill. Keep both independent source
+reports around the export, the separate checks of restored files and
+database streams, the recent publication pins and every older daily
+receipt check. Never carry a verification between connections or runs.
+
 ## Contents and guarantees
 
 Before replacing or pruning a verified generation, preserve every prior close
