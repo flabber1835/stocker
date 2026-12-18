@@ -1,5 +1,9 @@
 # RC1 account and cash checks before dispatch
 
+Keep the shared account model and final equity check beside the other
+order checks. The reconciliation reader imports this contract. Basic
+purchase and sale modules must be usable without loading the market feed.
+
 For the [supervised opening](rebuild-paper-check.md), require both account
 reads in each observation to agree on the bound USD account, ACTIVE status,
 both blocking flags clear, prior equity and posted cash. Use the same strict
@@ -35,3 +39,11 @@ Older exact approvals keep their original dollars. Reuse saved results
 and look up an UNKNOWN order by its original ID without requiring trading
 permission or current spendable cash. Preserve prior approvals, receipts,
 claims, and the existing checks for non-RC1 plans.
+
+Apply the same spending limit to attempted purchases under
+`posted-sales-v1` using each scaled notional. Two $200 maxima funded
+by $200 of sale proceeds allow $100 each. If the first fill costs
+$100.004, reject a second $100 intent during reconciliation and backup
+even when its saved balance matches the $100 posted. Keep the original
+terms checks for an UNKNOWN lookup. A lookup alone cannot establish
+that the order fit the budget.

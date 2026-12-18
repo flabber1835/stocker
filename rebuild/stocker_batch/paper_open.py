@@ -262,7 +262,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         """, (plan_id,)).fetchall()
         if len(dict(receipts)) != len(receipts):
             raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
-        details = rc1_funding.funded_legs(selected, details, dict(receipts), opening=True)
+        details = rc1_funding.funded_legs(selected, details, dict(receipts), opening=True,
+                                          lookup_symbol=recovery_symbol if submission_deadline == 0 else None)
     elif selected.rc1 and buys and recovery_symbol is None:
         expected = rc1_funding.cash_after_sales(selected, details, {r["security_id"]: r for r in results})
         required = sum(buys.values())

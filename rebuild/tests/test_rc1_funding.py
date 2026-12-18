@@ -27,11 +27,7 @@ def prepare(monkeypatch, journal, planning, *, adjustment="0", legacy=False):
     assert proposal["funding"] == rc1_funding.POLICY
     if legacy:
         del proposal["funding"]
-    saved = rc1_preview._compile(proposal, bind_account=False).saved
-    monkeypatch.setattr(check, "_read", lambda *args: saved)
-    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime(2026, 12, 9, 14, 32, tzinfo=timezone.utc))
     broker = Broker(OPEN, a.assets, price="99.99", interrupt=None)
-    broker.held, broker.cash = a.balances.copy(), a.cash
     request = broker.request
 
     def place(path, **kwargs):
@@ -42,10 +38,52 @@ def prepare(monkeypatch, journal, planning, *, adjustment="0", legacy=False):
         return response
 
     monkeypatch.setattr(broker, "request", place)
+    return approve(monkeypatch, journal, a, proposal, broker)
+
+
+def approve(monkeypatch, journal, a, proposal, broker):
+    saved = rc1_preview._compile(proposal, bind_account=False).saved
+    monkeypatch.setattr(check, "_read", lambda *args: saved)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime(2026, 12, 9, 14, 32, tzinfo=timezone.utc))
+    broker.held, broker.cash = a.balances.copy(), a.cash
     monkeypatch.setattr(v3_broker, "observe", lambda *args, **kwargs: broker.snapshot())
     digest = saved["request_id"]
     assert rc1_approval.approve(journal, broker, "planning", CLOSE, a, digest)["status"] == "approved"
     return broker, digest
+
+
+@pytest.mark.parametrize("action", ["backup", "verify"])
+def test_scaled_purchases_keep_fractional_costs_after_lookup(monkeypatch, journal, planning, action):
+    a = account(account=Broker.account_id, session=str(OPEN), cash="0", balances={"A": "2", "N": "18"})
+    legs = [dict(symbol="A", asset_id=str(a.assets["A"]), starting_shares="2", shares="2", retain="0"),
+            dict(symbol="N", asset_id=str(a.assets["N"]), starting_shares="18", notional="200"),
+            dict(symbol="BIL", asset_id=str(a.assets["BIL"]), starting_shares="0", notional="200")]
+    proposal = dict(account=a.model_dump(mode="json"), session=str(OPEN), exposure="0.55",
+                    request_id="a" * 64, plan_digest="b" * 64, legs=legs, funding=rc1_funding.POLICY)
+    broker, digest = approve(monkeypatch, journal, a, proposal, Broker(OPEN, a.assets, price=100, interrupt=3))
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
+    _, first, second = broker.accepted.values()
+    assert first["notional"] == second["notional"] == "100"
+    snapshot = snapshot_reader(journal, planning, broker.account_id)
+    assert snapshot().tables[execution.INTENTS].rows == 3
+
+    # Both sources still show $100 posted before BIL. Only $99.996 was spendable.
+    first["filled_avg_price"] = "100.004"
+    journal.execute(f"""UPDATE {execution.INTENTS} SET result=result || '{{"fill_price":"100.004"}}'
+                        WHERE security_id='N'""")
+    if action == "backup":
+        with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
+            snapshot()
+    result = rc1_supervised.run(journal, broker, "recover", OPEN, digest)
+    assert result["status"] == "reconciled" and result["cash_before"] == "100"
+    assert broker.lookups == [second["client_order_id"]] and len(broker.accepted) == 3
+    if action == "backup":
+        with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
+            snapshot()
+    else:
+        with pytest.raises(PaperReadBlocked, match="RC1_FUNDING_DISCREPANCY"):
+            rc1_supervised.run(journal, broker, "verify", OPEN, digest)
 
 
 def test_sale_shortfall_crash_snapshot_and_next_opening(monkeypatch, journal, planning):
