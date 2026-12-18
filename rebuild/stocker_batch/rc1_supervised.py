@@ -4,7 +4,7 @@ from datetime import date
 from time import monotonic
 
 from . import disputes, execution, paper_coordination, paper_morning, paper_open, paper_orders
-from . import rc1_approval, rc1_paper_check as check, rc1_reconcile, rc1_targets, v3_broker
+from . import rc1_admission, rc1_approval, rc1_paper_check as check, rc1_reconcile, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import closing_calendar
 
@@ -91,6 +91,7 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
         _progress(db, client, account, selected, key)
         if check._read(planning_dsn, close, account)["request_id"] != digest:
             raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
+        rc1_approval.admission(db, account, close, selected.saved["proposal"])
         if paper_orders.past_deadline(deadline):
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
         if isinstance(client, paper_orders.GuardedClient):
@@ -118,4 +119,5 @@ def _verify(db, client, account, selected, key, day):
     if not count:
         rc1_reconcile._receipts(db, db, selected, key, observed)
     _attest(db, account, key, True)
-    return dict(status="verified", opening=str(day), filled=count)
+    return dict(status="verified", opening=str(day), filled=count,
+                **rc1_admission.summary(selected.saved["proposal"]))

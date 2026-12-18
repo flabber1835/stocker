@@ -11,7 +11,8 @@ import pytest
 from stocker_batch import alpaca_paper, execution, paper_coordination, paper_open, postgres
 from stocker_batch import rc1_collect, rc1_panel, rc1_preview, rc1_project, rc1_reconcile, rc1_targets
 from stocker_batch import v3_broker, v3_feed, v3_posting, v3_statement
-from test_rc1_panel import start, following
+from test_rc1_admission import common_start, reference
+from test_rc1_panel import following
 from test_rc1_prices import NOW
 from test_v3_feed import listing, feed
 from test_v3_history import initialize
@@ -93,7 +94,7 @@ class Broker:
 def test_native_formation_matches_recovered_paper_batch(disposable_databases, tmp_path, monkeypatch,
                                                         balance, amount, residual):
     offline, execution_dsn = disposable_databases(), disposable_databases()
-    catalog, prices, verified = start()
+    catalog, prices, verified = common_start()
     prior = catalog.session
     current, daily = following(rc1_panel.assemble(catalog, prices, {}, verified=verified))
     day = current.session
@@ -126,6 +127,9 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
         path.write_text(account.model_dump_json())
         with monkeypatch.context() as offline_only:
             offline_only.setattr(alpaca_paper, "client_from_environment", Mock(side_effect=AssertionError))
+            offline_only.delenv("STOCKER_RC1_DIRECTORY", raising=False)
+            assert rc1_paper_check.run(offline, prior, path)["reason"] == "RC1_ISSUER_REFERENCE_INVALID"
+            reference(offline_only, assets, NOW)
             report = rc1_paper_check.run(offline, prior, path)
             assert report["status"] == "preview" and report["evidence"] == "operator_only", report
             assert len(report["legs"]) == 20 and str(account.account) not in str(report)

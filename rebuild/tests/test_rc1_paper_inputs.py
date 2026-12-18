@@ -14,6 +14,7 @@ from stocker_batch.planning import PlanningRefused, closing_calendar
 from stocker_batch.sentinel_planning import _digest
 from test_rc1_handover import CASH, DAY, OPEN, SIM, account, database, environment, handover, prepare
 from test_rc1_rehearsal_actions import rehearsal
+from test_rc1_admission import reference, COMMON
 
 
 def broker(monkeypatch, day, assets, *, cash="125000", balances=None):
@@ -55,16 +56,20 @@ def market(monkeypatch, symbols, opened):
 
 
 def test_formation_uses_only_the_opening_sip_minute(database, disposable_database, environment, monkeypatch):
-    root, _, digest = prepare(environment, monkeypatch)
+    root, panel, digest = prepare(environment, monkeypatch)
+    panel.classifications.update({stock.asset.asset_id: COMMON for stock in panel.stocks.values()})
     handover.publish(database, root, DAY, CASH, SIM, digest)
     plan = inputs.v3_cycle.approved(database, OPEN, *database.execute(
         "SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication").fetchone())
     expected = account(plan)
     client, rows, opened = broker(monkeypatch, OPEN, expected.assets)
     fetch, _ = market(monkeypatch, expected.assets, opened)
+    reference(monkeypatch, expected.assets, opened)
     actual, key = inputs.build(disposable_database, DAY, client, shadow_account=SIM)
     assert actual == expected
-    assert key == rc1_preview.preview(database, DAY, expected, bind_account=False).saved["request_id"]
+    reviewed, _ = rc1_preview._current(database, DAY, expected)
+    assert key == reviewed["request_id"] and len(reviewed["proposal"]["issuer_admission"]["bindings"]) == 20
+    assert key != rc1_preview.preview(database, DAY, expected, bind_account=False).saved["request_id"]
     fetch.assert_called_once_with(alpaca_data.DATA_ORIGIN, "/v2/stocks/bars", dict(
         symbols=",".join(sorted(expected.assets)), feed="sip", adjustment="raw", asof="-", timeframe="1Min",
         start="2026-12-16T14:30:00+00:00", end="2026-12-16T14:30:59+00:00"))

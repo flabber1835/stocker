@@ -16,10 +16,13 @@ from stocker_batch import rc1_approval, rc1_auto_open, rc1_paper_inputs, rc1_sup
 from stocker_batch.alpaca_paper import PAPER_ORIGIN, PaperClient
 from stocker_batch.planning import closing_calendar
 from test_rc1_handoff import Broker
+from test_rc1_admission import common_catalog, reference
 from test_rc1_rehearsal_actions import Rehearsal
 
 
-def test_supervised_formation_then_automated_quiet_opening(disposable_databases, tmp_path, monkeypatch):
+@pytest.mark.parametrize("collision", [False, True])
+def test_supervised_formation_then_automated_quiet_opening(
+        common_catalog, disposable_databases, tmp_path, monkeypatch, collision):
     planning, journal = disposable_databases(), disposable_databases()
     with psycopg.connect(journal, autocommit=True) as db:
         postgres.initialize(db)
@@ -39,6 +42,7 @@ def test_supervised_formation_then_automated_quiet_opening(disposable_databases,
         broker.cash = Decimal("125000")
         client = PaperClient("test", "test", broker.account_id)
         now = calendar.session_open(first).to_pydatetime() + timedelta(minutes=2)
+        reference(monkeypatch, assets, now, collision=collision)
 
         class Clock(datetime):
             @classmethod
@@ -80,9 +84,17 @@ def test_supervised_formation_then_automated_quiet_opening(disposable_databases,
             return rc1_supervised.run(orders, paper, "open", first, digest, planning)
 
         result = paper_orders.run_paper_session(journal, supervised, supervised=True)
-        assert result == dict(status="verified", opening=str(first), filled=20)
-        assert len(broker.accepted) == 20 and broker.cash == 0
+        if collision:
+            omitted = set(assets) - set(broker.held) - {"BIL"}
+            assert len(omitted) == 1 and omitted <= set(sorted(set(assets) - {"BIL"})[:2])
+            assert broker.cash > 0
+        else:
+            assert broker.cash == 0
+        extra = dict(issuer_omissions=sorted(omitted)) if collision else {}
+        assert result == dict(status="verified", opening=str(first), filled=20 - collision, **extra)
+        assert len(broker.accepted) == 20 - collision
         assert shadow.close() == "1"
+        assert len(shadow.plan["shadow_book"]["holdings"]) == 20
 
     now = calendar.session_open(second).to_pydatetime() + timedelta(minutes=2)
     mandate = rc1_auto_open.Mandate(client.account_id, shadow.account, assets["BIL"], second, second)
@@ -92,11 +104,19 @@ def test_supervised_formation_then_automated_quiet_opening(disposable_databases,
         return paper_orders.run_paper_session(journal, rc1_auto_open.opening, planning, mandate,
                                               lambda _: mandate, rc1_paper_inputs.build, supervised=True)
 
-    assert scheduled() == dict(status="verified", opening=str(second), filled=0)
+    assert scheduled() == dict(status="verified", opening=str(second), filled=0, **extra)
     assert scheduled() == dict(status="existing")
-    assert len(broker.accepted) == 20
+    assert len(broker.accepted) == 20 - collision
     with psycopg.connect(journal) as db:
         assert db.execute(f"SELECT target_session, result->>'status' FROM {execution.PREFLIGHT}").fetchall() == [
             (second, "no_trade")]
         with psycopg.connect(planning) as shadow_db:
             rc1_paper_state.verify(db, client.account_id, shadow_db)
+        if collision:
+            prior = paper_coordination.find_session_approval(db, client.account_id, second)
+            proposal = rc1_approval.load(db, client.account_id, second, prior.approval_id).saved["proposal"]
+            account = rc1_paper_inputs.rc1_targets.Account.model_validate(proposal["account"])
+            rc1_approval.admission(db, account, second, proposal)
+            db.execute(f"DELETE FROM {execution.PREFLIGHT} WHERE target_session=%s", (second,))
+            with pytest.raises(rc1_approval.PaperReadBlocked, match="RC1_FILL_DISCREPANCY"):
+                rc1_approval.admission(db, account, second, proposal)

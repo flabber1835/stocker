@@ -90,6 +90,7 @@ def run(release, state, revision, pin):
 
         os.environ.clear()
         os.environ.update(bindings)
+        os.environ["STOCKER_RC1_DIRECTORY"] = shadow["STOCKER_RC1_DIRECTORY"]
         try:
             started = True
             result = paper_orders.run_paper_session(

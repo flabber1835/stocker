@@ -49,6 +49,8 @@ def _report(result):
         report["reason"] = reason
     if type(result.get("filled")) is int:
         report["filled"] = result["filled"]
+    if isinstance(result.get("issuer_omissions"), list):
+        report["issuer_omissions"] = len(result["issuer_omissions"])
     return report
 
 

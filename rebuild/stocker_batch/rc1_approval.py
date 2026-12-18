@@ -3,6 +3,7 @@
 from datetime import date
 
 from . import disputes, execution, paper_coordination as coord, postgres, rc1_paper_check as check, rc1_preview
+from . import rc1_admission, rc1_reconcile, rc1_targets
 from .alpaca_paper import PaperReadBlocked
 
 
@@ -84,6 +85,30 @@ def _journal(db, account_id):
     return bound
 
 
+def admission(db, account, close, proposal):
+    """Only the last verified opening can explain a missing shadow position."""
+    rc1_admission.validate(proposal)
+    missing = proposal.get("issuer_admission", {}).get("previous", {})
+    prior = coord.find_session_approval(db, account.account, close)
+    if not prior:
+        if missing:
+            raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
+        return
+    previous = load(db, account.account, close, prior.approval_id)
+    allowed = previous.saved["proposal"].get("issuer_admission", {}).get("omitted", {})
+    if missing != allowed:
+        raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
+    if not missing:
+        return
+    if disputes.paper_held(db, db, close) or db.execute(f"""
+        SELECT FROM {coord.APPROVALS} a WHERE approval_id=%s AND rc1_verified_at IS NOT NULL
+        AND (SELECT count(*) FROM {coord.CLAIMS} c WHERE c.approval_id=a.approval_id)=%s
+    """, (prior.approval_id, len(previous.saved["proposal"]["legs"]))).fetchone() is None:
+        raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
+    original = rc1_targets.Account.model_validate(previous.saved["proposal"]["account"])
+    rc1_reconcile._receipts(db, db, previous, prior.approval_id, original)
+
+
 def approve(db, client, planning_dsn, close: date, account, digest: str, *, before_save=None):
     """Caller holds the account lock. Journal and coordinator share one transaction."""
     _journal(db, client.account_id)
@@ -96,6 +121,7 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
         bound = _journal(db, client.account_id)
         if disputes.paper_held(db, db, day):
             raise PaperReadBlocked("PLAN_DISPUTED")
+        admission(db, account, close, saved["proposal"])
         existing = coord.find_session_approval(db, client.account_id, day)
         if existing:
             if existing.plan_request_id != key:
@@ -118,7 +144,8 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
             approval_id = coord.approve(db, saved, client.account_id, day)
             if not approval_id:
                 raise PaperReadBlocked("PAPER_APPROVAL_CONFLICT")
-    return dict(status="approved", opening=str(day), approval_id=approval_id)
+    return dict(status="approved", opening=str(day), approval_id=approval_id,
+                **rc1_admission.summary(saved["proposal"]))
 
 
 def load(db, account_id, day: date, approval_id: str):

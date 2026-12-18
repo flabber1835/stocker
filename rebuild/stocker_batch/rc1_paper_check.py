@@ -10,7 +10,7 @@ from pathlib import Path
 
 import psycopg
 
-from . import disputes
+from . import disputes, rc1_admission
 from . import alpaca_paper, execution, paper_orders, postgres, rc1_preview, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
@@ -145,6 +145,7 @@ def run(dsn, day, path, *, observe=False):
             buys = sum((Decimal(leg["notional"]) for leg in legs if "notional" in leg), Decimal(0))
             shortfall = max(Decimal(0), buys - account.cash)
         return dict(status="preview", evidence="paper_observed" if observe else "operator_only",
+                    **rc1_admission.summary(proposal),
                     session=str(day), opening=proposal["session"], plan_digest=proposal["plan_digest"],
                     preview_digest=saved["request_id"], exposure=proposal["exposure"], legs=legs,
                     funding=proposal.get("funding", "exact"),
