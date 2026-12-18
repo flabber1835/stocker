@@ -1,7 +1,7 @@
 """Publish one independently reproduced formation to a fresh offline RC1 journal."""
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from decimal import Decimal
 import json
 import os
@@ -27,7 +27,8 @@ def _capture(panel, book, evidence):
     rows = panel.histories(len(panel.days) - 1)
     series = {UUID(k): Series(panel.stocks[k].asset, r.first, day, r.bars) for k, r in sorted(rows.items())}
     rolling = rc1_collect.Rolling(series=series, spy={d: panel.spy[d] for d in panel.days[-300:]},
-                                  opens={}, bill=str(panel.bill))
+                                  opens={}, bill=str(panel.bill),
+                                  formation_types=dict(sorted(panel.classifications.items())))
     tickers, securities, signals = {}, {}, {}
     for lot in (*book.holdings, *book.entries):
         key = lot.security_id
@@ -92,10 +93,6 @@ def publish(db, root, day, cash, account, expected, *, evidence=None):
         raise _invalid()
     origin = rc1_collect.FORMATION + expected
     capture, data, tickers, market = _capture(panel, book, origin)
-    formation = dict(sha256=expected, cash=result["capital"], capture=capture.hex())
-    snapshot = postgres.canonical_json(dict(formation=formation, market=market, action_account=str(account)))
-    key = v3_cycle._request_id(snapshot)
-    frozen = dict(snapshot=snapshot.decode())
     last = result["trail"][-1]
     with postgres.read_committed_transaction(db):
         journal.lock_offline(db)
@@ -104,9 +101,16 @@ def publish(db, root, day, cash, account, expected, *, evidence=None):
             _unused(db)
         else:
             rc1_collect.verify_capture(row)
+            if row[:3] == (day, True, origin) and row[3] != capture and panel.classifications:
+                # A retry may reproduce a pre-classification panel. Never rewrite or upgrade it.
+                capture, data, tickers, market = _capture(replace(panel, classifications={}), book, origin)
             if row[:4] != (day, True, origin, capture) or db.execute(
                     f"SELECT count(*) FROM {journal.TABLE}").fetchone() != (127,):
                 raise _invalid()
+        formation = dict(sha256=expected, cash=result["capital"], capture=capture.hex())
+        snapshot = postgres.canonical_json(dict(formation=formation, market=market, action_account=str(account)))
+        key = v3_cycle._request_id(snapshot)
+        frozen = dict(snapshot=snapshot.decode())
         checkpoint, decision = _replay(db, result)
         plan = v3_cycle.projection(book, Decimal(last["nav"]), Decimal(last["peak"]), state, checkpoint, decision)
         plan.update(source="historical", formation=formation, action_account=str(account), action_tickers=tickers)
