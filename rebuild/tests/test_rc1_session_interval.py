@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -61,3 +62,24 @@ def test_weekend_split_preserves_basis_checks_and_refuses_duplicate_terms():
     assert not any(panel.series[key].bars)
     with pytest.raises(PlanningRefused):
         rc1_panel.assemble(catalog, today, dict(forward_splits=[split, split]), previous=prior)
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_weekend_break_checks_provider_basis_after_locally_scaled_friday(conflict):
+    catalog, prior, today, historical = weekend()
+    key = UUID(int=1)
+    old = prior.series[key]
+    friday = old.bars[-1].model_copy(update=dict(raw_close=old.bars[-1].raw_close / 2))
+    prior.series[key] = replace(old, bars=(*old.bars[:-1], friday), signal_scale=Decimal(2))
+    actions = dict(forward_splits=[dict(symbol="A0", old_rate=1, new_rate=2, ex_date=str(friday.session))],
+                   rights_distributions=[dict(source_symbol="A0", new_symbol="RT", effective_date="2026-12-12")])
+    monday = friday.model_copy(update=dict(session=catalog.session,
+                                            signal_close=friday.signal_close if conflict else float(friday.raw_close)))
+    today.equities["A0"] = today.equities["A0"].model_copy(update=dict(bars=(monday,)))
+    history = tuple(b.model_copy(update=dict(signal_close=b.signal_close / 2)) for b in (*old.bars[1:-1], friday))
+    historical.equities["A0"] = historical.equities["A0"].model_copy(update=dict(bars=(*history, monday)))
+    expected = rc1_panel.assemble(catalog, historical, actions, verified={
+        key: (old.asset, historical.sessions[0], catalog.session)}).series[key]
+    daily = rc1_panel.assemble(catalog, today, actions, previous=prior).series[key]
+    assert daily == expected and daily.signal_scale == 1 and not any(daily.bars[:-1])
+    assert daily.bars[-1] == (None if conflict else monday)

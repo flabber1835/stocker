@@ -124,7 +124,7 @@ def _acquisitions(previous, opening):
     return acquisitions
 
 
-def _continue_series(asset, old, observed, events, days, ratio, stable, acquisition, *, required):
+def _continue_series(asset, old, observed, events, days, ratio, stable, acquisition, *, required, actions):
     day = days[-1]
     retained = tuple(record for record in old.acquisitions if record[0] >= days[0])
     if acquisition:
@@ -135,46 +135,75 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
         events = tuple(a for a in events if (a.session, a.acquisition) not in retained)
     rc1_history.confirm_retained(old, events)
     interval = tuple(event for event in events if days[-2] < event.session <= day)
+    prior, bar = old.bars[-1], observed.bars[-1]
+    scale = old.signal_scale
     if any(event.session < day for event in interval):
         if required or ratio or acquisition:
             raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Review the non-session action before continuing")
-        # Retain the adjacent pair for basis checks, never earlier prices or scaling.
-        pair = Series(asset, days[-2], day, (old.bars[-1], *observed.bars), stable)
+        # Compare the two provider observations before discarding the old local scale.
+        if prior and prior.signal_close and scale != 1:
+            prior = prior.model_copy(update={"signal_close": float(Decimal(str(prior.signal_close)) / scale)})
+        pair = Series(asset, days[-2], day, (prior, bar), stable)
         fresh = rc1_history.screen(pair, {asset.ticker: interval}, day)
         return replace(fresh, bars=(None,) * (len(days) - 2) + fresh.bars)
     latest = {asset.ticker: interval}
-    prior, bar = old.bars[-1], observed.bars[-1]
-    scale = old.signal_scale
-    if ratio:
-        if (not prior or not bar or not bar.signal_close or not prior.signal_close or not bar.volume
-                or not observed.signal_open or not observed.raw_open
-                or abs(float(observed.signal_open / observed.raw_open) * float(bar.raw_close)
-                       / bar.signal_close - 1) > rc1_history.TOLERANCE
-                or len(latest[asset.ticker]) != 1 or latest[asset.ticker][0].ratio != float(ratio)
-                or latest[asset.ticker][0].acquisition is not None):
-            raise _invalid()
-        if (float(bar.raw_close) == bar.signal_close and observed.raw_open == observed.signal_open
-                and prior.signal_close == float(prior.raw_close * scale)):
-            scale *= ratio
+    # A single screened on-session split may preserve an ordinary ranking window.
+    # Leave duplicates and disputed intervals to the existing whole-panel checks.
+    candidate = (not required and not acquisition and ratio is None
+                 and len(interval) == 1 and interval[0].ratio is not None)
+    if candidate or ratio:
+        try:
+            if candidate:
+                if (stable or old.valid_through != days[-2] or not prior or prior.session != days[-2]
+                        or not prior.volume or not bar or bar.session != day):
+                    raise _invalid()
+                ratio = _split_ratio(actions, asset, day, candidate=True)
+            scale = _split_scale(prior, observed, interval, ratio, scale)
+        except PlanningRefused:
+            if not candidate:
+                raise
+            return Series(asset, day, day, (None,) * len(days))
     if bar and scale != 1 and bar.signal_close:
         bar = bar.model_copy(update={"signal_close": float(Decimal(str(bar.signal_close)) * scale)})
     pair = Series(asset, days[-2], day, (prior, bar))
     checked = rc1_history.screen(pair, latest, day)
-    if (ratio or acquisition) and checked.bars[-1] is None:
+    if not candidate and (ratio or acquisition) and checked.bars[-1] is None:
         raise _invalid()
     if not checked.bars[-1] and (bar or latest[asset.ticker]):
         return Series(asset, day, day, (None,) * 300)
     return Series(asset, max(old.valid_from, days[0]), day, (*old.bars[1:], bar), stable, scale, retained)
 
 
-def _leader_ratio(actions, asset, day):
+def _split_scale(prior, observed, interval, ratio, scale):
+    bar = observed.bars[-1]
+    if (not prior or not bar or not bar.signal_close or not prior.signal_close or not bar.volume
+            or not observed.signal_open or not observed.raw_open
+            or abs(float(observed.signal_open / observed.raw_open) * float(bar.raw_close)
+                   / bar.signal_close - 1) > rc1_history.TOLERANCE
+            or len(interval) != 1 or interval[0].ratio != float(ratio) or interval[0].acquisition is not None):
+        raise _invalid()
+    if (float(bar.raw_close) == bar.signal_close and observed.raw_open == observed.signal_open
+            and prior.signal_close == float(prior.raw_close * scale)):
+        return scale * ratio
+    return scale
+
+
+def _split_ratio(actions, asset, day, *, candidate=False):
     rows = [row for kind in ("forward_splits", "reverse_splits") for row in actions.get(kind, ())
             if row.get("symbol") == asset.ticker and (row.get("ex_date") or row.get("effective_date")) == str(day)]
-    if not rows:
+    if not rows and not candidate:
         return None
     if len(rows) != 1 or rows[0].get("ex_date") != str(day) or rows[0].get("effective_date") not in (None, str(day)):
         raise _invalid()
     row = rows[0]
+    if candidate:
+        code = row.get("old_cusip", row.get("cusip"))
+        if (row.get("new_symbol", asset.ticker) != asset.ticker
+                or any(k.endswith("_symbol") and k != "new_symbol" and v for k, v in row.items())
+                or row.get("stock_movements") or row.get("new_cusip", code) != code or row.get("cusip", code) != code
+                or any(r.get("symbol") == asset.ticker and r.get("ex_date") == str(day)
+                       for r in actions.get("cash_dividends", ()))):
+            raise _invalid()
     try:
         old, new = Decimal(str(row["old_rate"])), Decimal(str(row["new_rate"]))
         if not old.is_finite() or not new.is_finite() or min(old, new) <= 0:
@@ -230,8 +259,9 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
             prior_key = split[0] if split else key
             old = previous.series.get(prior_key)
             old_entry = previous.catalog.entries.get(prior_key) if previous.catalog else None
-            continuous = (old and old_entry and old.asset == asset and item.since and item.since == old_entry.since
-                          and item.since <= days[-2])
+            continuous = (old and old_entry and old_entry.asset == old.asset == asset
+                          and old_entry.decision and old_entry.decision.status == "eligible"
+                          and item.since and item.since == old_entry.since and item.since <= days[-2])
             if previous.catalog is None:
                 continuous = (old and old.valid_through == days[-2] and old.asset == asset
                               and item.observed == item.since == day)
@@ -256,9 +286,9 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                             or prior.signal_close != remaining.pop(sid) or not observed.bars[-1]
                             or observed.bars[-1].session != day or not observed.bars[-1].volume):
                         raise _invalid()
-                    ratio = _leader_ratio(actions, asset, day)
+                    ratio = _split_ratio(actions, asset, day)
                 series[key] = _continue_series(asset, old, observed, index.get(asset.ticker, ()), days,
-                                               ratio, stable, acquisition, required=sid in required)
+                                               ratio, stable, acquisition, required=sid in required, actions=actions)
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)
