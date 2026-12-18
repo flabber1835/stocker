@@ -12,7 +12,7 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError, field_validator
 
 from .planning import decimal_input
-from .postgres import unique_keys
+from .json_fields import unique_keys
 
 PAPER_ORIGIN = "https://paper-api.alpaca.markets"
 PAPER_BINDINGS = (

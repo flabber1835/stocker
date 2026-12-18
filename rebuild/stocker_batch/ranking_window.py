@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool
 
 from .planning import PlanningRefused, Positive, Session, closing_calendar
-from .postgres import unique_keys
+from .json_fields import unique_keys
 from .ranking import CertifiedSignals, Finite, FrozenInput, FrozenRanking, Name, RankDay, RankHistory, RankedSecurity
 
 LOOKBACK = 126

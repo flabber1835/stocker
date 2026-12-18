@@ -9,6 +9,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
+from .json_fields import unique_keys
 from . import disputes, paper_coordination
 from .planning import CloseInput, PlanningRefused, ShadowOpening, VERSION, next_trading_session, plan_close
 
@@ -47,13 +48,6 @@ def add_notional_size(connection, table: str) -> None:
                 CHECK ((shares IS NULL) <> (notional IS NULL)
                        AND (notional IS NULL OR (notional > 0 AND notional < 'Infinity'::numeric)))
     """)
-
-
-def unique_keys(pairs: list) -> dict:
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return obj
 
 
 def request_id(content: bytes, *, namespace: bytes = b"") -> str:

@@ -2,6 +2,7 @@ from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import sys
 from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
@@ -46,6 +47,12 @@ def response(payload):
 
 def requested_urls(transport):
     return [call.args[0].full_url for call in transport.call_args_list]
+
+
+def test_paper_transport_has_no_database_dependency():
+    subprocess.run([sys.executable, "-B", "-c",
+                    "import sys, stocker_batch.alpaca_paper; assert 'stocker_batch.postgres' not in sys.modules"],
+                   cwd=Path(__file__).resolve().parents[1], check=True)
 
 
 @pytest.mark.parametrize("payload", [
