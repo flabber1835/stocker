@@ -9,12 +9,12 @@ from pathlib import Path
 from uuid import UUID
 
 import psycopg
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from . import figi_cache, postgres, rc1_actions, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints, v3_open, v3_posting
 from .alpaca_data import MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
-from .figi import Identity
+from .figi import Decision, Identity
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, closing_calendar
 from .ranking import MINIMUM_LEADERS, Name
@@ -59,6 +59,15 @@ class Rolling(Contract):
     opens: dict[str, tuple[Positive, Positive]]
     bill: Positive
     previous_bill: tuple[str, Positive] | None = Field(default=None, exclude_if=lambda value: value is None)
+    formation_types: dict[UUID, Decision] = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def formation_coverage(self):
+        if self.formation_types and (self.formation_types.keys() != self.series.keys()
+                or any(self.series[key].asset.asset_id != key or decision.status != "eligible"
+                       for key, decision in self.formation_types.items())):
+            raise ValueError("formation classifications must cover the eligible listings")
+        return self
 
 
 def initialize(db):
@@ -126,7 +135,7 @@ def restore(db, row):
         if not catalog or catalog.missing:
             raise _invalid()
     state = Rolling.model_validate_json(gzip.decompress(data))
-    if day not in state.spy or len(state.spy) != 300:
+    if day not in state.spy or len(state.spy) != 300 or (catalog is not None and state.formation_types):
         raise _invalid()
     return catalog, state
 

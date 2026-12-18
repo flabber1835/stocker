@@ -11,7 +11,7 @@ from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_prices, 
 from . import rc1_signals, sentinel_replay, v3_feed, v3_warmup, wealth_v3
 from . import rc1_formation_inputs as inputs, rc1_formation_dividends as dividends
 from . import rc1_formation_leaders as leaders
-from .figi import Identity
+from .figi import Decision, Identity
 from .planning import PlanningRefused, closing_calendar, decimal_text, session_input
 from .ranking import RankedSecurity
 from .ranking_window import Observation
@@ -34,6 +34,7 @@ class Panel:
     stocks: dict[str, Stock]
     boundaries: dict
     events: dict
+    classifications: dict[UUID, Decision] = field(default_factory=dict, kw_only=True)
     foreign: dict = field(default_factory=dict)
     domestic_special: dict = field(default_factory=dict)
     continuing: dict = field(default_factory=dict)
@@ -86,11 +87,12 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None):
     events = _distributions(root, days, universe, actions.groups, verified, source, client)
     market = inputs.Bars(root, day, source)
     benchmarks = inputs.benchmarks(market, days, close)
-    stocks = {}
-    for asset, quotes, raw, split in inputs.equities(root, market, universe, days, close):
+    stocks, classifications = {}, {}
+    for asset, quotes, raw, split, decision in inputs.equities(root, market, universe, days, close):
         name = asset.ticker
         if name not in verified:
             continue
+        classifications[asset.asset_id] = decision
         opens = {d: (raw[d].get("o"), split[d].get("o")) for d in days[300:] if d in raw}
         stocks[str(asset.asset_id)] = Stock(asset, verified[name], quotes.bars, opens)
     if len(stocks) != len(verified):
@@ -102,6 +104,7 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None):
     result = Panel(days, {k: float(v) for k, v in benchmarks["SPY"].items()}, stocks, boundaries,
                    events, foreign, special, bill=benchmarks["BIL"][day], grouped=grouped)
     result.continuing.update(leaders.capture(where, result, actions.groups, provider, binding))
+    result.classifications.update(classifications)
     return result
 
 
