@@ -76,13 +76,19 @@ def _read(db, day):
         <section><h2>Orders and unresolved outcomes</h2>{table}</section>""", not review
 
 
-def render(dsn, day: date):
+def render(dsn, day: date, *, alignment_from=None, planning_dsn=None):
     observed = datetime.now(timezone.utc).strftime("%d %b %Y · %H:%M UTC")
     try:
         if not dsn or not dsn.strip():
             raise ValueError("No PAPER journal")
         with psycopg.connect(dsn, connect_timeout=5) as db:
             body, ok = _read(db, day)
+            if alignment_from is not None:
+                from . import rc1_alignment, rc1_alignment_page
+
+                result = rc1_alignment.read(db, planning_dsn, alignment_from, day)
+                body += rc1_alignment_page.section(result)
+                ok = ok and result["status"] == "measured"
     except (ValueError, TypeError, ArithmeticError, psycopg.Error):
         body, ok = "<h1>Journal unavailable</h1><p>Check the dedicated PAPER connection and receipts.</p>", False
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -102,6 +108,10 @@ def render(dsn, day: date):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=date.fromisoformat)
-    page, ok = render(os.getenv("STOCKER_PAPER_DSN"), parser.parse_args().session)
+    parser.add_argument("--alignment-from", type=date.fromisoformat,
+                        help="Include verified opening alignment from this session through the requested date")
+    args = parser.parse_args()
+    page, ok = render(os.getenv("STOCKER_PAPER_DSN"), args.session, alignment_from=args.alignment_from,
+                      planning_dsn=os.getenv("STOCKER_PLANNING_DSN"))
     sys.stdout.buffer.write(page.encode("utf-8"))
     raise SystemExit(int(not ok))
