@@ -223,9 +223,6 @@ def _split_ratio(actions, asset, day, *, candidate=False):
     if len(rows) != 1 or rows[0].get("ex_date") != str(day) or rows[0].get("effective_date") not in (None, str(day)):
         raise _invalid()
     row = rows[0]
-    if any(r.get("symbol") == asset.ticker and r.get("ex_date") == str(day)
-           for r in actions.get("cash_dividends", ())):
-        raise _invalid()
     try:
         old, new = Decimal(str(row["old_rate"])), Decimal(str(row["new_rate"]))
         if not old.is_finite() or not new.is_finite() or min(old, new) <= 0:
@@ -261,7 +258,8 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
     renames = _renames(previous, opening, catalog, actions) if opening else {}
     acquisitions = _acquisitions(previous, opening) if opening else {}
     remaining = dict(leaders or {})
-    required = remaining.keys() | (opening.get("listings", {}) if opening else {}).keys()
+    covered = opening.get("listings", {}) if opening else {}
+    required = remaining.keys() | covered.keys()
     series = {}
     for key, item in catalog.entries.items():
         if item.decision.status != "eligible":
@@ -304,6 +302,9 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                     acquisition = rename
                 ratio = split[2] if split else None
                 sid = str(stable or key)
+                events = index.get(asset.ticker, ())
+                if sid in covered and not split and any(event.session == day and event.ratio for event in events):
+                    raise _invalid()
                 if sid in remaining:
                     prior = old.bars[-1]
                     if (split or not continuous or not prior or prior.session != days[-2]
@@ -311,7 +312,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                             or observed.bars[-1].session != day or not observed.bars[-1].volume):
                         raise _invalid()
                     ratio = _split_ratio(actions, asset, day)
-                series[key] = _continue_series(asset, old, observed, index.get(asset.ticker, ()), days,
+                series[key] = _continue_series(asset, old, observed, events, days,
                                                ratio, stable, acquisition, required=sid in required, actions=actions,
                                                reviewed=split[3] if split else None)
                 continue

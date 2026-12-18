@@ -61,6 +61,10 @@ def test_changed_provider_split_cannot_repeat_after_serialization(monkeypatch, r
         assert refused.value.reason == "RC1_ACTION_VERSION_CONFLICT"
     with pytest.raises(PlanningRefused):
         advance(saved, {"cash_dividends": [row]})
+    # A separate capture can contain just the newly reported dividend.
+    payment = dict(symbol=SYMBOL, ex_date=row["ex_date"], process_date=tomorrow, id=str(UUID(int=997)))
+    with pytest.raises(PlanningRefused):
+        advance(saved, {"cash_dividends": [payment]})
     repeated = advance(saved, actions, signal=400 if role == "already_adjusted" else 200)
     assert repeated.series[KEY].signal_scale == saved.series[KEY].signal_scale
     assert repeated.series[KEY].bars[-1].signal_close == 400

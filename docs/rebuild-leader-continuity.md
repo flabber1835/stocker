@@ -86,3 +86,13 @@ A fresh handover carries the same evidence for splits that survived its
 historical screen. On a retry, allow the older encoding only to match an
 existing verified formation byte for byte and its original saved decision.
 Never remove evidence from a new handover or retrofit an old capture.
+
+## Complete split evidence
+
+For a listing covered by the prepared opening, reject a newly collected
+split absent from that opening, even when the price already reflects the
+adjustment. A cash dividend and split for the same ticker and ex-date
+break ordinary price history in both formation and daily collection.
+Stop when a required mark depends on that pair, including a prepared
+split or an earlier adjustment whose dividend arrives later. A cash
+dividend alone leaves the split-adjusted history intact.

@@ -100,7 +100,6 @@ def test_optional_split_does_not_bridge_disputed_evidence_or_cover_an_open_order
     prior, current, today, actions = split_case(adjusted=fault in {"no_previous_trade", "no_trade", "open", "date"})
     series, quote = prior.series[KEY], today.equities[SYMBOL]
     row = actions["forward_splits"][0]
-    opening = None
     if fault in {"gap", "stale", "no_previous_trade"}:
         last = {"gap": None, "stale": series.bars[-2],
                 "no_previous_trade": series.bars[-1].model_copy(update=dict(volume=0.))}[fault]
@@ -139,7 +138,10 @@ def test_optional_split_does_not_bridge_disputed_evidence_or_cover_an_open_order
         prior.series[KEY] = replace(series, permanent_id=UUID(int=352))
     else:
         opening = dict(events=[], listings={SID: dict(asset_id=SID)})
-    daily = rc1_panel.assemble(current, today, actions, previous=prior, opening=opening)
+        with pytest.raises(PlanningRefused):
+            rc1_panel.assemble(current, today, actions, previous=prior, opening=opening)
+        return
+    daily = rc1_panel.assemble(current, today, actions, previous=prior)
     assert not any(daily.series[KEY].bars)
     assert all(daily.series[UUID(int=1)].bars)
 
@@ -202,7 +204,7 @@ def test_separate_capture_must_match_the_reviewed_identifier_change(fault):
         collect()
 
 
-@pytest.mark.parametrize("fault", ["provider", "codes", "terms"])
+@pytest.mark.parametrize("fault", ["provider", "codes", "terms", "unprepared", "cash"])
 def test_ordinary_split_still_needs_the_opening_event(fault):
     prior, current, today, actions = split_case(10, 1, adjusted=True)
     row = actions["reverse_splits"][0]
@@ -219,6 +221,15 @@ def test_ordinary_split_still_needs_the_opening_event(fault):
         row["id"] = str(UUID(int=992))
     elif fault == "codes":
         row.update(old_cusip="111111111", new_cusip="111111111")
+    elif fault == "unprepared":
+        opening.update(events=[], terms=[])
+    elif fault == "cash":
+        actions["cash_dividends"] = [dict(symbol=SYMBOL, ex_date=row["ex_date"], id=str(UUID(int=992)))]
+        daily = rc1_panel.assemble(current, today, actions, previous=prior)
+        assert not any(daily.series[KEY].bars)
+        with pytest.raises(PlanningRefused):
+            rc1_panel.assemble(current, today, actions, previous=prior,
+                               leaders={SID: prior.series[KEY].bars[-1].signal_close})
     else:
         opening["terms"] = []
     with pytest.raises(PlanningRefused):
