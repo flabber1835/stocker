@@ -146,7 +146,7 @@ def matches_ordinary_review(review, settlement, account, digest, evidence):
     return v3_posting._matches(evidence, request)
 
 
-def _scope(db, day, review, settlement, prepared, prices, observations, *, backup=False):
+def _scope(db, day, review, settlement, prepared, prices, actions, observations, *, backup=False):
     previous = closing_calendar(day).previous_session(day).date()
     key, digest = db.execute("""
         SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
@@ -154,7 +154,7 @@ def _scope(db, day, review, settlement, prepared, prices, observations, *, backu
     plan = v3_cycle.approved(db, day, key, digest)
     if prepared:
         # A partially executed simulator opening may already have changed BIL ownership.
-        rc1_rehearsal.verify_prepared(db, day, key, digest, plan, review, settlement, prices, observations,
+        rc1_rehearsal.verify_prepared(db, day, key, digest, plan, review, settlement, prices, actions, observations,
                                       offline=not backup)
         return
     book = plan["shadow_book"]
@@ -189,7 +189,7 @@ def _inspect(db, root, day, review, settlement, *, first, backup=False):
             raise _invalid()
         observations = rc1_rehearsal.reviewed_actions(actions, day, review, settlement)
         if first:
-            _scope(db, day, review, settlement, prepared, prices, observations, backup=backup)
+            _scope(db, day, review, settlement, prepared, prices, actions, observations, backup=backup)
 
 
 def verify_published_receipts(db, root):

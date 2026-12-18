@@ -9,7 +9,7 @@ from .planning import PlanningRefused, session_input
 from .figi import Identity
 from .figi_cache import Catalog
 from .ranking_window import Observation
-from .rc1_actions import fingerprint
+from .rc1_actions import DELIVERY_SCOPE, deliveries, fingerprint
 from .rc1_universe import Series, observed_series
 
 TOLERANCE = 0.0005
@@ -59,8 +59,37 @@ def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
     return Boundary(day)
 
 
-def action_index(groups: dict[str, list[dict]]) -> dict[str, tuple[Boundary, ...]]:
+def _delivery_aliases(groups):
+    """Match only an explicit symbol and CUSIP pair from the same role."""
+    aliases = defaultdict(dict)
+    codes = {code for kind, rows in groups.items() for row in rows if isinstance(row, dict)
+             for _, code in deliveries(kind, row) if code}
+    if not codes:
+        return aliases
+    for kind, rows in groups.items():
+        for row in rows:
+            if not isinstance(row, dict):
+                raise _invalid()
+            pairs = list(deliveries(kind, row))
+            for key, name in row.items():
+                if key == "symbol" or key.endswith("_symbol"):
+                    pairs.append((name, row.get(key.removesuffix("symbol") + "cusip")))
+            if kind == "reverse_splits":
+                pairs.append((row.get("symbol"), row.get("old_cusip")))
+                if "new_symbol" not in row:
+                    pairs.append((row.get("symbol"), row.get("new_cusip")))
+            for name, code in pairs:
+                if isinstance(name, str) and name and isinstance(code, str) and code in codes:
+                    when = _boundary(kind, row, set()).session
+                    aliases[code][name] = min(when, aliases[code].get(name, when))
+    return aliases
+
+
+def action_index(groups: dict[str, list[dict]], *, scope=DELIVERY_SCOPE) -> dict[str, tuple[Boundary, ...]]:
     """Index a complete capture, preserving participants on both sides of an event."""
+    if scope not in (None, DELIVERY_SCOPE):
+        raise _invalid()
+    aliases = _delivery_aliases(groups) if scope else {}
     by_symbol = defaultdict(list)
     for kind, rows in groups.items():
         if kind == "cash_dividends":
@@ -74,6 +103,11 @@ def action_index(groups: dict[str, list[dict]]) -> dict[str, tuple[Boundary, ...
                 raise _invalid()
             symbols = set(values)
             change = replace(_boundary(kind, row, symbols), identity=fingerprint(kind, row))
+            if scope:
+                for ticker, code in deliveries(kind, row):
+                    if ticker:
+                        symbols.add(ticker)
+                    symbols.update(name for name, first in aliases.get(code, {}).items() if first <= change.session)
             for symbol in symbols:
                 event = change
                 if (kind in ("stock_mergers", "stock_and_cash_mergers") and row.get("id")

@@ -17,6 +17,8 @@ from .paper_price_refresh import publish_bytes
 from .planning import PlanningRefused, session_input
 
 PATH = "/v1/corporate-actions"
+DELIVERY_SCOPE = "delivery-v2"
+MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
 
 
 def _invalid():
@@ -24,7 +26,56 @@ def _invalid():
 
 
 def _symbols(row):
+    # Capture validation retains the original top-level provider requirements.
     return {v for k, v in row.items() if v and (k == "symbol" or k.endswith("_symbol"))}
+
+
+def check_event_dates(kind, row):
+    if ((kind == "reorganizations" or kind in MERGERS) and row.get("effective_date") is not None
+            and row.get("ex_date") not in (None, row["effective_date"])):
+        raise _invalid()
+
+
+def deliveries(kind, row):
+    """Conflict hints only. A delivery never proves ownership or permits a posting."""
+    check_event_dates(kind, row)
+    moves = row.get("stock_movements")
+    if moves is None:
+        return ()
+    if not isinstance(moves, list) or (moves and kind != "reorganizations"):
+        raise _invalid()
+    result = []
+    for move in moves:
+        if (not isinstance(move, dict) or move.keys() - {"symbol", "cusip", "new_rate", "source_rate"}
+                or any(isinstance(v, (dict, list)) for v in move.values())):
+            raise _invalid()
+        name, code = move.get("symbol"), move.get("cusip")
+        if name == "":
+            name = None
+        if (not (name or code) or any(v is not None and (
+                not isinstance(v, str) or not v or v != v.strip()) for v in (name, code))):
+            raise _invalid()
+        result.append((name, code))
+    return tuple(result)
+
+
+def overlaps(kind, row, symbols, cusips):
+    moves = deliveries(kind, row)
+    return (not symbols.isdisjoint(_symbols(row))
+            or any(name in symbols or code in cusips for name, code in moves)
+            or any(k.endswith("cusip") and v in cusips for k, v in row.items()))
+
+
+def check_interval(groups, previous, day, names, codes):
+    """Required identities include those absent from the new closing panel."""
+    if day - previous <= timedelta(days=1):
+        return
+    start, end = str(previous), str(day)
+    for kind, rows in groups.items():
+        for row in rows:
+            when = row.get("ex_date") or row.get("effective_date") or row.get("process_date")
+            if when and start < when < end and overlaps(kind, row, names, codes):
+                raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Review the non-session action before continuing")
 
 
 @dataclass(frozen=True)
@@ -33,7 +84,7 @@ class Capture:
     end: date
     groups: dict[str, list[dict]]
 
-    def get(self, path, params):
+    def get(self, path, params, *, cusips=()):
         """Answer the held-name adapter from the exact frozen processing window."""
         first, last = session_input(params["start"]), session_input(params["end"])
         if path != PATH or not self.start <= first <= last <= self.end:
@@ -42,7 +93,7 @@ class Capture:
         selected = {}
         for kind, rows in self.groups.items():
             matches = [r for r in rows if params["start"] <= r["process_date"] <= params["end"]
-                       and not names.isdisjoint(_symbols(r))]
+                       and overlaps(kind, r, names, cusips)]
             if matches:
                 selected[kind] = matches
         return dict(corporate_actions=selected, next_page_token=None)

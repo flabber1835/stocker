@@ -7,8 +7,9 @@ from hashlib import sha256
 from urllib.parse import quote
 from uuid import UUID
 
+from . import rc1_actions
 from .alpaca_paper import PAPER_ORIGIN, parse_nonzero_uuid
-from .planning import Contract, PlanningRefused
+from .planning import Contract, PlanningRefused, session_input
 from .postgres import canonical_json
 from .v3_feed import Listing
 
@@ -64,9 +65,10 @@ def _index(groups, day):
     related = []
     for kind, rows in groups.items():
         for row in rows:
+            rc1_actions.check_event_dates(kind, row)
             if (row.get("ex_date") or row.get("effective_date") or row.get("process_date")) != day:
                 continue
-            related.append(row)
+            related.append((kind, row))
             for key in ("symbol", "acquiree_symbol", "old_symbol", "source_symbol"):
                 if row.get(key):
                     by_source[row[key]].append((kind, row))
@@ -116,10 +118,7 @@ def _candidate(sid, asset, yesterday, catalog, symbols, candidates):
     )
 
 
-def _confirm(reader, reviews, related):
-    if reader is None:
-        # An offline catch-up cannot confirm a past identity with a current lookup.
-        raise _invalid()
+def _check_scope(reviews, related):
     assets = {}
     for review in reviews:
         for listing, status in ((review.source, "inactive"), (review.successor, "active")):
@@ -127,13 +126,34 @@ def _confirm(reader, reviews, related):
                 raise _invalid()
     tickers = {listing.ticker for listing, _ in assets.values()}
     matched = {review.provider_id for review in reviews}
-    for row in related:
+    for kind, row in related:
         if parse_nonzero_uuid(row.get("id")) in matched:
-            continue
-        for key, value in row.items():
-            if isinstance(value, str) and ((key.endswith("symbol") and value in tickers)
-                                           or (key.endswith("cusip") and value in assets)):
+            if rc1_actions.deliveries(kind, row):
                 raise _invalid()
+            continue
+        if rc1_actions.overlaps(kind, row, tickers, assets):
+            raise _invalid()
+    return assets
+
+
+def check_exchange_scope(groups, previous, day, reviews, *, related=None):
+    """Use the same interval and exchange-day checks on a prepared opening."""
+    if not reviews:
+        return {}
+    if related is None:
+        actions, related = _index(groups, str(day))
+        for review in reviews:
+            _terms(review, actions[review.source.ticker])
+    assets = _check_scope(reviews, related)
+    rc1_actions.check_interval(groups, session_input(previous), day,
+                               {item.ticker for item, _ in assets.values()}, assets.keys())
+    return assets
+
+
+def _confirm(reader, reviews, assets):
+    if reader is None:
+        # An offline catch-up cannot confirm a past identity with a current lookup.
+        raise _invalid()
     for cusip, (listing, status) in assets.items():
         record = reader._get_json(PAPER_ORIGIN, "/v2/assets/" + quote(cusip, safe=""), {})
         if (not isinstance(record, dict) or record.get("class") != "us_equity"
@@ -187,4 +207,5 @@ def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader):
                 or not after or after.session != target.session or not after.volume):
             raise _invalid()
         marks[sid] = float(after.raw_close * Decimal(str(before.signal_close)) / before.raw_close)
-    return marks, _confirm(reader, reviews, related) if automatic else None
+    assets = check_exchange_scope(groups, plan["close_session"], catalog.session, reviews, related=related)
+    return marks, _confirm(reader, reviews, assets) if automatic else None

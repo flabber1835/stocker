@@ -11,11 +11,9 @@ from pydantic import Field
 
 from .planning import Contract, PlanningRefused, Session, session_input
 from .ranking import Name
-from .rc1_actions import fingerprint
+from .rc1_actions import MERGERS, fingerprint
 from .v3_actions import Action, CashDeal, Dividend, Split
 from .v3_distributions import Conversion
-
-MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
 
 
 class Listing(Contract):

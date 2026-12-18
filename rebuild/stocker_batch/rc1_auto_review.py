@@ -99,10 +99,9 @@ def _scoped(capture, names):
     codes = set(names.values())
     for kind, rows in capture.groups.items():
         for row in rows:
-            if (names.keys().isdisjoint(rc1_actions._symbols(row))
-                    and not any(k.endswith("cusip") and v in codes for k, v in row.items())):
+            if not rc1_actions.overlaps(kind, row, names.keys(), codes):
                 continue
-            if (kind != "cash_dividends" or row.get("symbol") not in names
+            if (kind != "cash_dividends" or row.get("stock_movements") or row.get("symbol") not in names
                     or names[row["symbol"]] != row.get("cusip")):
                 raise _required()
             yield row

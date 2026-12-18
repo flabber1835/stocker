@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 
-from . import alpaca_paper, figi, postgres, rc1_online
+from . import alpaca_paper, figi, postgres, rc1_actions, rc1_online
 from . import rc1_formation as formation, rc1_formation_inputs as inputs
 from .planning import PlanningRefused, decimal_text, session_input
 
@@ -47,6 +47,7 @@ def _request(root, day, cash, online, *, resume=False):
 
 def _reader(request, report, digest):
     """The old calculation may only reproduce a previously published report."""
+    scope = rc1_actions.DELIVERY_SCOPE
     if report is not None:
         try:
             saved = json.loads(report.read_bytes(), object_pairs_hook=postgres.unique_keys)
@@ -54,11 +55,15 @@ def _reader(request, report, digest):
             raise inputs.invalid() from None
         if not isinstance(saved, dict) or saved.get("inputs") != digest:
             raise inputs.invalid()
-        if request == 1 and saved.get("version") == "rc1-formation-3":
-            return formation.verify_legacy
+        if "action_scope" not in saved:
+            scope = None
+        elif saved["action_scope"] != scope:
+            raise inputs.invalid()
+        if request == 1 and saved.get("version") == "rc1-formation-3" and scope is None:
+            return formation.verify_legacy, scope
         if saved.get("version") != "rc1-formation-4":
             raise inputs.invalid()
-    return formation.replay
+    return formation.replay, scope
 
 
 def _receipt(root, online=False):
@@ -137,14 +142,14 @@ def _calculate(root, day, cash, *, verify, evidence):
         universe = inputs.directory(root, day, None, resume=True)
         request = _request(root, day, cash, False)
         digest = _receipt(root)
-        replay = _reader(request, report if verify else None, digest)
+        replay, scope = _reader(request, report if verify else None, digest)
         counts = inputs.classify(root, universe, None)
         if evidence is not None:
             _bind(root, evidence, digest)
             companion = _receipt(evidence)
-            panel = formation.panel(root, day, universe, evidence=(evidence, None, None))
+            panel = formation.panel(root, day, universe, evidence=(evidence, None, None), scope=scope)
         else:
-            panel = formation.panel(root, day, universe)
+            panel = formation.panel(root, day, universe, scope=scope)
         result = replay(panel, cash)
         if postgres.canonical_json(result) != postgres.canonical_json(replay(panel, cash)):
             raise PlanningRefused("RC1_FORMATION_DIVERGED", "Reproduce the entire formation")
@@ -152,6 +157,8 @@ def _calculate(root, day, cash, *, verify, evidence):
             raise inputs.invalid()
         result.update(inputs=digest, session=str(day), listings=len(universe),
                       classifications=counts, verified=len(panel.stocks))
+        if scope is not None:
+            result["action_scope"] = scope
         if evidence is not None:
             if _receipt(evidence) != companion:
                 raise inputs.invalid()

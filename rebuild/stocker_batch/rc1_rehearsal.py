@@ -62,7 +62,7 @@ def reviewed_actions(actions, day, review, settlement):
                             renames=settlement.renames, split_changes=settlement.split_changes)
 
 
-def verify_prepared(db, day, key, digest, plan, review, settlement, prices, observations, *, offline=True):
+def verify_prepared(db, day, key, digest, plan, review, settlement, prices, actions, observations, *, offline=True):
     """Verify an unpublished opening without relying on its mutable simulator quotes."""
     saved = v3_posting._saved(db, key)
     request = v3_posting._request(plan["action_account"], digest, review.listings, settlement.postings,
@@ -81,6 +81,10 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, obse
     if offline and (marks != {} or confirmation is not None or settlement.leader_exchanges):
         raise PlanningRefused("RC1_LEADER_REVIEW_REQUIRED", "Review unpublished terminal marks")
     rc1_leaders.verify_terminal(saved[2], pin, inputs, marks, confirmation)
+    exchanges = settlement.leader_exchanges
+    if confirmation is not None:
+        exchanges = tuple(rc1_leaders.Exchange.model_validate(item) for item in confirmation["exchanges"])
+    rc1_leaders.check_exchange_scope(actions.groups, plan["close_session"], day, exchanges)
     symbols = rc1_collect.current_symbols(plan, saved[2])
     for deal in settlement.reviews:
         del symbols[deal.terms.security_id]
@@ -210,7 +214,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             if frozen is None:
                 frozen = prepared_inputs(db, root, day, now, previous[4])
             observations = reviewed_actions(frozen[1], day, review, settlement)
-            verify_prepared(db, day, *prior, plan, review, settlement, frozen[0], observations, offline=offline)
+            verify_prepared(db, day, *prior, plan, review, settlement, *frozen, observations, offline=offline)
             return _Prepared(prior[1], frozen)
         if catalog is None:
             return _Stage.NEEDS_INVENTORY
