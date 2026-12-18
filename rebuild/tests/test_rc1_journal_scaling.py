@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 import pytest
 
 from deploy import rc1_database
-from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval
+from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_reconcile
 from test_rc1_approval import journal
 from test_rc1_journal_separation import command, counts
 
@@ -73,6 +73,33 @@ def test_pending_work_does_not_multiply_approvals_by_orders(journal, sessions):
     assert _visits(plan, {"paper_plan_approvals"}) < 4 * sessions
 
 
+def test_repeated_terminal_checks_include_conflicts_without_scanning_history(journal):
+    _history(journal, 1260)
+    journal.execute(f"""
+        UPDATE {execution.INTENTS} i SET result=i.result || jsonb_build_object('target_session', a.target_session)
+        FROM {coord.APPROVALS} a WHERE a.plan_request_id=i.plan_request_id
+    """)
+    day = START + timedelta(days=20)
+    journal.execute(f"""
+        UPDATE {execution.INTENTS} SET result=result || jsonb_build_object('target_session', %s::date)
+        WHERE client_order_id='intent-1-1'
+    """, (day,))
+    journal.execute(f"ANALYZE {execution.INTENTS}")
+    rows = rc1_reconcile._session_intents(journal, "plan-20", day)
+    assert len(rows) == 5 and {r[4] for r in rows} == {"plan-1", "plan-20"}
+    assert len(rc1_reconcile._session_intents(journal, "plan-1", START + timedelta(days=1))) == 4
+    # One review every 20 sessions. Measure only the receipt query, independently of validation.
+    capture = Mock()
+    visits = 0
+    for n in range(20, 1261, 20):
+        rc1_reconcile._session_intents(capture, f"plan-{n}", START + timedelta(days=n))
+        query, params = capture.execute.call_args.args
+        report = journal.execute("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, params).fetchone()[0][0]
+        visits += _visits(report["Plan"], {"open_intents"})
+    print(f"63 reviewed dates, {visits} receipt rows")
+    assert visits < 63 * 16
+
+
 def test_exclusions_check_global_keys_and_handle_malformed_maps(journal):
     _history(journal, 4)
     exclusions = ({"missing": "X", "claim-only": "Y"}, {"intent-only": "Z"}, {}, {"unmatched": "intent-only"})
@@ -104,7 +131,8 @@ def test_pending_before_and_after_repeated_initialization(journal, disposable_da
     journal.execute(f"DELETE FROM {execution.PREFLIGHT} WHERE plan_request_id!='plan-3'")
     before = counts(journal)
     expected = [START + timedelta(days=i) for i in range(1, 4)]
-    indexes = {"open_preflight_plan": "open_preflight USING btree (plan_request_id)",
+    indexes = {"open_intents_session": "open_intents USING btree (((result ->> 'target_session'::text)))",
+               "open_preflight_plan": "open_preflight USING btree (plan_request_id)",
                "paper_submission_claims_approval": "paper_submission_claims USING btree (approval_id)"}
     for name in indexes:
         journal.execute(f"DROP INDEX stocker_rebuild.{name}")
