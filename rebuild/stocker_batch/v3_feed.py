@@ -20,6 +20,7 @@ from .v3_allocation import BILL
 from .v3_distributions import Conversion
 from . import v3_pending
 from .rc1_dividend_resolution import Witness
+from .rc1_pending_prices import Pair
 
 MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
 
@@ -74,9 +75,11 @@ class DistributionReview(Contract):
     pending: tuple[v3_pending.Notice, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     releases: tuple[v3_pending.Release, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     witnesses: dict[Name, Witness] = Field(default_factory=dict, exclude_if=lambda items: not items)
+    pending_prices: dict[Name, Pair] = Field(default_factory=dict, exclude_if=lambda items: not items)
 
     def require_automatic(self):
-        if bool(self.releases) != bool(self.witnesses):
+        if (bool(self.releases) != bool(self.witnesses)
+                or self.pending_prices.keys() != {n.security_id for n in self.pending}):
             raise refuse()
         if self.pending or self.releases:
             from . import rc1_daily

@@ -10,7 +10,7 @@ from . import figi, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_evidence
 from . import rc1_dividend_approvals
 from .wealth_v3 import Book
 from . import rc1_formation_dividends as dividends
-from . import rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed, v3_pending
+from . import rc1_pending_prices, rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed
 from .alpaca_data import MarketData, action_window
 from .alpaca_paper import PAPER_ORIGIN
 from .planning import PlanningRefused, closing_calendar
@@ -32,6 +32,19 @@ def _cash(source, symbols, first, last):
             or any(row.get("symbol") not in symbols for row in groups.get("cash_dividends", []))):
         raise _required()
     return groups.get("cash_dividends", [])
+
+
+def _approval(sid, key, ticker, previous, today):
+    entry = today.entries.get(key)
+    if (not entry or previous.entries.get(key) != entry or entry.asset.ticker != ticker
+            or entry.asset.asset_id != key or not entry.since or entry.since > previous.session):
+        raise _required()
+    decision = entry.decision
+    if (not decision or not decision.composite or not decision.share_class or not decision.broad
+            or decision.status != ("excluded" if sid == BILL else "eligible")
+            or sid != BILL and figi.TYPES.get(decision.kind) != decision.broad):
+        raise _required()
+    return entry
 
 
 def _listings(source, plan, held_bill, previous, today, reviewed):
@@ -62,16 +75,7 @@ def _listings(source, plan, held_bill, previous, today, reviewed):
     for sid, ticker in sorted(tickers.items()):
         old = reviewed.get(sid)
         key = old.asset_id if old else UUID(sid)
-        entry = today.entries.get(key)
-        if (not entry or previous.entries.get(key) != entry or entry.asset.ticker != ticker
-                or entry.asset.asset_id != key
-                or not entry.since or entry.since > previous.session):
-            raise _required()
-        decision = entry.decision
-        if (not decision.composite or not decision.share_class or not decision.broad
-                or decision.status != ("excluded" if sid == BILL else "eligible")
-                or sid != BILL and figi.TYPES.get(decision.kind) != decision.broad):
-            raise _required()
+        entry = _approval(sid, key, ticker, previous, today)
         if old:
             if (old.session != previous.session or old.ticker != ticker or old.issuer_id != issuers[sid]):
                 raise _required()
@@ -157,27 +161,23 @@ def _prices(source, listings, ordinary, before, after, *, pending=None):
     close = calendar.session_close(days[-1]).to_pydatetime()
     raw = source.historical_rows(names, days, "raw", close)
     adjusted = source.historical_rows(names, days, "dividend", close)
-    proof, notices = [], []
+    proof, notices, pending_prices = [], [], {}
     for sid, item in listings.items():
         ticker = item.ticker
         group = pending.get(sid) if pending else None
+        if group:
+            pair = rc1_pending_prices.capture(ticker, days, raw, adjusted)
+            pending_prices[sid] = pair
+            notices.append(rc1_pending_prices.notice(sid, item, group, pair, before, after))
+            proof.extend([ticker, str(d), raw[ticker][d], adjusted[ticker][d]] for d in days)
+            continue
         scales = []
         for day, prices in zip(days, (before, after), strict=True):
-            quote = prices.equities.get(ticker)
             bar, changed = raw.get(ticker, {}).get(day), adjusted.get(ticker, {}).get(day)
-            if (not quote or not quote.raw_open or not quote.bars or not quote.bars[-1]
-                    or quote.bars[-1].session != day or quote.raw_open != quote.signal_open
-                    or float(quote.bars[-1].raw_close) != quote.bars[-1].signal_close):
-                raise _required()
-            opening = quote.raw_open, quote.signal_open
-            scales.append(dividends._scale(bar, changed, quote.bars[-1], opening))
-            if not group and sid not in ordinary and any(bar[k] != changed[k] for k in "ohlc"):
+            scales.append(rc1_pending_prices.scale(prices, ticker, day, bar, changed, invalid=_required))
+            if sid not in ordinary and any(bar[k] != changed[k] for k in "ohlc"):
                 raise _required()
             proof.append([ticker, str(day), bar, changed])
-        if group:
-            notices.append(v3_pending.notice(sid, item.asset_id, item.cusip, ticker, days[-1], group,
-                                             raw[ticker][days[0]]["c"], *scales,
-                                             rc1_actions.fingerprint("sip", proof[-2:])))
         if sid in ordinary:
             terms = ordinary[sid]
             previous = raw[ticker][days[0]]["c"]
@@ -187,7 +187,7 @@ def _prices(source, listings, ordinary, before, after, *, pending=None):
             else:
                 dividends.confirm_gross(previous, terms.per_share, *scales)
     digest = rc1_actions.fingerprint("sip", proof)
-    return digest if pending is None else (digest, tuple(notices))
+    return digest if pending is None else (digest, tuple(notices), pending_prices)
 
 
 def _inputs(db, root, previous, day, now):
@@ -252,7 +252,7 @@ def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=M
     listings = _listings(source, *scope)
     pending = _pending(day, listings, scope[3], after[1])
     ordinary = _actions(source, day, listings, before[1], after[1], pending=pending)
-    prices, notices = _prices(source, listings, ordinary, before[0], after[0], pending=pending)
+    prices, notices, pending_prices = _prices(source, listings, ordinary, before[0], after[0], pending=pending)
     proof = rc1_actions.fingerprint("rc1-review-1", [digest, prices, rc1_collect.input_digest(*before).hex(),
                                                     rc1_collect.input_digest(*after).hex()])
     with db.transaction():
@@ -268,7 +268,7 @@ def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=M
         releases, witnesses = rc1_dividend_approvals.releases(root, day, rights, int(stamp.timestamp()))
         review = v3_feed.DistributionReview(reference="pending", session=str(day),
                                             listings=listings, ordinary=ordinary, unresolved=(), pending=notices,
-                                            releases=releases, witnesses=witnesses)
+                                            releases=releases, witnesses=witnesses, pending_prices=pending_prices)
         reference = rc1_daily.review_reference(review, int(stamp.timestamp()), seal, bytes.fromhex(proof)[:8])
         review = review.model_copy(update={"reference": reference})
         v3_feed.reviewed(after[1], day, review)
