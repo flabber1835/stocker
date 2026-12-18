@@ -366,12 +366,16 @@ def _publish(root, path, data):
     publish_bytes(path, data)
 
 
-def run(dsn, root, day, now, *, clock):
+def run(dsn, root, day, now, *, clock, verify_only=False):
     try:
         with psycopg.connect(dsn, autocommit=True) as db:
             with db.transaction():
                 sentinel_checkpoints.lock_offline(db)
-            capture_day(db, root, day, now, clock=clock)
+            if verify_only:
+                _ready(day, now)
+                verify_day(db, root, day)
+            else:
+                capture_day(db, root, day, now, clock=clock)
         return dict(session=str(day), status="captured")
     except PlanningRefused as error:
         return dict(session=str(day), status="blocked", reason=error.reason)

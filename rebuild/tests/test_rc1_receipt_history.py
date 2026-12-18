@@ -1,17 +1,20 @@
 """Published shadow sessions still require their own sealed daily evidence."""
 
+from contextlib import ExitStack
 from datetime import timedelta
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 from uuid import UUID
 
+import psycopg
 import pytest
 
 from deploy import provision, rc1_backup as local, rc1_database as database, rc1_files as files, recovery, shadow_host
 from stocker_batch import execution, rc1_restart
-from stocker_batch import rc1_daily as daily, rc1_repair as repair
+from stocker_batch import rc1_daily as daily, rc1_repair as repair, rc1_schedule as schedule
 from stocker_batch.planning import PlanningRefused
 from test_rc1_backup import REV, meta
 from test_rc1_repair import run
@@ -119,6 +122,122 @@ def installation(monkeypatch):
             yield pg, state, r
 
 
+def test_scheduled_capture_restores_early_backup_before_inventory(installation, monkeypatch, capsys):
+    pg, state, r = installation
+    receipt = daily.receipt_path(r.root, r.day)
+    (r.root / "reviews" / f"{r.day}.json").unlink()
+    earlier = r.now() - timedelta(minutes=43)  # 16:17 in New York
+    original = daily.Receipt.model_validate_json(receipt.read_bytes()).model_copy(update=dict(captured_at=earlier))
+    receipt.write_bytes(original.encode())
+    backup = local.backup(pg, state, REV, r.day)
+    receipt.unlink()
+    env = shadow_host.settings(state / "shadow.env")
+    refresh = Mock(return_value=dict(status="classified", session=str(r.day)))
+    monkeypatch.setattr(schedule.rc1_universe, "refresh_summary", refresh)
+    lookup = Mock(wraps=local.retained_receipts)
+    monkeypatch.setattr(local, "retained_receipts", lookup)
+
+    now = earlier + timedelta(minutes=10)
+    with ExitStack() as busy:
+        schedule.rc1_rehearsal.lock_rehearsal(busy.enter_context(psycopg.connect(r.dsn, autocommit=True)))
+
+        def wait(seconds):
+            nonlocal now
+            busy.close()
+            now += timedelta(seconds=seconds)
+            if now == earlier + timedelta(minutes=15):
+                busy.enter_context(local._exclusive(state))
+
+        def capture():
+            return schedule.run_job(env, schedule.Mode.CAPTURE, clock=lambda: now, wait=wait)
+
+        assert capture() == 0 and receipt.read_bytes() == original.encode()
+    assert now == earlier + timedelta(minutes=20)
+    assert local.backup(pg, state, REV, r.day) == backup
+    assert capture() == 0 and lookup.call_count == 2
+    run_daily = daily.run
+
+    def disappear(*args, **kwargs):
+        receipt.unlink()
+        return run_daily(*args, **kwargs)
+
+    with monkeypatch.context() as loss:
+        loss.setattr(daily, "run", disappear)
+        assert capture() == 1 and not receipt.exists()
+    saved = state / "backups" / f"{r.day}-{backup['sha256']}"
+    (saved / receipt.relative_to(state)).write_bytes(b"damaged")
+    capsys.readouterr()
+    assert capture() == 1 and not receipt.exists()
+    assert json.loads(capsys.readouterr().err)["reason"] == "RC1_REPAIR_BACKUP_INVALID"
+    refresh.assert_not_called()
+    assert counts(r) == (1, 0, 0)
+
+
+@pytest.mark.parametrize("store", [False, True])
+def test_scheduled_capture_rejects_broken_publication_before_lookup(installation, monkeypatch, capsys, store):
+    pg, state, r = installation
+    assert recover(r, True)["replayed"] == 4
+    receipt = daily.receipt_path(r.root, r.day)
+    receipt.unlink()
+    if store:
+        assert not local.backup(pg, state, REV, r.day)["captured"]
+    else:
+        assert not (state / "backups").exists()
+    r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET plan_digest='wrong' WHERE session=%s", (r.day,))
+    env = shadow_host.settings(state / "shadow.env")
+    forbidden = Mock(side_effect=AssertionError("broken publication"))
+    monkeypatch.setattr(schedule.rc1_universe, "refresh_summary", forbidden)
+    monkeypatch.setattr(local, "retained_receipts", forbidden)
+    now = r.now() - timedelta(minutes=30)
+
+    def blocked():
+        capsys.readouterr()
+        assert schedule.run_job(env, schedule.Mode.CAPTURE, clock=lambda: now, wait=forbidden) == 1
+        assert json.loads(capsys.readouterr().err)["reason"] == "RC1_REPAIR_ORIGIN_INVALID"
+        forbidden.assert_not_called()
+        assert not receipt.exists()
+
+    blocked()
+    # A preparation still has to match its predecessor when its own close is absent.
+    r.db.execute("DELETE FROM stocker_rebuild.rc1_publication WHERE session=%s", (r.day,))
+    blocked()
+    r.db.execute("DELETE FROM stocker_rebuild.rc1_publication")
+    blocked()
+
+
+@pytest.mark.parametrize("promoted", [False, True])
+def test_scheduled_capture_rechecks_only_changed_generations_on_retry(installation, monkeypatch, promoted):
+    pg, state, r = installation
+    receipt = daily.receipt_path(r.root, r.day)
+    now = r.now() - timedelta(minutes=30)
+    original = daily.Receipt.model_validate_json(receipt.read_bytes()).model_copy(update=dict(captured_at=now))
+    receipt.unlink()
+    assert not local.backup(pg, state, REV, r.day)["captured"]
+    env = shadow_host.settings(state / "shadow.env")
+    refresh = Mock(side_effect=[dict(status="blocked", reason="RC1_FIGI_BUSY"),
+                                dict(status="classified", session=str(r.day))])
+    monkeypatch.setattr(schedule.rc1_universe, "refresh_summary", refresh)
+    lookup = Mock(wraps=local.retained_receipts)
+    monkeypatch.setattr(local, "retained_receipts", lookup)
+
+    def wait(seconds):
+        nonlocal now
+        if promoted:
+            receipt.write_bytes(original.encode())
+            receipt.chmod(0o600)
+            assert local.backup(pg, state, REV, r.day)["captured"]
+            receipt.unlink()
+        now += timedelta(seconds=seconds)
+
+    assert schedule.run_job(env, schedule.Mode.CAPTURE, clock=lambda: now, wait=wait) == 0
+    if promoted:
+        assert receipt.read_bytes() == original.encode() and lookup.call_count == 2
+        refresh.assert_called_once()
+    else:
+        assert daily.Receipt.model_validate_json(receipt.read_bytes()).captured_at == now
+        assert refresh.call_count == 2 and lookup.call_count == 1
+
+
 def test_repair_before_publication_restores_retained_receipts(installation, monkeypatch):
     pg, state, r = installation
     first = r.days[0]
@@ -139,7 +258,7 @@ def test_repair_before_publication_restores_retained_receipts(installation, monk
     monkeypatch.setattr(execution, "run_simulated_open", forbidden)
     monkeypatch.setattr(repair.rc1_universe, "refresh_summary", forbidden)
     with local._exclusive(state):
-        assert run(r, monkeypatch)["reason"] == "RC1_REPAIR_BACKUP_INVALID"
+        assert run(r, monkeypatch)["reason"] == "RC1_REPAIR_BACKUP_BUSY"
     assert not waiting.exists() and not staged.exists()
     change = "UPDATE stocker_rebuild.rc1_rehearsal SET input_digest=%s WHERE session=%s"
     r.db.execute(change, (bytes(32), first))
@@ -201,7 +320,7 @@ def test_exact_receipt_repair_preserves_next_backup(installation, monkeypatch):
     backup = local.backup(pg, state, REV, r.day)
     receipt.unlink()
     with local._exclusive(state):
-        assert run(r, monkeypatch)["reason"] == "RC1_REPAIR_BACKUP_INVALID"
+        assert run(r, monkeypatch)["reason"] == "RC1_REPAIR_BACKUP_BUSY"
     assert not receipt.exists()
     change = "UPDATE stocker_rebuild.rc1_rehearsal SET input_digest=%s WHERE session=%s"
     r.db.execute(change, (bytes(32), day))
@@ -236,5 +355,7 @@ def test_conflicting_retained_copies_are_not_a_recovery_source(published):
         work.rename(folder / f"{r.day}-{files.seal(work, manifest)}")
         if not seconds:
             assert local.retained_receipts(state, UUID(int=1), r.day, r.day, [day]) == {day: saved.encode()}
+            with pytest.raises(ValueError):
+                local.retained_receipts(state, UUID(int=1), None, r.day, [day])
     with pytest.raises(ValueError):
         local.retained_receipts(state, UUID(int=1), r.day, r.day, [day])
