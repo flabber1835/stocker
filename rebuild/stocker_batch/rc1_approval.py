@@ -116,7 +116,9 @@ def admission(db, account, close, proposal, *, client=None):
     """Only the last verified opening can explain a missing shadow position."""
     rc1_admission.validate(proposal)
     if account.recover_from or account.reduce_only:
-        from . import rc1_account_basis
+        from . import rc1_account_basis, rc1_recovery_prices
+        if client is not None:
+            rc1_recovery_prices.verify(account, proposal, client)
         basis = account.model_copy(update={"recover_from": close}) if account.reduce_only else account
         rc1_account_basis.confirm(db, basis, proposal, client)
         return

@@ -53,8 +53,7 @@ def _publication(dsn, previous, close, opening, paper, shadow, *, account=None):
         yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"]), saved
 
 
-def _observe(client, opening, opened, resize):
-    equity = v3_broker.opening_account(client)
+def _check_clock(client, opening, opened, *, resize):
     clock = paper_orders.MarketClock.model_validate(client.request("/v2/clock"))
     now = paper_morning.utcnow()
     start = opened + timedelta(minutes=1) if resize else opened
@@ -63,6 +62,11 @@ def _observe(client, opening, opened, resize):
             or abs(now - clock.timestamp) > timedelta(minutes=2)
             or clock.next_close != closing_calendar(opening).session_close(opening).to_pydatetime()):
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
+
+
+def _observe(client, opening, opened, resize):
+    equity = v3_broker.opening_account(client)
+    _check_clock(client, opening, opened, resize=resize)
     actual = v3_broker.observe(client, client.account_id, opening, expected=equity)
     if actual.activity or actual.cash != equity.cash:
         raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
