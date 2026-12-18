@@ -13,8 +13,9 @@ import pytest
 
 from stocker_batch import execution, rc1_actions, rc1_daily, rc1_evidence, rc1_integrity, rc1_project, rc1_rehearsal
 from stocker_batch import rc1_dividend_resolution as resolution, v3_feed, v3_pending, v3_posting
+from stocker_batch import rc1_pending_prices
 from stocker_batch.alpaca_data import action_window
-from stocker_batch.planning import PlanningRefused, decimal_text
+from stocker_batch.planning import PlanningRefused, closing_calendar, decimal_text
 from test_rc1_rehearsal_actions import rehearsal as rehearsal, restart
 from test_v3_feed import CASH, DAY, ID, feed, listing
 from test_adr_notices import archive, notice as component
@@ -26,6 +27,14 @@ def _seal(review, receipt=bytes(32)):
     return review.model_copy(update={"reference": ref})
 
 
+def _prices(day):
+    previous = closing_calendar(day).previous_session(day).date()
+    raw = rc1_pending_prices.Bar(o=400, h=400, l=400, c=400, v=1000000)
+    adjusted = rc1_pending_prices.Bar(**dict.fromkeys("ohlc", D("399.653000")), v=1000000)
+    return (rc1_pending_prices.Observation(session=str(previous), raw=raw, adjusted=adjusted),
+            rc1_pending_prices.Observation(session=str(day), raw=raw, adjusted=raw))
+
+
 def _group(day=DAY, sid="stock", item=None):
     item = item or listing(cusip="123456782")
     rows = [dict(CASH, foreign=True, cusip=item.cusip, symbol=item.ticker, ex_date=str(day),
@@ -33,12 +42,15 @@ def _group(day=DAY, sid="stock", item=None):
                  payable_date=str(day + timedelta(days=10))) for i, rate in [(7, "0.057"), (8, "0.29")]]
     sources = tuple(v3_pending.Source(provider_id=r["id"], payable=r["payable_date"], rate=r["rate"],
                                       fingerprint=rc1_actions.fingerprint("cash_dividends", r)) for r in rows)
+    proof = [[item.ticker, str(p.session), p.raw.model_dump(), p.adjusted.model_dump()] for p in _prices(day)]
     notice = v3_pending.Notice(security_id=sid, ex=day, asset_id=item.asset_id, cusip=item.cusip,
-                                sources=sources, prices="a" * 64, confirmed_price=True)
+                                sources=sources, prices=rc1_actions.fingerprint("sip", proof), confirmed_price=True)
     return item, rows, notice
 
 
 def _review(day, listings, **extra):
+    if extra.get("pending"):
+        extra["pending_prices"] = {n.security_id: _prices(day) for n in extra["pending"]}
     return v3_feed.DistributionReview(session=str(day), reference="review", listings=listings,
                                       unresolved=(), ordinary={}, **extra)
 
@@ -147,6 +159,9 @@ def test_pending_survives_interruption_rejects_tampering_and_never_credits_simul
     assert r.plan["shadow_book"]["pending"] == [dict(notice=notice.model_dump(mode="json"), shares=shadow)]
     checked = restart(r)
     assert checked["status"] == "ready" and r.cash() == 0, checked
+    with monkeypatch.context() as completed:
+        completed.setattr(rc1_daily, "verify_day", Mock(side_effect=AssertionError("prior receipt retired")))
+        rc1_daily.reviewed_day(r.db, r.root, r.day, review)
     events, evidence = r.db.execute("SELECT events, evidence FROM stocker_sim.opening_actions WHERE session=%s",
                                     (r.day,)).fetchone()
     assert events == [notice.model_dump(mode="json")] and evidence["terms"] == []
@@ -178,7 +193,11 @@ def test_pending_survives_interruption_rejects_tampering_and_never_credits_simul
                 rc1_integrity.verify_current(r.db)
     r.next()
     release = _release(notice)
-    _capture(r, releases=(release,), witnesses=_docs(notice))
+    released = _capture(r, releases=(release,), witnesses=_docs(notice))
+    seal = rc1_daily.automatic_digest(released.reference)
+    early = rc1_daily.review_reference(released, int(r.now().timestamp()) - 1, seal, bytes(8))
+    with pytest.raises(PlanningRefused):
+        rc1_daily.reviewed_day(r.db, r.root, r.day, released.model_copy(update={"reference": early}))
     assert r.run()["reason"] == "RC1_ACTION_MISMATCH"
     assert not r.db.execute("SELECT 1 FROM stocker_sim.opening_actions WHERE session=%s", (r.day,)).fetchone()
     directory = r.root / "dividend-evidence"

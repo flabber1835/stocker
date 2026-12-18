@@ -158,13 +158,46 @@ def verify_day(db, root: Path, day: date, *, expected=None, now=None) -> tuple[r
 
 
 def reviewed_day(db, root, day, review):
+    review.require_automatic()
     seal = automatic_digest(review.reference)
     if seal is None:
         return verify_day(db, root, day)
-    frozen, digest = verified_receipt(db, root, day)
+    cutoff = None
+    if review.pending or review.releases:
+        stamp = datetime.fromtimestamp(int(review.reference.split(":")[1]), timezone.utc)
+        _ready(day, stamp)
+        # The automatic reference retains whole seconds only.
+        cutoff = stamp.replace(microsecond=999999)
+    frozen, digest = verified_receipt(db, root, day, now=cutoff)
     if digest != seal:
         raise _invalid()
+    if review.pending:
+        _pending_prices(db, root, day, review, frozen, cutoff)
     return frozen
+
+
+def _pending_prices(db, root, day, review, frozen, cutoff):
+    from . import rc1_pending_prices, v3_posting
+
+    if review.session != day:
+        raise _invalid()
+    # Completed reviews can outlive the preceding session's retained receipt.
+    completed = db.execute("""
+        SELECT r.review, a.evidence->'pending_review'->>'directory', r.input_digest
+        FROM stocker_rebuild.rc1_publication p
+        JOIN stocker_rebuild.rc1_rehearsal r USING (session, account)
+        JOIN stocker_sim.opening_actions a ON (a.session, a.plan_request_id) = (r.session, r.request_id)
+        WHERE p.session=%s
+    """, (day,)).fetchone()
+    if completed:
+        pin, directory, inputs = completed
+        if pin != v3_posting.pending_pin(directory, review) or inputs != rc1_collect.input_digest(*frozen):
+            raise _invalid()
+        return
+    previous = closing_calendar(day).previous_session(day).date()
+    before = verify_day(db, root, previous, expected=publication_pins(db).get(previous), now=cutoff)
+    catalogs = (rc1_collect.inventory(db, d)[0] for d in (previous, day))
+    rc1_pending_prices.verify(review, before, frozen, *catalogs)
 
 
 def verified_receipt(db, root, day, *, expected=None, now=None):
