@@ -3,13 +3,16 @@
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
-from .planning import decimal_text
+from pydantic import TypeAdapter
+
+from .planning import Positive, decimal_text
 from .rc1_targets import Account
 from .v3_allocation import BILL
 
 ZERO = Decimal(0)
 CENT = Decimal(".01")
 VIEWS = ("intended", "permitted", "achieved")
+_AMOUNT = TypeAdapter(Positive)
 
 
 class Incomplete(ValueError):
@@ -31,6 +34,12 @@ class Opening:
     def previous_cash(self):
         review = self.proposal.get("account", {}).get("cash_review")
         return Decimal(review["previous_cash"]) if review else self.account.cash
+
+    @property
+    def reference_reset(self):
+        # A reversal can cancel an unfilled resize without moving actual shares.
+        basis = self.proposal.get("basis")
+        return self.resize or (basis is not None and Decimal(basis["exposure"]) != Decimal(self.proposal["exposure"]))
 
 
 @dataclass(frozen=True)
@@ -85,7 +94,7 @@ def _carry(opening, previous):
                 break
             qty = old.balances.get(name, ZERO) - previous.intended.get(name, ZERO)
             gap += qty * (opening.prices[name] - old.prices[name])
-    if opening.resize:
+    if opening.reference_reset:
         return account.balances, account.balances, gap
     return previous.intended, previous.permitted, gap
 
@@ -106,6 +115,23 @@ def measure(opening: Opening, previous: Basis | None):
         return _measure(opening, previous)
 
 
+def _deferred(opening, original):
+    """Restore only original, unexecutable dollar terms for the intended view."""
+    account = opening.account
+    result = {}
+    for leg in opening.proposal.get("deferred_buys", []):
+        name = leg["symbol"]
+        if (not opening.proposal["account"].get("reduce_only") or name in result or name in original
+                or name not in account.assets or leg["asset_id"] != str(account.assets[name])
+                or leg["starting_shares"] != _text(account.balances.get(name, ZERO)) or "shares" in leg):
+            raise Incomplete("DEFERRED_IDENTITY_MISMATCH")
+        if not leg.get("notional"):
+            raise Incomplete("DEFERRED_BUDGET_UNKNOWN")
+        _AMOUNT.validate_python(leg["notional"])
+        result[name] = leg
+    return result
+
+
 def _measure(opening, previous):
     account, prices, proposal = opening.account, opening.prices, opening.proposal
     allowed = opening.permitted
@@ -116,6 +142,8 @@ def _measure(opening, previous):
     if excluded.keys() - withheld.keys() - intended.keys():
         raise Incomplete("OMISSION_BASIS_UNKNOWN")
     original = {leg["symbol"]: leg for leg in proposal["legs"]} | withheld
+    deferred = _deferred(opening, original)
+    original.update(deferred)
     # A verified never-held omission expires at its ordinary exit.
     retired = policy.get("previous", {}).keys() - excluded.keys() - original.keys()
     intended = _reference(opening, intended, original, retired)
@@ -126,7 +154,7 @@ def _measure(opening, previous):
     initial = account.cash + _value(account.balances, prices)
     holdings = [_value(q, prices) for q in views]
     budgets = [initial, initial]
-    if previous and not opening.resize:
+    if previous and not opening.reference_reset:
         posted = account.cash - opening.previous_cash
         budgets = [cash + posted + _value(units, prices) for cash, units in zip(
             previous.reference_cash, (previous.intended, previous.permitted), strict=True)]
@@ -147,6 +175,8 @@ def _measure(opening, previous):
         reason = None
         if name in excluded:
             reason = "issuer exclusion"
+        elif name in deferred:
+            reason = "reduction only"
         elif name in original and name not in allowed:
             reason = "sales incomplete"
         elif name in allowed and allowed[name].get("notional") != original[name].get("notional"):

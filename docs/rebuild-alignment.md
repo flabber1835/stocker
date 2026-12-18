@@ -20,7 +20,9 @@ Use inclusive exchange dates in YYYY-MM-DD format. Read both journals in
 separate repeatable read, read-only transactions. For each session require
 the dedicated account, exact reviewed approval and prior closing publication,
 same shadow account and BIL identity, matching request, digest and opening
-date. Use the raw opening marks frozen with that approval for a resize.
+date. Use the opening marks frozen with that approval for a resize.
+The supervised operator supplies those marks. The report verifies their
+recorded scope and digest and cannot verify their source or capture time.
 Otherwise require the matching dated offline rehearsal. Never mix quotes
 across sessions or use today's marks for missing history. Report a digest
 of the comparison inputs. Never print native account or order identifiers.
@@ -83,3 +85,33 @@ wealth as unknown in those cases. A closed position gap need not recover a
 past loss. No alternative planner, backtest or performance claim is implied.
 Incomplete coverage returns a nonzero status independently of the measured
 size of any economic difference.
+
+## Supervised recovery and reductions
+
+An opening with `recover_from` must reprove its saved predecessor using the
+dedicated journal in this snapshot. Require the recorded resize decision.
+The strategy's prior exposure alone cannot tell whether a missed transition
+actually ran. Price every required name at the approved opening marks. A
+position beyond the current panel must be in the proven opening balances
+and have a matching full exit for its exact shares and asset. Reject missing
+or unrelated marks. An interval skipped before recovery leaves the wealth
+gap unknown even when the requested range begins on the recovery day.
+A skipped opening cannot start or close a measured gap.
+
+For consecutive verified openings, value the previous difference in
+shares up to the new opening before resetting the comparison. Reset
+reference shares and cash on a recorded resize or a change from the last
+approved exposure. A reversal after a verified zero fill can leave actual
+positions untouched while the comparison must retire the prior allocation.
+Preserve any measured wealth difference through this change.
+
+Recheck the immediately preceding verified opening against the signed
+account basis for a supervised reduction, even if the range starts on
+that reduction. Restore the original deferred dollar amounts to the
+intended view. They remain absent from the permitted view. Require
+the exact symbol, asset and starting shares for each such amount. A deferred
+buy without a known budget makes intent unmeasurable. Do not derive one
+from remaining cash. For an ordinary reduction with no frozen quotes the
+matching rehearsal still supplies all marks. Label the reduction or
+recovery date on each summary row once its opening evidence is verified,
+including when missing marks or a missing budget prevent valuation.
