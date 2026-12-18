@@ -112,6 +112,17 @@ def _journal(db, account_id):
     return bound
 
 
+def verified_parent(db, account, close):
+    """Select the ordinary continuation's parent under the PAPER account lock."""
+    if account.recover_from or account.reduce_only:
+        return None  # These proposals reprove the full sequence in rc1_catchup.
+    row = db.execute(f"""
+        SELECT approval_id FROM {coord.APPROVALS}
+        WHERE account_id=%s AND target_session=%s AND rc1_verified_at IS NOT NULL
+    """, (account.account, close)).fetchone()
+    return load(db, account.account, close, row[0]) if row else None
+
+
 def admission(db, account, close, proposal, *, client=None):
     """Only the last verified opening can explain a missing shadow position."""
     rc1_admission.validate(proposal)
@@ -162,7 +173,7 @@ def admission(db, account, close, proposal, *, client=None):
 def approve(db, client, planning_dsn, close: date, account, digest: str, *, before_save=None):
     """Caller holds the account lock. Journal and coordinator share one transaction."""
     _journal(db, client.account_id)
-    reviewed = check.review(planning_dsn, close, account, client, digest)
+    reviewed = check.review(planning_dsn, close, account, client, digest, verified_parent(db, account, close))
     selected = rc1_preview.supervised(reviewed, close)
     saved, day = selected.saved, account.session
     key = saved["request_id"]

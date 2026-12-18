@@ -87,7 +87,8 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
         close = date.fromisoformat(selected.saved["reviewed_close"])
         progress = _progress(db, client, account, selected, key)
         check.verify_assets(client, account, selected.saved["proposal"], progress)
-        if check._read(planning_dsn, close, account)["request_id"] != digest:
+        parent = rc1_approval.verified_parent(db, account, close)
+        if check._read(planning_dsn, close, account, parent)["request_id"] != digest:
             raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
         _progress(db, client, account, selected, key)

@@ -10,6 +10,15 @@ calendar dates. Compare a restarted batch with its original starting
 inventory, then prove its executed prefix separately. The first supervised
 baseline remains explicit and has no earlier verified inventory to import.
 
+For each ordinary continuation, match the verified PAPER opening's
+reviewed close, source request and plan digest to the preceding exchange
+close in the same planning snapshot as the current decision. Require the
+same shadow account across those publications. Use the automatic opening's
+parent check at supervised approval and again before dispatch, including
+after an interruption. Matching cash and shares cannot link two different
+strategy histories. Keep the separate full history checks for recovery and
+reductions. A lookup of an existing order remains independent of planning.
+
 The explicit account input may select `recover_from` as the date of the
 last verified PAPER opening. Read the bound, dedicated journal without
 writing during preview. Reconstruct the same basis on the locked journal
