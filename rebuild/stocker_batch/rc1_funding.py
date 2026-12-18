@@ -20,6 +20,24 @@ def funded_legs(selected, legs, receipts, *, opening=False):
     sales, buys = selected.plan.exits, selected.plan.buys
     if "funding" not in proposal or not opening and buys.keys().isdisjoint(receipts):
         return legs
+    result = _allocation(selected, legs, receipts)
+    if any(Decimal(result[name]["notional"]) <= 0 for name in buys):
+        raise PaperReadBlocked("INSUFFICIENT_CASH")
+    return result
+
+
+def reviewed_caps(selected, legs, receipts, review):
+    """Only verified wholly unattempted purchases may have a historical zero cap."""
+    buys = selected.plan.buys.keys()
+    if (review and buys.isdisjoint(receipts) and set(review["unattempted"].values()) == buys
+            and not review.get("unsent") and not review.get("terminal")):
+        return _allocation(selected, legs, receipts)
+    return funded_legs(selected, legs, receipts, opening=True)
+
+
+def _allocation(selected, legs, receipts):
+    proposal = selected.saved["proposal"]
+    sales, buys = selected.plan.exits, selected.plan.buys
     _require(proposal["funding"] == POLICY and sales and buys)
     with localcontext() as ctx:
         ctx.prec = 64
@@ -41,8 +59,7 @@ def funded_legs(selected, legs, receipts, *, opening=False):
             cents = maximum * 100
             _require(cents == int(cents))
             amount = (cents * available // total) / 100
-            if amount <= 0:
-                raise PaperReadBlocked("INSUFFICIENT_CASH")
+            _require(amount >= 0)
             terms = dict(approved_notional=decimal_text(maximum), notional=decimal_text(amount),
                          cash_before=decimal_text(cash))
             if symbol in receipts:

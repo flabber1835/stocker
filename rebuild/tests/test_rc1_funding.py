@@ -102,6 +102,32 @@ def test_unexplained_cash_or_exact_approval_never_resizes(monkeypatch, journal, 
     assert len(broker.accepted) == 1 and not broker.held
 
 
+def test_zero_cent_cap_survives_review_but_cannot_authorize_the_blocked_batch():
+    from stocker_batch import rc1_account_basis
+
+    a = account(cash="0")
+    legs = rc1_targets._size(projection(".55"), a)
+    details = {leg["symbol"]: leg for leg in legs}
+    details["N"]["notional"] = "0.01"
+    proposal = dict(legs=legs, funding=rc1_funding.POLICY, account=a.model_dump(mode="json"), session=str(a.session))
+    plan = rc1_preview._compile(proposal, bind_account=False)
+    sale = dict(status="reconciled", broker_status="filled", security_id="A", asset_id=str(a.assets["A"]),
+                filled_shares=details["A"]["shares"], remaining_shares=details["A"]["retain"], fill_price="20")
+    all_buys = dict(unattempted={"one": "N", "two": "BIL"})
+    with pytest.raises(PaperReadBlocked, match="INSUFFICIENT_CASH"):
+        rc1_funding.funded_legs(plan, details, {"A": sale}, opening=True)
+    result = rc1_funding.reviewed_caps(plan, details, {"A": sale}, all_buys)
+    caps = rc1_account_basis._unfinished(proposal, all_buys, result)
+    assert caps["N"] == "0" and 0 < D(caps["BIL"]) < D(details["BIL"]["notional"])
+    for invalid in (None, dict(unattempted={"one": "N"}), all_buys | dict(unsent={"security_id": "N"}),
+                    all_buys | dict(terminal={"security_id": "BIL"})):
+        with pytest.raises(PaperReadBlocked):
+            rc1_funding.reviewed_caps(plan, details, {"A": sale}, invalid)
+    for bad in ({"A": sale, "BIL": result["BIL"]}, {"A": sale | {"status": "unknown"}}):
+        with pytest.raises(PaperReadBlocked):
+            rc1_funding.reviewed_caps(plan, details, bad, all_buys)
+
+
 def test_mixed_batch_whole_cent_floors_and_insufficient_funds():
     a = account(cash="0")
     legs = rc1_targets._size(projection(".55"), a)

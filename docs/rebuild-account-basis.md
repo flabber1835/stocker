@@ -12,7 +12,13 @@ attempt without verification, an open order, intervening activity,
 correction or ownership ambiguity blocks recovery. Carry any still-held
 full exits from a prior interrupted repair by exact identity. Apply
 posted-sales funding caps to downstream unattempted buys when all sales
-completed. Preserve a proven zero-execution reversal without resizing.
+completed. If one cent-rounded purchase was zero, the original batch
+could not begin. The historical computation may retain an explicit zero
+cap only when every purchase was proven unattempted and no buy intent
+exists. This lets a superseded purchase expire. A continuing ordinary
+entry with no spendable budget still blocks. Leave that opening's
+alignment unknown and never dispatch a zero or partially funded batch
+containing a zero. Preserve a proven zero-execution reversal without resizing.
 The ordinary opening still verifies the exact latest
 plan, current clock, current account and absence of unexplained activity.
 Use the original receipt chain to corroborate the baseline day's activity
