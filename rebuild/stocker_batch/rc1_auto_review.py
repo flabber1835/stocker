@@ -8,6 +8,7 @@ from uuid import UUID
 
 from . import figi, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_evidence
 from . import rc1_dividend_approvals
+from . import rc1_event_parser
 from .wealth_v3 import Book
 from . import rc1_formation_dividends as dividends
 from . import rc1_pending_prices, rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed
@@ -108,19 +109,22 @@ def _scoped(capture, names):
 
 
 def _pending(day, listings, catalog, sealed):
-    """Keep the entire ex-date group for each independently identified depositary receipt."""
-    eligible = {}
-    for sid, item in listings.items():
-        decision = catalog.entries[item.asset_id].decision
-        if (sid != BILL and decision.status == "eligible" and decision.broad == "Depositary Receipt"
-                and decision.kind in {"ADR", "GDR", "NY Reg Shrs"}):
-            eligible[item.ticker] = sid
+    """Classify complete groups. The independent provider comparison still covers every row."""
+    if catalog.session != day:
+        raise _required()
+    by_symbol = {item.ticker: sid for sid, item in listings.items() if sid != BILL}
     groups = {}
     for row in sealed.groups.get("cash_dividends", ()):
-        sid = eligible.get(row.get("symbol"))
+        sid = by_symbol.get(row.get("symbol"))
         if sid is not None and row.get("ex_date") == str(day):
-            groups.setdefault(sid, []).append(row)
-    return groups
+            groups.setdefault(sid, []).append(("cash_dividends", row, True))
+    pending = {}
+    for sid, records in groups.items():
+        item = listings[sid]
+        group = rc1_event_parser.parse(sid, day, item, records)
+        if group.pending(catalog.entries[item.asset_id].decision):
+            pending[sid] = group.rows
+    return pending
 
 
 def _actions(source, day, listings, prior, sealed, *, pending=None):
