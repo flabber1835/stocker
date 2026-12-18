@@ -125,6 +125,9 @@ def main(argv=None):
         require(pin == args.argument)
         mandate = _policy(args.state, args.revision, pin, shadow)
         missed = opening_watch.check(args.state, mandate, paper_morning.utcnow())
+        if isinstance(missed, opening_watch.RestartRequired):
+            print(f"RC1 sales verified for {missed.verified}. Supervised restart required.", file=sys.stderr)
+            return 1
         if missed:
             print(f"RC1 opening needs review for {missed}", file=sys.stderr)
             return 1

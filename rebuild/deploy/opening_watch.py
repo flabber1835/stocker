@@ -1,5 +1,8 @@
 """Read local evidence for every due opening in the currently pinned range."""
 
+from dataclasses import dataclass
+from datetime import date
+
 import psycopg
 
 from deploy import rc1_paper_state
@@ -19,7 +22,12 @@ def due(mandate, now):
             if now >= calendar.session_open(day).to_pydatetime() + paper_orders.OPENING_WINDOW]
 
 
-def missing(db, mandate, days):
+@dataclass(frozen=True)
+class RestartRequired:
+    verified: date
+
+
+def missing(db, mandate, days) -> date | RestartRequired | None:
     rows = dict(db.execute(f"""
         SELECT target_session, approval_id FROM {paper_coordination.APPROVALS}
         WHERE account_id=%s AND target_session BETWEEN %s AND %s
@@ -32,6 +40,8 @@ def missing(db, mandate, days):
         account = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
         require(account.session == day and account.assets["BIL"] == mandate.bill)
         rc1_paper_state._opening(db, account, selected, rows[day], True, None)
+        if day == days[-1] and account.reduce_only:
+            return RestartRequired(day)
     return None
 
 

@@ -9,7 +9,7 @@ import sys
 
 import psycopg
 
-from . import execution as journal, rc1_approval
+from . import execution as journal, paper_coordination, rc1_approval
 from .paper_orders import valid_paper_symbol
 from .planning import decimal_text
 
@@ -26,10 +26,10 @@ def _amount(value):
 def _read(db, day):
     db.read_only = True
     db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-    initialized, bound = db.execute(f"""
-        SELECT {journal.PAPER_INITIALIZED_SQL}, EXISTS(SELECT 1 FROM {journal.PAPER_ACCOUNT})
+    initialized, simulation, bound = db.execute(f"""
+        SELECT {journal.PAPER_INITIALIZED_SQL}, {journal.SIMULATOR_SQL}, EXISTS(SELECT 1 FROM {journal.PAPER_ACCOUNT})
     """).fetchone()
-    if not initialized:
+    if not initialized or simulation or not paper_coordination.dedicated(db):
         raise ValueError("Wrong journal")
     rows = db.execute(f"""
         SELECT security_id, result->>'target_session',

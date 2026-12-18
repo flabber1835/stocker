@@ -1,5 +1,7 @@
 from dataclasses import replace
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -43,3 +45,21 @@ def test_monitor_requires_approval_verification_and_quiet_receipt(journal, monke
     journal.execute(f"DELETE FROM {execution.PREFLIGHT}")
     with pytest.raises(ValueError):
         opening_watch.missing(journal, policy, [OPEN])
+
+
+def test_latest_verified_ordinary_opening_clears_restart_notice(monkeypatch):
+    following = date(2026, 12, 10)
+    policy = rc1_auto_open.Mandate(UUID(int=1), UUID(int=2), UUID(int=3), OPEN, following)
+    db = Mock()
+    db.execute.return_value = [(OPEN, "sales"), (following, "ordinary")]
+    def load(db, owner, day, key):
+        account = SimpleNamespace(session=day, assets={"BIL": policy.bill}, reduce_only=key == "sales")
+        return SimpleNamespace(saved={"proposal": {"account": account}})
+
+    monkeypatch.setattr(opening_watch.rc1_approval, "load", load)
+    monkeypatch.setattr(opening_watch.rc1_targets.Account, "model_validate", staticmethod(lambda a: a))
+    verify = Mock()
+    monkeypatch.setattr(opening_watch.rc1_paper_state, "_opening", verify)
+    assert opening_watch.missing(db, policy, [OPEN]) == opening_watch.RestartRequired(OPEN)
+    assert opening_watch.missing(db, policy, [OPEN, following]) is None
+    assert [c.args[3] for c in verify.call_args_list] == ["sales", "sales", "ordinary"]

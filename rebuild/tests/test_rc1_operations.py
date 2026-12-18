@@ -15,6 +15,14 @@ def test_unknown_survives_session_change_and_no_sensitive_keys(disposable_databa
         execution.initialize(db)
         assert not rc1_operations.render(dsn, day)[1]
         paper_coordination.initialize(db)
+        page, ok = rc1_operations.render(dsn, day)
+        assert not ok and "Journal unavailable" in page
+        with db.transaction():
+            assert paper_coordination.reserve_rc1(db)
+        db.execute("CREATE SCHEMA stocker_sim")
+        page, ok = rc1_operations.render(dsn, day)
+        assert not ok and "Journal unavailable" in page
+        db.execute("DROP SCHEMA stocker_sim")
         empty, ok = rc1_operations.render(dsn, day)
         assert ok and "No matching order records" in empty and "Absent" in empty
         account = UUID(int=123)

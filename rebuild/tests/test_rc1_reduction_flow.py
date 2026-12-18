@@ -8,7 +8,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from deploy import rc1_paper_state
+from deploy import opening_watch, rc1_paper_state
 from stocker_batch import execution, paper_coordination as coord, paper_orders, postgres
 from stocker_batch import rc1_admission, rc1_approval, rc1_auto_open, rc1_paper_check, rc1_paper_inputs
 from stocker_batch import rc1_resolution, rc1_supervised, rc1_targets
@@ -127,6 +127,9 @@ def test_current_defensive_exit_without_bill_marks_survives_restart(sealed, disp
         assert rc1_resolution.closing(db, selected, key) == (ledger.cash, {})
         assert db.execute(f"SELECT count(*) FROM {coord.CLAIMS}").fetchone() == (20,)
         rc1_paper_state.verify(db, client.account_id, r.db)
+        period = rc1_auto_open.Mandate(client.account_id, r.account, assets["BIL"], day, opening)
+        notice = opening_watch.missing(db, period, [day, opening])
+        assert notice is not None and notice == opening_watch.RestartRequired(opening)
     following = cal.next_session(opening).date()
     policy = rc1_auto_open.Mandate(client.account_id, r.account, assets["BIL"], following, following)
     broker(monkeypatch, following, assets)

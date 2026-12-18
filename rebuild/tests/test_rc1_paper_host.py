@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 
-from deploy import paper_host as host, provision, shadow_host
+from deploy import opening_watch, paper_host as host, provision, shadow_host
 from stocker_batch import paper_morning, paper_orders
 from test_rc1_auto_open import NOW, TODAY
 from test_shadow_host import SHA, bundle, command
@@ -74,7 +74,7 @@ def create_bindings(state, fault=None):
         path.chmod(0o600)
 
 
-def test_separate_staging_private_journal_and_revocation(tmp_path, monkeypatch):
+def test_separate_staging_private_journal_and_revocation(tmp_path, monkeypatch, capsys):
     binaries = Path(os.environ.get("STOCKER_TEST_PG_BIN", "/usr/lib/postgresql/16/bin"))
     if not (binaries / "initdb").exists():
         pytest.skip("Local PostgreSQL 16 binaries unavailable")
@@ -112,6 +112,10 @@ def test_separate_staging_private_journal_and_revocation(tmp_path, monkeypatch):
             monitor.setattr(host, "run", Mock(side_effect=AssertionError))
             monitor.setattr(paper_morning, "utcnow", lambda: NOW + timedelta(days=3))
             assert host.main(["watch", SHA, str(state), pin]) == 1
+            assert "opening needs review" in capsys.readouterr().err
+            monitor.setattr(opening_watch, "check", lambda *_: opening_watch.RestartRequired(TODAY))
+            assert host.main(["watch", SHA, str(state), pin]) == 1
+            assert capsys.readouterr().err == f"RC1 sales verified for {TODAY}. Supervised restart required.\n"
         create_bindings(state)
 
         def guarded(db, client, planning, mandate, authorize, build):
