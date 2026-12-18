@@ -8,10 +8,11 @@ from typing import NamedTuple
 from uuid import UUID
 
 from . import execution, postgres, rc1_collect, v3_batch, v3_cycle, v3_feed, v3_posting
-from .planning import Contract, PlanningRefused, Session, closing_calendar
+from .planning import Contract, PlanningRefused, Session, closing_calendar, decimal_text
 from .v3_actions import CashDeal, Dividend, Split
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
+from .wealth_v3 import Book
 
 
 def _invalid():
@@ -122,12 +123,35 @@ class _Claims:
     """Rebuild entitlements independently of the mutable simulator claim rows."""
 
     def __init__(self, db):
+        self.db = db
         self.registered = dict(db.execute("SELECT action_id, plan_request_id FROM stocker_sim.action_ids"))
         self.expected: dict[UUID, _Claim] = {}
         self.paid: set[str] = set()
         self.listings = {}
 
-    def opening(self, day, key, evidence, events, positions, *, scheduled):
+    def _pending(self, review, key, evidence, positions, pin):
+        """Check the original review against independent pre-opening fills and approved rights."""
+        record = evidence.get("pending_review")
+        if (not isinstance(record, dict) or record.keys() != {"directory", "positions"}
+                or pin != v3_posting.pending_pin(record["directory"], review)
+                or any(evidence.get(k) for k in ("postings", "movements", "reviews", "renames", "split_changes"))):
+            raise _invalid()
+        expected = {}
+        for notice in review.pending:
+            sid = notice.security_id
+            expected[sid] = decimal_text(positions.get(sid, Decimal(0)))
+            for source in notice.sources:
+                if self.registered.pop(source.provider_id, None) != key:
+                    raise _invalid()
+        if record["positions"] != expected:
+            raise _invalid()
+        if review.releases:
+            plan = v3_cycle.approved(self.db, review.session, key, evidence["digest"])
+            if plan["action_account"] != evidence["account"]:
+                raise _invalid()
+            v3_posting.check_releases(review, Book.model_validate(plan["shadow_book"]))
+
+    def opening(self, day, key, evidence, events, positions, *, scheduled, pin=None):
         for rename in evidence.get("renames", []):
             if self.registered.pop(UUID(rename["provider_id"]), None) != key:
                 raise _invalid()
@@ -135,14 +159,23 @@ class _Claims:
         # Stock events omit BIL and carry no payable date. Recheck the
         # independent review even if a claim agrees with a damaged term.
         grouped = set()
+        extra = ()
         if scheduled or "distributions" in evidence:
             try:
                 review = v3_feed.DistributionReview.model_validate(
                     {**evidence["distributions"], "listings": evidence["listings"]})
                 review.compare(day, terms)
                 grouped = {sid for sid, value in review.ordinary.items() if isinstance(value, tuple)}
+                extra = review.pending + review.releases
+                if extra:
+                    if not scheduled:
+                        raise _invalid()
+                    self._pending(review, key, evidence, positions, pin)
             except (KeyError, TypeError, ValueError):
                 raise _invalid() from None
+        # A tagged pin on the separate rehearsal survives erasure of the entire release row.
+        if not extra and ("pending_review" in evidence or pin is not None and len(pin) != 32):
+            raise _invalid()
         # Deal and split validation only need a representative per source.
         # Keep every reviewed dividend for the individual entitlements below.
         sources = {}
@@ -156,8 +189,8 @@ class _Claims:
             elif sid in sources:
                 raise _invalid()
             sources.setdefault(sid, term)
-        if (events != evidence["events"]
-                or events != [t.event.model_dump(mode="json") for t in terms if t.event.security_id != BILL]):
+        expected = [t.event for t in terms if t.event.security_id != BILL]
+        if events != evidence["events"] or events != [e.model_dump(mode="json") for e in (*expected, *extra)]:
             raise _invalid()
         _reviewed_deals(day, evidence, sources, positions)
         _reviewed_splits(day, evidence, sources, self.listings)
@@ -354,7 +387,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
 
     openings = db.execute(f"""
         SELECT a.session, a.plan_request_id, p.plan_digest, a.evidence, f.result, a.events,
-               r.plan_digest, p.account
+               r.plan_digest, p.account, r.review
         FROM stocker_sim.opening_actions a
         FULL JOIN stocker_rebuild.rc1_rehearsal r ON (a.plan_request_id,a.session)=(r.request_id,r.session)
         LEFT JOIN stocker_rebuild.rc1_publication p ON p.request_id=a.plan_request_id
@@ -366,7 +399,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
     pending = False
     with localcontext() as ctx:
         ctx.prec = 64
-        for day, key, digest, evidence, frozen, events, rehearsed, owner in openings:
+        for day, key, digest, evidence, frozen, events, rehearsed, owner, pin in openings:
             # Direct RC1 projections can use a manually prepared opening. Recovery
             # requires the stronger scheduled rehearsal record for every opening.
             if (owner != account or not evidence or evidence["account"] != str(account)
@@ -378,7 +411,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
                     raise _invalid()
                 # A staged successor can have postings and fills after the published mark.
                 equity = _mark(db, last, head, bill, cash, positions)
-            required = claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None)
+            required = claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None, pin=pin)
             cash = _settled(evidence, day, account, positions, cash, claims, required)
             for order, receipt in _orders(db, day, key, digest, frozen, pending):
                 observed += 1
