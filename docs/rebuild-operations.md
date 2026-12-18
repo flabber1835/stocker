@@ -26,3 +26,11 @@ This is a point-in-time database read. Absence of intents, terminal
 receipts or an account binding says nothing about activity outside the
 journal. This view cannot establish account reconciliation, timer health
 or permission to trade. A refused journal must produce a blocked page.
+
+Require a dedicated RC1 journal and reject a database containing the
+simulator schema, including an empty one. A reserved, unused journal can
+report an empty snapshot. The opening monitor verifies every due receipt
+in its authorized range. When the latest verified opening in that range
+was for sales only, report a supervised restart separately and alert the
+operator. Keep the verified sales intact. A later verified ordinary
+opening in the range clears that warning. Neither report authorizes a trade.
