@@ -77,6 +77,9 @@ def initialize(connection) -> None:
         )
     """)
     connection.execute(f"""
+        CREATE INDEX IF NOT EXISTS open_preflight_plan ON {PREFLIGHT} (plan_request_id)
+    """)
+    connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {PAPER_ACCOUNT} (
             singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
             account_id uuid NOT NULL

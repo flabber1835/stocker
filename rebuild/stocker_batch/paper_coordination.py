@@ -86,6 +86,9 @@ def initialize(connection) -> None:
             owner uuid NOT NULL
         )
     """)
+    connection.execute(f"""
+        CREATE INDEX IF NOT EXISTS paper_submission_claims_approval ON {CLAIMS} (approval_id)
+    """)
 
 
 def connect(dsn: str):
