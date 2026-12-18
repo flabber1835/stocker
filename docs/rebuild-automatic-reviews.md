@@ -1,5 +1,9 @@
 # Automatic RC1 distribution reviews
 
+For verified depositary listings the [pending rules](rebuild-auto-pending.md)
+extend this review to complete ordinary cash groups whose value is
+unresolved. They do not grant spendable funds or settle an account claim.
+
 The independent reviewer can supply the ordinary dated review for the
 [completed-session rehearsal](rebuild-trading-day.md#completed-session-rehearsal).
 It runs only on the New York session date, after the SIP delay and after the
