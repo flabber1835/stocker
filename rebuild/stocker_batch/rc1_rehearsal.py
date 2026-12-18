@@ -59,7 +59,7 @@ def _opening_quotes(symbols, prices):
 
 def reviewed_actions(actions, day, review, settlement):
     items = v3_feed.observe(actions, day, review.listings, settlement.reviews,
-                            renames=settlement.renames, split_changes=settlement.split_changes)
+                            renames=settlement.renames, split_changes=settlement.split_changes, allow_groups=True)
     review.compare(day, items)
     return items
 

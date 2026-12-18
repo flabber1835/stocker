@@ -134,15 +134,29 @@ class _Claims:
         terms = [_Term.model_validate(t) for t in evidence["terms"]]
         # Stock events omit BIL and carry no payable date. Recheck the
         # independent review even if a claim agrees with a damaged term.
+        grouped = set()
         if scheduled or "distributions" in evidence:
             try:
                 review = v3_feed.DistributionReview.model_validate(
                     {**evidence["distributions"], "listings": evidence["listings"]})
                 review.compare(day, terms)
+                grouped = {sid for sid, value in review.ordinary.items() if isinstance(value, tuple)}
             except (KeyError, TypeError, ValueError):
                 raise _invalid() from None
-        sources = {term.event.security_id: term for term in terms}
-        if (len(sources) != len(terms) or events != evidence["events"]
+        # Deal and split validation only need a representative per source.
+        # Keep every reviewed dividend for the individual entitlements below.
+        sources = {}
+        if any(rename["security_id"] in grouped for rename in evidence.get("renames", [])):
+            raise _invalid()
+        for term in terms:
+            sid = term.event.security_id
+            if sid in grouped:
+                if term.ordinary_dividend is not True:
+                    raise _invalid()
+            elif sid in sources:
+                raise _invalid()
+            sources.setdefault(sid, term)
+        if (events != evidence["events"]
                 or events != [t.event.model_dump(mode="json") for t in terms if t.event.security_id != BILL]):
             raise _invalid()
         _reviewed_deals(day, evidence, sources, positions)
