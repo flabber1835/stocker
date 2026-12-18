@@ -1,6 +1,7 @@
 """Assess and advance an existing RC1 simulator from sealed local observations only."""
 
 from datetime import date, datetime, timezone
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -59,7 +60,7 @@ def _checkpoints(db, prefix):
     return tail, tuple(versions)
 
 
-def _verified(db, account, through, calendar, *, prefix=_Versions(), final=False):
+def _verified(db, account, through, calendar, *, prefix=_Versions(), final=False, expected_publication=None):
     """Return the verified head, outstanding sessions and row versions for this replay only."""
     skip = len(prefix.publications) if not final else 0
     with db.transaction():
@@ -101,9 +102,17 @@ def _verified(db, account, through, calendar, *, prefix=_Versions(), final=False
         panel = rc1_collect.latest(db)
         if panel and panel[0] > last:
             raise PlanningRefused("RC1_RESTART_PANEL_PENDING", "Review the unfinished shadow publication")
-        rc1_report._snapshot(db, last)
+        if not panel or panel[0] != last:
+            raise PlanningRefused("RC1_PANEL_NOT_CURRENT", "Check the requested exchange close")
+        # Restore verifies these exact panel bytes before the decision and
+        # the simulator mark use their capture digest and BIL price.
         _, state = rc1_collect.restore(db, panel)
+        report = rc1_report._decision(db, last, panel[3])
         rc1_integrity.verify(db, account, last, state.bill)
+        if expected_publication is not None and (
+                report["status"] != "observed" or report["session"] != str(last)
+                or sha256(postgres.canonical_json(report)).hexdigest() != expected_publication):
+            raise _invalid()
         # An already prepared opening must survive publication without a rewrite.
         rehearsals = tuple(db.execute("""
             SELECT session, ROW(xmin, ctid)::text, account FROM stocker_rebuild.rc1_rehearsal
@@ -198,13 +207,13 @@ def verify_published_receipts(db, root):
     return pins
 
 
-def verify_backup(db, account, session, due, *, source_root=None):
+def verify_backup(db, account, session, due, *, source_root=None, expected_publication=None):
     """Verify a published prefix without advancing or clearing a staged successor."""
     calendar = closing_calendar(due)
     now = datetime.now(timezone.utc)
     if not calendar.is_session(due) or now < calendar.session_close(due).to_pydatetime() + SIP_DELAY:
         raise _invalid()
-    last, pending, _ = _verified(db, account, due, calendar)
+    last, pending, _ = _verified(db, account, due, calendar, expected_publication=expected_publication)
     if last != session:
         raise _invalid()
     pins = verify_published_receipts(db, source_root) if source_root is not None else {}

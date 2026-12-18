@@ -106,8 +106,11 @@ def _recheck(state, manifest):
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
         db.read_only = True
         rc1_rehearsal.lock_rehearsal(db)
-        rc1_restart.verify_backup(db, UUID(manifest.database.account), session, manifest.due)
-        require(_observed(dsn, session) == manifest.publication)
+        # The locked scheduled replay also verifies the report. Never
+        # reuse a source connection's results in this isolated journal.
+        require(manifest.publication)
+        rc1_restart.verify_backup(db, UUID(manifest.database.account), session, manifest.due,
+                                  expected_publication=manifest.publication)
         published = rc1_restart.verify_published_receipts(db, root)
         for path in sorted((root / "daily").glob("*.json")):
             day = date.fromisoformat(path.stem)
