@@ -12,7 +12,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import rc1_daily, rc1_rehearsal, rc1_universe
+from . import rc1_daily, rc1_rehearsal, rc1_universe, sentinel_checkpoints
 from .alpaca_data import MARKET_ZONE
 from .planning import PlanningRefused, closing_calendar
 
@@ -22,7 +22,8 @@ RETRY = frozenset({
     "PAPER_BROKER_UNAVAILABLE",  # Read-only inventory check.
     "ALPACA_DATA_UNAVAILABLE", "RC1_FIGI_UNAVAILABLE", "RC1_FIGI_BUSY",
 })
-DIAGNOSTICS = RETRY | {
+CAPTURE_BUSY = {"RC1_SHADOW_BUSY", "RC1_REPAIR_BACKUP_BUSY"}
+DIAGNOSTICS = RETRY | CAPTURE_BUSY | {
     "PAPER_ACCOUNT_MISMATCH", "PAPER_ACCESS_DENIED", "ALPACA_DATA_ACCESS_DENIED",
     "ALPACA_DATA_BINDING_MISSING", "RC1_REHEARSAL_INVALID", "RC1_OPENING_UNRESOLVED",
     "RC1_DISTRIBUTION_DISCREPANCY", "RC1_SHADOW_CONFIGURATION_INVALID",
@@ -33,6 +34,7 @@ DIAGNOSTICS = RETRY | {
     "RC1_ACTION_CAPTURE_MISSING", "RC1_PRICE_CAPTURE_MISSING",
     "RC1_AUTO_REVIEW_REQUIRED", "RC1_ACTION_UNRESOLVED",
     "RC1_REVIEW_EVIDENCE_SAVED", "RC1_REVIEW_EVIDENCE_INVALID",
+    "RC1_REPAIR_BACKUP_INVALID", "RC1_REPAIR_ORIGIN_INVALID",
 }
 INTERVAL = timedelta(minutes=5)
 ATTEMPTS = 9
@@ -94,6 +96,59 @@ def _review(env, now, clock):
         return error.reason if error.reason in DIAGNOSTICS else "RC1_REVIEW_REQUIRED"
 
 
+def collection_pins(db, account, due, calendar):
+    """Hold the rehearsal lock while checking the source of any missing receipts."""
+    db.read_only = True
+    rc1_rehearsal.lock_rehearsal(db)
+    with db.transaction():
+        sentinel_checkpoints.lock_offline(db)
+        last, valid = db.execute("""
+            SELECT max(session), bool_and(account=%s) FROM stocker_rebuild.rc1_publication
+        """, (account,)).fetchone()
+    if not last or not valid or last > due or not calendar.is_session(last):
+        raise PlanningRefused("RC1_REPAIR_ORIGIN_INVALID", "Check the shadow origin and date")
+    pins = rc1_daily.publication_pins(db)
+    # A prepared opening pins its inputs even before its close publishes.
+    for day, digest in db.execute("""
+        SELECT r.session, CASE WHEN (r.account, r.request_id, r.plan_digest) =
+                                    (p.account, p.request_id, p.plan_digest) THEN r.input_digest END
+        FROM stocker_rebuild.rc1_rehearsal r
+        JOIN stocker_rebuild.rc1_publication p ON p.session=%s
+        WHERE r.session > p.session AND r.session <= %s
+    """, (last, due)):
+        pins[day] = digest or b""
+    return last, pins
+
+
+def receipt_pin(pins, day):
+    pin = pins.get(day)
+    if pin == b"":
+        raise PlanningRefused("RC1_REPAIR_ORIGIN_INVALID", "Restore the original opening")
+    return pin
+
+
+def retained_receipts(root, account, last, due, dates):
+    from deploy import rc1_backup
+
+    try:
+        return rc1_backup.retained_receipts(root.parent, account, last, due, dates)
+    except BlockingIOError:
+        raise PlanningRefused("RC1_REPAIR_BACKUP_BUSY", "Retry after the backup completes") from None
+    except (OSError, ValueError):
+        raise PlanningRefused("RC1_REPAIR_BACKUP_INVALID", "Verify retained receipts") from None
+
+
+def _restore_capture(dsn, root, account, day, now):
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
+        last, pins = collection_pins(db, account, day, closing_calendar(day))
+        pin = receipt_pin(pins, day)
+        retained = retained_receipts(root, account, last, day, [day])
+        if day not in retained:
+            return False
+        rc1_daily.restore_receipt(db, root, day, retained[day], pin, now)
+        return True
+
+
 def supervise(env, *, clock=_clock, wait=sleep, inventory_only=False, capture_only=False, review_mode="manual"):
     """Compatibility entry point for direct callers. Only the five original selections are valid."""
     match inventory_only, capture_only, review_mode:
@@ -146,14 +201,32 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
             start, deadline = datetime.combine(day, time(12, 30), MARKET_ZONE), start
         root = Path(env["STOCKER_RC1_DIRECTORY"])
         sealed = False
+        backups = root.parent / "backups"
+        checked = None
+        retry = RETRY | CAPTURE_BUSY if mode is Mode.CAPTURE else RETRY
         dsn = env["STOCKER_PLANNING_DSN"]
         while start <= now < deadline:
             attempt += 1
+            result = None
             # Both the reviewer and rehearsal verify a sealed receipt against
             # the complete dated catalog. Never refresh its inventory online.
-            if mode in (Mode.CAPTURE, Mode.AUTOMATIC) and rc1_daily.receipt_path(root, day).exists():
+            present = mode in (Mode.CAPTURE, Mode.AUTOMATIC) and rc1_daily.receipt_path(root, day).exists()
+            if present:
                 sealed = True
-            if not sealed:
+            elif mode is Mode.CAPTURE and os.path.lexists(backups):
+                try:
+                    # Recheck after a backup is promoted or rotated during a retry delay.
+                    info = backups.lstat()
+                    generation = (info.st_dev, info.st_ino, info.st_ctime_ns)
+                    if generation != checked:
+                        account = UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"])
+                        if _restore_capture(dsn, root, account, day, now):
+                            return event("captured")
+                        checked = generation
+                except PlanningRefused as error:
+                    reason = error.reason if error.reason in DIAGNOSTICS else "RC1_DAILY_INVALID"
+                    result = dict(status="blocked", reason=reason, session=str(day))
+            if result is None and not sealed:
                 if mode in (Mode.CAPTURE, Mode.AUTOMATIC):
                     try:
                         rc1_daily.require_repairable(root, day)
@@ -168,11 +241,11 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
                     if inventory.get("status") != "blocked":
                         return event("alert", "RC1_INVENTORY_INVALID")
                     result = dict(inventory, session=day.isoformat())
-            if sealed:
+            if result is None and sealed:
                 if mode is Mode.INVENTORY:
                     return event("classified")
                 if mode is Mode.CAPTURE:
-                    result = rc1_daily.run(dsn, root, day, now, clock=clock)
+                    result = rc1_daily.run(dsn, root, day, now, clock=clock, verify_only=present)
                 elif mode is Mode.MANUAL:
                     result = rc1_rehearsal.evening(dsn, env, now=now)
                 elif mode is Mode.AUTOMATIC:
@@ -190,7 +263,7 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
             if result.get("status") == success:
                 return event(success)
             reason = result.get("reason")
-            if result.get("status") != "blocked" or reason not in RETRY:
+            if result.get("status") != "blocked" or reason not in retry:
                 return event("alert", reason if reason in DIAGNOSTICS else "RC1_REVIEW_REQUIRED")
             if attempt >= ATTEMPTS:
                 return event("alert", reason)

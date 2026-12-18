@@ -10,7 +10,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import rc1_daily, rc1_rehearsal, rc1_schedule, rc1_universe, sentinel_checkpoints
+from . import rc1_daily, rc1_schedule, rc1_universe
 from .alpaca_data import MARKET_ZONE
 from .planning import PlanningRefused
 
@@ -37,29 +37,11 @@ def repair(env, *, clock=rc1_schedule._clock):
         calendar, due = rc1_daily.completed_session(start)
         today = start.astimezone(MARKET_ZONE).date()
         with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
-            db.read_only = True
-            rc1_rehearsal.lock_rehearsal(db)
-            with db.transaction():
-                sentinel_checkpoints.lock_offline(db)
-                last, valid = db.execute("""
-                    SELECT max(session), bool_and(account=%s) FROM stocker_rebuild.rc1_publication
-                """, (account,)).fetchone()
-            if not last or not valid or last > due or not calendar.is_session(last):
-                raise PlanningRefused("RC1_REPAIR_ORIGIN_INVALID", "Check the shadow origin and date")
+            last, pins = rc1_schedule.collection_pins(db, account, due, calendar)
             result["through"] = str(due)
-            pins = rc1_daily.publication_pins(db)
-            older = [d for d in pins if d < today]
+            older = [d for d in pins if d <= last and d < today]
             older.extend(d for d in calendar.sessions_in_range(last, due).date if last < d < today)
             dates = ([today] if today == due else []) + older
-            # A prepared opening pins its inputs even before its close publishes.
-            for day, digest in db.execute("""
-                SELECT r.session, CASE WHEN (r.account, r.request_id, r.plan_digest) =
-                                            (p.account, p.request_id, p.plan_digest) THEN r.input_digest END
-                FROM stocker_rebuild.rc1_rehearsal r
-                JOIN stocker_rebuild.rc1_publication p ON p.session=%s
-                WHERE r.session > p.session AND r.session <= %s
-            """, (last, due)):
-                pins[day] = digest or b""
             attempts = 0
             retained = None
             for day in dates:
@@ -67,9 +49,7 @@ def repair(env, *, clock=rc1_schedule._clock):
                 if now < start or now.astimezone(MARKET_ZONE).date() != today:
                     raise PlanningRefused("RC1_CLOCK_INVALID", "Restart collection on the correct date")
                 try:
-                    pin = pins.get(day)
-                    if pin == b"":
-                        raise PlanningRefused("RC1_REPAIR_ORIGIN_INVALID", "Restore the original opening")
+                    pin = rc1_schedule.receipt_pin(pins, day)
                     if rc1_daily.receipt_path(root, day).exists():
                         rc1_daily.verify_day(db, root, day, expected=pin)
                         continue
@@ -80,12 +60,7 @@ def repair(env, *, clock=rc1_schedule._clock):
                         rc1_daily._inventory(db, day)
                         attempts += 1
                     if retained is None and os.path.lexists(root.parent / "backups"):
-                        from deploy import rc1_backup
-
-                        try:
-                            retained = rc1_backup.retained_receipts(root.parent, account, last, due, dates)
-                        except (OSError, ValueError):
-                            raise PlanningRefused("RC1_REPAIR_BACKUP_INVALID", "Verify retained receipts") from None
+                        retained = rc1_schedule.retained_receipts(root, account, last, due, dates)
                     if retained and day in retained:
                         rc1_daily.restore_receipt(db, root, day, retained[day], pin, now)
                     elif day == today:
@@ -100,9 +75,10 @@ def repair(env, *, clock=rc1_schedule._clock):
                         rc1_daily.recover_day(db, root, day, now, clock=clock, expected=pin)
                     result["recovered"].append(str(day))
                 except (PlanningRefused, OSError, ValueError, EOFError) as error:
+                    reason = _reason(error)
                     if result["session"] is None or str(day) < result["session"]:
-                        result.update(session=str(day), reason=_reason(error))
-                    if attempts >= MAX_OLDER or _reason(error) == "RC1_REPAIR_BACKUP_INVALID":
+                        result.update(session=str(day), reason=reason)
+                    if attempts >= MAX_OLDER or reason in {"RC1_REPAIR_BACKUP_INVALID", "RC1_REPAIR_BACKUP_BUSY"}:
                         break
         if not result["reason"]:
             result["status"] = "complete"
