@@ -2,17 +2,22 @@
 
 from dataclasses import replace
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from hashlib import sha256
 import json
 from uuid import UUID
 
+from pydantic import TypeAdapter
+
 from . import execution, paper_coordination, postgres, rc1_funding, rc1_preview, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .paper_buy import filled_buy_matches, realized_buy_cost
-from .paper_orders import TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
+from .paper_orders import FillDecimal, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
 from .paper_sell import exit_order_id, planned_order_key
 from .planning import decimal_text
 from .rc1_targets import Account
+
+_FILL = TypeAdapter(FillDecimal)
 
 
 def _require(ok):
@@ -85,6 +90,22 @@ def apply_receipt(leg, receipt, holdings):
     return round(units * price, 2) * (1 if sell else -1)
 
 
+def _mean_matches(units, cost, average, fills):
+    """Only a repeating rational mean can require rounding a broker average."""
+    gross = units * Fraction(average)
+    if gross == cost:
+        return True
+    places = -average.normalize().as_tuple().exponent
+    if fills < 2 or not 6 <= places <= 18 or round(gross, 2) != round(cost, 2):
+        return False
+    mean = cost / units
+    denominator = mean.denominator
+    for prime in (2, 5):
+        while denominator % prime == 0:
+            denominator //= prime
+    return denominator != 1 and round(mean, places) == average
+
+
 def _match(leg, receipt, rows, holdings):
     symbol = leg["symbol"]
     sell = "shares" in leg
@@ -92,17 +113,18 @@ def _match(leg, receipt, rows, holdings):
         _require(rows is None)
         return apply_receipt(leg, receipt, holdings)
     _require(rows)
-    units = cost = Decimal(0)
+    units = cost = Fraction()
     for trade in rows:
         _require(trade.get("asset_id", leg["asset_id"]) == leg["asset_id"])
         _require(trade["symbol"] == symbol and trade["side"] == ("sell" if sell else "buy")
                  and isinstance(trade["qty"], str) and isinstance(trade["price"], str))
-        quantity, price = Decimal(trade["qty"]), Decimal(trade["price"])
+        quantity, price = _FILL.validate_python(trade["qty"]), _FILL.validate_python(trade["price"])
         _require(quantity.is_finite() and quantity > 0 and price.is_finite() and price > 0)
-        units += quantity
-        cost += quantity * price
-    average = Decimal(receipt["fill_price"])
-    _require(units == Decimal(receipt["filled_shares"]) and units * average == cost)
+        units += Fraction(quantity)
+        cost += Fraction(quantity) * Fraction(price)
+    average = _FILL.validate_python(receipt["fill_price"])
+    _require(units == Decimal(receipt["filled_shares"]) and average.is_finite() and average > 0
+             and _mean_matches(units, cost, average, len(rows)))
     return apply_receipt(leg, receipt, holdings)
 
 
