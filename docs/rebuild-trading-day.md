@@ -457,11 +457,23 @@ the same subsequent inputs. Check the following separately.
   test. Restoring the intended exposure cannot undo an earlier loss.
 
 Keep the unattended PAPER pilot off until session-by-session economic
-equivalence is demonstrated, including formation and resolution of the
-2026-10-16 exposure difference (Dell 55%, rebuild 100%). Preserve the
-historical references and explain discrepancies against the intended rules.
-Passing recovery fixtures alone does not qualify the strategy or authorize
-LIVE operation.
+equivalence is demonstrated, including independent formation. Preserve
+historical references and explain differences against the intended rules.
+Passing recovery fixtures alone cannot qualify the strategy or authorize LIVE.
+
+### October 16 controller comparison
+
+The October 16, 2026 decision is resolved. With the recorded October 15
+state, both the original system and the rebuild selected 55% for the
+October 19 opening. Clearing one existing protective limit in the comparison
+reproduced 100% with the other inputs unchanged. The check on `387382d12`
+was repeated on `0fc10ff34`, where all 11 controller fields matched.
+No controller change was needed. This comparison starts with recorded state.
+The separate formation check must establish how that state was reached.
+
+The private qualification report `Stocker-qualification-0fc10ff34.md` records
+the archived evidence check. Its SHA-256 is
+`6f06a1f738e5641c2c4df91fa52a3f2095c393a92862e888e6e4a3ff00bed396`.
 
 ## First implementation milestone
 

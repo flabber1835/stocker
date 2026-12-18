@@ -67,8 +67,9 @@ session, input file or order can be supplied to the service.
 
 Keep the timer absent until the supervised pilot, statement comparison and host
 qualification succeed and the owner explicitly authorizes automation. Follow
-the [trading-day contract](rebuild-trading-day.md), including its economic
-equivalence check for the 55% versus 100% exposure difference. Check
+the [trading-day contract](rebuild-trading-day.md), including independent
+formation and the full economic comparison. The [October 16 decision](rebuild-trading-day.md#october-16-controller-comparison)
+has been reconciled using the recorded prior state. Check
 the first completed minute of real-time SIP is available for a resize. Without
 that entitlement an affected opening stops. Separately verify the account,
 BIL identity, shadow identity, release and host pin. A private, single-link
