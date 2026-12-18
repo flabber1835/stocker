@@ -1,11 +1,11 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal as D
 from uuid import UUID
 
 import pytest
 
-from stocker_batch import figi, rc1_formation as form
+from stocker_batch import figi, rc1_backtest, rc1_formation as form
 from stocker_batch.planning import PlanningRefused, closing_calendar
 from stocker_batch.postgres import canonical_json
 from test_figi import asset
@@ -53,6 +53,33 @@ def test_no_future_mark_in_any_earlier_decision():
     shock = form.replay(panel(crash=1), CASH)
     assert base["trail"][:-1] == shock["trail"][:-1]
     assert base["trail"][-1]["nav"] != shock["trail"][-1]["nav"]
+
+
+def test_saturday_rights_cut_history_and_cannot_bridge_a_friday_leader_return():
+    data = panel()
+    friday, monday = DAYS[-3:-1]
+    assert friday.weekday() == 4 and monday.weekday() == 0
+
+    def rights(number):
+        row = dict(id=str(UUID(int=100 + number)), source_symbol=f"A{number}", new_symbol=f"RT{number}",
+                   process_date=str(monday), effective_date=str(friday + timedelta(days=1)))
+        data.boundaries.update(form.rc1_history.action_index({"rights_distributions": [row]}))
+
+    # An unrelated candidate may start a new history on Monday.
+    rights(30)
+    frames = rc1_backtest.sessions(data, CASH)
+    prior = next(frame for frame in frames if frame.market.session == friday)
+    key = str(UUID(int=21))
+    assert key in prior.state.prices and str(UUID(int=30)) not in prior.state.prices
+    assert key not in {lot.security_id for lot in (*prior.current.book.holdings, *prior.current.book.entries)}
+    assert [frame.market.session for frame in frames] == [monday, DAYS[-1]]
+
+    rights(21)
+    row = data.histories(len(DAYS) - 2)[key]
+    assert row.first == monday and row.bars[-1].volume and not row.bars[-2]
+    with pytest.raises(PlanningRefused) as blocked:
+        form.replay(data, CASH)
+    assert blocked.value.reason == "RC1_ACTION_DATE_INVALID"
 
 
 def test_missing_open_or_broken_axis_stops_the_run():

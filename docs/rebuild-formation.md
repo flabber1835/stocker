@@ -137,6 +137,13 @@ uses only the evidence captured for that run.
 
 ## Continuing leadership prices across a ranking boundary
 
+During replay, stop if a structural action falls strictly between two
+consecutive trading sessions for a prior leader, a holding or a pending
+entry. A traded Monday close after a Saturday rights distribution cannot
+establish a return from Friday. For other stocks, keep the normal history
+cut and allow prices after the action to start a new series. Actions on a
+trading session still follow the dated evidence checks below.
+
 An action can end a usable ranking window while the same stock continues
 trading. For yesterday's unheld leadership member only, use its actual
 split-adjusted close once when it remains the parent in a spin-off or

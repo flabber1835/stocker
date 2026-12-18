@@ -1,5 +1,6 @@
 """Exercise the same session reader with and without reviewed study supplements."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
@@ -10,7 +11,7 @@ from stocker_batch import rc1_event_history as history, rc1_event_parser as pars
 from stocker_batch import rc1_formation as formation, v3_pending, wealth_v3
 from stocker_batch.planning import PlanningRefused
 from test_pending_replay import _book
-from test_rc1_formation import D, DAYS
+from test_rc1_formation import D, DAYS, panel
 from test_rc1_formation_dividends import BEFORE, EX, case
 from test_rc1_grouped_dividends import group
 from test_review_dividends import classify, notices
@@ -23,6 +24,18 @@ def _market(panel, book, **kwargs):
     end = panel.days.index(book.session) + 1
     previous = SimpleNamespace(session=book.session, prices={})
     return history.market(panel, end, panel.histories(end), book, previous, **kwargs)[0]
+
+
+@pytest.mark.parametrize("buying", [False, True])
+def test_weekend_boundary_blocks_holdings_and_entries_outside_leadership(buying):
+    data = panel()
+    key = str(UUID(int=30))
+    row = dict(id=str(UUID(int=130)), acquirer_symbol="A30", acquiree_symbol="OTHER",
+               process_date=str(DAYS[-2]), effective_date=str(DAYS[-3] + timedelta(days=1)))
+    data.boundaries.update(formation.rc1_history.action_index({"stock_mergers": [row]}))
+    with pytest.raises(PlanningRefused) as blocked:
+        _market(data, _book(key, DAYS[-3], buying=buying))
+    assert blocked.value.reason == "RC1_ACTION_DATE_INVALID"
 
 
 @pytest.mark.parametrize("kind", ["ADR", "GDR", "NY Reg Shrs", "Common Stock"])
