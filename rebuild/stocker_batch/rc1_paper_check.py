@@ -40,7 +40,12 @@ def _observe(account, client=None):
             raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
         actual = v3_broker.observe(client, account.account, account.session)
         expected = {s: (account.assets[s], q) for s, q in account.balances.items()}
-        if actual.cash != account.cash or actual.activity or expected != {
+        if account.cash_review is not None:
+            from . import rc1_opening_cash
+            rc1_opening_cash.confirm(account, actual.activity)
+        elif actual.activity:
+            raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
+        if actual.cash != account.cash or expected != {
                 p.symbol: (p.asset_id, p.shares) for p in actual.positions}:
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
 

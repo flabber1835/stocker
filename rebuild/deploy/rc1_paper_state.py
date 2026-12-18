@@ -146,6 +146,9 @@ def verify(db, account_id: UUID, planning):
             proposal = selected.saved["proposal"]
             account = Account.model_validate(proposal["account"])
             _require(nonce.int and account.account == account_id and account.session == day)
+            if account.cash_review is not None:
+                from stocker_batch import rc1_opening_cash
+                rc1_opening_cash.basis(db, account)
             _require(planning.execute(f"""
                 SELECT p.request_id, p.plan_digest, r.target_session FROM stocker_rebuild.rc1_publication p
                 JOIN {postgres.TABLE} r USING (request_id) WHERE p.session=%s

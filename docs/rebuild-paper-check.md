@@ -19,7 +19,8 @@ second adds read-only checks for the dedicated Cloud PAPER binding during
 the following exchange day. Compare the prior equity, cash and all positions
 by symbol, ID and exact shares. Require an active account without open orders,
 blocked trading or unexplained activity. For this pre-trade check any activity
-requires separate reconciliation. Check the identity and tradability of
+requires separate reconciliation. The [supervised opening cash review](rebuild-opening-cash.md)
+can prove a supported payment already included in the balance. Check the identity and tradability of
 every listed asset, then repeat the account observation. Refuse if the
 publication changes during observation. Quotes remain operator evidence.
 This comparison cannot guarantee atomic broker observations or fill prices.

@@ -9,6 +9,7 @@ from . import rc1_admission, rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
 from .ranking import Name
+from .rc1_opening_cash import OptionalReview
 from .v3_allocation import BILL
 from .wealth_v3 import Book
 
@@ -17,6 +18,7 @@ class Account(Contract):
     account: UUID
     session: Session
     prior_equity: Positive
+    cash_review: OptionalReview = None
     cash: ShadowCash
     assets: dict[Name, UUID]
     balances: dict[Name, Positive]

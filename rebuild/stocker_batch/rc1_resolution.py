@@ -114,14 +114,17 @@ def _reviewed_links(db, account, session, key, review, digest):
         yield link
 
 
-def _cash_history(db, account, day):
+def _cash_history(db, account, day, *, earlier_only=False):
     """Recover only reviewed components. Never carry their cash forward again."""
-    history = []
+    from . import rc1_opening_cash
+    history = list(rc1_opening_cash.history(db, account, day))
     for session, key, review, verified, digest in db.execute(f"""
         SELECT target_session, approval_id, rc1_review, rc1_verified_at, rc1_cash_digest
         FROM {coord.APPROVALS} WHERE account_id=%s AND (rc1_review IS NOT NULL OR rc1_cash_digest IS NOT NULL)
         ORDER BY target_session
     """, (account,)):
+        if earlier_only and session >= day:
+            continue
         _require(verified and session < day and review and digest)
         history.extend(_reviewed_links(db, account, session, key, review, digest))
     return tuple(history)

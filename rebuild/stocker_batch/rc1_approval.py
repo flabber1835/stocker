@@ -148,6 +148,9 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
         bound = _journal(db, client.account_id)
         if disputes.paper_held(db, db, day):
             raise PaperReadBlocked("PLAN_DISPUTED")
+        if account.cash_review is not None:
+            from . import rc1_opening_cash
+            rc1_opening_cash.basis(db, account)
         admission(db, account, close, saved["proposal"])
         existing = coord.find_session_approval(db, client.account_id, day)
         if existing:
