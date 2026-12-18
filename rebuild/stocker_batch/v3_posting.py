@@ -132,6 +132,21 @@ def _saved(connection, key):
     """, (key,)).fetchone()
 
 
+def _tagged_review(connection, session, key):
+    scheduled, published = connection.execute("""
+        SELECT to_regclass('stocker_rebuild.rc1_rehearsal') IS NOT NULL,
+               to_regclass('stocker_rebuild.rc1_publication') IS NOT NULL
+    """).fetchone()
+    if scheduled != published:
+        raise _invalid()
+    if not scheduled:
+        return False
+    return connection.execute("""
+        SELECT 1 FROM stocker_rebuild.rc1_rehearsal
+        WHERE session=%s AND request_id=%s AND octet_length(review)<>32
+    """, (session, key)).fetchone() is not None
+
+
 def require_prepared(connection, key, plan, securities=None):
     saved = _saved(connection, key)
     if not saved or not saved[2] or saved[0].isoformat() != plan["target_session"]:
@@ -147,10 +162,7 @@ def require_prepared(connection, key, plan, securities=None):
                 raise _invalid()
     events = v3_history._ACTIONS.validate_python(saved[1])
     if ("pending_review" in saved[2] or any(isinstance(event, (Notice, Release)) for event in events)
-            or "measurement_state" in plan and connection.execute("""
-                SELECT 1 FROM stocker_rebuild.rc1_rehearsal
-                WHERE session=%s AND request_id=%s AND octet_length(review)<>32
-            """, (saved[0], key)).fetchone()):
+            or "measurement_state" in plan and _tagged_review(connection, saved[0], key)):
         from . import rc1_integrity
 
         rc1_integrity.verify_current(connection, UUID(plan["action_account"]))

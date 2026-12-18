@@ -123,6 +123,20 @@ def _capture(r, **extra):
     return review
 
 
+def test_native_simulator_is_distinct_from_missing_scheduled_journal(disposable_database):
+    import psycopg
+
+    with psycopg.connect(disposable_database) as db:
+        assert not v3_posting._tagged_review(db, DAY, UUID(int=1))
+        db.execute("CREATE SCHEMA IF NOT EXISTS stocker_rebuild")
+        db.execute("CREATE TABLE stocker_rebuild.rc1_publication (session date)")
+        with pytest.raises(PlanningRefused):
+            v3_posting._tagged_review(db, DAY, UUID(int=1))
+        db.execute("ALTER TABLE stocker_rebuild.rc1_publication RENAME TO rc1_rehearsal")
+        with pytest.raises(PlanningRefused):
+            v3_posting._tagged_review(db, DAY, UUID(int=1))
+
+
 def test_pending_survives_interruption_rejects_tampering_and_never_credits_simulator(rehearsal, monkeypatch):
     r = rehearsal
     # Retain each fixture's original bars and rows when recovery rereads previous days.
@@ -201,6 +215,11 @@ def test_pending_survives_interruption_rejects_tampering_and_never_credits_simul
             """, (r.day,)).rowcount == 1
             with pytest.raises(PlanningRefused):
                 rc1_integrity.verify_current(r.db)
+
+            key, = r.db.execute("SELECT request_id FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
+                                (r.day,)).fetchone()
+            with pytest.raises(PlanningRefused):
+                v3_posting.require_prepared(r.db, key, r.plan)
 
     with monkeypatch.context() as crash:
         crash.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
