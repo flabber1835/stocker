@@ -259,12 +259,37 @@ def _verify_receipt(db, root, day, data, expected, *, now=None):
     return result
 
 
+def require_repairable(root, day, data=None):
+    """A missing receipt can already have consumers outside the opening journal."""
+    from . import rc1_rehearsal, rc1_review_evidence as observations
+
+    candidate = sha256(data).digest() if data is not None else None
+    path = root / "reviews" / f"{day}.json"
+    if os.path.lexists(path):
+        if path.resolve() != path or not path.is_file():
+            raise _invalid()
+        review, _ = rc1_rehearsal.read_review(path)
+        expected = automatic_digest(review.reference)
+        if review.session != day or expected is not None and expected != candidate:
+            raise _invalid()
+    if not os.path.lexists(root / observations.FOLDER):
+        return
+    following = closing_calendar(day).next_session(day).date()
+    for session in (day, following):
+        if os.path.lexists(observations.path(root, session)):
+            record, _ = observations.read(root, session)
+            required = record.receipt if session == day else record.previous_receipt
+            if candidate is None or candidate.hex() != required:
+                raise _invalid()
+
+
 def restore_receipt(db, root, day, data, pin, now):
     """Validate a retained receipt against the running installation before linking it."""
     path = receipt_path(root, day)
     # A retained observation may precede the opening. Only then is there no pin.
     if pin == b"" or len(data) > 1024:
         raise _invalid()
+    require_repairable(root, day, data)
     _verify_receipt(db, root, day, data, pin, now=now)
     try:
         _publish(root, path, data)
@@ -293,6 +318,7 @@ def _capture(db, root, day, now, *, clock, later, expected):
     path = receipt_path(root, day)
     if path.exists():
         return verify_day(db, root, day, expected=expected)
+    require_repairable(root, day)
     symbols, fingerprint = _inventory(db, day)
     prepared = db.execute("SELECT input_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
                           (day,)).fetchone()
@@ -322,6 +348,7 @@ def _capture(db, root, day, now, *, clock, later, expected):
     version = "rc1-daily-recovered-1" if later else "rc1-daily-1"
     receipt = Receipt(version=version, session=str(day), captured_at=stamp.astimezone(timezone.utc),
                       catalog_sha256=fingerprint, input_sha256=digest.hex())
+    require_repairable(root, day, receipt.encode())
     try:
         _publish(root, path, receipt.encode())
     except FileExistsError:

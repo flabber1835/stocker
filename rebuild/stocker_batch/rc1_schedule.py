@@ -154,6 +154,11 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
             if mode in (Mode.CAPTURE, Mode.AUTOMATIC) and rc1_daily.receipt_path(root, day).exists():
                 sealed = True
             if not sealed:
+                if mode in (Mode.CAPTURE, Mode.AUTOMATIC):
+                    try:
+                        rc1_daily.require_repairable(root, day)
+                    except PlanningRefused:
+                        return event("alert", "RC1_DAILY_INVALID")
                 inventory = rc1_universe.refresh_summary(dsn, day)
                 now = clock().astimezone(MARKET_ZONE)
                 if now >= deadline:
