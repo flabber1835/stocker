@@ -5,6 +5,7 @@ from math import isfinite
 
 from stocker_batch import rc1_formation as formation, rc1_history, rc1_signals, v3_warmup
 from stocker_batch.planning import PlanningRefused
+from tools import paired_dividends
 from tools.review_spin import Plan
 
 
@@ -45,6 +46,8 @@ def market(panel, end, rows, book, previous, plan: Plan):
         raise _invalid()
     held = {h.security_id for h in book.holdings}
     pending = {e.security_id for e in book.entries}
+    for security in sorted(held | pending):
+        paired_dividends.distinct(panel, session, security)
     if session < plan.day or (session != plan.day and key not in held):
         return formation._market(panel, end, rows, book)
     if session == plan.day:
