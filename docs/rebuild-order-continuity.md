@@ -1,0 +1,26 @@
+# Preserve broker order evidence during PAPER recovery
+
+Apply the [order evidence rules](rebuild-order-evidence.md) to both sides
+on submission, acknowledgement polls, recovery and statement review.
+Only the original broker order can confirm a command. Reject non-null
+`replaces`, `replaced_by` or `replaced_at` and the broker states `replaced`
+and `pending_replace`. Omitted or null replacement fields are compatible
+with an original order. Never follow a replacement or release a claim
+because of an invalid response.
+If an older journal already recorded a replacement state, preserve
+the unresolved command for review. A later lookup cannot clear it.
+
+A sell can remain UNKNOWN after the broker reports a terminal state
+because position confirmation is still outstanding. Once recorded,
+`filled`, `canceled`, `expired` and `rejected` fix the broker status,
+executed quantity, average price and fill timestamp, including zero
+execution and absent fields. A zero execution has no average price.
+A rejection has no execution. Canceled, expired and rejected orders
+have no full-fill timestamp.
+
+Keep the saved intent and submission claim unchanged on a conflict.
+Only a consistent lookup by the original client ID can proceed to
+position confirmation. A matching position may then resolve the
+outcome. Keep the same terminal evidence across backup generations.
+Working orders can still accumulate fills under the existing quantity
+and gross value checks.

@@ -14,7 +14,9 @@ import psycopg
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool, ValidationError
 
 from . import execution, paper_coordination
-from .alpaca_paper import FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment
+from .alpaca_paper import (
+    REPLACEMENT_STATES, FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment,
+)
 from .execution import ACCOUNT_LOCK
 from .paper_coordination import CLAIMS, CoordinationUnavailable, SubmissionClaims
 from .planning import closing_calendar, decimal_text
@@ -24,6 +26,7 @@ OPENING_WINDOW = timedelta(minutes=15)
 CLOSE_BUFFER_SECONDS = 60
 MARKET_ZONE = ZoneInfo("America/New_York")
 TERMINAL_WITHOUT_FULL_FILL = {"canceled", "expired", "rejected"}
+TERMINAL_BROKER_STATES = TERMINAL_WITHOUT_FULL_FILL | {"filled"}
 FillDecimal = Annotated[FiniteDecimal, Field(max_digits=28, decimal_places=18)]
 
 
@@ -66,11 +69,17 @@ class MarketOrder(PaperOrder):
 
     def matches(self, pending: dict, side: str) -> bool:
         price = self.filled_avg_price
-        if "filled_shares" in pending:
-            prior = Decimal(pending["filled_shares"])
-            if (self.filled_qty > prior and price is not None
-                    and Fraction(self.filled_qty) * Fraction(price) <= Fraction(prior) * Fraction(pending["fill_price"])):
-                return False
+        prior = Decimal(pending.get("filled_shares", "0"))
+        if pending.get("broker_status") in REPLACEMENT_STATES:
+            return False
+        # The broker order can be final while the position is still unconfirmed.
+        if pending.get("broker_status") in TERMINAL_BROKER_STATES and (
+                self.status != pending["broker_status"] or self.filled_qty != prior
+                or self.filled_at != pending.get("filled_at")):
+            return False
+        if (self.filled_qty > prior > 0 and price is not None
+                and Fraction(self.filled_qty) * Fraction(price) <= Fraction(prior) * Fraction(pending["fill_price"])):
+            return False
         return (
             self.id.int != 0
             and self.client_order_id == pending["client_order_id"]
@@ -80,11 +89,12 @@ class MarketOrder(PaperOrder):
             and self.side == side
             and self.filled_qty >= 0
             and ("broker_order_id" not in pending or pending["broker_order_id"] == str(self.id))
-            and self.filled_qty >= Decimal(pending.get("filled_shares", "0"))
+            and self.filled_qty >= prior
             and ("filled_at" not in pending or self.filled_at == pending["filled_at"])
-            and ("filled_shares" not in pending or self.filled_qty > Decimal(pending["filled_shares"])
-                 or price == Decimal(pending["fill_price"]))
-            and (self.filled_qty == 0 or (price is not None and price > 0))
+            and (not prior or self.filled_qty > prior or price == Decimal(pending["fill_price"]))
+            and (price is None if self.filled_qty == 0 else price is not None and price > 0)
+            and (self.status not in TERMINAL_WITHOUT_FULL_FILL or self.filled_at is None)
+            and (self.status != "rejected" or self.filled_qty == 0)
             and (self.status not in {"filled", "partially_filled"} or self.filled_qty > 0)
         )
 

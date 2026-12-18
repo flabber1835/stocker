@@ -70,8 +70,7 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
     filled = order.status == "filled"
     terminal = order.status in TERMINAL_WITHOUT_FULL_FILL
     if (not order.matches(pending, "sell") or order.qty != shares or order.filled_qty > shares
-            or (filled and order.filled_qty != shares) or (terminal and order.filled_qty == shares)
-            or (order.status == "rejected" and order.filled_qty > 0)):
+            or (filled and order.filled_qty != shares) or (terminal and order.filled_qty == shares)):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if filled and not fill_matches_session(order.filled_at, pending["target_session"]):
         return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}

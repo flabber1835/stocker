@@ -9,6 +9,8 @@ from struct import unpack
 
 from deploy import rc1_database as database
 from deploy.rc1_files import require
+from stocker_batch.alpaca_paper import REPLACEMENT_STATES
+from stocker_batch.paper_orders import TERMINAL_BROKER_STATES
 
 
 # Current balances and positions are checked against the simulation separately.
@@ -121,13 +123,17 @@ def _rows(stream, name, key, count):
 
 def _paper_result(old, new):
     before, after = json.loads(old[1:]), json.loads(new[1:])
-    require(before["status"] == "unknown")
+    require(before["status"] == "unknown" and before.get("broker_status") not in REPLACEMENT_STATES)
     # A lookup may change status, add evidence and increase a partial fill.
     # Keep every original order term, including cash observed before a buy.
     evolving = {"status", "reason", "broker_status", "filled_shares", "fill_price", "remaining_shares"}
     for field, value in before.items():
         if field not in evolving:
             require(field in after and after[field] == value)
+    if before.get("broker_status") in TERMINAL_BROKER_STATES:
+        for field in ("broker_status", "filled_shares", "fill_price", "filled_at"):
+            require(before.get(field) == after.get(field))
+        return
     if "filled_shares" in before:
         prior = Decimal(before["filled_shares"])
         current = Decimal(after.get("filled_shares", "0"))
