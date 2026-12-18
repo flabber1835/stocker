@@ -25,6 +25,14 @@ class Witness(Contract):
             raise invalid() from None
 
 
+def gross_match(final, observations):
+    """Require an exact one-to-one match, including dates, with no competing net explanation."""
+    gross = {(p.payable, p.gross) for p in final}
+    net = {(p.payable, p.net) for p in final if p.net != p.gross}
+    terms = [(day, Fraction(rate)) for day, rate in observations]
+    return bool(gross and len(gross) == len(final) == len(terms) and gross == set(terms) and gross.isdisjoint(net))
+
+
 def resolve(notice: Notice, history: History, session: date) -> Release | None:
     """Full evidence is mandatory for a value. An unresolved amount is not an error."""
     if session <= notice.ex:
@@ -33,11 +41,7 @@ def resolve(notice: Notice, history: History, session: date) -> Release | None:
     if not notice.confirmed_price or not final or any(p.status != "Final" for p in final):
         return None
     known = max(p.announced for p in final)
-    gross = {(p.payable, p.gross) for p in final}
-    net = {(p.payable, p.net) for p in final if p.net != p.gross}
-    observed = {(s.payable, Fraction(s.rate)) for s in notice.sources}
-    if (known >= session or len(gross) != len(final) or len(observed) != len(notice.sources)
-            or gross != observed or observed & net):
+    if known >= session or not gross_match(final, ((s.payable, s.rate) for s in notice.sources)):
         return None
     return Release(security_id=notice.security_id, ex=notice.ex, origin=notice.digest(),
                    proof=history.approval, per_share=notice.total(), known=known)
