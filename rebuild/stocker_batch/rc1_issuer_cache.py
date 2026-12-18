@@ -34,14 +34,19 @@ def _encode(snapshot, attempted):
     return canonical_json(dict(state=state, sha256=sha256(canonical_json(state)).hexdigest()))
 
 
-def _load(path, now):
+def _private_json(path, limit):
     with os.fdopen(os.open(path, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         _require(info.st_uid == os.getuid() and info.st_mode == stat.S_IFREG | 0o600
-                 and info.st_nlink == 1 and 0 < info.st_size <= MAX_BYTES)
-        raw = stream.read(MAX_BYTES + 1)
+                 and info.st_nlink == 1 and 0 < info.st_size <= limit)
+        raw = stream.read(limit + 1)
         _require(len(raw) == info.st_size and os.path.samestat(path.lstat(), info))
-    state = json.loads(raw, object_pairs_hook=unique_keys)["state"]
+    return raw, json.loads(raw, object_pairs_hook=unique_keys)
+
+
+def _load(path, now):
+    raw, data = _private_json(path, MAX_BYTES)
+    state = data["state"]
     snapshot = reference.restore(state["snapshot"], state["digest"])
     attempted = datetime.fromisoformat(state["attempted"])
     _require(attempted.utcoffset() == timedelta(0) and snapshot.observed <= attempted <= now
@@ -104,7 +109,9 @@ def maintain(directory: Path, email: str, *, initialize=False) -> str:
             if now - attempted < timedelta(hours=1):
                 return "partial" if prior.partial else "deferred"
             _publish(path, folder, prior, now)
-        current = reference.refresh(email, prior)
+        index = directory / "issuer-reviews.json"
+        reviews = reference.Reviews(_private_json(index, 128 * 1024)[1]).root if os.path.lexists(index) else ()
+        current = reference.refresh(email, prior, reviews=reviews)
         _require(current.observed >= now)
         _publish(path, folder, current, current.observed, initialize=initialize)
         return "partial" if current.partial else "refreshed"

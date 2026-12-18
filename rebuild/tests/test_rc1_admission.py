@@ -10,7 +10,7 @@ import pytest
 from stocker_batch import rc1_admission as admission, rc1_approval, rc1_preview, rc1_targets
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import PlanningRefused
-from test_rc1_issuer_reference import ADR, COMMON, asset, client, EMAIL, ref
+from test_rc1_issuer_reference import ADR, COMMON, asset, client, EMAIL, REVIEW, ref, reviewed_file
 from test_rc1_panel import start
 from test_rc1_targets import A, N, account, projection
 import test_rc1_rehearsal_actions as rehearsal
@@ -44,7 +44,7 @@ local_read = admission._reference
 
 def setup(monkeypatch, held=(), new=("PBR", "PBR.A", "AA")):
     listing = {s: asset(s, number=i) for i, s in enumerate(("PBR", "PBR.A", "AA", "BIL"), 1)}
-    data = ref.refresh(EMAIL)
+    data = ref.refresh(EMAIL, reviews=[REVIEW])
     monkeypatch.setattr(admission, "_reference", lambda: data)
     day = data.observed.astimezone(admission.cache.MARKET).date()
     evidence = {s: (item, ADR if s.startswith("PBR") else COMMON, day) for s, item in listing.items()}
@@ -137,6 +137,7 @@ def test_existing_holdings_and_bills_are_not_new_issuers(monkeypatch):
 def test_read_verified_private_cache_without_a_network_lookup(tmp_path, monkeypatch, client):
     cache = admission.cache
     tmp_path.chmod(0o700)
+    reviewed_file(tmp_path)
     monkeypatch.setenv("STOCKER_RC1_DIRECTORY", str(tmp_path / "captures"))
     assert cache.maintain(tmp_path, EMAIL, initialize=True) == "refreshed"
     monkeypatch.setattr(ref, "refresh", lambda *args: pytest.fail("unexpected network refresh"))
