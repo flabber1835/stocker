@@ -32,17 +32,6 @@ def window(mandate):
     return day, cal.previous_session(day).date()
 
 
-def _publication(dsn, shadow, selected):
-    proposal = selected.saved["proposal"]
-    with check._planning_connection(dsn) as db:
-        db.read_only = True
-        row = db.execute("""
-            SELECT account, request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
-        """, (selected.saved["reviewed_close"],)).fetchone()
-        if row != (shadow, proposal["request_id"], proposal["plan_digest"]):
-            raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
-
-
 def _previous(db, client, planning, mandate, day, close):
     if not rc1_approval._journal(db, mandate.paper):
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
@@ -68,7 +57,9 @@ def _previous(db, client, planning, mandate, day, close):
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     if selected.saved["proposal"]["account"]["assets"].get("BIL") != str(mandate.bill):
         raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
-    _publication(planning, mandate.shadow, selected)
+    with check._planning_connection(planning) as source:
+        source.read_only = True
+        check.require_parent(source, closing_calendar(close).previous_session(close).date(), mandate.shadow, selected)
     if disputes.paper_held(db, db, close):
         raise PaperReadBlocked("RC1_OPENING_HELD")
 

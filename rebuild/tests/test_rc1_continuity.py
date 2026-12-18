@@ -1,5 +1,6 @@
 """A fresh observation alone cannot establish that yesterday's book is intact."""
 
+from contextlib import contextmanager
 from uuid import UUID
 
 import pytest
@@ -8,7 +9,56 @@ from stocker_batch import paper_coordination as coord, rc1_approval, rc1_paper_c
 from stocker_batch import rc1_preview, rc1_supervised, v3_broker
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import OPEN, journal
-from test_rc1_auto_open import TODAY, continuation
+from test_rc1_auto_open import MANDATE, TODAY, continuation
+
+
+@pytest.mark.parametrize("stage", ["approve", "open", "restart"])
+@pytest.mark.parametrize("change", ["request_id", "plan_digest", "owner", "missing"])
+def test_supervised_continuation_requires_the_approved_parent(journal, monkeypatch, stage, change):
+    read = rc1_paper_check._read
+    client, _ = continuation(journal, monkeypatch)
+    saved = rc1_paper_check._read("planning", OPEN, None)
+    account = rc1_approval.rc1_targets.Account.model_validate(saved["proposal"]["account"])
+    digest = saved["request_id"]
+    owner = MANDATE.shadow
+
+    @contextmanager
+    def published(dsn, *args, **kwargs):
+        # The current decision is internally consistent. Its planning history
+        # must also match the one used by the preceding verified PAPER opening.
+        with rc1_paper_check._planning_connection(dsn) as db:
+            db.read_only = True
+            yield db, ("c" * 64, "d" * 64, owner, "capture"), saved
+
+    monkeypatch.setattr(rc1_paper_check, "_read", read)
+    monkeypatch.setattr(rc1_paper_check, "publication", published)
+
+    def approve():
+        return rc1_approval.approve(journal, client, "planning", OPEN, account, digest)
+
+    def dispatch():
+        return rc1_supervised.run(journal, client, "open", TODAY, digest, "planning")
+
+    if stage != "approve":
+        assert approve()["status"] == "approved"
+    if stage == "restart":
+        client.interrupt = 3
+        with pytest.raises(SystemExit):
+            dispatch()
+    with rc1_paper_check._planning_connection("planning") as db:
+        if change == "owner":
+            owner = UUID(int=91)
+        elif change == "missing":
+            db.execute("DELETE FROM stocker_rebuild.rc1_publication")
+        else:
+            db.execute(f"UPDATE stocker_rebuild.rc1_publication SET {change}=%s", ("f" * 64,))
+    if stage == "restart":
+        assert rc1_supervised.run(journal, client, "recover", TODAY, digest)["status"] == "reconciled"
+    with pytest.raises(PaperReadBlocked, match="RC1_PREDECESSOR_MISMATCH"):
+        approve() if stage == "approve" else dispatch()
+    if stage == "approve":
+        assert not coord.find_session_approval(journal, client.account_id, TODAY)
+    assert len(client.accepted) == (3 if stage == "restart" else 2)
 
 
 @pytest.mark.parametrize("change", ["cash", "shares", "asset", "bill", "history"])

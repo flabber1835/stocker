@@ -138,11 +138,24 @@ def publication(dsn, previous, close, opening, paper, shadow, *, account=None):
         yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"]), saved
 
 
-def _read(dsn, day, account):
+def require_parent(db, previous, shadow, selected):
+    """Bind a verified PAPER opening to the planning journal's preceding close."""
+    proposal = selected.saved["proposal"]
+    row = db.execute("""
+        SELECT account, request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
+    """, (previous,)).fetchone()
+    if (selected.saved["reviewed_close"] != str(previous)
+            or row != (shadow, proposal["request_id"], proposal["plan_digest"])):
+        raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
+
+
+def _read(dsn, day, account, parent=None):
     previous, opening = planning.adjacent_sessions(closing_calendar(day), day)
     if opening != account.session or account.quotes.keys() - account.assets.keys():
         raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
-    with publication(dsn, previous, day, opening, account.account, None, account=account) as (_, _, saved):
+    with publication(dsn, previous, day, opening, account.account, None, account=account) as (db, source, saved):
+        if parent is not None:
+            require_parent(db, previous, source[2], parent)
         return saved
 
 
@@ -156,18 +169,18 @@ def read_account(fields, client):
     return account
 
 
-def review(dsn, day, account, client, expected_digest):
+def review(dsn, day, account, client, expected_digest, parent=None):
     """Verify a particular preview again under the opening operator's control."""
     if client is None or client.account_id != account.account:
         raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
     calendar = closing_calendar(day)
     if not calendar.is_session(day) or calendar.next_session(day).date() != account.session:
         raise PaperReadBlocked("RC1_OPENING_SESSION_MISMATCH")
-    saved = _read(dsn, day, account)
+    saved = _read(dsn, day, account, parent)
     if saved["request_id"] != expected_digest:
         raise PaperReadBlocked("RC1_PREVIEW_DIGEST_MISMATCH")
     _observe_preview(account, client, saved)
-    if _read(dsn, day, account) != saved:
+    if _read(dsn, day, account, parent) != saved:
         raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
     return saved
 
