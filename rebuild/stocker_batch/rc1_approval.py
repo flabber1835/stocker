@@ -136,6 +136,8 @@ def admission(db, account, close, proposal, *, client=None):
     missing = proposal.get("issuer_admission", {}).get("previous", {})
     prior = coord.find_session_approval(db, account.account, close)
     if not prior:
+        if prior_state:
+            raise PaperReadBlocked("RC1_RECOVERY_REQUIRED")
         if missing:
             raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
         return
@@ -143,6 +145,9 @@ def admission(db, account, close, proposal, *, client=None):
     allowed = previous.saved["proposal"].get("issuer_admission", {}).get("omitted", {})
     if missing != allowed:
         raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
+    if prior_state:
+        from . import rc1_account_basis
+        rc1_account_basis.continuation(db, account, close, previous, prior.approval_id, review, client)
     if not missing:
         return
     if disputes.paper_held(db, db, close) or db.execute(f"""
