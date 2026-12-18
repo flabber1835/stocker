@@ -8,7 +8,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-from stocker_batch import execution, figi_cache, postgres, rc1_collect, rc1_handover as handover
+from stocker_batch import execution, figi_cache, postgres, rc1_collect, rc1_compare, rc1_handover as handover
 from stocker_batch import rc1_prices, rc1_project, rc1_report, rc1_restart, rc1_targets, sentinel_checkpoints
 from stocker_batch import v3_cycle, v3_feed, v3_posting
 from stocker_batch.planning import PlanningRefused
@@ -137,6 +137,11 @@ def test_verified_cli_publishes_once_and_recovers_first_open(
     following = rc1_project.project(db, OPEN, SIM)
     assert "formation" not in following["plan"]
     assert following["plan"]["action_parent"] == key
+    with psycopg.connect(dsn) as reader:
+        origin, daily = rc1_compare._days(reader, (DAY, OPEN))
+    assert origin["signals"] == doc["trail"][-1]["observation"]
+    assert origin["measurements"] == doc["measurements"] and origin["panel"] == plan["formation"]["capture"]
+    assert daily["measurements"] == following["plan"]["measurement_state"]
     assert len(rc1_restart._checkpoints(db, formation)[1]) == 128
     # Only the final formation checkpoint has a matching publication.
     with db.transaction(force_rollback=True):

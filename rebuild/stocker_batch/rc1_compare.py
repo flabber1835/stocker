@@ -5,16 +5,51 @@ from datetime import date
 from decimal import Decimal
 import json
 import os
+import re
 
 import psycopg
 
-from . import execution, postgres, v3_cycle
+from . import execution, postgres, rc1_collect, rc1_signals, sentinel_checkpoints as journal, sentinel_replay, v3_cycle
 from .planning import PlanningRefused, closing_calendar
 
 
 def _require(condition):
     if not condition:
         raise PlanningRefused("RC1_COMPARISON_INCOMPLETE", "Check the two offline publication chains")
+
+
+def _formation(db, day, target, plan, frozen):
+    # approved() already matches the plan's capture, seed and opening equity to the publication.
+    formation = plan["formation"]
+    _require(frozen.keys() == {"formation", "market", "action_account"} and frozen["formation"] == formation
+             and formation.keys() == {"sha256", "cash", "capture"} and "action_parent" not in plan
+             and re.fullmatch("[0-9a-f]{64}", formation["sha256"]) and Decimal(formation["cash"]) > 0)
+    current = db.execute("SELECT session, initial FROM stocker_rebuild.rc1_panel").fetchone()
+    _require(current and current[0] >= day and current[1] == (current[0] == day))
+    if current[1]:
+        panel = rc1_collect.latest(db)
+        rc1_collect.verify_capture(panel)
+        _require(panel[2] == rc1_collect.FORMATION + formation["sha256"] and panel[3].hex() == formation["capture"])
+
+    # The first 126 checkpoints have no publication. Verify only through this origin.
+    rows = db.execute(f"""
+        SELECT session, checkpoint_id, previous_id, payload FROM {journal.TABLE}
+        WHERE session <= %s ORDER BY session
+    """, (day,)).fetchall()
+    sessions = closing_calendar(day).sessions_window(day, -127).date
+    parent = None
+    for session, opening, row in zip(sessions, [*sessions[1:], target], rows, strict=True):
+        _require(row[0] == session and row[2] == parent)
+        record = journal._restore(*row)
+        _require(record.decision.next_open == opening)
+        parent = row[1]
+    nav, peak = float(plan["shadow_nav"]), float(plan["shadow_peak_nav"])
+    state = rc1_signals.State.model_validate(plan["measurement_state"])
+    _require(parent == plan["sentinel_checkpoint_id"] and record.decision.checkpoint.closes == 127
+             and record.decision.target == Decimal(plan["target_core_exposure"])
+             and record.observation.shadow_nav == state.navs[-1] == nav
+             and record.observation.shadow_drawdown == sentinel_replay.research_drawdown(nav, peak))
+    return record.observation.model_dump(mode="json")
 
 
 def _days(db, sessions):
@@ -40,18 +75,23 @@ def _days(db, sessions):
         _require(plan.get("action_account") == str(account) == frozen["action_account"]
                  and plan["close_session"] == str(day) and plan["source"] == "historical"
                  and len(capture) == 32 and plan["measurement_state"]["session"] == str(day))
-        if prior is None:
-            _require(seed is not None and seed == Decimal(frozen["prior"]["cash"])
-                     and frozen["checkpoint_id"] == "origin"
-                     and "prior_request_id" not in frozen and "action_parent" not in plan)
+        if "formation" in plan or "formation" in frozen:
+            _require(prior is None)
+            signals = _formation(db, day, target, plan, frozen)
         else:
-            _require(seed is None and (frozen["prior_request_id"], frozen["prior_digest"], account) == prior
-                     and plan["action_parent"] == prior[0])
+            signals = frozen["signals"]
+            if prior is None:
+                _require(seed is not None and seed == Decimal(frozen["prior"]["cash"])
+                         and frozen["checkpoint_id"] == "origin"
+                         and "prior_request_id" not in frozen and "action_parent" not in plan)
+            else:
+                _require(seed is None and (frozen["prior_request_id"], frozen["prior_digest"], account) == prior
+                         and plan["action_parent"] == prior[0])
         prior = key, digest, account
         market = frozen["market"].copy()
         book = plan["shadow_book"].copy()
         yield dict(panel=capture.hex(), events=market.pop("events", []), market=market,
-                   signals=frozen["signals"], cash=book.pop("cash"), claims=book.pop("claims"),
+                   signals=signals, cash=book.pop("cash"), claims=book.pop("claims"),
                    holdings=book.pop("holdings"), entries=book.pop("entries"), book=book,
                    exposure=plan["target_core_exposure"], shadow_nav=plan["shadow_nav"],
                    measurements=plan["measurement_state"], checkpoint=plan["sentinel_checkpoint_id"],
