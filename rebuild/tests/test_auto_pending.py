@@ -35,7 +35,8 @@ def publish(tmp_path, monkeypatch):
     def inputs(db, root, previous, day, now):
         lots = [dict(security_id=sid, issuer_id=row.issuer_id, slot=i, shares=1, entry_signal=400)
                 for i, (sid, row) in enumerate(directory.items())]
-        book = Book(session=previous, holdings=lots, initialized=True, formation_started=True, cash=0)
+        book = Book(session=previous, holdings=lots, initialized=True, formation_started=True, cash=0,
+                    pending=rights, version="stocker.wealth-core-v3/2" if rights else "stocker.wealth-core-v3/1")
         plan = dict(shadow_book=book.model_dump(mode="json"),
                     action_tickers={sid: row.ticker for sid, row in directory.items()})
         scope = plan, False, catalogs[previous], catalogs[day], directory
@@ -45,8 +46,12 @@ def publish(tmp_path, monkeypatch):
 
     monkeypatch.setattr(auto, "_inputs", inputs)
 
-    def run(rows=(FOREIGN,), *, kind="ADR", prior=None, independent=None,
+    rights = ()
+
+    def run(rows=(FOREIGN,), *, kind="ADR", prior=None, independent=None, pending=(),
             adjusted="399.430000", broken=None, extra=None, truncated=False, stale=False):
+        nonlocal rights
+        rights = pending
         entries = {}
         for index, (name, terms, category) in enumerate(
                 (("first", FOREIGN, kind), ("other", OTHER, "Common Stock")), 1):
