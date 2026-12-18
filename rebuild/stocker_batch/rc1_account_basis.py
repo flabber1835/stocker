@@ -1,0 +1,110 @@
+"""Rebuild an exact prior inventory for a supervised current-session repair."""
+
+from datetime import timedelta
+from decimal import Decimal, localcontext
+from hashlib import sha256
+import os
+
+import psycopg
+
+from . import disputes, paper_coordination as coord, postgres, v3_broker
+from .alpaca_paper import PaperReadBlocked
+from .planning import decimal_text
+from .v3_allocation import BILL
+
+
+def _require(ok):
+    if not ok:
+        raise PaperReadBlocked("RC1_RECOVERY_UNPROVEN")
+
+
+def _unfinished(proposal, review):
+    """An approved but unfinished buy has at most the original unspent budget."""
+    if not review:
+        return {}
+    legs = {leg["symbol"]: leg for leg in proposal["legs"]}
+    names = set(review["unattempted"].values())
+    for field in ("unsent", "terminal"):
+        if item := review.get(field):
+            names.add(item["security_id"])
+    amounts = {}
+    with localcontext() as ctx:
+        ctx.prec = 64
+        for name in sorted(names):
+            if "notional" not in legs[name]:
+                continue
+            amount = Decimal(legs[name]["notional"])
+            r = review.get("terminal") or review.get("unsent")
+            if r and name == r["security_id"]:
+                amount = Decimal(r["notional"]) - round(
+                    Decimal(r.get("filled_shares", "0")) * Decimal(r.get("fill_price", "0")), 2)
+            _require(0 < amount <= Decimal(legs[name]["notional"]))
+            amounts[name] = decimal_text(amount)
+    return amounts
+
+
+def _verified(db, account):
+    from . import rc1_approval, rc1_resolution
+
+    day = account.recover_from
+    _require(day and day < account.session and coord.dedicated(db))
+    row = db.execute(f"""
+        SELECT target_session, approval_id, rc1_review FROM {coord.APPROVALS}
+        WHERE account_id=%s AND target_session < %s
+        ORDER BY target_session DESC LIMIT 1
+    """, (account.account, account.session)).fetchone()
+    _require(row and row[0] == day and not disputes.paper_held(db, db, day))
+    _, key, review = row
+    selected = rc1_approval.load(db, account.account, day, key)
+    proposal = selected.saved["proposal"]
+    previous = proposal["account"]
+    cash, held = rc1_resolution.closing(db, selected, key)
+    expected = account.cash_review.previous_cash if account.cash_review else account.cash
+    _require(cash == expected and held == account.balances
+             and all(previous["assets"].get(symbol) == str(account.assets.get(symbol))
+                     for symbol in {*held, BILL}))
+    interrupted = bool(review and (review.get("unsent") or review.get("terminal") or review.get("unattempted")))
+    basis = dict(session=str(day), approval_id=key, request_id=proposal["request_id"],
+                 plan_digest=proposal["plan_digest"], exposure=proposal["exposure"],
+                 unfinished=_unfinished(proposal, review), interrupted=interrupted,
+                 omitted=proposal.get("issuer_admission", {}).get("omitted", {}),
+                 reduced=previous.get("reduce_only", False),
+                 resizing=proposal.get("recovery_resize"))
+    return basis, selected, review
+
+
+def read(account):
+    dsn = os.getenv("STOCKER_PAPER_DSN")
+    _require(dsn and dsn.strip())
+    with psycopg.connect(dsn, connect_timeout=5) as db:
+        db.read_only = True
+        db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        return _verified(db, account)[0]
+
+
+def confirm(db, account, proposal, client=None):
+    """Always verify the journal. Verify intervening activities before approval too."""
+    from . import rc1_reconcile, rc1_supervised
+
+    basis, selected, review = _verified(db, account)
+    _require(proposal.get("basis") == basis)
+    if client is None:
+        return
+    day = account.recover_from
+    _require(client.account_id == account.account)
+    rc1_supervised._deadline(account.session)
+    rows, activity = v3_broker.activity_history(client, day)
+    if review is not None:
+        _require(sha256(postgres.canonical_json(rows)).hexdigest() == review["activities"])
+    else:
+        positions = tuple(v3_broker.Position(symbol=s, asset_id=account.assets[s], qty=str(q), side="long")
+                          for s, q in account.balances.items())
+        cash = account.cash_review.previous_cash if account.cash_review else account.cash
+        observed = v3_broker.Snapshot(account.account, day, cash, positions, activity)
+        count = rc1_reconcile.progress(db, selected, basis["approval_id"], observed)
+        _require(count == len(selected.saved["proposal"]["legs"]))
+    for i in range(1, (account.session - day).days):
+        rc1_supervised._deadline(account.session)
+        _require(not v3_broker.activity_history(client, day + timedelta(days=i))[1])
+
+    rc1_supervised._deadline(account.session)

@@ -1,0 +1,33 @@
+# Basis of a supervised current-session repair
+
+The explicit account input may select `recover_from` as the date of the
+last verified PAPER opening. Read the bound, dedicated journal without
+writing during preview. Reconstruct the same basis on the locked journal
+before approval and before opening. The operator supplies no target
+quantities. Verify the reconstructed closing cash and all positions
+including asset IDs and BIL against the separate fresh account read.
+Require a verified baseline. No seed, later unresolved command, intervening
+approval, open order, intervening activity, correction or ownership ambiguity
+can be cleared here. The ordinary opening still verifies the exact latest
+plan, current clock, current account and absence of unexplained activity.
+Use the original receipt chain to corroborate the baseline day's activity
+again, including exact statement digests on a reviewed opening.
+
+Load the complete sequence of approved strategy publications from the
+close that generated this opening through the latest close. Check account,
+sessions and predecessor references, and reject identity, share-unit or
+holding episode changes in continuing balances. Preserve the broker asset
+identifier of a holding that disappeared from the current target. Only a
+verified old balance can authorize this extra exit. A confirmed unfilled
+admission is eligible only while still wanted. Recheck issuer limitations
+on every new purchase. Missing issuer admissions stay withheld on a quiet
+day. A price change alone never causes a resize.
+
+Use the original exposure transition, if unfinished, or the latest
+effective change since the baseline for sizing with fresh prices. If
+there was no such change, compare continuing shares and pending entries
+only. Keep a missed resize distinct from an omission. A verified ordinary
+approval with no missed session or exception cannot be used as a reason
+to force recovery. Do not modify previous approvals or pass a supervised
+repair to a timer. Only an entirely new verified opening can provide a
+fresh continuation point.
