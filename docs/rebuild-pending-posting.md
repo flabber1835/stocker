@@ -37,3 +37,9 @@ the reviewed depositary response with each scheduled release, inside
 the pinned review. Recheck it against the previous book and the original
 review timestamp at preparation and on ledger verification. Refuse
 missing, surplus, altered, partial, duplicate or premature releases.
+
+The standalone native simulator also tracks measurements, but has no
+scheduled publication or rehearsal tables. Only that mode can skip
+looking up a scheduled pin. Either table without the other indicates
+an incomplete installation and must stop. Always verify
+explicit pending events and markers regardless of mode.
