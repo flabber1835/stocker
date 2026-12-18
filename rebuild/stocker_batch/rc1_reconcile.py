@@ -8,9 +8,10 @@ from uuid import UUID
 
 from . import execution, paper_coordination, postgres, rc1_funding, rc1_preview, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
-from .paper_buy import filled_buy_matches
-from .paper_orders import fill_matches_session
+from .paper_buy import filled_buy_matches, realized_buy_cost
+from .paper_orders import TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
 from .paper_sell import exit_order_id, planned_order_key
+from .planning import decimal_text
 from .rc1_targets import Account
 
 
@@ -34,11 +35,63 @@ def _activity(snapshot, seen):
     return ids, cash, trades
 
 
-def _match(leg, receipt, rows, holdings):
+def apply_receipt(leg, receipt, holdings):
+    """Apply the actual execution, including zero or partial terminal outcomes under review."""
     symbol = leg["symbol"]
     sell = "shares" in leg
     opening = holdings.get(symbol, Decimal(0))
-    _require(rows and opening == Decimal(leg["starting_shares"]) and receipt["asset_id"] == leg["asset_id"])
+    _require(opening == Decimal(leg["starting_shares"]) and receipt["asset_id"] == leg["asset_id"])
+    # _receipts checks command status before matching individual fill details.
+    complete = receipt.get("status", "reconciled") == "reconciled"
+    units = Decimal(receipt.get("filled_shares", "0"))
+    price = Decimal(receipt.get("fill_price", "0"))
+    _require(units.is_finite() and price.is_finite())
+    if units:
+        _require(units > 0 and price > 0)
+    else:
+        _require(not {"fill_price", "filled_shares"} & receipt.keys())
+    if complete:
+        _require(units)
+    else:
+        broker = receipt["broker_status"]
+        _require(broker in TERMINAL_WITHOUT_FULL_FILL and not (units and broker == "rejected")
+                 and receipt["status"] == ("partial" if units else "blocked")
+                 and receipt["reason"] == f"PAPER_ORDER_{broker.upper()}" and "filled_at" not in receipt)
+    if sell:
+        requested = Decimal(leg["shares"])
+        _require(requested == Decimal(receipt["shares"]) and "notional" not in receipt
+                 and opening - requested == Decimal(leg["retain"]) >= 0
+                 and receipt.get("retained_shares", "0") == leg["retain"]
+                 and opening - units == Decimal(receipt["remaining_shares"])
+                 and (units == requested if complete else units < requested))
+        if opening == units:
+            del holdings[symbol]
+        else:
+            holdings[symbol] = opening - units
+    else:
+        notional = Decimal(leg["notional"])
+        cash = Decimal(receipt["cash_before"])
+        _require(cash.is_finite() and cash >= notional and decimal_text(cash) == receipt["cash_before"]
+                 and Decimal(receipt["notional"]) == notional and "shares" not in receipt
+                 and receipt["starting_shares"] == leg["starting_shares"])
+        if complete:
+            _require(filled_buy_matches(notional, units, price))
+            if "approved_notional" in leg:
+                _require(realized_buy_cost(units, price) == notional)
+        else:
+            _require(realized_buy_cost(units, price) < notional)
+        if units:
+            holdings[symbol] = opening + units
+    return round(units * price, 2) * (1 if sell else -1)
+
+
+def _match(leg, receipt, rows, holdings):
+    symbol = leg["symbol"]
+    sell = "shares" in leg
+    if "filled_shares" not in receipt:
+        _require(rows is None)
+        return apply_receipt(leg, receipt, holdings)
+    _require(rows)
     units = cost = Decimal(0)
     for trade in rows:
         _require(trade.get("asset_id", leg["asset_id"]) == leg["asset_id"])
@@ -50,25 +103,10 @@ def _match(leg, receipt, rows, holdings):
         cost += quantity * price
     average = Decimal(receipt["fill_price"])
     _require(units == Decimal(receipt["filled_shares"]) and units * average == cost)
-    if sell:
-        _require(units == Decimal(leg["shares"]) == Decimal(receipt["shares"])
-                 and opening - units == Decimal(leg["retain"]) == Decimal(receipt["remaining_shares"])
-                 and receipt.get("retained_shares", "0") == leg["retain"] and units <= opening)
-        if opening == units:
-            del holdings[symbol]
-        else:
-            holdings[symbol] = opening - units
-    else:
-        notional = Decimal(leg["notional"])
-        _require(Decimal(receipt["notional"]) == notional and filled_buy_matches(notional, units, average)
-                 and receipt["starting_shares"] == leg["starting_shares"])
-        if "approved_notional" in leg:
-            _require(round(cost, 2) == notional)
-        holdings[symbol] = opening + units
-    return round(cost, 2) if sell else -round(cost, 2)
+    return apply_receipt(leg, receipt, holdings)
 
 
-def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False, unsent=None):
+def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False, unsent=None, terminal=None):
     day, account = observed.session, observed.account
     legs = rc1_preview.verified_legs(coordinator, account, day, selected, approval_id)
     _require(legs is not None)
@@ -79,6 +117,11 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
         WHERE plan_request_id = %s OR result->>'target_session' = %s
     """, (key, str(day))).fetchall()
     legs = rc1_funding.funded_legs(selected, legs, {row[1]: row[3] for row in intents})
+    if terminal is not None:
+        sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
+        _require(progress and unsent is None and 0 < len(intents) <= len(sequence)
+                 and terminal["security_id"] == sequence[len(intents) - 1]
+                 and terminal["status"] in ("partial", "blocked") and terminal in [i[3] for i in intents])
     if unsent is not None:
         _require(progress and unsent.get("status") == "blocked"
                  and unsent.get("reason") == "PAPER_MARKET_WINDOW_ELAPSED")
@@ -132,10 +175,11 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
                  and oid == exit_order_id(order_key) == receipt["client_order_id"]
                  and key == receipt["plan_request_id"] and approval_id == receipt["plan_approval_id"]
                  and receipt["security_id"] == symbol and receipt["target_session"] == str(day)
-                 and receipt["status"] == "reconciled" and receipt["broker_status"] == "filled"
-                 and fill_matches_session(receipt["filled_at"], str(day))
+                 and (receipt == terminal or (receipt["status"] == "reconciled" and receipt["broker_status"] == "filled"
+                     and fill_matches_session(receipt["filled_at"], str(day))))
                  and UUID(receipt["broker_order_id"]).int)
         results[symbol] = receipt
+    _require(len({row["broker_order_id"] for row in results.values()}) == len(results))
     return legs, results
 
 
@@ -164,14 +208,15 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
 
 
-def progress(db, selected, approval_id, observed, *, unsent=None, cash_links=(), reviewed_cash=()):
+def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None, cash_links=(), reviewed_cash=()):
     """Verify an exact prefix of a supervised opening. No submission or settlement."""
     try:
         with localcontext() as ctx:
             ctx.prec = 64
             _require(selected.saved["status"] == "rc1_supervised")
             v3_broker.require_long_positions(observed.positions)
-            legs, receipts = _receipts(db, db, selected, approval_id, observed, progress=True, unsent=unsent)
+            legs, receipts = _receipts(db, db, selected, approval_id, observed, progress=True,
+                                       unsent=unsent, terminal=terminal)
             account = Account.model_validate(selected.saved["proposal"]["account"])
             _require(account.session == observed.session and account.account == observed.account)
             sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
@@ -201,6 +246,6 @@ def progress(db, selected, approval_id, observed, *, unsent=None, cash_links=(),
                 v3_statement.reconcile(prior, nontrade, cash_links, {}, {})
             else:
                 _require(not extra and observed.cash == cash)
-            return len(completed)
+            return len(completed) - int(terminal is not None)
     except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None

@@ -12,7 +12,8 @@ identifier belong in the file.
 
 Require the existing isolated account binding, authenticated read-only
 historical activity, the exact saved approval and a matching reconciled
-fill sequence. Reject UNKNOWN, partial, rejected or ambiguous outcomes.
+fill sequence. Reject UNKNOWN, working or ambiguous outcomes. A terminal
+non-fill or partial execution needs the separate proof below.
 A deadline refusal can be excluded only for one exact next leg, with
 matching terms, no broker receipt or submission claim, a negative order
 lookup and matching balances and activity. Require no open orders. No
@@ -130,6 +131,30 @@ The original approved opening balance remains the starting cash each
 day. Prior payments provide evidence only and never add to that balance.
 This rule concerns manual statement resolution in the isolated journal.
 It does not post cash or authorize any order.
+
+## One terminal shortfall
+
+A past opening may contain a fully filled prefix, **one** final attempted
+order canceled, expired or rejected by the broker, then only unattempted
+symbols. Supply its original `terminal_id` instead of `unsent_id` in the
+statement. Require an existing durable terminal receipt and claim. A fresh
+lookup by that client ID must agree on broker ID, terms, final state, fill
+quantity and price. Reject replacement chains, filled rejections, a missing
+lookup, an open order and every UNKNOWN. Recover an uncertain intent by the
+existing lookup procedure first. Neither operation can submit an order.
+
+Check the final fill activities and rounded cash impact against the actual
+partial quantity. Zero execution requires zero fill activities. Confirm
+the exact remaining shares, including any retained balance on a reduction.
+Save a copy of the terminal receipt and bind it and the full attempted
+prefix to the statement proof. A verified review leaves the original
+receipt and claim intact. Report only fully completed legs as filled.
+Recheck the proof, approved terms, claims and remaining suffix before
+using a reviewed opening as a basis for another decision or a restore.
+Reconstruct closing cash and positions from the original opening balance,
+executions and reviewed cash movements. No missing approval, quiet receipt,
+or unresolved attempt can provide an account baseline. A new trade needs
+separate authorization against a current decision.
 
 Store a separate nullable rc1_cash_digest on the approval. A new manual
 review writes this digest together with its evidence. Losing the review
