@@ -46,6 +46,21 @@ any locally applied scale from the earlier observation for that check
 only. A genuine unexplained change still invalidates the new mark.
 Restart with the unscaled new observation only when the screen allows it.
 
+## Conflicting split identities
+
+Use the same identity check in historical formation and daily ranking.
+A changed CUSIP or an extra party cannot by itself prove a continuous
+price series. Break the history of an ordinary candidate and stop when
+a required controller mark depends on that split. Preserve the separate
+reviewed opening path for an explicitly verified identity change.
+Match the reverse split provider ID, previous and current CUSIPs, ticker,
+date and approved ratio to the collected row. A prepared split with the
+same ratio alone cannot authorize an identifier change. Reuse the opening
+event parser to compare the provider ID and listing on ordinary splits
+as well, including separately collected action data.
+Recheck a repeated split against the original dated evidence before
+accepting that adjustment in the retained series.
+
 ## Repeated split observations
 
 An accepted split can appear in several overlapping action downloads.

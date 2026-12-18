@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from . import rc1_actions
+from . import rc1_actions, rc1_event_parser, v3_feed
 from . import figi_cache, rc1_history, rc1_prices, rc1_signals, rc1_universe, v3_warmup
 from .figi import Identity
 from .planning import PlanningRefused, closing_calendar
@@ -74,7 +74,28 @@ class Panel(History):
         return market, rc1_signals.capture(market, self.spy, histories, marks)
 
 
-def _split_terms(opening):
+def _split_proof(opening, event, change, actions, day):
+    """A separately collected split must reproduce the approved opening terms."""
+    sid = event["security_id"]
+    ids = [r["action"] for r in opening.get("terms", ()) if r.get("event") == event]
+    if len(ids) != 1:
+        raise _invalid()
+    family = "reverse_splits" if Decimal(event["ratio"]) < 1 else "forward_splits"
+    rows = [r for r in actions.get(family, ()) if r.get("id") == ids[0]]
+    listing = v3_feed.Listing.model_validate(opening["listings"][sid])
+    review = v3_feed.SplitChange.model_validate(change) if change else None
+    if (len(rows) != 1 or review and review.previous.ticker != listing.ticker
+            or rc1_history.split_identity_conflict(rows[0], new_code=listing.cusip)):
+        raise _invalid()
+    matched = rows[0].get("symbol") == listing.ticker and (not review or review.current == listing)
+    group = rc1_event_parser.parse(sid, day, listing, [(family, rows[0], matched)], change=review)
+    term, = group.evidence()
+    if term.event.ratio != Decimal(event["ratio"]):
+        raise _invalid()
+    return rc1_actions.fingerprint(family, rows[0])
+
+
+def _split_terms(opening, actions, day):
     changes = {r["security_id"]: r for r in opening.get("split_changes", ())}
     terms = {}
     for event in opening["events"]:
@@ -83,7 +104,8 @@ def _split_terms(opening):
         sid = event["security_id"]
         listing = opening["listings"][sid]
         before = changes[sid]["previous"] if sid in changes else listing
-        terms[UUID(listing["asset_id"])] = (UUID(before["asset_id"]), UUID(sid), Decimal(event["ratio"]))
+        proof = _split_proof(opening, event, changes.get(sid), actions, day)
+        terms[UUID(listing["asset_id"])] = (UUID(before["asset_id"]), UUID(sid), Decimal(event["ratio"]), proof)
     return terms
 
 
@@ -124,7 +146,7 @@ def _acquisitions(previous, opening):
     return acquisitions
 
 
-def _continue_series(asset, old, observed, events, days, ratio, stable, acquisition, *, required, actions):
+def _continue_series(asset, old, observed, events, days, ratio, stable, acquisition, *, required, actions, reviewed):
     day = days[-1]
     retained = tuple(record for record in old.acquisitions if record[0] >= days[0])
     if acquisition:
@@ -170,7 +192,7 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
     if bar and scale != 1 and bar.signal_close:
         bar = bar.model_copy(update={"signal_close": float(Decimal(str(bar.signal_close)) * scale)})
     pair = Series(asset, days[-2], day, (prior, bar))
-    checked = rc1_history.screen(pair, latest, day)
+    checked = rc1_history.screen(pair, latest, day, reviewed_split=reviewed)
     if not candidate and (ratio or acquisition) and checked.bars[-1] is None:
         raise _invalid()
     if not checked.bars[-1] and (bar or latest[asset.ticker]):
@@ -201,14 +223,9 @@ def _split_ratio(actions, asset, day, *, candidate=False):
     if len(rows) != 1 or rows[0].get("ex_date") != str(day) or rows[0].get("effective_date") not in (None, str(day)):
         raise _invalid()
     row = rows[0]
-    if candidate:
-        code = row.get("old_cusip", row.get("cusip"))
-        if (row.get("new_symbol", asset.ticker) != asset.ticker
-                or any(k.endswith("_symbol") and k != "new_symbol" and v for k, v in row.items())
-                or row.get("stock_movements") or row.get("new_cusip", code) != code or row.get("cusip", code) != code
-                or any(r.get("symbol") == asset.ticker and r.get("ex_date") == str(day)
-                       for r in actions.get("cash_dividends", ()))):
-            raise _invalid()
+    if any(r.get("symbol") == asset.ticker and r.get("ex_date") == str(day)
+           for r in actions.get("cash_dividends", ())):
+        raise _invalid()
     try:
         old, new = Decimal(str(row["old_rate"])), Decimal(str(row["new_rate"]))
         if not old.is_finite() or not new.is_finite() or min(old, new) <= 0:
@@ -240,7 +257,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
     index = rc1_history.action_index(actions)
     if previous:
         rc1_history.verify_split_versions(previous.series, actions)
-    splits = _split_terms(opening) if opening else {}
+    splits = _split_terms(opening, actions, day) if opening else {}
     renames = _renames(previous, opening, catalog, actions) if opening else {}
     acquisitions = _acquisitions(previous, opening) if opening else {}
     remaining = dict(leaders or {})
@@ -295,7 +312,8 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                         raise _invalid()
                     ratio = _split_ratio(actions, asset, day)
                 series[key] = _continue_series(asset, old, observed, index.get(asset.ticker, ()), days,
-                                               ratio, stable, acquisition, required=sid in required, actions=actions)
+                                               ratio, stable, acquisition, required=sid in required, actions=actions,
+                                               reviewed=split[3] if split else None)
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)

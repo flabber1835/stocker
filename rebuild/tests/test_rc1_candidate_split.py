@@ -144,6 +144,87 @@ def test_optional_split_does_not_bridge_disputed_evidence_or_cover_an_open_order
     assert all(daily.series[UUID(int=1)].bars)
 
 
+@pytest.mark.parametrize("role", ["ordinary", "leader", "historical"])
+def test_price_adjustment_does_not_prove_a_changed_split_identity(role):
+    prior, current, today, actions = split_case(10, 1, adjusted=True)
+    actions["reverse_splits"][0]["new_cusip"] = "111111111"
+    if role == "leader":
+        leader = {SID: prior.series[KEY].bars[-1].signal_close}
+        with pytest.raises(PlanningRefused):
+            rc1_panel.assemble(current, today, actions, previous=prior, leaders=leader)
+    elif role == "ordinary":
+        daily = rc1_panel.assemble(current, today, actions, previous=prior)
+        assert not any(daily.series[KEY].bars)
+    else:
+        from stocker_batch import rc1_formation, rc1_history
+
+        earlier = prior.series[KEY]
+        bars = (*earlier.bars, today.equities[SYMBOL].bars[-1])
+        days = (*prior.spy, current.session)
+        stock = rc1_formation.Stock(earlier.asset, days[0], bars, {})
+        panel = rc1_formation.Panel(days, {}, {SID: stock}, rc1_history.action_index(actions), {})
+        # The provider-adjusted close and ratio agree. Only the identifier conflicts.
+        assert not any(panel.histories(len(days) - 1)[SID].bars)
+        actions["reverse_splits"][0]["new_cusip"] = "123456789"
+        clean = replace(panel, boundaries=rc1_history.action_index(actions))
+        assert all(clean.histories(len(days) - 1)[SID].bars)
+
+
+@pytest.mark.parametrize("fault", ["unreviewed", "provider", "previous", "current", "alias", "date"])
+def test_separate_capture_must_match_the_reviewed_identifier_change(fault):
+    prior, current, today, actions = split_case(10, 1, adjusted=True)
+    row = actions["reverse_splits"][0]
+    row.update(new_cusip="111111111", old_rate=D(10), new_rate=D(1))
+    listing = dict(asset_id=SID, issuer_id="issuer", ticker=SYMBOL, cusip=row["new_cusip"], session=str(current.session))
+    before = dict(listing, cusip=row["old_cusip"], session=str(prior.catalog.session))
+    change = dict(security_id=SID, provider_id=row["id"], previous=before, current=listing,
+                  ratio="0.1", reference="approved")
+    opening = dict(events=[dict(kind="split", security_id=SID, ratio="0.1")], listings={SID: listing},
+                   split_changes=[change])
+    opening["terms"] = [dict(event=opening["events"][0], action=row["id"])]
+
+    def collect():
+        return rc1_panel.assemble(current, today, actions, previous=prior, opening=opening)
+
+    accepted = collect().series[KEY]
+    assert all(accepted.bars) and len(accepted.applied_splits) == 1
+    if fault == "unreviewed":
+        del opening["split_changes"]
+    elif fault == "provider":
+        row["id"] = str(UUID(int=992))
+    elif fault == "alias":
+        row["source_symbol"] = SYMBOL
+    elif fault == "date":
+        row["effective_date"] = str(prior.catalog.session)
+    else:
+        row["old_cusip" if fault == "previous" else "new_cusip"] = "222222222"
+    with pytest.raises(PlanningRefused):
+        collect()
+
+
+@pytest.mark.parametrize("fault", ["provider", "codes", "terms"])
+def test_ordinary_split_still_needs_the_opening_event(fault):
+    prior, current, today, actions = split_case(10, 1, adjusted=True)
+    row = actions["reverse_splits"][0]
+    row.update(old_rate=D(10), new_rate=D(1))
+    listing = dict(asset_id=SID, issuer_id="issuer", ticker=SYMBOL, cusip=row["old_cusip"], session=str(current.session))
+    event = dict(kind="split", security_id=SID, ratio="0.1")
+    opening = dict(events=[event], listings={SID: listing}, terms=[dict(event=event, action=row["id"])])
+
+    def collect():
+        return rc1_panel.assemble(current, today, actions, previous=prior, opening=opening)
+
+    assert all(collect().series[KEY].bars)
+    if fault == "provider":
+        row["id"] = str(UUID(int=992))
+    elif fault == "codes":
+        row.update(old_cusip="111111111", new_cusip="111111111")
+    else:
+        opening["terms"] = []
+    with pytest.raises(PlanningRefused):
+        collect()
+
+
 def test_duplicate_splits_still_refuse_the_panel():
     prior, current, today, actions = split_case()
     actions["forward_splits"] *= 2
