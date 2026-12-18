@@ -7,6 +7,8 @@ from pathlib import Path
 from uuid import UUID
 
 from . import figi, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_evidence
+from . import rc1_dividend_approvals
+from .wealth_v3 import Book
 from . import rc1_formation_dividends as dividends
 from . import rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed, v3_pending
 from .alpaca_data import MarketData, action_window
@@ -262,8 +264,11 @@ def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=M
         rc1_daily._ready(day, stamp)
         if stamp < now:
             raise _required()
+        rights = Book.model_validate(scope[0]["shadow_book"]).pending
+        releases, witnesses = rc1_dividend_approvals.releases(root, day, rights, int(stamp.timestamp()))
         review = v3_feed.DistributionReview(reference="pending", session=str(day),
-                                            listings=listings, ordinary=ordinary, unresolved=(), pending=notices)
+                                            listings=listings, ordinary=ordinary, unresolved=(), pending=notices,
+                                            releases=releases, witnesses=witnesses)
         reference = rc1_daily.review_reference(review, int(stamp.timestamp()), seal, bytes.fromhex(proof)[:8])
         review = review.model_copy(update={"reference": reference})
         v3_feed.reviewed(after[1], day, review)

@@ -72,6 +72,7 @@ class VerifiedReview:
         review.require_automatic()
         self.frozen = rc1_daily.reviewed_day(db, root, session, review)
         self.directory = directory_digest(root)
+        self.root = root
         self.pin = pending_pin(self.directory, review)
 
 
@@ -350,6 +351,13 @@ def prepare(connection, market, session: date, key: str, digest: str,
                                      renames=renames, split_changes=split_changes)
         if pending or releases:
             check_releases(distributions, book)
+            if releases:
+                from . import rc1_dividend_approvals
+
+                stamp = int(distributions.reference.split(":")[1])
+                approved = rc1_dividend_approvals.releases(verified.root, session, book.pending, stamp)
+                if approved != (releases, distributions.witnesses):
+                    raise _invalid()
             positions = {n.security_id: decimal_text(balances.get(n.security_id, Decimal(0))) for n in pending}
             request["pending_review"] = dict(directory=verified.directory, positions=positions)
             for notice in pending:

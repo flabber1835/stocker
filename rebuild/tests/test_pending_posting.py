@@ -193,6 +193,17 @@ def test_pending_survives_interruption_rejects_tampering_and_never_credits_simul
     r.next()
     release = _release(notice)
     _capture(r, releases=(release,), witnesses=_docs(notice))
+    assert r.run()["reason"] == "RC1_ACTION_MISMATCH"
+    assert not r.db.execute("SELECT 1 FROM stocker_sim.opening_actions WHERE session=%s", (r.day,)).fetchone()
+    directory = r.root / "dividend-evidence"
+    directory.mkdir(mode=0o700)
+    proof = _docs(notice)[notice.cusip]
+    index = directory / f"{r.day}.json"
+    index.write_text(json.dumps({notice.cusip: proof.model_dump(exclude={"body"})}))
+    index.chmod(0o600)
+    response = directory / f"{proof.approval}.json"
+    response.write_text(proof.body)
+    response.chmod(0o600)
 
     def erase_release():
         with r.db.transaction(force_rollback=True):
@@ -214,6 +225,7 @@ def test_pending_survives_interruption_rejects_tampering_and_never_credits_simul
         crash.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
         assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
     erase_release()
+    index.rename(directory / "retired.json")
     result = r.run()
     assert result["status"] == "projected" and restart(r)["status"] == "ready"
     book = rc1_project.project(r.db, r.day, r.account)["plan"]["shadow_book"]
