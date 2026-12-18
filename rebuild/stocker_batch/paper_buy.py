@@ -125,7 +125,8 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
                         *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
                         expected_cash: Decimal | None = None, required_cash: Decimal | None = None,
-                        proposal: dict | None = None, new_position: bool = False) -> dict:
+                        prior_equity: Decimal | None = None, proposal: dict | None = None,
+                        new_position: bool = False) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
     blocked = {**intent, "status": "blocked"}
@@ -138,7 +139,12 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         if (stored[:3] != (order_id, symbol, notional) or not isinstance(pending, dict)
                 or any(pending.get(key) != value for key, value in intent.items())):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
-        return settle(connection, client, pending) if pending["status"] == "unknown" else pending
+        if pending["status"] == "unknown":
+            pending = settle(connection, client, pending)
+        if (expected_cash is not None and pending["status"] == "reconciled"
+                and pending.get("cash_before") != decimal_text(expected_cash)):
+            return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
+        return pending
 
     if disputes.paper_held(connection, claims.connection, session):
         return {**blocked, "reason": "PLAN_DISPUTED"}
@@ -154,7 +160,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
-        account = v3_broker.opening_account(client) if "asset_id" in intent else client.account(TradingAccount)
+        account = (v3_broker.order_account(client, prior_equity) if "asset_id" in intent
+                   else client.account(TradingAccount))
         if expected_cash is not None and account.cash != expected_cash:
             return {**blocked, "reason": "RC1_ACCOUNT_DISCREPANCY"}
         previous = existing_order(client, order_id)

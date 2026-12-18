@@ -35,6 +35,13 @@ def opening_account(client: PaperClient) -> OpeningAccount:
     return bound
 
 
+def order_account(client: PaperClient, prior_equity: Decimal | None) -> OpeningAccount:
+    bound = opening_account(client)
+    if bound.last_equity != prior_equity:
+        raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
+    return bound
+
+
 class Position(PaperPosition):
     asset_id: UUID
 

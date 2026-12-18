@@ -4,7 +4,8 @@ For the [supervised opening](rebuild-paper-check.md), require both account
 reads in each observation to agree on the bound USD account, ACTIVE status,
 both blocking flags clear, prior equity and posted cash. Use the same strict
 account schema on the existing per-order read for every new sale and
-purchase, including BIL and increases. A refusal precedes the intent,
+purchase, including BIL and increases. Compare prior equity on this read
+to the exact approved value. A refusal precedes the intent,
 submission claim and broker request. These reads cannot make broker state
 atomic.
 
@@ -17,6 +18,17 @@ even if the first buy has no preceding sale. Keep the independent
 conservative spending limit from earlier buys. A later credit, debit or
 stale balance stops dispatch. For example, $90 approved cannot pay for a
 $100 order even if the next account read shows $110.
+
+Reconstruct the balance before each exact purchase in approved order
+when resuming, verifying an opening or checking a backup. Require each
+saved `cash_before` to equal that balance, including for an incomplete
+prefix. Start the conservative spending limit at the approved balance
+after confirmed sales. Debit the larger of the notional and unrounded
+gross purchase cost. For example, a $100 purchase filled at $100.004
+against $200 leaves $100 posted but only $99.996 available to spend.
+A mismatched receipt cannot supply the extra fraction of a cent. Keep
+the original UNKNOWN lookup available for an exact purchase. Finding
+the order does not validate a conflicting balance or permit another leg.
 
 Only [posted-sales-v1](rebuild-posted-sales.md) may scale purchases.
 Older exact approvals keep their original dollars. Reuse saved results

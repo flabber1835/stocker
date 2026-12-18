@@ -67,6 +67,7 @@ def test_first_backup_checks_each_attempt_and_approval(journal, planning, monkey
         f"UPDATE {execution.INTENTS} SET result=result-'asset_id'",
         f"UPDATE {execution.INTENTS} SET result=result-'cash_before' WHERE kind='paper_entry'",
         f"""UPDATE {execution.INTENTS} SET result=result || '{{"cash_before":"899.99"}}' WHERE kind='paper_entry'""",
+        f"""UPDATE {execution.INTENTS} SET result=result || '{{"cash_before":"1120.01"}}' WHERE kind='paper_entry'""",
         f"""UPDATE {execution.INTENTS} SET result=result || '{{"broker_status":"new"}}'
             WHERE result->>'status'='unknown'""",
         f"UPDATE {execution.INTENTS} SET kind='sim_batch'",
@@ -82,6 +83,25 @@ def test_first_backup_checks_each_attempt_and_approval(journal, planning, monkey
     assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "reconciled"
     assert rc1_supervised.run(journal, client, "verify", OPEN, digest)["status"] == "verified"
     assert capture().tables[execution.INTENTS].rows == 2
+
+
+def test_lookup_preserves_exact_buy_but_conflicting_balance_blocks_reuse(journal, planning, monkeypatch):
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = 2
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    oid = list(client.accepted)[-1]
+    # $400 approved plus the first sale of 7.2 shares at $100.
+    journal.execute(f"""UPDATE {execution.INTENTS} SET result=result || '{{"cash_before":"1120.01"}}'
+                        WHERE client_order_id=%s""", (oid,))
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "reconciled"
+    assert client.lookups == [oid] and len(client.accepted) == 2
+    for action in ("verify", "open"):
+        with pytest.raises(rc1_approval.PaperReadBlocked, match="RC1_FUNDING_DISCREPANCY"):
+            rc1_supervised.run(journal, client, action, OPEN, digest, "planning")
+    with pytest.raises(ValueError):
+        snapshot_reader(journal, planning, client.account_id)()
+    assert client.lookups == [oid] and len(client.accepted) == 2
 
 
 @pytest.mark.parametrize("sell", [True, False])

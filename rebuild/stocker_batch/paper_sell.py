@@ -39,6 +39,7 @@ class PaperExit:
     submission_deadline: float | None = None
     retain: Decimal = Decimal(0)
     asset_id: str | None = None
+    prior_equity: Decimal | None = None
 
 
 def planned_order_key(account_id: UUID, session: date, leg: str | None = None) -> str:
@@ -135,7 +136,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
         if plan.asset_id is not None:
-            v3_broker.opening_account(client)
+            v3_broker.order_account(client, plan.prior_equity)
         else:
             require_trading_enabled(client.account(TradingAccount))
         found = existing_order(client, order_id)
