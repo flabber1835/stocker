@@ -57,8 +57,19 @@ def _funded(db, selected, review):
     return rc1_funding.reviewed_caps(selected, legs, receipts, review)
 
 
+def _inventory(db, account, selected, key):
+    from . import rc1_resolution
+
+    assets = selected.saved["proposal"]["account"]["assets"]
+    cash, held = rc1_resolution.closing(db, selected, key)
+    expected = account.cash_review.previous_cash if account.cash_review else account.cash
+    _require(cash == expected and held == account.balances
+             and all(assets.get(symbol) == str(account.assets.get(symbol)) for symbol in {*held, BILL}))
+    return held
+
+
 def _verified(db, account):
-    from . import rc1_approval, rc1_resolution
+    from . import rc1_approval
 
     day = account.recover_from
     _require(day and day < account.session and coord.dedicated(db))
@@ -77,11 +88,7 @@ def _verified(db, account):
     selected = rc1_approval.load(db, account.account, day, key)
     proposal = selected.saved["proposal"]
     previous = proposal["account"]
-    cash, held = rc1_resolution.closing(db, selected, key)
-    expected = account.cash_review.previous_cash if account.cash_review else account.cash
-    _require(cash == expected and held == account.balances
-             and all(previous["assets"].get(symbol) == str(account.assets.get(symbol))
-                     for symbol in {*held, BILL}))
+    held = _inventory(db, account, selected, key)
     interrupted = bool(review and (review.get("unsent") or review.get("terminal") or review.get("unattempted")))
     exits = {leg["asset_id"]: leg["symbol"] for leg in proposal["legs"]
              if leg.get("retain") == "0" and leg["symbol"] in held and leg["symbol"] != BILL}
@@ -108,15 +115,29 @@ def read(account):
 
 def confirm(db, account, proposal, client=None):
     """Always verify the journal. Verify intervening activities before approval too."""
-    from . import rc1_reconcile, rc1_supervised
+    from . import rc1_supervised
 
     basis, selected, review = _verified(db, account)
     _require(proposal.get("basis") == basis)
     if client is None:
         return
-    day = account.recover_from
+    _history(db, account, account.recover_from, selected, basis["approval_id"], review, client,
+             lambda: rc1_supervised._deadline(account.session))
+
+
+def continuation(db, account, day, selected, key, review, client):
+    """Reprove the starting inventory even if some of today's legs have already filled."""
+    _require(not disputes.paper_held(db, db, day))
+    _inventory(db, account, selected, key)
+    if client is not None:
+        _history(db, account, day, selected, key, review, client, lambda: None)
+
+
+def _history(db, account, day, selected, key, review, client, deadline):
+    from . import rc1_reconcile
+
     _require(client.account_id == account.account)
-    rc1_supervised._deadline(account.session)
+    deadline()
     rows, activity = v3_broker.activity_history(client, day)
     if review is not None:
         _require(sha256(postgres.canonical_json(rows)).hexdigest() == review["activities"])
@@ -125,10 +146,10 @@ def confirm(db, account, proposal, client=None):
                           for s, q in account.balances.items())
         cash = account.cash_review.previous_cash if account.cash_review else account.cash
         observed = v3_broker.Snapshot(account.account, day, cash, positions, activity)
-        count = rc1_reconcile.progress(db, selected, basis["approval_id"], observed)
+        count = rc1_reconcile.progress(db, selected, key, observed)
         _require(count == len(selected.saved["proposal"]["legs"]))
     for i in range(1, (account.session - day).days):
-        rc1_supervised._deadline(account.session)
+        deadline()
         _require(not v3_broker.activity_history(client, day + timedelta(days=i))[1])
 
-    rc1_supervised._deadline(account.session)
+    deadline()

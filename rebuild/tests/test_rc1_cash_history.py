@@ -21,7 +21,7 @@ NEXT = OPEN + timedelta(days=1)
 VERIFIED = dict(status="verified", filled=0)
 
 
-def quiet_review(db, monkeypatch, day, starting_cash):
+def quiet_review(db, monkeypatch, day, starting_cash, *, previous=None):
     """Save a real approval and quiet receipt. Only the provider responses are synthetic."""
     account = evidence().model_copy(update=dict(session=day, cash=Decimal(starting_cash)))
     proposal = dict(session=str(day), account=account.model_dump(mode="json"), exposure="0",
@@ -31,6 +31,11 @@ def quiet_review(db, monkeypatch, day, starting_cash):
     monkeypatch.setattr(rc1_paper_check, "_read", lambda *args: preview)
     monkeypatch.setattr(rc1_paper_check, "_observe", lambda *args: None)
     client = Mock(account_id=account.account)
+    if previous is not None:
+        prior = day - timedelta(days=1)
+        client.request.side_effect = {
+            f"/v2/account/activities?date={prior}&page_size=100": [posting(previous, prior)]
+        }.__getitem__
     client.account.return_value.id = account.account
     client.open_orders.return_value = []
     approved = rc1_approval.approve(db, client, "planning", day - timedelta(days=1), account, digest)
@@ -43,8 +48,7 @@ def quiet_review(db, monkeypatch, day, starting_cash):
     monkeypatch.setattr(paper_morning, "utcnow", lambda: now)
 
     def resolve(link):
-        activity = dict(id=link["identifier"], date=str(day), activity_type=link["code"],
-                        net_amount=link["amount"], symbol=link["claim"]["symbol"], currency="USD", status="executed")
+        activity = posting(link, day)
 
         def read(path):
             if path == "/v2/clock":
@@ -60,10 +64,15 @@ def quiet_review(db, monkeypatch, day, starting_cash):
     return resolve
 
 
+def posting(link, day):
+    return dict(id=link["identifier"], date=str(day), activity_type=link["code"],
+                net_amount=link["amount"], symbol=link["claim"]["symbol"], currency="USD", status="executed")
+
+
 @pytest.fixture
 def second(journal, monkeypatch):
     assert quiet_review(journal, monkeypatch, OPEN, "200")(CREDIT) == VERIFIED
-    return quiet_review(journal, monkeypatch, NEXT, "201.25")
+    return quiet_review(journal, monkeypatch, NEXT, "201.25", previous=CREDIT)
 
 
 @pytest.mark.parametrize("conflict", [
@@ -80,7 +89,7 @@ def test_history_rejects_repeated_claim_or_activity_and_changed_terms(journal, s
 
 def test_linked_tax_can_post_once_on_a_later_session(journal, monkeypatch, second):
     assert second(TAX) == VERIFIED
-    third = quiet_review(journal, monkeypatch, NEXT + timedelta(days=1), "201.00")
+    third = quiet_review(journal, monkeypatch, NEXT + timedelta(days=1), "201.00", previous=TAX)
     with pytest.raises(PaperReadBlocked):
         third(dict(TAX, identifier="another-tax", code="DIVNRA"))
     assert rc1_approval.pending(journal) == [NEXT + timedelta(days=1)]
