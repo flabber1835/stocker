@@ -23,12 +23,26 @@ _BAD_EVIDENCE = (ValueError, TypeError, KeyError, ArithmeticError, AttributeErro
 
 
 def _prices(db, account, plan, proposal, shadow):
+    scope = proposal.get("account", {})
+    repair = bool(scope.get("recover_from"))
     tickers = plan["action_tickers"] | {BILL: BILL}
-    if (set(tickers.values()) != account.assets.keys() or len(tickers) != len(account.assets)
+    names = set(tickers.values())
+    extra = account.assets.keys() - names
+    if (names - account.assets.keys() or len(tickers) != len(names)
             or len(set(account.assets.values())) != len(account.assets)
             or not all(valid_paper_symbol(s) and uid.int for s, uid in account.assets.items())):
         raise Incomplete("ASSET_SCOPE_MISMATCH")
-    if plan["resize_snapshot"] is not None and account.quotes.keys() == account.assets.keys():
+    if extra:
+        legs = {leg["symbol"]: leg for leg in proposal.get("legs", [])}
+        for name in extra:
+            leg = legs.get(name, {})
+            if (not repair or name not in account.balances or leg.get("asset_id") != str(account.assets[name])
+                    or leg.get("retain") != "0" or leg.get("shares") != decimal_text(account.balances[name])):
+                raise Incomplete("ASSET_SCOPE_MISMATCH")
+    if repair and account.quotes.keys() != account.assets.keys():
+        raise Incomplete("RECOVERY_MARKS_INCOMPLETE")
+    if ((repair or scope.get("reduce_only") or plan["resize_snapshot"] is not None)
+            and account.quotes.keys() == account.assets.keys()):
         return account.quotes, "approval"
     row = db.execute("""
         SELECT account, request_id, plan_digest, quotes FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
@@ -41,7 +55,7 @@ def _prices(db, account, plan, proposal, shadow):
     return prices, "rehearsal"
 
 
-def _opening(db, planning, paper, day, close, identities):
+def _opening(db, planning, paper, day, close, identities, scope):
     row = db.execute(f"""
         SELECT approval_id, isfinite(rc1_verified_at), rc1_review FROM {coord.APPROVALS}
         WHERE account_id=%s AND target_session=%s
@@ -66,6 +80,17 @@ def _opening(db, planning, paper, day, close, identities):
         from . import rc1_opening_cash
 
         rc1_opening_cash.basis(db, account)
+    recovery = proposal["account"].get("recover_from")
+    if recovery or account.reduce_only:
+        from . import rc1_account_basis
+
+        basis = account.model_copy(update={"recover_from": close}) if account.reduce_only else account
+        try:
+            rc1_account_basis.confirm(db, basis, proposal)
+        except PaperReadBlocked:
+            raise Incomplete("RECOVERY_BASIS_UNCONFIRMED") from None
+        if recovery and not isinstance(proposal.get("recovery_resize"), bool):
+            raise Incomplete("RECOVERY_RESIZE_UNKNOWN")
     publication = planning.execute("""
         SELECT account, request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
     """, (close,)).fetchone()
@@ -80,6 +105,11 @@ def _opening(db, planning, paper, day, close, identities):
     if (plan["source"] != "historical" or plan["close_session"] != str(close)
             or plan["target_core_exposure"] != proposal["exposure"] or plan["action_account"] != str(shadow)):
         raise Incomplete("DECISION_MISMATCH")
+    # Verified scope remains useful even if marks or a deferred budget are missing.
+    if recovery:
+        scope["recover_from"] = recovery
+    if proposal["account"].get("reduce_only"):
+        scope["reduce_only"] = True
     prices, source = _prices(planning, account, plan, proposal, shadow)
     legs = {leg["symbol"]: leg for leg in proposal["legs"]}
     # Only a verified exception can leave an incomplete sale prefix. No
@@ -89,9 +119,9 @@ def _opening(db, planning, paper, day, close, identities):
         permitted = {name: legs[name] for name in sales}
     else:
         permitted = rc1_funding.funded_legs(selected, legs, receipts, opening=True)
+    resize = proposal["recovery_resize"] if recovery else plan["resize_snapshot"] is not None
     opening = Opening(account, prices, proposal, permitted, cash, balances,
-                      bool(opening_cash or review and review["cash_proof"]["links"]),
-                      plan["resize_snapshot"] is not None)
+                      bool(opening_cash or review and review["cash_proof"]["links"]), resize)
     material = dict(preview=saved["preview_digest"], receipts=receipts, review=review, source=source,
                     prices={name: decimal_text(price) for name, price in prices.items()})
     evidence = dict(price_source=source, reviewed=bool(review),
@@ -121,16 +151,20 @@ def _series(db, planning, first, last):
     for stamp in calendar.sessions_in_range(first, last):
         day = stamp.date()
         close = calendar.previous_session(day).date()
+        scope = {}
         try:
-            opening, evidence, identities = _opening(db, planning, paper, day, close, identities)
+            opening, evidence, identities = _opening(db, planning, paper, day, close, identities, scope)
+            if scope.get("recover_from", str(close)) != str(close):
+                interrupted = True
+                previous = None
             evidence["basis"] = "carried" if previous else "restarted" if interrupted else "opening"
             item, previous = measure(opening, previous)
             if interrupted:
                 item["wealth_gap_usd"] = None
-            rows.append(item | evidence)
+            rows.append(item | evidence | scope)
         except _BAD_EVIDENCE as exc:
             reason = str(exc) if isinstance(exc, Incomplete) else "EVIDENCE_INVALID"
-            rows.append(dict(session=str(day), status="unknown", reason=reason))
+            rows.append(dict(session=str(day), status="unknown", reason=reason, **scope))
             previous = None
             interrupted = True
     missing = sum(r["status"] == "unknown" for r in rows)

@@ -144,4 +144,11 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
         assert coord.find_session_approval(db, client.account_id, r.day) is None
         selected = rc1_approval.load(db, client.account_id, opening, key)
         assert rc1_resolution.closing(db, selected, key) == (ledger.cash, ledger.held)
-    assert counts(r) == shadow
+    from stocker_batch import rc1_alignment
+    item, = rc1_alignment.report(journal, r.dsn, opening, opening)["sessions"]
+    assert item["status"] == "aligned" and item["recover_from"] == str(prior)
+    assert item["basis"] == "restarted" and item["wealth_gap_usd"] is None
+    assert item["sessions_to_alignment"] is None
+    unknown, restored = rc1_alignment.report(journal, r.dsn, r.day, opening)["sessions"]
+    assert unknown["reason"] == "APPROVAL_MISSING" and restored == item
+    assert counts(r) == shadow and len(ledger.accepted) == 21
