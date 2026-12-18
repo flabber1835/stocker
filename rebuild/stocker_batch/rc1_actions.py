@@ -18,6 +18,7 @@ from .planning import PlanningRefused, session_input
 
 PATH = "/v1/corporate-actions"
 DELIVERY_SCOPE = "delivery-v2"
+MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
 
 
 def _invalid():
@@ -29,15 +30,15 @@ def _symbols(row):
     return {v for k, v in row.items() if v and (k == "symbol" or k.endswith("_symbol"))}
 
 
-def check_reorganization_dates(kind, row):
-    if (kind == "reorganizations" and row.get("effective_date") is not None
+def check_event_dates(kind, row):
+    if ((kind == "reorganizations" or kind in MERGERS) and row.get("effective_date") is not None
             and row.get("ex_date") not in (None, row["effective_date"])):
         raise _invalid()
 
 
 def deliveries(kind, row):
     """Conflict hints only. A delivery never proves ownership or permits a posting."""
-    check_reorganization_dates(kind, row)
+    check_event_dates(kind, row)
     moves = row.get("stock_movements")
     if moves is None:
         return ()

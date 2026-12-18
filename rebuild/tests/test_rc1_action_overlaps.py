@@ -89,6 +89,24 @@ def test_contradictory_dates_cannot_hide_a_delivery(reader):
             v3_feed.observe(market, DAY, {"s": listing()})
 
 
+@pytest.mark.parametrize("family", ["cash_mergers", "stock_mergers", "stock_and_cash_mergers"])
+@pytest.mark.parametrize("reader", ["history", "leaders", "provider", "captured"])
+def test_later_ex_date_cannot_hide_a_merger_when_acquiree_is_outside_the_book(family, reader):
+    row = dict(id=CASH["id"], acquiree_symbol="OTHER", acquirer_symbol="XY", process_date=str(DAY),
+               effective_date=str(DAY), ex_date=str(DAY + timedelta(days=1)))
+    groups = {family: [row]}
+    with pytest.raises(PlanningRefused):
+        if reader == "history":
+            rc1_history.action_index(groups)
+        elif reader == "leaders":
+            rc1_leaders._index(groups, str(DAY))
+        else:
+            source = feed(**groups) if reader == "provider" else rc1_actions.Capture(*action_window(DAY, DAY), groups)
+            v3_feed.observe(source, DAY, {"s": listing()})
+    row["ex_date"] = str(DAY)
+    assert rc1_history.action_index(groups)["XY"][0].session == DAY
+
+
 def test_cusip_only_delivery_uses_a_prior_reverse_split_without_a_new_symbol():
     split = dict(symbol="XY", old_cusip="999999999", new_cusip=listing().cusip,
                  ex_date=str(DAY - timedelta(days=1)), old_rate=2, new_rate=1)

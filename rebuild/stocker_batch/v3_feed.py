@@ -235,7 +235,7 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
             for row in rows:
                 if not isinstance(row, dict):
                     raise refuse()
-                rc1_actions.check_reorganization_dates(kind, row)
+                rc1_actions.check_event_dates(kind, row)
                 try:
                     processed = session_input(row.get("process_date"))
                     if kind == "name_changes":

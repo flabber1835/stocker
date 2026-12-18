@@ -8,8 +8,10 @@ CUSIP alone. Only reorganizations support this delivery list. Spin-offs
 and rights distributions use their top-level source and new parties.
 Reject malformed lists, ambiguous movements and nonempty lists in
 other families before applying any split ratio or dividend exception.
-Check for conflicting reorganization ex-dates and effective dates
-before filtering by session. Neither date can hide the other.
+Check for conflicting ex-dates and effective dates on reorganizations
+and all three merger families before filtering by session or role.
+A later ex-date cannot conceal an effective date for an acquirer,
+even when the acquired company is outside the book.
 This evidence can only stop a decision or break a price interval.
 It cannot authorize a distribution, exchange, payment or position change.
 Keep the diagnostic index and the cash buyer study separate.
