@@ -11,22 +11,22 @@ from stocker_batch import rc1_admission as admission, rc1_approval, rc1_preview,
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import PlanningRefused
 from test_rc1_issuer_reference import ADR, COMMON, asset, client, EMAIL, ref
+from test_rc1_panel import start
 from test_rc1_targets import A, N, account, projection
 import test_rc1_rehearsal_actions as rehearsal
 
 
+def common_start():
+    catalog, prices, verified = start()
+    for key, entry in catalog.entries.items():
+        if entry.decision.status == "eligible":
+            catalog.entries[key] = replace(entry, decision=COMMON)
+    return catalog, prices, verified
+
+
 @pytest.fixture
 def common_catalog(monkeypatch):
-    original = rehearsal.start
-
-    def start():
-        catalog, prices, verified = original()
-        for key, entry in catalog.entries.items():
-            if entry.decision.status == "eligible":
-                catalog.entries[key] = replace(entry, decision=COMMON)
-        return catalog, prices, verified
-
-    monkeypatch.setattr(rehearsal, "start", start)
+    monkeypatch.setattr(rehearsal, "start", common_start)
 
 
 def reference(monkeypatch, symbols, opened, *, collision=False):
