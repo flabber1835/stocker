@@ -10,7 +10,7 @@ from pydantic import AwareDatetime, Field
 from .alpaca_data import MarketData, action_window, symbol_batches
 from .alpaca_paper import parse_nonzero_uuid
 from .paper_orders import valid_paper_symbol
-from .planning import Contract, DividendAmount, PlanningRefused, Session, session_input
+from .planning import Contract, DividendAmount, PlanningRefused, Session, closing_calendar, session_input
 from .ranking import Name
 from .rc1_event_terms import Evidence, Listing, MERGERS, _terms as _terms, refuse
 from .v3_actions import CashDeal, Dividend
@@ -211,13 +211,17 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
     acquiring = set()
     result = {}
     ids = set(pending)
-    # The complete local capture can expose a delivery with only a CUSIP.
+    # The local capture can expose a participant by CUSIP alone.
     # Never add private selector fields to the provider query.
     options = {}
-    if isinstance(market, rc1_actions.Capture):
-        codes = {r.cusip for r in listings.values()} | {r.previous.cusip for r in split_changes}
-        options["delivery_cusips"] = codes
-    for batch in symbol_batches(set(by_symbol) | aliases):
+    names = by_symbol.keys() | aliases
+    if isinstance(market, rc1_actions.Capture) and names:
+        previous = closing_calendar(session).previous_session(session).date()
+        identities = [*listings.values(), *(r.previous for r in split_changes)]
+        rc1_actions.check_interval(market.groups, previous, session, names, {r.cusip for r in identities})
+    for batch in symbol_batches(names):
+        if isinstance(market, rc1_actions.Capture):
+            options["cusips"] = {r.cusip for r in identities if r.ticker in batch}
         payload = market.get("/v1/corporate-actions", {
             "symbols": ",".join(batch), "start": start.isoformat(), "end": end.isoformat(),
             "data_quality": "all", "limit": 1000,

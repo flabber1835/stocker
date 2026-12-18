@@ -58,11 +58,23 @@ def deliveries(kind, row):
     return tuple(result)
 
 
-def overlaps(kind, row, symbols, cusips, *, delivery_codes_only=False):
+def overlaps(kind, row, symbols, cusips):
     moves = deliveries(kind, row)
     return (not symbols.isdisjoint(_symbols(row))
             or any(name in symbols or code in cusips for name, code in moves)
-            or not delivery_codes_only and any(k.endswith("cusip") and v in cusips for k, v in row.items()))
+            or any(k.endswith("cusip") and v in cusips for k, v in row.items()))
+
+
+def check_interval(groups, previous, day, names, codes):
+    """Required identities include those absent from the new closing panel."""
+    if day - previous <= timedelta(days=1):
+        return
+    start, end = str(previous), str(day)
+    for kind, rows in groups.items():
+        for row in rows:
+            when = row.get("ex_date") or row.get("effective_date") or row.get("process_date")
+            if when and start < when < end and overlaps(kind, row, names, codes):
+                raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Review the non-session action before continuing")
 
 
 @dataclass(frozen=True)
@@ -71,7 +83,7 @@ class Capture:
     end: date
     groups: dict[str, list[dict]]
 
-    def get(self, path, params, *, delivery_cusips=()):
+    def get(self, path, params, *, cusips=()):
         """Answer the held-name adapter from the exact frozen processing window."""
         first, last = session_input(params["start"]), session_input(params["end"])
         if path != PATH or not self.start <= first <= last <= self.end:
@@ -80,7 +92,7 @@ class Capture:
         selected = {}
         for kind, rows in self.groups.items():
             matches = [r for r in rows if params["start"] <= r["process_date"] <= params["end"]
-                       and overlaps(kind, r, names, delivery_cusips, delivery_codes_only=True)]
+                       and overlaps(kind, r, names, cusips)]
             if matches:
                 selected[kind] = matches
         return dict(corporate_actions=selected, next_page_token=None)

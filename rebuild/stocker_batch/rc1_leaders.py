@@ -9,7 +9,7 @@ from uuid import UUID
 
 from . import rc1_actions
 from .alpaca_paper import PAPER_ORIGIN, parse_nonzero_uuid
-from .planning import Contract, PlanningRefused
+from .planning import Contract, PlanningRefused, session_input
 from .postgres import canonical_json
 from .v3_feed import Listing
 
@@ -136,6 +136,20 @@ def _check_scope(reviews, related):
     return assets
 
 
+def check_exchange_scope(groups, previous, day, reviews, *, related=None):
+    """Use the same interval and exchange-day checks on a prepared opening."""
+    if not reviews:
+        return {}
+    if related is None:
+        actions, related = _index(groups, str(day))
+        for review in reviews:
+            _terms(review, actions[review.source.ticker])
+    assets = _check_scope(reviews, related)
+    rc1_actions.check_interval(groups, session_input(previous), day,
+                               {item.ticker for item, _ in assets.values()}, assets.keys())
+    return assets
+
+
 def _confirm(reader, reviews, assets):
     if reader is None:
         # An offline catch-up cannot confirm a past identity with a current lookup.
@@ -193,5 +207,5 @@ def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader):
                 or not after or after.session != target.session or not after.volume):
             raise _invalid()
         marks[sid] = float(after.raw_close * Decimal(str(before.signal_close)) / before.raw_close)
-    assets = _check_scope(reviews, related)
+    assets = check_exchange_scope(groups, plan["close_session"], catalog.session, reviews, related=related)
     return marks, _confirm(reader, reviews, assets) if automatic else None

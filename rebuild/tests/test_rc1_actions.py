@@ -14,7 +14,7 @@ def response(*rows, token=None):
 
 
 def test_full_market_pages_supply_held_actions_and_persist_exact_rates(tmp_path):
-    other = dict(CASH, symbol="YY", id=str(UUID(int=9)))
+    other = dict(CASH, symbol="YY", cusip="999999999", id=str(UUID(int=9)))
     source = Mock()
     source._get_json.side_effect = [response(other, token="two"), response(CASH), response()]
     captured = rc1_actions.capture(tmp_path, source, DAY, DAY)

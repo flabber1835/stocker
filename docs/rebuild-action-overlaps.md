@@ -21,6 +21,15 @@ automatic or manually reviewed leader exchange. Keep the automatic
 reviewer's stricter check across both complete captures. An unrelated
 valid delivery leaves the scoped decision alone.
 
+On a captured review, also match every top-level CUSIP against the
+current and previous reviewed identities in that symbol batch. An old
+symbol carrying a current identifier cannot silently become an empty
+review. Check both sides of a rename, retirement or exchange across the
+entire gap since the prior trading session. Reject overlapping non-session
+events even if the source has disappeared by the next close. Apply the
+same screen when rechecking an unpublished preparation, using only
+its pinned confirmation and the original capture.
+
 Keep one historical boundary per provider event and affected ticker.
 For a delivery CUSIP, also cut a ticker when an explicit symbol and
 CUSIP pair in the capture links it on or before the effective date.
