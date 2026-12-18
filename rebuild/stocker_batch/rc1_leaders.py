@@ -3,11 +3,13 @@
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
+from hashlib import sha256
 from urllib.parse import quote
 from uuid import UUID
 
 from .alpaca_paper import PAPER_ORIGIN, parse_nonzero_uuid
 from .planning import Contract, PlanningRefused
+from .postgres import canonical_json
 from .v3_feed import Listing
 
 
@@ -20,6 +22,41 @@ class Exchange(Contract):
 
 def _invalid():
     return PlanningRefused("RC1_LEADER_EXCHANGE_UNRESOLVED", "Check the retiring leaders and delivered stock")
+
+
+def _review_required():
+    return PlanningRefused("RC1_LEADER_REVIEW_REQUIRED", "Check the terminal observations")
+
+
+def terminal_pin(review: bytes, inputs: bytes, marks: dict, confirmation: dict | None) -> str | None:
+    """Bind terminal marks to the review and capture without changing either digest."""
+    if marks == {} and confirmation is None:
+        return None
+    if not isinstance(marks, dict) or not marks or not review or not inputs:
+        raise _review_required()
+    data = dict(review=review.hex(), inputs=inputs.hex(), marks=marks, confirmation=confirmation)
+    return sha256(b"rc1-terminal-leaders-v1\0" + canonical_json(data)).hexdigest()
+
+
+def verify_terminal(evidence, review, inputs, marks, confirmation):
+    expected = terminal_pin(review, inputs, marks, confirmation)
+    if evidence.get("terminal_pin") != expected or ("terminal_pin" in evidence) != (expected is not None):
+        raise _review_required()
+
+
+def prepared_marks(db, day, account, key, digest, evidence):
+    """Check the exact marks consumed by collection and projection, including after an interruption."""
+    record = db.execute("""
+        SELECT review, input_digest, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
+        WHERE session=%s AND account=%s AND request_id=%s AND plan_digest=%s
+    """, (day, account, key, digest)).fetchone()
+    if record is None:
+        # Direct projections can use an opening without a scheduled rehearsal.
+        if "terminal_pin" in evidence:
+            raise _review_required()
+        return {}
+    verify_terminal(evidence, *record)
+    return record[2]
 
 
 def _index(groups, day):

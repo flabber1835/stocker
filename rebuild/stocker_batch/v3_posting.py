@@ -143,7 +143,8 @@ def _tagged_review(connection, session, key):
         return False
     return connection.execute("""
         SELECT 1 FROM stocker_rebuild.rc1_rehearsal
-        WHERE session=%s AND request_id=%s AND octet_length(review)<>32
+        WHERE session=%s AND request_id=%s AND (octet_length(review)<>32
+            OR leader_marks IS DISTINCT FROM '{}'::jsonb OR leader_confirmation IS NOT NULL)
     """, (session, key)).fetchone() is not None
 
 
@@ -161,7 +162,8 @@ def require_prepared(connection, key, plan, securities=None):
             if not mark or mark.ticker != target["ticker"] or mark.issuer_id != target["issuer_id"]:
                 raise _invalid()
     events = v3_history._ACTIONS.validate_python(saved[1])
-    if ("pending_review" in saved[2] or any(isinstance(event, (Notice, Release)) for event in events)
+    if ("pending_review" in saved[2] or "terminal_pin" in saved[2]
+            or any(isinstance(event, (Notice, Release)) for event in events)
             or "measurement_state" in plan and _tagged_review(connection, saved[0], key)):
         from . import rc1_integrity
 
@@ -272,7 +274,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
             *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
             renames: tuple[v3_feed.Rename, ...] = (), distributions: v3_feed.DistributionReview | None = None,
             split_changes: tuple[v3_feed.SplitChange, ...] = (),
-            expected_account: UUID | None = None, verified: VerifiedReview | None = None):
+            expected_account: UUID | None = None, verified: VerifiedReview | None = None,
+            terminal_pin: str | None = None):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
@@ -285,6 +288,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
             raise _invalid()
         request = _request(account, digest, listings, postings, movements=movements, reviews=reviews,
                            renames=renames, split_changes=split_changes, distributions=distributions)
+        if terminal_pin is not None:
+            request["terminal_pin"] = terminal_pin
         pending = distributions.pending if distributions else ()
         releases = distributions.releases if distributions else ()
         if pending or releases:

@@ -29,6 +29,8 @@ def test_retry_uses_committed_preparation_then_skips_completed_opening(rehearsal
 
     monkeypatch.setattr(daily.execution, "run_simulated_open", opening)
     assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
+    assert r.db.execute("SELECT evidence ? 'terminal_pin' FROM stocker_sim.opening_actions WHERE session=%s",
+                        (r.day,)).fetchone() == (False,)
     r.observe.assert_called_once_with(r.dsn, r.day)
     collect.assert_not_called()
     r.observe.side_effect = AssertionError("must reuse the prepared inventory")
