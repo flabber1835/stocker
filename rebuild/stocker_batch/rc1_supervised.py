@@ -86,8 +86,8 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
             raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
         _attest(db, account, key, False)
         close = date.fromisoformat(selected.saved["reviewed_close"])
-        _progress(db, client, account, selected, key)
-        check.verify_assets(client, account)
+        progress = _progress(db, client, account, selected, key)
+        check.verify_assets(client, account, selected.saved["proposal"], progress)
         if check._read(planning_dsn, close, account)["request_id"] != digest:
             raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)

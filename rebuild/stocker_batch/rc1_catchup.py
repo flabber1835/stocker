@@ -20,7 +20,10 @@ def _publications(db, day, account, basis):
     _require(start <= day and cal.is_session(start) and cal.next_session(day).date() == account.session)
     first = cal.previous_session(start).date()
     dates = tuple(cal.sessions_in_range(first, day).date)
-    _require(len(dates) > 2 or basis["interrupted"] or basis["reduced"])
+    if account.reduce_only:
+        _require(len(dates) == 2 and not (basis["interrupted"] or basis["reduced"] or basis["omitted"]))
+    else:
+        _require(len(dates) > 2 or basis["interrupted"] or basis["reduced"])
     rows = db.execute(f"""
         SELECT p.session, p.request_id, p.plan_digest, p.account, c.frozen_input->>'snapshot'
         FROM stocker_rebuild.rc1_publication p JOIN {postgres.TABLE} c USING (request_id)
@@ -72,6 +75,14 @@ def _episodes(sequence, plan, exits):
     return anchor, current, market
 
 
+def prior_for_sales(db, day, plan, account):
+    prior = account.model_copy(update={"recover_from": day})
+    basis = rc1_account_basis.read(prior)
+    _, _, latest = _episodes(_publications(db, day, prior, basis), plan, basis["exits"])
+    _require(not latest.get("events"))
+    return basis
+
+
 def propose(db, day, plan, account, identities):
     basis = rc1_account_basis.read(account)
     anchor, continuing, latest = _episodes(_publications(db, day, account, basis), plan, basis["exits"])
@@ -100,7 +111,7 @@ def propose(db, day, plan, account, identities):
     implemented = basis["exposure"]
     if basis["interrupted"] or basis["reduced"]:
         implemented = None
-        if basis["no_fills"] and not basis["reduced"]:
+        if basis["no_fills"]:
             if basis["resizing"] is not None:
                 implemented = basis["inherited"]
             elif "formation" not in anchor:

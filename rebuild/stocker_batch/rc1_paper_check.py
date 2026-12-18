@@ -27,7 +27,7 @@ def _client():
     return client
 
 
-def _observe(account, client=None):
+def _observe(account, client=None, proposal=None):
     if client is None:
         client = _client()
     if client.account_id != account.account:
@@ -50,16 +50,37 @@ def _observe(account, client=None):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
 
     compare()
-    verify_assets(client, account)
+    verify_assets(client, account, proposal)
     compare()
 
 
-def verify_assets(client, account):
-    for symbol, asset_id in account.assets.items():
+def verify_assets(client, account, proposal=None, progress=None):
+    held = required = account.assets.keys()
+    if account.reduce_only:
+        legs = proposal["legs"] if proposal else []
+        if not legs or any("shares" not in leg or "notional" in leg for leg in legs):
+            raise PaperReadBlocked("RC1_ASSET_DISCREPANCY")
+        held, completed = account.balances.keys(), 0
+        if progress is not None:
+            completed, observed = progress
+            held = {p.symbol for p in observed.positions}
+        # Reconciliation proves the exact prefix of sorted exits before a resume.
+        required = set(sorted(leg["symbol"] for leg in legs)[completed:])
+        if not required <= held <= account.assets.keys():
+            raise PaperReadBlocked("RC1_ASSET_DISCREPANCY")
+    for symbol in sorted(held):
         raw = client.request(f"/v2/assets/{symbol}")
         asset = paper_orders.Asset.model_validate(raw)
-        if raw.get("id") != str(asset_id) or asset.symbol != symbol or not asset.tradable or not asset.fractionable:
+        if (raw.get("id") != str(account.assets[symbol]) or asset.symbol != symbol
+                or symbol in required and not (asset.tradable and asset.fractionable)):
             raise PaperReadBlocked("RC1_ASSET_DISCREPANCY")
+
+
+def _observe_preview(account, client, saved):
+    if account.reduce_only:
+        _observe(account, client, saved["proposal"])
+    else:
+        _observe(account, client)
 
 
 def _planning_connection(dsn):
@@ -124,7 +145,7 @@ def review(dsn, day, account, client, expected_digest):
     saved = _read(dsn, day, account)
     if saved["request_id"] != expected_digest:
         raise PaperReadBlocked("RC1_PREVIEW_DIGEST_MISMATCH")
-    _observe(account, client)
+    _observe_preview(account, client, saved)
     if _read(dsn, day, account) != saved:
         raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
     return saved
@@ -140,7 +161,7 @@ def run(dsn, day, path, *, observe=False):
         account = read_account(fields, client)
         saved = _read(dsn, day, account)
         if observe:
-            _observe(account, client)
+            _observe_preview(account, client, saved)
             if _read(dsn, day, account) != saved:
                 raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         proposal = saved["proposal"]
