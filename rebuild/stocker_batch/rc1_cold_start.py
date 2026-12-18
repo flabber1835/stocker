@@ -36,10 +36,29 @@ def _capital(cash):
     return decimal_text(cash)
 
 
-def _request(root, day, cash, online):
-    record = dict(version=1, session=str(day), cash=_capital(cash),
-                  start=sha256((root / "start.gz").read_bytes()).hexdigest())
-    inputs.freeze(root / "request.json", postgres.canonical_json(record), online)
+def _request(root, day, cash, online, *, resume=False):
+    path = root / "request.json"
+    record = dict(session=str(day), cash=_capital(cash), start=sha256((root / "start.gz").read_bytes()).hexdigest())
+    if (resume or not online) and path.is_file() and path.read_bytes() == postgres.canonical_json(dict(record, version=1)):
+        return 1
+    inputs.freeze(path, postgres.canonical_json(dict(record, version=2)), online)
+    return 2
+
+
+def _reader(request, report, digest):
+    """The old calculation may only reproduce a previously published report."""
+    if report is not None:
+        try:
+            saved = json.loads(report.read_bytes(), object_pairs_hook=postgres.unique_keys)
+        except (ValueError, RecursionError):
+            raise inputs.invalid() from None
+        if not isinstance(saved, dict) or saved.get("inputs") != digest:
+            raise inputs.invalid()
+        if request == 1 and saved.get("version") == "rc1-formation-3":
+            return formation.verify_legacy
+        if saved.get("version") != "rc1-formation-4":
+            raise inputs.invalid()
+    return formation.replay
 
 
 def _receipt(root, online=False):
@@ -62,7 +81,7 @@ def acquire(root, day, cash, client, source, mapper, *, resume=False):
     with _locked(root):
         if (root / REPORT).exists() or (root / SEAL).exists():
             raise inputs.invalid()
-        _request(root, day, cash, True)
+        _request(root, day, cash, True, resume=resume)
         for name in ("classifications", "actions", "contracts", "reference", "event-links", "quotes"):
             (root / name).mkdir(mode=0o700, exist_ok=True)
         counts = inputs.classify(root, universe, mapper)
@@ -116,8 +135,9 @@ def _calculate(root, day, cash, *, verify, evidence):
         if report.exists() != verify:
             raise inputs.invalid()
         universe = inputs.directory(root, day, None, resume=True)
-        _request(root, day, cash, False)
+        request = _request(root, day, cash, False)
         digest = _receipt(root)
+        replay = _reader(request, report if verify else None, digest)
         counts = inputs.classify(root, universe, None)
         if evidence is not None:
             _bind(root, evidence, digest)
@@ -125,9 +145,11 @@ def _calculate(root, day, cash, *, verify, evidence):
             panel = formation.panel(root, day, universe, evidence=(evidence, None, None))
         else:
             panel = formation.panel(root, day, universe)
-        result = formation.replay(panel, cash)
-        if postgres.canonical_json(result) != postgres.canonical_json(formation.replay(panel, cash)):
+        result = replay(panel, cash)
+        if postgres.canonical_json(result) != postgres.canonical_json(replay(panel, cash)):
             raise PlanningRefused("RC1_FORMATION_DIVERGED", "Reproduce the entire formation")
+        if not verify and result.get("version") != "rc1-formation-4":
+            raise inputs.invalid()
         result.update(inputs=digest, session=str(day), listings=len(universe),
                       classifications=counts, verified=len(panel.stocks))
         if evidence is not None:

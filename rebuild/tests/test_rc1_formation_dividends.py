@@ -7,6 +7,7 @@ import pytest
 from stocker_batch import rc1_formation as form, rc1_formation_dividends as div
 from stocker_batch.planning import PlanningRefused
 from test_rc1_formation import DAYS, CASH, D, panel
+from test_figi_cache import YES
 
 
 BEFORE, EX = DAYS[-2:]
@@ -33,6 +34,7 @@ def case():
 
 def test_foreign_gross_only_inside_formation_and_only_on_ex_date(case):
     data, key, row, proof = case
+    data.classifications[UUID(key)] = YES
     no_event = form.replay(panel(), CASH)["trail"]
     earned = form.replay(data, CASH)["trail"]
     assert earned[:-1] == no_event[:-1] and earned[-1]["foreign"] == 1
@@ -137,6 +139,7 @@ def test_subcent_mismatch_and_rounding_boundary_are_unproven(case):
 @pytest.mark.parametrize("foreign", [True, False])
 def test_special_entitlement_once_and_only_offline(case, foreign):
     data, key, row, proof = case
+    data.classifications[UUID(key)] = YES
     row.update(special=True, record_date=str(EX), declaration_date=str(BEFORE))
     row["foreign"] = foreign
     if not foreign:
