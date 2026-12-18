@@ -124,7 +124,7 @@ def test_steady_exposure_uses_paper_positions_and_rechecks_the_account(rehearsal
     assert inputs.check.review(r.dsn, r.day, actual, client, digest)["proposal"]["legs"] == []
 
     with monkeypatch.context() as changed:
-        original = inputs.rc1_report._decision
+        original = inputs.check.rc1_report._decision
         calls = 0
 
         def snapshot(db, close, capture):
@@ -133,7 +133,7 @@ def test_steady_exposure_uses_paper_positions_and_rechecks_the_account(rehearsal
             result = original(db, close, capture)
             return result if calls == 1 else dict(result, capture="a" * 64)
 
-        changed.setattr(inputs.rc1_report, "_decision", snapshot)
+        changed.setattr(inputs.check.rc1_report, "_decision", snapshot)
         with pytest.raises(PaperReadBlocked, match="PROPOSAL_CHANGED"):
             inputs.build(r.dsn, r.day, client)
     with monkeypatch.context() as expired:

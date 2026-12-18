@@ -7,6 +7,7 @@ import pytest
 
 from stocker_batch import rc1_collect, rc1_paper_check as check, rc1_paper_inputs as inputs, rc1_preview
 from stocker_batch.planning import PlanningRefused, closing_calendar
+from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_handover import CASH, DAY, OPEN, SIM, account, database, environment, handover, prepare
 from test_rc1_paper_inputs import broker, market
 from test_rc1_rehearsal_actions import rehearsal
@@ -17,6 +18,28 @@ def _broker(r, monkeypatch):
     assets = {ticker: UUID(sid) for sid, ticker in r.plan["action_tickers"].items()}
     return broker(monkeypatch, opening, assets | {"BIL": UUID(int=999)},
                   cash="44.55", balances=dict.fromkeys(assets, "1.123456789"))[:2]
+
+
+@pytest.mark.parametrize("damage", ["owner", "staged", "prior"])
+def test_supervised_read_rechecks_the_predecessor_even_if_the_proposal_is_unchanged(
+        rehearsal, monkeypatch, damage):
+    r = rehearsal
+    client, _ = _broker(r, monkeypatch)
+    actual, digest = inputs.build(r.dsn, r.day, client, shadow_account=r.account)
+    assert check.review(r.dsn, r.day, actual, client, digest)["request_id"] == digest
+    client.request.reset_mock()
+    if damage == "owner":
+        r.db.execute("UPDATE stocker_rebuild.rc1_publication SET account=%s WHERE session<%s",
+                     (UUID(int=55), r.day))
+    elif damage == "staged":
+        r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET plan_digest=%s WHERE session=%s",
+                     ("a"*64, r.day))
+    else:
+        r.db.execute("UPDATE stocker_rebuild.rc1_publication SET plan_digest=%s WHERE session<%s",
+                     ("b"*64, r.day))
+    with pytest.raises(PaperReadBlocked, match="RC1_PREDECESSOR_MISMATCH"):
+        check._read(r.dsn, r.day, actual)
+    client.request.assert_not_called()
 
 
 def test_each_independent_snapshot_reads_and_hashes_the_panel_once(rehearsal, monkeypatch):

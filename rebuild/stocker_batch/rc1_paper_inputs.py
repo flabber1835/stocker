@@ -1,56 +1,15 @@
 """Build a new, non-dispatchable RC1 preview from read-only PAPER evidence."""
 
-from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
 import psycopg
 
-from . import alpaca_data, disputes, execution, paper_morning, paper_orders, postgres, rc1_integrity
-from . import rc1_paper_check as check, rc1_preview, rc1_report, rc1_supervised, rc1_targets, v3_broker, v3_cycle
+from . import alpaca_data, paper_morning, paper_orders, rc1_integrity
+from . import rc1_paper_check as check, rc1_supervised, rc1_targets, v3_broker, v3_cycle
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar
 from .v3_allocation import BILL
-
-
-@contextmanager
-def _publication(dsn, previous, close, opening, paper, shadow, *, account=None):
-    with check._planning_connection(dsn) as db:
-        db.read_only = True
-        db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-        if db.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL} OR EXISTS "
-                      f"(SELECT FROM {execution.PAPER_ACCOUNT})").fetchone()[0]:
-            raise PaperReadBlocked("SENTINEL_OFFLINE_REQUIRED")
-        if disputes.held(db, opening):
-            raise PaperReadBlocked("PLAN_DISPUTED")
-        if account is None:
-            saved = None
-            snapshot = rc1_report._snapshot(db, close)
-        else:
-            saved, capture = rc1_preview._current(db, close, account)
-            snapshot = rc1_report._decision(db, close, capture)
-        row = db.execute(f"""
-            SELECT p.request_id, p.account FROM stocker_rebuild.rc1_publication p
-            JOIN {postgres.TABLE} c ON c.request_id = p.request_id
-            JOIN LATERAL json_to_record((c.frozen_input->>'snapshot')::json)
-                AS frozen(prior_request_id text, prior_digest text) ON true
-            LEFT JOIN stocker_rebuild.rc1_rehearsal r ON r.session = p.session
-            LEFT JOIN stocker_rebuild.rc1_publication prev ON prev.session = %s
-            WHERE p.session = %s AND (
-                (p.seed IS NOT NULL AND r.session IS NULL AND c.result->'plan'->>'action_parent' IS NULL
-                    AND frozen.prior_request_id IS NULL AND frozen.prior_digest IS NULL
-                    AND NOT EXISTS (SELECT FROM stocker_rebuild.rc1_publication WHERE session < p.session))
-                OR (p.seed IS NULL AND prev.account = p.account AND r.account = p.account
-                    AND c.result->'plan'->>'action_parent' = prev.request_id
-                    AND (frozen.prior_request_id, frozen.prior_digest) = (prev.request_id, prev.plan_digest)
-                    AND (r.request_id, r.plan_digest) = (prev.request_id, prev.plan_digest)))
-        """, (previous, close)).fetchone()
-        if not row:
-            raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
-        key, owner = row
-        if not owner.int or owner == paper or (shadow is not None and owner != shadow):
-            raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
-        yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"]), saved
 
 
 def _check_clock(client, opening, opened, *, resize):
@@ -122,7 +81,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
     deadline = rc1_supervised._deadline(opening)
     source = planning_dsn, previous, close, opening, client.account_id, shadow_account
     try:
-        with _publication(*source) as (db, original, _):
+        with check.publication(*source) as (db, original, _):
             key, digest, owner, _ = original
             rc1_integrity.verify_current(db, owner, publication=(key, close))
             plan = v3_cycle.approved(db, opening, key, digest)
@@ -138,7 +97,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
         )
         if _observe(client, opening, opened, resize) != (prior, cash, positions):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
-        with _publication(*source, account=account) as (_, current, saved):
+        with check.publication(*source, account=account) as (_, current, saved):
             if original != current:
                 raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         if paper_orders.past_deadline(deadline):
