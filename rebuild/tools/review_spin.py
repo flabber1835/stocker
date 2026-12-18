@@ -1,6 +1,5 @@
 """Prepare one reviewed parent/child pair for offline research. No book changes."""
 
-from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -13,6 +12,7 @@ from urllib.parse import urlsplit
 from stocker_batch import alpaca_paper, postgres, rc1_actions, rc1_evidence, rc1_history, rc1_prices
 from stocker_batch.alpaca_data import action_window
 from stocker_batch.planning import Contract, PlanningRefused, Positive, Session, SHADOW_SALE_FACTOR, closing_calendar
+from stocker_batch.rc1_event_spin import Plan
 from stocker_batch.rc1_formation_inputs import now
 from stocker_batch.v3_distributions import Spin
 from stocker_batch.v3_entries import Quote
@@ -33,15 +33,6 @@ class _Review(Contract):
     source_lookup: dict
     new_lookup: dict
     child_prices: dict[str, str]
-
-
-@dataclass(frozen=True)
-class Plan:
-    day: date
-    parent: str
-    fingerprints: tuple[str, ...]
-    spins: tuple[Spin, ...]
-    quotes: tuple[tuple[str, Quote], ...]
 
 
 def _invalid():

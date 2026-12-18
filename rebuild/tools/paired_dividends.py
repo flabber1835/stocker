@@ -7,8 +7,7 @@ from fractions import Fraction
 from math import isfinite
 from uuid import UUID
 
-from stocker_batch import rc1_formation
-from stocker_batch import rc1_formation_dividends as dividends
+from stocker_batch import rc1_event_parser, rc1_formation
 from stocker_batch.planning import PlanningRefused, session_input
 from stocker_batch.v3_actions import Dividend
 from stocker_batch.v3_entries import Holding
@@ -56,20 +55,7 @@ def distinct(panel: rc1_formation.Panel, session: date, key: str) -> None:
     records = panel.events.get((session, key), ())
     if len(records) < 2 or not any(kind == "cash_dividends" for kind, _, _ in records):
         return
-    ticker = panel.stocks[key].asset.ticker
-    intervals = []
-    for record in records:
-        # Reuse the native group bounds before raising ten to any power.
-        dividends._component(record, ticker, session, key, grouped=True)
-        row = record[1]
-        rate = row["rate"]
-        half = Fraction(1, 2 * 10 ** max(0, -rate.as_tuple().exponent))
-        amount = Fraction(rate)
-        intervals.append((row["payable_date"], amount - half, amount + half))
-    intervals.sort()
-    for (day, _, high), (other, low, _) in zip(intervals, intervals[1:]):
-        if day == other and low <= high:
-            raise PlanningRefused("DIVIDEND_IDENTITY_AMBIGUOUS", "Verify separate payment identities")
+    rc1_event_parser.distinct(records, panel.stocks[key].asset.ticker, session, key)
 
 
 def project(panel: rc1_formation.Panel, session: date, key: str, *, histories=None) -> Projection:

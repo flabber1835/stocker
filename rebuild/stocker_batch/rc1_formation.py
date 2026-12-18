@@ -130,7 +130,9 @@ def _actions(panel, session, key):
     return result
 
 
-def _market(panel, end, rows, book):
+def _market(panel, end, rows, book, *, actions=None):
+    # Only the frozen comparison reader omits the current interpretation policy.
+    interpret = _actions if actions is None else actions
     session = panel.days[end]
     ranked, marks = v3_warmup.ranking(rows, 299)
     quotes, signals, events = {}, {}, []
@@ -145,7 +147,7 @@ def _market(panel, end, rows, book):
         rc1_prices.check_opening(*opening, row.bars[-1])
         quotes[key] = Quote(raw_open=opening[0], signal_open=opening[1])
         signals[key] = Decimal(str(marks[key]))
-        events.extend(_actions(panel, session, key))
+        events.extend(interpret(panel, session, key))
     market = wealth_v3.Market(session=session, securities=ranked, quotes=quotes, signals=signals,
                                events=tuple(events))
     return market, rc1_signals.capture(market, panel.spy, rows, marks)
