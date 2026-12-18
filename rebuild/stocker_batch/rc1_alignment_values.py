@@ -29,6 +29,7 @@ class Opening:
     balances: dict[str, Decimal]
     reviewed_cash: bool
     resize: bool
+    shadow_exits: frozenset[str] = frozenset()
 
     @property
     def previous_cash(self):
@@ -136,6 +137,9 @@ def _measure(opening, previous):
     account, prices, proposal = opening.account, opening.prices, opening.proposal
     allowed = opening.permitted
     intended, permitted, wealth = _carry(opening, previous)
+    # The previous units still contribute to this opening's reference cash.
+    if (intended.keys() | permitted.keys()) - prices.keys():
+        raise Incomplete("REFERENCE_MARK_MISSING")
     policy = proposal.get("issuer_admission", {})
     excluded = policy.get("omitted", {})
     withheld = {r["leg"]["symbol"]: r["leg"] for r in policy.get("withheld", [])}
@@ -144,10 +148,12 @@ def _measure(opening, previous):
     original = {leg["symbol"]: leg for leg in proposal["legs"]} | withheld
     deferred = _deferred(opening, original)
     original.update(deferred)
-    # A verified never-held omission expires at its ordinary exit.
+    # Repair has no sale leg for a rejected or omitted purchase that never filled.
+    absent = (opening.shadow_exits - account.balances.keys() - opening.balances.keys()
+              - original.keys() - excluded.keys())
     retired = policy.get("previous", {}).keys() - excluded.keys() - original.keys()
-    intended = _reference(opening, intended, original, retired)
-    permitted = _reference(opening, permitted, allowed, excluded)
+    intended = _reference(opening, intended, original, retired | absent)
+    permitted = _reference(opening, permitted, allowed, excluded.keys() | absent)
     views = intended, permitted, opening.balances
     if any(q.keys() - prices.keys() for q in views):
         raise Incomplete("REFERENCE_MARK_MISSING")

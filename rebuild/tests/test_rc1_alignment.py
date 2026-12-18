@@ -114,7 +114,8 @@ def test_verified_opening_missing_date_unknown_and_damaged_evidence(
     source = disposable_databases()
     shadow = UUID(int=12)
     plan = dict(source="historical", action_account=str(shadow), action_tickers={"asset": "A"},
-                close_session=str(CLOSE), target_core_exposure="0.55", resize_snapshot=None)
+                shadow_book=dict(holdings=[]), close_session=str(CLOSE),
+                target_core_exposure="0.55", resize_snapshot=None)
 
     def approved(db, day, request, decision):
         assert db.read_only and day == OPEN and request == "a" * 64 and decision == "b" * 64
@@ -182,7 +183,7 @@ def test_reviewed_sale_and_unattempted_bill_remain_visible(
     shadow = UUID(int=12)
     monkeypatch.setattr(rc1_alignment.v3_cycle, "approved", lambda *args: dict(
         source="historical", action_account=str(shadow), action_tickers={"asset": "A"},
-        close_session=str(CLOSE), target_core_exposure="0.55", resize_snapshot=None))
+        close_session=str(CLOSE), target_core_exposure="0.55", resize_snapshot=None, shadow_book=dict(holdings=[])))
     with psycopg.connect(source, autocommit=True) as db:
         build(db, "planning")
         publication(db, shadow)
