@@ -26,46 +26,64 @@ def test_terminal_shortfall_requires_consistent_fill_fields(side):
                time_in_force="day", status="canceled", filled_qty="0")
     assert paper_orders.MarketOrder(**raw).matches(pending, side)
     stamp = f"{OPEN}T09:33:00-05:00"
+    for change in (dict(canceled_at=stamp, filled_qty="1", filled_avg_price="100"),
+                   dict(status="expired", expired_at=stamp, filled_qty="1", filled_avg_price="100"),
+                   dict(status="rejected", failed_at=stamp)):
+        assert paper_orders.MarketOrder(**(raw | change)).matches(pending, side)
     for change in (dict(filled_avg_price="100"), dict(filled_at=stamp), dict(status="new", filled_at=stamp),
+                   dict(canceled_at=stamp, expired_at=stamp), dict(status="new", canceled_at=stamp),
+                   dict(status="expired", failed_at=stamp),
                    dict(status="partially_filled", filled_at=stamp, filled_qty="1", filled_avg_price="100"),
                    dict(status="rejected", filled_qty="1", filled_avg_price="100")):
         assert not paper_orders.MarketOrder(**(raw | change)).matches(pending, side)
 
 
-@pytest.mark.parametrize("side", ["sell", "buy"])
+@pytest.mark.parametrize("side,conflict", [
+    ("sell", "replacement"), ("buy", "replacement"), ("sell", "canceled_at"),
+    ("buy", "expired_at"), ("sell", "failed_at"), ("sell", "partially_filled"),
+])
 @pytest.mark.parametrize("poll", [False, True])
-def test_replacement_cannot_confirm_submission_poll_or_recovery(monkeypatch, journal, side, poll):
+def test_contradiction_stops_submission_poll_or_recovery(monkeypatch, journal, side, conflict, poll):
     client, digest = setup(monkeypatch, journal)
     request, waits = client.request, []
     other = str(UUID(int=77))
+    if conflict == "replacement":
+        invalid = dict(replaced_by=other) if poll else dict(replaces=other)
+    elif conflict == "partially_filled":
+        invalid = dict(status="partially_filled", filled_at=None)
+    else:
+        invalid = {conflict: client.timestamp}
 
-    def replaced(path, *, order=None, allow_missing=False):
+    def contradictory(path, *, order=None, allow_missing=False):
         raw = request(path, order=order, allow_missing=allow_missing)
         if path.startswith("/v2/orders") and raw and raw["side"] == side:
             if poll and order:
                 return dict(raw, status="accepted", filled_qty="0", filled_avg_price=None, filled_at=None)
-            return dict(raw, replaced_by=other) if poll else dict(raw, replaces=other)
+            return raw | invalid
         return raw
 
     with monkeypatch.context() as first:
-        first.setattr(client, "request", replaced)
+        first.setattr(client, "request", contradictory)
         first.setattr(paper_orders, "sleep", waits.append)
         client.opening_budget = Mock()
         guarded = paper_orders.GuardedClient(client, lambda: None)
         outcome = rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
     assert outcome["status"] == "unknown" and waits == ([1] if poll else [])
     oid = outcome["client_order_id"]
+    assert len(client.accepted) == (1 if side == "sell" else 2)
+    assert client.lookups == ([oid] if poll else [])
     pending, owner = saved(journal, oid)
     assert pending["status"] == "unknown" and pending.get("broker_status") == ("accepted" if poll else None)
     raw = client.accepted[oid]
-    for change in (dict(status="new", filled_qty="0", filled_avg_price=None, filled_at=client.timestamp),
+    for change in (invalid, dict(status="new", filled_qty="0", filled_avg_price=None, filled_at=client.timestamp),
                    dict(status="partially_filled", filled_at=client.timestamp),
                    dict(replaces=other), dict(replaced_by=other), dict(replaced_at=client.timestamp),
                    dict(status="replaced"), dict(status="pending_replace"), dict(replaces="")):
         client.accepted[oid] = raw | change
         assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"
         assert saved(journal, oid) == (pending, owner)
-    client.accepted[oid] = dict(raw, replaces=None, replaced_by=None, replaced_at=None)
+    client.accepted[oid] = dict(raw, replaces=None, replaced_by=None, replaced_at=None,
+                                canceled_at=None, expired_at=None, failed_at=None)
     assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "reconciled"
     assert saved(journal, oid)[1] == owner
     assert len(client.accepted) == (1 if side == "sell" else 2) and set(client.lookups) == {oid}
