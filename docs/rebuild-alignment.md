@@ -23,8 +23,13 @@ same shadow account and BIL identity, matching request, digest and opening
 date. Use the opening marks frozen with that approval for a resize.
 The supervised operator supplies those marks. The report verifies their
 recorded scope and digest and cannot verify their source or capture time.
-Otherwise require the matching dated offline rehearsal. Never mix quotes
-across sessions or use today's marks for missing history. Report a digest
+Otherwise require the matching dated offline rehearsal. Supply the private
+STOCKER_RC1_DIRECTORY capture root for this check. Read the original daily
+receipt and reproduce every opening quote, including BIL, from the capture
+bound to the rehearsal input digest. Refuse missing files, a changed
+positive price or a changed scope. The report can be slower over many days
+because it verifies original files. Never mix quotes across sessions or
+use today's marks for missing history. Report a digest
 of the comparison inputs. Never print native account or order identifiers.
 This measures the verified opening as recorded, with no inference about
 the current account. Until ordinary opening marks are available after the
