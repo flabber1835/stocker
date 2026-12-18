@@ -44,6 +44,8 @@ def settings(path):
 
 
 def inspect(release, state, revision):
+    from deploy.release_digest import application
+
     require(os.getuid() != 0 and re.fullmatch("[0-9a-f]{40}", revision))
     for path in (release, state, state / "data", state / "socket"):
         require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(path)))
@@ -71,7 +73,7 @@ def inspect(release, state, revision):
                                       env={"LC_ALL": "C"}, text=True, stderr=subprocess.DEVNULL, timeout=10)
     cluster = re.search(r"^Database system identifier: +([0-9]+)$", control, re.MULTILINE)
     require(cluster and re.search(r"^Data page checksum version: +1$", control, re.MULTILINE))
-    identity = (cluster[1], sorted(shadow.items()))
+    identity = (cluster[1], sorted(shadow.items()), application(release))
     return shadow, sha256(repr(identity).encode()).hexdigest()
 
 
@@ -231,6 +233,7 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(RELEASE / "rebuild"))
     try:
         raise SystemExit(main())
     except Exception:
