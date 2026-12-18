@@ -22,7 +22,8 @@ def test_receipt_loss_before_preparation_requires_the_original(ready, monkeypatc
     refresh = Mock(side_effect=AssertionError("no new inventory"))
     monkeypatch.setattr(rc1_repair.rc1_universe, "refresh_summary", refresh)
     assert run(r, monkeypatch)["status"] == "blocked"
-    env = dict(STOCKER_RC1_DIRECTORY=str(r.root), STOCKER_PLANNING_DSN=r.dsn)
+    env = dict(STOCKER_RC1_DIRECTORY=str(r.root), STOCKER_PLANNING_DSN=r.dsn,
+               STOCKER_RC1_SHADOW_ACCOUNT=str(r.account))
     now = r.now().astimezone(rc1_schedule.MARKET_ZONE).replace(hour=16, minute=30)
     capsys.readouterr()
     for mode in (rc1_schedule.Mode.CAPTURE, rc1_schedule.Mode.AUTOMATIC):

@@ -173,23 +173,36 @@ def test_scheduled_capture_restores_early_backup_before_inventory(installation, 
     assert counts(r) == (1, 0, 0)
 
 
-def test_scheduled_capture_rejects_broken_publication_before_lookup(installation, monkeypatch, capsys):
+@pytest.mark.parametrize("store", [False, True])
+def test_scheduled_capture_rejects_broken_publication_before_lookup(installation, monkeypatch, capsys, store):
     pg, state, r = installation
     assert recover(r, True)["replayed"] == 4
     receipt = daily.receipt_path(r.root, r.day)
     receipt.unlink()
-    assert not local.backup(pg, state, REV, r.day)["captured"]
+    if store:
+        assert not local.backup(pg, state, REV, r.day)["captured"]
+    else:
+        assert not (state / "backups").exists()
     r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET plan_digest='wrong' WHERE session=%s", (r.day,))
     env = shadow_host.settings(state / "shadow.env")
     forbidden = Mock(side_effect=AssertionError("broken publication"))
     monkeypatch.setattr(schedule.rc1_universe, "refresh_summary", forbidden)
     monkeypatch.setattr(local, "retained_receipts", forbidden)
     now = r.now() - timedelta(minutes=30)
-    capsys.readouterr()
-    assert schedule.run_job(env, schedule.Mode.CAPTURE, clock=lambda: now, wait=forbidden) == 1
-    assert json.loads(capsys.readouterr().err)["reason"] == "RC1_REPAIR_ORIGIN_INVALID"
-    forbidden.assert_not_called()
-    assert not receipt.exists()
+
+    def blocked():
+        capsys.readouterr()
+        assert schedule.run_job(env, schedule.Mode.CAPTURE, clock=lambda: now, wait=forbidden) == 1
+        assert json.loads(capsys.readouterr().err)["reason"] == "RC1_REPAIR_ORIGIN_INVALID"
+        forbidden.assert_not_called()
+        assert not receipt.exists()
+
+    blocked()
+    # A preparation still has to match its predecessor when its own close is absent.
+    r.db.execute("DELETE FROM stocker_rebuild.rc1_publication WHERE session=%s", (r.day,))
+    blocked()
+    r.db.execute("DELETE FROM stocker_rebuild.rc1_publication")
+    blocked()
 
 
 @pytest.mark.parametrize("promoted", [False, True])
@@ -342,5 +355,7 @@ def test_conflicting_retained_copies_are_not_a_recovery_source(published):
         work.rename(folder / f"{r.day}-{files.seal(work, manifest)}")
         if not seconds:
             assert local.retained_receipts(state, UUID(int=1), r.day, r.day, [day]) == {day: saved.encode()}
+            with pytest.raises(ValueError):
+                local.retained_receipts(state, UUID(int=1), None, r.day, [day])
     with pytest.raises(ValueError):
         local.retained_receipts(state, UUID(int=1), r.day, r.day, [day])

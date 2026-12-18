@@ -111,12 +111,14 @@ time. Use the configured shadow account and current publication history
 to check the backup and any opening pin. A retry with a live receipt
 continues to verify it locally without scanning backups. If it disappears
 before verification, stop that attempt without issuing a new receipt.
-Reuse a negative lookup across scheduled retries only while the set of generations is
-unchanged. Keep the repair job's single lookup for all missing dates in a pass.
-Reject a broken publication or preparation link before looking for its
-receipt, including when the backup has no copy. A busy rehearsal or backup
-lock follows the capture job's bounded five-minute retries. A damaged
-generation stops the attempt immediately.
+Reuse a negative backup lookup across scheduled retries only while the set of
+generations is unchanged. Keep the repair job's single lookup for all missing
+dates in a pass. Check the journal for a broken publication or preparation
+link on every missing-receipt attempt, even without a backup directory.
+Ordinary capture may precede the first publication when there are no
+rehearsals or retained generations. An empty backup directory is harmless.
+A busy rehearsal or backup lock follows the capture job's bounded
+five-minute retries. A damaged generation stops the attempt immediately.
 
 Keep the original same-day receipt format and time checks. When no backup
 contains the receipt, record a later completion as

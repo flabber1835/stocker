@@ -38,21 +38,23 @@ def provided(journal, monkeypatch):
     return source
 
 
+@pytest.mark.parametrize("empty_store", [False, True])
 def test_capture_without_review_or_prior_publication_survives_retry_and_is_read_only(
-        provided, journal, monkeypatch, tmp_path, capsys):
+        provided, journal, monkeypatch, tmp_path, capsys, empty_store):
     now = START
     root = tmp_path / "captures"
+    if empty_store:
+        (tmp_path / "backups").mkdir(mode=0o700)
     env = ENV | dict(STOCKER_RC1_DIRECTORY=str(root),
                      STOCKER_PLANNING_DSN=f"postgresql://rc1_shadow@/planning?host={tmp_path}/socket")
     fail = Mock(side_effect=AssertionError("no rehearsal"))
     monkeypatch.setattr(job.rc1_rehearsal, "evening", fail)
-    run = daily.run
+    connect = psycopg.connect
 
-    def capture(dsn, *args, **kw):
-        assert dsn == env["STOCKER_PLANNING_DSN"]
-        return run(journal, *args, **kw)
+    def redirect(dsn, *args, **kw):
+        return connect(journal if dsn == env["STOCKER_PLANNING_DSN"] else dsn, *args, **kw)
 
-    monkeypatch.setattr(daily, "run", capture)
+    monkeypatch.setattr(psycopg, "connect", redirect)
     provided._get_json.side_effect = [
         PlanningRefused("ALPACA_DATA_UNAVAILABLE", "private"), response(), response()]
 
@@ -197,6 +199,7 @@ def test_two_scheduled_workers_retry_busy_inventory(capture, monkeypatch, capsys
     inventory = Mock(side_effect=[dict(status="blocked", reason="RC1_FIGI_BUSY"),
                                   dict(status="classified", session=str(DAY))])
     monkeypatch.setattr(job.rc1_universe, "refresh_summary", inventory)
+    monkeypatch.setattr(job, "_restore_capture", Mock(return_value=False))
     collect = Mock(return_value=dict(status="captured", session=str(DAY)))
     project = Mock(return_value=dict(status="projected", session=str(DAY)))
     monkeypatch.setattr(daily, "run", collect)

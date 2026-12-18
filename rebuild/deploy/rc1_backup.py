@@ -185,6 +185,7 @@ def retained_receipts(state, account, session, due, days):
     receipts = {}
     with _exclusive(state) as folder:
         for path, header in _headers(folder):
+            require(session is not None)
             saved = files.verify(path, header.revision, header.result()["sha256"])
             require(saved.database.account == str(account) and saved.due <= due
                     and saved.database.session <= str(session))

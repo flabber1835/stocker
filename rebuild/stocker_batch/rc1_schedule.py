@@ -96,7 +96,7 @@ def _review(env, now, clock):
         return error.reason if error.reason in DIAGNOSTICS else "RC1_REVIEW_REQUIRED"
 
 
-def collection_pins(db, account, due, calendar):
+def collection_pins(db, account, due, calendar, *, allow_empty=False):
     """Hold the rehearsal lock while checking the source of any missing receipts."""
     db.read_only = True
     rc1_rehearsal.lock_rehearsal(db)
@@ -105,6 +105,9 @@ def collection_pins(db, account, due, calendar):
         last, valid = db.execute("""
             SELECT max(session), bool_and(account=%s) FROM stocker_rebuild.rc1_publication
         """, (account,)).fetchone()
+        if allow_empty and last is None and not db.execute(
+                "SELECT 1 FROM stocker_rebuild.rc1_rehearsal LIMIT 1").fetchone():
+            return None, {}
     if not last or not valid or last > due or not calendar.is_session(last):
         raise PlanningRefused("RC1_REPAIR_ORIGIN_INVALID", "Check the shadow origin and date")
     pins = rc1_daily.publication_pins(db)
@@ -138,10 +141,12 @@ def retained_receipts(root, account, last, due, dates):
         raise PlanningRefused("RC1_REPAIR_BACKUP_INVALID", "Verify retained receipts") from None
 
 
-def _restore_capture(dsn, root, account, day, now):
+def _restore_capture(dsn, root, account, day, now, *, lookup):
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
-        last, pins = collection_pins(db, account, day, closing_calendar(day))
+        last, pins = collection_pins(db, account, day, closing_calendar(day), allow_empty=True)
         pin = receipt_pin(pins, day)
+        if not lookup:
+            return False
         retained = retained_receipts(root, account, last, day, [day])
         if day not in retained:
             return False
@@ -213,16 +218,18 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
             present = mode in (Mode.CAPTURE, Mode.AUTOMATIC) and rc1_daily.receipt_path(root, day).exists()
             if present:
                 sealed = True
-            elif mode is Mode.CAPTURE and os.path.lexists(backups):
+            elif mode is Mode.CAPTURE:
                 try:
-                    # Recheck after a backup is promoted or rotated during a retry delay.
-                    info = backups.lstat()
-                    generation = (info.st_dev, info.st_ino, info.st_ctime_ns)
-                    if generation != checked:
-                        account = UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"])
-                        if _restore_capture(dsn, root, account, day, now):
-                            return event("captured")
-                        checked = generation
+                    # Only a backup lookup can be reused. A retry may now have an opening pin.
+                    generation = None
+                    if os.path.lexists(backups):
+                        info = backups.lstat()
+                        generation = (info.st_dev, info.st_ino, info.st_ctime_ns)
+                    account = UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"])
+                    lookup = generation is not None and generation != checked
+                    if _restore_capture(dsn, root, account, day, now, lookup=lookup):
+                        return event("captured")
+                    checked = generation
                 except PlanningRefused as error:
                     reason = error.reason if error.reason in DIAGNOSTICS else "RC1_DAILY_INVALID"
                     result = dict(status="blocked", reason=reason, session=str(day))
