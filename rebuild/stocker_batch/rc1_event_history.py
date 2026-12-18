@@ -153,6 +153,13 @@ def market(panel, end, rows, book, previous, plan=None, *, histories=None):
     if not 0 < end < len(panel.days) or book.session != panel.days[end - 1] or previous.session != book.session:
         raise dividends.invalid()
     session = panel.days[end]
+    # A fresh traded close can survive screening without proving continuity from the prior close.
+    required = previous.prices.keys() | {lot.security_id for lot in (*book.holdings, *book.entries)}
+    for key in required:
+        stock = panel.stocks.get(key)
+        if stock and any(book.session < event.session < session
+                         for event in panel.boundaries.get(stock.asset.ticker, ())):
+            raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Review the non-session action before continuing")
     if histories is None:
         histories = {}
     notices = []
