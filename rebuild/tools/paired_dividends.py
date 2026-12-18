@@ -1,4 +1,4 @@
-"""Offline comparison only. Preserve source claims before building one reference rate."""
+"""Preserve separate payment identities for historical comparisons and replay."""
 
 from dataclasses import dataclass
 from datetime import date
@@ -8,6 +8,7 @@ from math import isfinite
 from uuid import UUID
 
 from stocker_batch import rc1_formation
+from stocker_batch import rc1_formation_dividends as dividends
 from stocker_batch.planning import PlanningRefused, session_input
 from stocker_batch.v3_actions import Dividend
 from stocker_batch.v3_entries import Holding
@@ -49,8 +50,30 @@ class Projection:
         return {p.source: shares * Fraction(p.rate) for p in self.payments} if shares else {}
 
 
+def distinct(panel: rc1_formation.Panel, session: date, key: str) -> None:
+    """A new ID and more decimal places need not imply another payment."""
+    records = panel.events.get((session, key), ())
+    if len(records) < 2 or not any(kind == "cash_dividends" for kind, _, _ in records):
+        return
+    ticker = panel.stocks[key].asset.ticker
+    intervals = []
+    for record in records:
+        # Reuse the native group bounds before raising ten to any power.
+        dividends._component(record, ticker, session, key, grouped=True)
+        row = record[1]
+        rate = row["rate"]
+        half = Fraction(1, 2 * 10 ** max(0, -rate.as_tuple().exponent))
+        amount = Fraction(rate)
+        intervals.append((row["payable_date"], amount - half, amount + half))
+    intervals.sort()
+    for (day, _, high), (other, low, _) in zip(intervals, intervals[1:]):
+        if day == other and low <= high:
+            raise PlanningRefused("DIVIDEND_IDENTITY_AMBIGUOUS", "Verify separate payment identities")
+
+
 def project(panel: rc1_formation.Panel, session: date, key: str) -> Projection:
     """Require formation approval, then cross-check every source before aggregation."""
+    distinct(panel, session, key)
     events = rc1_formation._actions(panel, session, key)
     records = panel.events.get((session, key), ())
     stock = panel.stocks[key]
