@@ -101,6 +101,8 @@ def _verified(db, account):
                  reduced=previous.get("reduce_only", False),
                  resizing=proposal.get("recovery_resize"),
                  inherited=proposal.get("implemented_exposure") if no_fills else None)
+    if exits and proposal.get("obsolete_security_ids"):
+        basis["obsolete_security_ids"] = proposal["obsolete_security_ids"]
     return basis, selected, review
 
 

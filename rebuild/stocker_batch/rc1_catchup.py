@@ -85,13 +85,21 @@ def prior_for_sales(db, day, plan, account):
 
 def propose(db, day, plan, account, identities):
     basis = rc1_account_basis.read(account)
-    anchor, continuing, latest = _episodes(_publications(db, day, account, basis), plan, basis["exits"])
+    exits = {sid: basis["exits"][asset] for sid, asset in identities.items() if asset in basis["exits"]}
+    _require(len(exits) == len(basis["exits"]))
+    anchor, continuing, latest = _episodes(_publications(db, day, account, basis), plan, exits)
     resizing = basis["resizing"]
     if resizing is None:
         resizing = anchor["resize_snapshot"] is not None
     first = anchor["action_tickers"]
     tickers = plan["action_tickers"]
-    old = {sid: name for sid, name in first.items() if name in account.balances} | basis["exits"]
+    # The anchor normally proves the permanent key. An interrupted exit
+    # already absent there needs the earlier approval's explicit mapping.
+    for sid, name in exits.items():
+        asset = identities[sid]
+        _require(name in account.balances and (first[sid] == name if sid in first else
+                 basis.get("obsolete_security_ids", {}).get(asset, asset) == sid))
+    old = {sid: name for sid, name in first.items() if name in account.balances} | exits
     symbols = old | tickers | {BILL: BILL}
     _require(latest and account.account.int
              and BILL not in first and BILL not in tickers
@@ -99,7 +107,7 @@ def propose(db, day, plan, account, identities):
              and set(symbols.values()) == account.assets.keys() == account.quotes.keys()
              and account.balances.keys() <= set(old.values()) | {BILL}
              and all(valid_paper_symbol(t) and account.assets[t].int for t in account.assets)
-             and all(identities.get(sid) == str(account.assets[t]) == sid
+             and all(identities.get(sid) == str(account.assets[t])
                      for sid, t in symbols.items() if sid != BILL))
     ids = {t: sid for sid, t in symbols.items()}
     balances = {ids[t]: q for t, q in account.balances.items()}
@@ -122,10 +130,15 @@ def propose(db, day, plan, account, identities):
     resize = (changed and not reversed_unfilled
               or not changed and resizing and (basis["interrupted"] or basis["reduced"])
               or target < 1 and (BILL not in balances or BILL in unfinished))
-    missing = {t: sid for t, sid in basis["omitted"].items()
-               if not changed and sid in continuing and first.get(sid) == t}
+    missing = {t: asset for t, asset in basis["omitted"].items()
+               if not changed and ids.get(t) in continuing and first.get(ids[t]) == t}
+    _require(all(identities[ids[t]] == asset for t, asset in missing.items()))
     marks = {sid: Decimal(latest["securities"][sid]["raw_close"]) for sid in continuing
              if target and sid in latest["securities"] and latest["securities"][sid].get("raw_close") is not None}
     orders = rc1_residual.remaining(plan, account, marks, balances, quotes, resize=resize,
-                                    omitted=set(missing.values()), unfinished=unfinished)
-    return orders, symbols, missing, dict(basis=basis, recovery_resize=resize, implemented_exposure=implemented)
+                                    omitted={ids[t] for t in missing}, unfinished=unfinished)
+    evidence = dict(basis=basis, recovery_resize=resize, implemented_exposure=implemented)
+    obsolete = {identities[sid]: sid for sid in old.keys() - tickers.keys() if identities[sid] != sid}
+    if obsolete:
+        evidence["obsolete_security_ids"] = obsolete
+    return orders, symbols, missing, evidence
