@@ -10,6 +10,7 @@ from .planning import Contract
 from .ranking import Name
 from .v3_distributions import Conversion, Spin, convert, liquidate_children
 from .v3_entries import Amount, Count, Holding, Quote
+from .v3_pending import Notice, Release
 
 
 class Split(Contract):
@@ -38,7 +39,8 @@ class TerminalNotice(Contract):
     security_id: Name
 
 
-Action = Annotated[Split | Dividend | CashDeal | Spin | Conversion | TerminalNotice, Field(discriminator="kind")]
+Action = Annotated[Split | Dividend | CashDeal | Spin | Conversion | TerminalNotice | Notice | Release,
+                   Field(discriminator="kind")]
 
 
 class Claim(Contract):
@@ -94,6 +96,8 @@ def settle(holdings: tuple[Holding, ...], claims: tuple[Claim, ...],
         children = {}
         seen = set()
         for event in events:
+            if isinstance(event, (Notice, Release)):
+                raise ValueError("pending dividend events require the dated shadow book")
             sid = event.security_id
             detail = event.source if isinstance(event, Dividend) else ""
             if isinstance(event, Spin):

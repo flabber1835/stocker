@@ -1,6 +1,6 @@
 """Advance the frozen, broker-free Wealth Core V3 model by one XNYS session."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, localcontext
 from typing import Annotated, Literal
@@ -9,15 +9,31 @@ from pydantic import Field, StrictBool, model_validator
 
 from .planning import Contract, adjacent_sessions, closing_calendar
 from .ranking import MINIMUM_LEADERS, FrozenRanking, Name, RankDay, RankedSecurity
-from .v3_actions import Action, Claim, Settlement, settle
-from .v3_distributions import Conversion
+from .v3_actions import Action, Claim, Dividend, Settlement, settle
+from .v3_distributions import Conversion, Spin
 from .v3_choice import Cooldown, Preference, choose
 from .v3_entries import Amount, Count, Entry, Holding, Quote, fill_entries
 from .v3_ownership import observe, sell, tick
+from .v3_pending import Notice, Release, Right
+
+
+def _check_notices(notices, paid):
+    """Never represent one observation as two rights or as both pending and priced."""
+    securities, assets, codes = set(), set(), set()
+    sources = set(paid)
+    for event in notices:
+        for seen, key in ((securities, event.security_id), (assets, event.asset_id), (codes, event.cusip)):
+            if (event.ex, key) in seen:
+                raise ValueError("duplicate pending dividend group")
+            seen.add((event.ex, key))
+        for source in (event.digest(), *(str(row.provider_id) for row in event.sources)):
+            if source in sources:
+                raise ValueError("conflicting pending dividend source")
+            sources.add(source)
 
 
 class Book(Contract):
-    version: Literal["stocker.wealth-core-v3/1"] = "stocker.wealth-core-v3/1"
+    version: Literal["stocker.wealth-core-v3/1", "stocker.wealth-core-v3/2"] = "stocker.wealth-core-v3/1"
     session: date
     cash: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
     formation_started: StrictBool
@@ -28,6 +44,7 @@ class Book(Contract):
     cooling: tuple[Cooldown, ...] = ()
     preference: Preference | None = None
     history: Annotated[tuple[RankDay, ...], Field(max_length=4)] = ()
+    pending: tuple[Right, ...] = Field(default=(), exclude_if=lambda rights: not rights)
 
     @model_validator(mode="after")
     def check_book(self):
@@ -38,6 +55,11 @@ class Book(Contract):
             raise ValueError("missing formation flag")
         if not self.initialized and (self.holdings or self.claims or self.cooling or self.preference):
             raise ValueError("unused book cannot contain ownership history")
+        if self.pending:
+            if (not self.initialized or self.version != "stocker.wealth-core-v3/2"
+                    or any(r.notice.ex > self.session for r in self.pending)):
+                raise ValueError("pending rights require an initialized, dated version 2 book")
+            _check_notices((r.notice for r in self.pending), (c.source for c in self.claims))
         if (self.initialized and len(self.entries) > 1) or (self.preference and self.entries):
             raise ValueError("multiple post-formation choices")
         if self.entries:
@@ -117,10 +139,44 @@ def _rebind(prior: Book, market: Market, settled: Settlement):
     return tuple(held), tuple(entries)
 
 
+def _distributions(prior: Book, market: Market) -> tuple[Settlement, tuple[Right, ...]]:
+    """Record ownership before fills. Only already verified releases can add closing claims."""
+    notices = [e for e in market.events if isinstance(e, Notice)]
+    releases = [e for e in market.events if isinstance(e, Release)]
+    if not (prior.pending or notices or releases):
+        return settle(prior.holdings, prior.claims, market.events, market.quotes), ()
+
+    actions = tuple(e for e in market.events if not isinstance(e, (Notice, Release)))
+    conflicts = {e.security_id for e in actions}
+    conflicts.update(e.child for e in actions if isinstance(e, Spin))
+    conflicts.update(e.delivered for e in actions if isinstance(e, Conversion))
+    if any(n.ex != market.session or n.security_id in conflicts for n in notices):
+        raise ValueError("pending dividend needs an isolated ex-date")
+    paid = {c.source for c in prior.claims} | {e.source for e in actions if isinstance(e, Dividend)}
+    _check_notices([*(r.notice for r in prior.pending), *notices], paid)
+
+    rights = {(r.notice.ex, r.notice.security_id): r for r in prior.pending}
+    claims = []
+    for event in sorted(releases, key=lambda e: (e.ex, e.security_id)):
+        right = rights.pop((event.ex, event.security_id), None)
+        if (right is None or event.known >= market.session or not right.notice.confirmed_price
+                or event.origin != right.notice.digest() or event.per_share != right.notice.total()):
+            raise ValueError("unverified or repeated dividend release")
+        claims.append(Claim(kind="dividend", security_id=event.security_id, source=event.origin,
+                            remaining=1, amount=right.shares * event.per_share))
+    for notice in notices:
+        shares = sum(lot.shares for lot in prior.holdings if lot.security_id == notice.security_id)
+        if shares:
+            rights[notice.ex, notice.security_id] = Right(notice=notice, shares=shares)
+    # New releases never participate in settlement at this opening.
+    settled = settle(prior.holdings, prior.claims, actions, market.quotes)
+    return replace(settled, claims=(*settled.claims, *claims)), tuple(rights[k] for k in sorted(rights))
+
+
 def _advance(prior: Book, market: Market) -> Day:
     if set(market.unavailable).intersection(market.quotes):
         raise ValueError("an unavailable opening cannot provide an executable quote")
-    settled = settle(prior.holdings, prior.claims, market.events, market.quotes)
+    settled, pending = _distributions(prior, market)
     positions, entries = _rebind(prior, market, settled)
     held, sold, proceeds = sell(positions, market.quotes, market.unavailable)
     released = (*settled.released, *((h.slot, h.security_id) for h in sold))
@@ -158,7 +214,8 @@ def _advance(prior: Book, market: Market) -> Day:
         sid = lot.security_id
         qualified = sid in leaders and market.securities[sid].signals.recent >= 0
         marked.append(observe(lot, market.signals[sid], qualified=qualified, entered=lot.slot in new_slots))
-    book = Book(session=market.session, cash=cash, holdings=tuple(marked), claims=settled.claims,
+    book = Book(version="stocker.wealth-core-v3/2" if pending else prior.version, pending=pending,
+                session=market.session, cash=cash, holdings=tuple(marked), claims=settled.claims,
                 cooling=cooling, entries=choice.entries, preference=choice.preference,
                 initialized=initialized, formation_started=prior.formation_started or len(leaders) >= MINIMUM_LEADERS,
                 history=(*prior.history[-3:], choice.rank))
