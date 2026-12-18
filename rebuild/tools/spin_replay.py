@@ -5,7 +5,7 @@ from math import isfinite
 
 from stocker_batch import rc1_formation as formation, rc1_history, rc1_signals, v3_warmup
 from stocker_batch.planning import PlanningRefused
-from tools import paired_dividends
+from tools import paired_dividends, review_dividends
 from tools.review_spin import Plan
 
 
@@ -38,7 +38,7 @@ def _pair(panel, rows, end, plan):
     return replace(row, first=prior, bars=(None,) * (len(row.bars) - 2) + (before, today))
 
 
-def market(panel, end, rows, book, previous, plan: Plan):
+def market(panel, end, rows, book, previous, plan: Plan, *, histories=None):
     """Caller supplies the verified plan, panel histories and immediately preceding state."""
     session, key = panel.days[end], plan.parent
     prior = panel.days[end - 1]
@@ -48,6 +48,7 @@ def market(panel, end, rows, book, previous, plan: Plan):
     pending = {e.security_id for e in book.entries}
     for security in sorted(held | pending):
         paired_dividends.distinct(panel, session, security)
+        review_dividends.require(panel, session, security, histories)
     if session < plan.day or (session != plan.day and key not in held):
         return formation._market(panel, end, rows, book)
     if session == plan.day:

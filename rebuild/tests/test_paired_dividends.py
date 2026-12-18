@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from stocker_batch import rc1_formation
+from stocker_batch import figi, rc1_formation
 from stocker_batch.planning import PlanningRefused
 from stocker_batch.v3_actions import settle
 from stocker_batch.v3_entries import Holding
@@ -21,6 +21,8 @@ def test_convert_to_reference_units_only_after_exact_sum():
 
 def test_two_sources_two_lots_one_aggregate_rate_and_no_double_credit(group):
     panel, key, first, second, _ = group
+    panel.classifications[panel.stocks[key].asset.asset_id] = figi.Decision(
+        status="eligible", kind="Common Stock", broad="Common Stock")
     later = EX + timedelta(days=9)
     second["payable_date"] = str(later)
     result = project(panel, EX, key)
@@ -47,6 +49,8 @@ def test_two_sources_two_lots_one_aggregate_rate_and_no_double_credit(group):
 @pytest.mark.parametrize("fault", ["omit", "duplicate", "rate", "source", "security", "identity", "date"])
 def test_a_shared_validation_error_cannot_hide_a_lost_or_changed_payment(group, fault):
     panel, key, first, second, _ = group
+    panel.classifications[panel.stocks[key].asset.asset_id] = figi.Decision(
+        status="eligible", kind="Common Stock", broad="Common Stock")
     events = rc1_formation._actions(panel, EX, key)
     if fault == "omit":
         events.pop()
@@ -66,6 +70,8 @@ def test_a_shared_validation_error_cannot_hide_a_lost_or_changed_payment(group, 
 
 def test_missing_price_evidence_remains_a_refusal(group):
     panel, key, *_ = group
+    panel.classifications[panel.stocks[key].asset.asset_id] = figi.Decision(
+        status="eligible", kind="Common Stock", broad="Common Stock")
     panel.grouped.clear()
     with pytest.raises(PlanningRefused):
         project(panel, EX, key)
