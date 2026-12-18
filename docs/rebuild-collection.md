@@ -115,6 +115,16 @@ Reuse a negative backup lookup across scheduled retries only while the set of
 generations is unchanged. Keep the repair job's single lookup for all missing
 dates in a pass. Check the journal for a broken publication or preparation
 link on every missing-receipt attempt, even without a backup directory.
+If a prepared or published opening pins the inputs and no retained copy
+exists, complete the receipt under the rehearsal lock using that digest,
+the original dated inventory and the saved market files. A missing
+classification must stop capture even if a replacement would leave the
+same tickers eligible.
+The automatic evening job can run before capture. If a receipt is
+missing and an opening already pins the inputs, check the original
+inventory locally before continuing the review. Leave any receipt
+creation or restoration to capture and repair. A busy rehearsal lock
+during this check uses the evening job's bounded retry schedule.
 Ordinary capture may precede the first publication when there are no
 rehearsals or retained generations. An empty backup directory is harmless.
 A busy rehearsal or backup lock follows the capture job's bounded

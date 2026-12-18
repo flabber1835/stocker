@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from stocker_batch import rc1_auto_review, rc1_daily, rc1_schedule as job
+from stocker_batch.planning import PlanningRefused
 from test_rc1_auto_review import ready as ready
 from test_rc1_restart import counts, sealed as sealed
 from test_rc1_schedule import DAY, ENV, START
@@ -114,6 +115,7 @@ def test_review_conflict_or_overrun_cannot_start_evening(monkeypatch, capsys, fa
         return failure
 
     monkeypatch.setattr(job, "_review", review)
+    monkeypatch.setattr(job, "_pinned_inventory", Mock(return_value=False))
     monkeypatch.setattr(job.rc1_universe, "refresh_summary", Mock(return_value=dict(status="classified", session=DAY)))
     forbidden = Mock(side_effect=AssertionError)
     monkeypatch.setattr(job.rc1_rehearsal, "evening", forbidden)
@@ -123,6 +125,25 @@ def test_review_conflict_or_overrun_cannot_start_evening(monkeypatch, capsys, fa
     forbidden.assert_not_called()
 
 
+def test_automatic_inventory_check_retries_a_busy_rehearsal(monkeypatch, capsys):
+    check = Mock(side_effect=[PlanningRefused("RC1_SHADOW_BUSY", "busy"), True])
+    refresh = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(job, "_pinned_inventory", check)
+    monkeypatch.setattr(job.rc1_universe, "refresh_summary", refresh)
+    monkeypatch.setattr(job, "_review", Mock(return_value=None))
+    monkeypatch.setattr(job.rc1_rehearsal, "evening", Mock(return_value=dict(session=DAY, status="projected")))
+    now = START
+
+    def wait(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
+    assert job.run_job(ENV, job.Mode.AUTOMATIC, clock=lambda: now, wait=wait) == 0
+    assert now == START + timedelta(minutes=5) and check.call_count == 2
+    assert "RC1_SHADOW_BUSY" in capsys.readouterr().out
+    refresh.assert_not_called()
+
+
 def test_clock_reversal_after_review_cannot_reopen_evening(monkeypatch, capsys):
     def publish(*args, clock):
         clock()
@@ -130,6 +151,7 @@ def test_clock_reversal_after_review_cannot_reopen_evening(monkeypatch, capsys):
         return "published"
 
     monkeypatch.setattr(job.psycopg, "connect", MagicMock())
+    monkeypatch.setattr(job, "_pinned_inventory", Mock(return_value=False))
     monkeypatch.setattr(rc1_auto_review, "publish", publish)
     monkeypatch.setattr(job.rc1_universe, "refresh_summary", Mock(return_value=dict(status="classified", session=DAY)))
     forbidden = Mock(side_effect=AssertionError)
