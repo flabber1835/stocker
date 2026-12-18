@@ -158,10 +158,40 @@ def publish_dashboard(state, shadow, day, *, watch=False) -> bool:
     return ok and (not watch or same)
 
 
+def _issuer(state, *, initialize):
+    from stocker_batch import rc1_issuer_cache
+
+    contact = state / "issuer.env"
+    info = contact.lstat()
+    require(info.st_nlink == 1 and 0 < info.st_size <= 512)
+    binding = settings(contact)
+    require(binding.keys() == {"SENTINEL_SEC_CONTACT_EMAIL"})
+    result = rc1_issuer_cache.maintain(state, binding["SENTINEL_SEC_CONTACT_EMAIL"], initialize=initialize)
+    print(json.dumps(dict(job="rc1-issuer", status=result)))
+    return int(result == "partial")
+
+
+def _after_inventory(state, revision, pin):
+    """Do not pass inventory credentials or the SEC contact through the child environment."""
+    try:
+        if not os.path.lexists(state / "issuer.env"):
+            return
+        from stocker_batch.alpaca_data import MARKET_ZONE
+        from stocker_batch.planning import closing_calendar
+
+        local = datetime.now(MARKET_ZONE)
+        if (time(12, 30) <= local.time() < time(16, 16)
+                and closing_calendar(local.date()).is_session(local.date())):
+            subprocess.run([sys.executable, "-IB", __file__, "issuer-refresh", revision, str(state), pin],
+                           env={}, timeout=15, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+    except Exception:
+        print("RC1 issuer reference needs review.", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("stage", "check", "run", "inventory", "capture", "repair",
-                                            "review", "publish", "watch"))
+                                            "review", "publish", "watch", "issuer-init", "issuer-refresh"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
@@ -174,6 +204,11 @@ def main():
     require(pin == args.argument)
     if args.command == "check":
         return 0
+
+    if args.command in ("issuer-init", "issuer-refresh"):
+        os.environ.clear()
+        sys.path.insert(0, str(RELEASE / "rebuild"))
+        return _issuer(args.state, initialize=args.command == "issuer-init")
 
     if args.command in ("publish", "watch"):
         os.environ.clear()
@@ -189,7 +224,10 @@ def main():
         from stocker_batch import rc1_repair
         return rc1_repair.run(os.environ)
     from stocker_batch.rc1_schedule import Mode, run_job
-    return run_job(os.environ, Mode(args.command))
+    outcome = run_job(os.environ, Mode(args.command))
+    if outcome == 0 and args.command == "inventory":
+        _after_inventory(args.state, args.revision, pin)
+    return outcome
 
 
 if __name__ == "__main__":
