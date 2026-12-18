@@ -11,7 +11,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from . import disputes
+from . import disputes, v3_broker
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
@@ -135,8 +135,10 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
-        account = client.account(TradingAccount)
-        require_trading_enabled(account)
+        if plan.asset_id is not None:
+            v3_broker.opening_account(client)
+        else:
+            require_trading_enabled(client.account(TradingAccount))
         found = existing_order(client, order_id)
         if found is not None:
             return {**blocked, "reason": "PAPER_SELL_ALREADY_AT_BROKER", "client_order_id": order_id,

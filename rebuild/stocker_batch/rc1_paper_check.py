@@ -13,11 +13,7 @@ import psycopg
 from . import disputes, rc1_admission
 from . import alpaca_paper, execution, paper_orders, postgres, rc1_preview, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
-from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
-
-
-class Equity(paper_orders.TradingAccount):
-    last_equity: Positive
+from .planning import PlanningRefused, closing_calendar, decimal_text
 
 
 def _client():
@@ -34,11 +30,10 @@ def _observe(account, client=None, proposal=None):
         raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
 
     def compare():
-        equity = client.account(Equity)
-        paper_orders.require_trading_enabled(equity)
+        equity = v3_broker.opening_account(client)
         if equity.last_equity != account.prior_equity or equity.cash != account.cash:
             raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
-        actual = v3_broker.observe(client, account.account, account.session)
+        actual = v3_broker.observe(client, account.account, account.session, expected=equity)
         expected = {s: (account.assets[s], q) for s, q in account.balances.items()}
         if account.cash_review is not None:
             from . import rc1_opening_cash
