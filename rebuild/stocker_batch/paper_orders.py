@@ -93,7 +93,7 @@ class MarketOrder(PaperOrder):
             and ("filled_at" not in pending or self.filled_at == pending["filled_at"])
             and (not prior or self.filled_qty > prior or price == Decimal(pending["fill_price"]))
             and (price is None if self.filled_qty == 0 else price is not None and price > 0)
-            and (self.status not in TERMINAL_WITHOUT_FULL_FILL or self.filled_at is None)
+            and (self.status == "filled" or self.filled_at is None)
             and (self.status != "rejected" or self.filled_qty == 0)
             and (self.status not in {"filled", "partially_filled"} or self.filled_qty > 0)
         )

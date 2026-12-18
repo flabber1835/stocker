@@ -25,7 +25,9 @@ def test_terminal_shortfall_requires_consistent_fill_fields(side):
     raw = dict(id=UUID(int=1), client_order_id="first", symbol="A", side=side, type="market",
                time_in_force="day", status="canceled", filled_qty="0")
     assert paper_orders.MarketOrder(**raw).matches(pending, side)
-    for change in (dict(filled_avg_price="100"), dict(filled_at=f"{OPEN}T09:33:00-05:00"),
+    stamp = f"{OPEN}T09:33:00-05:00"
+    for change in (dict(filled_avg_price="100"), dict(filled_at=stamp), dict(status="new", filled_at=stamp),
+                   dict(status="partially_filled", filled_at=stamp, filled_qty="1", filled_avg_price="100"),
                    dict(status="rejected", filled_qty="1", filled_avg_price="100")):
         assert not paper_orders.MarketOrder(**(raw | change)).matches(pending, side)
 
@@ -56,7 +58,9 @@ def test_replacement_cannot_confirm_submission_poll_or_recovery(monkeypatch, jou
     pending, owner = saved(journal, oid)
     assert pending["status"] == "unknown" and pending.get("broker_status") == ("accepted" if poll else None)
     raw = client.accepted[oid]
-    for change in (dict(replaces=other), dict(replaced_by=other), dict(replaced_at=client.timestamp),
+    for change in (dict(status="new", filled_qty="0", filled_avg_price=None, filled_at=client.timestamp),
+                   dict(status="partially_filled", filled_at=client.timestamp),
+                   dict(replaces=other), dict(replaced_by=other), dict(replaced_at=client.timestamp),
                    dict(status="replaced"), dict(status="pending_replace"), dict(replaces="")):
         client.accepted[oid] = raw | change
         assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"

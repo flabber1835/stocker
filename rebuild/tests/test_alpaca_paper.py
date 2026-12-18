@@ -48,6 +48,36 @@ def requested_urls(transport):
     return [call.args[0].full_url for call in transport.call_args_list]
 
 
+@pytest.mark.parametrize("payload", [
+    b'{"cash":"1","cash":"100"}',
+    b'[{"status":"blocked","status":"ACTIVE"}]',
+    b'{"order":{"replaced_by":"prior","replaced_by":null}}',
+])
+def test_protocol_rejects_duplicate_fields_before_validation(paper_cli, payload):
+    client = alpaca_paper.client_from_environment()
+    paper_cli.return_value = BytesIO(payload)
+    with pytest.raises(alpaca_paper.PaperReadBlocked, match="PAPER_RESPONSE_INVALID"):
+        client.request("/v2/account")
+
+
+def test_ambiguous_submission_does_not_release_intent(paper_db, paper_cli, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", "paper-buy", SESSION, "SPY"])
+    before = Mock(side_effect=new_buy_responses())
+
+    def broker(request, *, timeout):
+        if request.get_method() != "POST":
+            return before()
+        row = dict(json.loads(request.data), id=ORDER["id"], status="new", filled_qty="0", replaced_by=None)
+        return BytesIO(b'{"replaced_by":"prior",' + json.dumps(row).encode()[1:])
+
+    paper_cli.side_effect = broker
+    assert main() == 1
+    pending = read_intents(paper_db)[0][0]
+    assert pending["status"] == "unknown"
+    assert json.loads(capsys.readouterr().out)["reason"] == "PAPER_RESPONSE_INVALID"
+    assert sum(c.args[0].get_method() == "POST" for c in paper_cli.call_args_list) == 1
+
+
 @pytest.mark.parametrize("has_book", [False, True], ids=["empty-account", "positions-and-orders"])
 def test_cli_reads_each_paper_endpoint_once(paper_cli, capsys, has_book):
     paper_cli.side_effect = [response(ACCOUNT), response([POSITION] if has_book else []),

@@ -43,7 +43,7 @@ def test_lookup_progress_and_automatic_reverification(capture, journal, monkeypa
     unknown = capture()
     oid = list(client.accepted)[-1]
     final = client.accepted[oid]
-    client.accepted[oid] = dict(final, status="partially_filled", filled_qty="1")
+    client.accepted[oid] = dict(final, status="partially_filled", filled_qty="1", filled_at=None)
     assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"
     working = capture()
     rc1_retention.verify_history(*unknown, *working)
