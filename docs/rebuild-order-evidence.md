@@ -27,3 +27,23 @@ For every later lookup preserve an observed fill timestamp and the
 average price at unchanged positive quantity. An increase in quantity
 may change the average. A conflict must leave the original journal
 unchanged, allowing a later consistent lookup and a verified backup.
+
+## Repeating average prices on independently reported fills
+
+For an executed RC1 leg, compare the sum of distinct execution quantities
+and their gross values to the original receipt. Exact equality remains
+mandatory for one fill and for every weighted average representable by
+a finite decimal. For two or more executions whose exact weighted mean
+has a repeating decimal, accept the nearest half-even value at the
+receipt's recorded precision only when at least six decimal places
+remain in its canonical representation. Reject a one-unit discrepancy
+in the last digit. Never reconstruct precision lost by normalization.
+
+Require the actual gross value and the receipt's quantity times price
+to round to identical USD cents, half even. A half-cent boundary can
+therefore block an otherwise consistent mean. Keep the original identity,
+status, quantity, authorization, posted cash, funding and position checks.
+Perform this comparison only at account reconciliation, including a
+reviewed terminal partial. Never apply it to order lookup, spending
+limits or submission. Do not change a receipt, infer an unobserved fill,
+or use the rounded mean to clear an UNKNOWN.
