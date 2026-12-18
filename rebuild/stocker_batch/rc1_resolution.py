@@ -50,14 +50,10 @@ def _exception(db, selected, key, oid, *, terminal=False):
 
 def _confirm_terminal(client, receipt):
     raw = paper_orders.lookup_order(client, receipt["client_order_id"])
-    _require(isinstance(raw, dict) and raw.get("replaces") is None and raw.get("replaced_by") is None
-             and raw.get("filled_at") is None)
     sell = "shares" in receipt
     order = (SellOrder if sell else BuyOrder).model_validate(raw)
-    _require(order.matches(receipt, "sell" if sell else "buy")
-             and order.status == receipt["broker_status"] and order.status in paper_orders.TERMINAL_WITHOUT_FULL_FILL
-             and order.filled_qty == Decimal(receipt.get("filled_shares", "0"))
-             and (order.filled_qty > 0 or order.filled_avg_price is None)
+    _require(receipt["broker_status"] in paper_orders.TERMINAL_WITHOUT_FULL_FILL
+             and order.matches(receipt, "sell" if sell else "buy")
              and (order.qty == Decimal(receipt["shares"]) if sell
                   else order.notional == Decimal(receipt["notional"])))
 

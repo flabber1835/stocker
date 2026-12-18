@@ -91,7 +91,7 @@ def test_terminal_partial_preserves_only_the_confirmed_remainder(journal, planni
     with pytest.raises(SystemExit):
         rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
     oid = list(client.accepted)[-1]
-    client.accepted[oid].update(status="canceled", filled_qty="1")
+    client.accepted[oid].update(status="canceled", filled_qty="1", filled_at=None)
     client.held["A" if sell else "BIL"] = Decimal("15" if sell else "1")
     assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "partial"
     capture = snapshot_reader(journal, planning, client.account_id)

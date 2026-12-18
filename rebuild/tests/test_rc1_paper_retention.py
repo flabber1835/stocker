@@ -79,6 +79,46 @@ def test_lookup_progress_and_automatic_reverification(capture, journal, monkeypa
     rc1_retention.verify_history(*verified, *capture())
 
 
+def test_terminal_sale_waiting_for_positions_keeps_broker_evidence(capture, journal, monkeypatch):
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = 1
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    order, = client.accepted.values()
+    order.update(status="canceled", filled_qty="1", filled_at=None)
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"
+    initial = capture()
+    for change in (dict(broker_status="expired"), dict(filled_shares="2"), dict(filled_at=client.timestamp)):
+        with journal.transaction(force_rollback=True):
+            journal.execute(f"UPDATE {execution.INTENTS} SET result=result || %s", (Jsonb(change),))
+            altered = capture()
+            with pytest.raises(ValueError):
+                rc1_retention.verify_history(*initial, *altered)
+    client.held["A"] = Decimal(15)
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "partial"
+    rc1_retention.verify_history(*initial, *capture())
+
+
+@pytest.mark.parametrize("status", ["replaced", "pending_replace"])
+def test_recorded_replacement_cannot_be_cleared_by_a_fill(capture, journal, monkeypatch, status):
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = 1
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    order, = client.accepted.values()
+    # Older journals could save the broker replacement status as UNKNOWN.
+    with journal.transaction(force_rollback=True):
+        prior = dict(broker_status=status, broker_order_id=order["id"])
+        journal.execute(f"UPDATE {execution.INTENTS} SET result=result || %s", (Jsonb(prior),))
+        replaced = capture()
+        result = rc1_supervised.run(journal, client, "recover", OPEN, digest)
+        assert result["status"] == "unknown" and capture()[1] == replaced[1]
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "reconciled"
+    filled = capture()
+    with pytest.raises(ValueError):
+        rc1_retention.verify_history(*replaced, *filled)
+
+
 def test_manual_verification_and_disputes_are_permanent(capture, journal, monkeypatch):
     resolve = quiet_review(journal, monkeypatch, OPEN, "200")
     unverified = capture()

@@ -79,8 +79,7 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
     notional = Decimal(pending["notional"])
     price = order.filled_avg_price
     approved = "plan_approval_id" in pending
-    if (not order.matches(pending, "buy") or order.notional != notional
-            or (approved and order.status == "rejected" and order.filled_qty > 0)):
+    if not order.matches(pending, "buy") or order.notional != notional:
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if order.filled_qty and price is not None:
         realized = realized_buy_cost(order.filled_qty, price)

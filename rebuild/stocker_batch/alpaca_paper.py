@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError, field_validator
 
 from .planning import decimal_input
 
@@ -21,6 +21,7 @@ PAPER_BINDINGS = (
 )
 OPEN_ORDER_LIMIT = 500
 REQUEST_TIMEOUT = 10
+REPLACEMENT_STATES = {"replaced", "pending_replace"}
 FiniteDecimal = Annotated[Decimal, BeforeValidator(decimal_input), Field(allow_inf_nan=False)]
 NonEmptyText = Annotated[str, Field(min_length=1)]
 
@@ -44,6 +45,16 @@ class PaperOrder(BaseModel):
     symbol: NonEmptyText
     side: Literal["buy", "sell"]
     status: NonEmptyText
+    replaces: None = Field(default=None, exclude=True)
+    replaced_by: None = Field(default=None, exclude=True)
+    replaced_at: None = Field(default=None, exclude=True)
+
+    @field_validator("status")
+    @classmethod
+    def original_order(cls, status: str) -> str:
+        if status in REPLACEMENT_STATES:
+            raise ValueError("Order replacement requires review")
+        return status
 
 
 POSITIONS = TypeAdapter(list[PaperPosition])
