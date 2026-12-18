@@ -142,7 +142,7 @@ def test_interrupted_publication_reuses_batches_without_reopening_provider(
 
 def test_unreceipted_prepared_opening_cannot_refetch_missing_batches(monkeypatch, tmp_path):
     db = Mock()
-    db.execute.return_value.fetchone.side_effect = [(bytes(32),), ("manual",)]
+    db.execute.return_value.fetchone.side_effect = [(bytes(32),), ("manual", None, None)]
     monkeypatch.setattr(daily, "_inventory", lambda db, day: ({"A"}, "0" * 64))
     denied = Mock(side_effect=AssertionError("offline"))
     monkeypatch.setattr(daily, "MarketData", denied)
