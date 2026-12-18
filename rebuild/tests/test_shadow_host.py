@@ -125,6 +125,14 @@ def test_private_database_start(tmp_path, monkeypatch):
         "    assert len(env) == 6 and env['STOCKER_ALPACA_PAPER_KEY_ID'] == 'synthetic'\n"
         "    assert 'STOCKER_PAPER_DSN' not in env and 'PGHOSTADDR' not in env\n"
         "    return 0\n")
+    # The stand-in changes the application. Require fresh staging for this bundle.
+    assert subprocess.run(check).returncode == 1
+    revised = tmp_path / "revised"
+    host.stage(release, root, SHA, revised)
+    db = revised / "stocker-rc1-db.service"
+    check, start = command(db, "ExecStartPre"), command(db)
+    run = command(revised / "stocker-rc1-shadow.service")
+    subprocess.run(check, check=True)
     market = root / "market.env"
     market.write_text("STOCKER_PAPER_DSN='secret'\n")
     market.chmod(0o600)

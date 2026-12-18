@@ -52,6 +52,24 @@ Use the isolated Linux login, a verified release bundle with its own
 `.venv`, PostgreSQL 16 runtime and exact `REVISION`, and a separately
 provisioned private state directory. The release and state may have
 different revision names. Keep the journal at its original absolute path.
+Before staging, check the installed release from a separate trusted
+checkout using the system Python. On the trusted builder, run the same
+command with `record` in place of `verify` and omit the last argument.
+Retain that SHA-256 separately with the approved revision. Never use a
+fresh measurement of an unverified copy as the expected value.
+
+```sh
+python3 -IB rebuild/deploy/release_digest.py verify "$RELEASE" "$REVISION" "$EXPECTED_SHA256"
+```
+
+Stop on any error. Measure a completed, idle, self-contained Linux bundle
+with `REVISION`, `rebuild`, `runtime` and `.venv`. Include names, file modes,
+contents and internal link destinations. Require the interpreter and
+PostgreSQL programs inside the release. Use a private virtual environment
+with internal links or copies. Keep mutable files outside the release.
+Repeat after copying and before activation. A new installation with
+different paths or installed bytes requires a newly qualified digest.
+
 From the release directory run the following with the full reviewed SHA,
 absolute private state path and a new staging directory.
 
@@ -60,8 +78,15 @@ absolute private state path and a new staging directory.
 systemd-analyze --user verify "$STAGE"/*.service "$STAGE"/*.timer
 ```
 
-Staging renders absolute paths and pins the expected revision and
-simulation identity, including the PostgreSQL cluster identifier. It never registers, starts, enables or stops a job.
+Staging renders absolute paths and pins the application files in `rebuild`,
+the expected revision and the simulation identity, including the PostgreSQL
+cluster identifier. Each startup rechecks this application digest. Changes
+require fresh staging and separate approval. This fast check complements
+the full release check above. These checks detect changes to the files
+inside a trusted bundle. Qualify external system libraries and any base
+Python installation separately. Use the trusted checkout for full checks
+because a modified launcher cannot independently establish its own integrity.
+Staging never registers, starts, enables or stops a job.
 Inspect the staged files before any separate installation. The startup
 check refuses another release, another simulation, non-private or
 redirected state, a database listener on the network, or an unexpected

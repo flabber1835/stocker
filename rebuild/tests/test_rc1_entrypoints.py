@@ -23,6 +23,9 @@ def test_inspect_reads_only_shadow_settings(tmp_path, monkeypatch):
     (state / "socket").mkdir()
     (state / "captures/reviews").mkdir(parents=True)
     (release / "REVISION").write_text("a" * 40)
+    (release / "rebuild").mkdir()
+    code = release / "rebuild/module.py"
+    code.write_text("original")
     (state / "initialized").touch()
     (state / "data/PG_VERSION").write_text("16")
     shadow = state / "shadow.env"
@@ -39,9 +42,11 @@ def test_inspect_reads_only_shadow_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(host.subprocess, "check_output", Mock(side_effect=[
         "", str(state / "socket"), str(state / "data"), "on",
         "Database system identifier: 42\nData page checksum version: 1\n",
-    ]))
-    host.inspect(release, state, "a" * 40)
+    ] * 2))
+    _, pin = host.inspect(release, state, "a" * 40)
     read.assert_called_once_with(shadow)
+    code.write_text("modified")
+    assert host.inspect(release, state, "a" * 40)[1] != pin
 
 
 @pytest.fixture

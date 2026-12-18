@@ -6,13 +6,17 @@ under the user's private home on a Linux filesystem. Keep the release,
 runtime and legacy deployment separate. Never point this procedure at any
 existing data directory. Confirm the approved rebuild commit in a clean
 checkout at ~/stocker-rc1 before continuing. PostgreSQL 16 binaries and
-Python 3.12 with venv must already be installed.
+Python 3.12 with venv must already be installed. The reviewed dependency
+hashes cover CPython 3.12 on x86-64 Linux with glibc. For another target
+qualify its wheel set first. Keep the versions and SHA-256 values together
+when updating packages. Verify the downloaded wheels independently before
+reviewing a change to the lock.
 
 ```bash
 cd ~/stocker-rc1
 umask 077
 python3.12 -m venv .venv
-.venv/bin/python -m pip install --no-deps -r rebuild/requirements.txt
+.venv/bin/python -m pip install --require-hashes --only-binary=:all: --no-deps -r rebuild/requirements.txt
 .venv/bin/python -m pip check
 export PG_BIN=/usr/lib/postgresql/16/bin
 export RC1_HOME="$HOME/rc1-private"
