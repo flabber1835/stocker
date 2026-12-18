@@ -1,6 +1,7 @@
 """Published shadow sessions still require their own sealed daily evidence."""
 
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import timedelta
 import json
 import os
@@ -203,6 +204,60 @@ def test_scheduled_capture_rejects_broken_publication_before_lookup(installation
     blocked()
     r.db.execute("DELETE FROM stocker_rebuild.rc1_publication")
     blocked()
+
+
+@pytest.mark.parametrize("empty_store", [False, True])
+def test_scheduled_capture_preserves_pinned_inventory_without_a_retained_copy(
+        installation, monkeypatch, empty_store):
+    _, state, r = installation
+    assert recover(r, True)["replayed"] == 4
+    if empty_store:
+        (state / "backups").mkdir(mode=0o700)
+    env = shadow_host.settings(state / "shadow.env")
+    receipt = daily.receipt_path(r.root, r.day)
+    original = daily.Receipt.model_validate_json(receipt.read_bytes())
+    catalog = r.catalogs[r.day]
+    key = UUID(int=1)
+    entry = catalog.entries[key]
+    missing = replace(entry, observed=r.day, decision=None)
+
+    def reclassify(dsn, day):
+        # A different answer may preserve every eligible symbol and the market digest.
+        decision = entry.decision.model_copy(update=dict(composite="changed"))
+        r.catalogs[day].entries[key] = replace(missing, decision=decision)
+        return dict(status="classified", session=str(day))
+
+    refresh = Mock(side_effect=reclassify)
+    capture = Mock(wraps=daily.capture_day)
+    evening = Mock(return_value=dict(status="projected", session=str(r.day)))
+    monkeypatch.setattr(schedule.rc1_universe, "refresh_summary", refresh)
+    monkeypatch.setattr(daily, "capture_day", capture)
+    monkeypatch.setattr(schedule.rc1_rehearsal, "evening", evening)
+
+    def scheduled(mode):
+        now = r.now() - timedelta(minutes=44 if mode is schedule.Mode.AUTOMATIC else 43)
+        return schedule.run_job(env, mode, clock=lambda: now, wait=Mock(side_effect=AssertionError))
+
+    for published in (True, False):
+        if not published:
+            r.db.execute("DELETE FROM stocker_rebuild.rc1_publication WHERE session=%s", (r.day,))
+        receipt.unlink()
+        r.catalogs[r.day] = replace(catalog, entries=catalog.entries | {key: missing})
+        evening.reset_mock()
+        capture.reset_mock()
+        assert scheduled(schedule.Mode.AUTOMATIC) == 1 and not receipt.exists()
+        evening.assert_not_called()
+        capture.assert_not_called()
+        assert scheduled(schedule.Mode.CAPTURE) == 1 and not receipt.exists()
+        r.catalogs[r.day] = catalog
+        capture.reset_mock()
+        assert scheduled(schedule.Mode.AUTOMATIC) == 0 and not receipt.exists()
+        evening.assert_called_once()
+        capture.assert_not_called()
+        assert scheduled(schedule.Mode.CAPTURE) == 0
+        assert capture.call_args.kwargs["expected"] == bytes.fromhex(original.input_sha256)
+        assert daily.Receipt.model_validate_json(receipt.read_bytes()).catalog_sha256 == original.catalog_sha256
+        refresh.assert_not_called()
 
 
 @pytest.mark.parametrize("promoted", [False, True])

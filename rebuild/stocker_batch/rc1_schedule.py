@@ -130,6 +130,16 @@ def receipt_pin(pins, day):
     return pin
 
 
+def _pinned_inventory(dsn, account, day):
+    """An automatic evening retry may verify the inventory but cannot issue a receipt."""
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
+        _, pins = collection_pins(db, account, day, closing_calendar(day), allow_empty=True)
+        if receipt_pin(pins, day) is None:
+            return False
+        rc1_daily._inventory(db, day)
+        return True
+
+
 def retained_receipts(root, account, last, due, dates):
     from deploy import rc1_backup
 
@@ -141,16 +151,17 @@ def retained_receipts(root, account, last, due, dates):
         raise PlanningRefused("RC1_REPAIR_BACKUP_INVALID", "Verify retained receipts") from None
 
 
-def _restore_capture(dsn, root, account, day, now, *, lookup):
+def _restore_capture(dsn, root, account, day, now, *, lookup, clock):
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
         last, pins = collection_pins(db, account, day, closing_calendar(day), allow_empty=True)
         pin = receipt_pin(pins, day)
-        if not lookup:
+        retained = retained_receipts(root, account, last, day, [day]) if lookup else {}
+        if day in retained:
+            rc1_daily.restore_receipt(db, root, day, retained[day], pin, now)
+        elif pin is not None:
+            rc1_daily.capture_day(db, root, day, now, clock=clock, expected=pin)
+        else:
             return False
-        retained = retained_receipts(root, account, last, day, [day])
-        if day not in retained:
-            return False
-        rc1_daily.restore_receipt(db, root, day, retained[day], pin, now)
         return True
 
 
@@ -208,11 +219,11 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
         sealed = False
         backups = root.parent / "backups"
         checked = None
-        retry = RETRY | CAPTURE_BUSY if mode is Mode.CAPTURE else RETRY
         dsn = env["STOCKER_PLANNING_DSN"]
         while start <= now < deadline:
             attempt += 1
             result = None
+            retry = RETRY | CAPTURE_BUSY if mode is Mode.CAPTURE else RETRY
             # Both the reviewer and rehearsal verify a sealed receipt against
             # the complete dated catalog. Never refresh its inventory online.
             present = mode in (Mode.CAPTURE, Mode.AUTOMATIC) and rc1_daily.receipt_path(root, day).exists()
@@ -227,18 +238,22 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
                         generation = (info.st_dev, info.st_ino, info.st_ctime_ns)
                     account = UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"])
                     lookup = generation is not None and generation != checked
-                    if _restore_capture(dsn, root, account, day, now, lookup=lookup):
+                    if _restore_capture(dsn, root, account, day, now, lookup=lookup, clock=clock):
                         return event("captured")
                     checked = generation
                 except PlanningRefused as error:
                     reason = error.reason if error.reason in DIAGNOSTICS else "RC1_DAILY_INVALID"
                     result = dict(status="blocked", reason=reason, session=str(day))
+            if result is None and not sealed and mode in (Mode.CAPTURE, Mode.AUTOMATIC):
+                try:
+                    rc1_daily.require_repairable(root, day)
+                    if mode is Mode.AUTOMATIC:
+                        sealed = _pinned_inventory(dsn, UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), day)
+                except PlanningRefused as error:
+                    reason = error.reason if error.reason in DIAGNOSTICS else "RC1_DAILY_INVALID"
+                    result = dict(status="blocked", reason=reason, session=str(day))
+                    retry = {"RC1_SHADOW_BUSY"}
             if result is None and not sealed:
-                if mode in (Mode.CAPTURE, Mode.AUTOMATIC):
-                    try:
-                        rc1_daily.require_repairable(root, day)
-                    except PlanningRefused:
-                        return event("alert", "RC1_DAILY_INVALID")
                 inventory = rc1_universe.refresh_summary(dsn, day)
                 now = clock().astimezone(MARKET_ZONE)
                 if now >= deadline:
