@@ -13,16 +13,7 @@ from test_rc1_progress import batch
 
 def setup(monkeypatch, db, *, quiet=False):
     client, plan, _ = batch(monkeypatch, db, quiet=quiet)
-    original = client.account
-
-    def account(*args):
-        if args == (check.Equity,):
-            return check.Equity(id=client.account_id, currency="USD", last_equity="2000", cash=str(client.cash),
-                                trading_blocked=False, account_blocked=False)
-        return original(*args)
-
-    monkeypatch.setattr(client, "account", account)
-    monkeypatch.setattr(v3_broker, "observe", lambda *args: client.snapshot())
+    monkeypatch.setattr(v3_broker, "observe", lambda *args, **kwargs: client.snapshot())
     monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime(2026, 12, 9, 14, 31, tzinfo=timezone.utc))
     return client, plan.saved["preview_digest"]
 
@@ -42,6 +33,7 @@ def test_recover_by_lookup_only_then_verify(monkeypatch, journal, interrupt):
         run("open")
     with monkeypatch.context() as late:
         late.setattr(paper_morning, "utcnow", Mock(side_effect=AssertionError))
+        late.setattr(client, "status", "SUSPENDED")
         original = client.request
 
         def lookup(path, **kwargs):
@@ -106,7 +98,7 @@ def test_delayed_account_evidence_does_not_imply_rejection(monkeypatch, journal)
     client, digest = setup(monkeypatch, journal)
     start = client.snapshot()
     with monkeypatch.context() as delayed:
-        delayed.setattr(v3_broker, "observe", lambda *args: start)
+        delayed.setattr(v3_broker, "observe", lambda *args, **kwargs: start)
         result = supervised.run(journal, client, "open", OPEN, digest, "planning")
         assert result == dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
     assert len(client.accepted) == 2

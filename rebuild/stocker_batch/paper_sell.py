@@ -11,7 +11,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from . import disputes
+from . import disputes, v3_broker
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
@@ -70,8 +70,7 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
     filled = order.status == "filled"
     terminal = order.status in TERMINAL_WITHOUT_FULL_FILL
     if (not order.matches(pending, "sell") or order.qty != shares or order.filled_qty > shares
-            or (filled and order.filled_qty != shares) or (terminal and order.filled_qty == shares)
-            or (order.status == "rejected" and order.filled_qty > 0)):
+            or (filled and order.filled_qty != shares) or (terminal and order.filled_qty == shares)):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if filled and not fill_matches_session(order.filled_at, pending["target_session"]):
         return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
@@ -135,8 +134,10 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
-        account = client.account(TradingAccount)
-        require_trading_enabled(account)
+        if plan.asset_id is not None:
+            v3_broker.opening_account(client)
+        else:
+            require_trading_enabled(client.account(TradingAccount))
         found = existing_order(client, order_id)
         if found is not None:
             return {**blocked, "reason": "PAPER_SELL_ALREADY_AT_BROKER", "client_order_id": order_id,

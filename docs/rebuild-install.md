@@ -19,6 +19,12 @@ export RC1_HOME="$HOME/rc1-private"
 .venv/bin/python -I -B rebuild/deploy/provision.py "$PG_BIN" "$RC1_HOME"
 ```
 
+For commands using the shared manual database connection, including
+`init-db` and `init-paper-db`, an initial connection failure
+returns a nonzero exit and the fixed reason `DATABASE_CONNECTION_FAILED`.
+Do not print connection parameters or raw driver errors. This diagnostic
+applies only to initial connection setup and cannot resolve an order.
+
 Provisioning creates a fresh, checksummed cluster with peer authentication
 only on a private Unix socket. The login owns the cluster. The two journal
 roles have no superuser privileges or access to one another's database.

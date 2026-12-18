@@ -16,7 +16,7 @@ import pytest
 
 from deploy import provision, rc1_backup as local, rc1_database as database, rc1_files as files
 from deploy import recovery, shadow_host
-from stocker_batch import execution, rc1_daily, rc1_restart
+from stocker_batch import execution, rc1_daily, rc1_qualify, rc1_restart
 from test_rc1_backup import FIRST, REV, generation, meta
 from test_rc1_restart import counts, recover, sealed_history
 
@@ -50,6 +50,11 @@ def test_backup_prepared_next_opening_and_recover_original(monkeypatch):
             receipt = rc1_daily.receipt_path(r.root, r.days[0])
             original_receipt = receipt.read_bytes()
             receipt.unlink()
+            # A refused evening qualification leaves an operator receipt on the host.
+            assert rc1_qualify.main(["--retain"], {"STOCKER_RC1_DIRECTORY": str(r.root)}) == 1
+            note, = state.glob("evening.*")
+            assert note.stat().st_mode & 0o777 == 0o600
+            assert json.loads(note.read_text())["reason"] == "RC1_PLANNING_DSN_REQUIRED"
             early = local.backup(pg, state, REV, r.day)
             assert early["published"] == str(r.origin) and not receipt.exists()
             assert recover(r, True)["reason"] == "RC1_DAILY_INVALID"
@@ -74,6 +79,7 @@ def test_backup_prepared_next_opening_and_recover_original(monkeypatch):
             parent.mkdir(mode=0o700)
             new = parent / "copy"
             assert local.restore(pg, saved, REV, stale["sha256"], new)["status"] == "restored-stopped"
+            assert note.exists() and not list(new.rglob("evening.*"))
             other = shadow_host.settings(new / "shadow.env")["STOCKER_PLANNING_DSN"]
             with database._temporary(pg, new), psycopg.connect(other) as db:
                 assert db.execute("SELECT review FROM stocker_rebuild.rc1_rehearsal").fetchone() == pin

@@ -1,5 +1,11 @@
 # RC1 opening panel reads
 
+Use the same publication check during automatic input construction,
+supervised preview, approval and the final snapshot before dispatch.
+Verify the owner, closing mark, checkpoint and action parent against the
+same published close and its prepared predecessor in one database snapshot.
+Keep original-order reconciliation independent of the current publication.
+
 The [PAPER input builder](rebuild-paper-inputs.md) takes independent
 read-only, repeatable snapshots before and after the broker observation.
 The review takes two more, and the final opening check takes another.

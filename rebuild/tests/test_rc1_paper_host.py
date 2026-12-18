@@ -31,16 +31,25 @@ def authority(state, *, pin=PIN, owner=str(OWNER)):
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "extra", "pin", "shadow", "revision", "mode", "owner",
                                    "permissions", "symlink", "linked", "expired", "credentials", "journal"])
 def test_disabled_before_any_session(monkeypatch, tmp_path, fault):
-    shadow = {"STOCKER_RC1_SHADOW_ACCOUNT": str(OWNER), "STOCKER_PLANNING_DSN": "planning"}
+    shadow = {"STOCKER_RC1_SHADOW_ACCOUNT": str(OWNER), "STOCKER_PLANNING_DSN": "planning",
+              "STOCKER_RC1_DIRECTORY": str(tmp_path / "captures")}
     monkeypatch.setattr(shadow_host, "inspect", lambda *a: (shadow, PIN))
     monkeypatch.setattr(paper_morning, "utcnow", lambda: NOW)
-    start = Mock(side_effect=AssertionError)
+    start = Mock(return_value={"status": "existing"})
     monkeypatch.setattr(paper_orders, "run_paper_session", start)
     path, data = authority(tmp_path)
-    if fault in {"pin", "shadow", "revision", "mode", "extra"}:
+    create_bindings(tmp_path)
+    # Prove the identical environment reaches the fake session before changing one input.
+    with patch.dict(os.environ, {"STOCKER_PAPER_DSN": "another"}):
+        assert host.run(tmp_path, tmp_path, SHA, PIN) == {"status": "existing"}
+    start.assert_called_once()
+    start.reset_mock()
+    if fault in {"pin", "revision", "mode", "extra"}:
         path.write_text(json.dumps(data | {fault: "wrong"}))
+    if fault == "shadow":
+        path.write_text(json.dumps(data | {"shadow": str(UUID(int=24))}))
     if fault == "owner":
-        path.write_text(json.dumps(data | {"paper": data["shadow"]}))
+        path.write_text(json.dumps(data | {"bill": data["shadow"]}))
     if fault == "missing":
         path.unlink()
     if fault == "duplicate":
@@ -52,10 +61,7 @@ def test_disabled_before_any_session(monkeypatch, tmp_path, fault):
         (path.symlink_to if fault == "symlink" else path.hardlink_to)(other)
     if fault == "expired":
         path.write_text(json.dumps(data | {"first": "2026-12-01", "last": "2026-12-09"}))
-    if fault not in {"credentials", "journal"}:
-        fake = {"STOCKER_ALPACA_PAPER_ACCOUNT_ID": str(ACCOUNT)}
-        monkeypatch.setattr(host, "_settings", lambda *_: ("paper", fake))
-    else:
+    if fault in {"credentials", "journal"}:
         create_bindings(tmp_path, fault)
     with patch.dict(os.environ, {"STOCKER_PAPER_DSN": "another"}):
         result = host.run(tmp_path, tmp_path, SHA, PIN)

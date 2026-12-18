@@ -73,18 +73,10 @@ def test_end_to_end_operator_steps(terminal, disposable_database, monkeypatch, t
     path.write_text(account.model_dump_json(exclude={"account"}))
     broker = Broker(OPEN, account.assets, price=100, interrupt=1)
     broker.account_id, broker.cash = account.account, account.cash
-    original = broker.account
-
-    def equity(*args):
-        if args == (check.Equity,):
-            return check.Equity(id=broker.account_id, currency="USD", last_equity="200", cash=str(broker.cash),
-                                trading_blocked=False, account_blocked=False)
-        return original(*args)
-
-    monkeypatch.setattr(broker, "account", equity)
+    broker.last_equity = str(account.prior_equity)
     monkeypatch.setattr(paper_orders, "client_from_environment", lambda: broker)
     monkeypatch.setattr(check, "_read", lambda *a: saved)
-    monkeypatch.setattr(v3_broker, "observe", lambda *a: broker.snapshot())
+    monkeypatch.setattr(v3_broker, "observe", lambda *a, **kwargs: broker.snapshot())
     monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime(2026, 12, 9, 14, 31, tzinfo=timezone.utc))
 
     def invoke(action, *, expected=0, selection=digest):

@@ -35,14 +35,13 @@ def reviewed_caps(selected, legs, receipts, review):
     return funded_legs(selected, legs, receipts, opening=True)
 
 
-def _allocation(selected, legs, receipts):
-    proposal = selected.saved["proposal"]
-    sales, buys = selected.plan.exits, selected.plan.buys
-    _require(proposal["funding"] == POLICY and sales and buys)
+def cash_after_sales(selected, legs, receipts):
+    """Start from approved cash, including only confirmed sales from this batch."""
     with localcontext() as ctx:
         ctx.prec = 64
-        cash = Decimal(proposal["account"]["cash"])
-        for symbol, shares in sales.items():
+        cash = Decimal(selected.saved["proposal"]["account"]["cash"])
+        _require(cash.is_finite() and cash >= 0)
+        for symbol, shares in selected.plan.exits.items():
             sale = receipts.get(symbol)
             _require(sale and sale["status"] == "reconciled" and sale["broker_status"] == "filled"
                      and sale["security_id"] == symbol and sale["asset_id"] == legs[symbol]["asset_id"]
@@ -50,7 +49,15 @@ def _allocation(selected, legs, receipts):
             price = Decimal(sale["fill_price"])
             _require(price.is_finite() and price > 0)
             cash += round(shares * price, 2)
+        return cash
 
+
+def _allocation(selected, legs, receipts):
+    buys = selected.plan.buys
+    _require(selected.saved["proposal"]["funding"] == POLICY and selected.plan.exits and buys)
+    with localcontext() as ctx:
+        ctx.prec = 64
+        cash = cash_after_sales(selected, legs, receipts)
         total = sum(buys.values()) * 100
         available = min(int(cash * 100), total)
         result = legs.copy()

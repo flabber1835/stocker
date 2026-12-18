@@ -10,14 +10,10 @@ from pathlib import Path
 
 import psycopg
 
-from . import disputes, rc1_admission
+from . import disputes, planning, rc1_admission, rc1_report
 from . import alpaca_paper, execution, paper_orders, postgres, rc1_preview, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
-from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
-
-
-class Equity(paper_orders.TradingAccount):
-    last_equity: Positive
+from .planning import PlanningRefused, closing_calendar, decimal_text
 
 
 def _client():
@@ -34,11 +30,10 @@ def _observe(account, client=None, proposal=None):
         raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
 
     def compare():
-        equity = client.account(Equity)
-        paper_orders.require_trading_enabled(equity)
+        equity = v3_broker.opening_account(client)
         if equity.last_equity != account.prior_equity or equity.cash != account.cash:
             raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
-        actual = v3_broker.observe(client, account.account, account.session)
+        actual = v3_broker.observe(client, account.account, account.session, expected=equity)
         expected = {s: (account.assets[s], q) for s, q in account.balances.items()}
         if account.cash_review is not None:
             from . import rc1_opening_cash
@@ -103,25 +98,51 @@ def planning_guard(dsn, session):
         yield
 
 
-def _read(dsn, day, account):
-    with psycopg.connect(dsn, connect_timeout=5) as db:
+@contextmanager
+def publication(dsn, previous, close, opening, paper, shadow, *, account=None):
+    with _planning_connection(dsn) as db:
         db.read_only = True
         db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         if db.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL} OR EXISTS "
-                      f"(SELECT 1 FROM {execution.PAPER_ACCOUNT})").fetchone()[0]:
+                      f"(SELECT FROM {execution.PAPER_ACCOUNT})").fetchone()[0]:
             raise PaperReadBlocked("SENTINEL_OFFLINE_REQUIRED")
-        if disputes.held(db, account.session):
+        if disputes.held(db, opening):
             raise PaperReadBlocked("PLAN_DISPUTED")
-        # Scope the account using metadata only. The preview verifies the full panel in this transaction.
-        row = db.execute("""
-            SELECT p.session, u.account FROM stocker_rebuild.rc1_panel p
-            LEFT JOIN stocker_rebuild.rc1_publication u ON (u.session, u.capture) = (p.session, p.digest)
-        """).fetchone()
-        if not row or row[0] != day:
-            raise PaperReadBlocked("RC1_PANEL_NOT_CURRENT")
-        if row[1] is None or row[1] == account.account or account.quotes.keys() - account.assets.keys():
+        if account is None:
+            saved = None
+            snapshot = rc1_report._snapshot(db, close)
+        else:
+            saved, capture = rc1_preview._current(db, close, account)
+            snapshot = rc1_report._decision(db, close, capture)
+        row = db.execute(f"""
+            SELECT p.request_id, p.account FROM stocker_rebuild.rc1_publication p
+            JOIN {postgres.TABLE} c ON c.request_id = p.request_id
+            JOIN LATERAL json_to_record((c.frozen_input->>'snapshot')::json)
+                AS frozen(prior_request_id text, prior_digest text) ON true
+            LEFT JOIN stocker_rebuild.rc1_rehearsal r ON r.session = p.session
+            LEFT JOIN stocker_rebuild.rc1_publication prev ON prev.session = %s
+            WHERE p.session = %s AND (
+                (p.seed IS NOT NULL AND r.session IS NULL AND c.result->'plan'->>'action_parent' IS NULL
+                    AND frozen.prior_request_id IS NULL AND frozen.prior_digest IS NULL
+                    AND NOT EXISTS (SELECT FROM stocker_rebuild.rc1_publication WHERE session < p.session))
+                OR (p.seed IS NULL AND prev.account = p.account AND r.account = p.account
+                    AND c.result->'plan'->>'action_parent' = prev.request_id
+                    AND (frozen.prior_request_id, frozen.prior_digest) = (prev.request_id, prev.plan_digest)
+                    AND (r.request_id, r.plan_digest) = (prev.request_id, prev.plan_digest)))
+        """, (previous, close)).fetchone()
+        if not row:
+            raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
+        key, owner = row
+        if not owner.int or owner == paper or (shadow is not None and owner != shadow):
             raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
-        saved, _ = rc1_preview._current(db, day, account)
+        yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"]), saved
+
+
+def _read(dsn, day, account):
+    previous, opening = planning.adjacent_sessions(closing_calendar(day), day)
+    if opening != account.session or account.quotes.keys() - account.assets.keys():
+        raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
+    with publication(dsn, previous, day, opening, account.account, None, account=account) as (_, _, saved):
         return saved
 
 

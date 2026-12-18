@@ -1567,7 +1567,8 @@ def test_rc1_preview_bound_buy_is_rehearsed_only_through_the_broker_double(
             return
         asset = dict(ASSET, id=OTHER_ID if fault != "asset" else EXPECTED_ID)
         positions = [dict(POSITION, symbol="SPY")] if fault == "balance" else []
-        checks = Mock(side_effect=[response(TRADING_ACCOUNT), order_not_found(), response(CLOCK),
+        account = dict(TRADING_ACCOUNT, status="ACTIVE", last_equity="50000.01")
+        checks = Mock(side_effect=[response(account), order_not_found(), response(CLOCK),
                                    response(asset), response(positions), response([])])
         sent = []
         def broker(request, *, timeout):

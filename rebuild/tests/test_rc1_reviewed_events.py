@@ -1,18 +1,19 @@
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+import json
 from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 
-from stocker_batch import rc1_formation as formation
+from stocker_batch import execution, rc1_collect, rc1_formation as formation
 from stocker_batch.planning import PlanningRefused
 from test_rc1_rehearsal_actions import rehearsal
 from test_v3_feed import ID
 
 
-def test_cash_takeover_marks_departing_leader_without_a_sale(rehearsal):
+def test_cash_takeover_marks_departing_leader_without_a_sale(rehearsal, monkeypatch):
     r = rehearsal
     r.next()
     state = r.plan["measurement_state"]
@@ -31,6 +32,30 @@ def test_cash_takeover_marks_departing_leader_without_a_sale(rehearsal):
     assert r.run(settlement=dict(reviews=[review]))["status"] == "blocked"
     assert r.run(settlement=dict(movements=[move]))["status"] == "blocked"
     r.review["settlement"] = dict(reviews=[review], movements=[move])
+    simulate = execution.run_simulated_open
+
+    def altered(*args, **kwargs):
+        result = simulate(*args, **kwargs)
+        r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET leader_marks=jsonb_build_object(%s::text, 421) "
+                     "WHERE session=%s", (sid, r.day))
+        return result
+
+    with monkeypatch.context() as changed:
+        changed.setattr(execution, "run_simulated_open", altered)
+        assert r.run()["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+        assert rc1_collect.latest(r.db)[0] != r.day
+        changed.setattr(execution, "run_simulated_open", Mock(side_effect=AssertionError("changed cash mark")))
+        assert r.run()["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+        plan, = r.db.execute("SELECT plan_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
+                             (r.day,)).fetchone()
+        assert simulate(r.dsn, r.day, v3_digest=plan)["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+    r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET leader_marks=jsonb_build_object(%s::text, 420.0) "
+                 "WHERE session=%s", (sid, r.day))
+    saved, = r.db.execute("SELECT evidence FROM stocker_sim.opening_actions WHERE session=%s", (r.day,)).fetchone()
+    r.db.execute("UPDATE stocker_sim.opening_actions SET evidence=evidence-'terminal_pin' WHERE session=%s", (r.day,))
+    assert simulate(r.dsn, r.day, v3_digest=plan)["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
+    r.db.execute("UPDATE stocker_sim.opening_actions SET evidence=%s::jsonb WHERE session=%s",
+                 (json.dumps(saved), r.day))
     r.close()
     assert sid not in r.plan["action_tickers"]
     assert r.plan["measurement_state"]["levels"][-1] == pytest.approx(state["levels"][-1] * (1 + .05 / 25))

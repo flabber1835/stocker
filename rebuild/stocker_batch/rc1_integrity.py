@@ -7,7 +7,7 @@ import json
 from typing import NamedTuple
 from uuid import UUID
 
-from . import execution, postgres, rc1_collect, v3_batch, v3_cycle, v3_feed, v3_posting
+from . import execution, postgres, rc1_collect, rc1_leaders, v3_batch, v3_cycle, v3_feed, v3_posting
 from .planning import Contract, PlanningRefused, Session, closing_calendar, decimal_text
 from .v3_actions import CashDeal, Dividend, Split
 from .v3_allocation import BILL
@@ -387,7 +387,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
 
     openings = db.execute(f"""
         SELECT a.session, a.plan_request_id, p.plan_digest, a.evidence, f.result, a.events,
-               r.plan_digest, p.account, r.review
+               r.plan_digest, p.account, r.review, r.input_digest, r.leader_marks, r.leader_confirmation
         FROM stocker_sim.opening_actions a
         FULL JOIN stocker_rebuild.rc1_rehearsal r ON (a.plan_request_id,a.session)=(r.request_id,r.session)
         LEFT JOIN stocker_rebuild.rc1_publication p ON p.request_id=a.plan_request_id
@@ -399,13 +399,16 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
     pending = False
     with localcontext() as ctx:
         ctx.prec = 64
-        for day, key, digest, evidence, frozen, events, rehearsed, owner, pin in openings:
+        for day, key, digest, evidence, frozen, events, rehearsed, owner, pin, inputs, marks, confirmation in openings:
             # Direct RC1 projections can use a manually prepared opening. Recovery
             # requires the stronger scheduled rehearsal record for every opening.
             if (owner != account or not evidence or evidence["account"] != str(account)
                     or evidence["digest"] != digest or ((scheduled or rehearsed is not None) and rehearsed != digest)):
                 raise _invalid()
             pending = day > last
+            # Published legacy observations have no separate terminal proof.
+            if "terminal_pin" in evidence or pending and rehearsed is not None:
+                rc1_leaders.verify_terminal(evidence, pin, inputs, marks, confirmation)
             if pending:
                 if key != head:
                     raise _invalid()

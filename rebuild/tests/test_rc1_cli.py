@@ -17,6 +17,19 @@ INTERVALS = Path("dated.json")
 DIRECTORY = Path("observations")
 
 
+@pytest.mark.parametrize("command", ["init-db", "init-paper-db"])
+def test_initial_connection_does_not_print_driver_detail(monkeypatch, capsys, command):
+    monkeypatch.setattr(os, "environ", dict(STOCKER_PAPER_DSN="synthetic", STOCKER_PLANNING_DSN="synthetic"))
+    monkeypatch.setattr(sys, "argv", ["stocker_batch", command])
+    failure = Mock(side_effect=cli.psycopg.OperationalError("synthetic-private-diagnostic"))
+    monkeypatch.setattr(cli.psycopg, "connect", failure)
+    assert cli.main() == 1
+    failure.assert_called_once()
+    output = capsys.readouterr()
+    assert not output.err
+    assert json.loads(output.out) == {"status": "blocked", "reason": "DATABASE_CONNECTION_FAILED"}
+
+
 @pytest.mark.parametrize("argv, module, job, args, kwargs, success", [
     (["rc1-history-coverage", str(DAY), "--intervals", str(INTERVALS), "--details"],
      rc1_coverage, "inspect", (DAY, INTERVALS), {"details": True}, ("inspected",)),

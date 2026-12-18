@@ -1,5 +1,15 @@
 # Basis of a supervised current-session repair
 
+For an ordinary supervised continuation, validate the previous opening
+at approval and again before dispatch, including after a partial restart.
+Compare the proposed starting cash, asset identities and shares with
+the reconstructed closing inventory. Only a linked opening cash review
+can explain a difference. Recheck the prior session's activities against
+the receipts or the reviewed statement digest and require quiet intervening
+calendar dates. Compare a restarted batch with its original starting
+inventory, then prove its executed prefix separately. The first supervised
+baseline remains explicit and has no earlier verified inventory to import.
+
 The explicit account input may select `recover_from` as the date of the
 last verified PAPER opening. Read the bound, dedicated journal without
 writing during preview. Reconstruct the same basis on the locked journal

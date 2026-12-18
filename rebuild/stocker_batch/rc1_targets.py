@@ -94,7 +94,7 @@ def _legs(orders, symbols, account):
     return legs
 
 
-def _identities(db, day, capture, plan, *, require_panel, instruments=None, extra=None):
+def _identities(db, day, capture, plan, *, require_panel, instruments=None, extra=None, baseline=None):
     if "formation" in plan and not require_panel:
         return {}
     from . import rc1_collect
@@ -106,7 +106,14 @@ def _identities(db, day, capture, plan, *, require_panel, instruments=None, extr
     if catalog is None and "formation" not in plan:
         raise _invalid()
     result = {}
-    symbols = plan["action_tickers"] | (extra or {})
+    symbols = plan["action_tickers"].copy()
+    # An obsolete holding is supplied by broker UUID. Resolve its permanent key
+    # in the same verified panel used for the current strategy.
+    for key, name in (extra or {}).items():
+        series = state.series.get(key)
+        if series is None or str(series.permanent_id or key) in symbols:
+            raise _invalid()
+        symbols[str(series.permanent_id or key)] = name
     for key, series in state.series.items():
         sid = str(series.permanent_id or key)
         if sid not in symbols:
@@ -116,6 +123,8 @@ def _identities(db, day, capture, plan, *, require_panel, instruments=None, extr
                 not item or item.decision.status != "eligible" or item.asset != series.asset)
                 or key != series.asset.asset_id or series.valid_through != day or series.asset.ticker != symbols[sid]
                 or str(key) != sid and (catalog is None or UUID(sid) in catalog.entries)):
+            raise _invalid()
+        if str(key) != sid and baseline is not None and (not item.since or item.since >= baseline):
             raise _invalid()
         result[sid] = str(key)
         if instruments is not None:
@@ -147,8 +156,10 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
     if account.recover_from:
         if not require_panel:
             raise _invalid()
-        options["extra"] = {str(account.assets[t]): t for t in account.balances
+        options["extra"] = {account.assets[t]: t for t in account.balances
                             if t != BILL and t not in plan["action_tickers"].values()}
+    if account.recover_from or account.reduce_only:
+        options["baseline"] = account.recover_from or day
     identities = _identities(db, day, row[2], plan, require_panel=require_panel, **options)
     evidence = {}
     if account.recover_from:

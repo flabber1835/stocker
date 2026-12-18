@@ -18,7 +18,7 @@ DAY = date(2026, 12, 16)
 
 def selected(monkeypatch, *, status="rc1_supervised", symbol="ABC", start="0", approved_asset=ASSET):
     leg = dict(symbol=symbol, notional="10", starting_shares=start, asset_id=ASSET)
-    proposal = dict(session=str(DAY), legs=[leg], account=dict(assets={symbol: approved_asset}, balances={}))
+    proposal = dict(session=str(DAY), legs=[leg], account=dict(assets={symbol: approved_asset}, balances={}, cash="100"))
     preview = rc1_preview._compile(proposal, bind_account=False)
     monkeypatch.setattr(rc1_preview, "verified_legs", lambda *args: {symbol: leg})
     monkeypatch.setattr(rc1_paper_check, "planning_guard", lambda *args: nullcontext())

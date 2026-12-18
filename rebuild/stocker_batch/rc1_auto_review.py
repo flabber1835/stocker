@@ -193,9 +193,17 @@ def _prices(source, listings, ordinary, before, after, *, pending=None):
     return digest if pending is None else (digest, tuple(notices), pending_prices)
 
 
+def _completed(root, review, settlement, recorded, account, digest, marks, confirmation, evidence):
+    if recorded == rc1_rehearsal.review_pin(root, review, settlement):
+        return
+    # Only completed ordinary reviews can move, never an unfinished opening.
+    if (marks != {} or confirmation is not None
+            or not rc1_restart.matches_ordinary_review(review, settlement, account, digest, evidence)):
+        raise _required()
+
+
 def _inputs(db, root, previous, day, now, saved=None):
     prior, settlement = rc1_restart._review(root, previous)
-    pin = rc1_rehearsal.review_pin(root, prior, settlement)
     row = db.execute("""
         SELECT p.request_id, p.plan_digest, r.input_digest, r.request_id, r.review, r.account, r.plan_digest,
                r.leader_marks, r.leader_confirmation, a.evidence
@@ -206,12 +214,7 @@ def _inputs(db, root, previous, day, now, saved=None):
     """, (previous, previous)).fetchone()
     if not row or not row[2]:
         raise _required()
-    if row[4] != pin:
-        # A completed close can move to another directory. Compare the full
-        # ordinary review with its journal, never an unfinished opening.
-        if (row[7] != {} or row[8] is not None
-                or not rc1_restart.matches_ordinary_review(prior, settlement, row[5], row[6], row[9])):
-            raise _required()
+    _completed(root, prior, settlement, *row[4:])
     plan = v3_cycle.approved(db, day, *row[:2])
     if plan.get("action_parent") != row[3]:
         raise _required()
@@ -245,13 +248,16 @@ def _retain(db, root, account, last, previous, day, start, clock, source_factory
         sentinel_checkpoints.lock_offline(db)
         review, settlement = rc1_restart._review(root, last)
         row = db.execute("""
-            SELECT r.review FROM stocker_rebuild.rc1_publication p
+            SELECT r.review, r.account, r.plan_digest, r.leader_marks, r.leader_confirmation, a.evidence
+            FROM stocker_rebuild.rc1_publication p
             JOIN stocker_rebuild.rc1_rehearsal r USING (session, account)
+            JOIN stocker_sim.opening_actions a ON (a.session, a.plan_request_id) = (r.session, r.request_id)
             WHERE p.session=%s AND p.account=%s
               AND NOT EXISTS (SELECT 1 FROM stocker_rebuild.rc1_rehearsal WHERE session >= %s)
         """, (last, account, day)).fetchone()
-        if row != (rc1_rehearsal.review_pin(root, review, settlement),):
+        if row is None:
             raise _required()
+        _completed(root, review, settlement, *row)
         _, prior_seal = rc1_daily.verified_receipt(db, root, previous, now=start)
         _, seal = rc1_daily.verified_receipt(db, root, day, now=start)
         before, today = (rc1_collect.inventory(db, d)[0] for d in (previous, day))

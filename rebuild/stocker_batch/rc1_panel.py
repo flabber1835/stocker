@@ -1,6 +1,6 @@
 """Build one native origin or advance a dated RC1 price panel."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
@@ -124,7 +124,7 @@ def _acquisitions(previous, opening):
     return acquisitions
 
 
-def _continue_series(asset, old, observed, events, days, ratio, stable, acquisition):
+def _continue_series(asset, old, observed, events, days, ratio, stable, acquisition, *, required):
     day = days[-1]
     retained = tuple(record for record in old.acquisitions if record[0] >= days[0])
     if acquisition:
@@ -134,7 +134,15 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
     if retained:
         events = tuple(a for a in events if (a.session, a.acquisition) not in retained)
     rc1_history.confirm_retained(old, events)
-    latest = {asset.ticker: tuple(a for a in events if a.session == day)}
+    interval = tuple(event for event in events if days[-2] < event.session <= day)
+    if any(event.session < day for event in interval):
+        if required or ratio or acquisition:
+            raise PlanningRefused("RC1_ACTION_DATE_INVALID", "Review the non-session action before continuing")
+        # Retain the adjacent pair for basis checks, never earlier prices or scaling.
+        pair = Series(asset, days[-2], day, (old.bars[-1], *observed.bars), stable)
+        fresh = rc1_history.screen(pair, {asset.ticker: interval}, day)
+        return replace(fresh, bars=(None,) * (len(days) - 2) + fresh.bars)
+    latest = {asset.ticker: interval}
     prior, bar = old.bars[-1], observed.bars[-1]
     scale = old.signal_scale
     if ratio:
@@ -200,6 +208,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
     renames = _renames(previous, opening, catalog, actions) if opening else {}
     acquisitions = _acquisitions(previous, opening) if opening else {}
     remaining = dict(leaders or {})
+    required = remaining.keys() | (opening.get("listings", {}) if opening else {}).keys()
     series = {}
     for key, item in catalog.entries.items():
         if item.decision.status != "eligible":
@@ -249,7 +258,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                         raise _invalid()
                     ratio = _leader_ratio(actions, asset, day)
                 series[key] = _continue_series(asset, old, observed, index.get(asset.ticker, ()), days,
-                                               ratio, stable, acquisition)
+                                               ratio, stable, acquisition, required=sid in required)
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)
