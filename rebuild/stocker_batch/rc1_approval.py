@@ -112,9 +112,24 @@ def _journal(db, account_id):
     return bound
 
 
-def admission(db, account, close, proposal):
+def admission(db, account, close, proposal, *, client=None):
     """Only the last verified opening can explain a missing shadow position."""
     rc1_admission.validate(proposal)
+    if account.recover_from:
+        from . import rc1_account_basis
+        rc1_account_basis.confirm(db, account, proposal, client)
+        return
+    prior_state = db.execute(f"""
+        SELECT a.target_session, a.rc1_review, c.frozen_input->'account'->>'reduce_only'
+        FROM {coord.APPROVALS} a JOIN {postgres.TABLE} c ON c.request_id=a.plan_request_id
+        WHERE a.account_id=%s AND a.target_session <= %s AND a.rc1_verified_at IS NOT NULL
+        ORDER BY a.target_session DESC LIMIT 1
+    """, (account.account, close)).fetchone()
+    if prior_state:
+        prior_date, review, reduced = prior_state
+        if (prior_date != close or reduced or
+                review and (review.get("terminal") or review.get("unsent") or review.get("unattempted"))):
+            raise PaperReadBlocked("RC1_RECOVERY_REQUIRED")
     missing = proposal.get("issuer_admission", {}).get("previous", {})
     prior = coord.find_session_approval(db, account.account, close)
     if not prior:
@@ -151,7 +166,7 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
         if account.cash_review is not None:
             from . import rc1_opening_cash
             rc1_opening_cash.basis(db, account)
-        admission(db, account, close, saved["proposal"])
+        admission(db, account, close, saved["proposal"], client=client)
         existing = coord.find_session_approval(db, client.account_id, day)
         if existing:
             if existing.plan_request_id != key:

@@ -5,6 +5,8 @@ from decimal import Decimal
 import json
 from uuid import UUID
 
+from pydantic import Field
+
 from . import rc1_admission, rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_history
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
@@ -18,6 +20,7 @@ class Account(Contract):
     account: UUID
     session: Session
     prior_equity: Positive
+    recover_from: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     cash_review: OptionalReview = None
     cash: ShadowCash
     assets: dict[Name, UUID]
@@ -72,11 +75,15 @@ def _size(plan, account, *, identities=None, carry=None):
         orders = v3_batch.ordinary(book, balances, target, budget, {}, [])
     else:
         orders = []
+    return _legs(orders, symbols, account)
+
+
+def _legs(orders, symbols, account):
     legs = []
     for order in orders:
         sid = order["security_id"]
         ticker = symbols[sid]
-        start = balances.get(sid, Decimal(0))
+        start = account.balances.get(ticker, Decimal(0))
         leg = dict(symbol=ticker, asset_id=str(account.assets[ticker]), starting_shares=decimal_text(start))
         if "shares" in order:
             leg.update(shares=order["shares"], retain=order.get("retain", "0"))
@@ -86,7 +93,7 @@ def _size(plan, account, *, identities=None, carry=None):
     return legs
 
 
-def _identities(db, day, capture, plan, *, require_panel, instruments=None):
+def _identities(db, day, capture, plan, *, require_panel, instruments=None, extra=None):
     if "formation" in plan and not require_panel:
         return {}
     from . import rc1_collect
@@ -98,7 +105,7 @@ def _identities(db, day, capture, plan, *, require_panel, instruments=None):
     if catalog is None and "formation" not in plan:
         raise _invalid()
     result = {}
-    symbols = plan["action_tickers"]
+    symbols = plan["action_tickers"] | (extra or {})
     for key, series in state.series.items():
         sid = str(series.permanent_id or key)
         if sid not in symbols:
@@ -133,11 +140,22 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
     if plan["close_session"] != str(day) or not plan.get("measurement_state"):
         raise _invalid()
     instruments, missing = {}, {}
-    identities = _identities(db, day, row[2], plan, require_panel=require_panel,
-                             **({"instruments": instruments} if require_panel else {}))
-    legs = _size(plan, account, identities=identities, carry=missing if require_panel else None)
+    options = {"instruments": instruments} if require_panel else {}
+    if account.recover_from:
+        if not require_panel:
+            raise _invalid()
+        options["extra"] = {str(account.assets[t]): t for t in account.balances
+                            if t != BILL and t not in plan["action_tickers"].values()}
+    identities = _identities(db, day, row[2], plan, require_panel=require_panel, **options)
+    evidence = {}
+    if account.recover_from:
+        from . import rc1_catchup
+        orders, symbols, missing, evidence = rc1_catchup.propose(db, day, plan, account, identities)
+        legs = _legs(orders, symbols, account)
+    else:
+        legs = _size(plan, account, identities=identities, carry=missing if require_panel else None)
     proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
-                    exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs)
+                    exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs, **evidence)
     if require_panel:
         continuing = {plan["action_tickers"][h["security_id"]] for h in plan["shadow_book"]["holdings"]
                       if not h.get("exit_reason") and Decimal(plan["target_core_exposure"])}

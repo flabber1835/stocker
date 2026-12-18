@@ -1,0 +1,120 @@
+"""Prove continuity from a verified PAPER opening to the latest strategy publication."""
+
+from decimal import Decimal
+import json
+
+from . import disputes, postgres, rc1_account_basis, rc1_residual, v3_cycle
+from .paper_orders import valid_paper_symbol
+from .planning import closing_calendar
+from .v3_allocation import BILL
+
+
+def _require(condition):
+    if not condition:
+        raise rc1_residual.invalid()
+
+
+def _publications(db, day, account, basis):
+    start = account.recover_from
+    cal = closing_calendar(day)
+    _require(start <= day and cal.is_session(start) and cal.next_session(day).date() == account.session)
+    first = cal.previous_session(start).date()
+    dates = tuple(cal.sessions_in_range(first, day).date)
+    _require(len(dates) > 2 or basis["interrupted"] or basis["reduced"])
+    rows = db.execute(f"""
+        SELECT p.session, p.request_id, p.plan_digest, p.account, c.frozen_input->>'snapshot'
+        FROM stocker_rebuild.rc1_publication p JOIN {postgres.TABLE} c USING (request_id)
+        WHERE p.session BETWEEN %s AND %s ORDER BY p.session
+    """, (first, day)).fetchall()
+    _require(tuple(row[0] for row in rows) == dates and not disputes.held(db, account.session))
+    parent = digest_parent = prior = None
+    for close, key, digest, shadow, frozen in rows:
+        candidate = v3_cycle.approved(db, cal.next_session(close).date(), key, digest)
+        _require(candidate["source"] == "historical" and candidate["close_session"] == str(close)
+                 and candidate.get("measurement_state") and not candidate.get("deferred")
+                 and candidate["action_account"] == str(shadow) == str(rows[0][3]) != str(account.account))
+        snapshot = json.loads(frozen, parse_float=Decimal)
+        market = snapshot["market"]
+        if parent is None:
+            _require((key, digest, candidate["target_core_exposure"]) ==
+                     (basis["request_id"], basis["plan_digest"], basis["exposure"]))
+        else:
+            _require(candidate.get("action_parent") == snapshot.get("prior_request_id") == parent
+                     and snapshot.get("prior_digest") == digest_parent and candidate["prior_exposure"] == prior
+                     and "formation" not in candidate
+                     and all(e["kind"] in {"dividend", "pending_dividend", "dividend_release"}
+                             for e in market.get("events", ())))
+        parent, digest_parent, prior = key, digest, Decimal(candidate["target_core_exposure"])
+        yield candidate, market
+
+
+def _episodes(sequence, plan, exits):
+    """A sold and later repurchased name is not the same holding."""
+    seen, previous, tickers = set(), {}, {}
+    anchor = None
+    for candidate, market in sequence:
+        if anchor is None:
+            anchor = candidate
+            seen.update(exits.keys() - anchor["action_tickers"].keys())
+        book = candidate["shadow_book"]
+        current = {}
+        for lot in (*book["holdings"], *book["entries"]):
+            sid = lot["security_id"]
+            name = candidate["action_tickers"][sid]
+            identity = lot["slot"], lot["issuer_id"]
+            _require(sid not in current and tickers.setdefault(sid, name) == name
+                     and (sid not in seen or previous.get(sid) == identity))
+            if not lot.get("exit_reason"):
+                current[sid] = identity
+            seen.add(sid)
+        previous = current
+    _require(anchor and candidate == plan)
+    return anchor, current, market
+
+
+def propose(db, day, plan, account, identities):
+    basis = rc1_account_basis.read(account)
+    anchor, continuing, latest = _episodes(_publications(db, day, account, basis), plan, basis["exits"])
+    resizing = basis["resizing"]
+    if resizing is None:
+        resizing = anchor["resize_snapshot"] is not None
+    first = anchor["action_tickers"]
+    tickers = plan["action_tickers"]
+    old = {sid: name for sid, name in first.items() if name in account.balances} | basis["exits"]
+    symbols = old | tickers | {BILL: BILL}
+    _require(latest and account.account.int
+             and BILL not in first and BILL not in tickers
+             and len(symbols) == len(set(symbols.values())) == len(set(account.assets.values()))
+             and set(symbols.values()) == account.assets.keys() == account.quotes.keys()
+             and account.balances.keys() <= set(old.values()) | {BILL}
+             and all(valid_paper_symbol(t) and account.assets[t].int for t in account.assets)
+             and all(identities.get(sid) == str(account.assets[t]) == sid
+                     for sid, t in symbols.items() if sid != BILL))
+    ids = {t: sid for sid, t in symbols.items()}
+    balances = {ids[t]: q for t, q in account.balances.items()}
+    quotes = {ids[t]: q for t, q in account.quotes.items()}
+    target = Decimal(plan["target_core_exposure"])
+    changed = target != Decimal(basis["exposure"])
+    unfinished = {ids[t]: Decimal(q) for t, q in basis["unfinished"].items()
+                  if t in ids and (t == BILL or first.get(ids[t]) == t)}
+    implemented = basis["exposure"]
+    if basis["interrupted"] or basis["reduced"]:
+        implemented = None
+        if basis["no_fills"] and not basis["reduced"]:
+            if basis["resizing"] is not None:
+                implemented = basis["inherited"]
+            elif "formation" not in anchor:
+                implemented = str(anchor["prior_exposure"])
+    reversed_unfilled = changed and implemented is not None and target == Decimal(implemented)
+    if reversed_unfilled:
+        unfinished = {}
+    resize = (changed and not reversed_unfilled
+              or not changed and resizing and (basis["interrupted"] or basis["reduced"])
+              or target < 1 and (BILL not in balances or BILL in unfinished))
+    missing = {t: sid for t, sid in basis["omitted"].items()
+               if not changed and sid in continuing and first.get(sid) == t}
+    marks = {sid: Decimal(latest["securities"][sid]["raw_close"]) for sid in continuing
+             if target and sid in latest["securities"] and latest["securities"][sid].get("raw_close") is not None}
+    orders = rc1_residual.remaining(plan, account, marks, balances, quotes, resize=resize,
+                                    omitted=set(missing.values()), unfinished=unfinished)
+    return orders, symbols, missing, dict(basis=basis, recovery_resize=resize, implemented_exposure=implemented)
