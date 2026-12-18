@@ -16,6 +16,64 @@ from test_rc1_alignment import sample
 from test_rc1_approval import CLOSE, OPEN
 
 
+@pytest.mark.parametrize("omitted,reason", [(False, "stop"), (True, "review")])
+def test_never_held_repair_exit_marks_the_last_gap_before_retiring_both_views(monkeypatch, omitted, reason):
+    first = sample(withheld=omitted)
+    second = sample(buys=None, omitted=True) if omitted else sample()
+    start = first.account.model_copy(update={"session": date(2026, 12, 7)})
+    _, previous = measure(replace(first, account=start), None)
+    _, previous = measure(replace(second, account=second.account.model_copy(update={"session": CLOSE})), previous)
+    assert previous.intended == {"A": D(1)}
+    assert previous.permitted == ({} if omitted else previous.intended)
+
+    # No shares were ever acquired. The repair requests no sale.
+    account = sample(price="110", buys=None).account.model_copy(update={"recover_from": CLOSE})
+    db, planning, shadow = MagicMock(), Mock(), UUID(int=88)
+    db.execute.return_value.fetchone.return_value = ("key", True, None)
+    planning.execute.return_value.fetchone.return_value = (shadow, "request", "digest")
+    proposal = dict(account=account.model_dump(mode="json"), request_id="request", plan_digest="digest",
+                    exposure="1", legs=[], recovery_resize=False,
+                    basis=dict(exposure="1", omitted=second.proposal["issuer_admission"]["omitted"]))
+    selected = Mock(saved=dict(proposal=proposal, request_id="paper", reviewed_close=str(CLOSE), preview_digest="p"))
+    monkeypatch.setattr(rc1_alignment.rc1_approval, "load", lambda *a: selected)
+    monkeypatch.setattr(rc1_alignment.rc1_resolution, "closing", lambda *a: (D(1000), {}))
+    monkeypatch.setattr(rc1_alignment.disputes, "held", lambda *a: False)
+    monkeypatch.setattr(rc1_account_basis, "_verified", lambda *a: (proposal["basis"], None, None))
+    holding = dict(security_id=str(account.assets["A"]), exit_reason=reason)
+    monkeypatch.setattr(rc1_alignment.v3_cycle, "approved", lambda *a: dict(
+        source="historical", action_account=str(shadow), action_tickers={holding["security_id"]: "A"},
+        shadow_book=dict(holdings=[holding]), close_session=str(CLOSE), target_core_exposure="1", resize_snapshot=None))
+
+    def repair():
+        return rc1_alignment._opening(db, planning, account.account, OPEN, CLOSE, None, {})[0]
+
+    opening = repair()
+    item, retired = measure(opening, previous)
+    assert item["stocks"]["usd"] == dict(intended="0", permitted="0", achieved="0")
+    assert retired.intended == retired.permitted == {} and proposal["legs"] == []
+    assert item["equity_usd"] == dict(intended="1010", permitted="1000" if omitted else "1010", achieved="1000")
+    assert item["wealth_gap_usd"] == "-10" and item["positions"][-1]["gap_usd"] == "-10"
+
+    quotes = {"BIL": D(100)}
+    quiet = sample(buys=None)
+    later = quiet.account.model_copy(update=dict(session=date(2026, 12, 10), assets={"BIL": account.assets["BIL"]},
+                                                quotes=quotes))
+    following, _ = measure(replace(quiet, account=later, prices=quotes), retired)
+    assert following["wealth_gap_usd"] == "-10" and following["equity_usd"] == item["equity_usd"]
+    unknown, _ = measure(opening, replace(previous, wealth_gap=None))
+    assert unknown["wealth_gap_usd"] is None
+    changed = account.model_copy(update={"assets": account.assets | {"A": UUID(int=17)}})
+    with pytest.raises(Incomplete, match="ACCOUNT_CONTINUITY_UNKNOWN"):
+        measure(replace(opening, account=changed), previous)
+    with pytest.raises(Incomplete, match="REFERENCE_MARK_MISSING"):
+        measure(replace(opening, prices=quotes), previous)
+    holding["exit_reason"] = None
+    _, continued = measure(repair(), previous)
+    assert continued.intended == previous.intended and continued.permitted == previous.permitted
+    with pytest.raises(Incomplete, match="REFERENCE_MARK_MISSING"):
+        measure(replace(quiet, account=later, prices=quotes), continued)
+
+
 def test_priced_reduction_requires_the_previous_verified_opening(monkeypatch):
     account = sample(before={"A": "10"}, earlier="0").account.model_copy(update={"reduce_only": True})
     db, planning, shadow = MagicMock(), Mock(), UUID(int=88)
@@ -30,7 +88,7 @@ def test_priced_reduction_requires_the_previous_verified_opening(monkeypatch):
     monkeypatch.setattr(rc1_alignment.disputes, "held", lambda *a: False)
     monkeypatch.setattr(rc1_alignment.v3_cycle, "approved", lambda *a: dict(
         source="historical", action_account=str(shadow), action_tickers={"asset": "A"},
-        close_session=str(CLOSE), target_core_exposure="0", resize_snapshot="frozen"))
+        close_session=str(CLOSE), target_core_exposure="0", resize_snapshot="frozen", shadow_book=dict(holdings=[])))
     prior = Mock(return_value=(proposal["basis"], None, None))
     monkeypatch.setattr(rc1_account_basis, "_verified", prior)
     args = db, planning, account.account, OPEN, CLOSE, None

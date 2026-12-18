@@ -133,8 +133,10 @@ def _opening(db, planning, paper, day, close, identities, scope):
     else:
         permitted = rc1_funding.funded_legs(selected, legs, receipts, opening=True)
     resize = proposal["recovery_resize"] if recovery else plan["resize_snapshot"] is not None
+    exits = frozenset(plan["action_tickers"][h["security_id"]] for h in plan["shadow_book"]["holdings"]
+                      if h.get("exit_reason"))
     opening = Opening(account, prices, proposal, permitted, cash, balances,
-                      bool(opening_cash or review and review["cash_proof"]["links"]), resize)
+                      bool(opening_cash or review and review["cash_proof"]["links"]), resize, exits)
     material = dict(preview=saved["preview_digest"], receipts=receipts, review=review, source=source,
                     prices={name: decimal_text(price) for name, price in prices.items()})
     evidence = dict(price_source=source, reviewed=bool(review),

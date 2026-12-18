@@ -58,6 +58,15 @@ opening equity for sizing and leaves the separate wealth history intact.
 Match asset IDs and confirmed starting holdings.
 A resize starts new reference quantities. A new sale sets its exact retain
 target. A withheld holding leaves the comparison at a proven exit.
+At unchanged exposure, a rejected or omitted purchase may leave
+reference shares even though the account never held the stock. Use
+the approved shadow book and its ticker mapping to identify an exit
+at this opening, including during repair. For a name with no actual
+position and no new leg, mark both reference views through that open
+and move their remaining value to reference cash. Preserve the accrued
+wealth difference. A missing required mark leaves the session unknown.
+Absence from the next account or quote list alone cannot prove an exit.
+This comparison creates no order, receipt or real cash movement.
 An incomplete interval breaks continuity. If a later reportable day
 restarts from the opening balance, label the new basis and suppress the
 full-range wealth gap. An unpriced omission stays
