@@ -1,8 +1,11 @@
 """Observe the real shadow evening and repeat planning before publication."""
 
+import argparse
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import postgres, rc1_collect, rc1_project, rc1_rehearsal, sentinel_checkpoints
 from .planning import PlanningRefused, closing_calendar
@@ -62,7 +65,22 @@ def observe(dsn, env, *, now=None):
     return dict(result, replay=evidence.replay, capture=evidence.capture, checked_utc=evidence.checked)
 
 
+def main(argv=None, env=os.environ):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--retain", action="store_true", help="Save a private receipt beside captures")
+    args = parser.parse_args(argv)
+    if args.retain:
+        root = Path(env.get("STOCKER_RC1_DIRECTORY", ""))
+        if root.name != "captures" or not root.is_dir() or root.resolve() != root:
+            parser.error("Require the installed capture directory")
+    report = observe(env.get("STOCKER_PLANNING_DSN"), env)
+    result = json.dumps(report, sort_keys=True)
+    if args.retain:
+        with NamedTemporaryFile("w", dir=root.parent, prefix="evening.", delete=False) as receipt:
+            print(result, file=receipt)
+    print(result)
+    return 0 if report["status"] == "projected" and report["replay"] == "matched" else 1
+
+
 if __name__ == "__main__":
-    report = observe(os.environ.get("STOCKER_PLANNING_DSN"), os.environ)
-    print(json.dumps(report, sort_keys=True))
-    raise SystemExit(0 if report["status"] == "projected" and report["replay"] == "matched" else 1)
+    raise SystemExit(main())

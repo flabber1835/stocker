@@ -3,12 +3,15 @@
 Use the isolated planning journal with a published preceding close and
 the scheduled shadow environment, without a PAPER DSN. Run the observation
 manually instead of the timer on the host under qualification. Retain each
-JSON result separately, including refusals.
+JSON result separately, including refusals. The retention option creates
+a private `evening.*` receipt alongside the installed `captures` directory.
+These operator notes remain local and outside the backup input inventory.
+For older installations, move existing qualification receipts to a private
+sibling location before the next backup. Preserve the validated capture files.
 
 ```bash
 umask 077
-receipt=$(mktemp "$STOCKER_RC1_DIRECTORY/evening.XXXXXXXX") || exit 1
-python -B -m stocker_batch.rc1_qualify > "$receipt"
+python -B -m stocker_batch.rc1_qualify --retain
 ```
 
 The normal New York calendar, SIP delay and dated review still apply.
