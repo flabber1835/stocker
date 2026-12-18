@@ -24,8 +24,9 @@ Keep an unowned candidate eligible across a single on-session forward or
 reverse split when the prior and current eligible listings have the same
 asset UUID, ticker and exchange. Require consecutive traded closes, the
 current open and close on the same adjustment basis, and one directional
-ratio from the dated action screen. A split may repeat the same ticker in
-`new_symbol`. Do not infer continuity from a ticker alias, conflicting
+ratio with a nonzero provider UUID from the dated action screen. A split
+may repeat the same ticker in `new_symbol`. Do not infer continuity from
+a ticker alias, conflicting
 CUSIPs, a remapped identity, a gap, overlapping terms or conflicting dates.
 Keep the existing refusals for duplicate splits and revised historical
 evidence. An ordinary candidate that lacks sufficient price evidence
@@ -44,3 +45,29 @@ At a non-session boundary compare adjacent provider prices after removing
 any locally applied scale from the earlier observation for that check
 only. A genuine unexplained change still invalidates the new mark.
 Restart with the unscaled new observation only when the screen allows it.
+
+## Repeated split observations
+
+An accepted split can appear in several overlapping action downloads.
+Keep its provider UUID, ticker, ex-date and fingerprint of the complete original
+event in the digest-protected rolling series, including for an already
+adjusted price. Carry that evidence through quiet days and restarts.
+Check returning IDs across all action families and tickers before
+publishing a replacement panel. A different date, participant, event
+type or term under the same ID requires review. A second ID for the
+same retained split is also a conflict. An unchanged repeat must still
+pass the historical price checks and cannot apply the adjustment twice.
+
+When a provider window no longer includes an event, retain its proof
+while the continuous series carries its adjustment. A history break
+discards the local adjustment and its associated evidence. Older panels
+without split records remain readable and keep their original bytes.
+If an earlier local adjustment lacks its original identity, refuse to
+stack another split on that scale. Apply the same check to an unexplained
+historical change of adjustment basis. Never infer a missing ID from the
+latest download or rewrite a published price.
+
+A fresh handover carries the same evidence for splits that survived its
+historical screen. On a retry, allow the older encoding only to match an
+existing verified formation byte for byte and its original saved decision.
+Never remove evidence from a new handover or retrofit an old capture.

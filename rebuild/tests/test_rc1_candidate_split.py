@@ -23,7 +23,8 @@ def split_case(old=1, new=2, *, adjusted=False):
     prior = rc1_panel.assemble(catalog, prices, {}, verified=verified)
     current, today = following(prior)
     kind = "forward_splits" if new > old else "reverse_splits"
-    row = dict(symbol=SYMBOL, ex_date=str(current.session), old_rate=old, new_rate=new)
+    row = dict(symbol=SYMBOL, ex_date=str(current.session), old_rate=old, new_rate=new,
+               id=str(UUID(int=991)), process_date=str(current.session))
     if kind == "reverse_splits":
         row.update(new_symbol=SYMBOL, old_cusip="123456789", new_cusip="123456789")
     quote = today.equities[SYMBOL]
@@ -94,7 +95,7 @@ def test_daily_candidate_matches_historical_ranking_and_returns_on_both_closes(o
 
 @pytest.mark.parametrize("fault", ["gap", "stale", "no_previous_trade", "no_trade", "open", "direction",
                                    "date", "alias", "same_symbol_alias", "cusip", "overlap", "cash", "identity",
-                                   "reverse_cusip", "ineligible", "remapped", "required"])
+                                   "reverse_cusip", "ineligible", "remapped", "required", "missing_id"])
 def test_optional_split_does_not_bridge_disputed_evidence_or_cover_an_open_order(fault):
     prior, current, today, actions = split_case(adjusted=fault in {"no_previous_trade", "no_trade", "open", "date"})
     series, quote = prior.series[KEY], today.equities[SYMBOL]
@@ -110,6 +111,8 @@ def test_optional_split_does_not_bridge_disputed_evidence_or_cover_an_open_order
         today.equities[SYMBOL] = quote.model_copy(update=dict(signal_open=D(199)))
     elif fault == "direction":
         row.update(new_rate=0.5)
+    elif fault == "missing_id":
+        del row["id"]
     elif fault == "date":
         row.update(effective_date=str(prior.catalog.session))
     elif fault == "alias":

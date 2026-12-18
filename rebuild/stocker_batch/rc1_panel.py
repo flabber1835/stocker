@@ -152,9 +152,13 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
     candidate = (not required and not acquisition and ratio is None
                  and len(interval) == 1 and interval[0].ratio is not None)
     if candidate or ratio:
+        # A legacy panel can also contain a provider-adjusted split with unit local scale.
+        if not old.applied_splits and (scale != 1 or rc1_history.screen(old, {}, old.valid_through).bars != old.bars):
+            raise PlanningRefused("RC1_ACTION_VERSION_CONFLICT", "Review the earlier split identity and scale")
         try:
             if candidate:
-                if (stable or old.valid_through != days[-2] or not prior or prior.session != days[-2]
+                if (stable or not interval[0].provider_id or old.valid_through != days[-2]
+                        or not prior or prior.session != days[-2]
                         or not prior.volume or not bar or bar.session != day):
                     raise _invalid()
                 ratio = _split_ratio(actions, asset, day, candidate=True)
@@ -171,7 +175,8 @@ def _continue_series(asset, old, observed, events, days, ratio, stable, acquisit
         raise _invalid()
     if not checked.bars[-1] and (bar or latest[asset.ticker]):
         return Series(asset, day, day, (None,) * 300)
-    return Series(asset, max(old.valid_from, days[0]), day, (*old.bars[1:], bar), stable, scale, retained)
+    return Series(asset, max(old.valid_from, days[0]), day, (*old.bars[1:], bar), stable, scale, retained,
+                  old.applied_splits + checked.applied_splits)
 
 
 def _split_scale(prior, observed, interval, ratio, scale):
@@ -233,6 +238,8 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
         spy = {d: previous.spy[d] for d in days[:-1]}
         spy[day] = spy[days[-2]] * (prices.spy[day] / prices.spy[days[-2]])
     index = rc1_history.action_index(actions)
+    if previous:
+        rc1_history.verify_split_versions(previous.series, actions)
     splits = _split_terms(opening) if opening else {}
     renames = _renames(previous, opening, catalog, actions) if opening else {}
     acquisitions = _acquisitions(previous, opening) if opening else {}

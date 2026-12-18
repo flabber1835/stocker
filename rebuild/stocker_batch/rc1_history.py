@@ -4,7 +4,9 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date
 from math import isfinite
+from uuid import UUID
 
+from .alpaca_paper import parse_nonzero_uuid
 from .planning import PlanningRefused, session_input
 from .figi import Identity
 from .figi_cache import Catalog
@@ -30,6 +32,7 @@ class Boundary:
     ratio: float | None = None
     acquisition: str | None = None
     identity: str | None = None
+    provider_id: UUID | None = None
 
 
 def _invalid():
@@ -53,7 +56,7 @@ def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
                 ratio = new / old
                 if (kind == "forward_splits" and 1 < ratio < float("inf")
                         or kind == "reverse_splits" and 0 < ratio < 1):
-                    return Boundary(day, ratio)
+                    return Boundary(day, ratio, provider_id=parse_nonzero_uuid(row.get("id")))
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
     return Boundary(day)
@@ -124,7 +127,34 @@ def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: da
     bars = tuple(b if b and b.session >= series.valid_from and b.session > through and b.signal_close else None
                  for b in series.bars)
     first = next((b.session for b in bars if b), session)
-    return replace(series, valid_from=first, bars=bars)
+    applied = applied_splits(actions, series.asset.ticker, first, session)
+    return replace(series, valid_from=first, bars=bars, applied_splits=applied)
+
+
+def applied_splits(actions, ticker, first, session):
+    """Only split pairs inside the surviving history can have applied."""
+    return tuple((event.session, event.provider_id, ticker, event.identity)
+                 for event in actions.get(ticker, ())
+                 if event.provider_id and event.ratio and first < event.session <= session)
+
+
+def verify_split_versions(previous: dict[UUID, Series], groups: dict) -> None:
+    """A revised symbol, family or date may bypass a per-symbol historical screen."""
+    known = {}
+    dates = {}
+    for series in previous.values():
+        for day, identifier, ticker, digest in series.applied_splits:
+            known[identifier] = digest
+            dates[ticker, str(day)] = digest
+    if not known:
+        return
+    for kind, rows in groups.items():
+        for row in rows:
+            expected = known.get(parse_nonzero_uuid(row.get("id")))
+            if kind in ("forward_splits", "reverse_splits"):
+                expected = expected or dates.get((row.get("symbol"), row.get("ex_date")))
+            if expected and expected != fingerprint(kind, row):
+                raise PlanningRefused("RC1_ACTION_VERSION_CONFLICT", "Review the earlier price history and split terms")
 
 
 def confirm_retained(series: Series, events: tuple[Boundary, ...]) -> None:
