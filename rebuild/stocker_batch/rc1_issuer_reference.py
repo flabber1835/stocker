@@ -1,0 +1,226 @@
+"""Public issuer evidence for PAPER admission. Only refresh() performs network reads."""
+
+from datetime import datetime, timedelta, timezone
+from functools import cached_property
+from hashlib import sha256
+from html.parser import HTMLParser
+from http.client import HTTPException
+import json
+import re
+from typing import Annotated, Literal
+from unicodedata import normalize
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+
+from pydantic import AwareDatetime, Field, model_validator
+
+from . import figi
+from .alpaca_paper import RefuseRedirects
+from .paper_orders import valid_paper_symbol
+from .planning import Contract, PlanningRefused
+from .postgres import canonical_json, unique_keys
+
+DIRECTORY = "https://www.sec.gov/files/company_tickers_exchange.json"
+DISCLOSURE = "https://www.sec.gov/Archives/edgar/data/1119639/000129281426002168/ex2-4.htm"
+PETROBRAS = "0001119639"
+CLASSES = {"PBR", "PBR-A"}
+LIMIT = 2 * 1024 * 1024
+MAX_AGE = timedelta(days=30)
+EXCHANGES = {"NYSE": "NYSE", "NASDAQ": "Nasdaq", "Nasdaq": "Nasdaq",
+             "CBOE": "CBOE", "BATS": "CBOE", "TXSE": "TXSE"}
+OPERATING = {"Common Stock", "REIT", "MLP", "Ltd Part"}
+RECEIPTS = {"ADR", "GDR", "NY Reg Shrs"}
+CONTACT = (r"[A-Za-z0-9][A-Za-z0-9.!#$%&'*+/=?^_{}|~-]{0,63}@"
+           r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+           r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+")
+
+Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+# Keep provider spellings. Admission applies the narrower broker syntax separately.
+Symbol = Annotated[str, Field(pattern=r"^[!-~](?:[ -~]{0,62}[!-~])?$")]
+CIK = Annotated[str, Field(pattern=r"^[0-9]{10}$")]
+Association = tuple[Symbol, Annotated[str, Field(min_length=1, max_length=64)] | None, CIK]
+Anchor = tuple[Symbol, CIK | None]
+
+
+def _symbol(ticker: str) -> str:
+    return ticker.replace(".", "-") if re.fullmatch(r"[A-Z0-9]+\.[A-Z]", ticker) else ticker
+
+
+def _update(rows, prior):
+    """None is sticky quarantine, including after a symbol disappears and returns."""
+    catalog = dict(prior)
+    seen = set()
+    for ticker, exchange, cik in rows:
+        key = _symbol(ticker)
+        if (key, exchange) in seen or catalog.setdefault(key, cik) != cik:
+            catalog[key] = None
+        seen.add((key, exchange))
+    return tuple(sorted(catalog.items()))
+
+
+def _unresolved():
+    return PlanningRefused("RC1_ISSUER_UNRESOLVED", "Require current verified operating issuer evidence")
+
+
+class Snapshot(Contract):
+    version: Literal["rc1.sec-issuer/1"] = "rc1.sec-issuer/1"
+    source: Literal[DIRECTORY] = DIRECTORY
+    disclosure: Literal[DISCLOSURE] = DISCLOSURE
+    observed: AwareDatetime
+    source_sha256: Digest
+    adr_sha256: Digest | None
+    rows: tuple[Association, ...] = Field(min_length=1, max_length=30_000)
+    anchors: tuple[Anchor, ...] = Field(min_length=1, max_length=50_000)
+
+    @model_validator(mode="after")
+    def check(self):
+        if (self.observed.utcoffset() != timedelta(0) or _update(self.rows, self.anchors) != self.anchors
+                or any(cik == "0000000000" for _, cik in self.anchors)
+                or self.adr_sha256 and not _linked(self._index)):
+            raise ValueError("Invalid issuer observation")
+        return self
+
+    @cached_property
+    def _index(self):
+        anchors = dict(self.anchors)
+        return {(_symbol(t), venue): cik for t, venue, cik in self.rows
+                if cik == anchors.get(_symbol(t))}
+
+    @cached_property
+    def digest(self) -> str:
+        return sha256(canonical_json(self.model_dump(mode="json"))).hexdigest()
+
+    def valid_at(self, now: datetime) -> bool:
+        return (isinstance(now, datetime) and now.utcoffset() == timedelta(0)
+                and timedelta(0) <= now - self.observed < MAX_AGE)
+
+    @cached_property
+    def partial(self) -> bool:
+        return self.adr_sha256 is None and any(
+            _symbol(ticker) in CLASSES or cik == PETROBRAS for ticker, _, cik in self.rows)
+
+    def resolve(self, asset: figi.Identity, decision: figi.Decision, now: datetime) -> str:
+        """Caller binds UUID, venue, symbol and classification to one retained inventory entry."""
+        if (not self.valid_at(now) or not isinstance(asset, figi.Identity) or not asset.asset_id.int
+                or not valid_paper_symbol(asset.ticker) or asset.exchange not in EXCHANGES
+                or not isinstance(decision, figi.Decision) or decision.status != "eligible"
+                or not figi._identifier(decision.composite) or not figi._identifier(decision.share_class)
+                or decision.kind not in OPERATING | RECEIPTS or decision.broad != figi.TYPES[decision.kind]):
+            raise _unresolved()
+        symbol = _symbol(asset.ticker)
+        venue = EXCHANGES[asset.exchange]
+        cik = self._index.get((symbol, venue))
+        if not cik:
+            raise _unresolved()
+        if decision.kind in RECEIPTS or symbol in CLASSES or cik == PETROBRAS:
+            if symbol not in CLASSES or venue != "NYSE" or cik != PETROBRAS or not self.adr_sha256:
+                raise _unresolved()
+        return "SEC_CIK:" + cik
+
+
+def restore(payload: dict, digest: str) -> Snapshot:
+    try:
+        value = Snapshot.model_validate(payload)
+        if value.digest == digest and value.model_dump(mode="json") == payload:
+            return value
+    except (TypeError, ValueError, RecursionError):
+        pass
+    raise PlanningRefused("RC1_ISSUER_REFERENCE_INVALID", "Verify the recorded SEC observation and digest")
+
+
+def _linked(index):
+    return all(index.get((symbol, "NYSE")) == PETROBRAS for symbol in CLASSES)
+
+
+class _Visible(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style"}:
+            self.hidden += 1
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style"} and self.hidden:
+            self.hidden -= 1
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def _proof(raw):
+    parser = _Visible()
+    parser.feed(raw.decode("utf-8"))
+    parser.close()
+    # Footnotes and punctuation may be split across inline HTML tags. Require
+    # the consecutive class and ADS statements to name the same symbols and venue.
+    text = normalize("NFC", " ".join(parser.parts).casefold())
+    words = re.sub(r"[^\w/]+", " ", text).replace(" /", "/").replace("/ ", "/")
+    issuer = re.search(r"\bpetróleo brasileiro s a petrobras\b", words)
+    rows = (r"\bi our common and preferred shares without par value pbr/pbra nyse "
+            r"ii american depositary shares or adss each representing two of our "
+            r"common or preferred shares pbr/pbra nyse\b")
+    if issuer and re.search(rows, words[issuer.end():]):
+        return sha256(raw).hexdigest()
+    return None
+
+
+def _read(client, email, url, accept):
+    request = Request(url, headers={"Accept": accept, "User-Agent": f"Stocker-RC1-issuer/1.0 ({email})"})
+    try:
+        with client.open(request, timeout=4) as response:
+            if response.status != 200 or response.geturl() != url:
+                raise ValueError("Unexpected SEC response")
+            raw = response.read(LIMIT + 1)
+    except HTTPError as error:
+        error.close()
+        raise ValueError("SEC read failed") from None
+    if len(raw) > LIMIT:
+        raise ValueError("Oversized SEC response")
+    return raw
+
+
+def _rows(raw):
+    data = json.loads(raw, object_pairs_hook=unique_keys)
+    if (not isinstance(data, dict) or data.get("fields") != ["cik", "name", "ticker", "exchange"]
+            or not isinstance(data.get("data"), list) or not 1 <= len(data["data"]) <= 30_000):
+        raise ValueError("Invalid directory")
+    for row in data["data"]:
+        if (not isinstance(row, list) or len(row) != 4 or type(row[0]) is not int
+                or not 0 < row[0] < 10**10 or not isinstance(row[1], str) or not isinstance(row[2], str)
+                or row[3] is not None and not isinstance(row[3], str)):
+            raise ValueError("Invalid association")
+        yield row[2], row[3], f"{row[0]:010d}"
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def refresh(email: str, prior: Snapshot | None = None) -> Snapshot:
+    """Maintenance only. Never renew timestamps after a failed or skipped directory read."""
+    try:
+        if (not isinstance(email, str) or len(email) > 254 or not re.fullmatch(CONTACT, email)
+                or ".." in email or ".@" in email):
+            raise ValueError("Invalid contact")
+        observed = _now()
+        if prior is not None and observed <= prior.observed:
+            raise ValueError("Issuer observation cannot move backwards")
+        client = build_opener(ProxyHandler({}), RefuseRedirects())
+        raw = _read(client, email, DIRECTORY, "application/json")
+        rows = tuple(_rows(raw))
+        snapshot = Snapshot(observed=observed, source_sha256=sha256(raw).hexdigest(), adr_sha256=None,
+                            rows=rows, anchors=_update(rows, prior.anchors if prior else ()))
+    except (OSError, HTTPException, ValueError, RecursionError):
+        raise PlanningRefused("RC1_ISSUER_SOURCE_UNAVAILABLE", "Check private SEC contact and source") from None
+    if _linked(snapshot._index):
+        try:
+            proof = _proof(_read(client, email, DISCLOSURE, "text/html"))
+        except (OSError, HTTPException, ValueError, RecursionError):
+            proof = None
+        if proof:
+            return snapshot.model_copy(update={"adr_sha256": proof})
+    return snapshot
