@@ -16,7 +16,7 @@ from .rc1_event_terms import Evidence, Listing, MERGERS, _terms as _terms, refus
 from .v3_actions import CashDeal, Dividend
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
-from . import rc1_event_parser, v3_pending
+from . import rc1_actions, rc1_event_parser, v3_pending
 from .rc1_dividend_resolution import Witness
 from .rc1_pending_prices import Pair
 
@@ -127,7 +127,7 @@ class ReviewedDeal(Contract):
 def _check_name(row, session, processed, listings, by_symbol, pending):
     start, end = action_window(session, session)
     identifier = parse_nonzero_uuid(row.get("id"))
-    if not identifier or not start <= processed <= end:
+    if not identifier or not start <= processed <= end or row.get("stock_movements"):
         raise refuse()
     old, new = row.get("old_symbol"), row.get("new_symbol")
     current = pending.pop(identifier, None)
@@ -211,11 +211,17 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
     acquiring = set()
     result = {}
     ids = set(pending)
+    # The complete local capture can expose a delivery with only a CUSIP.
+    # Never add private selector fields to the provider query.
+    options = {}
+    if isinstance(market, rc1_actions.Capture):
+        codes = {r.cusip for r in listings.values()} | {r.previous.cusip for r in split_changes}
+        options["delivery_cusips"] = codes
     for batch in symbol_batches(set(by_symbol) | aliases):
         payload = market.get("/v1/corporate-actions", {
             "symbols": ",".join(batch), "start": start.isoformat(), "end": end.isoformat(),
             "data_quality": "all", "limit": 1000,
-        })
+        }, **options)
         groups = payload.get("corporate_actions")
         if not isinstance(groups, dict):
             raise refuse()
@@ -225,6 +231,7 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
             for row in rows:
                 if not isinstance(row, dict):
                     raise refuse()
+                rc1_actions.check_reorganization_dates(kind, row)
                 try:
                     processed = session_input(row.get("process_date"))
                     if kind == "name_changes":
@@ -245,6 +252,8 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
                     acquiring.add(acquired)
                 if when != session:
                     continue
+                if row.get("stock_movements"):
+                    raise refuse()
                 symbol = row.get("acquiree_symbol" if kind in MERGERS else "symbol")
                 identifier = parse_nonzero_uuid(row.get("id"))
                 if symbol not in batch or symbol not in by_symbol or not identifier or identifier in ids:

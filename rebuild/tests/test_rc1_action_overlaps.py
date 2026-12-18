@@ -1,0 +1,166 @@
+"""No action delivery may silently cross the scope of an RC1 decision."""
+
+from copy import deepcopy
+from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import UUID
+
+import pytest
+
+from stocker_batch import postgres, rc1_actions, rc1_auto_review, rc1_cold_start, rc1_history, rc1_leaders, v3_feed
+from stocker_batch.alpaca_data import action_window
+from stocker_batch.planning import PlanningRefused
+from test_v3_feed import CASH, DAY, feed, listing
+
+
+def reorg(*movements, day=DAY):
+    return dict(id=str(UUID(int=900)), symbol="PARENT", process_date=str(DAY),
+                effective_date=str(day), stock_movements=list(movements))
+
+
+def captured(*movements, day=DAY):
+    groups = dict(reorganizations=[reorg(*movements, day=day)])
+    return rc1_actions.Capture(*action_window(DAY, DAY), groups)
+
+
+@pytest.mark.parametrize("move", [dict(symbol="XY"), dict(symbol="", cusip="123456789"),
+                                  dict(symbol="OTHER", cusip="123456789")])
+def test_delivery_blocks_held_and_automatic_reviews_by_either_hint(move):
+    source = captured(dict(symbol="ZZ"), move)
+    original = deepcopy(source)
+    with pytest.raises(PlanningRefused):
+        v3_feed.observe(source, DAY, {"s": listing()})
+    with pytest.raises(PlanningRefused):
+        list(rc1_auto_review._scoped(source, {"XY": listing().cusip}))
+    assert source == original
+
+
+def test_unrelated_delivery_and_future_delivery_leave_dated_observation_alone():
+    other = captured(dict(symbol="ZZ", cusip="999999999"))
+    assert list(rc1_auto_review._scoped(other, {"XY": listing().cusip})) == []
+    future = captured(dict(cusip=listing().cusip), day=DAY + timedelta(days=1))
+    for source in (other, future):
+        assert v3_feed.observe(source, DAY, {"s": listing()}) == ()
+
+
+@pytest.mark.parametrize("reader", ["held", "provider", "leaders", "history"])
+def test_contradictory_dates_cannot_hide_a_delivery(reader):
+    source = captured(dict(symbol="XY"))
+    tomorrow = DAY + timedelta(days=1)
+    source.groups["reorganizations"][0]["ex_date"] = str(tomorrow)
+    assert rc1_history.action_index(source.groups, scope=None)["PARENT"][0].session == tomorrow
+    with pytest.raises(PlanningRefused):
+        if reader == "leaders":
+            rc1_leaders._index(source.groups, str(DAY))
+        elif reader == "history":
+            rc1_history.action_index(source.groups)
+        else:
+            market = source if reader == "held" else feed(**source.groups)
+            v3_feed.observe(market, DAY, {"s": listing()})
+
+
+def test_cusip_only_delivery_uses_a_prior_reverse_split_without_a_new_symbol():
+    split = dict(symbol="XY", old_cusip="999999999", new_cusip=listing().cusip,
+                 ex_date=str(DAY - timedelta(days=1)), old_rate=2, new_rate=1)
+    groups = dict(reverse_splits=[split], reorganizations=[reorg(dict(cusip=listing().cusip))])
+    before, delivery = rc1_history.action_index(groups)["XY"]
+    assert before.ratio == .5 and delivery.session == DAY and delivery.ratio is None
+    split["new_symbol"] = "NEW"
+    index = rc1_history.action_index(groups)
+    assert index["NEW"][-1] == delivery and delivery not in index["XY"]
+
+
+@pytest.mark.parametrize("move", [{}, {"symbol": " XY"}, {"other": "XY"}, {"cusip": ["123456789"]}])
+def test_ambiguous_movement_cannot_make_a_quiet_session(move):
+    with pytest.raises(PlanningRefused):
+        v3_feed.observe(captured(move), DAY, {"s": listing()})
+
+
+@pytest.mark.parametrize("kind,row", [
+    ("cash_dividends", CASH),
+    ("forward_splits", dict(symbol="XY", ex_date=str(DAY), old_rate=1, new_rate=2)),
+    ("spin_offs", dict(source_symbol="XY", new_symbol="NEW", ex_date=str(DAY))),
+])
+def test_unsupported_family_cannot_transfer_history_rules_to_a_delivery(kind, row):
+    groups = {kind: [dict(row, stock_movements=[dict(symbol="OTHER")])]}
+    with pytest.raises(PlanningRefused):
+        rc1_history.action_index(groups)
+    assert rc1_history.action_index(groups, scope=None).keys() == rc1_history.action_index({kind: [row]}).keys()
+
+
+def test_reviewed_rename_cannot_hide_a_delivery():
+    rename = v3_feed.Rename(security_id="s", effective=str(DAY), previous="OLD",
+                            provider_id=CASH["id"], reference="review")
+    row = dict(id=CASH["id"], old_symbol="OLD", new_symbol="XY", process_date=str(DAY),
+               old_cusip=listing().cusip, new_cusip=listing().cusip)
+    market = feed(name_changes=[row])
+    assert v3_feed.observe(market, DAY, {"s": listing()}, renames=(rename,)) == ()
+    row["stock_movements"] = [dict(symbol="OTHER")]
+    with pytest.raises(PlanningRefused):
+        v3_feed.observe(market, DAY, {"s": listing()}, renames=(rename,))
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+@pytest.mark.parametrize("party,field", [
+    ("source", "ticker"), ("source", "cusip"), ("successor", "ticker"), ("successor", "cusip"),
+    (None, None),
+])
+def test_leader_exchange_checks_both_parties_before_lookup(automatic, party, field):
+    before = DAY - timedelta(days=1)
+    source = listing(before, issuer_id="SID:" + str(UUID(int=1)))
+    target = listing(asset_id=UUID(int=2), ticker="NEXT", cusip="999999999", issuer_id="SID:" + str(UUID(int=2)))
+    event = dict(id=str(UUID(int=3)), process_date=str(DAY), effective_date=str(DAY), payable_date=str(DAY),
+                 acquiree_symbol=source.ticker, acquiree_cusip=source.cusip, acquiree_rate=Decimal(1),
+                 acquirer_symbol=target.ticker, acquirer_cusip=target.cusip, acquirer_rate=Decimal(1))
+    review = rc1_leaders.Exchange(reference="confirmed", provider_id=event["id"], source=source, successor=target)
+    name = str(source.asset_id)
+    plan = dict(measurement_state=dict(prices={name: 100.}), action_tickers={}, close_session=str(before))
+    prior = SimpleNamespace(raw_close=Decimal(100), signal_close=100., session=before)
+    previous = {source.asset_id: SimpleNamespace(asset=source, permanent_id=None, bars=(prior,))}
+    item = SimpleNamespace(asset=target, decision=SimpleNamespace(status="eligible"), since=DAY, observed=DAY)
+    catalog = SimpleNamespace(session=DAY, entries={target.asset_id: item})
+    last = SimpleNamespace(raw_close=Decimal(110), session=DAY, volume=1)
+    prices = SimpleNamespace(equities={target.ticker: SimpleNamespace(bars=(last,))})
+    move = {"symbol": "OTHER"} if not party else {
+        "symbol" if field == "ticker" else field: getattr(getattr(review, party), field)}
+    groups = dict(stock_mergers=[event], reorganizations=[reorg(move)])
+    reader = Mock()
+    reader._get_json.side_effect = [
+        {"class": "us_equity", "status": status, "symbol": row.ticker, "id": str(row.asset_id)}
+        for row, status in ((source, "inactive"), (target, "active"))]
+    args = plan, previous, catalog, prices, groups, () if automatic else (review,), reader
+    if party:
+        with pytest.raises(PlanningRefused):
+            rc1_leaders.terminal_marks(*args)
+        reader._get_json.assert_not_called()
+    else:
+        assert rc1_leaders.terminal_marks(*args)[0] == {name: 110.}
+        assert reader._get_json.call_count == (2 if automatic else 0)
+
+
+@pytest.mark.parametrize("move", [dict(symbol="XY"), dict(cusip="123456789")])
+def test_history_retains_one_delivery_boundary_without_looking_ahead(move):
+    row = reorg(move, move)
+    groups = dict(reorganizations=[row], cash_dividends=[CASH])
+    index = rc1_history.action_index(groups)
+    assert index["XY"] == index["PARENT"]
+    boundary, = index["XY"]
+    assert boundary.identity == rc1_actions.fingerprint("reorganizations", row)
+    later = dict(CASH, symbol="LATER", ex_date=str(DAY + timedelta(days=1)))
+    assert "LATER" not in rc1_history.action_index(dict(groups, cash_dividends=[later]))
+
+
+def test_frozen_history_uses_the_original_boundary_reader(tmp_path):
+    report = tmp_path / "formation.json"
+    saved = dict(version="rc1-formation-4", inputs="sealed")
+    report.write_bytes(postgres.canonical_json(saved))
+    _, original = rc1_cold_start._reader(2, report, "sealed")
+    _, current = rc1_cold_start._reader(2, None, "sealed")
+    groups = captured(dict(symbol="XY")).groups
+    assert set(rc1_history.action_index(groups, scope=original)) == {"PARENT"}
+    assert set(rc1_history.action_index(groups, scope=current)) == {"PARENT", "XY"}
+    report.write_bytes(postgres.canonical_json(dict(saved, action_scope="unknown")))
+    with pytest.raises(PlanningRefused):
+        rc1_cold_start._reader(2, report, "sealed")

@@ -79,10 +79,10 @@ def _distributions(root, days, universe, groups, verified, source, client):
     return result
 
 
-def panel(root, day, universe, source=None, client=None, *, evidence=None):
+def panel(root, day, universe, source=None, client=None, *, evidence=None, scope=rc1_actions.DELIVERY_SCOPE):
     days, close = inputs.axis(day)
     actions = rc1_actions.capture(root / "actions", source, days[0], day)
-    boundaries = rc1_history.action_index(actions.groups)
+    boundaries = rc1_history.action_index(actions.groups, scope=scope)
     verified = inputs.evidence(root, days, close, universe, actions, source, client)
     events = _distributions(root, days, universe, actions.groups, verified, source, client)
     market = inputs.Bars(root, day, source)

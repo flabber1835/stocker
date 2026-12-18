@@ -17,6 +17,7 @@ from .paper_price_refresh import publish_bytes
 from .planning import PlanningRefused, session_input
 
 PATH = "/v1/corporate-actions"
+DELIVERY_SCOPE = "delivery-v2"
 
 
 def _invalid():
@@ -24,7 +25,44 @@ def _invalid():
 
 
 def _symbols(row):
+    # Capture validation retains the original top-level provider requirements.
     return {v for k, v in row.items() if v and (k == "symbol" or k.endswith("_symbol"))}
+
+
+def check_reorganization_dates(kind, row):
+    if (kind == "reorganizations" and row.get("effective_date") is not None
+            and row.get("ex_date") not in (None, row["effective_date"])):
+        raise _invalid()
+
+
+def deliveries(kind, row):
+    """Conflict hints only. A delivery never proves ownership or permits a posting."""
+    check_reorganization_dates(kind, row)
+    moves = row.get("stock_movements")
+    if moves is None:
+        return ()
+    if not isinstance(moves, list) or (moves and kind != "reorganizations"):
+        raise _invalid()
+    result = []
+    for move in moves:
+        if (not isinstance(move, dict) or move.keys() - {"symbol", "cusip", "new_rate", "source_rate"}
+                or any(isinstance(v, (dict, list)) for v in move.values())):
+            raise _invalid()
+        name, code = move.get("symbol"), move.get("cusip")
+        if name == "":
+            name = None
+        if (not (name or code) or any(v is not None and (
+                not isinstance(v, str) or not v or v != v.strip()) for v in (name, code))):
+            raise _invalid()
+        result.append((name, code))
+    return tuple(result)
+
+
+def overlaps(kind, row, symbols, cusips, *, delivery_codes_only=False):
+    moves = deliveries(kind, row)
+    return (not symbols.isdisjoint(_symbols(row))
+            or any(name in symbols or code in cusips for name, code in moves)
+            or not delivery_codes_only and any(k.endswith("cusip") and v in cusips for k, v in row.items()))
 
 
 @dataclass(frozen=True)
@@ -33,7 +71,7 @@ class Capture:
     end: date
     groups: dict[str, list[dict]]
 
-    def get(self, path, params):
+    def get(self, path, params, *, delivery_cusips=()):
         """Answer the held-name adapter from the exact frozen processing window."""
         first, last = session_input(params["start"]), session_input(params["end"])
         if path != PATH or not self.start <= first <= last <= self.end:
@@ -42,7 +80,7 @@ class Capture:
         selected = {}
         for kind, rows in self.groups.items():
             matches = [r for r in rows if params["start"] <= r["process_date"] <= params["end"]
-                       and not names.isdisjoint(_symbols(r))]
+                       and overlaps(kind, r, names, delivery_cusips, delivery_codes_only=True)]
             if matches:
                 selected[kind] = matches
         return dict(corporate_actions=selected, next_page_token=None)
