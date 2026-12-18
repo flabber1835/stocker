@@ -123,7 +123,8 @@ def _component(record, ticker, session, key, *, grouped):
     return Dividend(security_id=key, source=str(identifier), per_share=rate)
 
 
-def _confirm(panel, session, key, prices, rate, minimum=None):
+def scales(panel, session, key, prices, *, grouped):
+    """Validate the original price window and return only the observations actually used."""
     stock = panel.stocks[key]
     ticker = stock.asset.ticker
     if (not prices or prices.ticker != ticker or str(stock.asset.asset_id) != key
@@ -132,12 +133,16 @@ def _confirm(panel, session, key, prices, rate, minimum=None):
         raise invalid()
     index = panel.days.index(session)
     before = panel.days[index - 1]
+    proof = []
 
     def scale(day, i):
-        return _scale(prices.raw.get(day), prices.adjusted.get(day), stock.bars[i], stock.opens.get(day))
+        raw, adjusted = prices.raw.get(day), prices.adjusted.get(day)
+        result = _scale(raw, adjusted, stock.bars[i], stock.opens.get(day))
+        proof.append([ticker, str(day), raw, adjusted])
+        return result
 
     prior, current = scale(before, index - 1), scale(session, index)
-    if minimum is not None:
+    if grouped:
         # A payment on day D can change the scale between D-1 and D.
         # Compare prices at or after D only, never across the break.
         boundaries = {event.session for event in panel.boundaries.get(ticker, ())}
@@ -149,7 +154,12 @@ def _confirm(panel, session, key, prices, rate, minimum=None):
             prior = max(prior[0], lo), min(prior[1], hi)
             if prior[0] >= prior[1]:
                 raise invalid()
-    confirm_gross(prices.raw[before]["c"], rate, prior, current, minimum=minimum)
+    return prices.raw[before]["c"], prior, current, sorted(proof, key=lambda row: row[1])
+
+
+def _confirm(panel, session, key, prices, rate, minimum=None):
+    close, prior, current, _ = scales(panel, session, key, prices, grouped=minimum is not None)
+    confirm_gross(close, rate, prior, current, minimum=minimum)
 
 
 def review(panel, session, key):
