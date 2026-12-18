@@ -1,6 +1,7 @@
 """Read-only broker evidence for manually resolving a past supervised opening."""
 
 from datetime import datetime, timedelta
+from decimal import Decimal, localcontext
 from hashlib import sha256
 
 from psycopg.types.json import Jsonb
@@ -8,8 +9,10 @@ from psycopg.types.json import Jsonb
 from . import execution, paper_coordination as coord, paper_morning, paper_orders, postgres
 from . import rc1_approval, rc1_reconcile, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
-from .paper_sell import exit_order_id, planned_order_key
+from .paper_buy import BuyOrder
+from .paper_sell import SellOrder, exit_order_id, planned_order_key
 from .planning import Contract, Session, ShadowCash
+from .rc1_targets import Account
 
 
 class Statement(Contract):
@@ -19,6 +22,7 @@ class Statement(Contract):
     cash: ShadowCash
     positions: tuple[v3_broker.Position, ...]
     unsent_id: str | None = None
+    terminal_id: str | None = None
     unattempted: tuple[str, ...] = ()
     cash_links: tuple[v3_statement.Link, ...] = ()
 
@@ -28,19 +32,45 @@ def _require(ok):
         raise PaperReadBlocked("RC1_RESOLUTION_UNCONFIRMED")
 
 
-def _unsent(db, selected, key, statement):
-    oid = statement.unsent_id
+def _exception(db, selected, key, oid, *, terminal=False):
     if oid is None:
         return None
     result = db.execute(f"""
         SELECT i.result FROM {execution.INTENTS} i WHERE i.client_order_id=%s
           AND i.plan_request_id=%s AND i.result->>'plan_approval_id'=%s
-          AND ({rc1_approval.UNSENT_INTENT})
+          AND ({rc1_approval.TERMINAL_INTENT if terminal else rc1_approval.UNSENT_INTENT})
     """, (oid, selected.saved["request_id"], key)).fetchone()
     _require(oid and result)
     receipt = result[0]
-    _require(not {"broker_order_id", "broker_status", "filled_at", "filled_shares", "fill_price"} & receipt.keys())
+    if not terminal:
+        _require(not {"broker_order_id", "broker_status", "filled_at", "filled_shares", "fill_price",
+                      "remaining_shares"} & receipt.keys())
     return receipt
+
+
+def _confirm_terminal(client, receipt):
+    raw = paper_orders.lookup_order(client, receipt["client_order_id"])
+    _require(isinstance(raw, dict) and raw.get("replaces") is None and raw.get("replaced_by") is None
+             and raw.get("filled_at") is None)
+    sell = "shares" in receipt
+    order = (SellOrder if sell else BuyOrder).model_validate(raw)
+    _require(order.matches(receipt, "sell" if sell else "buy")
+             and order.status == receipt["broker_status"] and order.status in paper_orders.TERMINAL_WITHOUT_FULL_FILL
+             and order.filled_qty == Decimal(receipt.get("filled_shares", "0"))
+             and (order.filled_qty > 0 or order.filled_avg_price is None)
+             and (order.qty == Decimal(receipt["shares"]) if sell
+                  else order.notional == Decimal(receipt["notional"])))
+
+
+def _attempts(db, key):
+    """Bind the reviewed executed prefix and original claim ownership to the proof."""
+    rows = db.execute(f"""
+        SELECT i.result, c.owner FROM {coord.CLAIMS} c
+        JOIN {execution.INTENTS} i USING (client_order_id)
+        WHERE c.approval_id=%s ORDER BY i.client_order_id
+    """, (key,)).fetchall()
+    _require(rows and all(owner.int for _, owner in rows))
+    return [(receipt, str(owner)) for receipt, owner in rows]
 
 
 def _statement(fields, account):
@@ -52,20 +82,36 @@ def _statement(fields, account):
         _require(isinstance(claim, dict) and "account" not in claim)
         links.append(dict(entry, claim=dict(claim, account=account)))
     statement = Statement.model_validate(dict(fields, cash_links=links))
+    _require(statement.terminal_id is None or statement.unsent_id is None)
     _require(all(link.reference.strip() != statement.reference.strip() for link in statement.cash_links))
     return statement
 
 
-def _cash_digest(account, day, key, entries, statement_digest, activities_digest):
+def _cash_digest(account, day, key, entries, statement_digest, activities_digest, attempts=None):
     data = dict(account=str(account), day=str(day), approval=key, links=entries,
                 statement=statement_digest, activities=activities_digest)
+    if attempts is not None:
+        data["terminal_attempts"] = attempts
     return sha256(postgres.canonical_json(data)).hexdigest()
 
 
-def _cash_proof(account, day, key, links, statement_digest, activities_digest):
+def _cash_proof(account, day, key, links, statement_digest, activities_digest, attempts=None):
     entries = [dict(link.model_dump(mode="json"), reference=sha256(link.reference.encode()).hexdigest())
                for link in links]
-    return dict(links=entries, digest=_cash_digest(account, day, key, entries, statement_digest, activities_digest))
+    return dict(links=entries, digest=_cash_digest(account, day, key, entries, statement_digest, activities_digest,
+                                                  attempts))
+
+
+def _reviewed_links(db, account, session, key, review, digest):
+    proof = review["cash_proof"]
+    entries = proof["links"]
+    attempts = _attempts(db, key) if "terminal" in review else None
+    _require(isinstance(entries, list) and digest == proof["digest"] == _cash_digest(
+        account, session, key, entries, review["statement"], review["activities"], attempts))
+    for entry in entries:
+        link = v3_statement.Link.model_validate(entry)
+        _require(link.claim.account == account and link.claim.payable <= session and link.reverses is None)
+        yield link
 
 
 def _cash_history(db, account, day):
@@ -77,32 +123,31 @@ def _cash_history(db, account, day):
         ORDER BY target_session
     """, (account,)):
         _require(verified and session < day and review and digest)
-        proof = review["cash_proof"]
-        entries = proof["links"]
-        _require(isinstance(entries, list) and digest == proof["digest"] == _cash_digest(
-            account, session, key, entries, review["statement"], review["activities"]))
-        for entry in entries:
-            link = v3_statement.Link.model_validate(entry)
-            _require(link.claim.account == account and link.claim.payable <= session and link.reverses is None)
-            history.append(link)
+        history.extend(_reviewed_links(db, account, session, key, review, digest))
     return tuple(history)
 
 
 def _proof(db, selected, key, statement, observed):
-    unsent = _unsent(db, selected, key, statement)
+    unsent = _exception(db, selected, key, statement.unsent_id)
+    terminal = _exception(db, selected, key, statement.terminal_id, terminal=True)
     history = ()
     if statement.cash_links:
         _require(all(link.reverses is None for link in statement.cash_links))
         history = _cash_history(db, observed.account, observed.session)
-    count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent,
+    count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent, terminal=terminal,
                                    cash_links=statement.cash_links, reviewed_cash=history)
     sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
     if not sequence:
         rc1_reconcile._receipts(db, db, selected, key, observed)
     else:
-        _require(count or unsent)
-    remaining = sequence[count + int(unsent is not None):]
+        _require(count or unsent or terminal)
+    remaining = sequence[count + int(unsent is not None or terminal is not None):]
     _require(tuple(remaining) == statement.unattempted)
+    attempts = _attempts(db, key) if terminal else None
+    return count, unsent, terminal, _excluded(db, selected, observed, remaining), attempts
+
+
+def _excluded(db, selected, observed, remaining):
     excluded = {}
     for symbol in remaining:
         side = "sell" if symbol in selected.plan.exits else "buy"
@@ -113,7 +158,56 @@ def _proof(db, selected, key, statement, observed):
             SELECT EXISTS (SELECT FROM {coord.CLAIMS} WHERE client_order_id=ANY(%s))
                 OR EXISTS (SELECT FROM {execution.INTENTS} WHERE client_order_id=ANY(%s))
         """, (list(excluded), list(excluded))).fetchone()[0])
-    return count, unsent, excluded
+    return excluded
+
+
+def closing(db, selected, key):
+    """Return verified closing cash and shares by ticker from local evidence only."""
+    try:
+        account = Account.model_validate(selected.saved["proposal"]["account"])
+        row = db.execute(f"""
+            SELECT rc1_review, rc1_cash_digest FROM {coord.APPROVALS}
+            WHERE approval_id=%s AND account_id=%s AND target_session=%s AND isfinite(rc1_verified_at)
+        """, (key, account.account, account.session)).fetchone()
+        _require(row and selected.saved["status"] == "rc1_supervised")
+        review, digest = row
+        unsent = terminal = None
+        movements = ()
+        if review is not None:
+            movements = tuple(_reviewed_links(db, account.account, account.session, key, review, digest))
+            unsent, terminal = review["unsent"], review.get("terminal")
+            if unsent is not None:
+                _require(unsent == _exception(db, selected, key, unsent["client_order_id"]))
+            if terminal is not None:
+                _require(terminal == _exception(db, selected, key, terminal["client_order_id"], terminal=True))
+        else:
+            _require(digest is None)
+        sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
+        legs, receipts = rc1_reconcile._receipts(db, db, selected, key, account, progress=True,
+                                                  unsent=unsent, terminal=terminal)
+        if not sequence:
+            rc1_reconcile._receipts(db, db, selected, key, account)
+        else:
+            _require(unsent or receipts)
+        attempted = sequence[:len(receipts)]
+        _require(set(attempted) == receipts.keys())
+        remaining = sequence[len(receipts) + int(unsent is not None):]
+        if review is None:
+            _require(not remaining)
+        else:
+            _require(review["unattempted"] == _excluded(db, selected, account, remaining))
+        with localcontext() as ctx:
+            ctx.prec = 64
+            cash, holdings = account.cash, account.balances.copy()
+            for symbol in attempted:
+                _require(str(account.assets[symbol]) == legs[symbol]["asset_id"])
+                cash += rc1_reconcile.apply_receipt(legs[symbol], receipts[symbol], holdings)
+                _require(cash >= 0)
+            cash += sum(link.amount for link in movements)
+            _require(cash >= 0)
+            return cash, holdings
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        raise PaperReadBlocked("RC1_RESOLUTION_UNCONFIRMED") from None
 
 
 def resolve(db, client, day, digest, fields):
@@ -134,25 +228,30 @@ def resolve(db, client, day, digest, fields):
                  and day < clock.astimezone(paper_orders.MARKET_ZONE).date())
         rows, activities = v3_broker.activity_history(client, day)
         observed = v3_broker.Snapshot(client.account_id, day, statement.cash, statement.positions, activities)
-        count, unsent, excluded = _proof(db, selected, key, statement, observed)
+        proof = _proof(db, selected, key, statement, observed)
+        count, unsent, terminal, excluded, attempts = proof
+        if terminal:
+            _confirm_terminal(client, terminal)
         if unsent:
             _require(paper_orders.lookup_order(client, unsent["client_order_id"]) is None)
         for oid in excluded:
             _require(paper_orders.lookup_order(client, oid) is None)
         with db.transaction():
             db.execute("SET LOCAL synchronous_commit = on")
-            _require(_proof(db, selected, key, statement, observed) == (count, unsent, excluded))
+            _require(_proof(db, selected, key, statement, observed) == proof)
             review = dict(statement=sha256(postgres.canonical_json(fields)).hexdigest(),
                           activities=sha256(postgres.canonical_json(rows)).hexdigest(),
                           unsent=unsent, unattempted=excluded)
+            if terminal:
+                review["terminal"] = terminal
             review["cash_proof"] = _cash_proof(client.account_id, day, key, statement.cash_links,
-                                               review["statement"], review["activities"])
+                                               review["statement"], review["activities"], attempts)
             changed = db.execute(f"""
                 UPDATE {coord.APPROVALS} SET rc1_review=%s, rc1_cash_digest=%s, rc1_verified_at=clock_timestamp()
                 WHERE approval_id=%s AND account_id=%s AND target_session=%s
                   AND rc1_verified_at IS NULL AND rc1_review IS NULL AND rc1_cash_digest IS NULL
             """, (Jsonb(review), review["cash_proof"]["digest"], key, client.account_id, day))
             _require(changed.rowcount == 1)
-        return dict(status="resolved" if unsent or excluded else "verified", filled=count)
+        return dict(status="resolved" if unsent or excluded or terminal else "verified", filled=count)
     except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
         raise PaperReadBlocked("RC1_RESOLUTION_UNCONFIRMED") from None

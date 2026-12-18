@@ -109,12 +109,17 @@ def _opening(db, account, selected, approval, verified, review):
         owner = claims.pop(oid, None)
         _outcome(result, leg, day, owner)
         if result["status"] != "reconciled":
-            _require(index == count - 1 and (not verified or owner is None))
+            _require(index == count - 1 and (not verified or owner is None
+                                            or review and review.get("terminal") == result))
             last = result
     _require(not intents and not claims)
     if review is not None:
-        _require(verified and (not legs or count) and review["unattempted"] == excluded
-                 and review["unsent"] == last and (last is None or last["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"))
+        _require(verified and (not legs or count) and review["unattempted"] == excluded)
+        if "terminal" in review:
+            _require(last and last == review["terminal"] and review["unsent"] is None)
+            rc1_resolution.closing(db, selected, approval)
+        else:
+            _require(review["unsent"] == last and (last is None or last["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"))
     elif verified:
         _require(not excluded and last is None)
 
