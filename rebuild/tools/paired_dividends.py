@@ -12,6 +12,7 @@ from stocker_batch import rc1_formation_dividends as dividends
 from stocker_batch.planning import PlanningRefused, session_input
 from stocker_batch.v3_actions import Dividend
 from stocker_batch.v3_entries import Holding
+from tools import review_dividends
 
 
 def _invalid():
@@ -71,9 +72,15 @@ def distinct(panel: rc1_formation.Panel, session: date, key: str) -> None:
             raise PlanningRefused("DIVIDEND_IDENTITY_AMBIGUOUS", "Verify separate payment identities")
 
 
-def project(panel: rc1_formation.Panel, session: date, key: str) -> Projection:
-    """Require formation approval, then cross-check every source before aggregation."""
+def project(panel: rc1_formation.Panel, session: date, key: str, *, histories=None) -> Projection:
+    """The reference rate requires the same independent terms as a reviewed opening."""
     distinct(panel, session, key)
+    review_dividends.require(panel, session, key, histories)
+    return _components(panel, session, key)
+
+
+def _components(panel: rc1_formation.Panel, session: date, key: str) -> Projection:
+    """Structural inventory only. No reviewed payment authorization."""
     events = rc1_formation._actions(panel, session, key)
     records = panel.events.get((session, key), ())
     stock = panel.stocks[key]

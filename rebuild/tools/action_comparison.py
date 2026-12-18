@@ -93,7 +93,8 @@ def _scope(index, day, symbol, records):
 def _components(panel, day, key, records, actions):
     if all(kind == "cash_dividends" for kind, _, _ in records):
         try:
-            projection = paired_dividends.project(panel, day, key)
+            paired_dividends.distinct(panel, day, key)
+            projection = paired_dividends._components(panel, day, key)
             projection.bar_rate()
         except PlanningRefused as error:
             return error.reason
