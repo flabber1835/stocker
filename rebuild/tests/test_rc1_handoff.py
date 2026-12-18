@@ -28,10 +28,12 @@ class Broker:
         self.assets = assets
         self.accepted, self.held, self.lookups = {}, {}, []
         self.cash = Decimal(0)
+        self.status, self.last_equity = "ACTIVE", "2000"
         self.timestamp = f"{session}T09:32:00-05:00"
 
     def account(self, model=alpaca_paper.PaperAccount):
         return model.model_validate(dict(id=self.account_id, currency="USD", cash=str(self.cash),
+                                         status=self.status, last_equity=self.last_equity,
                                          trading_blocked=False, account_blocked=False))
 
     def open_orders(self):
@@ -119,6 +121,7 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
         assets = {ticker: UUID(sid) for sid, ticker in tickers.items()} | {"BIL": UUID(int=900)}
         broker = Broker(day, assets)
         broker.cash = Decimal(balance)
+        broker.last_equity = balance
         account = rc1_targets.Account(account=broker.account_id, session=str(day), prior_equity=balance,
                                       cash=balance, assets=assets, balances={}, quotes={})
         from stocker_batch import rc1_paper_check

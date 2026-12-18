@@ -42,7 +42,7 @@ def test_preopening_review_is_bound_and_never_posts_twice(journal, monkeypatch):
     client.cash = account.cash
     client.session = NEXT
     rows = postings(NEXT)
-    monkeypatch.setattr(v3_broker, "observe", lambda *_: replace(
+    monkeypatch.setattr(v3_broker, "observe", lambda *_, **kwargs: replace(
         client.snapshot(), activity=v3_broker.capture(NEXT, rows)))
     with pytest.raises(PaperReadBlocked):
         observe(ordinary, client)

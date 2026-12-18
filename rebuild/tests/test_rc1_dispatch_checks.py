@@ -1,0 +1,126 @@
+"""Change the broker double between approved observations and order dispatch."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+from unittest.mock import Mock
+from uuid import UUID
+
+import pytest
+
+from stocker_batch import execution, paper_coordination, paper_morning, paper_open, postgres, rc1_approval
+from stocker_batch import rc1_paper_check as check, rc1_preview, rc1_supervised, v3_broker
+from stocker_batch.alpaca_paper import PaperReadBlocked
+from test_rc1_approval import CLOSE, OPEN, evidence, journal, preview
+from test_rc1_handoff import Broker
+from test_rc1_progress import batch
+
+
+@pytest.mark.parametrize("approved,latest,status,reason", [
+    ("90", "110", "ACTIVE", "INSUFFICIENT_CASH"),
+    ("110", "110.01", "ACTIVE", "RC1_ACCOUNT_DISCREPANCY"),
+    ("110", "109.99", "ACTIVE", "RC1_ACCOUNT_DISCREPANCY"),
+    ("110", "110", "SUSPENDED", "RC1_BROKER_EVIDENCE_INVALID"),
+    ("100", "100", "ACTIVE", None),
+])
+def test_first_purchase_uses_approved_cash_and_last_account_read(
+        journal, monkeypatch, approved, latest, status, reason):
+    account = evidence().model_copy(update={"cash": Decimal(approved)})
+    client = Broker(OPEN, account.assets, price=100, interrupt=None)
+    client.account_id, client.cash = account.account, account.cash
+    client.last_equity = str(account.prior_equity)
+    saved = preview(account)
+    monkeypatch.setattr(check, "_read", lambda *args: saved)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime(2026, 12, 9, 14, 31, tzinfo=timezone.utc))
+    monkeypatch.setattr(v3_broker, "observe", lambda *args, **kwargs: client.snapshot())
+    digest = saved["request_id"]
+    rc1_approval.approve(journal, client, "planning", CLOSE, account, digest)
+    execute = paper_open.execute_approved
+
+    def dispatch(*args, **kwargs):
+        client.cash, client.status = Decimal(latest), status
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(paper_open, "execute_approved", dispatch)
+    result = rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    if reason:
+        assert result["status"] == "blocked" and result["reason"] == reason
+        assert not client.accepted
+        for table in (execution.INTENTS, paper_coordination.CLAIMS):
+            assert not journal.execute(f"SELECT FROM {table}").fetchall()
+    else:
+        assert result["status"] == "verified" and client.cash == 0 and len(client.accepted) == 1
+
+
+@pytest.mark.parametrize("cash,credit,reason,count", [
+    ("199.99", "0", "INSUFFICIENT_CASH", 0),
+    ("200", "0.01", "RC1_ACCOUNT_DISCREPANCY", 1),
+    ("200", "0", None, 2),
+])
+def test_exact_purchases_reserve_the_suffix_and_use_actual_fill_cents(
+        journal, monkeypatch, cash, credit, reason, count):
+    account = evidence()
+    account = account.model_copy(update={"cash": Decimal(cash), "assets": {**account.assets, "A": UUID(int=2)}})
+    proposal = preview(account)["proposal"]
+    proposal["legs"].append(dict(symbol="A", asset_id=str(account.assets["A"]), starting_shares="0", notional="100"))
+    selected = rc1_preview._compile(proposal, bind_account=True)
+    postgres.save_result(journal, selected.saved["request_id"], selected.saved, target=OPEN, payload=proposal)
+    key = paper_coordination.approve(journal, selected.saved, account.account, OPEN)
+    client = Broker(OPEN, account.assets, price=100, interrupt=None)
+    client.account_id, client.cash, client.last_equity = account.account, account.cash, str(account.prior_equity)
+    request = client.request
+
+    def fill(path, **kwargs):
+        response = request(path, **kwargs)
+        if kwargs.get("order", {}).get("symbol") == "BIL":
+            # A full $100 order may settle at $99.99. The next balance must reflect that cent.
+            response["filled_avg_price"] = "99.99"
+            client.cash += Decimal("0.01") + Decimal(credit)
+        return response
+
+    monkeypatch.setattr(client, "request", fill)
+    result = paper_open.execute_approved(journal, client, journal, OPEN, selected, key)
+    if reason:
+        assert result["status"] == "blocked" and result["reason"] == reason
+    else:
+        assert result["status"] == "reconciled" and result["orders"][1]["cash_before"] == "100.01"
+    assert len(client.accepted) == count
+    for table in (execution.INTENTS, paper_coordination.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (count,)
+
+
+@pytest.mark.parametrize("after_sale", [False, True])
+def test_suspended_account_blocks_new_leg_even_with_flags_clear(journal, monkeypatch, after_sale):
+    client, plan, key = batch(monkeypatch, journal)
+    if after_sale:
+        client.interrupt = 1
+        with pytest.raises(SystemExit):
+            paper_open.execute_approved(journal, client, journal, OPEN, plan, key, planning_dsn="planning")
+    client.status = "SUSPENDED"
+    result = paper_open.execute_approved(journal, client, journal, OPEN, plan, key, planning_dsn="planning")
+    assert result["status"] == "blocked" and result["reason"] == "RC1_BROKER_EVIDENCE_INVALID"
+    assert len(client.accepted) == len(client.lookups) == int(after_sale)
+    for table in (execution.INTENTS, paper_coordination.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (int(after_sale),)
+
+
+@pytest.mark.parametrize("progress", [False, True])
+@pytest.mark.parametrize("fault", ["first_status", "second_equity", "second_block"])
+def test_each_pair_of_account_reads_must_match(progress, fault):
+    account = evidence()
+    client = Broker(OPEN, account.assets)
+    client.account_id = account.account
+    row = dict(id=account.account, currency="USD", cash="200", last_equity="200",
+               status="ACTIVE", trading_blocked=False, account_blocked=False)
+    first = dict(row, status="SUSPENDED") if fault == "first_status" else row
+    second = dict(row, last_equity="201") if fault == "second_equity" else row
+    if fault == "second_block":
+        second = dict(row, account_blocked=True)
+    reads = iter([first, second])
+    client.account = lambda model: model.model_validate(next(reads))
+    client.request = Mock(side_effect=AssertionError)
+    with pytest.raises(PaperReadBlocked, match="RC1_BROKER_EVIDENCE_INVALID|PAPER_ACCOUNT_TRADING_BLOCKED"):
+        if progress:
+            rc1_supervised._progress(None, client, account, None, None)
+        else:
+            check._observe(account, client)
+    client.request.assert_not_called()

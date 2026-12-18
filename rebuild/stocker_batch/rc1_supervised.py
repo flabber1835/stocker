@@ -40,9 +40,8 @@ def _recover(db, client, day, selected, approval_id):
 
 
 def _progress(db, client, account, selected, approval_id):
-    equity = client.account(check.Equity)
-    paper_orders.require_trading_enabled(equity)
-    observed = v3_broker.observe(client, account.account, account.session)
+    equity = v3_broker.opening_account(client)
+    observed = v3_broker.observe(client, account.account, account.session, expected=equity)
     if account.prior_equity != equity.last_equity or equity.cash != observed.cash:
         raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
     return rc1_reconcile.progress(db, selected, approval_id, observed), observed

@@ -70,7 +70,7 @@ def test_delayed_evidence_is_visible_after_restart(journal, monkeypatch, disposa
     client, digest = setup(monkeypatch, journal)
     stale = client.snapshot()
     with monkeypatch.context() as delayed:
-        delayed.setattr(v3_broker, "observe", lambda *args: stale)
+        delayed.setattr(v3_broker, "observe", lambda *args, **kwargs: stale)
         assert rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")["status"] == "unknown"
     pending(journal, client, disposable_database)
     assert rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")["status"] == "verified"

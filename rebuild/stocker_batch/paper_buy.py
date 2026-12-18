@@ -8,7 +8,7 @@ from hashlib import sha256
 
 from pydantic import ValidationError
 
-from . import disputes
+from . import disputes, v3_broker
 from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked, parse_nonzero_uuid
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
@@ -125,8 +125,8 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
                         *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
-                        expected_cash: Decimal | None = None, proposal: dict | None = None,
-                        new_position: bool = False) -> dict:
+                        expected_cash: Decimal | None = None, required_cash: Decimal | None = None,
+                        proposal: dict | None = None, new_position: bool = False) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
     blocked = {**intent, "status": "blocked"}
@@ -145,13 +145,17 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         return {**blocked, "reason": "PLAN_DISPUTED"}
     if submission_deadline is not None and past_deadline(submission_deadline):
         return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+    if "asset_id" in intent and expected_cash is None:
+        return {**blocked, "reason": "PAPER_BUY_BUDGET_UNCONFIRMED"}
+    if expected_cash is not None and expected_cash < (required_cash or notional):
+        return {**blocked, "reason": "INSUFFICIENT_CASH"}
     if cash_limit is not None and cash_limit < notional:
         return {**blocked, "reason": "INSUFFICIENT_CASH"}
     outstanding = outstanding_order_id(connection, order_id)
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
-        account = client.account(TradingAccount)
+        account = v3_broker.opening_account(client) if "asset_id" in intent else client.account(TradingAccount)
         if expected_cash is not None and account.cash != expected_cash:
             return {**blocked, "reason": "RC1_ACCOUNT_DISCREPANCY"}
         previous = existing_order(client, order_id)

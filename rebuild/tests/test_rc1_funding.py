@@ -32,13 +32,7 @@ def prepare(monkeypatch, journal, planning, *, adjustment="0", legacy=False):
     monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime(2026, 12, 9, 14, 32, tzinfo=timezone.utc))
     broker = Broker(OPEN, a.assets, price="99.99", interrupt=None)
     broker.held, broker.cash = a.balances.copy(), a.cash
-    observe, request = broker.account, broker.request
-
-    def balance(*args):
-        if args == (check.Equity,):
-            return check.Equity(id=broker.account_id, currency="USD", last_equity="2000", cash=str(broker.cash),
-                                trading_blocked=False, account_blocked=False)
-        return observe(*args)
+    request = broker.request
 
     def place(path, **kwargs):
         response = request(path, **kwargs)
@@ -47,9 +41,8 @@ def prepare(monkeypatch, journal, planning, *, adjustment="0", legacy=False):
             broker.cash += D(adjustment)
         return response
 
-    monkeypatch.setattr(broker, "account", balance)
     monkeypatch.setattr(broker, "request", place)
-    monkeypatch.setattr(v3_broker, "observe", lambda *args: broker.snapshot())
+    monkeypatch.setattr(v3_broker, "observe", lambda *args, **kwargs: broker.snapshot())
     digest = saved["request_id"]
     assert rc1_approval.approve(journal, broker, "planning", CLOSE, a, digest)["status"] == "approved"
     return broker, digest

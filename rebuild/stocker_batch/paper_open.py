@@ -9,7 +9,7 @@ import re
 import psycopg
 from pydantic import ValidationError
 
-from . import disputes, paper_coordination as coordination
+from . import disputes, paper_coordination as coordination, rc1_funding
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents, record_preflight
 from .paper_buy import execute_planned_buy
@@ -251,9 +251,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         bind_account = False
 
     funded = selected.rc1 and "funding" in selected.saved["proposal"]
+    expected = required = None
     if funded:
-        from .rc1_funding import funded_legs
-
         # A recovery lookup skips earlier legs. Derive the original terms
         # from their journal entries, never from today's remaining cash.
         receipts = connection.execute(f"""
@@ -261,7 +260,10 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         """, (plan_id,)).fetchall()
         if len(dict(receipts)) != len(receipts):
             raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
-        details = funded_legs(selected, details, dict(receipts), opening=True)
+        details = rc1_funding.funded_legs(selected, details, dict(receipts), opening=True)
+    elif selected.rc1 and buys and recovery_symbol is None:
+        expected = rc1_funding.cash_after_sales(selected, details, {r["security_id"]: r for r in results})
+        required = sum(buys.values())
 
     cash_limit = None
     order = buys.items() if selected.rc1 else sorted(buys.items())
@@ -276,7 +278,6 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             if (selected.saved["status"] == "rc1_supervised" and symbol != BILL
                     and Decimal(intent["starting_shares"]) == 0):
                 proposal = selected.saved["proposal"]
-        expected = None
         if funded:
             leg = details[symbol]
             intent.update(notional=leg["notional"], approved_notional=leg["approved_notional"])
@@ -284,7 +285,7 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         with guard():
             outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                           submission_deadline=submission_deadline, cash_limit=cash_limit,
-                                          expected_cash=expected, proposal=proposal,
+                                          expected_cash=expected, required_cash=required, proposal=proposal,
                                           new_position=proposal is not None or symbol == selected.admission_candidate)
         if count == 1 or recovery_symbol is not None:
             return outcome
@@ -295,6 +296,12 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             cash_limit = cash_after_buy(cash_limit, outcome)
             if cash_limit is None:
                 return {**day, "status": "blocked", "reason": "PAPER_BUY_BUDGET_UNCONFIRMED", "orders": results}
+            if required is not None:
+                # Posted cash uses actual gross cents. Keep the separate conservative limit above.
+                with localcontext() as context:
+                    context.prec = 64
+                    expected -= round(Decimal(outcome["filled_shares"]) * Decimal(outcome["fill_price"]), 2)
+                    required -= notional
         bind_account = False
     return {**day, "status": "reconciled", "orders": results}
 
