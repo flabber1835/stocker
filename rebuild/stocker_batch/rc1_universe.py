@@ -4,9 +4,11 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
 import psycopg
+from pydantic import Field
 
 from . import alpaca_paper, figi, figi_cache, v3_warmup
 from .alpaca_data import MARKET_ZONE
@@ -55,6 +57,7 @@ class Series:
     permanent_id: UUID | None = None
     signal_scale: Decimal = Decimal(1)
     acquisitions: tuple[tuple[date, str], ...] = ()
+    applied_splits: Annotated[tuple[tuple[date, UUID, str, str], ...], Field(exclude_if=lambda rows: not rows)] = ()
 
 
 def histories(session: date, catalog: figi_cache.Catalog, panel: dict[UUID, Series],

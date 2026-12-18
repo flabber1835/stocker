@@ -17,3 +17,72 @@ either adjacent session. Break an ordinary candidate's history at that
 boundary using the historical screen. Stop before publication if a prior
 leader, continuing position, queued order or reviewed transaction relies on
 the affected interval. Do not carry earlier signal scaling across a break.
+
+## Ordinary candidates after a split
+
+Keep an unowned candidate eligible across a single on-session forward or
+reverse split when the prior and current eligible listings have the same
+asset UUID, ticker and exchange. Require consecutive traded closes, the
+current open and close on the same adjustment basis, and one directional
+ratio with a nonzero provider UUID from the dated action screen. A split
+may repeat the same ticker in `new_symbol`. Do not infer continuity from
+a ticker alias, conflicting
+CUSIPs, a remapped identity, a gap, overlapping terms or conflicting dates.
+Keep the existing refusals for duplicate splits and revised historical
+evidence. An ordinary candidate that lacks sufficient price evidence
+loses its history without interrupting unrelated candidates.
+
+When the daily provider supplies literal prices in both domains, carry
+the exact split ratio forward in the rolling signal scale. Preserve an
+already adjusted observation without applying the split twice. Check the
+same relative returns and ranking inputs as a retrospective 300-session
+capture through the split and on the following close. Keep raw prices,
+volume and previously published observations unchanged. Verify retained
+split pairs again on replay. This rule grants no authority for held names,
+queued entries, prior leaders, reviewed actions or identity changes.
+
+At a non-session boundary compare adjacent provider prices after removing
+any locally applied scale from the earlier observation for that check
+only. A genuine unexplained change still invalidates the new mark.
+Restart with the unscaled new observation only when the screen allows it.
+
+## Conflicting split identities
+
+Use the same identity check in historical formation and daily ranking.
+A changed CUSIP or an extra party cannot by itself prove a continuous
+price series. Break the history of an ordinary candidate and stop when
+a required controller mark depends on that split. Preserve the separate
+reviewed opening path for an explicitly verified identity change.
+Match the reverse split provider ID, previous and current CUSIPs, ticker,
+date and approved ratio to the collected row. A prepared split with the
+same ratio alone cannot authorize an identifier change. Reuse the opening
+event parser to compare the provider ID and listing on ordinary splits
+as well, including separately collected action data.
+Recheck a repeated split against the original dated evidence before
+accepting that adjustment in the retained series.
+
+## Repeated split observations
+
+An accepted split can appear in several overlapping action downloads.
+Keep its provider UUID, ticker, ex-date and fingerprint of the complete original
+event in the digest-protected rolling series, including for an already
+adjusted price. Carry that evidence through quiet days and restarts.
+Check returning IDs across all action families and tickers before
+publishing a replacement panel. A different date, participant, event
+type or term under the same ID requires review. A second ID for the
+same retained split is also a conflict. An unchanged repeat must still
+pass the historical price checks and cannot apply the adjustment twice.
+
+When a provider window no longer includes an event, retain its proof
+while the continuous series carries its adjustment. A history break
+discards the local adjustment and its associated evidence. Older panels
+without split records remain readable and keep their original bytes.
+If an earlier local adjustment lacks its original identity, refuse to
+stack another split on that scale. Apply the same check to an unexplained
+historical change of adjustment basis. Never infer a missing ID from the
+latest download or rewrite a published price.
+
+A fresh handover carries the same evidence for splits that survived its
+historical screen. On a retry, allow the older encoding only to match an
+existing verified formation byte for byte and its original saved decision.
+Never remove evidence from a new handover or retrofit an old capture.

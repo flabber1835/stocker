@@ -11,7 +11,7 @@ from uuid import UUID
 import psycopg
 
 from . import execution, postgres, rc1_cold_start, rc1_collect, rc1_signals, sentinel_checkpoints as journal
-from . import sentinel_planning, sentinel_replay, v3_cycle, wealth_v3
+from . import rc1_history, sentinel_planning, sentinel_replay, v3_cycle, wealth_v3
 from .planning import PlanningRefused, decimal_text, session_input
 from .rc1_universe import Series
 
@@ -20,12 +20,15 @@ def _invalid():
     return PlanningRefused("RC1_HANDOVER_CONFLICT", "Verify the formation, account and empty offline journal")
 
 
-def _capture(panel, book, evidence):
+def _capture(panel, book, evidence, *, legacy_splits=False):
     day = book.session
     if not panel.bill or day != panel.days[-1]:
         raise _invalid()
     rows = panel.histories(len(panel.days) - 1)
-    series = {UUID(k): Series(panel.stocks[k].asset, r.first, day, r.bars) for k, r in sorted(rows.items())}
+    series = {}
+    for key, row in sorted(rows.items()):
+        splits = () if legacy_splits else rc1_history.applied_splits(panel.boundaries, row.ticker, row.first, day)
+        series[UUID(key)] = Series(panel.stocks[key].asset, row.first, day, row.bars, applied_splits=splits)
     rolling = rc1_collect.Rolling(series=series, spy={d: panel.spy[d] for d in panel.days[-300:]},
                                   opens={}, bill=str(panel.bill),
                                   formation_types=dict(sorted(panel.classifications.items())))
@@ -101,9 +104,13 @@ def publish(db, root, day, cash, account, expected, *, evidence=None):
             _unused(db)
         else:
             rc1_collect.verify_capture(row)
-            if row[:3] == (day, True, origin) and row[3] != capture and panel.classifications:
-                # A retry may reproduce a pre-classification panel. Never rewrite or upgrade it.
-                capture, data, tickers, market = _capture(replace(panel, classifications={}), book, origin)
+            if row[:3] == (day, True, origin) and row[3] != capture:
+                # Reproduce the original encoding on a retry. Never rewrite or upgrade a saved panel.
+                _, original = rc1_collect.restore(db, row)
+                if not original.formation_types:
+                    panel = replace(panel, classifications={})
+                legacy = not any(s.applied_splits for s in original.series.values())
+                capture, data, tickers, market = _capture(panel, book, origin, legacy_splits=legacy)
             if row[:4] != (day, True, origin, capture) or db.execute(
                     f"SELECT count(*) FROM {journal.TABLE}").fetchone() != (127,):
                 raise _invalid()

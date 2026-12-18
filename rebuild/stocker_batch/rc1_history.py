@@ -4,7 +4,9 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date
 from math import isfinite
+from uuid import UUID
 
+from .alpaca_paper import parse_nonzero_uuid
 from .planning import PlanningRefused, session_input
 from .figi import Identity
 from .figi_cache import Catalog
@@ -30,10 +32,20 @@ class Boundary:
     ratio: float | None = None
     acquisition: str | None = None
     identity: str | None = None
+    provider_id: UUID | None = None
+    identity_change: bool = False
 
 
 def _invalid():
     return PlanningRefused("RC1_HISTORY_UNRESOLVED", "Review the dated action and price history")
+
+
+def split_identity_conflict(row, *, new_code=None):
+    code = row.get("old_cusip", row.get("cusip"))
+    return (row.get("new_symbol", row["symbol"]) != row["symbol"]
+            or any(k.endswith("_symbol") and k != "new_symbol" and v for k, v in row.items())
+            or bool(row.get("stock_movements")) or row.get("new_cusip", code) != (new_code or code)
+            or row.get("cusip", code) != code)
 
 
 def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
@@ -53,7 +65,8 @@ def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
                 ratio = new / old
                 if (kind == "forward_splits" and 1 < ratio < float("inf")
                         or kind == "reverse_splits" and 0 < ratio < 1):
-                    return Boundary(day, ratio)
+                    return Boundary(day, ratio, provider_id=parse_nonzero_uuid(row.get("id")),
+                                    identity_change=split_identity_conflict(row))
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
     return Boundary(day)
@@ -120,7 +133,7 @@ def action_index(groups: dict[str, list[dict]], *, scope=DELIVERY_SCOPE) -> dict
             for key, items in by_symbol.items()}
 
 
-def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: date) -> Series:
+def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: date, *, reviewed_split=None) -> Series:
     """Keep the original calendar slots. Do not create a price for a missing day."""
     if not series.valid_from <= session <= series.valid_through:
         raise _invalid()
@@ -135,6 +148,8 @@ def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: da
             raise _invalid()
         else:
             splits[event.session] = event.ratio
+            if event.identity_change and (not reviewed_split or reviewed_split != event.identity):
+                through = max(through, event.session)
 
     prior = None
     for bar in series.bars:
@@ -158,7 +173,34 @@ def screen(series: Series, actions: dict[str, tuple[Boundary, ...]], session: da
     bars = tuple(b if b and b.session >= series.valid_from and b.session > through and b.signal_close else None
                  for b in series.bars)
     first = next((b.session for b in bars if b), session)
-    return replace(series, valid_from=first, bars=bars)
+    applied = applied_splits(actions, series.asset.ticker, first, session)
+    return replace(series, valid_from=first, bars=bars, applied_splits=applied)
+
+
+def applied_splits(actions, ticker, first, session):
+    """Only split pairs inside the surviving history can have applied."""
+    return tuple((event.session, event.provider_id, ticker, event.identity)
+                 for event in actions.get(ticker, ())
+                 if event.provider_id and event.ratio and first < event.session <= session)
+
+
+def verify_split_versions(previous: dict[UUID, Series], groups: dict) -> None:
+    """A revised symbol, family or date may bypass a per-symbol historical screen."""
+    known = {}
+    dates = {}
+    for series in previous.values():
+        for day, identifier, ticker, digest in series.applied_splits:
+            known[identifier] = digest
+            dates[ticker, str(day)] = digest
+    if not known:
+        return
+    for kind, rows in groups.items():
+        for row in rows:
+            expected = known.get(parse_nonzero_uuid(row.get("id")))
+            if kind in ("forward_splits", "reverse_splits"):
+                expected = expected or dates.get((row.get("symbol"), row.get("ex_date")))
+            if expected and expected != fingerprint(kind, row):
+                raise PlanningRefused("RC1_ACTION_VERSION_CONFLICT", "Review the earlier price history and split terms")
 
 
 def confirm_retained(series: Series, events: tuple[Boundary, ...]) -> None:
@@ -177,7 +219,9 @@ def confirm_retained(series: Series, events: tuple[Boundary, ...]) -> None:
             if index and series.bars[index - 1]:
                 pair = series.bars[index - 1:index + 1]
                 window = Series(series.asset, pair[0].session, event.session, pair)
-                if screen(window, {series.asset.ticker: (event,)}, event.session).bars[-1]:
+                record = (event.session, event.provider_id, series.asset.ticker, event.identity)
+                proof = event.identity if record in series.applied_splits else None
+                if screen(window, {series.asset.ticker: (event,)}, event.session, reviewed_split=proof).bars[-1]:
                     continue
         raise PlanningRefused("RC1_PRIOR_ACTION_CONFLICT", "Review the earlier price history before advancing")
 

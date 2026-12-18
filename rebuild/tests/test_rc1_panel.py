@@ -34,6 +34,19 @@ def following(previous):
     return replace(previous.catalog, session=session), rc1_prices.Prices((session,), rows, {END: 100., session: 101.})
 
 
+def split_evidence(current, event, family, new, old):
+    sid = event["security_id"]
+    listing = dict(asset_id=sid, session=str(current.session), ticker="A0", issuer_id="issuer", cusip="123456789")
+    identifier = str(UUID(int=901))
+    row = dict(id=identifier, symbol="A0", ex_date=str(current.session), new_rate=Decimal(new), old_rate=Decimal(old))
+    if family == "forward_splits":
+        row["cusip"] = listing["cusip"]
+    else:
+        row.update(old_cusip=listing["cusip"], new_cusip=listing["cusip"])
+    return (dict(events=[event], listings={sid: listing}, terms=[dict(event=event, action=identifier)]),
+            {family: [row]})
+
+
 def test_same_asset_split_after_sealed_formation_needs_contiguous_evidence():
     catalog, prices, verified = start()
     prior = rc1_panel.assemble(catalog, prices, {}, verified=verified)
@@ -45,8 +58,7 @@ def test_same_asset_split_after_sealed_formation_needs_contiguous_evidence():
     quote = today.equities["A0"]
     today.equities["A0"] = quote.model_copy(update=dict(signal_open=quote.raw_open))
     event = dict(kind="split", security_id=sid, ratio="2")
-    evidence = dict(events=[event], listings={sid: dict(asset_id=sid)})
-    actions = dict(forward_splits=[dict(symbol="A0", ex_date=str(current.session), new_rate=2, old_rate=1)])
+    evidence, actions = split_evidence(current, event, "forward_splits", 2, 1)
 
     def build():
         return rc1_panel.assemble(current, today, actions, previous=prior, opening=evidence)
@@ -162,8 +174,7 @@ def test_confirmed_already_adjusted_split_never_rescales_signals_or_bridges_a_ga
     today.equities["A0"] = quote.model_copy(update=dict(raw_open=Decimal(1000), signal_open=Decimal(100),
                                                        bars=(adjusted,)))
     event = dict(kind="split", security_id=sid, ratio="0.1")
-    evidence = dict(events=[event], listings={sid: dict(asset_id=sid)})
-    actions = dict(reverse_splits=[dict(symbol="A0", ex_date=str(current.session), new_rate=1, old_rate=10)])
+    evidence, actions = split_evidence(current, event, "reverse_splits", 1, 10)
 
     def build():
         return rc1_panel.assemble(current, today, actions, previous=prior, opening=evidence)

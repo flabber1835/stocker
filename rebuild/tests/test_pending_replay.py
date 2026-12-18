@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from stocker_batch import rc1_actions, rc1_formation_dividends as dividends, wealth_v3
+from stocker_batch import rc1_actions, rc1_formation_dividends as dividends, rc1_history, wealth_v3
 from stocker_batch.planning import PlanningRefused
 from stocker_batch.v3_entries import Entry, Holding
 from stocker_batch.v3_pending import Notice, Release
@@ -175,7 +175,7 @@ def test_invalid_or_conflicting_evidence_cannot_be_deferred(case, fault):
     elif fault == "price":
         del proof.adjusted[EX]
     elif fault == "split":
-        panel.boundaries[proof.ticker] = (SimpleNamespace(session=EX, ratio=1.5),)
+        panel.boundaries[proof.ticker] = (rc1_history.Boundary(session=EX, ratio=1.5),)
     elif fault == "earlier":
         row.update(ex_date=str(BEFORE))
     elif fault == "foreign":
