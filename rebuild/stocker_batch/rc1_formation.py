@@ -8,7 +8,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_prices, rc1_reference
-from . import rc1_signals, sentinel_replay, v3_feed, v3_warmup, wealth_v3
+from . import rc1_signals, v3_feed, v3_warmup, wealth_v3
 from . import rc1_formation_inputs as inputs, rc1_formation_dividends as dividends
 from . import rc1_formation_leaders as leaders
 from .figi import Decision, Identity
@@ -154,34 +154,39 @@ def _market(panel, end, rows, book, *, actions=None):
 
 
 def replay(panel, cash):
-    """The first close forms pending admissions. The following 126 apply modeled opens."""
+    """Require a full simulation on the current historical event policy."""
+    from . import rc1_backtest
+
+    if len(panel.days) != inputs.SESSIONS:
+        raise inputs.invalid()
+    return _report(panel, cash, rc1_backtest.sessions(panel, cash), "rc1-formation-4")
+
+
+def verify_legacy(panel, cash):
+    """Reproduce an already saved version 3 report for byte comparison only."""
+    from . import rc1_backtest
+
     calendar = closing_calendar(panel.days[-1])
     if (not cash.is_finite() or cash <= 0 or panel.days != tuple(
             calendar.sessions_window(panel.days[-1], -inputs.SESSIONS).date)
             or set(panel.spy) != set(panel.days)):
         raise inputs.invalid()
-    state = checkpoint = None
+
+    def original(panel, end, rows, book, state):
+        return _market(panel, end, rows, book)
+
+    return _report(panel, cash, rc1_backtest._walk(panel, cash, calendar, original), "rc1-formation-3")
+
+
+def _report(panel, cash, sessions, version):
     trail = []
-    for end in range(299, inputs.SESSIONS):
-        session = panel.days[end]
-        rows = panel.histories(end)
-        continued = []
-        if end == 299:
-            spy = {d: panel.spy[d] for d in panel.days[:300]}
-            seed, _ = v3_warmup.warmup(session, spy, rows, cash, native=True)
-            prior, market, measurements, peak = seed.prior, seed.market, seed.signals, cash
-        else:
-            market, measurements = _market(panel, end, rows, prior)
-            measurements, continued = leaders.complete(panel, end, state, measurements, prior)
-        current = wealth_v3.advance(prior, market)
-        signals, state = rc1_signals.measure(current, market, measurements, state)
-        peak = max(peak, current.nav)
-        nav = float(current.nav)
-        observation = sentinel_replay.Observation.from_marks(signals, nav, float(peak))
-        decision = sentinel_replay.advance(calendar, checkpoint, observation)
+    for frame in sessions:
+        current, market, peak = frame.current, frame.market, frame.peak
+        state, continued = frame.state, frame.continued
+        session, observation, decision = market.session, frame.observation, frame.decision
         checkpoint, prior = decision.checkpoint, current.book
         payments = [row for sid in {event.security_id for event in market.events}
-                    for kind, row, _ in panel.events[session, sid] if kind == "cash_dividends"]
+                    for kind, row, _ in panel.events.get((session, sid), ()) if kind == "cash_dividends"]
         trail.append(dict(session=str(session), opening=str(decision.next_open),
                           exposure=decimal_text(decision.target), nav=decimal_text(current.nav),
                           cash=decimal_text(prior.cash), peak=decimal_text(peak),
@@ -197,6 +202,6 @@ def replay(panel, cash):
         raise PlanningRefused("RC1_FORMATION_EMPTY", "Require simulated ownership before the decision")
     final = asdict(checkpoint)
     final["session"] = str(checkpoint.session)
-    return dict(version="rc1-formation-3", capital=decimal_text(cash), trail=trail,
+    return dict(version=version, capital=decimal_text(cash), trail=trail,
                 book=prior.model_dump(mode="json"), controller=final,
                 measurements=state.model_dump(mode="json"))

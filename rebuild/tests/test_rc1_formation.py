@@ -9,6 +9,7 @@ from stocker_batch import figi, rc1_formation as form
 from stocker_batch.planning import PlanningRefused, closing_calendar
 from stocker_batch.postgres import canonical_json
 from test_figi import asset
+from test_figi_cache import YES
 
 
 CASH = D("125000")
@@ -70,6 +71,7 @@ def test_dividends_require_confirmation_and_cannot_fund_a_prior_opening():
     data = panel()
     baseline = form.replay(data, CASH)
     key = baseline["book"]["holdings"][0]["security_id"]
+    data.classifications[UUID(key)] = YES
     ex = DAYS[-2]
     row = dict(id=str(UUID(int=99)), symbol=data.stocks[key].asset.ticker, cusip="594918104",
                ex_date=str(ex), payable_date=str(DAYS[-1]), rate=D(1), special=False,

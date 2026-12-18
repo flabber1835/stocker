@@ -12,6 +12,7 @@ from stocker_batch.planning import PlanningRefused
 from stocker_batch.v3_actions import settle
 from stocker_batch.v3_entries import Holding
 from test_rc1_formation import CASH, DAYS, D, panel
+from test_figi_cache import YES
 from test_rc1_formation_dividends import BEFORE, EX, prices
 
 
@@ -61,6 +62,7 @@ def test_all_ordinary_components_have_independent_sources_and_settle_once(group)
 
 def test_mixed_components_count_flags_once_and_preserve_each_claim(group):
     data, key, first, second, proof = group
+    data.classifications[UUID(key)] = YES
     del data.grouped[EX, key]
     data.foreign[EX, key] = proof
     second.update(payable_date=str(EX + timedelta(days=30)), special=True, record_date=str(EX))
