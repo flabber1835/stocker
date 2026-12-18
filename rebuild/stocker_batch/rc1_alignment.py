@@ -5,6 +5,7 @@ from datetime import date
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 
 import psycopg
 from pydantic import TypeAdapter
@@ -45,14 +46,26 @@ def _prices(db, account, plan, proposal, shadow):
             and account.quotes.keys() == account.assets.keys()):
         return account.quotes, "approval"
     row = db.execute("""
-        SELECT account, request_id, plan_digest, quotes FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
+        SELECT account, request_id, plan_digest, quotes, input_digest
+        FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
     """, (account.session,)).fetchone()
     if not row:
         raise Incomplete("OPENING_MARKS_MISSING")
     if row[:3] != (shadow, proposal["request_id"], proposal["plan_digest"]) or row[3].keys() != tickers.keys():
         raise Incomplete("OPENING_MARKS_MISMATCH")
-    prices = {tickers[sid]: price for sid, price in _PRICES.validate_python(row[3]).items()}
-    return prices, "rehearsal"
+    from . import rc1_daily, rc1_rehearsal
+
+    root = Path(os.getenv("STOCKER_RC1_DIRECTORY", ""))
+    if not root.is_absolute() or ".." in root.parts or not row[4]:
+        raise Incomplete("OPENING_MARKS_UNPROVEN")
+    try:
+        capture, _ = rc1_daily.verify_day(db, root, account.session, expected=row[4])
+        verified = rc1_rehearsal._opening_quotes(plan["action_tickers"], capture)
+    except (*_BAD_EVIDENCE, OSError, EOFError):
+        raise Incomplete("OPENING_MARKS_UNPROVEN") from None
+    if _PRICES.validate_python(row[3]) != verified:
+        raise Incomplete("OPENING_MARKS_MISMATCH")
+    return {tickers[sid]: price for sid, price in verified.items()}, "rehearsal"
 
 
 def _opening(db, planning, paper, day, close, identities, scope):

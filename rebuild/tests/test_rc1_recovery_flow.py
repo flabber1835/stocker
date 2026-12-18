@@ -8,10 +8,11 @@ from urllib.request import OpenerDirector
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 import pytest
 
 from stocker_batch import execution, paper_coordination as coord, paper_orders, postgres
-from stocker_batch import rc1_approval, rc1_daily, rc1_paper_check, rc1_paper_inputs, rc1_project
+from stocker_batch import rc1_alignment, rc1_approval, rc1_daily, rc1_paper_check, rc1_paper_inputs, rc1_project
 from stocker_batch import rc1_resolution, rc1_supervised, rc1_targets
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import closing_calendar
@@ -144,7 +145,18 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
         assert coord.find_session_approval(db, client.account_id, r.day) is None
         selected = rc1_approval.load(db, client.account_id, opening, key)
         assert rc1_resolution.closing(db, selected, key) == (ledger.cash, ledger.held)
-    from stocker_batch import rc1_alignment
+    monkeypatch.setenv("STOCKER_RC1_DIRECTORY", str(r.root))
+
+    def first_open():
+        return rc1_alignment.report(journal, r.dsn, prior, prior)["sessions"][0]
+
+    assert first_open()["status"] == "aligned"
+    original, = r.db.execute("SELECT quotes FROM stocker_rebuild.rc1_rehearsal WHERE session=%s", (prior,)).fetchone()
+    r.db.execute("""UPDATE stocker_rebuild.rc1_rehearsal
+                    SET quotes = jsonb_set(quotes, '{BIL}', '"401"') WHERE session=%s""", (prior,))
+    assert first_open()["reason"] == "OPENING_MARKS_MISMATCH"
+    r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET quotes=%s WHERE session=%s", (Jsonb(original), prior))
+    assert first_open()["status"] == "aligned"
     item, = rc1_alignment.report(journal, r.dsn, opening, opening)["sessions"]
     assert item["status"] == "aligned" and item["recover_from"] == str(prior)
     assert item["basis"] == "restarted" and item["wealth_gap_usd"] is None

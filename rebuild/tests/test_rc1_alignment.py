@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal as D
 import json
+from types import SimpleNamespace
 from uuid import UUID
 
 import psycopg
@@ -94,6 +95,19 @@ def test_complete_resize_uses_frozen_approval_marks_and_rejects_an_extra_identit
         rc1_alignment._prices(None, account, plan | {"action_tickers": {"asset": "Z"}}, {}, None)
 
 
+def captured_prices(monkeypatch, db):
+    from stocker_batch import rc1_daily
+
+    def verify(connection, root, day, *, expected):
+        assert day == OPEN and expected == bytes(32) and connection.read_only
+        quote = SimpleNamespace(raw_open=D("100"), bars=[SimpleNamespace(volume=100)])
+        return SimpleNamespace(equities={"A": quote, "BIL": quote}), None
+
+    monkeypatch.setenv("STOCKER_RC1_DIRECTORY", "/private/captures")
+    monkeypatch.setattr(rc1_daily, "verify_day", verify)
+    db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET input_digest=%s", (bytes(32),))
+
+
 def test_verified_opening_missing_date_unknown_and_damaged_evidence(
         monkeypatch, journal, disposable_database, disposable_databases):
     client, digest = setup(monkeypatch, journal)
@@ -125,6 +139,8 @@ def test_verified_opening_missing_date_unknown_and_damaged_evidence(
         db.execute("""INSERT INTO stocker_rebuild.rc1_rehearsal
                        (session, account, review, request_id, plan_digest, quotes) VALUES (%s,%s,%s,%s,%s,%s)""",
                    (OPEN, shadow, b"review", "a" * 64, "b" * 64, Jsonb({"asset": "100", "BIL": "100"})))
+        assert snapshot()["reason"] == "OPENING_MARKS_UNPROVEN"
+        captured_prices(monkeypatch, db)
         item = snapshot()
         assert item == snapshot() and item["status"] == "aligned"
         assert item["controller_percent"] == "55" and item["stocks"]["percent"]["achieved"] == "44"
@@ -138,6 +154,12 @@ def test_verified_opening_missing_date_unknown_and_damaged_evidence(
         assert restarted["sessions_to_alignment"] is None
         page, ok = rc1_operations.render(disposable_database, OPEN, alignment_from=OPEN, planning_dsn=source)
         assert ok and "Opening alignment" in page and "44.000%" in page and str(client.account_id) not in page
+        for key in ("asset", "BIL"):
+            db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET quotes=%s",
+                       (Jsonb({"asset": "100", "BIL": "100"} | {key: "110"}),))
+            assert snapshot()["reason"] == "OPENING_MARKS_MISMATCH"
+        db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET quotes=%s", (Jsonb({"asset": "100", "BIL": "100"}),))
+        assert snapshot()["status"] == "aligned"
         db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET plan_digest='different'")
         assert snapshot()["reason"] == "OPENING_MARKS_MISMATCH"
         db.execute("UPDATE stocker_rebuild.rc1_publication SET plan_digest='different'")
@@ -167,6 +189,7 @@ def test_reviewed_sale_and_unattempted_bill_remain_visible(
         db.execute("""INSERT INTO stocker_rebuild.rc1_rehearsal
                        (session, account, review, request_id, plan_digest, quotes) VALUES (%s,%s,%s,%s,%s,%s)""",
                    (OPEN, shadow, b"review", "a" * 64, "b" * 64, Jsonb({"asset": "100", "BIL": "100"})))
+        captured_prices(monkeypatch, db)
     item, = rc1_alignment.report(disposable_database, source, OPEN, OPEN)["sessions"]
     assert item["unattempted"] == ["BIL"] and item["gap_sessions"] == 1
     bill, cash = item["positions"][-2:]
