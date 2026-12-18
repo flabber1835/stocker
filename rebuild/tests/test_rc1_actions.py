@@ -40,6 +40,8 @@ def test_full_market_pages_supply_held_actions_and_persist_exact_rates(tmp_path)
     [response(dict(CASH, symbol=None))],
     [dict(corporate_actions={})],
     [dict(corporate_actions={}, next_page_token=None, error="service busy")],
+    [dict(response(), errors=["partial"])],
+    [response(CASH, token="a"), dict(response(), errors=["failed"])],
     [response(token="a")],
 ])
 def test_partial_or_unidentified_events_never_publish(tmp_path, pages):

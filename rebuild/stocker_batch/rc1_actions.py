@@ -11,7 +11,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from .alpaca_data import DATA_ORIGIN, MarketData, action_window
+from .alpaca_data import DATA_ORIGIN, MarketData, _valid_page, action_window
 from .alpaca_paper import parse_nonzero_uuid
 from .paper_price_refresh import publish_bytes
 from .planning import PlanningRefused, session_input
@@ -53,8 +53,7 @@ def _download(source, first, last):
     groups, tokens = defaultdict(list), set()
     while True:
         page = source._get_json(DATA_ORIGIN, PATH, params)
-        if (not isinstance(page, dict) or "error" in page or "next_page_token" not in page
-                or not isinstance(page.get("corporate_actions"), dict)):
+        if not _valid_page(page) or not isinstance(page.get("corporate_actions"), dict):
             raise _invalid()
         for kind, rows in page["corporate_actions"].items():
             if not isinstance(rows, list):
