@@ -69,6 +69,9 @@ def initialize(connection) -> None:
             WHERE result->>'status' = 'unknown'
     """)
     connection.execute(f"""
+        CREATE INDEX IF NOT EXISTS open_intents_session ON {INTENTS} ((result->>'target_session'))
+    """)
+    connection.execute(f"""
         CREATE TABLE IF NOT EXISTS {PREFLIGHT} (
             target_session date NOT NULL,
             plan_request_id text REFERENCES {PLANS} (request_id),

@@ -77,7 +77,12 @@ attempts without verification. Resuming one approval excludes only that
 approval from the returned dates.
 
 During ordinary journal initialization add nonunique indexes for preflight
-receipts by plan request ID and submission claims by approval ID. Both
+receipts by plan request ID, submission claims by approval ID and order
+results by target session across all statuses. Each historical terminal
+review must still see any receipt naming its date under a different plan.
+Index both sides of that lookup so a series of reviews does not scan
+the entire order table once per date. Retain the narrower unresolved
+order index for recovery. All
 lookups still work on existing journals without those indexes. Keep the
 same locks, stored data, backup format and authorization. A pending scan
 performs no schema changes and grants no migration or submission authority.

@@ -128,16 +128,21 @@ def _match(leg, receipt, rows, holdings):
     return apply_receipt(leg, receipt, holdings)
 
 
+def _session_intents(db, key, day):
+    """Include conflicts that match only the plan or only the date."""
+    return db.execute(f"""
+        SELECT client_order_id, security_id, kind, result, plan_request_id, shares, notional FROM {execution.INTENTS}
+        WHERE plan_request_id = %s OR result->>'target_session' = %s
+    """, (key, str(day))).fetchall()
+
+
 def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False, unsent=None, terminal=None):
     day, account = observed.session, observed.account
     legs = rc1_preview.verified_legs(coordinator, account, day, selected, approval_id)
     _require(legs is not None)
     key = selected.saved["request_id"]
     _require(db.execute(f"SELECT account_id FROM {execution.PAPER_ACCOUNT}").fetchall() == [(account,)])
-    intents = db.execute(f"""
-        SELECT client_order_id, security_id, kind, result, plan_request_id, shares, notional FROM {execution.INTENTS}
-        WHERE plan_request_id = %s OR result->>'target_session' = %s
-    """, (key, str(day))).fetchall()
+    intents = _session_intents(db, key, day)
     legs = rc1_funding.funded_legs(selected, legs, {row[1]: row[3] for row in intents})
     if terminal is not None:
         sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
