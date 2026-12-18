@@ -116,7 +116,9 @@ def test_separate_staging_private_journal_and_revocation(tmp_path, monkeypatch):
 
         def guarded(db, client, planning, mandate, authorize, build):
             assert planning == shadow["STOCKER_PLANNING_DSN"] and client.account_id == ACCOUNT
-            assert set(os.environ) == shadow_host.BINDINGS and build is host.rc1_paper_inputs.build
+            assert set(os.environ) == shadow_host.BINDINGS | {"STOCKER_RC1_DIRECTORY"}
+            assert os.environ["STOCKER_RC1_DIRECTORY"] == str(state / "captures")
+            assert build is host.rc1_paper_inputs.build
             assert authorize(db) == mandate
             with db.transaction(force_rollback=True):
                 db.execute("REVOKE UPDATE ON stocker_rebuild.paper_plan_approvals FROM rc1_paper")

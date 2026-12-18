@@ -5,7 +5,7 @@ from decimal import Decimal
 import json
 from uuid import UUID
 
-from . import rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_history
+from . import rc1_admission, rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_history
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
 from .ranking import Name
@@ -27,7 +27,7 @@ def _invalid():
     return PlanningRefused("RC1_ACCOUNT_TARGETS_UNRESOLVED", "Confirm account scope and prior positions")
 
 
-def _size(plan, account, *, identities=None):
+def _size(plan, account, *, identities=None, carry=None):
     identities = {} if identities is None else identities
     book = Book.model_validate(plan["shadow_book"])
     target = Decimal(plan["target_core_exposure"])
@@ -46,9 +46,17 @@ def _size(plan, account, *, identities=None):
     if "formation" in plan:
         if balances or account.prior_equity != account.cash or account.cash != Decimal(plan["formation"]["cash"]):
             raise _invalid()
-    elif (balances.keys() - {BILL} != held or (prior == 1 and BILL in balances)
+    elif (balances.keys() - {BILL} - held or (prior == 1 and BILL in balances)
           or (prior < 1 and BILL not in balances)):
         raise _invalid()
+    elif missing := held - balances.keys():
+        if carry is None or missing - symbols.keys():
+            raise _invalid()
+        # Only a proposal awaiting a separate journal check can contain an omission.
+        carry.update({symbols[s]: str(account.assets[symbols[s]]) for s in missing})
+        if plan["resize_snapshot"] is None:
+            book = book.model_copy(update={"holdings": tuple(
+                h for h in book.holdings if h.security_id not in missing)})
     if plan["resize_snapshot"] is not None:
         marks = {}
         if target:
@@ -76,7 +84,7 @@ def _size(plan, account, *, identities=None):
     return legs
 
 
-def _identities(db, day, capture, plan, *, require_panel):
+def _identities(db, day, capture, plan, *, require_panel, instruments=None):
     if "formation" in plan and not require_panel:
         return {}
     from . import rc1_collect
@@ -84,11 +92,8 @@ def _identities(db, day, capture, plan, *, require_panel):
     row = rc1_collect.latest(db)
     if not row or row[0] != day or row[3] != capture:
         raise _invalid()
-    if "formation" in plan:
-        rc1_collect.verify_capture(row)
-        return {}
     catalog, state = rc1_collect.restore(db, row)
-    if catalog is None:
+    if catalog is None and "formation" not in plan:
         raise _invalid()
     result = {}
     symbols = plan["action_tickers"]
@@ -96,12 +101,17 @@ def _identities(db, day, capture, plan, *, require_panel):
         sid = str(series.permanent_id or key)
         if sid not in symbols:
             continue
-        item = catalog.entries.get(key)
-        if (sid in result or not item or item.decision.status != "eligible" or item.asset != series.asset
+        item = catalog.entries.get(key) if catalog is not None else None
+        if (sid in result or catalog is not None and (
+                not item or item.decision.status != "eligible" or item.asset != series.asset)
                 or key != series.asset.asset_id or series.valid_through != day or series.asset.ticker != symbols[sid]
-                or str(key) != sid and UUID(sid) in catalog.entries):
+                or str(key) != sid and (catalog is None or UUID(sid) in catalog.entries)):
             raise _invalid()
         result[sid] = str(key)
+        if instruments is not None:
+            decision = item.decision if item else state.formation_types.get(key)
+            since = max(series.valid_from, item.since or day) if item else day
+            instruments[symbols[sid]] = series.asset, decision, since
     if result.keys() != symbols.keys():
         raise _invalid()
     return result
@@ -120,10 +130,17 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
     plan = v3_cycle.approved(db, account.session, *row[:2])
     if plan["close_session"] != str(day) or not plan.get("measurement_state"):
         raise _invalid()
-    identities = _identities(db, day, row[2], plan, require_panel=require_panel)
-    legs = _size(plan, account, identities=identities)
+    instruments, missing = {}, {}
+    identities = _identities(db, day, row[2], plan, require_panel=require_panel,
+                             **({"instruments": instruments} if require_panel else {}))
+    legs = _size(plan, account, identities=identities, carry=missing if require_panel else None)
     proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
                     exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs)
+    if require_panel:
+        continuing = {plan["action_tickers"][h["security_id"]] for h in plan["shadow_book"]["holdings"]
+                      if not h.get("exit_reason") and Decimal(plan["target_core_exposure"])}
+        rc1_admission.admit(proposal, instruments, missing, continuing)
+        legs = proposal["legs"]
     if any("shares" in leg for leg in legs) and any("notional" in leg for leg in legs):
         proposal["funding"] = rc1_funding.POLICY
     return proposal, row[2]

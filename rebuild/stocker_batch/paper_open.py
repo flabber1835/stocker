@@ -17,6 +17,7 @@ from .paper_orders import past_deadline, run_paper_session, valid_paper_symbol
 from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_order_key
 from .planning import ALPACA_CLOSE_SOURCE, CloseInput, decimal_text
 from .postgres import TABLE as PLANS, alpaca_capture_id, captured_plan_matches
+from .v3_allocation import BILL
 
 PAPER_PLAN_VERSION = "held-close-v2"
 
@@ -269,8 +270,12 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             continue
         key = planned_order_key(client.account_id, session, f"buy:{symbol}" if count > 1 else None)
         intent = {**day, "security_id": symbol, "notional": decimal_text(notional), "client_order_id": exit_order_id(key)}
+        proposal = None
         if selected.rc1:
             intent.update(starting_shares=details[symbol]["starting_shares"], asset_id=details[symbol]["asset_id"])
+            if (selected.saved["status"] == "rc1_supervised" and symbol != BILL
+                    and Decimal(intent["starting_shares"]) == 0):
+                proposal = selected.saved["proposal"]
         expected = None
         if funded:
             leg = details[symbol]
@@ -279,8 +284,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         with guard():
             outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                           submission_deadline=submission_deadline, cash_limit=cash_limit,
-                                          expected_cash=expected,
-                                          new_position=symbol == selected.admission_candidate)
+                                          expected_cash=expected, proposal=proposal,
+                                          new_position=proposal is not None or symbol == selected.admission_candidate)
         if count == 1 or recovery_symbol is not None:
             return outcome
         results.append(outcome)

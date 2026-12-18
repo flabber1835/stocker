@@ -18,6 +18,7 @@ from test_rc1_handoff import Broker
 from test_rc1_paper_state import planning
 from test_rc1_receipt_history import installation
 from test_rc1_supervised import setup
+from test_rc1_admission import common_catalog, reference
 
 
 @pytest.fixture
@@ -103,7 +104,7 @@ def test_manual_verification_and_disputes_are_permanent(capture, journal, monkey
         rc1_retention.verify_history(*reviewed, path, snapshot.model_copy(update=dict(paper_account=str(uuid4()))))
 
 
-def test_daily_backup_protects_interrupted_paper_history(installation, monkeypatch):
+def test_daily_backup_protects_interrupted_paper_history(common_catalog, installation, monkeypatch):
     pg, state, r = installation
     dsn = shadow_host.settings(state / "paper.env")["STOCKER_PAPER_DSN"]
     empty = local.backup(pg, state, REV, r.day)
@@ -113,9 +114,10 @@ def test_daily_backup_protects_interrupted_paper_history(installation, monkeypat
     account = rc1_targets.Account(account=client.account_id, session=str(OPEN), cash="125000", prior_equity="125000",
                                   assets=assets, balances={}, quotes=dict.fromkeys(assets, "100"))
     monkeypatch.setattr(rc1_paper_check, "_observe", Mock())
+    reference(monkeypatch, assets, r.now())
     with psycopg.connect(dsn, autocommit=True) as db:
-        preview = rc1_preview.preview(r.db, CLOSE, account, bind_account=False)
-        key = rc1_approval.approve(db, client, r.dsn, CLOSE, account, preview.saved["request_id"])["approval_id"]
+        preview, _ = rc1_preview._current(r.db, CLOSE, account)
+        key = rc1_approval.approve(db, client, r.dsn, CLOSE, account, preview["request_id"])["approval_id"]
         selected = rc1_approval.load(db, client.account_id, OPEN, key)
         with pytest.raises(SystemExit):
             paper_open.execute_approved(db, client, db, OPEN, selected, key, planning_dsn=r.dsn)

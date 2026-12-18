@@ -9,7 +9,7 @@ from hashlib import sha256
 from pydantic import ValidationError
 
 from . import disputes
-from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked
+from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked, parse_nonzero_uuid
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
@@ -45,10 +45,13 @@ def filled_buy_matches(notional: Decimal, shares: Decimal, price: Decimal) -> bo
 
 def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal,
                     *, new_position: bool = False, starting: str | None = None,
-                    asset_id: str | None = None) -> float:
+                    asset_id: str | None = None, proposal: dict | None = None) -> float:
     require_trading_enabled(account)
     if account.cash < notional:
         raise PaperReadBlocked("INSUFFICIENT_CASH")
+    if proposal is not None and (not parse_nonzero_uuid(asset_id)
+                                 or proposal["account"]["assets"].get(symbol) != asset_id):
+        raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
     deadline = check_market_and_asset(client, session, symbol, asset_id)
     positions = client.positions()
     if any(position.side == "short" or position.shares < 0 for position in positions):
@@ -62,6 +65,10 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
         raise PaperReadBlocked("PAPER_ADMISSION_POSITION_EXISTS")
     if client.open_orders():
         raise PaperReadBlocked("PAPER_OPEN_ORDERS_EXIST")
+    if proposal is not None:
+        from .rc1_admission import check_positions
+
+        check_positions(proposal, symbol, positions)
     return deadline
 
 
@@ -118,7 +125,7 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
                         *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
-                        expected_cash: Decimal | None = None,
+                        expected_cash: Decimal | None = None, proposal: dict | None = None,
                         new_position: bool = False) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
@@ -151,7 +158,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         if previous is not None:
             return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "broker_order_id": str(previous.id)}
         deadline = check_new_order(client, account, session, symbol, notional, new_position=new_position,
-                                   starting=intent.get("starting_shares"), asset_id=intent.get("asset_id"))
+                                   starting=intent.get("starting_shares"), asset_id=intent.get("asset_id"),
+                                   proposal=proposal)
         if isinstance(client, GuardedClient):
             client.opening_budget.require_available()
     except (PaperReadBlocked, ValidationError) as error:
