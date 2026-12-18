@@ -1,0 +1,87 @@
+"""Consecutive historical strategy decisions over a verified panel. No account input."""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from decimal import Decimal
+
+from pydantic import TypeAdapter
+
+from . import rc1_event_history, rc1_formation_inputs as inputs, rc1_formation_leaders as leaders
+from . import rc1_signals, sentinel_replay, v3_warmup, wealth_v3
+from .planning import closing_calendar
+
+
+@dataclass(frozen=True)
+class Close:
+    index: int
+    prior: wealth_v3.Book
+    market: wealth_v3.Market
+    current: wealth_v3.Day
+    measurements: rc1_signals.Start | rc1_signals.Window
+    state: rc1_signals.State
+    peak: Decimal
+    observation: sentinel_replay.Observation
+    decision: sentinel_replay.Decision
+    continued: list[dict]
+
+
+def _validate(panel, cash):
+    days = panel.days
+    if len(days) < 300 or not isinstance(cash, Decimal) or not cash.is_finite() or cash <= 0:
+        raise inputs.invalid()
+    calendar = closing_calendar(days[-1])
+    if (tuple(calendar.sessions_in_range(days[0], days[-1]).date) != days
+            or set(panel.spy) != set(days)):
+        raise inputs.invalid()
+    symbols = set()
+    for key, stock in panel.stocks.items():
+        if (not stock.asset.asset_id.int or str(stock.asset.asset_id) != key or stock.asset.ticker in symbols
+                or len(stock.bars) != len(days)
+                or any(bar and bar.session != day for day, bar in zip(days, stock.bars))):
+            raise inputs.invalid()
+        symbols.add(stock.asset.ticker)
+    if any(day not in panel.spy or key not in panel.stocks for day, key in panel.events):
+        raise inputs.invalid()
+    return calendar
+
+
+def sessions(panel, cash: Decimal, *, plan=None, histories=None, restart=False) -> Iterator[Close]:
+    """Drain to completion. Optional study evidence has already been verified for this panel."""
+    calendar = _validate(panel, cash)
+
+    def market(panel, end, rows, book, state):
+        return rc1_event_history.market(panel, end, rows, book, state, plan, histories=histories)
+
+    yield from _walk(panel, cash, calendar, market, restart=restart)
+
+
+def _walk(panel, cash, calendar, market_reader, *, restart=False):
+    """Only the verifier of existing formation reports supplies the previous market reader."""
+    codec = TypeAdapter(sentinel_replay.Checkpoint) if restart else None
+    peak = cash
+    state = checkpoint = None
+    for end in range(299, len(panel.days)):
+        session = panel.days[end]
+        rows = panel.histories(end)
+        continued = []
+        if end == 299:
+            spy = {d: panel.spy[d] for d in panel.days[:300]}
+            seed, _ = v3_warmup.warmup(session, spy, rows, cash, native=True)
+            prior, market, measurements = seed.prior, seed.market, seed.signals
+        else:
+            if restart:
+                restored = (wealth_v3.Book.model_validate_json(prior.model_dump_json()),
+                            rc1_signals.State.model_validate_json(state.model_dump_json()),
+                            codec.validate_json(codec.dump_json(checkpoint)), Decimal(str(peak)))
+                if restored != (prior, state, checkpoint, peak):
+                    raise inputs.invalid()
+                prior, state, checkpoint, peak = restored
+            market, measurements = market_reader(panel, end, rows, prior, state)
+            measurements, continued = leaders.complete(panel, end, state, measurements, prior)
+        current = wealth_v3.advance(prior, market)
+        signals, state = rc1_signals.measure(current, market, measurements, state)
+        peak = max(peak, current.nav)
+        observation = sentinel_replay.Observation.from_marks(signals, float(current.nav), float(peak))
+        decision = sentinel_replay.advance(calendar, checkpoint, observation)
+        yield Close(end, prior, market, current, measurements, state, peak, observation, decision, continued)
+        checkpoint, prior = decision.checkpoint, current.book
