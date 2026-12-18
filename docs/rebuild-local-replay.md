@@ -50,6 +50,9 @@ authority.
    predecessors before publication.
 4. With explicit application, advance one close at a time through the existing
    simulated opening, panel and projection. Use only the saved observations.
+    A missing review can be completed from the original independent
+    [dated observation](rebuild-deferred-review.md) once the exact preceding
+    publication has been verified. Preserve the later decision time.
    A leader exchange requiring a fresh provider lookup blocks replay.
    The ordinary evening may confirm a same-day exchange through its existing
    reader even when it reuses sealed market batches. Never

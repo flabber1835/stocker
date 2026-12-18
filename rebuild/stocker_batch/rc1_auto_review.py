@@ -1,6 +1,6 @@
-"""Same-day review of a sealed RC1 collection. No execution or settlement."""
+"""Review sealed RC1 observations, with provider access only on the session date."""
 
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 from fractions import Fraction
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ from uuid import UUID
 
 from . import figi, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_evidence
 from . import rc1_dividend_approvals
-from . import rc1_event_parser
+from . import rc1_event_parser, rc1_review_evidence as observations
 from .wealth_v3 import Book
 from . import rc1_formation_dividends as dividends
 from . import rc1_pending_prices, rc1_rehearsal, rc1_restart, sentinel_checkpoints, v3_cycle, v3_feed
@@ -24,7 +24,7 @@ def _required():
 
 def _cash(source, symbols, first, last):
     # MarketData.get refuses incomplete pages. A partial response is never a quiet day.
-    params = dict(symbols=",".join(sorted(symbols)), start=str(first), end=str(last), data_quality="all", limit=1000)
+    params = observations.query(symbols, first, last)
     groups = source.get(rc1_actions.PATH, params).get("corporate_actions")
     if not isinstance(groups, dict) or not all(isinstance(rows, list) for rows in groups.values()):
         raise _required()
@@ -194,7 +194,7 @@ def _prices(source, listings, ordinary, before, after, *, pending=None):
     return digest if pending is None else (digest, tuple(notices), pending_prices)
 
 
-def _inputs(db, root, previous, day, now):
+def _inputs(db, root, previous, day, now, saved=None):
     prior, settlement = rc1_restart._review(root, previous)
     pin = rc1_rehearsal.review_pin(root, prior, settlement)
     row = db.execute("""
@@ -218,9 +218,11 @@ def _inputs(db, root, previous, day, now):
         raise _required()
     held_bill = bool(db.execute("SELECT 1 FROM stocker_sim.positions WHERE security_id=%s AND shares>0",
                                 (BILL,)).fetchone())
-    before = rc1_daily.verify_day(db, root, previous, expected=row[2])
+    before, prior_seal = rc1_daily.verified_receipt(db, root, previous, expected=row[2], now=now if saved else None)
     rc1_rehearsal.reviewed_actions(before[1], previous, prior, settlement)
     after, seal = rc1_daily.verified_receipt(db, root, day, now=now)
+    if saved and (row[5] != saved.account or saved.previous_receipt != prior_seal.hex() or saved.receipt != seal.hex()):
+        raise _required()
     catalogs = tuple(rc1_collect.inventory(db, d)[0] for d in (previous, day))
     return (plan, held_bill, *catalogs, prior.listings), before, after, row[1], seal
 
@@ -230,6 +232,36 @@ def _existing(db, root, day):
     if rc1_daily.automatic_digest(review.reference) is not None:
         rc1_daily.reviewed_day(db, root, day, review)
     return "existing"
+
+
+def _retain(db, root, account, last, previous, day, start, clock, source_factory):
+    """The old listing set scopes observation only. No plan is inferred."""
+    if os.path.lexists(observations.path(root, day)):
+        record, _ = observations.read(root, day)
+        if record.account != account or record.observed > start:
+            raise _required()
+        return
+    with db.transaction():
+        db.execute("SET TRANSACTION READ ONLY")
+        sentinel_checkpoints.lock_offline(db)
+        review, settlement = rc1_restart._review(root, last)
+        row = db.execute("""
+            SELECT r.review FROM stocker_rebuild.rc1_publication p
+            JOIN stocker_rebuild.rc1_rehearsal r USING (session, account)
+            WHERE p.session=%s AND p.account=%s
+              AND NOT EXISTS (SELECT 1 FROM stocker_rebuild.rc1_rehearsal WHERE session >= %s)
+        """, (last, account, day)).fetchone()
+        if row != (rc1_rehearsal.review_pin(root, review, settlement),):
+            raise _required()
+        _, prior_seal = rc1_daily.verified_receipt(db, root, previous, now=start)
+        _, seal = rc1_daily.verified_receipt(db, root, day, now=start)
+        before, today = (rc1_collect.inventory(db, d)[0] for d in (previous, day))
+        listings = {}
+        for sid, item in review.listings.items():
+            _approval(sid, item.asset_id, item.ticker, before, today)
+            listings[sid] = item.model_copy(update={"session": day})
+    observations.collect(root, day, account, listings, today, prior_seal, seal, source_factory(),
+                         start=start, clock=clock)
 
 
 def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=MarketData):
@@ -247,13 +279,35 @@ def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=M
     previous = calendar.previous_session(day).date()
     last, _, _ = rc1_restart._verified(db, account, previous, calendar)
     if last != previous:
+        _retain(db, root, account, last, previous, day, now, clock, source_factory)
+        raise PlanningRefused("RC1_REVIEW_EVIDENCE_SAVED", "Advance the preceding close before review")
+    if os.path.lexists(observations.path(root, day)):
+        return finish_saved(db, root, day, account, now, clock=clock)
+    return _decide(db, root, day, now, clock, source_factory)
+
+
+def finish_saved(db, root, day, account, now, *, clock):
+    """Called only after the preceding publication has been verified. No online fallback."""
+    saved, digest = observations.read(root, day)
+    if saved.account != account or saved.observed > now:
         raise _required()
+    return _decide(db, root, day, now, clock, None, saved=saved, evidence=digest)
+
+
+def _decide(db, root, day, now, clock, source_factory, *, saved=None, evidence=None):
+    path = root / "reviews" / f"{day}.json"
+    if path.resolve() != path:
+        raise _required()
+    previous = closing_calendar(day).previous_session(day).date()
+    cutoff = saved.observed if saved else now
     with db.transaction():
         db.execute("SET TRANSACTION READ ONLY")
         sentinel_checkpoints.lock_offline(db)
-        scope, before, after, digest, seal = _inputs(db, root, previous, day, now)
-    source = source_factory()
+        scope, before, after, digest, seal = _inputs(db, root, previous, day, cutoff, saved)
+    source = saved if saved else source_factory()
     listings = _listings(source, *scope)
+    if saved and saved.listings != listings:
+        raise _required()
     pending = _pending(day, listings, scope[3], after[1])
     ordinary = _actions(source, day, listings, before[1], after[1], pending=pending)
     prices, notices, pending_prices = _prices(source, listings, ordinary, before[0], after[0], pending=pending)
@@ -262,17 +316,27 @@ def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=M
     with db.transaction():
         db.execute("SET TRANSACTION READ ONLY")
         sentinel_checkpoints.lock_offline(db)
-        if _inputs(db, root, previous, day, now) != (scope, before, after, digest, seal):
+        if _inputs(db, root, previous, day, cutoff, saved) != (scope, before, after, digest, seal):
             raise _required()
         stamp = clock()
-        rc1_daily._ready(day, stamp)
         if stamp < now:
             raise _required()
-        rights = Book.model_validate(scope[0]["shadow_book"]).pending
-        releases, witnesses = rc1_dividend_approvals.releases(root, day, rights, int(stamp.timestamp()))
+        deferred = None
+        if saved:
+            if (observations.read(root, day)[1] != evidence
+                    or os.path.lexists(root / "dividend-evidence" / f"{day}.json")):
+                raise _required()
+            deferred = v3_feed.DeferredReview(evidence_sha256=evidence, decided_at=stamp.astimezone(timezone.utc))
+            stamp = saved.observed
+            releases, witnesses = (), {}
+        else:
+            rc1_daily._ready(day, stamp)
+            rights = Book.model_validate(scope[0]["shadow_book"]).pending
+            releases, witnesses = rc1_dividend_approvals.releases(root, day, rights, int(stamp.timestamp()))
         review = v3_feed.DistributionReview(reference="pending", session=str(day),
                                             listings=listings, ordinary=ordinary, unresolved=(), pending=notices,
-                                            releases=releases, witnesses=witnesses, pending_prices=pending_prices)
+                                            releases=releases, witnesses=witnesses, pending_prices=pending_prices,
+                                            deferred=deferred)
         reference = rc1_daily.review_reference(review, int(stamp.timestamp()), seal, bytes.fromhex(proof)[:8])
         review = review.model_copy(update={"reference": reference})
         v3_feed.reviewed(after[1], day, review)

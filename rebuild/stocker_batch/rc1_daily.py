@@ -126,6 +126,8 @@ def review_reference(review, seconds, receipt_digest, fingerprint):
 def check_automatic(review, settlement):
     ref = review.reference
     seal = automatic_digest(ref)
+    if review.deferred and (seal is None or review.releases):
+        raise _invalid()
     if seal is not None:
         _, seconds, payload = ref.split(":")
         fingerprint = urlsafe_b64decode(payload)[32:40]
@@ -142,13 +144,20 @@ def automatic_digest(reference):
     return urlsafe_b64decode(reference.rsplit(":", 1)[1])[:32]
 
 
-def pinned_receipt(db, day):
+def pinned_receipt(db, day, *, root=None):
     row = db.execute("""
-        SELECT a.evidence->'distributions'->>'reference'
+        SELECT a.evidence->'distributions'->>'reference',
+               a.evidence->'distributions'->'deferred'->>'evidence_sha256', r.account
         FROM stocker_rebuild.rc1_rehearsal r JOIN stocker_sim.opening_actions a
           ON (a.plan_request_id, a.session) = (r.request_id, r.session)
         WHERE r.session=%s
     """, (day,)).fetchone()
+    if row and row[1] is not None and root is not None:
+        from . import rc1_review_evidence
+
+        observed, digest = rc1_review_evidence.read(root, day)
+        if digest != row[1] or observed.account != row[2]:
+            raise _invalid()
     return automatic_digest(row[0]) if row else None
 
 
@@ -163,11 +172,30 @@ def reviewed_day(db, root, day, review):
     if seal is None:
         return verify_day(db, root, day)
     cutoff = None
-    if review.pending or review.releases:
+    if review.pending or review.releases or review.deferred:
         stamp = datetime.fromtimestamp(int(review.reference.split(":")[1]), timezone.utc)
         _ready(day, stamp)
         # The automatic reference retains whole seconds only.
         cutoff = stamp.replace(microsecond=999999)
+    if review.deferred:
+        from . import rc1_review_evidence
+
+        saved, proof = rc1_review_evidence.read(root, day)
+        previous = closing_calendar(day).previous_session(day).date()
+        owner = db.execute("SELECT account FROM stocker_rebuild.rc1_publication WHERE session=%s",
+                           (previous,)).fetchone()
+        if (owner != (saved.account,) or proof != review.deferred.evidence_sha256 or saved.receipt != seal.hex()
+                or saved.listings != review.listings or saved.observed.replace(microsecond=0) != stamp
+                or saved.observed > review.deferred.decided_at):
+            raise _invalid()
+        # A published review can precede opening preparation. A manual predecessor
+        # pins market inputs in the journal, but not the original receipt bytes.
+        if not db.execute("SELECT 1 FROM stocker_rebuild.rc1_rehearsal WHERE session=%s", (day,)).fetchone():
+            _, prior = verified_receipt(db, root, previous, expected=publication_pins(db).get(previous),
+                                        now=saved.observed)
+            if prior.hex() != saved.previous_receipt:
+                raise _invalid()
+        cutoff = saved.observed
     frozen, digest = verified_receipt(db, root, day, now=cutoff)
     if digest != seal:
         raise _invalid()
@@ -214,7 +242,7 @@ def verified_receipt(db, root, day, *, expected=None, now=None):
 
 def _verify_receipt(db, root, day, data, expected, *, now=None):
     receipt = Receipt.model_validate_json(data)
-    seal = pinned_receipt(db, day) if expected is not None else None
+    seal = pinned_receipt(db, day, root=root) if expected is not None else None
     symbols, fingerprint = _inventory(db, day)
     if (data != receipt.encode() or receipt.session != day or receipt.catalog_sha256 != fingerprint
             or expected is not None and receipt.input_sha256 != expected.hex()

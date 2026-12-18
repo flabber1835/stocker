@@ -22,7 +22,10 @@ def _bar(value):
 
 @pytest.fixture
 def ready(sealed):
-    r = sealed
+    return review_source(sealed, through=sealed.days[-2])
+
+
+def review_source(r, *, through):
     records = {}
     for index, row in enumerate(r.directory.values()):
         row["cusip"] = next(c for i in range(10) if rc1_evidence.valid_cusip(c := f"{index+1:08d}{i}"))
@@ -32,7 +35,7 @@ def ready(sealed):
         (r.root / "reviews" / f"{day}.json").write_text(json.dumps(dict(r.review, listings=listings, session=str(day))))
     r.path = r.root / "reviews" / f"{r.day}.json"
     r.path.unlink()
-    assert recover(r, True, through=r.days[-2])["status"] == "ready"
+    assert recover(r, True, through=through)["status"] == "ready"
     r.source = feed()
 
     def read(origin, path, params):

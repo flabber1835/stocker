@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import AwareDatetime, Field
 
 from .alpaca_data import MarketData, action_window, symbol_batches
 from .alpaca_paper import parse_nonzero_uuid
@@ -54,6 +54,11 @@ def ordinary_terms(evidence):
     return result
 
 
+class DeferredReview(Contract):
+    evidence_sha256: v3_pending.Digest
+    decided_at: AwareDatetime
+
+
 class DistributionReview(Contract):
     reference: Name
     session: Session
@@ -64,12 +69,13 @@ class DistributionReview(Contract):
     releases: tuple[v3_pending.Release, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     witnesses: dict[Name, Witness] = Field(default_factory=dict, exclude_if=lambda items: not items)
     pending_prices: dict[Name, Pair] = Field(default_factory=dict, exclude_if=lambda items: not items)
+    deferred: DeferredReview | None = Field(default=None, exclude_if=lambda item: item is None)
 
     def require_automatic(self):
         if (bool(self.releases) != bool(self.witnesses)
                 or self.pending_prices.keys() != {n.security_id for n in self.pending}):
             raise refuse()
-        if self.pending or self.releases:
+        if self.pending or self.releases or self.deferred:
             from . import rc1_daily
             from .rc1_rehearsal import Settlement
 
