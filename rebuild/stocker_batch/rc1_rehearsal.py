@@ -58,10 +58,8 @@ def _opening_quotes(symbols, prices):
 
 
 def reviewed_actions(actions, day, review, settlement):
-    items = v3_feed.observe(actions, day, review.listings, settlement.reviews,
-                            renames=settlement.renames, split_changes=settlement.split_changes, allow_groups=True)
-    review.compare(day, items)
-    return items
+    return v3_feed.reviewed(actions, day, review, settlement.reviews,
+                            renames=settlement.renames, split_changes=settlement.split_changes)
 
 
 def verify_prepared(db, day, key, digest, plan, review, settlement, prices, observations, *, offline=True):
@@ -182,11 +180,17 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         """, (day,)).fetchone()
         if previous and previous[:4] != (account, pin, *prior):
             raise _invalid()
-        frozen = None
+        frozen = verified = None
         sealed = (offline or rc1_daily.automatic_digest(review.reference) is not None
                   or os.path.lexists(rc1_daily.receipt_path(root, day)))
         if sealed:
-            frozen = rc1_daily.reviewed_day(db, root, day, review)
+            if review.pending or review.releases:
+                verified = v3_posting.VerifiedReview(db, root, day, review)
+                if pin != verified.pin:
+                    raise _invalid()
+                frozen = verified.frozen
+            else:
+                frozen = rc1_daily.reviewed_day(db, root, day, review)
             if previous and previous[4] != rc1_collect.input_digest(*frozen):
                 raise PlanningRefused("RC1_CAPTURE_CHANGED", "Check the original prepared observations")
             catalog, _ = rc1_collect.inventory(db, day)
@@ -231,7 +235,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
                            movements=settlement.movements, split_changes=settlement.split_changes,
                            reviews=settlement.reviews, renames=settlement.renames,
-                           distributions=review, expected_account=account)
+                           distributions=review, expected_account=account, verified=verified)
         prices = frozen[0] if sealed else rc1_prices.capture(root, source, day, symbols, now, initial=False)
         if audit:
             audit.stamp("sip")
@@ -260,6 +264,9 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
 
 def review_pin(root, review, settlement):
     rc1_daily.check_automatic(review, settlement)
+    if review.pending or review.releases:
+        review.require_automatic()
+        return v3_posting.pending_pin(v3_posting.directory_digest(root), review)
     evidence = dict(directory=str(root.resolve()), review=review.model_dump(mode="json"))
     supplied = settlement.model_dump(mode="json", exclude_defaults=True)
     if supplied:
@@ -320,6 +327,7 @@ def read_review(review_path):
     settlement = Settlement.model_validate(fields.pop("settlement", {}))
     review = v3_feed.DistributionReview.model_validate(fields)
     rc1_daily.check_automatic(review, settlement)
+    review.require_automatic()
     return review, settlement
 
 

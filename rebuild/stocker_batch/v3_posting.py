@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal, localcontext
 from fractions import Fraction
+from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -10,12 +11,13 @@ from psycopg.types.json import Jsonb
 from pydantic import Field
 
 from . import postgres, sentinel_checkpoints, v3_cycle, v3_feed, v3_history
-from .planning import Contract, PlanningRefused, Session
+from .planning import Contract, PlanningRefused, Session, decimal_text
 from .ranking import Name
 from .v3_actions import CashDeal, Dividend, Split
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
 from .v3_entries import Amount
+from .v3_pending import Notice, Release
 from .wealth_v3 import Book
 
 
@@ -50,6 +52,44 @@ class Posting(Contract):
 
 def _invalid():
     return PlanningRefused("RC1_ACTION_MISMATCH", "Confirm the prepared actions and posted cash")
+
+
+def directory_digest(root):
+    return sha256(str(root.resolve()).encode()).hexdigest()
+
+
+def pending_pin(directory, review):
+    evidence = dict(directory_digest=directory, review=review.model_dump(mode="json"))
+    return b"pending-v1:" + sha256(postgres.canonical_json(evidence)).digest()
+
+
+class VerifiedReview:
+    """Use the exact sealed capture checked by the scheduled rehearsal."""
+
+    def __init__(self, db, root, session, review):
+        from . import rc1_daily
+
+        review.require_automatic()
+        self.frozen = rc1_daily.reviewed_day(db, root, session, review)
+        self.directory = directory_digest(root)
+        self.pin = pending_pin(self.directory, review)
+
+
+def check_releases(review, book):
+    from . import rc1_dividend_resolution
+
+    review.require_automatic()
+    if review.releases:
+        seconds = int(review.reference.split(":")[1])
+        expected, used = rc1_dividend_resolution.confirmed(book.pending, review.witnesses, review.session, seconds)
+        if expected != review.releases or used != review.witnesses:
+            raise _invalid()
+    rights = {r.notice.digest(): r.notice for r in book.pending}
+    for event in review.releases:
+        notice = rights.pop(event.origin, None)
+        if (not notice or not notice.confirmed_price or event.security_id != notice.security_id
+                or event.ex != notice.ex or event.known >= review.session or event.per_share != notice.total()):
+            raise _invalid()
 
 
 def _credit(connection, account, session, posting, items=()):
@@ -91,6 +131,21 @@ def _saved(connection, key):
     """, (key,)).fetchone()
 
 
+def _tagged_review(connection, session, key):
+    scheduled, published = connection.execute("""
+        SELECT to_regclass('stocker_rebuild.rc1_rehearsal') IS NOT NULL,
+               to_regclass('stocker_rebuild.rc1_publication') IS NOT NULL
+    """).fetchone()
+    if scheduled != published:
+        raise _invalid()
+    if not scheduled:
+        return False
+    return connection.execute("""
+        SELECT 1 FROM stocker_rebuild.rc1_rehearsal
+        WHERE session=%s AND request_id=%s AND octet_length(review)<>32
+    """, (session, key)).fetchone() is not None
+
+
 def require_prepared(connection, key, plan, securities=None):
     saved = _saved(connection, key)
     if not saved or not saved[2] or saved[0].isoformat() != plan["target_session"]:
@@ -104,7 +159,13 @@ def require_prepared(connection, key, plan, securities=None):
             mark = securities.get(sid)
             if not mark or mark.ticker != target["ticker"] or mark.issuer_id != target["issuer_id"]:
                 raise _invalid()
-    return v3_history._ACTIONS.validate_python(saved[1])
+    events = v3_history._ACTIONS.validate_python(saved[1])
+    if ("pending_review" in saved[2] or any(isinstance(event, (Notice, Release)) for event in events)
+            or "measurement_state" in plan and _tagged_review(connection, saved[0], key)):
+        from . import rc1_integrity
+
+        rc1_integrity.verify_current(connection, UUID(plan["action_account"]))
+    return events
 
 
 def _move(connection, item, balance, receipt, account, session):
@@ -192,6 +253,9 @@ def _request(account, digest, listings, postings, *, movements, reviews, renames
     if distributions is not None:
         if distributions.listings != listings:
             raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the distribution scope")
+        if (distributions.pending or distributions.releases) and (
+                postings or movements or reviews or renames or split_changes):
+            raise _invalid()
         request["distributions"] = distributions.model_dump(mode="json", exclude={"listings"})
     return request
 
@@ -207,7 +271,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
             *, movements: tuple[Movement, ...] = (), reviews: tuple[v3_feed.ReviewedDeal, ...] = (),
             renames: tuple[v3_feed.Rename, ...] = (), distributions: v3_feed.DistributionReview | None = None,
             split_changes: tuple[v3_feed.SplitChange, ...] = (),
-            expected_account: UUID | None = None):
+            expected_account: UUID | None = None, verified: VerifiedReview | None = None):
     """Return the exact stock events to include in the next historical close."""
     with postgres.read_committed_transaction(connection):
         sentinel_checkpoints.lock_offline(connection)
@@ -220,13 +284,19 @@ def prepare(connection, market, session: date, key: str, digest: str,
             raise _invalid()
         request = _request(account, digest, listings, postings, movements=movements, reviews=reviews,
                            renames=renames, split_changes=split_changes, distributions=distributions)
+        pending = distributions.pending if distributions else ()
+        releases = distributions.releases if distributions else ()
+        if pending or releases:
+            if (not isinstance(verified, VerifiedReview) or verified.frozen[1] is not market
+                    or verified.pin != pending_pin(verified.directory, distributions)):
+                raise _invalid()
         saved = _saved(connection, key)
         if saved:
             if not _matches(saved[2], request):
                 raise _invalid()
             if saved[0] != session or saved[2].get("events") != saved[1]:
                 raise _invalid()
-            return v3_history._ACTIONS.validate_python(saved[1])
+            return require_prepared(connection, key, plan)
 
         book = Book.model_validate(plan["shadow_book"])
         balances = dict(connection.execute("SELECT security_id, shares FROM stocker_sim.positions WHERE shares>0"))
@@ -273,10 +343,18 @@ def prepare(connection, market, session: date, key: str, digest: str,
                     != plan["action_tickers"][lot.security_id]
                     or lot.security_id == BILL):
                 raise _invalid()
-        items = v3_feed.observe(market, session, listings, reviews, renames=renames,
-                                split_changes=split_changes, allow_groups=distributions is not None)
-        if distributions is not None:
-            distributions.compare(session, items)
+        if distributions is None:
+            items = v3_feed.observe(market, session, listings, reviews, renames=renames, split_changes=split_changes)
+        else:
+            items = v3_feed.reviewed(market, session, distributions, reviews,
+                                     renames=renames, split_changes=split_changes)
+        if pending or releases:
+            check_releases(distributions, book)
+            positions = {n.security_id: decimal_text(balances.get(n.security_id, Decimal(0))) for n in pending}
+            request["pending_review"] = dict(directory=verified.directory, positions=positions)
+            for notice in pending:
+                for source in notice.sources:
+                    _reserve(connection, source.provider_id, key)
         for rename in renames:
             _reserve(connection, rename.provider_id, key)
         successors = {}
@@ -317,7 +395,7 @@ def prepare(connection, market, session: date, key: str, digest: str,
             raise _invalid()
         for posting in postings:
             _credit(connection, account, session, posting, items)
-        events = tuple(i.event for i in items if i.event.security_id != BILL)
+        events = tuple(i.event for i in items if i.event.security_id != BILL) + pending + releases
         records = [e.model_dump(mode="json") for e in events]
         request["events"] = records
         request["terms"] = [dict(action=str(i.provider_id), payable=str(i.payable) if i.payable else None,

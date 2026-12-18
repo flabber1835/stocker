@@ -16,7 +16,10 @@ from .planning import Contract, DividendAmount, PlanningRefused, Session, sessio
 from .ranking import Name
 from .rc1_actions import fingerprint
 from .v3_actions import Action, CashDeal, Dividend, Split
+from .v3_allocation import BILL
 from .v3_distributions import Conversion
+from . import v3_pending
+from .rc1_dividend_resolution import Witness
 
 MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
 
@@ -68,11 +71,36 @@ class DistributionReview(Contract):
     listings: dict[Name, Listing]
     ordinary: dict[Name, OrdinaryUSD | Payments]
     unresolved: tuple[Name, ...]
+    pending: tuple[v3_pending.Notice, ...] = Field(default=(), exclude_if=lambda rows: not rows)
+    releases: tuple[v3_pending.Release, ...] = Field(default=(), exclude_if=lambda rows: not rows)
+    witnesses: dict[Name, Witness] = Field(default_factory=dict, exclude_if=lambda items: not items)
+
+    def require_automatic(self):
+        if bool(self.releases) != bool(self.witnesses):
+            raise refuse()
+        if self.pending or self.releases:
+            from . import rc1_daily
+            from .rc1_rehearsal import Settlement
+
+            if rc1_daily.automatic_digest(self.reference) is None:
+                raise refuse()
+            rc1_daily.check_automatic(self, Settlement())
 
     def compare(self, session, evidence):
         if (not self.reference.strip() or self.session != session
                 or self.unresolved or self.ordinary != ordinary_terms(evidence)):
             raise PlanningRefused("RC1_DISTRIBUTION_DISCREPANCY", "Review the dated distribution terms")
+        self.require_automatic()
+        if self.pending:
+            sids = [n.security_id for n in self.pending]
+            if (sids != sorted(set(sids)) or BILL in sids or not set(sids) <= self.listings.keys()
+                    or any(t.event.security_id in sids for t in evidence)):
+                raise refuse()
+            for notice in self.pending:
+                listing = self.listings[notice.security_id]
+                if (notice.ex != session or listing.session != session or notice.asset_id != listing.asset_id
+                        or notice.cusip != listing.cusip):
+                    raise refuse()
 
 
 class Rename(Contract):
@@ -220,6 +248,22 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
             reviews: tuple[ReviewedDeal, ...] = (), *, renames: tuple[Rename, ...] = (),
             split_changes: tuple[SplitChange, ...] = (), allow_groups: bool = False) -> tuple[Evidence, ...]:
     """Only the reviewed security scope, including pending trades, is requested."""
+    return _observe(market, session, listings, reviews, renames, split_changes, allow_groups, ())
+
+
+def reviewed(market, session, review, reviews=(), *, renames=(), split_changes=()) -> tuple[Evidence, ...]:
+    """Match every notice to the exact dated cash group. Return only the usual posting terms."""
+    if (review.pending or review.releases) and (reviews or renames or split_changes):
+        raise refuse()
+    items = _observe(market, session, review.listings, reviews, renames, split_changes, True, review.pending)
+    review.compare(session, items)
+    return items
+
+
+def _observe(market, session, listings, reviews, renames, split_changes, allow_groups, notices):
+    delayed = {n.security_id: [] for n in notices}
+    if not delayed.keys() <= listings.keys():
+        raise refuse()
     successors = {}
     for review in reviews:
         if isinstance(review.terms, Conversion):
@@ -306,6 +350,11 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                 if sid in successors or sid in result and not allow_groups:
                     raise refuse()
                 ids.add(identifier)
+                if sid in delayed:
+                    if kind != "cash_dividends":
+                        raise refuse()
+                    delayed[sid].append(row)
+                    continue
                 try:
                     if kind in MERGERS:
                         item = _merger(kind, row, session, listings[sid], identifier, expected.pop(sid, None))
@@ -316,6 +365,9 @@ def observe(market: MarketData, session: date, listings: dict[str, Listing],
                 result.setdefault(sid, []).append((row, item))
     if expected or pending or changes:
         raise refuse()
+    for notice in notices:
+        sid = notice.security_id
+        v3_pending.match(notice, session, listings[sid], delayed[sid])
     evidence = []
     for sid, rows in sorted(result.items()):
         if len(rows) > 1:
