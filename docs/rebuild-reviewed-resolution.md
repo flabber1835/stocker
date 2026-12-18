@@ -64,6 +64,24 @@ reopens the hold on future approvals. The closed opening cannot be resumed.
 Report it as resolved with only the confirmed number of fills. Never insert
 an intent, synthesize a fill or send a catch-up order during review.
 
+### Checking a growing journal
+
+Evaluate the approval history once per pending scan, then match unresolved
+dates to supervised plans. For a review with an
+`unattempted` map, look up its client order IDs in the entire claim and
+intent journals. A match under a different approval or plan still reopens
+the reviewed date. A present value with the wrong JSON type keeps the
+date pending. An absent map or an empty object supplies no excluded IDs.
+Keep the separate checks for cash, unsent and terminal receipts, and
+attempts without verification. Resuming one approval excludes only that
+approval from the returned dates.
+
+During ordinary journal initialization add nonunique indexes for preflight
+receipts by plan request ID and submission claims by approval ID. Both
+lookups still work on existing journals without those indexes. Keep the
+same locks, stored data, backup format and authorization. A pending scan
+performs no schema changes and grants no migration or submission authority.
+
 ## Complete activity and separately reviewed cash
 
 For both current observation and past resolution, use the

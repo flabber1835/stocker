@@ -52,23 +52,37 @@ REVIEWED_UNSENT = f"""
 def pending(db, *, resume=None):
     # The first intent commits before dispatch. Claims and no-trade receipts
     # independently attest an attempt even if another record is missing.
+    # Probe the entire journal by each excluded ID, even if an attempt was
+    # recorded against another plan. Never interpret a damaged map as empty.
+    # Materialize pending dates once so a join driven by close_runs cannot
+    # recheck every approval for every supervised plan.
     return [day for day, in db.execute(f"""
-        SELECT a.target_session FROM {coord.APPROVALS} a
-        JOIN {postgres.TABLE} p ON p.request_id=a.plan_request_id
-        WHERE p.result->>'status'='rc1_supervised' AND a.approval_id IS DISTINCT FROM %s
+        WITH unresolved AS MATERIALIZED (
+          SELECT a.target_session, a.plan_request_id FROM {coord.APPROVALS} a
+          WHERE a.approval_id IS DISTINCT FROM %s
           AND (a.rc1_cash_digest IS DISTINCT FROM a.rc1_review->'cash_proof'->>'digest'
-            OR EXISTS (SELECT FROM {coord.CLAIMS} c WHERE (a.rc1_review->'unattempted') ? c.client_order_id)
-            OR EXISTS (SELECT FROM {execution.INTENTS} i WHERE (a.rc1_review->'unattempted') ? i.client_order_id)
+            OR CASE
+                WHEN a.rc1_review->'unattempted' IS NULL THEN false
+                WHEN jsonb_typeof(a.rc1_review->'unattempted') <> 'object' THEN true
+                ELSE EXISTS (
+                    SELECT FROM jsonb_object_keys(a.rc1_review->'unattempted') AS u(client_order_id)
+                    WHERE EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.client_order_id=u.client_order_id)
+                       OR EXISTS (SELECT FROM {execution.INTENTS} i WHERE i.client_order_id=u.client_order_id))
+               END
             OR (a.rc1_review->>'unsent' IS NOT NULL AND NOT EXISTS (
                 SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id
                     AND a.rc1_review->'unsent'=i.result AND ({REVIEWED_UNSENT})))
-            OR (a.rc1_review ? 'terminal' AND NOT EXISTS (
+            OR ((a.rc1_review ? 'terminal') IS TRUE AND NOT EXISTS (
                 SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id
                     AND a.rc1_review->'terminal'=i.result AND ({REVIEWED_TERMINAL})))
             OR (a.rc1_verified_at IS NULL AND (EXISTS (SELECT FROM {execution.INTENTS} i WHERE i.plan_request_id=a.plan_request_id)
             OR EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.approval_id=a.approval_id)
             OR EXISTS (SELECT FROM {execution.PREFLIGHT} f WHERE f.plan_request_id=a.plan_request_id))))
-        ORDER BY a.target_session
+        )
+        SELECT u.target_session FROM unresolved u
+        JOIN {postgres.TABLE} p ON p.request_id=u.plan_request_id
+        WHERE p.result->>'status'='rc1_supervised'
+        ORDER BY u.target_session
     """, (resume,))]
 
 
