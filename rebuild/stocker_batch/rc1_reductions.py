@@ -30,7 +30,7 @@ def sales(plan, account, identities):
             or any(not valid_paper_symbol(t) or not uid.int for t, uid in account.assets.items())
             or len(set(account.assets.values())) != len(account.assets)
             or not account.quotes.keys() <= account.assets.keys()
-            or any(str(account.assets[t]) != sid or identities.get(sid, sid) != sid for sid, t in tickers.items())):
+            or any(str(account.assets[t]) != identities.get(sid) for sid, t in tickers.items())):
         raise _invalid()
     owned = {tickers[sid] for sid in held}
     if account.balances.keys() != (owned if prior == 1 else owned | {BILL}):
