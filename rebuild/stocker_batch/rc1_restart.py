@@ -217,7 +217,8 @@ def verify_backup(db, account, session, due, *, source_root=None):
     return pins
 
 
-def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, now=None, scheduled=False) -> dict:
+def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, now=None, scheduled=False,
+            decision_clock=None) -> dict:
     """Ready with pending > 0 means evidence is present. It grants no trade authority."""
     target = str(through) if type(through) is date else None
     result = dict(status="blocked", reason="RC1_RESTART_INVALID", through=target,
@@ -246,6 +247,12 @@ def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, 
                         rc1_daily.verify_day(db, root, day, expected=pin)
             for day in days:
                 result["session"] = str(day)
+                if apply and not os.path.lexists(root / "reviews" / f"{day}.json"):
+                    from . import rc1_auto_review, rc1_review_evidence
+
+                    if os.path.lexists(rc1_review_evidence.path(root, day)):
+                        rc1_auto_review.finish_saved(db, root, day, account, clock,
+                                                     clock=decision_clock or (lambda: datetime.now(timezone.utc)))
                 review, settlement = _review(root, day)
                 if not apply:
                     _inspect(db, root, day, review, settlement, first=day == days[0])

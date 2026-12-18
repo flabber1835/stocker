@@ -32,7 +32,8 @@ def publish(tmp_path, monkeypatch):
     catalogs, records, directory = {}, {}, {}
     monkeypatch.setattr(figi_cache, "read", lambda db, day: catalogs[day])
 
-    def inputs(db, root, previous, day, now):
+    def inputs(db, root, previous, day, now, saved=None):
+        assert saved is None
         lots = [dict(security_id=sid, issuer_id=row.issuer_id, slot=i, shares=1, entry_signal=400)
                 for i, (sid, row) in enumerate(directory.items())]
         book = Book(session=previous, holdings=lots, initialized=True, formation_started=True, cash=0,
