@@ -160,3 +160,23 @@ def test_no_sale_or_payment_from_duplicate_actions():
     data.events[ex, key] = [("cash_dividends", row, True)] * 2
     with pytest.raises(PlanningRefused):
         form._actions(data, ex, key)
+
+
+def test_split_with_cash_on_the_same_ex_date_cannot_supply_a_leadership_mark():
+    data = panel()
+    key = str(UUID(int=21))
+    stock = data.stocks[key]
+    last = stock.bars[-1]
+    adjusted = last.model_copy(update={"raw_close": last.raw_close / 2})
+    data.stocks[key] = replace(stock, bars=(*stock.bars[:-1], adjusted))
+    split = dict(id=str(UUID(int=91)), symbol="A21", ex_date=str(DAYS[-1]), old_rate=1, new_rate=2)
+    payment = dict(id=str(UUID(int=92)), symbol="A21", ex_date=str(DAYS[-2]))
+    actions = dict(forward_splits=[split], cash_dividends=[payment])
+    data.boundaries.update(form.rc1_history.action_index(actions))
+    assert all(data.histories(len(DAYS) - 1)[key].bars)
+    payment["ex_date"] = split["ex_date"]
+    data.boundaries.update(form.rc1_history.action_index(actions))
+    with pytest.raises(PlanningRefused) as blocked:
+        form.replay(data, CASH)
+    assert blocked.value.reason == "RC1_CONTINUING_LEADER_UNPROVEN"
+    assert not any(data.histories(len(DAYS) - 1)[key].bars)

@@ -129,6 +129,13 @@ def action_index(groups: dict[str, list[dict]], *, scope=DELIVERY_SCOPE) -> dict
                 if kind == "name_changes" and symbol == row["new_symbol"] and row.get("id"):
                     event = replace(change, acquisition=fingerprint(kind, row))
                 by_symbol[symbol].append(event)
+    # A dividend alone preserves price history. On a split date it rules out a standalone adjustment.
+    for row in groups.get("cash_dividends", ()):
+        if not isinstance(row, dict):
+            raise _invalid()
+        events = by_symbol.get(row.get("symbol"))
+        if events and any(event.ratio and str(event.session) == row.get("ex_date") for event in events):
+            events.append(Boundary(session_input(row["ex_date"]), identity=fingerprint("cash_dividends", row)))
     return {key: tuple(sorted(items, key=lambda b: (b.session, b.ratio or 0, b.identity)))
             for key, items in by_symbol.items()}
 
@@ -197,7 +204,7 @@ def verify_split_versions(previous: dict[UUID, Series], groups: dict) -> None:
     for kind, rows in groups.items():
         for row in rows:
             expected = known.get(parse_nonzero_uuid(row.get("id")))
-            if kind in ("forward_splits", "reverse_splits"):
+            if kind in ("forward_splits", "reverse_splits", "cash_dividends"):
                 expected = expected or dates.get((row.get("symbol"), row.get("ex_date")))
             if expected and expected != fingerprint(kind, row):
                 raise PlanningRefused("RC1_ACTION_VERSION_CONFLICT", "Review the earlier price history and split terms")
