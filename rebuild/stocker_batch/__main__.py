@@ -260,7 +260,13 @@ def main() -> int:
         print(json.dumps(result, sort_keys=True))
         return 0 if result["status"] in {"reconciled", "no_trade"} else 1
 
-    with psycopg.connect(dsn) as connection:
+    try:
+        database = psycopg.connect(dsn)
+    except (psycopg.Error, ValueError, OSError):
+        print(json.dumps(dict(status="blocked", reason="DATABASE_CONNECTION_FAILED")))
+        return 1
+
+    with database as connection:
         if args.command == "replay-sentinel":
             from .planning import PlanningRefused, session_input
             from .sentinel_checkpoints import replay_close
