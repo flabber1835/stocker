@@ -13,7 +13,7 @@ from urllib.request import Request, build_opener
 
 from .alpaca_paper import RefuseRedirects
 from .planning import PlanningRefused, session_input
-from .postgres import unique_keys
+from .json_fields import unique_keys
 
 PHRASES = ("warrant dividend", "distribution of warrants", "distribution of rights",
            "spin-off dividend", "special dividend")

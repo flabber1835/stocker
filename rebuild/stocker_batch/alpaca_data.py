@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from .alpaca_paper import PAPER_BINDINGS, PAPER_ORIGIN, REQUEST_TIMEOUT, RefuseRedirects, parse_nonzero_uuid
 from .planning import AlpacaDividend, PlanningRefused
-from .postgres import unique_keys
+from .json_fields import unique_keys
 
 DATA_ORIGIN = "https://data.alpaca.markets"
 MARKET_ZONE = ZoneInfo("America/New_York")

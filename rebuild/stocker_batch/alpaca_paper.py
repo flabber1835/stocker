@@ -12,6 +12,7 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError, field_validator
 
 from .planning import decimal_input
+from .json_fields import unique_keys
 
 PAPER_ORIGIN = "https://paper-api.alpaca.markets"
 PAPER_BINDINGS = (
@@ -96,7 +97,7 @@ class PaperClient:
         request.add_unredirected_header("APCA-API-SECRET-KEY", self._secret)
         try:
             with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
-                payload = json.load(response)
+                payload = json.load(response, object_pairs_hook=unique_keys)
                 if allow_missing and payload is None:
                     raise PaperReadBlocked("PAPER_RESPONSE_INVALID")
                 return payload

@@ -7,6 +7,17 @@ Only the original broker order can confirm a command. Reject non-null
 and `pending_replace`. Omitted or null replacement fields are compatible
 with an original order. Never follow a replacement or release a claim
 because of an invalid response.
+
+Reject repeated JSON keys throughout PAPER responses before interpreting
+account, activity or order fields. Only a filled order can report a final
+fill timestamp. Treat a working order with that timestamp as contradictory.
+After a submission, preserve the unresolved intent and original identifier
+for a separate lookup. Do not poll past an inconsistent acknowledgement.
+
+Keep the duplicate-key rule in a dependency-free JSON reader. The
+PAPER transport, data reader and journal share it without pulling
+database coordination into broker response parsing.
+
 If an older journal already recorded a replacement state, preserve
 the unresolved command for review. A later lookup cannot clear it.
 

@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import Field, StrictBool
 
 from .planning import Contract, PlanningRefused, PriorState, adjacent_sessions, closing_calendar, require_settled
-from .postgres import unique_keys
+from .json_fields import unique_keys
 from .ranking import MINIMUM_LEADERS, FrozenRanking, RankDay, RankHistory, durable_leadership
 from .ranking_window import ScheduledWindow, certify_prices, compile_scheduled_ranking, price_axis, read_scheduled_window
 
