@@ -83,6 +83,10 @@ def captures(root, *, sealed):
             name = item.name
             require(not item.is_symlink())
             if folder == root:
+                if not sealed and name == "dividend-evidence":
+                    # External inputs. Retain only evidence used in pinned review files.
+                    shadow_host.private(item, DIRECTORY)
+                    continue
                 if name in SUBDIRS:
                     require(item.is_dir())
                     folders.append(item)

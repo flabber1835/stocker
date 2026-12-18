@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from stocker_batch import rc1_dividend_approvals as approvals, v3_posting
+from deploy import rc1_files
+from stocker_batch import rc1_dividend_approvals as approvals, rc1_rehearsal, v3_posting
 from stocker_batch.planning import PlanningRefused
 from test_adr_notices import CODE
 from test_auto_pending import publish as publish, DAY
@@ -36,6 +37,38 @@ def test_after_sale_use_only_dated_approved_input(publish, tmp_path):
     assert event.origin == claim.notice.digest() and event.proof == document.approval
     assert claim.notice.security_id not in review.listings
     v3_posting.check_releases(review, type("Prior", (), {"pending": (claim,)})())
+
+
+def test_backup_carries_reviewed_proof_and_never_opens_approval_inbox(publish, tmp_path, tmp_path_factory):
+    document = witness(complete(1))
+    index, _ = _write(tmp_path, document)
+    (index.parent / "unused").symlink_to(tmp_path / "missing")
+    review = publish(pending=(right("1.00"),))
+    inventory = rc1_files.captures(tmp_path, sealed=False)
+    assert not any(name.startswith("dividend-evidence/") for name in inventory)
+    target = tmp_path_factory.mktemp("sealed")
+    rc1_files.copy_inputs(tmp_path, target, inventory)
+    assert rc1_files.captures(target, sealed=True) == inventory
+    assert not (target / "dividend-evidence").exists()
+    restored, _ = rc1_rehearsal.read_review(target / "reviews" / f"{DAY}.json")
+    assert restored == review and restored.witnesses == {CODE: document}
+    (target / "dividend-evidence").mkdir(mode=0o700)
+    with pytest.raises(ValueError):
+        rc1_files.captures(target, sealed=True)
+
+
+@pytest.mark.parametrize("wrong", ["file", "link", "public"])
+def test_live_capture_requires_private_real_approval_directory(tmp_path, wrong):
+    path = tmp_path / "dividend-evidence"
+    if wrong == "file":
+        path.write_text("invalid")
+    elif wrong == "link":
+        path.symlink_to(tmp_path)
+    else:
+        path.mkdir()
+        path.chmod(0o755)
+    with pytest.raises(ValueError):
+        rc1_files.captures(tmp_path, sealed=False)
 
 
 def test_no_input_or_disputed_amount_keeps_trading_on_confirmed_assets(tmp_path):

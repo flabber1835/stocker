@@ -32,3 +32,19 @@ immutable review and journal. Subsequent recovery uses those pinned
 bytes and the approved prior book without the external directory.
 Never substitute a newer response for an old review. A missed or
 deferred approval has no effect on already published days.
+
+## Local backup boundary
+
+The active capture root can contain one owner-only `dividend-evidence`
+directory with mode 0700. Check the directory itself and never traverse
+it during backup. The closed set of sealed backup paths is unchanged.
+The review retains the exact evidence used for any release. Proposals
+and unused responses are private external inputs.
+
+After recovery, a prepared opening can continue from the pinned journal
+at its original bound path.
+An unvalued right can wait for later evidence. If the host failed after
+publishing a review with a release but before its first opening preparation,
+restore the original dated approval index and the matching approved response
+from the independent source. A later approval cannot match the original
+review. Never reconstruct the index from the review alone.
