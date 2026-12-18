@@ -20,9 +20,13 @@ class Reader:
         self.source, self.client = source, client
         self.digest = sha256()
 
-    def read(self, origin, path, params, *, validate=None):
+    def location(self, origin, path, params):
         scope = postgres.canonical_json(["rc1-reference-1", str(self.day), origin, path, params])
         file = self.root / ("ref-" + sha256(scope).hexdigest() + ".gz")
+        return scope, file
+
+    def read(self, origin, path, params, *, validate=None):
+        scope, file = self.location(origin, path, params)
         saved = file.exists()
         if saved:
             frozen = file.read_bytes()
