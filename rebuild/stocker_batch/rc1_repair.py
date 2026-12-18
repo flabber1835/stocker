@@ -90,6 +90,7 @@ def repair(env, *, clock=rc1_schedule._clock):
                         rc1_daily.restore_receipt(db, root, day, retained[day], pin, now)
                     elif day == today:
                         if day != last and pin is None:
+                            rc1_daily.require_repairable(root, day)
                             inventory = rc1_universe.refresh_summary(dsn, today)
                             if inventory.get("status") != "classified" or inventory.get("session") != str(today):
                                 raise PlanningRefused(inventory.get("reason", "RC1_INVENTORY_INVALID"),

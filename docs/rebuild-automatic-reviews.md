@@ -60,6 +60,11 @@ The receipt binds the capture time, inventory and input digest. Reject
 a missing or different receipt on reuse, including before an opening is
 prepared, during offline replay and when checking recent publications.
 Never refetch prices or actions for an opening with an automatic review.
+Before repair or collection replaces a missing receipt, check the dated
+review and the observations for this and the next trading session.
+They can bind exact receipt bytes before the opening journal exists.
+Restore only a retained receipt satisfying all those hashes, otherwise
+stop without refreshing the inventory or downloading replacement batches.
 Separate checks for terminal leader identities still apply.
 Reserve the prefix `auto:` followed by a digit for these references and
 reject malformed ones. Other references keep their manual review behavior.
@@ -71,7 +76,9 @@ opening evidence to validate the previous review. Require the exact account,
 request, digest, listings, distributions and absence of settlement or
 leader exceptions. Keep unfinished openings pinned to their original
 directory. A changed review or an exceptional settlement requires manual
-review. Reject a raw versus split-adjusted price difference on either date
+review. Apply the same completed-close proof when collection continues
+ahead of the last decision after relocation. Reject a raw versus
+split-adjusted price difference on either date
 for any name under review, even when both dividend queries are quiet.
 
 ## Scheduling and recovery
