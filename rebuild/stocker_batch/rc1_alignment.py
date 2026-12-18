@@ -1,0 +1,176 @@
+"""Measure verified RC1 PAPER openings from offline journal snapshots."""
+
+import argparse
+from datetime import date
+from hashlib import sha256
+import json
+import os
+
+import psycopg
+from pydantic import TypeAdapter
+
+from . import disputes, execution, paper_coordination as coord, postgres
+from . import rc1_approval, rc1_funding, rc1_resolution, rc1_targets, v3_cycle
+from .alpaca_paper import PaperReadBlocked
+from .paper_orders import valid_paper_symbol
+from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
+from .rc1_alignment_values import Incomplete, Opening, measure
+from .v3_allocation import BILL
+
+_PRICES = TypeAdapter(dict[str, Positive])
+_BAD_EVIDENCE = (ValueError, TypeError, KeyError, ArithmeticError, AttributeError, PlanningRefused,
+                 PaperReadBlocked, coord.CoordinationUnavailable)
+
+
+def _prices(db, account, plan, proposal, shadow):
+    tickers = plan["action_tickers"] | {BILL: BILL}
+    if (set(tickers.values()) != account.assets.keys() or len(tickers) != len(account.assets)
+            or len(set(account.assets.values())) != len(account.assets)
+            or not all(valid_paper_symbol(s) and uid.int for s, uid in account.assets.items())):
+        raise Incomplete("ASSET_SCOPE_MISMATCH")
+    if plan["resize_snapshot"] is not None and account.quotes.keys() == account.assets.keys():
+        return account.quotes, "approval"
+    row = db.execute("""
+        SELECT account, request_id, plan_digest, quotes FROM stocker_rebuild.rc1_rehearsal WHERE session=%s
+    """, (account.session,)).fetchone()
+    if not row:
+        raise Incomplete("OPENING_MARKS_MISSING")
+    if row[:3] != (shadow, proposal["request_id"], proposal["plan_digest"]) or row[3].keys() != tickers.keys():
+        raise Incomplete("OPENING_MARKS_MISMATCH")
+    prices = {tickers[sid]: price for sid, price in _PRICES.validate_python(row[3]).items()}
+    return prices, "rehearsal"
+
+
+def _opening(db, planning, paper, day, close, identities):
+    row = db.execute(f"""
+        SELECT approval_id, isfinite(rc1_verified_at), rc1_review FROM {coord.APPROVALS}
+        WHERE account_id=%s AND target_session=%s
+    """, (paper, day)).fetchone()
+    if not row:
+        raise Incomplete("APPROVAL_MISSING")
+    key, verified, review = row
+    selected = rc1_approval.load(db, paper, day, key)
+    saved = selected.saved
+    proposal = saved["proposal"]
+    account = rc1_targets.Account.model_validate(proposal["account"])
+    receipts = dict(db.execute(f"""
+        SELECT security_id, result FROM {execution.INTENTS} WHERE plan_request_id=%s
+    """, (saved["request_id"],)))
+    if any(r.get("status") == "unknown" for r in receipts.values()):
+        raise Incomplete("ORDER_UNKNOWN")
+    if not verified:
+        raise Incomplete("OPENING_UNVERIFIED")
+    cash, balances = rc1_resolution.closing(db, selected, key)
+    opening_cash = proposal["account"].get("cash_review")
+    if opening_cash:
+        from . import rc1_opening_cash
+
+        rc1_opening_cash.basis(db, account)
+    publication = planning.execute("""
+        SELECT account, request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
+    """, (close,)).fetchone()
+    if (not publication or publication[1:] != (proposal["request_id"], proposal["plan_digest"])
+            or saved["reviewed_close"] != str(close) or account.session != day or account.account != paper
+            or disputes.held(planning, day) or disputes.held(db, day)):
+        raise Incomplete("PUBLICATION_MISMATCH")
+    shadow, request, digest = publication
+    if not shadow.int or paper == shadow or identities and identities != (shadow, account.assets[BILL]):
+        raise Incomplete("ACCOUNT_SCOPE_MISMATCH")
+    plan = v3_cycle.approved(planning, day, request, digest)
+    if (plan["source"] != "historical" or plan["close_session"] != str(close)
+            or plan["target_core_exposure"] != proposal["exposure"] or plan["action_account"] != str(shadow)):
+        raise Incomplete("DECISION_MISMATCH")
+    prices, source = _prices(planning, account, plan, proposal, shadow)
+    legs = {leg["symbol"]: leg for leg in proposal["legs"]}
+    # Only a verified exception can leave an incomplete sale prefix. No
+    # dependent buy was permitted, even if the starting cash was adequate.
+    sales = selected.plan.exits
+    if review and any(receipts.get(name, {}).get("status") != "reconciled" for name in sales):
+        permitted = {name: legs[name] for name in sales}
+    else:
+        permitted = rc1_funding.funded_legs(selected, legs, receipts, opening=True)
+    opening = Opening(account, prices, proposal, permitted, cash, balances,
+                      bool(opening_cash or review and review["cash_proof"]["links"]),
+                      plan["resize_snapshot"] is not None)
+    material = dict(preview=saved["preview_digest"], receipts=receipts, review=review, source=source,
+                    prices={name: decimal_text(price) for name, price in prices.items()})
+    evidence = dict(price_source=source, reviewed=bool(review),
+                    evidence_sha256=sha256(postgres.canonical_json(material)).hexdigest())
+    if review:
+        evidence["unattempted"] = sorted(review["unattempted"].values())
+        for field in ("terminal", "unsent"):
+            if review.get(field):
+                evidence[field] = review[field]["security_id"]
+    return opening, evidence, (shadow, account.assets[BILL])
+
+
+def _series(db, planning, first, last):
+    calendar = closing_calendar(first)
+    if first > last or not calendar.is_session(first) or not calendar.is_session(last):
+        raise ValueError("Require ordered exchange sessions")
+    if (not coord.dedicated(db) or planning.execute(f"""
+        SELECT {execution.PAPER_INITIALIZED_SQL} OR EXISTS(SELECT FROM {execution.PAPER_ACCOUNT})
+    """).fetchone()[0]):
+        raise ValueError("Require separate journals")
+    [(paper,)] = db.execute(f"SELECT account_id FROM {execution.PAPER_ACCOUNT}").fetchall()
+    if not paper.int:
+        raise ValueError("Missing account binding")
+    rows = []
+    previous = identities = None
+    interrupted = False
+    for stamp in calendar.sessions_in_range(first, last):
+        day = stamp.date()
+        close = calendar.previous_session(day).date()
+        try:
+            opening, evidence, identities = _opening(db, planning, paper, day, close, identities)
+            evidence["basis"] = "carried" if previous else "restarted" if interrupted else "opening"
+            item, previous = measure(opening, previous)
+            if interrupted:
+                item["wealth_gap_usd"] = None
+            rows.append(item | evidence)
+        except _BAD_EVIDENCE as exc:
+            reason = str(exc) if isinstance(exc, Incomplete) else "EVIDENCE_INVALID"
+            rows.append(dict(session=str(day), status="unknown", reason=reason))
+            previous = None
+            interrupted = True
+    missing = sum(r["status"] == "unknown" for r in rows)
+    return dict(status="incomplete" if missing else "measured", mode="verified_openings",
+                first=str(first), last=str(last), unmeasured=missing, sessions=rows)
+
+
+def _snapshot(db):
+    db.read_only = True
+    db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+
+
+def read(db, planning_dsn, first, last):
+    """Use the dashboard's existing PAPER snapshot and a separate offline one."""
+    try:
+        if not planning_dsn or not planning_dsn.strip():
+            raise ValueError("Missing planning journal")
+        with psycopg.connect(planning_dsn, connect_timeout=5) as planning:
+            _snapshot(planning)
+            return _series(db, planning, first, last)
+    except (*_BAD_EVIDENCE, psycopg.Error):
+        return dict(status="blocked", reason="ALIGNMENT_UNAVAILABLE")
+
+
+def report(paper_dsn, planning_dsn, first, last):
+    try:
+        if not paper_dsn or not paper_dsn.strip():
+            raise ValueError("Missing PAPER journal")
+        with psycopg.connect(paper_dsn, connect_timeout=5) as db:
+            _snapshot(db)
+            return read(db, planning_dsn, first, last)
+    except (ValueError, psycopg.Error):
+        return dict(status="blocked", reason="ALIGNMENT_UNAVAILABLE")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("first", type=date.fromisoformat)
+    parser.add_argument("last", type=date.fromisoformat)
+    args = parser.parse_args()
+    result = report(os.getenv("STOCKER_PAPER_DSN"), os.getenv("STOCKER_PLANNING_DSN"), args.first, args.last)
+    print(json.dumps(result, allow_nan=False))
+    raise SystemExit(int(result["status"] != "measured"))
