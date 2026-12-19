@@ -17,25 +17,20 @@ planning and PAPER databases as their existing RC1 roles. Require
 read-only repeatable transactions with short statement and lock timeouts.
 Do not put database URLs, tokens or broker credentials in this file.
 
-By default the account section is unavailable and there is no network
-request. The optional `market` path names a separate 0600 `mobile.env`
-with only the three existing Alpaca PAPER bindings. The configured
-account ID and broker response must independently match the PAPER pin.
-This enables only the two read requests described in the
-[sources](rebuild-mobile-sources.md). Never fall back to trading
-configuration or inherited bindings. Keep configuration and bindings
-outside the export directory. All paths are absolute and all private
-directories are owned by the operator with mode 0700.
+The publisher uses only the [local journals](rebuild-mobile-sources.md).
+It accepts no provider configuration and makes no broker requests.
+Keep configuration outside the export directory. All paths are absolute
+and all private directories are owned by the operator with mode 0700.
 
-Emit one UTF-8 JSON line. Version 1 has a UTC `observed` timestamp,
-`account`, `plan`, `fills` and named `health` checks. Use Alpaca, Wealth
-Core and Alpaca fills as labels. Preserve small fractional shares as
-fixed-point strings and publish a single unsigned zero for zero values.
+Emit one UTF-8 JSON line. Display version 2 has a UTC `observed`
+timestamp, `plan` with all twenty Wealth Core slots, `fills` and named
+`health` checks. Include no account section. Use Wealth Core and Alpaca
+fills as labels. Preserve small fractional shares as fixed-point strings.
 A missing source returns null and a failed check with a fixed explanation.
-Only the filtered snapshot is suitable for the private viewer. A
-successful exit includes partial observations and makes no claim that
-trading is running. Reject clock regression and reports taking 90 seconds
-or more. The viewer independently expires snapshots after 15 minutes.
+Only the filtered snapshot is suitable for the private viewer. A successful
+exit includes partial observations and makes no claim that trading is
+running. Reject clock regression and reports taking 90 seconds or more.
+The viewer independently expires snapshots after 15 minutes.
 
 File mode publishes by replacing only `view.json` in the selected private
 directory after syncing a 0600 temporary file. Configuration and output

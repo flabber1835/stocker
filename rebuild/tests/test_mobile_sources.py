@@ -1,15 +1,14 @@
-"""Synthetic PAPER replies and disposable journals only."""
+"""Display source checks against disposable planning and PAPER journals only."""
 
 from datetime import date, datetime, timedelta, timezone
 import json
-from unittest.mock import Mock, call
 from uuid import UUID
 
 import pytest
 
 from deploy import mobile_sources as sources
 from stocker_batch import execution, paper_coordination as coord, rc1_supervised
-from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
+from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import OPEN, journal
 from test_rc1_rehearsal_actions import rehearsal
 from test_rc1_supervised import setup
@@ -33,29 +32,20 @@ def test_holiday_and_early_close_use_the_exchange_session():
         sources._current(friday, next_deadline, opening=True)
 
 
-def test_account_projection_uses_two_pinned_reads_only():
-    client = PaperClient("synthetic", "synthetic", PAPER)
-    account = dict(id=str(PAPER), equity="1000.00", cash="10", currency="USD",
-                   trading_blocked=False, account_blocked=False, private="private")
-    positions = [dict(asset_id=str(UUID(int=2)), symbol="AX", qty="1.20", market_value="990", side="long")]
-    client.request = Mock(side_effect=lambda path: {"/v2/account": account, "/v2/positions": positions}[path])
-    assert sources.account(client, PAPER) == dict(
-        equity="1000", cash="10", positions=[dict(symbol="AX", shares="1.2", value="990")])
-    assert client.request.call_args_list == [call("/v2/account"), call("/v2/positions")]
-    positions[0].update(qty="0.000000001", market_value="-0.00")
-    assert sources.account(client, PAPER)["positions"] == [dict(symbol="AX", shares="0.000000001", value="0")]
-    positions[0]["side"] = "short"
-    with pytest.raises(ValueError):
-        sources.account(client, PAPER)
-    positions[0]["side"] = "long"
-    positions.append(positions[0])
-    with pytest.raises(ValueError):
-        sources.account(client, PAPER)
-    client.request.reset_mock()
-    account["id"] = str(UUID(int=999))
-    with pytest.raises(PaperReadBlocked):
-        sources.account(client, PAPER)
-    client.request.assert_called_once_with("/v2/account")
+def test_twenty_slots_cover_entries_exits_and_the_last_cooling_session():
+    snapshot = dict(holdings=[dict(slot=19, symbol="AX", shares="1e-9", exit_reason="stop")],
+                    entries=[dict(slot=0, symbol="BX")])
+    cooling = [dict(slot=12, security_id="a", age=0), dict(slot=15, security_id="b", age=20)]
+    rows = sources._slots(snapshot, cooling)
+    assert [row["number"] for row in rows] == list(range(1, 21))
+    assert rows[0] == dict(number=1, symbol=None, shares=None, exit=False, entry="BX", cooldown=0)
+    assert rows[-1] == dict(number=20, symbol="AX", shares="0.000000001", exit=True, entry=None, cooldown=0)
+    assert rows[1] == dict(number=2, symbol=None, shares=None, exit=False, entry=None, cooldown=0)
+    assert [row["cooldown"] for row in rows if row["cooldown"]] == [21, 1]
+    for invalid in (None, cooling * 2, [dict(slot=0, security_id="x", age=4)],
+                    [dict(slot=19, security_id="y")], [dict(slot=1, security_id="z", age=21)]):
+        with pytest.raises(ValueError):
+            sources._slots(snapshot, invalid)
 
 
 def test_snapshot_reads_only_an_undisputed_current_published_plan(rehearsal):
@@ -63,8 +53,9 @@ def test_snapshot_reads_only_an_undisputed_current_published_plan(rehearsal):
     with r.db.transaction():
         r.db.execute("SET TRANSACTION READ ONLY")
         view = sources.plan(r.db, r.account, r.now())
-        assert set(view) == {"close", "opening", "target", "holdings", "changes"}
-        assert view["target"] == "1" and len(view["holdings"]) == 20
+        assert set(view) == {"close", "opening", "target", "slots"}
+        assert view["target"] == "1" and len(view["slots"]) == 20
+        assert all(row["symbol"] and row["shares"] and not row["cooldown"] for row in view["slots"])
         assert str(r.account) not in json.dumps(view)
         with pytest.raises(ValueError):
             sources.plan(r.db, PAPER, r.now())

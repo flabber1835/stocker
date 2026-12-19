@@ -18,44 +18,27 @@ if __name__ == "__main__":
 
 import psycopg
 
-from deploy import mobile_sources as sources, shadow_host
+from deploy import mobile_sources as sources
 from deploy.shadow_host import private, require
-from stocker_batch.alpaca_paper import PAPER_BINDINGS, PaperClient
 from stocker_batch.json_fields import unique_keys
 
 DIRECTORY = stat.S_IFDIR | 0o700
 REGULAR = stat.S_IFREG | 0o600
 
 
-def _file(path):
+def _config(path):
     private(path.parent, DIRECTORY)
     private(path, REGULAR)
     info = path.lstat()
     require(info.st_nlink == 1 and 0 < info.st_size <= 8192)
-
-
-def _config(path):
-    _file(path)
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
     require(isinstance(data, dict) and type(data["version"]) is int and data["version"] == 1
-            and data.keys() <= {"version", "paper", "shadow", "socket", "market"})
+            and data.keys() == {"version", "paper", "shadow", "socket"})
     paper, shadow = UUID(data["paper"]), UUID(data["shadow"])
     require(paper.int and shadow.int and paper != shadow
             and str(paper) == data["paper"] and str(shadow) == data["shadow"])
     require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", data["socket"]))
-    market = Path(data["market"]) if "market" in data else None
-    require(market is None or market.is_absolute() and market.name == "mobile.env")
-    return paper, shadow, Path(data["socket"]), market
-
-
-def _account(path, paper):
-    require(path is not None)
-    _file(path)
-    bindings = shadow_host.settings(path)
-    require(bindings.keys() == set(PAPER_BINDINGS))
-    key, secret, bound = (bindings[name] for name in PAPER_BINDINGS)
-    require(bound == str(paper))
-    return sources.account(PaperClient(key, secret, paper), paper)
+    return paper, shadow, Path(data["socket"])
 
 
 def _database(socket, name, owner, observed):
@@ -72,7 +55,7 @@ def _database(socket, name, owner, observed):
         return reader(db, owner, observed)
 
 
-def _snapshot(paper, shadow, socket, market, *, clock):
+def _snapshot(paper, shadow, socket, *, clock):
     observed = clock()
     health = []
 
@@ -82,7 +65,7 @@ def _snapshot(paper, shadow, socket, market, *, clock):
         except sources.Stale:
             detail = "Stale"
         except Exception:
-            # Provider and database exceptions may contain private identifiers.
+            # Journal errors may contain private identifiers.
             detail = "Unavailable"
         else:
             health.append(dict(name=name, ok=True, detail=success))
@@ -90,11 +73,10 @@ def _snapshot(paper, shadow, socket, market, *, clock):
         health.append(dict(name=name, ok=False, detail=detail))
         return None
 
-    account = read("Alpaca", "Current", _account, market, paper)
     plan = read("Wealth Core", "Published", _database, socket, "planning", shadow, observed)
     fills = read("Alpaca fills", "Verified openings", _database, socket, "paper", paper, observed)
     require(timedelta(0) <= clock() - observed < timedelta(seconds=90))
-    return dict(version=1, observed=observed.isoformat(), account=account, plan=plan, fills=fills, health=health)
+    return dict(version=2, observed=observed.isoformat(), plan=plan, fills=fills, health=health)
 
 
 def _write(path, payload):
@@ -121,13 +103,12 @@ def main(argv=None):
     target.add_argument("--stdout", action="store_true")
     args = parser.parse_args(argv)
     try:
-        paper, shadow, socket, market = _config(args.config)
+        paper, shadow, socket = _config(args.config)
         if args.output:
             directory = args.output.parent
             private(directory, DIRECTORY)
-            require(args.output.name == "view.json" and directory not in (args.config.parent, socket)
-                    and (market is None or directory != market.parent))
-        snapshot = _snapshot(paper, shadow, socket, market, clock=lambda: datetime.now(timezone.utc))
+            require(args.output.name == "view.json" and directory not in (args.config.parent, socket))
+        snapshot = _snapshot(paper, shadow, socket, clock=lambda: datetime.now(timezone.utc))
         payload = (json.dumps(snapshot, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
         if args.stdout:
             sys.stdout.buffer.write(payload)
