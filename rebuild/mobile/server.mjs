@@ -40,7 +40,7 @@ export function settings(env) {
   return {origin,login,host:url.host,path}
 }
 
-export function displayServer(config,push=null) {
+export function displayServer(config,push=null,{pushFailed=false}={}) {
   return createServer({requestTimeout:15000,headersTimeout:10000}, async (req,res) => {
     const reply = (status,data="",type="text/plain") =>
       res.writeHead(status,{...headers,"Content-Type":type}).end(data)
@@ -49,12 +49,16 @@ export function displayServer(config,push=null) {
         h["tailscale-user-login"] !== config.login || (h.origin && h.origin !== config.origin))
       return reply(403)
     try {
-      if (req.url === "/alerts.json" || req.url.startsWith("/alerts/"))
+      if (req.url === "/alerts.json" || req.url.startsWith("/alerts/")) {
+        if (pushFailed) return reply(503)
         return await enrollment(req,reply,config.origin,push)
+      }
       if (req.method !== "GET") return reply(405)
       if (req.url === "/view.json") {
         const view = await snapshot(config.path)
-        return view ? reply(200,JSON.stringify(view),"application/json") : reply(503)
+        if (!view) return reply(503)
+        if (pushFailed) view.health.push({name:"Notifications",ok:false,detail:"Push unavailable"})
+        return reply(200,JSON.stringify(view),"application/json")
       }
       const asset = assets.get(req.url)
       if (!asset) return reply(404)
@@ -63,16 +67,21 @@ export function displayServer(config,push=null) {
   })
 }
 
-if (import.meta.main) {
-  const config = settings(process.env)
+export async function prepareDisplay(env,setup=configure,report=console.error) {
+  const config = settings(env)
   let push
-  try { push = await configure(process.env) }
-  catch { console.error("Check private push configuration"); process.exit(1) }
-  displayServer(config,push).listen(8185,"127.0.0.1",() => {
-    if (push) {
-      const poll = monitor(push,() => snapshot(config.path),console.error)
-      setInterval(poll,60000).unref()
-      void poll()
-    }
+  try { push = await setup(env) }
+  catch {
+    report("Check private push configuration")
+    return displayServer(config,null,{pushFailed:true})
+  }
+  const server = displayServer(config,push)
+  if (push) server.once("listening",() => {
+    const poll = monitor(push,() => snapshot(config.path),report)
+    setInterval(poll,60000).unref()
+    void poll()
   })
+  return server
 }
+
+if (import.meta.main) (await prepareDisplay(process.env)).listen(8185,"127.0.0.1")

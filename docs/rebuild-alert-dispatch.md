@@ -10,6 +10,13 @@ to the configured user. Only same-origin JSON device enrollment, removal and
 status requests can change or inspect subscriptions. There is no push test
 endpoint. The phone handles permission and revocation.
 
+Validate the display configuration before initializing optional push.
+If push setup fails, keep the read-only display available. Add a
+notification warning to valid reports, return HTTP 503 for enrollment
+and start no delivery worker. Keep error details out of the display and
+logs. Restore push by correcting its configuration and restarting the
+viewer. Intentionally disabled push remains silent.
+
 After the loopback listener has bound, read the snapshot once a minute.
 Queue only changes, with the journal's per-device initial baseline and
 bounded retries. A missing or expired report is an incident. Do not start

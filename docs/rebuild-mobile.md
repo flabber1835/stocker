@@ -26,5 +26,8 @@ Theme colors and type live in the separate dashboard.css. Mobile layout is
 in mobile.css. No broker or execution controls. While visible, refresh each
 minute and on return. Show local time and hide stale or invalid snapshots
 even during an outstanding request. Allow 30 seconds of clock drift and
-expire at 15 minutes. Never cache financial responses. A checkout, build
+expire at 15 minutes. During a page visit remember the latest accepted
+observation time. Hide a report that moves backward even within that
+15-minute window and warn until a current report catches up. Never
+cache financial responses. A checkout, build
 or test does not deploy or activate the system.

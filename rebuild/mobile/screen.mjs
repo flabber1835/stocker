@@ -87,9 +87,9 @@ function display({plan, health, fills}) {
 
 let observed = NaN
 let pending = false
-function unavailable() {
+function unavailable(message="No current data") {
   el("display").hidden = true
-  el("status").textContent = "No current data"
+  el("status").textContent = message
   el("clock").textContent = ""
 }
 
@@ -104,7 +104,9 @@ async function refresh() {
     if (!response.ok) throw Error()
     const view = await response.json()
     if (!validView(view)) throw Error()
-    observed = Date.parse(view.observed)
+    const stamp = Date.parse(view.observed)
+    if (stamp < observed) return unavailable("Older report received. Waiting for current data.")
+    observed = stamp
     display(view)
     el("clock").textContent = "As of "+new Date(observed).toLocaleString("en-US",
       {month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})

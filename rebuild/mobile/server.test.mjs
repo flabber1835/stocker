@@ -5,7 +5,7 @@ import {request} from "node:http"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import test from "node:test"
-import {displayServer,settings} from "./server.mjs"
+import {displayServer,prepareDisplay,settings} from "./server.mjs"
 import {openAlerts} from "./alert_journal.mjs"
 import {configure,monitor} from "./notifications.mjs"
 
@@ -39,6 +39,39 @@ async function fixture(t,push) {
   })
   return {get,path,config}
 }
+
+test("broken push setup preserves valid reports and disables enrollment",async t => {
+  const root = await mkdtemp(join(tmpdir(),"display-setup-"))
+  t.after(() => rm(root,{recursive:true}))
+  const path = join(root,"view.json")
+  const env = {STOCKER_MOBILE_LOGIN:"fixture",STOCKER_MOBILE_VIEW:path,
+               STOCKER_MOBILE_ORIGIN:"https://display.example.ts.net"}
+  const view = {version:2,observed:new Date().toISOString(),plan:null,fills:[],
+                health:[{name:"Journal",ok:true,detail:"Ready"}]}
+  await writeFile(path,JSON.stringify(view))
+  const messages = []
+  const setup = async () => { throw Error("private failure") }
+  const log = message => messages.push(message)
+  await assert.rejects(prepareDisplay({},setup,log))
+  const server = await prepareDisplay(env,setup,log)
+  assert.deepEqual(messages,["Check private push configuration"])
+  const disabled = await prepareDisplay(env)
+  assert.equal(server.listenerCount("listening"),disabled.listenerCount("listening"))
+  // Exercise the request handler without binding a socket or contacting a provider.
+  const request = async (url,method="GET") => {
+    const headers = {host:settings(env).host,"tailscale-user-login":"fixture"}
+    const req = {method,url,headers,socket:{remoteAddress:"127.0.0.1"}}
+    return server.listeners("request")[0](req,{writeHead:status => ({end:body => ({status,body})})})
+  }
+  assert.equal((await request("/alerts.json")).status,503)
+  assert.equal((await request("/alerts/subscribe","POST")).status,503)
+  const result = await request("/view.json")
+  assert.equal(result.status,200)
+  assert.deepEqual(JSON.parse(result.body),{...view,health:[
+    ...view.health,{name:"Notifications",ok:false,detail:"Push unavailable"}]})
+  await writeFile(path,"{}")
+  assert.equal((await request("/view.json")).status,503)
+})
 
 test("display serves only fresh projections and installed assets for the configured owner",async t => {
   const {get,path} = await fixture(t)
