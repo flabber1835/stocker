@@ -48,16 +48,19 @@ def admit(proposal, instruments, missing, continuing):
     """Build evidence before the proposal is hashed. Never rescale another leg."""
     account, legs = proposal["account"], proposal["legs"]
     candidates = _new(account, legs)
-    if not candidates and not missing:
+    inherited = account.get("migration") is not None and bool(_equities(account))
+    if not candidates and not missing and not inherited:
         return
     omitted = {s: uid for s, uid in missing.items() if s in continuing}
     proof = dict(version=1, previous=missing, omitted=omitted, withheld=[])
-    if candidates:
+    if candidates or inherited:
         snapshot = _reference()
         held = _equities(account)
         bindings = _resolve(snapshot, account, instruments, held.union(candidates))
         proof.update(digest=snapshot.digest, observed=snapshot.observed.isoformat(), bindings=bindings)
         reserved = {bindings[s]["issuer"]: s for s in sorted(held)}
+        if inherited and len(reserved) != len(held):
+            raise PlanningRefused("RC1_MIGRATION_DUPLICATE_ISSUER", "Review the existing share classes")
         allowed = []
         for leg in legs:
             name = leg["symbol"]
@@ -87,7 +90,8 @@ def validate(proposal):
     """Recheck current authority for a new purchase, never for historic receipt lookup."""
     account = proposal["account"]
     candidates = _new(account, proposal["legs"])
-    if not candidates and not proposal.get("issuer_admission", {}).get("withheld"):
+    inherited = account.get("migration") is not None and bool(_equities(account))
+    if not candidates and not inherited and not proposal.get("issuer_admission", {}).get("withheld"):
         return {}
     try:
         proof = proposal["issuer_admission"]
@@ -112,6 +116,8 @@ def validate(proposal):
                     or leg["asset_id"] != account["assets"][name] or proof["omitted"][name] != leg["asset_id"]):
                 raise _blocked()
         reserved = {issuers[s] for s in held}
+        if inherited and len(reserved) != len(held):
+            raise _blocked()
         for name in candidates:
             if issuers[name] in reserved or name in proof["omitted"]:
                 raise _blocked()

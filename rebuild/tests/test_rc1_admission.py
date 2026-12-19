@@ -125,6 +125,44 @@ def test_new_buy_requires_valid_authority_at_dispatch(client, monkeypatch):
         admission.check_positions(p, "PBR", [])
 
 
+def test_migration_verifies_inherited_issuers_even_without_trades(monkeypatch, client):
+    p, evidence = setup(monkeypatch, held=("AA", "BIL"), new=())
+    p["account"]["migration"] = {"mode": "rehearsal"}
+    admission.admit(p, evidence, {}, set())
+    assert set(admission.validate(p)) == {"AA"}
+    assert not p["legs"]
+    del p["issuer_admission"]
+    with pytest.raises(PaperReadBlocked):
+        admission.validate(p)
+    with pytest.raises(PlanningRefused):
+        admission.admit(p, {}, {}, set())
+
+
+def test_migration_rejects_duplicate_inherited_issuers(monkeypatch, client):
+    p, evidence = setup(monkeypatch, held=("PBR", "PBR.A"), new=("AA",))
+    admission.admit(p, evidence, {}, set())
+    p["account"]["migration"] = {"mode": "handover"}
+    with pytest.raises(PaperReadBlocked):
+        admission.validate(p)
+    with pytest.raises(PlanningRefused):
+        admission.admit(p, evidence, {}, set())
+
+
+def test_sleeve_only_migration_needs_no_issuer_and_sale_rechecks_expiry(monkeypatch, client):
+    p, evidence = setup(monkeypatch, held=("AA",), new=())
+    p["account"]["migration"] = {"mode": "handover"}
+    p["legs"] = [dict(symbol="AA", shares="1", retain="0")]
+    admission.admit(p, evidence, {}, set())
+    observed = admission._reference().observed
+    monkeypatch.setattr(ref, "_now", lambda: observed + timedelta(days=30))
+    with pytest.raises(PaperReadBlocked):
+        admission.validate(p)
+    monkeypatch.setattr(admission, "_reference", lambda: pytest.fail("unexpected reference read"))
+    sleeve = dict(account=dict(migration={"mode": "handover"}, balances={"BIL": "1"}), legs=[])
+    admission.admit(sleeve, {}, {}, set())
+    assert not admission.validate(sleeve)
+
+
 def test_existing_holdings_and_bills_are_not_new_issuers(monkeypatch):
     monkeypatch.setattr(admission, "_reference", lambda: pytest.fail("unexpected reference read"))
     p = dict(account=dict(balances={"PBR": "1", "PBR.A": "1"}),

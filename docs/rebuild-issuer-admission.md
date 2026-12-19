@@ -55,3 +55,14 @@ position prevents submission. Do not create a second command on a
 retry. Lookup of an existing command never becomes a new order.
 Historical validation of a completed journal must remain deterministic
 after the reference expires or is refreshed.
+
+## First supervised migration
+
+Verify every inherited equity against the same dated local reference,
+including a quiet handover or a proposal containing only sales. Require
+at most one existing equity per issuer. A duplicate, stale association
+or missing listing needs supervised reconciliation before taking
+ownership. Do not choose which inherited class to sell. Reserve even
+exiting names against new admissions. A Treasury-only account with no
+stock purchases requires no equity reference. Repeat the check on the
+frozen proposal before dispatch. Ordinary continuation is unchanged.
