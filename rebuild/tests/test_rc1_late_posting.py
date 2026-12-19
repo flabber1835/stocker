@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,7 +10,8 @@ from stocker_batch import paper_coordination as coord, paper_morning, rc1_accoun
 from stocker_batch import rc1_opening_cash, rc1_paper_check, rc1_preview, rc1_recovery_prices
 from stocker_batch import rc1_resolution, rc1_supervised, rc1_targets, v3_broker
 from stocker_batch.alpaca_paper import PaperReadBlocked
-from test_rc1_approval import OPEN, journal
+from test_rc1_approval import OPEN, evidence, journal
+from test_rc1_cash_history import CREDIT, OTHER, VERIFIED, posting, quiet_review
 from test_rc1_opening_cash import LINKS, NEXT, postings, reviewed
 from test_rc1_supervised import setup
 
@@ -103,3 +105,27 @@ def test_late_claim_or_identifier_cannot_be_reused(journal, monkeypatch):
                    for link in LINKS]):
         with pytest.raises(PaperReadBlocked):
             rc1_opening_cash.basis(journal, reviewed(client, NEXT + timedelta(days=1), "401", links))
+
+
+def test_unused_approval_does_not_consume_a_late_posting(journal, monkeypatch):
+    client, account, _, approve, _ = prepare(journal, monkeypatch)
+    assert approve()["status"] == "approved"
+    retry = account.model_copy(update=dict(session=NEXT + timedelta(days=1), recover_from=OPEN))
+    rc1_opening_cash.basis(journal, retry)
+    rc1_opening_cash.recheck(journal, retry, client)
+    assert not rc1_approval.pending(journal)
+
+
+def test_late_dividend_preserves_the_original_reviewed_digest(journal, monkeypatch):
+    assert quiet_review(journal, monkeypatch, OPEN, "200")(CREDIT) == VERIFIED
+    account = rc1_targets.Account.model_validate(evidence().model_dump(mode="json") | dict(
+        session=str(NEXT), cash="202.50", cash_review=dict(previous_cash="201.25", links=[
+            dict(OTHER, posted=str(OPEN), reference="f" * 64)])))
+    client = Mock(account_id=account.account)
+    rows = [posting(OTHER, OPEN), posting(CREDIT, OPEN)]
+    client.request.return_value = rows
+    rc1_opening_cash.basis(journal, account)
+    rc1_opening_cash.recheck(journal, account, client)
+    rows[-1]["reference"] = "changed"
+    with pytest.raises(PaperReadBlocked):
+        rc1_opening_cash.recheck(journal, account, client)
