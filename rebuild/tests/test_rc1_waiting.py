@@ -26,7 +26,7 @@ def delay(monkeypatch, *, cancel=False):
     original = db.execute
 
     def query(sql, args):
-        if "opening_actions" in sql:
+        if "SELECT FROM stocker_sim.opening_actions" in sql:
             return SimpleNamespace(fetchone=lambda: None)
         if "closing_equity" in sql:
             deferred = plans[int(args[0]) + 1].get("deferred", [])
