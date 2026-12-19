@@ -10,6 +10,12 @@ to the configured user. Only same-origin JSON device enrollment, removal and
 status requests can change or inspect subscriptions. There is no push test
 endpoint. The phone handles permission and revocation.
 
+Keep the document's no-referrer policy. For these three POSTs only, set
+the referrer to the application root and the policy to same-origin. This
+lets WebKit identify the requesting origin without forwarding the page
+path or query. Keep redirects disabled and require an exact origin match
+on the server. Never accept a missing or null origin.
+
 Validate the display configuration before initializing optional push.
 If push setup fails, keep the read-only display available. Add a
 notification warning to valid reports, return HTTP 503 for enrollment

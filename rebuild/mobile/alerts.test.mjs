@@ -39,6 +39,11 @@ async function fixture({existing=false,permission="granted",server=true,offline=
     if (offline) throw Error(device.endpoint)
     if (url === "/alerts.json") return {ok:server,json:async () => ({key})}
     assert.equal(options.method,"POST")
+    // WebKit can send a null Origin when a POST inherits no-referrer.
+    assert.equal(options.mode,"same-origin")
+    assert.equal(options.redirect,"error")
+    assert.equal(options.referrerPolicy,"same-origin")
+    assert.equal(options.referrer,"/")
     assert.equal(options.headers["Content-Type"],"application/json")
     assert.deepEqual(JSON.parse(options.body),device)
     events.push(url)
