@@ -92,6 +92,19 @@ def test_exact_retry_and_separate_identity(monkeypatch, journal):
         prepare(monkeypatch, journal)
 
 
+def test_cash_start_cannot_adopt_a_dedicated_binding_alone(monkeypatch, journal):
+    with journal.transaction():
+        assert coord.reserve_rc1(journal)
+    with journal.transaction(force_rollback=True):
+        journal.execute(f"INSERT INTO {execution.PAPER_ACCOUNT} (account_id) VALUES (%s)", (evidence().account,))
+        with pytest.raises(PaperReadBlocked, match="PAPER_JOURNAL_ALREADY_IN_USE"):
+            prepare(monkeypatch, journal)
+        for table in (coord.APPROVALS, postgres.TABLE, execution.INTENTS, coord.CLAIMS):
+            assert journal.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    # Reserving the dedicated journal alone does not bind it to an account.
+    assert prepare(monkeypatch, journal)["status"] == "approved"
+
+
 def test_atomic_rollback(monkeypatch, journal):
     monkeypatch.setattr(coord, "approve", Mock(return_value=None))
     with pytest.raises(PaperReadBlocked, match="PAPER_APPROVAL_CONFLICT"):

@@ -240,8 +240,12 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
                 raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
             require_first(db, account, selected)
         existing = coord.find_session_approval(db, client.account_id, day)
-        if account.migration and bound and not existing:
-            raise PaperReadBlocked("RC1_MIGRATION_JOURNAL_IN_USE")
+        if bound and not existing:
+            if account.migration:
+                raise PaperReadBlocked("RC1_MIGRATION_JOURNAL_IN_USE")
+            # _journal already checked every pair. A binding alone cannot start the journal.
+            if db.execute(f"SELECT 1 FROM {coord.APPROVALS} LIMIT 1").fetchone() is None:
+                raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
         if existing:
             if existing.plan_request_id != key:
                 disputes.record(db, day, existing.plan_request_id, key, saved)
