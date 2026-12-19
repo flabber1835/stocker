@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 
 from stocker_batch import execution, paper_coordination, paper_morning, paper_open, postgres, rc1_approval
-from stocker_batch import rc1_paper_check as check, rc1_preview, rc1_reconcile, rc1_supervised, v3_broker
+from stocker_batch import rc1_funding, rc1_paper_check as check, rc1_preview, rc1_reconcile, rc1_supervised, v3_broker
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import CLOSE, OPEN, evidence, journal, preview
 from test_rc1_handoff import Broker
@@ -62,6 +62,24 @@ def two_buys(journal, cash):
     client = Broker(OPEN, account.assets, price=100, interrupt=None)
     client.account_id, client.cash, client.last_equity = account.account, account.cash, str(account.prior_equity)
     return client, selected, key
+
+
+@pytest.mark.parametrize("cash", ["199.99", "200"])
+def test_replay_reserves_unattempted_fixed_purchases(journal, cash):
+    _, selected, _ = two_buys(journal, cash)
+    legs = {leg["symbol"]: leg for leg in selected.saved["proposal"]["legs"]}
+    first = next(iter(selected.plan.buys))
+    receipt = dict(cash_before=cash, status="unknown")
+    args = selected, legs, {first: receipt}
+    assert rc1_funding.funded_legs(*args, lookup_symbol=first) == legs
+    for status in ("unknown", "reconciled"):
+        if status == "reconciled":
+            receipt.update(status=status, filled_shares="1", fill_price="100")
+        if cash == "199.99":
+            with pytest.raises(PaperReadBlocked, match="RC1_FUNDING_DISCREPANCY"):
+                rc1_funding.funded_legs(*args)
+        else:
+            assert rc1_funding.funded_legs(*args) == legs
 
 
 @pytest.mark.parametrize("cash,credit,reason,count", [

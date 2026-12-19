@@ -44,6 +44,39 @@ def snapshot_reader(journal, planning, account):
     return capture
 
 
+def test_backup_rejects_reused_broker_order(journal, planning, monkeypatch):
+    client, digest = setup(monkeypatch, journal)
+    capture = snapshot_reader(journal, planning, client.account_id)
+    assert rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")["status"] == "verified"
+    original = capture()
+    with journal.transaction(force_rollback=True):
+        journal.execute(f"""UPDATE {execution.INTENTS} SET result=result || jsonb_build_object('broker_order_id',
+            (SELECT result->>'broker_order_id' FROM {execution.INTENTS} WHERE kind='paper_exit'))
+            WHERE kind='paper_entry'""")
+        with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
+            capture()
+    assert capture() == original
+
+
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_backup_enforces_fill_limits_without_settling_unknown(journal, planning, monkeypatch, attempt):
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = attempt
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    oid = list(client.accepted)[-1]
+    client.accepted[oid].update(status="partially_filled", filled_qty="1", filled_at=None)
+    assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"
+    capture = snapshot_reader(journal, planning, client.account_id)
+    with journal.transaction(force_rollback=True):
+        journal.execute(f"""UPDATE {execution.INTENTS} SET result=result || '{{"filled_shares":"1000000"}}'
+                            WHERE client_order_id=%s""", (oid,))
+        with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
+            capture()
+    assert capture().tables[execution.INTENTS].rows == attempt
+    assert execution.outstanding_order_id(journal, "") == oid
+
+
 def test_first_backup_checks_each_attempt_and_approval(journal, planning, monkeypatch):
     client, digest = setup(monkeypatch, journal)
     capture = snapshot_reader(journal, planning, client.account_id)
@@ -244,6 +277,19 @@ def test_paper_drill(tmp_path, monkeypatch):
         assert portable.export(binaries, new, tmp_path / "again", include_paper=True) == snapshot
         with psycopg.connect(settings["STOCKER_PAPER_DSN"], autocommit=True) as db:
             assert db.execute(f"SELECT * FROM {coord.CLAIMS} ORDER BY 1").fetchall() == original
+            # Keep the restored role read-only. Change only an in-memory copy of the receipt.
+            with db.transaction(), monkeypatch.context() as damaged, portable._local(new, "planning", reading=True) as plan:
+                original_check = portable.rc1_paper_state._outcome
+
+                def oversized(receipt, leg, day, owner):
+                    if "notional" in leg:
+                        receipt = dict(receipt, broker_status="partially_filled", broker_order_id=str(UUID(int=50)),
+                                       filled_shares="1000000", fill_price="100")
+                    original_check(receipt, leg, day, owner)
+
+                damaged.setattr(portable.rc1_paper_state, "_outcome", oversized)
+                with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
+                    portable._journal(db, "paper", paper_account=snapshot["paper_account"], planning=plan)
             assert db.execute(f"SELECT last_value,is_called FROM {portable.SEQUENCE}").fetchone() == (2, True)
             assert db.execute(f"SELECT decision,evidence FROM {disputes.DISPUTES}").fetchone() == (
                 "confirm-original", "review")

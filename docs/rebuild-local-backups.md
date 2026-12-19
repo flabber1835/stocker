@@ -68,6 +68,14 @@ and replace the automatic verification timestamp. Once a statement
 review is recorded, preserve the timestamp, review and cash digest
 together. These comparisons cannot verify broker state or resume an order.
 
+Validate every opening independently, even for the first backup or a
+restored journal. Two legs of one opening cannot share a broker order ID.
+An UNKNOWN receipt may have no acknowledgement yet. If fills are present,
+check sale quantities and purchase dollars against the original order
+terms, including the funded cap. Keep the order unresolved. Reconstruct
+the full remaining fixed purchase commitment at each attempted buy as
+described in the [dispatch checks](rebuild-dispatch-checks.md).
+
 On the source and during the isolated restore, check the most recent
 seven non-seed publications against the rehearsal input digests required
 by scheduled restart. A missing pin, changed digest or conflicting daily

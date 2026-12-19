@@ -63,6 +63,10 @@ def position_shares(client: PaperClient, symbol: str, asset_id: str | None = Non
     return positions[0].shares
 
 
+def sale_fill_matches(shares: Decimal, units: Decimal, broker: str) -> bool:
+    return 0 <= units <= shares and (broker == "filled") == (units == shares)
+
+
 def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict:
     if raw_order is None:
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
@@ -70,8 +74,8 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
     shares = Decimal(pending["shares"])
     filled = order.status == "filled"
     terminal = order.status in TERMINAL_WITHOUT_FULL_FILL
-    if (not order.matches(pending, "sell") or order.qty != shares or order.filled_qty > shares
-            or filled != (order.filled_qty == shares)):
+    if (not order.matches(pending, "sell") or order.qty != shares
+            or not sale_fill_matches(shares, order.filled_qty, order.status)):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if filled and not fill_matches_session(order.filled_at, pending["target_session"]):
         return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}

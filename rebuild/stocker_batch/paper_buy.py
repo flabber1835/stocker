@@ -43,6 +43,17 @@ def filled_buy_matches(notional: Decimal, shares: Decimal, price: Decimal) -> bo
     return full_buy_cost_matches(notional, realized_buy_cost(shares, price))
 
 
+def buy_cost_matches(notional, realized, broker, *, funded, approved=True):
+    """Apply the same cent limits to acknowledgements and replayed fills."""
+    if funded and (realized > notional or broker == "filled" and realized != notional):
+        return False
+    if approved and broker in TERMINAL_WITHOUT_FULL_FILL and realized >= notional:
+        return False
+    if broker == "filled":
+        return full_buy_cost_matches(notional, realized)
+    return realized <= notional + FILL_TOLERANCE
+
+
 def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal,
                     *, new_position: bool = False, starting: str | None = None,
                     asset_id: str | None = None, proposal: dict | None = None) -> float:
@@ -83,12 +94,8 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if order.filled_qty and price is not None:
         realized = realized_buy_cost(order.filled_qty, price)
-        if ("approved_notional" in pending and
-                (realized > notional or order.status == "filled" and realized != notional)):
-            return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
-        if (realized > notional + FILL_TOLERANCE
-                or (order.status == "filled" and not full_buy_cost_matches(notional, realized))
-                or (approved and order.status in TERMINAL_WITHOUT_FULL_FILL and realized >= notional)):
+        if not buy_cost_matches(notional, realized, order.status, funded="approved_notional" in pending,
+                                approved=approved):
             return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
 
     result = order.evidence(pending)
