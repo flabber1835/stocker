@@ -63,3 +63,8 @@ def test_prepare_private_observation(database, disposable_database, disposable_d
         for table in (execution.INTENTS, execution.PREFLIGHT, execution.PAPER_ACCOUNT,
                       paper_coordination.APPROVALS, paper_coordination.CLAIMS, postgres.TABLE):
             assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+        db.execute(f"INSERT INTO {execution.PAPER_ACCOUNT} (account_id) VALUES (%s)", (uuid4(),))
+    client.request.reset_mock()
+    other = tmp_path / "second.json"
+    assert prepare.run(statement, other) == blocked
+    assert not client.request.called and not other.exists()

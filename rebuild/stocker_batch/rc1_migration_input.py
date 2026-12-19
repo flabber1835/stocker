@@ -6,11 +6,11 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from . import paper_orders, rc1_issuer_cache, rc1_migration, rc1_paper_inputs
+from . import paper_orders, rc1_approval, rc1_issuer_cache, rc1_migration, rc1_paper_inputs
 
 
 def _prepare(db, client, planning, proof, path):
-    if client.account_id != proof.paper:
+    if client.account_id != proof.paper or rc1_approval._journal(db, proof.paper):
         raise ValueError
     account, digest = rc1_paper_inputs.build(
         planning, proof.close, client, shadow_account=proof.shadow, migration=proof)

@@ -1,6 +1,6 @@
 # Prepare a private handover comparison
 
-Use an initialized, isolated PAPER journal with its own coordinator and a
+Use an initialized, unused PAPER journal with its own coordinator and a
 different planning database. Use the same environment as the
 [supervised terminal](rebuild-paper-check.md). Keep the private inputs
 outside the repository, captures and backups. Use absolute Linux paths,
@@ -17,7 +17,8 @@ python -IB -m stocker_batch.rc1_migration_input "$STATEMENT" "$INPUT"
 python -IB -m stocker_batch.rc1_paper_check "$CLOSE" "$INPUT" --observe
 ```
 
-While holding the account lock, compare the statement to the pinned
+While holding the account lock, reject a previously bound or used
+journal before contacting the broker. Compare the statement to the pinned
 account, collect raw opening prices and prepare the
 [private preview input](rebuild-migration-preview.md). Leave the top-level
 account identifier to the independent client binding. Save a complete
