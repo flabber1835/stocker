@@ -88,7 +88,12 @@ def test_terminal_sale_waiting_for_positions_keeps_broker_evidence(capture, jour
     order.update(status="canceled", filled_qty="1", filled_at=None)
     assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"
     initial = capture()
-    for change in (dict(broker_status="expired"), dict(filled_shares="2"), dict(filled_at=client.timestamp)):
+    # A cancelled partial sale cannot have a completion time, even in a first backup.
+    with journal.transaction(force_rollback=True):
+        journal.execute(f"UPDATE {execution.INTENTS} SET result=result || %s", (Jsonb(dict(filled_at=client.timestamp)),))
+        with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
+            capture()
+    for change in (dict(broker_status="expired"), dict(filled_shares="2")):
         with journal.transaction(force_rollback=True):
             journal.execute(f"UPDATE {execution.INTENTS} SET result=result || %s", (Jsonb(change),))
             altered = capture()
