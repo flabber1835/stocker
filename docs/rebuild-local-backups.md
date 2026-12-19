@@ -80,7 +80,9 @@ An UNKNOWN receipt may have no acknowledgement yet. Once acknowledged,
 apply the broker reader's fill rules even while a position check is pending.
 Both `filled` and `partially_filled` require positive shares and a positive
 price. A rejection cannot have either. A cancellation or expiry may have
-a partial fill. If fills are present, check sale quantities and purchase
+a partial fill. Only a completed fill has a completion timestamp, which
+must match the opening session even if the position is unconfirmed.
+If fills are present, check sale quantities and purchase
 dollars against the original order terms, including the funded cap.
 Keep the order unresolved even when the fields agree. Reconstruct
 the full remaining fixed purchase commitment at each attempted buy as

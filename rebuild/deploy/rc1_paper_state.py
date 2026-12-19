@@ -38,6 +38,10 @@ def _outcome(receipt, leg, day, owner):
     _require(UUID(receipt["broker_order_id"]).int and isinstance(broker, str) and broker.strip())
     filled = "filled_shares" in receipt
     _require(filled == ("fill_price" in receipt) and fill_status_matches(broker, has_fill=filled))
+    if broker == "filled":
+        _require(fill_matches_session(receipt.get("filled_at"), str(day)))
+    else:
+        _require("filled_at" not in receipt)
     if filled:
         units, price = Decimal(receipt["filled_shares"]), Decimal(receipt["fill_price"])
         _require(units.is_finite() and units > 0 and price.is_finite() and price > 0)
@@ -56,7 +60,7 @@ def _outcome(receipt, leg, day, owner):
             _require(sold < Decimal(leg["shares"])
                      and Decimal(receipt["remaining_shares"]) == Decimal(leg["starting_shares"]) - sold)
         return
-    _require(broker == "filled" and fill_matches_session(receipt["filled_at"], str(day)))
+    _require(broker == "filled")
     if "shares" in leg:
         _require(units == Decimal(leg["shares"]) and receipt["remaining_shares"] == leg["retain"])
 
