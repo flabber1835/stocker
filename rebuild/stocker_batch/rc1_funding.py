@@ -25,7 +25,7 @@ def funded_legs(selected, legs, receipts, *, opening=False, lookup_symbol=None):
         legs = _allocation(selected, legs, receipts, cash)
         if any(Decimal(legs[name]["notional"]) <= 0 for name in buys):
             raise PaperReadBlocked("INSUFFICIENT_CASH")
-    _verify_prefix(buys, legs, receipts, cash, lookup_symbol)
+    _verify_prefix(buys, legs, receipts, cash, lookup_symbol, funded=funded)
     return legs
 
 
@@ -60,7 +60,7 @@ def remaining_limit(limit, before, notional, gross):
     return (before if limit is None else min(before, limit)) - max(notional, gross)
 
 
-def _verify_prefix(buys, legs, receipts, cash, lookup_symbol):
+def _verify_prefix(buys, legs, receipts, cash, lookup_symbol, *, funded):
     """Check the attempted purchase prefix, including its last unresolved intent."""
     attempted = buys.keys() & receipts.keys()
     if not attempted:
@@ -68,6 +68,7 @@ def _verify_prefix(buys, legs, receipts, cash, lookup_symbol):
     with localcontext() as ctx:
         ctx.prec = 64
         limit = cash
+        required = None if funded else sum(buys.values())
         for symbol in buys:
             _require(symbol in attempted)
             notional = Decimal(legs[symbol]["notional"])
@@ -78,6 +79,9 @@ def _verify_prefix(buys, legs, receipts, cash, lookup_symbol):
             if not attempted and symbol == lookup_symbol and result.get("status") == "unknown":
                 break
             _require(notional <= min(cash, limit))
+            if required is not None:
+                _require(required <= cash)
+                required -= notional
             if not attempted:
                 break
             _require(result.get("status") == "reconciled")
