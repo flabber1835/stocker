@@ -1,5 +1,7 @@
 """Snapshot-local work counts and independent evidence checks on disposable planning journals."""
 
+import gzip
+from hashlib import sha256
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -11,6 +13,28 @@ from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_handover import CASH, DAY, OPEN, SIM, account, database, environment, handover, prepare
 from test_rc1_paper_inputs import broker, market
 from test_rc1_rehearsal_actions import rehearsal
+
+
+def test_panel_binary_fetch_and_compatible_capture(rehearsal):
+    db = Mock(wraps=rehearsal.db)
+    row = rc1_collect.latest(db)
+    assert db.execute.call_args.kwargs.get("binary") is True
+    _, state = rc1_collect.restore(rehearsal.db, row)
+    day, initial, evidence = row[:3]
+    data = gzip.compress(state.model_dump_json().encode(), compresslevel=1, mtime=0)
+    digest = sha256(f"{day}|{initial}|{evidence}".encode() + data).digest()
+    assert rc1_collect.encode(day, initial, evidence, state) == (digest, data)
+
+
+def test_checked_bill_requires_the_same_connection_day_and_capture(rehearsal):
+    db, day = rehearsal.db, rehearsal.day
+    panel = rc1_collect.CurrentPanel(db, day)
+    assert panel.bill(db, day, panel.digest) > 0
+    for source, session, digest in ((Mock(wraps=db), day, panel.digest),
+                                    (db, None, panel.digest), (db, day, b"other")):
+        with pytest.raises(PlanningRefused) as refusal:
+            panel.bill(source, session, digest)
+        assert refusal.value.reason == "RC1_COLLECTION_CONFLICT"
 
 
 def _broker(r, monkeypatch):

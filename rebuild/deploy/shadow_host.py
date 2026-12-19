@@ -101,6 +101,7 @@ def stage(release, state, revision, destination, *, issuer_only=False):
 
 
 def refresh(state, shadow, mode, *, now=None):
+    from deploy import rc1_scratch
     from stocker_batch.alpaca_data import MARKET_ZONE, SIP_DELAY
     from stocker_batch.planning import closing_calendar
 
@@ -109,6 +110,9 @@ def refresh(state, shadow, mode, *, now=None):
     local = clock.astimezone(MARKET_ZONE)
     day = local.date()
     calendar = closing_calendar(day)
+    scratch = rc1_scratch.warning(state) if mode == "watch" else {}
+    if scratch:
+        print(json.dumps(dict(reason="RC1_SCRATCH_REVIEW", **scratch)), file=sys.stderr)
     if mode == "publish":
         if not calendar.is_session(day):
             return 0
@@ -116,14 +120,14 @@ def refresh(state, shadow, mode, *, now=None):
     else:
         if local.time() < time(17):
             if calendar.is_session(day) and local >= calendar.session_close(day).to_pydatetime() + SIP_DELAY:
-                return 0
+                return int(bool(scratch))
             day -= timedelta(days=1)
         day = calendar.date_to_session(day, direction="previous").date()
 
     ok = publish_dashboard(state, shadow, day, watch=mode == "watch")
     if not ok:
         print(f"RC1 dashboard needs review for {day}", file=sys.stderr)
-    return int(not ok)
+    return int(not ok or bool(scratch))
 
 
 def publish_dashboard(state, shadow, day, *, watch=False) -> bool:

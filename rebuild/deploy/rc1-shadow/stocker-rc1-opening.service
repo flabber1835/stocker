@@ -10,3 +10,7 @@ ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @REL
 TimeoutStartSec=13min
 Restart=no
 UMask=0077
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+ExecStopPost=-/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -ISB @RELEASE@/rebuild/deploy/job_usage.py %n ${SERVICE_RESULT}
