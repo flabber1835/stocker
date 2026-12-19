@@ -19,6 +19,9 @@ from .rc1_universe import Series
 from .v3_entries import Quote
 
 
+VERSION = "rc1-formation-5"
+
+
 @dataclass(frozen=True)
 class Stock:
     asset: Identity
@@ -41,13 +44,14 @@ class Panel:
     bill: Decimal | None = None
     grouped: dict = field(default_factory=dict)
 
-    def histories(self, end):
+    def histories(self, end, *, keys=None):
         session = self.days[end]
         rows = {}
-        for key, stock in self.stocks.items():
+        for key in self.stocks if keys is None else keys:
+            stock = self.stocks[key]
             if stock.first > session:
                 continue
-            series = Series(stock.asset, stock.first, session, stock.bars[end - 299:end + 1])
+            series = Series(stock.asset, stock.first, session, stock.bars[max(0, end - 299):end + 1])
             checked = rc1_history.screen(series, self.boundaries, session)
             rows[key] = v3_warmup.History(stock.asset.ticker, f"SID:{key}", "RC1 Common Stock Candidate",
                                            checked.valid_from, checked.bars)
@@ -159,7 +163,18 @@ def replay(panel, cash):
 
     if len(panel.days) != inputs.SESSIONS:
         raise inputs.invalid()
-    return _report(panel, cash, rc1_backtest.sessions(panel, cash), "rc1-formation-4")
+    return _report(panel, cash, rc1_backtest.sessions(panel, cash), VERSION)
+
+
+def verify_v4(panel, cash):
+    """Reproduce only an existing report with a single end-of-window screen."""
+    from . import rc1_backtest, rc1_event_history
+
+    if len(panel.days) != inputs.SESSIONS:
+        raise inputs.invalid()
+    frames = rc1_backtest._walk(panel, cash, rc1_backtest._validate(panel, cash),
+                                rc1_event_history.market, legacy_origin=True)
+    return _report(panel, cash, frames, "rc1-formation-4")
 
 
 def verify_legacy(panel, cash):
@@ -175,7 +190,8 @@ def verify_legacy(panel, cash):
     def original(panel, end, rows, book, state):
         return _market(panel, end, rows, book)
 
-    return _report(panel, cash, rc1_backtest._walk(panel, cash, calendar, original), "rc1-formation-3")
+    frames = rc1_backtest._walk(panel, cash, calendar, original, legacy_origin=True)
+    return _report(panel, cash, frames, "rc1-formation-3")
 
 
 def _report(panel, cash, sessions, version):

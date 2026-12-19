@@ -48,6 +48,21 @@ mismatch. No secret, broker identity or market payload belongs in Git.
 
 Replay on the frozen candidate universe with 300 sessions per close.
 Use the native 41 leader marks and four earlier rankings exactly once.
+Version 5 derives each of these 41 observations from the history through
+that observation's close. A later break in price basis or identity cannot
+erase an earlier ranking. Reuse a screened row across the window when it
+still covers the first measurement date. For a shortened row reconstruct
+the affected prefixes from the original dated bars and action boundaries.
+At each step require the prior leaders' returns, including the same checks
+on non-session events and independently confirmed survivor marks as during
+the following simulation. A separate origin leader proof covers the first
+40 returns on new acquisitions. Never infer missing evidence on old ones.
+
+New qualifications and initial handovers require `rc1-formation-5`.
+Versions 3 and 4 retain their original calculations only for byte-exact
+verification of existing reports and retries of their recorded handovers.
+No fallback to an older calculation follows a failed current qualification.
+
 At each next open apply effective splits and ordinary USD dividend
 entitlements before the modeled sells and buys. Require the same stock
 in a separate CUSIP lookup for an effective distribution or split.

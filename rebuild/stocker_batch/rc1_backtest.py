@@ -55,7 +55,28 @@ def sessions(panel, cash: Decimal, *, plan=None, histories=None, restart=False) 
     yield from _walk(panel, cash, calendar, market, restart=restart)
 
 
-def _walk(panel, cash, calendar, market_reader, *, restart=False):
+def _origin_reader(panel, rows, continued):
+    # A screen can only discard a prefix. A row still covering the first
+    # observation cannot have lost any of its history to a later break.
+    affected = [key for key, row in rows.items()
+                if row.first > panel.days[259] and panel.stocks[key].first <= panel.days[259]]
+
+    def rank_at(end, previous):
+        dated = rows
+        if affected and end < 299:
+            dated = rows | panel.histories(end, keys=affected)
+        ranked, prices = v3_warmup.ranking(dated, end)
+        if previous:
+            rc1_event_history.check_interval(panel, end, previous.prices)
+            if not previous.prices.keys() <= prices.keys():
+                prices, used = leaders.complete_prices(panel, end, previous.prices, prices, set())
+                continued.extend(dict(item, session=str(panel.days[end])) for item in used)
+        return ranked, prices
+
+    return rank_at
+
+
+def _walk(panel, cash, calendar, market_reader, *, restart=False, legacy_origin=False):
     """Only the verifier of existing formation reports supplies the previous market reader."""
     codec = TypeAdapter(sentinel_replay.Checkpoint) if restart else None
     peak = cash
@@ -66,7 +87,8 @@ def _walk(panel, cash, calendar, market_reader, *, restart=False):
         continued = []
         if end == 299:
             spy = {d: panel.spy[d] for d in panel.days[:300]}
-            seed, _ = v3_warmup.warmup(session, spy, rows, cash, native=True)
+            reader = None if legacy_origin else _origin_reader(panel, rows, continued)
+            seed, _ = v3_warmup.warmup(session, spy, rows, cash, native=True, rank_at=reader)
             prior, market, measurements = seed.prior, seed.market, seed.signals
         else:
             if restart:

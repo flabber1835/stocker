@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from stocker_batch import rc1_cold_start as cold, rc1_formation as form, rc1_formation_leaders as leaders
+from stocker_batch import rc1_backtest, rc1_cold_start as cold, rc1_formation as form, rc1_formation_leaders as leaders
 from stocker_batch.planning import PlanningRefused
 from test_rc1_cold_start import environment, offline
 from test_rc1_formation import CASH, DAYS, D, panel
@@ -24,6 +24,50 @@ def terms(asset, kind):
 def identity(asset):
     return {"symbol": asset.ticker, "id": str(asset.asset_id), "exchange": asset.exchange,
             "class": "us_equity", "status": "active", "cusip": "594918104"}
+
+
+@pytest.mark.parametrize("end", [260, 285, 299])
+def test_origin_checks_prior_leaders_without_rewriting_their_rankings(end, tmp_path, monkeypatch):
+    data = panel()
+    key = str(UUID(int=1))
+    stock = data.stocks[key]
+    bars = tuple(b.model_copy(update=dict(signal_close=float(100 + i * 2), raw_close=D(100 + i * 2)))
+                 for i, b in enumerate(stock.bars))
+    data.stocks[key] = replace(stock, bars=bars)
+    ranking = form.v3_warmup.ranking
+    ranks = {}
+
+    def observe(rows, index):
+        ranked, prices = ranking(rows, index)
+        ranks[index] = ranked
+        return ranked, prices
+
+    monkeypatch.setattr(form.v3_warmup, "ranking", observe)
+    base = next(rc1_backtest.sessions(data, CASH))
+    original = ranks.copy()
+    assert all(key in r.order for r in base.prior.history)
+    day = DAYS[end]
+    action = dict(terms(stock.asset, "spin_offs"), ex_date=str(day))
+    groups = {"spin_offs": [action]}
+    data.boundaries.update(form.rc1_history.action_index(groups))
+    with pytest.raises(PlanningRefused) as blocked:
+        next(rc1_backtest.sessions(data, CASH))
+    assert blocked.value.reason == "RC1_CONTINUING_LEADER_UNPROVEN"
+    (tmp_path / "event-links").mkdir()
+    client = Mock()
+    client.request.return_value = identity(stock.asset)
+    proof = leaders.capture(tmp_path, data, groups, object(), client)
+    assert proof == leaders.capture(tmp_path, data, groups, None, None)
+    data.continuing.update(proof)
+    ranks.clear()
+    changed = next(rc1_backtest.sessions(data, CASH))
+    assert all(ranks[i] == original[i] for i in range(259, end))
+    assert all(key not in ranks[i] for i in range(end, 300))
+    assert changed.measurements.levels[:end - 258] == base.measurements.levels[:end - 258]
+    assert changed.continued == [dict(session=str(day), security=key, action=proof[day, key],
+                                      signal=bars[end].signal_close)]
+    if end == 299:
+        assert changed.prior.history == base.prior.history
 
 
 @pytest.mark.parametrize("kind", list(leaders.ROLES))

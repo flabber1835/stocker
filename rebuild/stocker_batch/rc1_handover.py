@@ -101,6 +101,8 @@ def publish(db, root, day, cash, account, expected, *, evidence=None):
         journal.lock_offline(db)
         row = rc1_collect.latest(db)
         if row is None:
+            if result["version"] != rc1_cold_start.formation.VERSION:
+                raise _invalid()
             _unused(db)
         else:
             rc1_collect.verify_capture(row)
