@@ -20,6 +20,9 @@ the shadow simulator with broker positions.
 For an offline rehearsal supply the expected PAPER UUID in the private
 input. Use synthetic prices and balances only with an isolated test
 journal. The ordinary command has no write or trading authority.
+Show proposed sales in ticker order, as executed and reconciled.
+Preserve the strategy's purchase order. Never reorder purchases to
+make the display alphabetical.
 
 ```sh
 python -IB -m stocker_batch.rc1_paper_check "$CLOSE" "$INPUT"
