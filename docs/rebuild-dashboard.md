@@ -1,5 +1,18 @@
 # Local RC1 dashboard
 
+## Presentation boundary
+
+Use an original 8-bit blue screen theme with a lavender surround, a
+pixel wordmark, accent stripes, a monospace grid and clear mode badges.
+The theme is independent of data collection, approval and execution.
+Edit the custom properties in `dashboard.css` to recolor the display or
+replace the stylesheet to change its layout. The markup keeps semantic
+headings, tables and date labels. Charts use the same theme tokens.
+Allow narrow tables to scroll within the screen and leave the date,
+simulation label and unavailable state visible without a script.
+Keep the local report self-contained. The private mobile viewer may
+reuse this theme without acquiring database or trading access.
+
 Render a private, self-contained HTML file from the shadow snapshot in
 [the daily contract](rebuild-trading-day.md). The reader and renderer run
 as separate processes. The renderer consumes JSON on standard input, never

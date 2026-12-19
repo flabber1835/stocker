@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
 import psycopg
 
-from deploy import rc1_backup, rc1_database, rc1_files, shadow_host
+from deploy import rc1_backup, rc1_database, rc1_files, rc1_scratch, shadow_host
 from stocker_batch import rc1_daily, rc1_restart, sentinel_checkpoints
 from stocker_batch.alpaca_data import MARKET_ZONE
 from stocker_batch.planning import PlanningRefused, closing_calendar
@@ -109,6 +109,11 @@ def command(args, clock):
         if scheduled and report["status"] == "verified":
             if not backup_status.record(args.state, report["sha256"]) or not marker_ok:
                 report.update(status="attention", reason="RC1_BACKUP_MARKER_FAILED", backup_verified=True)
+        scratch = rc1_scratch.warning(args.state)
+        if scratch:
+            report.update(scratch)
+            if report["status"] == "verified":
+                report.update(status="attention", reason="RC1_SCRATCH_REVIEW", backup_verified=True)
         return report
     report = rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
                                  UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), session, apply=action == "replay",

@@ -9,8 +9,12 @@ OnFailure=stocker-rc1-alert.service stocker-rc1-replay.service stocker-rc1-backu
 Type=oneshot
 # Disable systemd variable substitution. Pass paths as arguments only.
 ExecCondition=:/usr/bin/env -i PATH=/usr/bin:/bin /bin/sh -c '"$@"; case $? in 0) exit 0;; 42) exit 1;; *) exit 255;; esac' rc1 @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/recovery.py pending @SHA@ @STATE@ @PIN@
-ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py repair @SHA@ @STATE@ @PIN@
-ExecStartPost=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py review @SHA@ @STATE@ @PIN@
+# Older gaps can block repair after today's collection succeeds. Keep both failure signals.
+ExecStart=:/usr/bin/env -i PATH=/usr/bin:/bin /bin/sh -c 'rc=0; for job in repair review; do "$1" -IB "$2" "$job" "$3" "$4" "$5" || rc=1; done; exit "$rc"' rc1 @RELEASE@/.venv/bin/python @RELEASE@/rebuild/deploy/shadow_host.py @SHA@ @STATE@ @PIN@
 ExecStartPost=/usr/bin/systemctl --user --no-block start stocker-rc1-replay.service stocker-rc1-backup.service
 TimeoutStartSec=25min
 UMask=0077
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+ExecStopPost=-/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -ISB @RELEASE@/rebuild/deploy/job_usage.py %n ${SERVICE_RESULT}

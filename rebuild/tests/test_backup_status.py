@@ -53,6 +53,25 @@ def test_retry_only_skips_a_current_clean_generation(tmp_path, monkeypatch):
     assert backup.call_count == 3
 
 
+def test_scratch_warning_keeps_only_a_complete_backup_marker(tmp_path, monkeypatch):
+    args = SimpleNamespace(command="backup", state=tmp_path, revision=REV, pin="pin", scheduled=True)
+    clock = datetime.fromisoformat(f"{FIRST}T19:25:00-05:00")
+    monkeypatch.setattr(recovery.shadow_host, "inspect", lambda *_: ({}, "pin"))
+    monkeypatch.setattr(recovery.rc1_scratch, "warning", lambda _: {"old_scratch_entries": 1})
+    verified = dict(status="verified", published=str(FIRST), captured=True, sha256="a" * 64)
+    backup = Mock(return_value=verified.copy())
+    monkeypatch.setattr(recovery.rc1_backup, "backup", backup)
+    report = recovery.command(args, clock)
+    assert report == verified | dict(status="attention", reason="RC1_SCRATCH_REVIEW",
+                                     backup_verified=True, old_scratch_entries=1)
+    marker = tmp_path / status.MARKER
+    assert marker.read_text() == verified["sha256"]
+    backup.return_value = dict(verified, captured=False)
+    report = recovery.command(args, clock)
+    assert report["reason"] == "RC1_DAILY_INCOMPLETE" and report["old_scratch_entries"] == 1
+    assert not marker.read_bytes()
+
+
 def test_check_only_requests_the_existing_offline_service():
     prefix = Path(__file__).parents[1] / "deploy/rc1-shadow/stocker-rc1-backup-check"
     timer = prefix.with_suffix(".timer").read_text()

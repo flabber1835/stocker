@@ -50,6 +50,39 @@ def generation(folder, day, **kwargs):
     return path, manifest
 
 
+def test_collection_checks_requested_receipts_independently_of_export_health(tmp_path):
+    folder = tmp_path / "backups"
+    folder.mkdir(mode=0o700)
+    saved, header = generation(folder, FIRST)
+    today = FIRST + timedelta(days=1)
+    args = tmp_path, UUID(int=1), FIRST, today, [today]
+    damaged = next((saved / "database").iterdir())
+    damaged.write_bytes(b"broken")
+    assert local.retained_receipts(*args) == {}
+    with pytest.raises(ValueError):
+        files.verify(saved, REV, header.result()["sha256"])
+    unlisted = saved / "captures" / "daily" / f"{today}.json"
+    unlisted.write_bytes(b"unexpected")
+    with pytest.raises(ValueError):
+        local.retained_receipts(*args)
+    unlisted.unlink()
+    (saved / "manifest.json").write_bytes(b"broken")
+    with pytest.raises(ValueError):
+        local.retained_receipts(*args)
+
+
+def test_receipt_lookup_rejects_publication_newer_than_backup_date(tmp_path):
+    folder = tmp_path / "backups"
+    work = folder / "work"
+    folder.mkdir(mode=0o700)
+    work.mkdir(mode=0o700)
+    tomorrow = FIRST + timedelta(days=1)
+    header = meta(work, tomorrow).model_copy(update={"due": FIRST})
+    work.rename(folder / f"{FIRST}-{files.seal(work, header)}")
+    with pytest.raises(ValueError):
+        local.retained_receipts(tmp_path, UUID(int=1), tomorrow, tomorrow, [tomorrow])
+
+
 def test_verified_rotation_retains_seven_distinct_days(tmp_path):
     unrelated = tmp_path / "keep"
     unrelated.mkdir()

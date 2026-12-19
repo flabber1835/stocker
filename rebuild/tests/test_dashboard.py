@@ -41,6 +41,14 @@ def test_reject_other_days_mixed_accounts_and_incomplete_data(change):
     assert "ABC" not in html and "<script" not in html
 
 
+def test_screen_and_chart_use_the_same_local_theme():
+    html, ok = render(DAY, json.dumps(sample()))
+    assert ok and "var(--rule)" in html and "currentColor" in html
+    assert "#" not in html.split("<svg")[1].split("</svg>")[0]
+    assert 'name="viewport"' in html and "overflow-x:auto" in html
+    assert "url(" not in html and "@import" not in html
+
+
 def test_reader_failure_never_shows_holdings():
     html, ok = render(DAY, "")
     assert not ok and "Snapshot unavailable" in html

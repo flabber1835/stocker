@@ -24,6 +24,26 @@ CUSIP during its observed listing interval. Verify every CUSIP checksum
 and look it up afresh against the active US equity directory. A first BIL
 listing or uncertain identity needs explicit review.
 
+### Starting daily reviews after formation
+
+Wait for the sealed daily collection. If the only verified close is the
+seed, report `RC1_SEED_REVIEW_REQUIRED` once per run. Formation has no
+pinned opening review. A fresh price or action lookup cannot supply the
+missing dated evidence. If the simulator now holds BIL and the preceding
+review did not include it, report `RC1_BILL_REVIEW_REQUIRED`. Neither
+condition clears by repeating the same provider requests.
+
+For each such session, independently verify the exact opening scope,
+identities and actions. Supply the ordinary private dated review described
+below only when the evidence supports it. Include BIL only if held before
+that opening. A purchase at the first simulated open can therefore require
+a second supervised review on the next session. Use the regular evening
+run or ordered offline recovery to verify and pin each review. Leave any
+uncertainty blocked. Automatic review resumes when the preceding review
+and both dated captures support it. No step grants trading permission.
+
+### Automatic checks
+
 Request all qualities and action types again for the exact symbols over
 the full processing window. Reject incomplete results and compare with
 the market-wide capture in both directions, including provider identities
@@ -95,13 +115,22 @@ clock throughout the review and again before starting the simulation.
 Reject a reversal between any two readings, including across the return
 from a provider lookup. The scheduled evening cannot start at or after 17:00.
 
-After a successful scheduled repair, a separate `shadow_host.py review`
-step can supply today's missing review once, from 17:40 New York time
-through the end of that day. A morning, weekend or holiday wake skips
-this step. It never acquires missing batches, backdates a review, retries
-the opening or advances the book. The repair command itself still performs
-collection only. Replay and backup run in their original isolated services
-afterward, including on failure. A remaining gap requires attention.
+On a scheduled repair pass, run `shadow_host.py repair` and then run
+`shadow_host.py review` once even if collection returned a failure.
+Today's receipt can be complete while an older collection still needs
+attention. The second process independently rechecks the host, clock,
+journal and required evidence. From 17:40 New York time through the end
+of that session date it can supply a missing review or save dated
+[observations](rebuild-deferred-review.md) for a delayed decision.
+It cannot acquire missing batches, backdate a lookup, retry an opening
+or advance the book. A morning, weekend or holiday wake skips review.
+
+Keep the idle condition and shared 25-minute service limit. A failed
+command makes the service fail even when the other succeeds. A timeout
+or interruption can still prevent an observation. Replay and backup
+follow in their original isolated services, including on failure. An
+unresolved gap keeps blocking ordered replay. Direct repair remains
+collection only.
 
 ## Job selection and staging
 
