@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
 
 from . import execution, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_project, rc1_universe
-from . import rc1_integrity, rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
+from . import rc1_evidence, rc1_integrity, rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .planning import Contract, PlanningRefused, Positive, closing_calendar
@@ -92,6 +92,23 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, acti
     actual = dict(db.execute("SELECT security_id, price FROM stocker_sim.quotes"))
     if actual != expected or _QUOTES.validate_python(quotes) != expected:
         raise PlanningRefused("RC1_PREPARED_QUOTE_CHANGED", "Verify original opening prices")
+
+
+def check_review_identity(db, plan, review, catalog=None):
+    """Check new evidence before pinning it. Prepared openings retain their original pins."""
+    if "formation" in plan and any(not rc1_evidence.valid_cusip(v.cusip) for v in review.listings.values()):
+        raise PlanningRefused("RC1_SEED_REVIEW_REQUIRED", "Verify the first opening CUSIPs")
+    bill = review.listings.get(BILL)
+    if bill is None:
+        return
+    if catalog is None:
+        catalog, _ = rc1_collect.inventory(db, review.session)
+    entry = catalog.entries.get(bill.asset_id)
+    if (bill.ticker != BILL or not rc1_evidence.valid_cusip(bill.cusip)
+            or not entry or entry.asset.ticker != BILL or entry.asset.asset_id != bill.asset_id
+            or not entry.decision or entry.decision.status != "excluded"
+            or not entry.decision.composite or not entry.decision.share_class or not entry.decision.broad):
+        raise PlanningRefused("RC1_BILL_REVIEW_REQUIRED", "Verify BIL against the dated listing inventory")
 
 
 def _opening_listings(plan, catalog, review, settlement, prior_state):
@@ -226,6 +243,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             # Cash deals, re-entries and leader checks share this transaction's prior panel.
             return rc1_collect.restore(db, rc1_collect.latest(db))[1]
 
+        check_review_identity(db, plan, review, catalog)
         symbols, continuing, cash_marks = _opening_listings(plan, catalog, review, settlement, prior_state)
         source = None if sealed else MarketData()
         actions = frozen[1] if sealed else rc1_actions.capture(root, source, day, day)
@@ -311,16 +329,20 @@ def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, off
             audit.stamp("simulation")
     elif stage is not _Stage.PUBLISHED:
         raise _invalid()
-    # Keep committed opening outcomes. Advance the singleton panel only with its publication.
-    with postgres.read_committed_transaction(db):
-        if isinstance(stage, _Prepared):
-            panel = rc1_collect.collect(dsn, root, day, now, captured=stage.captured, connection=db)
-            if panel["status"] != "collected":
-                raise _invalid()
+
+    def publish():
         if audit:
             audit.stamp("panel")
             return audit.project(db, day, account)
         return rc1_project.project(db, day, account)
+
+    if isinstance(stage, _Prepared):
+        result = rc1_collect.collect(dsn, root, day, now, captured=stage.captured, connection=db, publish=publish)
+        if result["status"] != "projected":
+            raise _invalid()
+        return result
+    with postgres.read_committed_transaction(db):
+        return publish()
 
 
 def read_review(review_path):

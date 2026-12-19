@@ -52,7 +52,8 @@ def test_metrics_cannot_fail_service():
     units = Path(__file__).parents[1] / "deploy/rc1-shadow"
     for job in ("inventory", "capture", "shadow", "repair", "replay", "backup", "watch", "opening", "opening-watch"):
         text = (units / f"stocker-rc1-{job}.service").read_text()
-        assert all(f"{kind}Accounting=yes" in text for kind in ("CPU", "Memory", "IO"))
+        assert "CPUAccounting" not in text
+        assert all(f"{kind}Accounting=yes" in text.splitlines() for kind in ("Memory", "IO"))
         command, = [s for s in text.splitlines() if s.startswith("ExecStopPost=")]
         assert command.startswith("ExecStopPost=-/usr/bin/env -i ")
         assert command.endswith("job_usage.py %n $" + "{SERVICE_RESULT}")

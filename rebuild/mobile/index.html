@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#302c98">
-  <title>Stocker 64 · PAPER</title>
+  <title>Caesar’s Palace</title>
   <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/mobile.css">
   <link rel="icon" href="/icon.svg">
@@ -12,21 +12,19 @@
   <script type="module" src="/screen.mjs"></script>
 </head>
 <body>
-  <nav><b>Stocker</b><span>64 / PAPER</span><time id="clock">Checking the Dell…</time></nav>
+  <nav><b>Caesar’s Palace</b><time id="clock"></time></nav>
   <main>
-    <header><div><small>Portfolio monitor</small><h1>Command screen</h1></div>
-      <button id="refresh" type="button">Refresh</button></header>
-    <p role="status" id="status">Loading snapshot…</p>
+    <p role="status" id="status">Connecting…</p>
     <div id="display" hidden>
-      <div class="metrics" id="metrics"></div>
-      <div class="grid">
-        <section><small>Broker snapshot</small><h2>Paper holdings</h2><div id="positions"></div></section>
-        <section><small>Dell</small><h2>System checks</h2><div id="health"></div></section>
-      </div>
-      <section><small id="close"></small><h2>Strategy plan</h2><p id="holdings"></p><div id="changes"></div></section>
-      <section><small>Execution journal</small><h2>Recent confirmed fills</h2><div id="fills"></div></section>
+      <section class="book">
+        <div class="line"><h2>Wealth Core</h2><strong id="allocation"></strong></div>
+        <div id="meter" aria-hidden="true"></div>
+        <div class="line"><small id="close"></small><small id="opening"></small></div>
+        <div id="slots"></div>
+      </section>
+      <section><h2>Trading journal</h2><div id="fills"></div></section>
+      <details><summary>System checks</summary><div id="health"></div></details>
     </div>
-    <footer>Read only · Simulated trading · USD</footer>
   </main>
 </body>
 </html>

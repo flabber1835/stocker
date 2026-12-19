@@ -1,0 +1,31 @@
+# Mobile snapshot sources
+
+The private display reads two independent journals. Missing, stale
+or inconsistent evidence makes only its own section unavailable. No reader
+changes data, places orders or certifies that automation is running.
+
+Do not read broker credentials or request provider data. Never return
+account balances, broker positions or simulator balances.
+
+* For planning, require the expected shadow owner, most recent published
+  close, matching panel digest, undisputed plan and its checkpoint in one
+  repeatable read. Use the same approved decision as the dashboard. Display
+  all twenty Wealth Core slots in numerical order. Map the stored
+  zero-based index to 1 through 20. Include the held symbol, exact share
+  count, exit flag, planned entry and remaining cooldown sessions. Check
+  the published cooling list before showing any empty slot. A released
+  slot starts at 21 sessions and counts down with the strategy's age.
+  Missing or conflicting slot evidence makes the plan unavailable. This read
+  does not rerun historical simulation or rehash the rolling panel every
+  five minutes. Full replay and panel verification remain independent.
+* For PAPER, require the pinned, dedicated journal and no unresolved
+  attempts. Check the latest five approvals against their stored proposals,
+  submission ownership and outcomes. Emit only confirmed fills, with a
+  stable SHA-256 identifier derived from the local order ID. Publish no
+  original ID, raw evidence, account number or broker message.
+
+Use the exchange calendar and New York time. Accept today's plan only
+after close and require it from 17:10. Accept today's verified opening
+only after the exchange opens and require it when the opening window
+ends. On non-session days use the preceding session. An expired observation
+is a failed display check, never a reason to alter trading.
