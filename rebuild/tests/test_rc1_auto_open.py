@@ -120,7 +120,7 @@ def test_revoked_during_review_does_not_save(journal, monkeypatch):
     assert len(client.accepted) == 2
 
 
-def test_unused_older_approval_does_not_block_new_supervised_baseline(journal, monkeypatch):
+def unused_approval(journal, monkeypatch):
     from test_rc1_handoff import Broker
     client = Broker(CLOSE, {"BIL": MANDATE.bill})
     account = rc1_targets.Account(account=client.account_id, session=str(CLOSE), cash="20",
@@ -131,6 +131,10 @@ def test_unused_older_approval_does_not_block_new_supervised_baseline(journal, m
     monkeypatch.setattr(check, "_read", lambda *args: saved)
     monkeypatch.setattr(check, "_observe", lambda *args: None)
     auto.rc1_approval.approve(journal, client, "planning", date(2026, 12, 7), account, saved["request_id"])
+
+
+def test_unused_older_approval_does_not_block_new_supervised_baseline(journal, monkeypatch):
+    unused_approval(journal, monkeypatch)
     client, run = continuation(journal, monkeypatch)
     assert run()["status"] == "verified"
 

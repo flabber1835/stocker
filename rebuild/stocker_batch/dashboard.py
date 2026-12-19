@@ -56,6 +56,12 @@ def _table(headers, rows, empty):
     return f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+def _slot(index):
+    if type(index) is not int or not 0 <= index < 20:
+        raise ValueError("Invalid slot")
+    return f"{index + 1:02d}"
+
+
 def _body(data):
     obs = data["observation"]
     flags = {"fast": "Fast defense", "slow": "Slow defense", "recovering": "Recovery wait",
@@ -67,9 +73,9 @@ def _body(data):
     entries = data["entries"]
     holdings = data["holdings"]
     exits = [r for r in holdings if r["exit_reason"]]
-    legs = [[r["symbol"], "Exit", r["exit_reason"], r["slot"]] for r in exits]
-    legs.extend([r["symbol"], "Entry", _money(r["intended"]), r["slot"]] for r in entries)
-    lots = [[r["symbol"], r["slot"], r["shares"], _money(r["close"]), r["age"],
+    legs = [[r["symbol"], "Exit", r["exit_reason"], _slot(r["slot"])] for r in exits]
+    legs.extend([r["symbol"], "Entry", _money(r["intended"]), _slot(r["slot"])] for r in entries)
+    lots = [[r["symbol"], _slot(r["slot"]), r["shares"], _money(r["close"]), r["age"],
              r["exit_reason"] or "Hold"] for r in holdings]
     measures = _rows([_pct(obs[k]) for k in ("damaged_breadth", "green_breadth", "recent_r20", "spy_r20")]
                      + [int(obs["stops20"])],
