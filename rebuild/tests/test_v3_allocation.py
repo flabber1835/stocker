@@ -47,6 +47,35 @@ def test_defense_and_reentry_do_not_lose_shadow_names():
     assert (kept["security_id"], kept["notional"], new["notional"]) == ("A", "440", "27.5")
 
 
+def test_migration_nets_existing_entries_and_obsolete_positions_once():
+    # $1,000 equity. A and N already match their $800 and $50 targets.
+    quotes = {s: D(100) for s in ("A", "N", "OLD", "BIL")}
+    positions = {"A": 8, "N": ".5", "OLD": "1.000000001", "BIL": ".25"}
+    outside = frozenset({"N", "OLD"})
+    assert size("1", "24.9999999", positions, quotes=quotes, reviewed_outside=outside) == [
+        dict(security_id="BIL", opening_price="100", shares="0.25", retain="0"),
+        dict(security_id="OLD", opening_price="100", shares="1.000000001", retain="0"),
+    ]
+    sales, increase = size("1", 100, {"A": "8.75", "N": ".25"}, quotes=quotes,
+                           reviewed_outside=frozenset({"N"}))
+    assert (sales["security_id"], sales["shares"], sales["retain"]) == ("A", "0.75", "8")
+    assert (increase["security_id"], increase["starting_shares"], increase["notional"]) == ("N", "0.25", "25")
+    for wrong in (frozenset(), {"OLD"}, outside | {"absent"}, outside | {"BIL"}, outside | {"A"}):
+        with pytest.raises(PlanningRefused):
+            size("1", "24.9999999", positions, quotes=quotes, reviewed_outside=wrong)
+    with pytest.raises(PlanningRefused, match="valuation"):
+        size("1", 25, positions, reviewed_outside=outside)
+
+
+def test_migration_defense_counts_obsolete_equity_once():
+    sale, increase = size("0", 0, {"OLD": "0.125", "BIL": "4.5"}, marks={},
+                          quotes={"OLD": D(400), "BIL": D(100)}, reviewed_outside=frozenset({"OLD"}))
+    assert (sale["security_id"], sale["shares"], sale["retain"]) == ("OLD", "0.125", "0")
+    assert (increase["security_id"], increase["notional"], increase["starting_shares"]) == ("BIL", "50", "4.5")
+    assert size(".55", "82.5", {"A": "4.4", "N": ".34375", "BIL": "4.5"},
+                reviewed_outside=frozenset({"N"})) == []
+
+
 def test_only_continuing_lots_count_and_sale_rounds_retained_shares_down():
     lot = book().holdings[0]
     other = lot.model_copy(update={"slot": 2, "exit_reason": "stop"})

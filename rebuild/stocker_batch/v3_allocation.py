@@ -19,11 +19,11 @@ def _positive(prices: dict, sid: str) -> Decimal:
 
 def transition(book: Book, nav: Decimal, exposure: Decimal, marks: dict[str, Decimal], *,
                cash: Decimal, balances: dict[str, Decimal], quotes: dict[str, Decimal],
-               cap_entries: bool = False) -> list[dict]:
-    """Only for an exposure change. The caller supplies positive positions and posted cash."""
+               cap_entries: bool = False, reviewed_outside: frozenset[str] = frozenset()) -> list[dict]:
+    """Size one transition. A supervised handover may also identify held entrants and obsolete names."""
     owned = {h.security_id for h in book.holdings}
     entries = {e.security_id: e.intended for e in sorted(book.entries, key=lambda e: e.slot)}
-    if (BILL in owned or BILL in entries or balances.keys() - owned - {BILL}
+    if (BILL in owned or BILL in entries or balances.keys() - owned - {BILL} != reviewed_outside
             or cash < 0 or any(q <= 0 for q in balances.values())):
         raise PlanningRefused("V3_ACCOUNT_MISMATCH", "Review the simulated account and sleeve identities")
     if nav <= 0 or exposure not in (0, Decimal("0.55"), 1):
