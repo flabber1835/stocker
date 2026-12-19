@@ -10,6 +10,7 @@ from deploy import mobile_sources as sources
 from stocker_batch import execution, paper_coordination as coord, rc1_supervised
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import OPEN, journal
+from test_rc1_auto_open import TODAY, continuation, unused_approval
 from test_rc1_rehearsal_actions import rehearsal
 from test_rc1_supervised import setup
 
@@ -30,6 +31,21 @@ def test_holiday_and_early_close_use_the_exchange_session():
     sources._current(friday, next_deadline - timedelta(seconds=1), opening=True)
     with pytest.raises(sources.Stale):
         sources._current(friday, next_deadline, opening=True)
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_only_unused_superseded_approvals_can_be_skipped(monkeypatch, journal, quiet):
+    unused_approval(journal, monkeypatch)
+    client, run = continuation(journal, monkeypatch, quiet=quiet)
+    assert run()["status"] == "verified"
+    now = NOW + timedelta(days=1)
+    journal.execute(f"UPDATE {coord.APPROVALS} SET rc1_verified_at=%s WHERE rc1_verified_at IS NOT NULL", (now,))
+    rows = sources.fills(journal, client.account_id, now)
+    assert [r["day"] for r in rows] == ([] if quiet else [str(TODAY)] * 2 + [str(OPEN)] * 2)
+    # Even with a newer verified opening, an earlier attempt or no-trade receipt must block.
+    journal.execute(f"UPDATE {coord.APPROVALS} SET rc1_verified_at=NULL WHERE target_session=%s", (OPEN,))
+    with pytest.raises(PaperReadBlocked, match="RC1_OPENING_VERIFICATION_REQUIRED"):
+        sources.fills(journal, client.account_id, now)
 
 
 def test_twenty_slots_cover_entries_exits_and_the_last_cooling_session():

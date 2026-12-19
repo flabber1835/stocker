@@ -20,7 +20,11 @@ account balances, broker positions or simulator balances.
   five minutes. Full replay and panel verification remain independent.
 * For PAPER, require the pinned, dedicated journal and no unresolved
   attempts. Check the latest five approvals against their stored proposals,
-  submission ownership and outcomes. Emit only confirmed fills, with a
+  submission ownership and outcomes. The newest approval must be verified.
+  An older unused approval contributes no fills only after the journal
+  proves there is no intent, claim, no-trade receipt, review or dispute
+  and a later opening has passed verification. Keep checking the original
+  approval and proposal. Emit only confirmed fills, with a
   stable SHA-256 identifier derived from the local order ID. Publish no
   original ID, raw evidence, account number or broker message.
 

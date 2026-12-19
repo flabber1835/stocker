@@ -32,6 +32,17 @@ def test_snapshot_is_static_escaped_and_separates_account_from_shadow():
     assert "default-src 'none'" in html and "<form" not in html
 
 
+def test_slots_match_mobile_for_entries_exits_and_holdings():
+    snapshot = sample()
+    snapshot["entries"][0]["slot"] = 0
+    snapshot["holdings"][0]["slot"] = 19
+    html, ok = render(DAY, json.dumps(snapshot))
+    assert ok and html.count("<td>20</td>") == 2 and html.count("<td>01</td>") == 1
+    for value in (-1, 20, True, "2"):
+        snapshot["holdings"][0]["slot"] = value
+        assert not render(DAY, json.dumps(snapshot))[1]
+
+
 @pytest.mark.parametrize("change", [
     {"mode": "paper"}, {"session": "2026-12-07"}, {"opening": str(DAY)},
     {"bills": "0"}, {"status": "blocked", "reason": "<script>"}, {"controls": {}},

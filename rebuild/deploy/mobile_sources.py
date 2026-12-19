@@ -98,19 +98,28 @@ def plan(db, shadow: UUID, now: datetime):
 def fills(db, paper: UUID, now: datetime):
     _require(paper.int and rc1_approval._journal(db, paper) == (paper,))
     approvals = db.execute(f"""
-        SELECT target_session, approval_id, rc1_verified_at, rc1_review FROM {coord.APPROVALS}
+        SELECT target_session, approval_id, rc1_verified_at, rc1_review, rc1_review IS NULL
+        FROM {coord.APPROVALS}
         WHERE account_id=%s ORDER BY target_session DESC LIMIT 5
     """, (paper,)).fetchall()
     _require(approvals)
     _current(approvals[0][0], now, opening=True)
     recent = []
-    for day, approval, verified, review in approvals:
+    for day, approval, verified, review, no_review in approvals:
         opened = closing_calendar(day).session_open(day).to_pydatetime()
-        _require(verified and opened <= verified <= now and not disputes.held(db, day))
+        _require(not disputes.held(db, day))
+        if verified is None:
+            # _journal checked all approvals for intents, claims and no-trade receipts
+            # in this same read snapshot. Still validate the unused proposal below.
+            _require(day < approvals[0][0] and no_review)
+        else:
+            _require(opened <= verified <= now)
         selected = rc1_approval.load(db, paper, day, approval)
         observed = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
         _require(observed.account == paper and observed.session == day)
         rc1_paper_state._opening(db, observed, selected, approval, verified, review)
+        if verified is None:
+            continue
         for kind, result in db.execute(f"""
             SELECT kind, result FROM {execution.INTENTS}
             WHERE plan_request_id=%s ORDER BY client_order_id

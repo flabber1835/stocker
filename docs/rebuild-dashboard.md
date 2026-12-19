@@ -5,6 +5,8 @@
 Use an original 8-bit blue screen theme with a lavender surround, a
 pixel wordmark, accent stripes, a monospace grid and clear mode badges.
 The theme is independent of data collection, approval and execution.
+Label slots 01 through 20 in both the holdings and planned changes,
+matching the mobile display. Keep stored indices 0 through 19 unchanged.
 Edit the custom properties in `dashboard.css` to recolor the display or
 replace the stylesheet to change its layout. The markup keeps semantic
 headings, tables and date labels. Charts use the same theme tokens.
