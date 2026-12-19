@@ -128,6 +128,14 @@ def test_other_sec_spellings_do_not_disable_or_alias_supported_listings(client):
         unresolved(saved, asset(ticker))
 
 
+def test_short_directory_never_renews_observation_even_if_json_parses(client, monkeypatch):
+    prior = ref.refresh(EMAIL)
+    monkeypatch.setattr(Reply, "length", 9, raising=False)
+    with pytest.raises(PlanningRefused) as blocked:
+        ref.refresh(EMAIL, prior)
+    assert blocked.value.reason == "RC1_ISSUER_SOURCE_UNAVAILABLE"
+
+
 def test_reference_has_a_closed_start_and_open_expiry(client):
     snapshot = ref.refresh(EMAIL)
     expiry = snapshot.observed + timedelta(days=30)
