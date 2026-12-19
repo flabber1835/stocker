@@ -26,7 +26,8 @@ def _interval(panel, key, day, *, study=STUDY):
     """Panel creation has checked dated listing evidence and each primary auction."""
     stock = panel.stocks[key]
     first_return = 260 if study == ORIGIN_STUDY else 300
-    if day not in panel.days[first_return:] or len(stock.bars) != len(panel.days):
+    if (study not in (STUDY, ORIGIN_STUDY) or day not in panel.days[first_return:]
+            or len(stock.bars) != len(panel.days)):
         raise _invalid()
     end = panel.days.index(day)
     prior = panel.days[end - 1]
@@ -114,6 +115,8 @@ def _prepare(root, panel, capture, seal, sidecar, proofs, *, study=STUDY):
 
 
 def _consumed(result, approved, *, study=STUDY):
+    if study not in (STUDY, ORIGIN_STUDY):
+        raise _invalid()
     expected = Counter((str(d), key, fp) for (d, key), fp in approved.items())
     observed = Counter()
     for i, row in enumerate(result["trail"]):
@@ -144,7 +147,8 @@ def replay(root: Path, day: date, cash: Decimal, seal: str, sidecar: Path, proof
         cold._request(root, day, cash, False)
         universe = inputs.directory(root, day, None, resume=True)
         inputs.classify(root, universe, None)
-        panel = formation.panel(root, day, universe)
+        scope = "delivery-v2" if study == STUDY else rc1_actions.DELIVERY_SCOPE
+        panel = formation.panel(root, day, universe, scope=scope)
         capture = rc1_actions.capture(root / "actions", None, panel.days[0], day)
         candidate, approved = _prepare(root, panel, capture, seal, sidecar, proofs, study=study)
         result = formation.replay(candidate, cash)

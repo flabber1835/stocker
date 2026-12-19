@@ -53,7 +53,7 @@ def _target_only(index, row, removal):
     return actions.Index(tuple(e for e in index.events if str(e.identifier) != removal["id"]))
 
 
-def _review(root, panel, capture, index, seal, sidecar, proof, review, approval):
+def _review(root, panel, capture, index, seal, sidecar, proof, review, approval, study):
     _require(sha256(postgres.canonical_json(review)).hexdigest() == approval and review["study"] == seal
              and review["decision"] == "completed-cash-merger-absent-target-v1")
     links = review["closing_sources"]
@@ -75,7 +75,7 @@ def _review(root, panel, capture, index, seal, sidecar, proof, review, approval)
     asset = panel.stocks[key].asset
     fp = buyer.rc1_buyer_evidence.verify(sidecar, seal, row, asset, proof)
     buyer._original(root, panel.days[-1], asset, row["acquirer_cusip"])
-    prior = buyer._interval(panel, key, day)
+    prior = buyer._interval(panel, key, day, study=study)
     _require(review["last_trade"] == str(prior) and review["closed"] == str(day)
              and isinstance(row["rate"], Decimal) and row["rate"].is_finite() and row["rate"] > 0
              and str(row["rate"]) == review["cash"] and session_input(row["payable_date"]) >= day)
@@ -87,9 +87,9 @@ def _review(root, panel, capture, index, seal, sidecar, proof, review, approval)
     return {(day, key): fp}
 
 
-def prepare(root, panel, capture, index, *, seal, sidecar, proof, review, approval):
+def prepare(root, panel, capture, index, *, seal, sidecar, proof, review, approval, study=buyer.STUDY):
     """Caller supplies a verified empty-origin panel, reviewed roles and independent pins."""
     try:
-        return _review(root, panel, capture, index, seal, sidecar, proof, review, approval)
+        return _review(root, panel, capture, index, seal, sidecar, proof, review, approval, study)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise buyer._invalid() from None

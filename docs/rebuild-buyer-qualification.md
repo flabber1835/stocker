@@ -51,8 +51,11 @@ The first decision groups all earlier marks. Version 2 requires each of
 those marks to name its own session. Later marks use the session of their
 decision. Match each requested security, action fingerprint and effective
 session exactly once. Refuse missing, misplaced or duplicated uses, or an
-unknown study version. Other research readers keep their original date
-limits. Neither study changes cold-start, daily or handover authority.
+unknown study version. Version 1 retains the original delivery-v2 boundary
+screen. For a separately reviewed absent target, explicitly select the
+same study at preparation and consumption. Its original default still
+excludes the initial window. All original independent review requirements
+remain in force. Neither study changes cold-start, daily or handover authority.
 
 The sealed May 18 case remains a negative control. The original lookup is
 missing and two other cash merger records that day lack a named buyer.

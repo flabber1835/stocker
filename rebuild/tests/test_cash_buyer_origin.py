@@ -98,3 +98,12 @@ def test_origin_use_requires_its_own_session_once():
 def test_unknown_study_refused_before_loading_inputs():
     with pytest.raises(PlanningRefused):
         buyer.replay(None, DAYS[-1], CASH, SEAL, None, {}, study="unrecognized")
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+def test_matching_counter_cannot_authorize_a_misplaced_use(slot):
+    first, later = DAYS[299:301]
+    rows = [dict(session=str(day), continued=[]) for day in (first, later)]
+    rows[slot]["continued"].append(dict(action="proof", security="security", session=str(later)))
+    with pytest.raises(PlanningRefused):
+        buyer._consumed(dict(trail=rows), {(later, "security"): "proof"}, study=buyer.ORIGIN_STUDY)

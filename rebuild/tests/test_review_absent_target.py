@@ -17,7 +17,7 @@ from test_rc1_formation import D, DAYS, panel
 from tools import qualify_cash_buyer as buyer, review_absent_target as target
 
 
-def run(tmp_path, monkeypatch, fault=None):
+def run(tmp_path, monkeypatch, fault=None, *, study=buyer.STUDY):
     monkeypatch.setattr(target.inputs, "now", lambda: datetime(2026, 12, 18, tzinfo=timezone.utc))
     data = panel()
     active = [s.asset for s in data.stocks.values()] if fault == "inventory" else []
@@ -61,7 +61,7 @@ def run(tmp_path, monkeypatch, fault=None):
     elif fault == "unknown":
         groups["cash_mergers"].append(dict(other, acquiree_symbol="ACME", effective_date=str(PRIOR)))
     data.boundaries.update(rc1_history.action_index(groups))
-    capture = rc1_actions.Capture(*action_window(DAYS[0], DAY), groups)
+    capture = rc1_actions.Capture(*action_window(DAYS[0], DAYS[-1]), groups)
     index = actions.build(groups)
     side = tmp_path / "extra"
     proof = receipt(side, SEAL, row, data.stocks[key].asset)[row["id"]]
@@ -76,7 +76,7 @@ def run(tmp_path, monkeypatch, fault=None):
     if fault == "changed":
         review["closing_sources"].reverse()
     approved = target.prepare(tmp_path, data, capture, index, seal=SEAL, sidecar=side, proof=proof,
-                              review=review, approval=approval)
+                              review=review, approval=approval, study=study)
     assert approved == {(DAY, key): fp} and not data.continuing
     with pytest.raises(PlanningRefused):
         buyer._scope(index, row, DAY, PRIOR, fp, ())
@@ -85,6 +85,16 @@ def run(tmp_path, monkeypatch, fault=None):
 
 def test_only_buyer_view_changes(tmp_path, monkeypatch):
     run(tmp_path, monkeypatch)
+
+
+def test_early_target_review_requires_explicit_new_study(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "DAY", DAYS[285])
+    monkeypatch.setitem(globals(), "PRIOR", DAYS[284])
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    with pytest.raises(PlanningRefused):
+        run(tmp_path / "old", monkeypatch)
+    run(tmp_path / "new", monkeypatch, study=buyer.ORIGIN_STUDY)
 
 
 @pytest.mark.parametrize("fault", ["alias", "nested", "terms", "second", "present", "active",
