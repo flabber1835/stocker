@@ -6,6 +6,20 @@ const text = (tag, value) => {
   return node
 }
 
+function shares(value) {
+  if (value.length <= 7) return text("td",value)
+  const fraction = value.split(".")[1]
+  if (!fraction) return text("td",value)
+  const digits = Math.max(0,Math.min(3,5-value.indexOf(".")))
+  const format = new Intl.NumberFormat("en-US",{useGrouping:false,maximumFractionDigits:digits})
+  const short = Number(value)<0.001 ? "<0.001" : "≈"+format.format(value)
+  const cell = document.createElement("td")
+  const detail = document.createElement("details")
+  detail.append(text("summary",short),text("span",value))
+  cell.append(detail)
+  return cell
+}
+
 function table(id, columns, rows, empty) {
   const host = el(id)
   if (!rows.length) return host.replaceChildren(text("p", empty))
@@ -15,7 +29,8 @@ function table(id, columns, rows, empty) {
   const body = tab.createTBody()
   for (const values of rows) {
     const line = body.insertRow()
-    for (const value of values) line.append(text("td",value))
+    for (const [i,value] of values.entries())
+      line.append(columns[i] === "Shares" ? shares(value) : text("td",value))
   }
   host.className = "scroll"
   host.replaceChildren(tab)
@@ -26,8 +41,9 @@ const date = day => new Date(day).toLocaleDateString("en-US",
 
 function slotRow(slot) {
   const action = [slot.exit ? "Exit" : "",slot.entry ? "Enter "+slot.entry : ""].filter(Boolean)
-  const next = action.join(" / ") || (slot.cooldown ? "Cooldown "+slot.cooldown+"d" : "—")
-  return [String(slot.number).padStart(2,"0"),slot.symbol ?? "Cash",slot.shares ?? "—",next]
+  const next = action.join(" / ") || (slot.cooldown ? slot.cooldown+(slot.cooldown===1 ? " session" : " sessions") : "—")
+  const label = slot.cooldown ? "Cooldown" : slot.symbol ?? "Cash"
+  return [String(slot.number).padStart(2,"0"),label,slot.shares ?? "—",next]
 }
 
 function display({plan, health, fills}) {

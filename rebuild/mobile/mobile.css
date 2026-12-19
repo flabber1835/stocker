@@ -32,6 +32,10 @@ th,td { font-size:.95rem; padding:.34em .15em; overflow-wrap:anywhere }
 #slots :is(.entry,.exit) { background:var(--screen) }
 #fills :is(th,td):first-child { width:35% }
 summary { cursor:pointer; color:var(--key); padding:.8em 0 }
+td summary { padding:0; list-style:none; color:var(--ink); text-decoration:underline dotted; font-size:.93em }
+td summary::-webkit-details-marker { display:none }
+td details[open] span { display:block; color:var(--hot); margin-top:.4em }
+td details[open] summary { color:var(--key) }
 #health .stat b { max-width:62%; text-align:right; color:var(--ok) }
 #health .stat b.issue { color:var(--hot) }
 @media(max-width:600px) {
