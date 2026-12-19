@@ -29,6 +29,28 @@ def test_only_explicit_idle_can_skip_work(tmp_path):
     assert subprocess.run(missing, capture_output=True, timeout=10).returncode == 255
 
 
+@pytest.mark.parametrize("repair,review", [(0, 0), (1, 0), (0, 1), (1, 1)])
+def test_late_review_runs_after_partial_repair_without_clearing_failures(tmp_path, repair, review):
+    path = Path(__file__).parents[1] / "deploy/rc1-shadow/stocker-rc1-repair.service"
+    line, = (s for s in path.read_text().splitlines() if s.startswith("ExecStart="))
+    assert line.startswith("ExecStart=:/usr/bin/env -i ")
+    argv = shlex.split(line.removeprefix("ExecStart=:"))
+    first = argv.index("@RELEASE@/.venv/bin/python")
+    assert argv[first:] == ["@RELEASE@/.venv/bin/python", "@RELEASE@/rebuild/deploy/shadow_host.py",
+                            "@SHA@", "@STATE@", "@PIN@"]
+    host = tmp_path / "stand in.py"
+    host.write_text(
+        "import sys\n"
+        "assert sys.flags.isolated and sys.flags.dont_write_bytecode\n"
+        "assert sys.argv[2:] == ['revision', 'private directory', 'pin']\n"
+        "print(sys.argv[1])\n"
+        f"sys.exit({{'repair': {repair}, 'review': {review}}}[sys.argv[1]])\n")
+    result = subprocess.run([*argv[:first], sys.executable, host, "revision", "private directory", "pin"],
+                            capture_output=True, text=True, timeout=10)
+    assert result.stdout.splitlines() == ["repair", "review"]
+    assert result.returncode == (repair or review)
+
+
 def test_order_and_boundaries_of_extra_wakes():
     units = Path(__file__).parents[1] / "deploy" / "rc1-shadow"
     timer = (units / "stocker-rc1-repair.timer").read_text()
@@ -36,13 +58,12 @@ def test_order_and_boundaries_of_extra_wakes():
     assert "12:15:00 America/New_York" in timer and "Persistent=true" in timer
     service = (units / "stocker-rc1-repair.service").read_text()
     assert "recovery.py pending @SHA@ @STATE@ @PIN@" in service
-    repair = service.index("shadow_host.py repair @SHA@ @STATE@ @PIN@")
-    review = service.index("shadow_host.py review @SHA@ @STATE@ @PIN@")
     assert "TimeoutStartSec=25min" in service and "market.env" not in service
     follow = "stocker-rc1-replay.service stocker-rc1-backup.service"
     assert f"Before={follow}" in service
     assert f"OnFailure=stocker-rc1-alert.service {follow}" in service
-    assert repair < review < service.index(f"ExecStartPost=/usr/bin/systemctl --user --no-block start {follow}")
+    assert [s for s in service.splitlines() if s.startswith("ExecStartPost=")] == [
+        f"ExecStartPost=/usr/bin/systemctl --user --no-block start {follow}"]
     for job in ("replay", "backup"):
         isolated = (units / f"stocker-rc1-{job}.service").read_text()
         assert "RestrictAddressFamilies=AF_UNIX" in isolated
