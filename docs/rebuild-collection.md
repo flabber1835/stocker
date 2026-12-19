@@ -67,6 +67,19 @@ assessment, replay and the late timer check the same window. A standalone
 manual rehearsal without daily collection or dated reviews keeps its
 original contract. Older history remains subject to backup verification.
 
+The 17:40 and 23:40 New York checks and the 12:15 catch-up check retain
+the full comparison of dated catalogs and market batches. Limit the cheaper
+check to the five intervening weekday timer windows, 18:40 through 22:40
+New York, within five minutes of each scheduled time. Wakes outside those
+windows, including delayed starts, use full checks. Each intervening wake
+still checks for missing receipts, validates their dates, canonical bytes
+and applicable journal pins, and raises an alert on conflicts. Behind a
+gap, repair still fully checks the current session and the next unpublished
+session and verifies every recovered input. A changed older market batch
+can escape an idle check until the next full comparison. An idle result
+cannot advance a projection or authorize an opening. Assessment, replay,
+review, backup and restore retain their full evidence checks.
+
 For each published day require its rehearsal on the same account, linked
 to the preceding plan and digest. Match the receipt and original files
 to the staged input digest. Only repair may complete a missing published

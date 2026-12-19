@@ -11,7 +11,8 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from deploy import recovery
-from stocker_batch import rc1_daily
+from stocker_batch import rc1_daily, rc1_repair
+from stocker_batch.planning import PlanningRefused
 from test_rc1_restart import recover, sealed as sealed
 
 
@@ -85,6 +86,53 @@ def test_healthy_close_skips_work_but_missing_receipt_does_not(sealed):
         recovery.pending(env, r.day, evening)
     receipt.unlink()
     assert recovery.pending(env, r.day, evening)
+
+
+def test_intermediate_timer_checks_pins_and_leaves_full_verification_to_sweeps(sealed, monkeypatch):
+    r = sealed
+    env = dict(STOCKER_PLANNING_DSN=r.dsn, STOCKER_RC1_DIRECTORY=str(r.root),
+               STOCKER_RC1_SHADOW_ACCOUNT=str(r.account))
+    assert recover(r, True)["replayed"] == 4
+    load = Mock(wraps=rc1_daily._read)
+    monkeypatch.setattr(rc1_daily, "_read", load)
+    evening = r.now().astimezone(recovery.MARKET_ZONE)
+    for hour in range(18, 23):
+        assert not recovery.pending(env, r.day, evening.replace(hour=hour, minute=40))
+    load.assert_not_called()
+    for hour, minute in [(17, 40), (19, 45), (23, 40)]:
+        assert not recovery.pending(env, r.day, evening.replace(hour=hour, minute=minute))
+        assert load.call_count == len(r.days)
+        load.reset_mock()
+    wake = evening.replace(hour=20, minute=40)
+    path = rc1_daily.receipt_path(r.root, r.days[0])
+    original = path.read_bytes()
+    receipt = rc1_daily.Receipt.model_validate_json(original)
+    path.write_bytes(receipt.model_copy(update={"input_sha256": "0" * 64}).encode())
+    with pytest.raises(PlanningRefused):
+        recovery.pending(env, r.day, wake)
+    path.unlink()
+    assert recovery.pending(env, r.day, wake)
+    path.write_bytes(original)
+    next(r.root.glob("*.gz")).unlink()
+    assert not recovery.pending(env, r.day, wake)
+    assert recover(r, True)["status"] == "blocked"
+    with pytest.raises(PlanningRefused):
+        recovery.pending(env, r.day, wake.replace(hour=23))
+
+
+def test_intermediate_repair_checks_head_and_today_before_replay(sealed, monkeypatch):
+    r = sealed
+    env = dict(STOCKER_PLANNING_DSN=r.dsn, STOCKER_RC1_DIRECTORY=str(r.root),
+               STOCKER_RC1_SHADOW_ACCOUNT=str(r.account))
+    monkeypatch.setattr(rc1_repair.rc1_schedule, "_configured", lambda env: True)
+    wake = r.now().astimezone(recovery.MARKET_ZONE).replace(hour=19, minute=40)
+    load = Mock(wraps=rc1_daily._read)
+    monkeypatch.setattr(rc1_daily, "_read", load)
+    assert rc1_repair.repair(env, clock=lambda: wake)["status"] == "complete"
+    assert [call.args[1] for call in load.call_args_list] == [r.day, r.days[0]]
+    rc1_daily.receipt_path(r.root, r.days[2]).write_bytes(b"invalid")
+    result = rc1_repair.repair(env, clock=lambda: wake)
+    assert result["status"] == "blocked" and result["session"] == str(r.days[2])
 
 
 @pytest.mark.parametrize("status, code", [("idle", 42), ("pending", 0), ("failure", 255)])
