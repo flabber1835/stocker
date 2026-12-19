@@ -1,6 +1,9 @@
 """Delayed payment changes simulator funding only."""
 
 from datetime import date
+from decimal import Decimal
+from unittest.mock import Mock
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -11,7 +14,7 @@ from test_v3_history import formation, initialize, mark
 from v3_cycle_case import encode, signals
 
 
-def test_late_credit_waits_for_next_open_and_original_choice(disposable_database):
+def test_late_credit_waits_for_next_open_and_original_choice(disposable_database, monkeypatch):
     dsn = disposable_database
     with psycopg.connect(dsn, autocommit=True) as db:
         initialize(db)
@@ -70,6 +73,16 @@ def test_late_credit_waits_for_next_open_and_original_choice(disposable_database
                 with pytest.raises(PlanningRefused):
                     rc1_waiting.transition(db, day, key, digest, plan, current["plan"])
         assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
+
+        # A staged opening must block an earlier close even if its balances still agree.
+        integrity = Mock(return_value=Decimal("50000"))
+        monkeypatch.setattr(rc1_waiting.rc1_integrity, "verify_current", integrity)
+        owner = UUID(int=20)
+        latest = date.fromisoformat(fourth["plan"]["close_session"])
+        rc1_waiting.verify(db, owner, latest, fourth["request_id"])
+        with pytest.raises(PlanningRefused):
+            rc1_waiting.verify(db, owner, date.fromisoformat(third["plan"]["close_session"]), third["request_id"])
+        integrity.assert_called_once_with(db, owner, publication=(fourth["request_id"], latest))
 
 
 def test_deferred_choice_cannot_create_a_duplicate_or_orphan_exit():

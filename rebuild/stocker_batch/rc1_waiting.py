@@ -71,5 +71,5 @@ def transition(db, day, key, digest, previous, current):
 
 def verify(db, owner, day, key):
     """Recheck simulated fills at their original opening balances, never today's."""
-    _require(not db.execute("SELECT FROM stocker_sim.opening_actions WHERE session > %s", (day,)).fetchone())
+    _require(db.execute("SELECT FROM stocker_sim.opening_actions WHERE session > %s", (day,)).fetchone() is None)
     _require(rc1_integrity.verify_current(db, owner, publication=(key, day)) is not None)
