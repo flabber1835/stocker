@@ -1,4 +1,4 @@
-"""Read only the separate PAPER, published strategy and journal display fields."""
+"""Read display fields from the published strategy and PAPER journal only."""
 
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -8,10 +8,11 @@ from uuid import UUID
 from pydantic import TypeAdapter
 
 from deploy import rc1_paper_state
-from stocker_batch import disputes, execution, paper_coordination as coord, paper_orders
+from stocker_batch import disputes, execution, paper_coordination as coord, paper_orders, postgres
 from stocker_batch import rc1_approval, rc1_report, rc1_targets
-from stocker_batch.alpaca_paper import FiniteDecimal, PaperClient, PaperPosition
-from stocker_batch.planning import closing_calendar, decimal_text
+from stocker_batch.planning import V5_SLOTS, closing_calendar, decimal_text
+from stocker_batch.ranking import COOLDOWN_SESSIONS
+from stocker_batch.v3_choice import Cooldown
 
 
 class Stale(ValueError):
@@ -24,7 +25,7 @@ def _require(ok):
 
 
 def _number(value: Decimal):
-    _require(value.is_finite() and value.adjusted() < 30 and value.as_tuple().exponent >= -30)
+    _require(value.is_finite() and value > 0 and value.adjusted() < 30 and value.as_tuple().exponent >= -100)
     return decimal_text(value)
 
 
@@ -33,26 +34,28 @@ def _symbol(value):
     return value
 
 
-class _Account(paper_orders.TradingAccount):
-    equity: FiniteDecimal
+def _slots(snapshot, cooling):
+    slots = [dict(number=i + 1, symbol=None, shares=None, exit=False, entry=None, cooldown=0)
+             for i in range(V5_SLOTS)]
 
+    def seat(index):
+        _require(type(index) is int and 0 <= index < len(slots))
+        return slots[index]
 
-class _Position(PaperPosition):
-    asset_id: UUID
-    market_value: FiniteDecimal
-
-
-def account(client: PaperClient, paper: UUID):
-    _require(paper.int and client.account_id == paper)
-    owner = client.account(_Account)
-    _require(owner.id == paper and not owner.account_blocked and not owner.trading_blocked)
-    rows = TypeAdapter(list[_Position]).validate_python(client.request("/v2/positions"))
-    _require(len(rows) == len({r.asset_id for r in rows}) == len({r.symbol for r in rows}))
-    positions = []
-    for row in sorted(rows, key=lambda r: r.symbol):
-        _require(row.asset_id.int and row.side == "long" and row.shares > 0 and row.market_value >= 0)
-        positions.append(dict(symbol=_symbol(row.symbol), shares=_number(row.shares), value=_number(row.market_value)))
-    return dict(equity=_number(owner.equity), cash=_number(owner.cash), positions=positions)
+    for item in TypeAdapter(list[Cooldown]).validate_python(cooling):
+        row = seat(item.slot)
+        _require(not row["cooldown"])
+        row["cooldown"] = COOLDOWN_SESSIONS - item.age
+    for lot in snapshot["holdings"]:
+        row = seat(lot["slot"])
+        _require(not row["cooldown"] and row["symbol"] is None)
+        row.update(symbol=_symbol(lot["symbol"]), shares=_number(Decimal(lot["shares"])),
+                   exit=lot["exit_reason"] is not None)
+    for admission in snapshot["entries"]:
+        row = seat(admission["slot"])
+        _require(not row["cooldown"] and row["entry"] is None and row["symbol"] is None)
+        row["entry"] = _symbol(admission["symbol"])
+    return slots
 
 
 def _current(day, now: datetime, *, opening):
@@ -74,23 +77,22 @@ def _current(day, now: datetime, *, opening):
 
 def plan(db, shadow: UUID, now: datetime):
     row = db.execute(f"""
-        SELECT p.session, p.account, c.digest FROM stocker_rebuild.rc1_publication p
+        SELECT p.session, p.account, c.digest, r.result->'plan'->'shadow_book'->'cooling'
+        FROM stocker_rebuild.rc1_publication p
+        LEFT JOIN {postgres.TABLE} r USING (request_id)
         LEFT JOIN stocker_rebuild.rc1_panel c ON p.session=c.session AND p.capture=c.digest
         WHERE NOT ({execution.PAPER_INITIALIZED_SQL} OR EXISTS (SELECT FROM {execution.PAPER_ACCOUNT}))
         ORDER BY p.session DESC LIMIT 1
     """).fetchone()
     _require(shadow.int and row and row[1] == shadow and row[2])
-    close, _, capture = row
+    close, _, capture, cooling = row
     _current(close, now, opening=False)
     opening = closing_calendar(close).next_session(close).date()
     _require(not disputes.held(db, opening))
     snapshot = rc1_report._decision(db, close, capture)
     target = snapshot["exposure"]
     _require(target in ("0", "0.55", "1") and snapshot["opening"] == str(opening))
-    holdings = [_symbol(lot["symbol"]) for lot in snapshot["holdings"]]
-    changes = [dict(symbol=lot["symbol"], action="Exit") for lot in snapshot["holdings"] if lot["exit_reason"]]
-    changes.extend(dict(symbol=_symbol(lot["symbol"]), action="Enter") for lot in snapshot["entries"])
-    return dict(close=str(close), opening=str(opening), target=target, holdings=holdings, changes=changes)
+    return dict(close=str(close), opening=str(opening), target=target, slots=_slots(snapshot, cooling))
 
 
 def fills(db, paper: UUID, now: datetime):
