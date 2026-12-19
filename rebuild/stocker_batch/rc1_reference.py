@@ -4,13 +4,13 @@ from collections import defaultdict
 from datetime import datetime, time
 import gzip
 from hashlib import sha256
-from itertools import batched, chain
+from itertools import batched
 import json
 from time import sleep
 
 from . import alpaca_data, alpaca_paper, postgres, rc1_actions, rc1_evidence as ev
 from .paper_price_refresh import publish_bytes
-from .planning import session_input
+from .planning import PlanningRefused, session_input
 from .ranking_window import LOOKBACK
 
 
@@ -25,8 +25,11 @@ class Reader:
         file = self.root / ("ref-" + sha256(scope).hexdigest() + ".gz")
         return scope, file
 
-    def read(self, origin, path, params, *, validate=None):
+    def read(self, origin, path, params, *, validate=None, parse=None):
         scope, file = self.location(origin, path, params)
+        return self._read(origin, path, params, scope, file, validate, parse, retry=True)
+
+    def _read(self, origin, path, params, scope, file, validate, parse, *, retry):
         saved = file.exists()
         if saved:
             frozen = file.read_bytes()
@@ -42,6 +45,28 @@ class Reader:
             else:
                 result = self.source._get_json(origin, path, params)
         checked = validate(result) if validate else result
+        if parse:
+            try:
+                rows, token = checked
+                checked = parse(rows), token
+            except PlanningRefused:
+                # Only content failures in older, checksummed partial captures qualify.
+                if not saved or not retry or self.root.name not in {"quotes", "contracts"}:
+                    raise
+                stage = "price-proof" if self.root.name == "quotes" else "identifiers.json"
+                root = self.root.parent
+                corrected = self.root / ("corrected-" + frozen[:32].hex() + ".gz")
+                if not corrected.exists() and (self.source is None or not (root / "request.json").is_file()
+                        or any((root / name).exists() for name in (stage, "inputs.sha256", "formation.json"))):
+                    raise
+
+                def same_page(response):
+                    page = validate(response)
+                    if page[1] != token:
+                        raise ev.invalid()
+                    return page
+
+                return self._read(origin, path, params, scope + frozen[:32], corrected, same_page, parse, retry=False)
         if not saved:
             raw = json.dumps(result, default=rc1_actions._encode, allow_nan=False).encode()
             if json.loads(raw, object_hook=rc1_actions._decode) != result:
@@ -63,10 +88,10 @@ class Reader:
                     not isinstance(token, str) or not token.strip() or token in seen
                     or not items or kind is dict and not any(items.values())):
                 raise ev.invalid()
-            return (parse(items) if parse else items), token
+            return items, token
 
         while True:
-            items, token = self.read(origin, path, params, validate=validate)
+            items, token = self.read(origin, path, params, validate=validate, parse=parse)
             yield items
             if token is None:
                 return
@@ -74,13 +99,26 @@ class Reader:
             params = dict(params, page_token=token)
 
 
+def option_calls(reader, expiry, assets):
+    params = dict(status="inactive", expiration_date=str(expiry), limit=1000,
+                  type="call", show_deliverables="true")
+    calls, bad, seen = set(), set(), set()
+    known = {str(a.asset_id): symbol for symbol, a in assets.items()}
+
+    def parse(rows):
+        return ev.contract_ids(rows, expiry, assets, previous=seen, known=known)
+
+    for admitted, conflicts in reader.pages(alpaca_paper.PAPER_ORIGIN, "/v2/options/contracts", params,
+                                             "option_contracts", list, parse=parse):
+        calls.update(admitted)
+        bad.update(conflicts)
+    return calls - bad, bad
+
+
 def identities(reader, calendar, days, assets, groups):
     cutoff = days[-(LOOKBACK + 41)]
     expiry = ev.monthly_expiry(calendar, cutoff)
-    params = dict(status="inactive", expiration_date=str(expiry), limit=1000,
-                  type="call", show_deliverables="true")
-    pages = reader.pages(alpaca_paper.PAPER_ORIGIN, "/v2/options/contracts", params, "option_contracts", list)
-    calls, bad = ev.contract_ids(chain.from_iterable(pages), expiry, assets)
+    calls, bad = option_calls(reader, expiry, assets)
     dividends, conflict = ev.dividend_ids(groups.get("cash_dividends", []), days, cutoff)
     excluded = bad | conflict
     dates = {s: expiry for s in calls - excluded}

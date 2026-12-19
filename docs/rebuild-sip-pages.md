@@ -18,6 +18,20 @@ requested symbols and session dates and reject duplicate symbol and date
 pairs across pages. A complete response can omit a closing print. Leave
 that listing unconfirmed under the existing evidence rules.
 
+Validate required price fields and option evidence on each page before
+publication. Check option identities across pages and carry forward every
+conflict, including conflicts on a later page. Leave cross-page coverage,
+split comparisons and consumer-specific evidence checks in place.
+
+An interrupted cold acquisition may contain a checksummed page saved
+before those checks. Only a failed row check in the unfinished stage may
+request a correction. Keep the original bytes and save one separate,
+validated response bound to the rejected page's digest and query. Include
+both files in the final acquisition seal. A bad checksum, existing stage
+proof or sealed acquisition never permits a replacement download. Offline
+verification can use only an already recorded correction. Do not repair
+valid price gaps, conflicting pages or sealed inputs.
+
 ## Bound market-data downloads
 
 Read at most 32 MiB plus one overflow byte per response through the Alpaca

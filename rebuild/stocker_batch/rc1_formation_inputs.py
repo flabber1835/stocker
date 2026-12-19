@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
-from itertools import batched, chain
+from itertools import batched
 import gzip
 import json
 import os
@@ -170,10 +170,7 @@ def identifiers(root, days, universe, actions, source):
     # A 252-session feature window, the first 167-session ranking and the final one.
     for cutoff in (days[-378], days[133], days[-167]):
         expiry = ev.monthly_expiry(calendar, cutoff)
-        params = dict(status="inactive", expiration_date=str(expiry), limit=1000,
-                      type="call", show_deliverables="true")
-        pages = reader.pages(paper.PAPER_ORIGIN, "/v2/options/contracts", params, "option_contracts", list)
-        calls, bad = ev.contract_ids(chain.from_iterable(pages), expiry, assets)
+        calls, bad = rc1_reference.option_calls(reader, expiry, assets)
         conflicts.update(bad)
         sizes.append(len(calls))
         for symbol in calls:
@@ -224,7 +221,17 @@ class Bars(api.MarketData):
         self.reader = rc1_reference.Reader(root / "quotes", day, source, None)
 
     def _bar_page(self, params, validate):
-        return self.reader.read(api.DATA_ORIGIN, "/v2/stocks/bars", params, validate=validate)
+        def parse(rows):
+            for (symbol, day), bar in rows.items():
+                api.positive_bar_value(bar, "c", "close", symbol)
+                if symbol != rc1_prices.BILL and params["adjustment"] in {"raw", "split"}:
+                    if params["adjustment"] == "raw":
+                        rc1_prices.volume_of(bar)
+                    if day == self.reader.day:
+                        api.positive_bar_value(bar, "o", "opening price", symbol)
+            return rows
+
+        return self.reader.read(api.DATA_ORIGIN, "/v2/stocks/bars", params, validate=validate, parse=parse)
 
 
 def benchmarks(market, days, close):

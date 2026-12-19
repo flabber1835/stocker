@@ -22,6 +22,8 @@ def read(market):
 @pytest.mark.parametrize("change", [
     {"error": "partial"}, {"errors": ["unavailable"]}, {"next_page_token": ""},
     {"next_page_token": " "}, {"next_page_token": "more"}, {"bars": {"ABC": [BAR]}},
+    *({"bars": {"XYZ": [dict(BAR, **change)]}} for change in (
+        {"c": None}, {"c": Decimal(0)}, {"o": Decimal(-1)}, {"v": Decimal(-1)})),
 ])
 def test_invalid_later_page_cannot_be_frozen_as_missing_quotes(tmp_path, change):
     quotes = tmp_path / "quotes"
@@ -37,6 +39,38 @@ def test_invalid_later_page_cannot_be_frozen_as_missing_quotes(tmp_path, change)
     assert read(rc1_formation_inputs.Bars(tmp_path, DAY, source)) == expected
     assert source._get_json.call_count == 3
     assert read(rc1_formation_inputs.Bars(tmp_path, DAY, None)) == expected
+
+
+@pytest.mark.parametrize("seal", [None, "price-proof", "inputs.sha256", "formation.json"])
+def test_bad_row_in_older_unfinished_capture_can_be_corrected_once_without_rewriting(tmp_path, seal):
+    quotes = tmp_path / "quotes"
+    quotes.mkdir()
+    (tmp_path / "request.json").write_text("{}")
+    source = Mock()
+    source._get_json.return_value = dict(bars={"ABC": [dict(BAR, c=Decimal(0))]}, next_page_token=None)
+    market = rc1_formation_inputs.Bars(tmp_path, DAY, source)
+    # Emulate an older capture which validated only the page envelope.
+    market._bar_page = lambda params, validate: market.reader.read(
+        alpaca_data.DATA_ORIGIN, "/v2/stocks/bars", params, validate=validate)
+    read(market)
+    original, = quotes.iterdir()
+    rejected = original.read_bytes()
+    source._get_json.return_value = dict(bars={"ABC": [BAR]}, next_page_token=None)
+    if seal:
+        (tmp_path / seal).write_text("sealed")
+        with pytest.raises(PlanningRefused):
+            read(rc1_formation_inputs.Bars(tmp_path, DAY, source))
+        assert source._get_json.call_count == 1
+    else:
+        assert read(rc1_formation_inputs.Bars(tmp_path, DAY, source))["ABC"][DAY] == BAR
+        assert source._get_json.call_count == 2
+        assert read(rc1_formation_inputs.Bars(tmp_path, DAY, None))["ABC"][DAY] == BAR
+        corrected, = quotes.glob("corrected-*")
+        corrected.write_bytes(b"bad")
+        with pytest.raises(PlanningRefused):
+            read(rc1_formation_inputs.Bars(tmp_path, DAY, source))
+        assert source._get_json.call_count == 2
+    assert original.read_bytes() == rejected
 
 
 def test_error_page_cannot_satisfy_daily_or_historical_requests():
@@ -97,3 +131,26 @@ def test_reference_pager_refuses_invalid_contract_pages_on_download_and_replay(t
     offline = rc1_reference.Reader(tmp_path, DAY, None, None)
     with pytest.raises(PlanningRefused):
         list(offline.pages(*args, "option_contracts", list))
+
+
+@pytest.mark.parametrize("bad", [None, {"id": "bad"}, {"status": "active"}, {"strike_price": "20"}])
+def test_bad_or_duplicate_option_row_retries_only_the_bad_page(tmp_path, bad):
+    from uuid import UUID
+    from test_rc1_evidence import ASSET, EX, contract
+
+    first = dict(option_contracts=[contract()], next_page_token="more")
+    second = contract() | dict(id=str(UUID(int=3)))
+    failed = contract() if bad is None else second | bad
+    last = dict(option_contracts=[second | dict(underlying_symbol="OTHER")], next_page_token=None)
+    source = Mock()
+    source._get_json.side_effect = [first, last | dict(option_contracts=[failed]), last]
+
+    def options(provider):
+        reader = rc1_reference.Reader(tmp_path, DAY, provider, None)
+        return rc1_reference.option_calls(reader, EX, {"ABC": ASSET})
+
+    with pytest.raises(PlanningRefused):
+        options(source)
+    assert len(list(tmp_path.iterdir())) == 1
+    assert options(source) == options(None) == (set(), {"ABC"})
+    assert source._get_json.call_count == 3
