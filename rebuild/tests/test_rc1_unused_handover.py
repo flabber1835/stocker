@@ -14,10 +14,10 @@ from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_migration_preview import DAY, OPEN, database, environment, inputs, warm
 
 
-@pytest.mark.parametrize("aligned", [False, True])
+@pytest.mark.parametrize("aligned, collision", [(False, False), (True, False), (True, True)])
 def test_expired_handover_needs_full_proof_and_cannot_reopen(
-        database, disposable_database, disposable_databases, environment, tmp_path, monkeypatch, aligned):
-    client, rows, _, _, inventory = warm(database, environment, monkeypatch, aligned=aligned)
+        database, disposable_database, disposable_databases, environment, tmp_path, monkeypatch, aligned, collision):
+    client, rows, _, _, inventory = warm(database, environment, monkeypatch, aligned=aligned, collision=collision)
     proof = inventory.model_copy(update={"mode": "handover"})
     account, digest = inputs.build(disposable_database, DAY, client, migration=proof)
     tmp_path.chmod(0o700)
@@ -65,6 +65,15 @@ def test_expired_handover_needs_full_proof_and_cannot_reopen(
         assert basis["interrupted"] == bool(symbols)
         if symbols:
             assert basis["no_fills"] and basis["exits"]
+        else:
+            assert len(basis["omitted"]) == int(collision)
+            ordinary = future.model_copy(update={"recover_from": None})
+            proposal = dict(account=ordinary.model_dump(mode="json"), legs=[],
+                            issuer_admission=dict(previous=basis["omitted"]))
+            rc1_approval.admission(db, ordinary, OPEN, proposal, client=client)
+            if collision:
+                with pytest.raises(PaperReadBlocked, match="ISSUER_HISTORY"):
+                    rc1_approval.admission(db, ordinary, OPEN, dict(proposal, issuer_admission={}), client=client)
         with pytest.raises(PaperReadBlocked):
             resolve()
         with pytest.raises(PaperReadBlocked):
@@ -73,3 +82,6 @@ def test_expired_handover_needs_full_proof_and_cannot_reopen(
             assert not db.execute(f"SELECT FROM {table}").fetchall()
         rc1_paper_state.verify(db, client.account_id, database)
         assert all(not call.kwargs for call in client.request.call_args_list)
+        db.execute(f"UPDATE {coord.APPROVALS} SET rc1_review=rc1_review - 'unused_handover'")
+        with pytest.raises(PaperReadBlocked):
+            tuple(rc1_resolution._cash_history(db, client.account_id, future.session))

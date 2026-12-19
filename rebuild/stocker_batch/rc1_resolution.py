@@ -83,27 +83,30 @@ def _statement(fields, account):
     return statement
 
 
-def _cash_digest(account, day, key, entries, statement_digest, activities_digest, attempts=None):
+def _cash_digest(account, day, key, entries, statement_digest, activities_digest, attempts=None, unused=None):
     data = dict(account=str(account), day=str(day), approval=key, links=entries,
                 statement=statement_digest, activities=activities_digest)
     if attempts is not None:
         data["terminal_attempts"] = attempts
+    if unused is not None:
+        data["unused_handover"] = unused
     return sha256(postgres.canonical_json(data)).hexdigest()
 
 
-def _cash_proof(account, day, key, links, statement_digest, activities_digest, attempts=None):
+def _cash_proof(account, day, key, links, statement_digest, activities_digest, attempts=None, unused=None):
     entries = [dict(link.model_dump(mode="json"), reference=sha256(link.reference.encode()).hexdigest())
                for link in links]
     return dict(links=entries, digest=_cash_digest(account, day, key, entries, statement_digest, activities_digest,
-                                                  attempts))
+                                                  attempts, unused))
 
 
 def _reviewed_links(db, account, session, key, review, digest):
     proof = review["cash_proof"]
     entries = proof["links"]
     attempts = _attempts(db, key) if "terminal" in review else None
+    unused = review["unattempted"] if review.get("unused_handover") is True else None
     _require(isinstance(entries, list) and digest == proof["digest"] == _cash_digest(
-        account, session, key, entries, review["statement"], review["activities"], attempts))
+        account, session, key, entries, review["statement"], review["activities"], attempts, unused))
     for entry in entries:
         link = v3_statement.Link.model_validate(entry)
         _require(link.claim.account == account and link.claim.payable <= session and link.reverses is None)
@@ -273,7 +276,8 @@ def resolve(db, client, day, digest, fields):
             if terminal:
                 review["terminal"] = terminal
             review["cash_proof"] = _cash_proof(client.account_id, day, key, statement.cash_links,
-                                               review["statement"], review["activities"], attempts)
+                                               review["statement"], review["activities"], attempts,
+                                               excluded if unused else None)
             changed = db.execute(f"""
                 UPDATE {coord.APPROVALS} SET rc1_review=%s, rc1_cash_digest=%s, rc1_verified_at=clock_timestamp()
                 WHERE approval_id=%s AND account_id=%s AND target_session=%s

@@ -15,7 +15,11 @@ there are no open orders and match the entire day's transactions, cash
 and long holdings against the statement. Recheck the journal under lock
 before saving the review. A comparison with no differences uses an empty
 list and the same proof. Preserve the original proposal and mark the review
-as an unused handover. Never fabricate a no-trade receipt or a fill.
+as an unused handover. Bind that marker and the exact excluded IDs to
+the durable review digest. Never fabricate a no-trade receipt or a fill.
+For a zero-order plan with a withheld share class, require the matching
+omission and reprove this closing review on continuation. The review
+supplies the missing preflight evidence only for this unused handover.
 
 This review is evidence of past inventory only. It cannot submit orders,
 renew permission or start an automated opening. Use the existing supervised

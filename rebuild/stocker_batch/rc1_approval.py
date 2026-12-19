@@ -195,6 +195,10 @@ def admission(db, account, close, proposal, *, client=None):
     """, (prior.approval_id, len(previous.saved["proposal"]["legs"]))).fetchone() is None:
         raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
     original = rc1_targets.Account.model_validate(previous.saved["proposal"]["account"])
+    if (prior_state and review and review.get("unused_handover") is True
+            and not previous.saved["proposal"]["legs"]):
+        # continuation already proved the unused closing, including absence of preflight.
+        return
     rc1_reconcile._receipts(db, db, previous, prior.approval_id, original)
 
 
