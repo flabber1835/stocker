@@ -7,6 +7,15 @@ publish the projection, checkpoint and closing mark in one PostgreSQL
 transaction under the offline writer lock. Qualification can still roll back
 its first projection to a savepoint and compare the second to it.
 
+On the combined path, construct the continuation and rank the universe
+once per projection from the restored, digest-verified panel. The same
+routine checks prepared events, held prices and all prior leader marks
+for standalone collection before storage. For the combined path, defer
+this check to projection inside the same transaction. Require a publication
+matching the new panel and projected request before returning. A missing
+publication or failed check rolls back the panel. Qualification still
+computes the ranking twice, independently, and reuse computes none.
+
 An interruption before commit leaves the previous published panel available
 for assessment and [backup](rebuild-local-backups.md). Preserve the staged
 opening and its fills. On retry check the original directory-bound review,

@@ -220,7 +220,35 @@ def recover_inputs(root, day, now, symbols, expected):
     return prices, actions
 
 
-def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel: str | None = None, connection=None):
+def closing_inputs(panel, plan, opening, events, terminal):
+    market, signals = panel.closing_inputs(current_symbols(plan, opening), events, terminal=terminal)
+    if not plan["measurement_state"]["prices"].keys() <= signals.prices.keys():
+        raise _invalid()
+    return market, signals
+
+
+def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel: str | None = None,
+            connection=None, publish=None):
+    if publish is None:
+        return _stage(dsn, root, day, now, intervals, captured, import_panel, connection, publishing=False)
+    if connection is None or captured is None:
+        raise _invalid()
+    with postgres.read_committed_transaction(connection):
+        staged = _stage(dsn, root, day, now, intervals, captured, import_panel, connection, publishing=True)
+        if staged["status"] != "collected":
+            return staged
+        # Only the verified projection ranks the staged panel. Never commit it alone.
+        result = publish()
+        if result["status"] != "projected" or not connection.execute("""
+            SELECT 1 FROM stocker_rebuild.rc1_publication p
+            JOIN stocker_rebuild.rc1_panel c ON c.session=p.session AND c.digest=p.capture
+            WHERE p.session=%s AND p.request_id=%s AND p.plan_digest=%s
+        """, (day, result["request_id"], result["plan_digest"])).fetchone():
+            raise _invalid()
+        return result
+
+
+def _stage(dsn, root, day, now, intervals, captured, import_panel, connection, *, publishing):
     if import_panel is not None and captured is not None:
         raise _invalid()
     calendar = closing_calendar(day)
@@ -297,11 +325,9 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
                        if sid not in plan["action_tickers"] and sid not in terminal}
         panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified,
                                    opening=opening, leaders=leaders)
-        if previous:
+        if previous and not publishing:
             events = v3_posting.require_prepared(db, prior, plan)
-            _, signals = panel.closing_inputs(current_symbols(plan, opening), events, terminal=terminal)
-            if not required.keys() <= signals.prices.keys():
-                raise _invalid()
+            closing_inputs(panel, plan, opening, events, terminal)
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
                  if q.raw_open and q.signal_open}
         state = Rolling(series=panel.series, spy=panel.spy, opens=opens,
