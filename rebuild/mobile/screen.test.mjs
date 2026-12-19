@@ -101,6 +101,18 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   await listeners[0]()
   assert.equal(node("slots").children[0].textContent,"Plan unavailable")
   assert.match(node("status").textContent,/Plan unavailable/)
+  // A healthy but older report cannot clear a newer warning, even on a second poll.
+  view.plan = {close:"2026-12-18",opening:"2026-12-21",target:"1",slots}
+  view.observed = new Date(stamp-300000).toISOString()
+  for (let i=0;i<2;i++) {
+    await listeners[0]()
+    assert.equal(node("display").hidden,true)
+    assert.match(node("status").textContent,/Older report/)
+  }
+  view.observed = new Date(stamp+1).toISOString()
+  await listeners[0]()
+  assert.equal(node("display").hidden,false)
+  assert.equal(node("status").textContent,"")
   time = stamp + 901000
   listeners[1]()
   assert.ok(node("display").hidden)
