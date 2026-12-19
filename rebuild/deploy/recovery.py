@@ -2,7 +2,7 @@
 
 import argparse
 import errno
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 import json
 import os
 from pathlib import Path
@@ -22,7 +22,7 @@ import psycopg
 from deploy import rc1_backup, rc1_database, rc1_files, rc1_scratch, shadow_host
 from stocker_batch import rc1_daily, rc1_restart, sentinel_checkpoints
 from stocker_batch.alpaca_data import MARKET_ZONE
-from stocker_batch.planning import PlanningRefused
+from stocker_batch.planning import PlanningRefused, closing_calendar
 
 
 def due(clock):
@@ -52,6 +52,25 @@ def pending(env, session, clock):
         return False
 
 
+def _opening_reserved(args, shadow, clock):
+    """Leave a full backup timeout before an authorized automated opening."""
+    day = clock.astimezone(MARKET_ZONE).date()
+    calendar = closing_calendar(day)
+    if not calendar.is_session(day):
+        return False
+    opening = calendar.session_open(day).to_pydatetime()
+    if not opening - timedelta(minutes=90) <= clock < opening + timedelta(minutes=16):
+        return False
+    from deploy import paper_host
+
+    try:
+        policy = paper_host._policy(args.state, args.revision, args.pin, shadow)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        # An unavailable or invalid policy cannot enable automation or disable backups.
+        return False
+    return policy.first <= day <= policy.last
+
+
 def command(args, clock):
     pg = RELEASE / "runtime/pg16/bin"
     action = args.command
@@ -72,6 +91,8 @@ def command(args, clock):
     if action == "pending":
         return dict(status="pending" if pending(env, session, clock) else "idle", session=str(session))
     if action == "backup":
+        if getattr(args, "scheduled", False) and _opening_reserved(args, env, clock):
+            return dict(status="deferred", reason="RC1_OPENING_RESERVED", session=str(session))
         report = rc1_backup.backup(pg, args.state, args.revision, session)
         if report["status"] == "verified" and (
                 not report["captured"] or report["published"] != str(session) or report.get("missing_receipts")):
@@ -157,7 +178,8 @@ def main(argv=None):
         code = {"pending": 0, "idle": 42}.get(report["status"], 255)
         print(json.dumps(report, sort_keys=True), file=sys.stderr if code == 255 else sys.stdout)
         return code
-    failed = report["status"] not in ("ready", "verified", "restored-stopped")
+    deferred = args.command == "backup" and args.scheduled and report["status"] == "deferred"
+    failed = not deferred and report["status"] not in ("ready", "verified", "restored-stopped")
     print(json.dumps(report, sort_keys=True), file=sys.stderr if failed else sys.stdout)
     return int(failed)
 

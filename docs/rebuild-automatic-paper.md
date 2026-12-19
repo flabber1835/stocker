@@ -14,6 +14,13 @@ the existing fifteen-minute cutoff. There is no request to trade a historical
 date. Recheck the authority before saving, before opening and at each POST.
 Removing authority cannot recall an order already handed to the transport.
 
+The automated opener tries the account lock once without waiting. If another
+worker or a snapshot holds it, report `RC1_OPENING_BUSY` and alert before
+the opening callback or any broker request. Leave existing work intact.
+No retry or second opener is authorized. Manual operations retain their
+blocking lock. The [backup schedule](rebuild-local-backups.md) reserves
+the opening window on days covered by the active policy.
+
 Require the preceding trading session's verified approval to match the same
 shadow publication and reconstruct its completed receipts against fresh broker
 activities, positions, asset identities and cash. Require a no-trade receipt on
