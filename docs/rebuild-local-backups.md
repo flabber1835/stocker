@@ -210,8 +210,11 @@ make a single attempt.
 
 Keep the ordinary close, replay and backup deadlines unchanged. The extra
 timer is opt-in. It makes one bounded recovery pass per wake and never holds
-the ordinary retry loop open. It skips a verified current collection and
-published close, and skips a delayed wake during the ordinary jobs from
+the ordinary retry loop open. It checks the published close and the
+[scheduled receipt window](rebuild-collection.md#recovery-of-missed-collections)
+before skipping work. Between full sweeps, a valid receipt header can skip
+a timer wake without proving the current integrity of its market batches.
+It skips a delayed wake during the ordinary jobs from
 12:30 until 17:40. On startup a persistent timer may fire for missed work.
 The 12:15 pass can recover an earlier date even on weekends if the host is
 awake. It never acquires tomorrow's listings for a past date.
