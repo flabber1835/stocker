@@ -1,8 +1,12 @@
 # Caesar’s Palace
 
 Use this title for both displays, the installed mobile app and its alerts.
-Stocker remains the internal software and service name. The front end keeps
-the PAPER and SHADOW labels visible so the screens cannot be confused.
+Stocker remains the internal software and service name. Identify actual
+positions and balances by Alpaca and the model by Wealth Core. Show
+simulation on the local simulation report. Show the effective day on targets
+and date the holdings at the close. Remove repeated captions and manual
+refresh. While visible the app polls once per minute, and immediately when
+the user returns. Show the observation in the viewer's local time.
 
 Use a separate, read-only phone and TV view. It has no order buttons, broker
 connection or access to the planning and execution databases. The nightly

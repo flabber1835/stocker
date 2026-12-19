@@ -1,20 +1,30 @@
-/* Layout for the phone and TV. Shared colors and typography are in dashboard.css. */
-button { color:var(--deep); background:var(--plot); border:0; padding:.65em 1em; min-height:44px;
-  cursor:pointer; font:bold 1rem var(--type); box-shadow:3px 3px var(--deep) }
-button:focus-visible { outline:3px solid var(--hot); outline-offset:3px }
-button:active { transform:translate(2px,2px) }
-button:disabled { background:var(--key); cursor:default }
+/* The theme is shared with the local report. */
+nav { padding:1.25rem 0 1rem; gap:.7em }
+nav b { font-size:clamp(1.25rem,5.7vw,1.7rem) }
+time { color:var(--ink) }
 #status { background:var(--hot); color:var(--deep); padding:.55em .8em; font-weight:bold }
-#status.ready { background:var(--ok) }
-#status::before { content:"> "; font-weight:bold }
-#display[hidden] { display:none }
+#status::before { content:"> " }
+#status,.stat span { overflow-wrap:anywhere }
+#status:empty { display:none }
+#display { margin-top:var(--gap) }
+.grid { grid-template-columns:1fr 1fr }
+.grid section:first-child { border-color:var(--plot) }
+.grid section:last-child { border-color:var(--hot) }
+.metrics { grid-template-columns:1.2fr 1fr; margin-bottom:.8em }
+.metrics div:first-child strong, #holdings { color:var(--plot) }
+.metrics div:last-child { text-align:right }
+.line { display:flex; justify-content:space-between; align-items:center }
+#allocation { color:var(--hot); margin:0 }
+#meter { display:flex; gap:3px; height:.7rem; margin:.6rem 0 1.3rem }
+#meter:empty { display:none }
+#meter span { background:var(--rule); flex:1 }
+#meter .on { background:var(--hot) }
+#holdings { line-height:1.7; font-weight:bold; margin:.35em 0 1em }
+summary { cursor:pointer; color:var(--key); padding:.8em 0 }
 #health .stat b { max-width:62%; text-align:right; color:var(--ok) }
 #health .stat b.issue { color:var(--hot) }
-#holdings { color:var(--plot); line-height:1.8 }
-footer { padding-bottom:.45em }
 @media(max-width:600px) {
-  header { margin:1rem 0 }
-  h1 { font-size:1.3rem }
+  h2 { font-size:1.14rem; margin:0 0 .8em }
   th,td { font-size:.82rem; padding-right:.6em }
-  button { padding:.5em .65em; font-size:.9rem }
+  #allocation { font-size:1.4rem }
 }

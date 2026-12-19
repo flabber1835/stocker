@@ -24,7 +24,8 @@ def sample():
 def test_snapshot_is_static_escaped_and_separates_account_from_shadow():
     html, ok = render(DAY, json.dumps(sample()))
     assert ok and "Portfolio impairment" in html and "55%" in html
-    assert "<b>Caesar’s Palace</b>" in html and "RC1 / SHADOW" in html
+    assert "<b>Caesar’s Palace</b>" in html and "Wealth Core holdings" in html
+    assert "As of 08 Dec 2026" in html and "RC1 / SHADOW" not in html
     assert "$125,000.00" in html and "$125,290.00" in html
     assert "Simulation only" in html and "ABC" in html and "stop" in html
     assert "<script" not in html and "&lt;script&gt;" in html
