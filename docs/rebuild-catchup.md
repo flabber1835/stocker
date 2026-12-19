@@ -32,3 +32,24 @@ A missed decision reversed before execution leaves unchanged holdings
 alone. A delayed ordinary admission retains its remaining funded cap. A
 new controller exposure uses current sizing and fresh issuer admission.
 The approved proposal binds this choice and its starting evidence.
+
+## Cleared simulator deferrals
+
+Only supervised recovery can bridge a postponed simulator purchase in
+the intervening history. The verified starting plan and the latest plan
+must have no outstanding deferral. Verify the complete simulator journal,
+including original fills, ending cash, positions and closing equity. Do
+this in the same planning snapshot. Reject a staged successor opening.
+
+For each affected opening, check the frozen batch against the published
+plan and original request. Trace the same security, issuer and slot from
+an unfunded entry at its ordinary prior-equity limit through each retry.
+Require identical deferred terms and no order while waiting. Accept a
+confirmed positive purchase within that limit, including a clipped fill.
+A resize replaces that limit. A zero target or a confirmed exit cancels
+the wait without trading the unfunded slot. Keep refusing structural
+events, re-entry, incomplete evidence and unexplained balance changes.
+
+This evidence can clear a historical hold only. Never copy simulated
+cash, order amounts or fills into the PAPER account. Use the verified
+PAPER inventory and latest target to compute the supervised proposal.
