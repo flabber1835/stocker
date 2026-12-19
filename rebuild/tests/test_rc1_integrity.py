@@ -6,8 +6,9 @@ from uuid import UUID
 
 import pytest
 
-from stocker_batch import execution, rc1_collect, rc1_project, rc1_report, v3_history
+from stocker_batch import execution, figi, figi_cache, rc1_collect, rc1_project, rc1_report, v3_history
 from stocker_batch.planning import PlanningRefused
+from test_figi import ROW, asset
 from test_rc1_rehearsal_actions import rehearsal as rehearsal
 from test_rc1_restart import counts, recover, sealed as sealed
 from test_v3_feed import CASH, ID, listing
@@ -138,7 +139,18 @@ def test_mark_uses_only_posted_cash_and_includes_bills_after_resize(rehearsal, m
     assert recover(r)["status"] == "ready"
     # Verify the old BIL mark even when collection replaces the rolling panel.
     r.next("321")
-    r.directory["BIL"] = listing(r.day, ticker="BIL", asset_id=UUID(int=902)).model_dump(mode="json")
+    bill, = figi.inventory([asset("BIL", 902)])
+    r.directory["BIL"] = listing(r.day, ticker=bill.ticker, asset_id=bill.asset_id,
+                                 cusip="000009027").model_dump(mode="json")
+    # The first opening with a bill position needs independent dated inventory evidence.
+    before = counts(r)
+    assert r.run()["reason"] == "RC1_BILL_REVIEW_REQUIRED"
+    assert counts(r) == before
+    row = dict(ROW, ticker=bill.ticker, securityType="ETP", securityType2="ETF",
+               compositeFIGI="BBG000000902", shareClassFIGI="BBG000000903")
+    entry = figi_cache.Entry(bill, r.day, figi.decide(bill, {"data": [row]}), r.day)
+    r.catalog = figi_cache.Catalog(r.day, r.catalog.entries | {bill.asset_id: entry})
+    r.catalogs[r.day] = r.catalog
     r.close()
     latest = Mock(wraps=rc1_collect.latest)
     verify = Mock(wraps=rc1_collect.verify_capture)

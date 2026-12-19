@@ -118,6 +118,9 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
                     assert capture.latest(db)[0] == day
                     assert db.execute("SELECT count(*) FROM stocker_rebuild.rc1_publication").fetchone() == (1,)
                     assert db.execute("SELECT count(*) FROM stocker_sim.closing_equity").fetchone() == (1,)
+                from stocker_batch import v3_warmup
+                ranking = Mock(wraps=v3_warmup.ranking)
+                monkeypatch.setattr(v3_warmup, "ranking", ranking)
                 report = observe()
                 assert report["replay"] == "matched" and report["capture"]
                 stamps = report["checked_utc"]
@@ -126,6 +129,7 @@ def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_datab
                     assert {"review", "inventory", "actions", "sip", "simulation"} <= stamps.keys()
                 again = observe()
                 assert again["replay"] == "reused" and again["plan_digest"] == report["plan_digest"]
+                assert ranking.call_count == 2
                 scheduled = [replay.evening(dsn, env, now=NOW + timedelta(days=1)) for _ in range(2)]
                 assert scheduled[0]["status"] == "projected" and scheduled[0] == scheduled[1]
             second = run()

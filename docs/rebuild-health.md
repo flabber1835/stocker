@@ -1,0 +1,52 @@
+# Read-only RC1 host checks
+
+The first component reads user unit properties. The combined probe below
+also checks the journals and returns the report for Windows.
+
+Run the Linux probe as the dedicated Ubuntu rebuild user. It reports the
+intended operating state, so uninstalled, stopped or disabled required
+units show up before activation. It never installs, starts, restarts or
+enables anything. It cannot grant trading authority.
+
+```sh
+/usr/bin/env -i PATH=/usr/bin:/bin "$release/.venv/bin/python" -IB \
+  "$release/rebuild/deploy/health_probe.py" "$revision" "$state"
+```
+
+Require one JSON array on stdout. Every entry has a fixed `name`, a boolean
+`ok` and a short `detail`. Require all seven names in the order below.
+Zero exit means a report was produced. A false check, a missing or invalid
+report, a timeout or a nonzero exit needs attention. Give the outer caller
+30 seconds. Linux caps the probe at 15 seconds with shorter command and
+database timeouts. No system logs, raw exceptions, settings, journal
+contents or account identifiers leave the probe.
+
+| Name | Required observation |
+| --- | --- |
+| manager | The Ubuntu systemd user manager answers a status query. |
+| database | The rebuild database service is enabled and running. |
+| timers | Inventory, shadow, capture, replay, backup, backup-check, repair and watch are enabled, active and scheduled. |
+| services | The corresponding services and local alert unit are loaded without failed results. |
+| close | The shadow journal for this installation has the required exchange close by 17:10 New York. |
+| backup | The independent scheduled backup completion marker matches the due date, release, account and retained receipt by 19:25 New York. |
+| opening | Opening is disabled unless the operator explicitly requests the checks for active operation. |
+
+Ask systemctl for UTC timestamps with the C locale and set its timezone
+to UTC as well. Older versions can ignore the timestamp option on timer
+properties. Require a future UTC calendar time with a matching weekday,
+independent of the Python process locale. During a running timer job,
+check that its own service is active or starting. Missing, unrecognized
+or expired times never count as a scheduled next run.
+
+Before the publication deadline accept the preceding close, or today's
+close once the market data delay has elapsed. On holidays and weekends
+use the last exchange close. From the scheduled start of backup until
+its deadline, report a pending backup separately. A completion marker
+is a scheduling hint only. The probe never restores or recertifies data.
+
+Only after separate authorization and activation, append `--opening` to
+expect the opening and opening-watch timers and services. Check their
+existing pinned policy and local opening evidence. Treat a missing opening
+or a required supervised restart as an alert. In ordinary disabled mode
+check for unintended opening activation without reading the PAPER journal
+or policy. Neither mode reads provider credentials or contacts a broker.

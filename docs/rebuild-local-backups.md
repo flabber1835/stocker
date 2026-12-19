@@ -173,6 +173,24 @@ without the pin retain their existing filesystem checks. Neither the
 Windows probe nor a refused backup controls execution, collection or
 database startup.
 
+#### Capacity trends
+
+The Windows health probe records the first successful capacity reading
+of each UTC day on the Dell. Keep at most 30 days in an owner-only
+`~/.stocker-rc1-space-c.json` for drive C, outside application state.
+Only the date number and available bytes on Linux and Windows are stored.
+The normal backup and restore paths never record samples.
+
+Once seven samples span at least a week, compare the median of all
+pairwise daily rates of space loss on each volume with the available
+space above 10 GiB. Warn if either volume could reach that threshold
+within 30 days at that rate. This estimate includes unrelated disk use
+and can miss sudden changes. The fixed capacity checks always apply.
+If a reading is corrupt, future-dated or a pending write remains after
+an interruption, the probe warns. With the probe stopped, preserve
+the affected history and its `.pending` sibling separately for review
+before restarting measurement. Requalify on migration.
+
 Use a fresh owner-only drill directory alongside the private state.
 Keep the parent path at most 62 characters long to leave space for the
 unique scratch path within the 78-character provisioning limit. As during
@@ -207,6 +225,18 @@ missing evidence, a stale close, or another failed check alerts immediately.
 Disable automatic service restarts so a long failure cannot outlive the
 retry budget. Later timer activations are independent. Manual commands
 make a single attempt.
+
+For an exchange session within a valid local PAPER automation policy,
+defer a scheduled backup from 90 minutes before open until 16 minutes
+after open, normally 08:00 through just before 09:46 New York time.
+This covers the full backup service limit and the opening window plus
+one minute. Check each attempt, including a contention retry. Use the
+existing local policy check against the verified host settings without
+accessing broker bindings. A missing, expired or invalid policy leaves
+the normal backup schedule in place. Manual backups and replay are
+unchanged. A deferred run reports `RC1_OPENING_RESERVED` and the due
+session without claiming verification. It remains eligible for the next
+scheduled backup check. Only a verified backup can satisfy that check.
 
 Keep the ordinary close, replay and backup deadlines unchanged. The extra
 timer is opt-in. It makes one bounded recovery pass per wake and never holds
@@ -245,6 +275,49 @@ tool="$release/rebuild/deploy/recovery.py"
 Run assessment first. It reads only. Pending days still require the full model checks. Replay changes the simulation only. An unavailable day, unresolved review, conflicting receipt, unverified leader change or unfinished publication stops the model. Keep collecting later dates. Recheck after a qualified review or recovery of original files. A previous review bound to an unfinished opening on a different absolute path requires operator intervention. Do not rewrite a digest to bypass it.
 
 The backup prints its due date, last published session, capture status and manifest digest. A nonzero outcome with `backup_verified=true` means there is a usable saved state but a missing capture, missing review or stale publication needs attention. All other failures require checking private storage, the current journal and the original evidence. Allow at least one GiB of free space beyond estimated staging and drill needs. Retain the digest separately. Check for uncommitted work after an interrupted job. Never use a hidden temporary directory for restore.
+
+### Supervised review after an interrupted backup
+
+Keep detection independent of cleanup. Never schedule cleanup. For
+optional registration on a qualified Linux filesystem with user
+extended attributes, the private owner can create a fresh 0600 file
+before future backups using
+`(umask 077 && set -C && printf 'review-v1\n' > "$state/scratch-review")`.
+Keep it outside snapshots. Tag new stages and local drills with their
+purpose, identity and originating installation. Clear the stage tag
+before sealing. Never infer ownership from an old directory name.
+
+Pause backup work, confirm no recovery, drill or database job is using
+the candidate and preserve the latest verified backup. Identify exactly
+one old stage in the private backup store by basename. With the same
+variables as above, run a preview and review its byte and file counts.
+Only proceed when the incomplete export is confirmed disposable.
+
+```sh
+"$py" -IB "$tool" review-stage "$revision" "$state" "$pin" "$basename"
+# After review, supply the exact preview digest from the first command.
+"$py" -IB "$tool" review-stage "$revision" "$state" "$pin" "$basename" --remove-confirmed "$digest"
+```
+
+Require an exclusive backup lock, a matching local registration, at
+least 24 hours of inactivity, a private directory and only named
+PostgreSQL binary export files. Recheck the reviewed identities, sizes
+and modification times. Remove only those individual files and empty
+directories. Refuse a changed preview, unknown names, links, mounts,
+captures, manifests and completed or retired generations.
+
+Always leave interrupted drills for manual recovery. Inspect the tag
+with `getfattr -n user.stocker_rc1_work` where available. Identify
+the original owner, installation and run from the private journal.
+Check the exact scratch database with the matching release's
+`pg_ctl -D "$work/d/data" status`. Confirm no process is using the
+tree. A stale PID file, a live process, a missing identity or any doubt
+requires investigation. Preserve uncertain material separately before
+any manual intervention. Never stop an unrelated database or remove a
+PID file to force cleanup. After review, verify the last known good
+backup and recheck disk capacity before the next scheduled job.
+
+### Verification and relocation
 
 For verification and relocation take `day` and `digest` from that record. Use a short, private, absolute parent directory (up to 62 characters for drills) outside the source and release for the local drill and a new destination for the restore. The commands do not replace a running installation.
 

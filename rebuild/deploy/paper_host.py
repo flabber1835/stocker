@@ -95,7 +95,7 @@ def run(release, state, revision, pin):
             started = True
             result = paper_orders.run_paper_session(
                 journal, rc1_auto_open.opening, shadow["STOCKER_PLANNING_DSN"], mandate, authorize,
-                rc1_paper_inputs.build, supervised=True)
+                rc1_paper_inputs.build, supervised=True, wait_for_lock=False)
             return dict(status="existing") if result.get("status") == "existing" else rc1_manual._report(result)
         finally:
             os.environ.clear()
