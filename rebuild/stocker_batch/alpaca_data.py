@@ -282,23 +282,24 @@ class MarketData:
                 bars = payload.get("bars")
                 if not isinstance(bars, dict) or not set(batch).issuperset(bars):
                     raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Unexpected historical SIP bar symbols")
+                page = {}
                 for symbol, records in bars.items():
                     if not isinstance(records, list) or any(not isinstance(bar, dict) for bar in records):
                         raise PlanningRefused("ALPACA_DATA_INVALID_RESPONSE", "Invalid historical SIP bars")
                     for bar in records:
                         day = expected.get(daily_bar_time(bar, symbol))
-                        if day is None or day in rows[symbol]:
+                        if day is None or day in rows[symbol] or (symbol, day) in page:
                             raise PlanningRefused("ALPACA_BAR_SESSION_MISMATCH", f"Unexpected or duplicate daily bar for {symbol}")
-                        rows[symbol][day] = bar
+                        page[symbol, day] = bar
                 token = payload["next_page_token"]
-                if token is None:
-                    return None
-                if not isinstance(token, str) or not token.strip() or token in seen or not any(bars.values()):
+                if token is not None and (not isinstance(token, str) or not token.strip() or token in seen or not page):
                     raise PlanningRefused("ALPACA_DATA_INCOMPLETE", "Invalid historical SIP bar continuation")
-                return token
+                return page, token
 
             while True:
-                token = self._bar_page(params, validate)
+                page, token = self._bar_page(params, validate)
+                for (symbol, day), bar in page.items():
+                    rows[symbol][day] = bar
                 if token is None:
                     break
                 seen.add(token)

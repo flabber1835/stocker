@@ -49,18 +49,22 @@ def check_opening(raw, signal, bar):
         raise PlanningRefused("RC1_PRICE_BASIS_CONFLICT", "Check the opening and closing adjustment factors")
 
 
+def volume_of(bar):
+    volume = bar.get("v")
+    if not isinstance(volume, Decimal) or not volume.is_finite() or volume < 0:
+        raise _invalid()
+    return float(volume)
+
+
 def _quotes(symbol, days, raw, split):
     if raw.keys() != split.keys() or (symbol == BILL and len(raw) != len(days)):
         raise _invalid()
     rows = {}
     for day, bar in raw.items():
-        volume = bar.get("v")
-        if not isinstance(volume, Decimal) or not volume.is_finite() or volume < 0:
-            raise _invalid()
         close = positive_bar_value(bar, "c", "raw close", symbol)
         signal = positive_bar_value(split[day], "c", "split close", symbol)
         rows[day] = Observation(session=str(day), raw_close=format(close, "f"), signal_close=float(signal),
-                                volume=float(volume))
+                                volume=volume_of(bar))
     last = days[-1]
 
     def opening(source):

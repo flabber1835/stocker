@@ -19,6 +19,10 @@ def invalid():
     return PlanningRefused("RC1_EVIDENCE_INVALID", "Review dated listing evidence")
 
 
+class ContractConflict(PlanningRefused):
+    """Two pages disagree on the coverage of a contract ID."""
+
+
 def monthly_expiry(calendar, cutoff: date) -> date:
     month = cutoff.replace(day=1)
     while True:
@@ -37,17 +41,23 @@ def _positive(value):
         return False
 
 
-def contract_ids(rows, expiry, assets):
+def contract_ids(rows, expiry, assets, *, previous=None, known=None):
     """Corroborate the stock through the dated underlying and its equity deliverable."""
     admitted, conflict, seen = set(), set(), set()
-    known = {str(a.asset_id): symbol for symbol, a in assets.items()}
-    for row in rows:
-        key = parse_nonzero_uuid(row.get("id"))
+    if known is None:
+        known = {str(a.asset_id): symbol for symbol, a in assets.items()}
+    # A malformed sibling must not conceal a duplicate on an earlier page.
+    keyed = [(row, parse_nonzero_uuid(row.get("id")) if isinstance(row, dict) else None) for row in rows]
+    if previous and any(key in previous for _, key in keyed):
+        raise ContractConflict("RC1_EVIDENCE_INVALID", "Duplicate option contract across pages")
+    for row, key in keyed:
         if (not key or key in seen or row.get("expiration_date") != str(expiry)
                 or row.get("type") != "call" or row.get("status") != "inactive"):
             raise invalid()
         seen.add(key)
         symbol = row.get("root_symbol")
+        if isinstance(symbol, (dict, list)) or isinstance(row.get("underlying_asset_id"), (dict, list)):
+            raise invalid()
         owner = known.get(row.get("underlying_asset_id"))
         if symbol in assets and (owner != symbol or row.get("underlying_symbol") != symbol):
             conflict.add(symbol)
@@ -59,6 +69,8 @@ def contract_ids(rows, expiry, assets):
         if not isinstance(deliveries, list) or len(deliveries) != 1:
             continue
         d = deliveries[0]
+        if not isinstance(d, dict):
+            raise invalid()
         if (d.get("type") != "equity" or d.get("symbol") != symbol
                 or d.get("asset_id") != str(assets[symbol].asset_id) or str(d.get("amount")) != "100"):
             conflict.add(symbol)
@@ -67,11 +79,13 @@ def contract_ids(rows, expiry, assets):
             continue
         prefix = symbol + expiry.strftime("%y%m%d") + "C"
         code = row.get("symbol", "")
-        if (not code.startswith(prefix) or not re.fullmatch("[0-9]{8}", code[len(prefix):])
+        if (not isinstance(code, str) or not code.startswith(prefix) or not re.fullmatch("[0-9]{8}", code[len(prefix):])
                 or not _positive(row.get("strike_price"))
                 or Decimal(str(row["strike_price"])) != Decimal(code[-8:]) / 1000):
             raise invalid()
         admitted.add(symbol)
+    if previous is not None:
+        previous.update(seen)
     return admitted - conflict, conflict
 
 
