@@ -1,7 +1,7 @@
 const messages = new Map([
   ["problem","A system check needs attention."],
   ["resolved","A system check has recovered."],
-  ["fill","A fill was confirmed."]
+  ["fill","New fills in the trading journal."]
 ])
 
 self.addEventListener("push",event => {
