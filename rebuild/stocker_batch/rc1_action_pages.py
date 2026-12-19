@@ -12,8 +12,8 @@ from .paper_price_refresh import publish_bytes
 from .planning import PlanningRefused
 
 
-MAX_PAGES = 1024
-MAX_BYTES = 128 * 1024 * 1024
+MAX_PAGES = rc1_actions.MAX_PAGES
+MAX_BYTES = rc1_actions.MAX_BYTES
 
 
 def _invalid():
@@ -92,8 +92,7 @@ class _Pages:
 
 
 def _receipt(reader, first, last):
-    groups = rc1_actions._download(reader, first, last)
-    rc1_actions._validate(groups, first, last, set())
+    groups = rc1_actions._download(reader, first, last, online=reader.source is not None)
     rc1_action_index.build(groups)
     now = inputs.now()
     if now.tzinfo != timezone.utc or reader.last > now:

@@ -10,6 +10,7 @@ import gzip
 from hashlib import sha256
 import json
 from pathlib import Path
+from time import monotonic
 
 from .alpaca_data import DATA_ORIGIN, MarketData, _valid_page, action_window
 from .alpaca_paper import parse_nonzero_uuid
@@ -17,6 +18,10 @@ from .paper_price_refresh import publish_bytes
 from .planning import PlanningRefused, session_input
 
 PATH = "/v1/corporate-actions"
+MAX_PAGES = 1024
+MAX_ROWS = 1_024_000
+MAX_BYTES = 128 * 1024 * 1024
+DOWNLOAD_SECONDS = 15 * 60
 DELIVERY_SCOPE = "delivery-v2"
 MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
 
@@ -99,16 +104,29 @@ class Capture:
         return dict(corporate_actions=selected, next_page_token=None)
 
 
-def _download(source, first, last):
+def _download(source, first, last, *, ids=None, online=True):
     params = dict(start=str(first), end=str(last), data_quality="all", limit=1000)
     groups, tokens = defaultdict(list), set()
-    while True:
+    seen = set() if ids is None else ids
+    deadline = monotonic() + DOWNLOAD_SECONDS if online else None
+    size = count = 0
+    for _ in range(MAX_PAGES):
+        if deadline is not None and monotonic() >= deadline:
+            raise _invalid()
         page = source._get_json(DATA_ORIGIN, PATH, params)
+        if deadline is not None and monotonic() >= deadline:
+            raise _invalid()
         if not _valid_page(page) or not isinstance(page.get("corporate_actions"), dict):
             raise _invalid()
-        for kind, rows in page["corporate_actions"].items():
-            if not isinstance(rows, list):
-                raise _invalid()
+        actions = page["corporate_actions"]
+        if any(not isinstance(rows, list) for rows in actions.values()):
+            raise _invalid()
+        count += sum(map(len, actions.values()))
+        size += len(json.dumps(page, default=_encode, separators=(",", ":")).encode())
+        if count > MAX_ROWS or size > MAX_BYTES:
+            raise _invalid()
+        _validate(actions, first, last, seen)
+        for kind, rows in actions.items():
             groups[kind].extend(rows)
         token = page["next_page_token"]
         if token in (None, ""):
@@ -118,6 +136,7 @@ def _download(source, first, last):
             raise _invalid()
         tokens.add(token)
         params = dict(params, page_token=token)
+    raise _invalid()
 
 
 def _validate(groups, first, last, ids):
@@ -182,8 +201,7 @@ def capture(root: Path, source: MarketData | None, first: date, last: date) -> C
             else:
                 if source is None:
                     raise PlanningRefused("RC1_ACTION_CAPTURE_MISSING", "Restore the prepared action file")
-                groups = _download(source, current, through)
-                _validate(groups, current, through, ids)
+                groups = _download(source, current, through, ids=ids)
                 content = json.dumps(groups, default=_encode, allow_nan=False).encode()
                 if json.loads(content, object_hook=_decode) != groups:
                     raise _invalid()
