@@ -1,0 +1,110 @@
+import assert from "node:assert/strict"
+import {once} from "node:events"
+import {mkdtemp, writeFile, rm} from "node:fs/promises"
+import {request} from "node:http"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import test from "node:test"
+import {displayServer,settings} from "./server.mjs"
+import {openAlerts} from "./alert_journal.mjs"
+import {configure,monitor} from "./notifications.mjs"
+
+async function fixture(t,push) {
+  const root = await mkdtemp(join(tmpdir(),"display-test-"))
+  let server
+  t.after(async () => {
+    if (server?.listening) await new Promise(resolve => server.close(resolve))
+    push?.journal?.close()
+    await rm(root,{recursive:true})
+  })
+  const path = join(root,"view.json")
+  const config = settings({STOCKER_MOBILE_LOGIN:"fixture", STOCKER_MOBILE_VIEW:path,
+    STOCKER_MOBILE_ORIGIN:"https://display.example.ts.net"})
+  if (push) {
+    push.journal = openAlerts(join(root,"queue.sqlite"))
+  }
+  server = displayServer(config,push)
+  server.listen(0,"127.0.0.1")
+  await once(server,"listening")
+  const get = (url,headers={},method="GET",body) => new Promise((resolve,reject) => {
+    const r = request({host:"127.0.0.1",port:server.address().port,path:url,method,
+      headers:{host:config.host,"tailscale-user-login":config.login,...headers}},res => {
+      let data = ""
+      res.setEncoding("utf8")
+      res.on("data",part => { data+=part })
+      res.on("end",() => resolve({status:res.statusCode,headers:res.headers,data}))
+    })
+    r.on("error",reject)
+    r.end(body)
+  })
+  return {get,path,config}
+}
+
+test("display serves only fresh projections and installed assets for the configured owner",async t => {
+  const {get,path} = await fixture(t)
+  assert.equal(await configure({}),null)
+  assert.equal((await get("/alerts.json")).status,404)
+  assert.throws(() => settings({STOCKER_MOBILE_LOGIN:"fixture",
+    STOCKER_MOBILE_ORIGIN:"https://display.example.ts.net"}))
+  for (const url of ["/","/theme.css","/mobile.css","/app.webmanifest","/icon.svg","/view.mjs","/screen.mjs"])
+    assert.equal((await get(url)).status,200)
+  assert.equal((await get("/",{"tailscale-user-login":"other"})).status,403)
+  assert.equal((await get("/",{host:"other"})).status,403)
+  assert.equal((await get("/server.mjs")).status,404)
+  assert.equal((await get("/view.json",{},"POST")).status,405)
+  assert.equal((await get("/view.json")).status,503)
+  await writeFile(path,"{")
+  assert.equal((await get("/view.json")).status,503)
+  const data = {version:2,observed:new Date().toISOString(),plan:null,
+    health:[{name:"Collector",ok:false,detail:"Unavailable"}],fills:null}
+  for (const invalid of [{...data,observed:"2020-01-01T00:00:00Z"},{...data,account:{}}]) {
+    await writeFile(path,JSON.stringify(invalid))
+    assert.equal((await get("/view.json")).status,503)
+  }
+  await writeFile(path,JSON.stringify(data)+" ".repeat(512*1024))
+  assert.equal((await get("/view.json")).status,503)
+  await writeFile(path,JSON.stringify(data))
+  const result = await get("/view.json")
+  assert.equal(result.headers["cache-control"],"no-store")
+  assert.deepEqual(JSON.parse(result.data),data)
+})
+
+test("opt-in, current health, recovery, new fills and opt-out with no provider calls",async t => {
+  const deliveries = []
+  const push = {key:"public",send:async (_,message) => { deliveries.push(message.kind); return 201 }}
+  const {get,config} = await fixture(t,push)
+  assert.deepEqual(JSON.parse((await get("/alerts.json")).data),{key:"public"})
+  const headers = {origin:config.origin,"content-type":"application/json"}
+  const key = n => Buffer.alloc(n,4).toString("base64url")
+  const body = JSON.stringify({endpoint:"https://web.push.apple.com/fixture",
+    keys:{auth:key(16),p256dh:key(65)}})
+  const submit = (action,h=headers,data=body) => get("/alerts/"+action,h,"POST",data)
+  assert.equal((await submit("subscribe",{})).status,403)
+  assert.equal((await submit("subscribe",headers,"{}")).status,400)
+  assert.equal((await submit("subscribe",headers," ".repeat(8193))).status,413)
+  const status = async action => JSON.parse((await submit(action)).data).subscribed
+  assert.equal(await status("status"),false)
+  assert.equal(await status("subscribe"),true)
+  let stamp = Date.now()-9000
+  let id = 1, calls = 0, available = true
+  const poll = monitor(push,async () => {
+    calls++
+    if (!available) throw Error()
+    return {observed:new Date(++stamp).toISOString(),health:[{ok:true}],plan:{},
+      fills:[{id:String(id),day:"2026-12-18"}]}
+  },assert.fail)
+  await Promise.all([poll(),poll()])
+  assert.equal(calls,1)
+  assert.deepEqual(deliveries,[])
+  available = false
+  await poll()
+  await poll()
+  available = true
+  await poll()
+  id++
+  await poll()
+  assert.equal(await status("unsubscribe"),false)
+  id++
+  await poll()
+  assert.deepEqual(deliveries,["problem","resolved","fill"])
+})
