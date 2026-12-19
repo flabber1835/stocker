@@ -216,6 +216,37 @@ mark for a holding or queued purchase. Use the actual close once for
 yesterday's basket while retaining the break for today's ranking.
 No settlement or account movement follows from this proof.
 
+### Cash buyer scope for new acquisitions
+
+Use `buyer-close-v2` for new captures. Keep v1 replay and captures with
+no receipt unchanged. Never combine versions. This policy concerns only
+the actual close of a verified, unheld continuing buyer for the preceding
+basket. Retain all source rows, every ranking break and the previous
+membership. It grants no permission for settlement, daily review or orders.
+
+Check the preceding session, intervening dates and effective session.
+An unrelated **cash-only** row may omit both buyer fields. Require an
+explicit target with valid identifiers, positive cash, dated payment
+no earlier than the effective date, no extra terms, no repeated target
+and no connection to either named party. Keep the target searchable
+through identifier pairs, aliases, US ISINs and nested deliveries.
+If the unspecified buyer were this same buyer, its existing shares would
+still receive no distribution and undergo no conversion from that cash
+purchase. Its actual traded price already reflects the cost. Never infer a
+party, adjust the prior ranking or extend price history from this argument.
+One supplied buyer hint without its partner still blocks.
+
+An undated removal can be isolated only for the exact acquired security
+of the named deal. Require a bare removal processed after the deal, a
+dated cash payment term, and exactly these two mentions of that target
+in the entire capture. Independently verify an inactive US listing by
+the target CUSIP. Exclude its symbol and asset ID from the full active
+directory and the strategy panel. Check earlier lookup responses for
+conflicts. Do not date the removal or infer that payment happened.
+Bind both lookups to the acquisition and the fingerprints of all relied-on
+events. Recheck the proofs on offline replay. An absent or uncertain
+proof supplies no price. Older retrospective approvals cannot supply it.
+
 ## Hand the verified book to the offline opening journal
 
 Keep cold acquisition and verification independent of account execution.
