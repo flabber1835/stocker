@@ -46,15 +46,18 @@ def _checkpoints(db, prefix):
     # Formation can write many checkpoints before the first published close.
     previous = tail = None
     versions = []
-    for day, key, parent, payload, version in db.execute(f"""
-        SELECT session, checkpoint_id, previous_id, payload, ROW(xmin, ctid)::text
-        FROM {journal.TABLE} ORDER BY session
-    """):
-        if parent != previous or tail is not None and tail != day:
-            raise _invalid()
-        tail = journal._restore(day, key, parent, payload).decision.next_open
-        previous = key
-        versions.append((day, version))
+    with db.transaction(), db.cursor(name="rc1_checkpoints") as cursor:
+        cursor.itersize = 32
+        cursor.execute(f"""
+            SELECT session, checkpoint_id, previous_id, payload, ROW(xmin, ctid)::text
+            FROM {journal.TABLE} ORDER BY session
+        """)
+        for day, key, parent, payload, version in cursor:
+            if parent != previous or tail is not None and tail != day:
+                raise _invalid()
+            tail = journal._restore(day, key, parent, payload).decision.next_open
+            previous = key
+            versions.append((day, version))
     if prefix and tuple(versions[:-1]) != prefix:
         raise _invalid()
     return tail, tuple(versions)

@@ -7,16 +7,13 @@ import json
 from typing import NamedTuple
 from uuid import UUID
 
-from . import execution, postgres, rc1_collect, rc1_leaders, v3_batch, v3_cycle, v3_feed, v3_posting
+from . import postgres, rc1_collect, rc1_leaders, v3_batch, v3_cycle, v3_feed, v3_posting
 from .planning import Contract, PlanningRefused, Session, closing_calendar, decimal_text
+from .rc1_receipts import _invalid, read as read_openings
 from .v3_actions import CashDeal, Dividend, Split
 from .v3_allocation import BILL
 from .v3_distributions import Conversion
 from .wealth_v3 import Book
-
-
-def _invalid():
-    return PlanningRefused("RC1_RESTART_CONFLICT", "Check the original simulator receipts and balances")
 
 
 class _Term(Contract):
@@ -286,12 +283,13 @@ def _settled(evidence, day, account, positions, cash, claims, required):
     return cash
 
 
-def _orders(db, day, key, digest, frozen, pending):
-    if frozen is None and pending:
+def _orders(day, key, digest, frozen, pending, intents):
+    if (frozen is None and pending or
+            frozen == dict(status="no_trade", plan_request_id=key, target_session=str(day))):
+        if intents:
+            raise _invalid()
         return []
-    if frozen == dict(status="no_trade", plan_request_id=key, target_session=str(day)):
-        return []
-    expected, receipts = v3_batch._read(db, day, key, digest, frozen)
+    expected, receipts = v3_batch._checked(day, key, digest, frozen, intents)
     if not pending and len(receipts) != len(expected):
         raise _invalid()
     return list(zip(expected[:len(receipts)], receipts, strict=True))
@@ -375,31 +373,12 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False, panel=None):
     if cash != seed_equity or cash != Decimal((origin.get("formation") or origin["prior"])["cash"]):
         raise _invalid()
     claims = _Claims(db)
-    fills = {oid: values for oid, *values in db.execute("""
-        SELECT client_order_id, security_id, shares, price, notional, proceeds FROM stocker_sim.fills
-    """)}
-    rejected = {oid: values for oid, *values in db.execute("""
-        SELECT client_order_id, security_id, shares, notional, reason FROM stocker_sim.rejections
-    """)}
-    registered = {oid for oid, in db.execute("SELECT client_order_id FROM stocker_sim.order_ids")}
-    if registered != fills.keys() | rejected.keys() or fills.keys() & rejected.keys():
-        raise _invalid()
-
-    openings = db.execute(f"""
-        SELECT a.session, a.plan_request_id, p.plan_digest, a.evidence, f.result, a.events,
-               r.plan_digest, p.account, r.review, r.input_digest, r.leader_marks, r.leader_confirmation
-        FROM stocker_sim.opening_actions a
-        FULL JOIN stocker_rebuild.rc1_rehearsal r ON (a.plan_request_id,a.session)=(r.request_id,r.session)
-        LEFT JOIN stocker_rebuild.rc1_publication p ON p.request_id=a.plan_request_id
-        LEFT JOIN {execution.PREFLIGHT} f ON (f.plan_request_id,f.target_session)=(a.plan_request_id,a.session)
-        ORDER BY a.session
-    """)
     positions = {}
-    observed = 0
     pending = False
-    with localcontext() as ctx:
+    with localcontext() as ctx, read_openings(db) as openings:
         ctx.prec = 64
-        for day, key, digest, evidence, frozen, events, rehearsed, owner, pin, inputs, marks, confirmation in openings:
+        for row, intents, fills, rejected in openings:
+            day, key, digest, evidence, frozen, events, rehearsed, owner, pin, inputs, marks, confirmation = row
             # Direct RC1 projections can use a manually prepared opening. Recovery
             # requires the stronger scheduled rehearsal record for every opening.
             if (owner != account or not evidence or evidence["account"] != str(account)
@@ -416,8 +395,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False, panel=None):
                 equity = _mark(db, last, head, bill, cash, positions, panel)
             required = claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None, pin=pin)
             cash = _settled(evidence, day, account, positions, cash, claims, required)
-            for order, receipt in _orders(db, day, key, digest, frozen, pending):
-                observed += 1
+            for order, receipt in _orders(day, key, digest, frozen, pending, intents):
                 oid, status = order["client_order_id"], receipt["status"]
                 fill = fills.pop(oid, None)
                 if not fill:
@@ -441,8 +419,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False, panel=None):
         if not pending:
             equity = _mark(db, last, head, bill, cash, positions, panel)
     claims.check(db)
-    if (fills or rejected or db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() != (observed,)
-            or db.execute("SELECT balance FROM stocker_sim.cash").fetchall() != [(cash,)]
+    if (db.execute("SELECT balance FROM stocker_sim.cash").fetchall() != [(cash,)]
             or dict(db.execute("SELECT security_id, shares FROM stocker_sim.positions")) != positions):
         raise _invalid()
     return equity

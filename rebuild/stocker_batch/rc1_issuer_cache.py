@@ -1,6 +1,6 @@
 """Private RC1 issuer cache. The execution path only calls read()."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from hashlib import sha256
 import json
 import os
@@ -10,7 +10,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 from . import rc1_issuer_reference as reference
-from .planning import PlanningRefused
+from .planning import PlanningRefused, closing_calendar
 from .postgres import canonical_json, unique_keys
 
 NAME = "issuer-reference.json"
@@ -86,6 +86,49 @@ def _publish(path, folder, snapshot, attempted, *, initialize=False):
     os.fsync(folder)
 
 
+def _reviews(directory):
+    index = directory / "issuer-reviews.json"
+    return reference.Reviews(_private_json(index, 128 * 1024)[1]).root if os.path.lexists(index) else ()
+
+
+def _capacity_risk(now, deadlines):
+    if not deadlines:
+        return False
+    day = now.astimezone(MARKET).date()
+    calendar = closing_calendar(day)
+    for deadline in sorted(deadlines):
+        day = calendar.date_to_session(day + timedelta(days=1), direction="next").date()
+        if datetime.combine(day, time(12, 30), MARKET) >= deadline:
+            return True
+    return False
+
+
+def queue(directory: Path):
+    """Aggregate operational counts. Never fetch, publish or authorize a security."""
+    _directory(directory)
+    now = reference._now()
+    snapshot, _ = _load(directory / NAME, now)
+    _require(snapshot.valid_at(now))
+    saved = {item.review.cik: item for item in snapshot.filings}
+    confirmed = expiring = expired = future = 0
+    deadlines = []
+    for review in _reviews(directory):
+        deadline = review.reviewed + reference.MAX_AGE
+        if now >= deadline:
+            expired += 1
+        elif now < review.reviewed:
+            future += 1
+        else:
+            expiring += deadline <= now + timedelta(days=7)
+            item = saved.get(review.cik)
+            if item and item.review == review and item.current(now):
+                confirmed += 1
+            else:
+                deadlines.append(deadline)
+    return dict(confirmed=confirmed, pending=len(deadlines), expired=expired, expiring=expiring,
+                future=future, partial=snapshot.partial, capacity_risk=_capacity_risk(now, deadlines))
+
+
 def maintain(directory: Path, email: str, *, initialize=False) -> str:
     """Bootstrap explicitly. A scheduled refresh cannot start over after a lost or damaged file."""
     import fcntl
@@ -109,9 +152,7 @@ def maintain(directory: Path, email: str, *, initialize=False) -> str:
             if now - attempted < timedelta(hours=1):
                 return "partial" if prior.partial else "deferred"
             _publish(path, folder, prior, now)
-        index = directory / "issuer-reviews.json"
-        reviews = reference.Reviews(_private_json(index, 128 * 1024)[1]).root if os.path.lexists(index) else ()
-        current = reference.refresh(email, prior, reviews=reviews)
+        current = reference.refresh(email, prior, reviews=_reviews(directory))
         _require(current.observed >= now)
         _publish(path, folder, current, current.observed, initialize=initialize)
         return "partial" if current.partial else "refreshed"

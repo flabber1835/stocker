@@ -48,7 +48,7 @@ def pending(env, session, clock):
         for day, pin in ({session: None} | rc1_daily.publication_pins(db)).items():
             if not rc1_daily.receipt_path(root, day).exists():
                 return True
-            rc1_daily.verify_day(db, root, day, expected=pin)
+            rc1_daily.timer_check(db, root, day, pin, clock)
         return False
 
 

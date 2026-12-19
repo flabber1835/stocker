@@ -173,6 +173,14 @@ def _digest(digest: str, orders: list, terminal: list, deferred: list) -> str:
 
 
 def _read(connection, session, key, digest, frozen):
+    rows = connection.execute(f"""
+        SELECT client_order_id, kind, security_id, shares, notional, result FROM {execution.INTENTS}
+        WHERE plan_request_id = %s
+    """, (key,))
+    return _checked(session, key, digest, frozen, rows)
+
+
+def _checked(session, key, digest, frozen, rows):
     if not isinstance(frozen, dict) or frozen.get("status") != "v3_batch":
         raise _invalid()
     orders = frozen.get("orders")
@@ -181,10 +189,6 @@ def _read(connection, session, key, digest, frozen):
         raise _invalid()
     expected = [dict(spec, client_order_id=f"sim-{key}-{i}", plan_request_id=key,
                      target_session=session.isoformat()) for i, spec in enumerate(orders)]
-    rows = connection.execute(f"""
-        SELECT client_order_id, kind, security_id, shares, notional, result FROM {execution.INTENTS}
-        WHERE plan_request_id = %s
-    """, (key,))
     saved = {}
     for oid, kind, symbol, shares, notional, result in rows:
         size = {"shares": decimal_text(shares)} if shares else {"notional": decimal_text(notional)}

@@ -228,33 +228,56 @@ def _pending_prices(db, root, day, review, frozen, cutoff):
     rc1_pending_prices.verify(review, before, frozen, *catalogs)
 
 
+def _receipt_bytes(root, day):
+    path = receipt_path(root, day)
+    if not path.is_file() or path.stat().st_size > 1024:
+        raise _invalid()
+    return path.read_bytes()
+
+
 def verified_receipt(db, root, day, *, expected=None, now=None):
     """Hash exactly the receipt bytes used to verify the input and catalog."""
-    path = receipt_path(root, day)
     try:
-        if not path.is_file() or path.stat().st_size > 1024:
-            raise _invalid()
-        data = path.read_bytes()
+        data = _receipt_bytes(root, day)
         return _verify_receipt(db, root, day, data, expected, now=now), sha256(data).digest()
     except (ValueError, OSError, EOFError):
         raise _invalid() from None
 
 
-def _verify_receipt(db, root, day, data, expected, *, now=None):
+def _header(db, root, day, data, expected, now):
     receipt = Receipt.model_validate_json(data)
     seal = pinned_receipt(db, day, root=root) if expected is not None else None
-    symbols, fingerprint = _inventory(db, day)
-    if (data != receipt.encode() or receipt.session != day or receipt.catalog_sha256 != fingerprint
+    if (data != receipt.encode() or receipt.session != day
             or expected is not None and receipt.input_sha256 != expected.hex()
             or seal is not None and sha256(data).digest() != seal
             or now is not None and receipt.captured_at > now):
         raise _invalid()
     later = receipt.version == "rc1-daily-recovered-1"
     _ready(day, receipt.captured_at, later=later)
+    if later and receipt.captured_at > datetime.now(timezone.utc):
+        raise _invalid()
+    return receipt
+
+
+def timer_check(db, root, day, pin, clock):
+    """An idle timer can skip a provider wake. It cannot authorize replay."""
+    local = clock.astimezone(MARKET_ZONE)
+    if local.weekday() < 5 and 18 <= local.hour <= 22 and 40 <= local.minute < 45:
+        try:
+            _header(db, root, day, _receipt_bytes(root, day), pin, clock)
+        except (ValueError, OSError, EOFError):
+            raise _invalid() from None
+    else:
+        verify_day(db, root, day, expected=pin)
+
+
+def _verify_receipt(db, root, day, data, expected, *, now=None):
+    receipt = _header(db, root, day, data, expected, now)
+    symbols, fingerprint = _inventory(db, day)
+    if receipt.catalog_sha256 != fingerprint:
+        raise _invalid()
     result = _read(root, day, receipt.captured_at, symbols, bytes.fromhex(receipt.input_sha256))
-    if later:
-        if receipt.captured_at > datetime.now(timezone.utc):
-            raise _invalid()
+    if receipt.version == "rc1-daily-recovered-1":
         _basis(result[0])
     return result
 
