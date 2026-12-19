@@ -150,9 +150,9 @@ class Index:
         if type(day) is not date or None in self._incomplete or day in self._incomplete:
             raise _invalid()
 
-    def related(self, day: date, symbol: str, cusip: str, *, aliases=(), codes=()) -> tuple[Event, ...]:
-        """Find potential overlaps only. A chain of hints never proves continuity."""
-        if type(day) is not date or isinstance(aliases, str) or isinstance(codes, str):
+    def connections(self, symbol: str, cusip: str, *, aliases=(), codes=()):
+        """All conflict hints and their records, including undated and incomplete events."""
+        if isinstance(aliases, str) or isinstance(codes, str):
             raise _invalid()
         pending = {("symbol", _hint(v)) for v in (symbol, *aliases)}
         pending.update(("cusip", _hint(v)) for v in (cusip, *codes))
@@ -164,11 +164,17 @@ class Index:
             seen.add(key)
             pending.update(self._aliases.get(key, set()) - seen)
             for event in self._by_hint.get(key, ()):
-                if event.session is None or (event.session == day and event.incomplete):
-                    raise _invalid()
-                if event.session == day:
-                    result[event.identifier] = event
-        return tuple(result[key] for key in sorted(result))
+                result[event.identifier] = event
+        return frozenset(seen), tuple(result[key] for key in sorted(result))
+
+    def related(self, day: date, symbol: str, cusip: str, *, aliases=(), codes=()) -> tuple[Event, ...]:
+        """Find potential overlaps only. A chain of hints never proves continuity."""
+        if type(day) is not date:
+            raise _invalid()
+        _, events = self.connections(symbol, cusip, aliases=aliases, codes=codes)
+        if any(e.session is None or (e.session == day and e.incomplete) for e in events):
+            raise _invalid()
+        return tuple(e for e in events if e.session == day)
 
 
 def build(groups: dict, *overlapping: dict) -> Index:
