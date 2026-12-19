@@ -768,6 +768,10 @@ listing ineligible until it has a complete lookback. Anchor each window's split
 series to its last raw mark so future splits cannot change the units of the
 saved signal close. The raw marks and volume stay in the original units.
 
+Apply the same listing interval to directly supplied ranking windows.
+Retain the current raw mark, but issue no signal unless the listing covers
+all 127 sessions. A bar before the listing began cannot extend its history.
+
 Publish the five dated bootstrap inputs and their acquisition identity
 together in a new directory. Same-input reruns reuse the directory before
 contacting Alpaca. A different request requires a new directory. This one-time
