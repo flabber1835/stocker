@@ -234,6 +234,8 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
                 raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
             require_first(db, account, selected)
         existing = coord.find_session_approval(db, client.account_id, day)
+        if account.migration and bound and not existing:
+            raise PaperReadBlocked("RC1_MIGRATION_JOURNAL_IN_USE")
         if existing:
             if existing.plan_request_id != key:
                 disputes.record(db, day, existing.plan_request_id, key, saved)
@@ -255,6 +257,11 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
             approval_id = coord.approve(db, saved, client.account_id, day)
             if not approval_id:
                 raise PaperReadBlocked("PAPER_APPROVAL_CONFLICT")
+            if account.migration:
+                from .rc1_supervised import _deadline
+
+                account.migration.released(digest)
+                _deadline(day)
     return dict(status="approved", opening=str(day), approval_id=approval_id,
                 **rc1_admission.summary(saved["proposal"]))
 

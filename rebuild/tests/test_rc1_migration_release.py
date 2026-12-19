@@ -48,6 +48,28 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         assert not db.execute(f"SELECT FROM {paper_coordination.APPROVALS}").fetchall()
         release.write_text(json.dumps(dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_V1", preview_digest=digest)))
         release.chmod(0o600)
+        if aligned:
+            # A binding cannot exist on its own, even on a reserved journal.
+            with db.transaction(force_rollback=True):
+                assert paper_coordination.reserve_rc1(db)
+                db.execute(f"INSERT INTO {execution.PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+                with pytest.raises(PaperReadBlocked, match="JOURNAL_IN_USE"):
+                    approve()
+        else:
+            # A slow write can finish outside the window despite valid earlier reads.
+            original = paper_coordination.approve
+            with monkeypatch.context() as step:
+                def delayed(*args):
+                    key = original(*args)
+                    end = closing_calendar(OPEN).session_close(OPEN).to_pydatetime()
+                    step.setattr(rc1_supervised.paper_morning, "utcnow", lambda: end)
+                    return key
+
+                step.setattr(paper_coordination, "approve", delayed)
+                with pytest.raises(PaperReadBlocked, match="WINDOW_ELAPSED"):
+                    approve()
+        for table in (execution.PAPER_ACCOUNT, postgres.TABLE, paper_coordination.APPROVALS):
+            assert not db.execute(f"SELECT FROM {table}").fetchall()
         approved = approve()
         assert approved["status"] == "approved" and approve() == approved
         selected = rc1_approval.load(db, client.account_id, OPEN, approved["approval_id"])
