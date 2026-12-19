@@ -13,7 +13,7 @@ from . import disputes, paper_coordination as coordination, rc1_funding
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents, record_preflight
 from .paper_buy import execute_planned_buy
-from .paper_orders import past_deadline, run_paper_session, valid_paper_symbol
+from .paper_orders import GuardedClient, past_deadline, run_paper_session, valid_paper_symbol
 from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_order_key
 from .planning import ALPACA_CLOSE_SOURCE, CloseInput, decimal_text
 from .postgres import TABLE as PLANS, alpaca_capture_id, captured_plan_matches
@@ -100,7 +100,8 @@ def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,
     return QualificationPlan(saved, plan, account_id is None, candidate)
 
 
-def record_no_trade(connection, coordinator, client: PaperClient, session: date, day: dict, *, bind_account: bool) -> dict:
+def record_no_trade(connection, coordinator, client: PaperClient, session: date, day: dict, *,
+                    bind_account: bool, submission_deadline: float | None) -> dict:
     plan_id = day["plan_request_id"]
     blocked = {**day, "status": "blocked"}
     if has_opening_intents(connection, session, plan_id, paper=True):
@@ -119,15 +120,19 @@ def record_no_trade(connection, coordinator, client: PaperClient, session: date,
             return {**blocked, "reason": "PLAN_DISPUTED"}
         try:
             client.account()
+            with connection.transaction():
+                if bind_account:
+                    connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
+                record_preflight(connection, session, plan_id, receipt)
+                if isinstance(client, GuardedClient):
+                    # A new receipt can authorize continuation. Include any wait for the insert.
+                    client.guard()
+                    if submission_deadline is None or past_deadline(submission_deadline):
+                        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
         except PaperReadBlocked as error:
             return {**blocked, "reason": str(error)}
         except ValidationError:
             return {**blocked, "reason": "PAPER_RESPONSE_INVALID"}
-
-        with connection.transaction():
-            if bind_account:
-                connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-            record_preflight(connection, session, plan_id, receipt)
         return result
 
 
@@ -218,7 +223,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
 
     if count == 0:
         with guard():
-            return record_no_trade(connection, coordinator, client, session, day, bind_account=selected.bind_account)
+            return record_no_trade(connection, coordinator, client, session, day, bind_account=selected.bind_account,
+                                   submission_deadline=submission_deadline)
 
     resume_symbol = None
     if resume_after is not None:

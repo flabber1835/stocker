@@ -133,6 +133,20 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
             assert paper.opening_budget is None
             return
         assert proposal["legs"] == []
+        # A release can be withdrawn while the quiet receipt is waiting to be written.
+        record = paper_open.record_preflight
+
+        def withdraw_at_insert(*args):
+            record(*args)
+            release.chmod(0o644)
+
+        with monkeypatch.context() as step:
+            step.setattr(paper_open, "record_preflight", withdraw_at_insert)
+            outcome = opening()
+            assert outcome["status"] == "blocked" and outcome["reason"] == "RC1_MIGRATION_NOT_RELEASED"
+        assert not db.execute(f"SELECT FROM {execution.PREFLIGHT}").fetchall()
+        assert db.execute(f"SELECT rc1_verified_at FROM {paper_coordination.APPROVALS}").fetchall() == [(None,)]
+        release.chmod(0o600)
         assert opening()["status"] == "verified"
         with pytest.raises(PaperReadBlocked, match="JOURNAL_IN_USE"):
             opening()
