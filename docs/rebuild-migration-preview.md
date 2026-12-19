@@ -22,14 +22,14 @@ input. Use synthetic prices and balances only with an isolated test
 journal. The ordinary command has no write or trading authority.
 Show proposed sales in ticker order, as executed and reconciled.
 Preserve the strategy's purchase order. Never reorder purchases to
-make the display alphabetical.
+make the display alphabetical. From the verified release directory run
 
 ```sh
-python -IB -m stocker_batch.rc1_paper_check "$CLOSE" "$INPUT"
+cd rebuild
+../.venv/bin/python -B -m stocker_batch.rc1_paper_check "$CLOSE" "$INPUT"
 ```
 
-Run with the installed package. From a source checkout use the standard
-`python -B -m` form. Inspect the proposed full exits, trims, increases,
+Inspect the proposed full exits, trims, increases,
 new positions, cash shortfall and issuer omissions privately. A retained
 position needing no trade has no leg. Shortfall is calculated before
 any proceeds. The optional observed check also reads the complete prior
