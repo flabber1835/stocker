@@ -41,11 +41,15 @@ class OpeningBudget:
         if wait > 0:
             sleep(wait)
 
-    def check(self, plan, deadline):
-        if not plan.exits and not plan.buys:
+    def check(self, plan, deadline, *, completed=0):
+        sales, buys = len(plan.exits), len(plan.buys)
+        if type(completed) is not int or not 0 <= completed <= sales + buys:
+            raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")
+        if not sales and not buys:
             return
         now = monotonic()
-        remaining = 8 * len(plan.exits) + 7 * len(plan.buys) + 6
+        # Only the confirmed prefix can reuse local receipts. Sales precede buys.
+        remaining = 8 * max(0, sales - completed) + 7 * (buys - max(0, completed - sales)) + 6
         mean = max(READ_INTERVAL, (now - self.started) / max(self.calls, 1))
         if self.calls + remaining > LIMIT or now + mean * remaining + 10 >= deadline:
             raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")
