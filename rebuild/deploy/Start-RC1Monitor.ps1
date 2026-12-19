@@ -70,18 +70,27 @@ function Get-RC1Observation($GuestRelease,$Commit,$GuestState,$MobileConfig,$Mod
 }
 
 function Write-RC1Observation($Folder,$Json) {
-    $pending = Join-Path $Folder '.view.pending'
+    if ([IO.Directory]::GetFileSystemEntries($Folder,'.view*.pending').Length) {
+        throw 'Review interrupted staging before publishing'
+    }
+    $pending = Join-Path $Folder ('.view.' + [guid]::NewGuid().ToString('N') + '.pending')
     $target = Join-Path $Folder 'view.json'
+    # Only a successful exclusive create grants this run permission to clean up.
     $stream = [IO.File]::Open($pending,'CreateNew','Write','None')
     try {
-        $data = [Text.Encoding]::UTF8.GetBytes($Json)
-        $stream.Write($data,0,$data.Length)
-        $stream.Flush($true)
-    } finally { $stream.Dispose() }
-    Confirm-RC1Access $pending
-    if ([IO.File]::Exists($target)) {
-        [IO.File]::Replace($pending,$target,[Management.Automation.Language.NullString]::Value)
-    } else { [IO.File]::Move($pending,$target) }
+        try {
+            $data = [Text.Encoding]::UTF8.GetBytes($Json)
+            $stream.Write($data,0,$data.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        Confirm-RC1Access $pending
+        if ([IO.File]::Exists($target)) {
+            [IO.File]::Replace($pending,$target,[Management.Automation.Language.NullString]::Value)
+        } else { [IO.File]::Move($pending,$target) }
+    } catch {
+        [IO.File]::Delete($pending)
+        throw
+    }
 }
 
 function Confirm-RC1MonitorInputs {

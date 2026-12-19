@@ -98,12 +98,17 @@ def _write(path, payload):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--state", type=Path, help="Require this installation's journal socket")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--output", type=Path)
     target.add_argument("--stdout", action="store_true")
     args = parser.parse_args(argv)
     try:
         paper, shadow, socket = _config(args.config)
+        if args.state is not None:
+            private(args.state, DIRECTORY)
+            if socket != args.state / "socket":
+                return os.EX_CONFIG
         if args.output:
             directory = args.output.parent
             private(directory, DIRECTORY)

@@ -17,6 +17,13 @@ planning and PAPER databases as their existing RC1 roles. Require
 read-only repeatable transactions with short statement and lock timeouts.
 Do not put database URLs, tokens or broker credentials in this file.
 
+The Windows monitor passes `--state STATE` to bind the publisher to
+the same installation as the health probe. Require the private directory
+and an exact match between the configured socket and `STATE/socket`
+before reading either journal. A mismatch returns exit code 78 and no
+snapshot. Standalone publication without this optional check remains
+available.
+
 The publisher uses only the [local journals](rebuild-mobile-sources.md).
 It accepts no provider configuration and makes no broker requests.
 Keep configuration outside the export directory. All paths are absolute

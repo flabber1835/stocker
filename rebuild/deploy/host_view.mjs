@@ -15,9 +15,9 @@ async function command(file,args,seconds) {
   return result.stdout
 }
 
-function unavailable() {
+function unavailable(detail="Current report unavailable") {
   return {version:2,observed:new Date().toISOString(),plan:null,fills:null,
-          health:[{name:"Dell",ok:false,detail:"Current report unavailable"}]}
+          health:[{name:"Dell",ok:false,detail}]}
 }
 
 function localView(view) {
@@ -57,12 +57,13 @@ export async function collect(args,run=command) {
     const checks = [revision,state]
     if (mode === "opening") checks.push("--opening")
     const [mobile,linux,storage] = await Promise.allSettled([
-      guest("mobile",["--config",config,"--stdout"],90),
+      guest("mobile",["--config",config,"--state",state,"--stdout"],90),
       guest("health_probe",checks,30),
       run(join(system,"WindowsPowerShell","v1.0","powershell.exe"),
           ["-NoLogo","-NoProfile","-NonInteractive","-File",join(import.meta.dirname,"Test-RC1Capacity.ps1")],30)
     ])
-    if (mobile.status !== "fulfilled") return unavailable()
+    if (mobile.status !== "fulfilled")
+      return mobile.reason?.code === 78 ? unavailable("Journal configuration mismatch") : unavailable()
     const view = JSON.parse(mobile.value.toString("utf8"))
     if (!localView(view)) return unavailable()
     const ok = storage.status === "fulfilled"

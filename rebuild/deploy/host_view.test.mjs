@@ -54,12 +54,19 @@ test("bounded projections retain observation time and expect disabled opening", 
       assert.deepEqual(c.params.slice(0,11),["--distribution","Ubuntu","--user","stocker-rc1","--cd","/",
         "--exec","/usr/bin/env","-i","PATH=/usr/bin:/bin","/usr/bin/timeout"])
     }
-    assert.deepEqual(calls[1].params.slice(-3),["--config",args[3],"--stdout"])
+    assert.deepEqual(calls[1].params.slice(-5),["--config",args[3],"--state",args[2],"--stdout"])
     assert.equal(calls[2].params.includes("--opening"),mode === "opening")
     assert.equal(calls[3].params.at(-1).endsWith("Test-RC1Capacity.ps1"),true)
     assert.match(encode(view),/^[\x20-\x7e]+$/)
     assert.deepEqual(JSON.parse(encode(view)),view)
   }
+})
+
+test("journal state mismatch cannot display another installation's health",async () => {
+  const mobile = Object.assign(new Error("private path"),{code:78})
+  const view = await collect(args,fake({mobile}).run)
+  assert.ok(validView(view) && view.plan === null && view.fills === null)
+  assert.deepEqual(view.health,[{name:"Dell",ok:false,detail:"Journal configuration mismatch"}])
 })
 
 test("missing reports replace stale plans, other failures stay visible", async () => {

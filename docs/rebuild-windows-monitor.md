@@ -26,9 +26,12 @@ outside OneDrive, for example `%LOCALAPPDATA%\StockerRC1\mobile`.
 Only the current owner, Administrators and SYSTEM may have access.
 Require inherited access for new files by the owner. Reject redirected
 paths. Configure the local server to read `view.json` inside that
-folder. Publish through a new `.view.pending` file on the same
-volume, flush and replace atomically. Do not overwrite unrecognized
-staging files. If a crash leaves one behind, preserve it privately for
+folder. Publish through a new, exclusive `.view.<unique id>.pending`
+file on the same volume, flush and replace atomically. On a handled
+failure remove only the staging file successfully created by this run.
+Leave the existing report in place and let the next scheduled run retry.
+Refuse any pre-existing staging file, including the previous
+`.view.pending` name. If a crash leaves one behind, preserve it privately for
 review with the task stopped before resuming. The previous observation
 expires independently if the disk cannot accept a replacement.
 
@@ -39,7 +42,10 @@ expires independently if the disk cannot accept a replacement.
 fourth values and the private Windows folder for the last one. Pass
 only the journal configuration to `-Config`, e.g.
 `/home/stocker-rc1/private/journals.json`. Keep market credentials
-and account lookup configuration out of the task. The
+and account lookup configuration out of the task. Pass the same state
+directory to the health probe and the mobile publisher. A mismatch
+between its socket and the configured journal socket replaces the
+entire display with a configuration warning. The
 optional `-Opening` switch changes the expected timer status only.
 Use the fixed task name `Stocker-RC1-HostMonitor`. Refuse an existing
 name or launcher, including disabled definitions under other names.
