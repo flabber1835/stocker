@@ -319,12 +319,16 @@ def valid_paper_symbol(symbol: str) -> bool:
 
 
 def run_paper_session(dsn: str, execute: Callable[..., dict], *arguments,
-                      simulator_reason: str = "PAPER_JOURNAL_NOT_INITIALIZED", supervised: bool = False) -> dict:
+                      simulator_reason: str = "PAPER_JOURNAL_NOT_INITIALIZED", supervised: bool = False,
+                      wait_for_lock: bool = True) -> dict:
     client = client_from_environment()
     if isinstance(client, dict):
         return client
     with psycopg.connect(dsn, autocommit=True) as connection:
-        connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
+        if wait_for_lock:
+            connection.execute("SELECT pg_advisory_lock(%s, %s)", ACCOUNT_LOCK)
+        elif not connection.execute("SELECT pg_try_advisory_lock(%s, %s)", ACCOUNT_LOCK).fetchone()[0]:
+            return dict(status="blocked", reason="RC1_OPENING_BUSY")
         paper, simulator = connection.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL}, {execution.SIMULATOR_SQL}").fetchone()
         if simulator:
             return dict(status="blocked", reason=simulator_reason)

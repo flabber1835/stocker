@@ -166,6 +166,18 @@ Disable automatic service restarts so a long failure cannot outlive the
 retry budget. Later timer activations are independent. Manual commands
 make a single attempt.
 
+For an exchange session within a valid local PAPER automation policy,
+defer a scheduled backup from 90 minutes before open until 16 minutes
+after open, normally 08:00 through just before 09:46 New York time.
+This covers the full backup service limit and the opening window plus
+one minute. Check each attempt, including a contention retry. Use the
+existing local policy check against the verified host settings without
+accessing broker bindings. A missing, expired or invalid policy leaves
+the normal backup schedule in place. Manual backups and replay are
+unchanged. A deferred run reports `RC1_OPENING_RESERVED` and the due
+session without claiming verification. It remains eligible for the next
+scheduled backup check. Only a verified backup can satisfy that check.
+
 Keep the ordinary close, replay and backup deadlines unchanged. The extra
 timer is opt-in. It makes one bounded recovery pass per wake and never holds
 the ordinary retry loop open. It skips a verified current collection and
