@@ -88,6 +88,15 @@ def test_jobs_forward_only_scoped_settings_and_exit_status(launcher, tmp_path, c
     assert sum(call.call_count for call in calls.values()) == 1
 
 
+def test_watch_log_warning_preserves_the_refresh_failure(launcher, monkeypatch, capsys):
+    launch, calls, _, _ = launcher
+    monkeypatch.setattr(host, "_log_warning", lambda state: True)
+    assert launch("watch") == 75
+    calls["refresh"].return_value = 0
+    assert launch("watch") == 1
+    assert capsys.readouterr().err.count("logs need review") == 2
+
+
 @pytest.mark.parametrize("command", ["watch", "publish", "check"])
 def test_read_only_modes_never_open_market_settings(launcher, tmp_path, monkeypatch, command):
     launch, calls, shadow, fake = launcher

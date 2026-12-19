@@ -67,6 +67,19 @@ assessment, replay and the late timer check the same window. A standalone
 manual rehearsal without daily collection or dated reviews keeps its
 original contract. Older history remains subject to backup verification.
 
+The 17:40 and 23:40 New York checks and the 12:15 catch-up check retain
+the full comparison of dated catalogs and market batches. Limit the cheaper
+check to the five intervening weekday timer windows, 18:40 through 22:40
+New York, within five minutes of each scheduled time. Wakes outside those
+windows, including delayed starts, use full checks. Each intervening wake
+still checks for missing receipts, validates their dates, canonical bytes
+and applicable journal pins, and raises an alert on conflicts. Behind a
+gap, repair still fully checks the current session and the next unpublished
+session and verifies every recovered input. A changed older market batch
+can escape an idle check until the next full comparison. An idle result
+cannot advance a projection or authorize an opening. Assessment, replay,
+review, backup and restore retain their full evidence checks.
+
 For each published day require its rehearsal on the same account, linked
 to the preceding plan and digest. Match the receipt and original files
 to the staged input digest. Only repair may complete a missing published
@@ -92,7 +105,11 @@ checks. Never reprice a published decision.
 Before completing any missing receipt, including today's capture awaiting
 review or an interrupted opening, check retained local
 [backups](rebuild-local-backups.md) once under the nonblocking backup lock.
-Verify the generations as for retention, including identity and chronology.
+Validate each retained manifest, its digest, identity and chronology.
+For this lookup verify only the requested receipt paths, private directories,
+sizes and hashes. Never borrow a receipt from a missing, changed or unlisted
+file. Damage to an unrelated export or batch must not block today's collection.
+Keep full generation verification mandatory during backup, rotation and restore.
 All copies of that receipt must agree. Recheck those exact bytes against
 the current dated inventory, original market files and any prepared or
 published rehearsal digest. A retained receipt can predate preparation.
@@ -100,7 +117,7 @@ Do not refresh a directory or download market data to restore it. If
 there is no backup store or no retained copy, the ordinary same-day
 collection still runs first. A busy or unverifiable store requires retry.
 Restore only the missing receipt using no-replace publication. Preserve
-its original completion time. An invalid generation or conflicting copy
+its original completion time. An invalid manifest or conflicting receipt
 blocks recovery. This check cannot restore other files, rotate a backup
 or change the journal.
 
@@ -128,7 +145,7 @@ during this check uses the evening job's bounded retry schedule.
 Ordinary capture may precede the first publication when there are no
 rehearsals or retained generations. An empty backup directory is harmless.
 A busy rehearsal or backup lock follows the capture job's bounded
-five-minute retries. A damaged generation stops the attempt immediately.
+five-minute retries. An invalid manifest or requested receipt stops the attempt immediately.
 
 Keep the original same-day receipt format and time checks. When no backup
 contains the receipt, record a later completion as

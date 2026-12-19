@@ -6,6 +6,7 @@ import sys
 import psycopg
 import pytest
 
+from deploy import shadow_host
 from deploy.provision import provision
 
 
@@ -52,6 +53,14 @@ def test_real_restart_and_journal_separation(tmp_path):
                 assert db.execute("SHOW listen_addresses").fetchone() == ("",)
                 assert db.execute("SHOW is_superuser").fetchone() == ("off",)
                 assert db.execute("SHOW data_checksums").fetchone() == ("on",)
+                assert db.execute("SHOW logging_collector").fetchone() == ("on",)
+                assert db.execute("SHOW log_rotation_age").fetchone() == ("1h",)
+                assert db.execute("SHOW log_rotation_size").fetchone() == ("0",)
+                assert db.execute("SHOW log_truncate_on_rotation").fetchone() == ("on",)
+                assert db.execute("SHOW log_timezone").fetchone() == ("UTC",)
+                assert (root / "data/current_logfiles").read_text().startswith("stderr log/rc1-")
+                assert not shadow_host._log_warning(root)
+                assert all(p.stat().st_mode & 0o777 == 0o600 for p in (root / "data/log").iterdir())
                 assert db.execute("SELECT to_regclass('stocker_rebuild.close_runs') IS NOT NULL").fetchone()[0]
                 simulated = db.execute("SELECT to_regnamespace('stocker_sim') IS NOT NULL").fetchone()[0]
                 assert simulated == (name == "shadow")
@@ -59,3 +68,21 @@ def test_real_restart_and_journal_separation(tmp_path):
                 psycopg.connect(dsn, dbname="planning" if name == "paper" else "paper")
     finally:
         ctl("-m", "fast", "stop")
+
+
+def test_size_warning_neither_reads_nor_changes_logs(tmp_path):
+    folder = tmp_path / "data/log"
+    folder.mkdir(mode=0o700, parents=True)
+    startup = tmp_path / "postgres.log"
+    startup.touch()
+    assert shadow_host._log_warning(tmp_path)
+    hourly = folder / "rc1-0-00.log"
+    hourly.touch()
+    assert not shadow_host._log_warning(tmp_path)
+    with hourly.open("wb") as log:
+        log.truncate(64 * 1024**2)
+    assert shadow_host._log_warning(tmp_path)
+    assert hourly.stat().st_size == 64 * 1024**2
+    hourly.rename(folder / "preserved")
+    hourly.symlink_to(startup)
+    assert shadow_host._log_warning(tmp_path)
