@@ -1,0 +1,41 @@
+"""Check the last scheduled backup independently of collection and trading."""
+
+from hashlib import sha256
+import re
+
+from deploy import rc1_files, shadow_host
+
+
+MARKER = "last-backup.sha256"
+
+
+def current(state, revision, account, day, *, bounded=False):
+    """An unverified or absent marker requests work, never a restore."""
+    try:
+        marker = state / MARKER
+        shadow_host.private(marker, rc1_files.REGULAR)
+        if marker.stat().st_size != 64:
+            return False
+        digest = marker.read_text(encoding="ascii")
+        if not re.fullmatch("[0-9a-f]{64}", digest):
+            return False
+        folder = state / "backups"
+        generation = folder / f"{day}-{digest}"
+        for path in folder, generation:
+            shadow_host.private(path, rc1_files.DIRECTORY)
+        manifest = generation / "manifest.json"
+        shadow_host.private(manifest, rc1_files.REGULAR)
+        if bounded and (manifest.stat().st_size > 32 * 1024**2
+                        or (generation / "captures/daily" / f"{day}.json").lstat().st_size > 1024):
+            return False
+        raw = manifest.read_bytes()
+        if sha256(raw).hexdigest() != digest:
+            return False
+        header = rc1_files.Manifest.model_validate_json(raw)
+        name = f"daily/{day}.json"
+        return (header.revision == revision and header.database.account == account
+                and header.database.session == str(day) and header.due == day
+                and name in header.captures
+                and rc1_files.fingerprint(generation / "captures" / name) == header.captures[name])
+    except (OSError, ValueError, RuntimeError):
+        return False
