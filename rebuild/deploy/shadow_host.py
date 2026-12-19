@@ -224,6 +224,16 @@ def _issuer(state, *, initialize):
     return int(result == "partial")
 
 
+def _issuer_counts(state):
+    try:
+        from stocker_batch import rc1_issuer_cache
+
+        counts = rc1_issuer_cache.queue(state)
+    except Exception:
+        counts = {"unavailable": True}
+    print(json.dumps(dict(job="rc1-issuer-queue", **counts)))
+
+
 def _after_inventory(state, revision, pin):
     """Do not pass inventory credentials or the SEC contact through the child environment."""
     try:
@@ -235,8 +245,11 @@ def _after_inventory(state, revision, pin):
         local = datetime.now(MARKET_ZONE)
         if (time(12, 30) <= local.time() < time(16, 16)
                 and closing_calendar(local.date()).is_session(local.date())):
-            subprocess.run([sys.executable, "-IB", __file__, "issuer-refresh", revision, str(state), pin],
-                           env={}, timeout=15, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+            try:
+                subprocess.run([sys.executable, "-IB", __file__, "issuer-refresh", revision, str(state), pin],
+                               env={}, timeout=15, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+            finally:
+                _issuer_counts(state)
     except Exception:
         _issuer_alert(state)
 
