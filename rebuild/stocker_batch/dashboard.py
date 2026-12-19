@@ -76,32 +76,31 @@ def _body(data):
                      ["Damaged holdings", "Green holdings", "Leaders · 20 sessions", "SPY · 20 sessions",
                       "Stop exits · 20 sessions"])
     return f"""
-    <header><div><small>Upcoming open · {date.fromisoformat(data['opening']):%d %b %Y}</small>
-    <h1>Next session</h1></div><div class="tag">Simulation only</div></header>
+    <header><h1>Plan · {date.fromisoformat(data['opening']):%d %b %Y}</h1>
+    <div class="tag">Simulation only</div></header>
     <div class="metrics">
-      <section><small>Shadow NAV</small><strong>{_money(data['shadow_nav'])}</strong>
+      <section><small>Wealth Core</small><strong>{_money(data['shadow_nav'])}</strong>
         <footer>Cash {_money(data['shadow_cash'])}</footer></section>
-      <section><small>Simulator equity</small><strong>{_money(data['simulator_equity'])}</strong>
-        <footer>No broker balance</footer></section>
-      <section><small>Core exposure</small><strong>{exposure:.0%}</strong>
+      <section><small>Simulated equity</small><strong>{_money(data['simulator_equity'])}</strong></section>
+      <section><small>Target exposure</small><strong>{exposure:.0%}</strong>
         <footer>Previous {_pct(data['previous'])} · BIL {1-exposure:.0%}</footer></section>
-      <section><small>Shadow positions</small><strong>{len(holdings)} / 20</strong>
+      <section><small>Positions</small><strong>{len(holdings)} / 20</strong>
         <footer>{len(entries)} {"entry" if len(entries) == 1 else "entries"} ·
         {len(exits)} {"exit" if len(exits) == 1 else "exits"}</footer></section>
     </div><div class="grid">
-    <section><small>Wealth Core V3</small><h2>Shadow performance</h2>
+    <section><h2>Wealth Core performance</h2>
     {_curve(data['nav_history'])}
     <footer>Drawdown {_pct(obs['shadow_drawdown'])} · 20-session return {_pct(obs['shadow_r20'])}</footer></section>
-    <section><small>Sentinel RC1</small><h2>{controls}</h2>{measures}</section></div>
-    <section><small>Strategy instructions · {int(data['deferred'])} deferred</small>
+    <section><small>Sentinel</small><h2>{controls}</h2>{measures}</section></div>
+    <section><small>{int(data['deferred'])} deferred</small>
     <h2>Planned changes</h2>
-    {_table(["Ticker","Action","Reason or budget","Slot"],legs,"No pending changes to the shadow holdings.")}
-    <footer>Shadow budgets precede account sizing. Exposure changes may require additional trades.</footer></section>
-    <section><small>Underlying portfolio</small><h2>Holdings at close</h2>
-    {_table(["Ticker","Slot","Shares","Raw close","Age","Plan"],lots,"No shadow positions at this close.")}</section>
-    <section><small>Evidence · read only</small><h2>Published close</h2>
+    {_table(["Ticker","Action","Reason or budget","Slot"],legs,"No entries or exits")}
+    <footer>Amounts before exposure adjustment</footer></section>
+    <section><h2>Wealth Core holdings</h2>
+    {_table(["Ticker","Slot","Shares","Raw close","Age","Plan"],lots,"No positions")}</section>
+    <details><summary>Close records</summary>
     <p>Inputs <code>{escape(data['capture'])}</code></p><p>Plan <code>{escape(data['plan_digest'])}</code></p>
-    <footer>This snapshot does not track subsequent orders, service health or PAPER execution.</footer></section>"""
+    </details>"""
 
 
 def render(session: date, source: str) -> tuple[str, bool]:
@@ -126,8 +125,8 @@ def render(session: date, source: str) -> tuple[str, bool]:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-    <title>Stocker · RC1 shadow · {session}</title><style>{style}</style></head>
-    <body><nav><b>Stocker</b><span>RC1 / SHADOW</span><time>Close · {session:%d %b %Y}</time></nav>
+    <title>Caesar’s Palace · Simulation · {session}</title><style>{style}</style></head>
+    <body><nav><b>Caesar’s Palace</b><time>As of {session:%d %b %Y}</time></nav>
     <main>{body}</main></body></html>""", valid
 
 
