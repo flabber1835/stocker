@@ -12,7 +12,8 @@ import pytest
 
 from deploy import provision, rc1_database as portable, shadow_host
 from stocker_batch import disputes, execution, paper_coordination as coord, paper_sell, postgres
-from stocker_batch import rc1_approval, rc1_paper_check, rc1_supervised
+from stocker_batch import paper_orders, rc1_approval, rc1_budget, rc1_paper_check, rc1_supervised
+from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import CLOSE, OPEN, journal
 from test_rc1_cash_history import CREDIT, VERIFIED, quiet_review
 from test_rc1_database import build
@@ -176,6 +177,35 @@ def test_quiet_receipt_and_reviewed_cash(journal, planning, monkeypatch):
             journal.execute(damage)
             with pytest.raises(ValueError):
                 capture()
+
+
+@pytest.mark.parametrize("sell", [True, False])
+@pytest.mark.parametrize("reason", ["RC1_MIGRATION_NOT_RELEASED", "PAPER_MARKET_WINDOW_ELAPSED"])
+def test_local_refusal_after_claim_requires_review_and_survives_backup(journal, planning, monkeypatch, sell, reason):
+    client, digest = setup(monkeypatch, journal)
+    prior = int(not sell)
+
+    def guard():
+        if journal.execute(f"SELECT count(*) FROM {coord.CLAIMS}").fetchone() == (prior + 1,):
+            if reason == "PAPER_MARKET_WINDOW_ELAPSED":
+                step.setattr(paper_orders, "past_deadline", lambda _: True)
+            else:
+                raise PaperReadBlocked(reason)
+
+    with monkeypatch.context() as step, rc1_budget.limited(client):
+        guarded = paper_orders.GuardedClient(client, guard)
+        result = rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
+    assert (result["status"], result["reason"]) == ("blocked", reason)
+    assert len(client.accepted) == prior and rc1_approval.pending(journal) == [OPEN]
+    capture = snapshot_reader(journal, planning, client.account_id)
+    assert capture().tables[coord.CLAIMS].rows == prior
+    with pytest.raises(PaperReadBlocked):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    _, resolve = review(monkeypatch, journal, client, digest)
+    fields = dict(unsent_id=result["client_order_id"], unattempted=["BIL"] if sell else [])
+    assert resolve(**fields) == dict(status="resolved", filled=prior)
+    assert capture().tables[execution.INTENTS].rows == prior + 1
+    assert not rc1_approval.pending(journal) and len(client.accepted) == prior
 
 
 def test_only_proven_unsent_may_lack_a_claim(journal, planning, monkeypatch):

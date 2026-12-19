@@ -109,14 +109,16 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
     return finish(connection, result) if result != pending else pending
 
 
-def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None) -> dict:
+def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None, claim=None) -> dict:
     order_id = pending["client_order_id"]
     try:
         if deadline is not None:
-            raw_order = submit_order(client, deadline, {
+            raw_order, refused = submit_order(client, deadline, {
                 "client_order_id": order_id, "symbol": pending["security_id"], "side": "buy",
                 "notional": pending["notional"], "type": "market", "time_in_force": "day",
-            })
+            }, claim=claim)
+            if refused is not None:
+                return refused
         else:
             client.account()
             raw_order = lookup_order(client, order_id)
@@ -196,8 +198,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                 return save_intent(connection, {**intent, "cash_before": decimal_text(account.cash)},
                                    shares=None, notional=notional, kind="paper_entry")
 
-        pending, ready = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
-        return settle(connection, client, pending, deadline=deadline) if ready else pending
+        pending, ready, claim = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
+        return settle(connection, client, pending, deadline=deadline, claim=claim) if ready else pending
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:

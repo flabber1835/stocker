@@ -6,7 +6,7 @@ import psycopg
 import pytest
 
 from stocker_batch import execution, paper_buy, paper_coordination as coord, paper_morning, paper_open, paper_sell
-from stocker_batch import rc1_approval, rc1_manual, rc1_operations, rc1_supervised
+from stocker_batch import paper_orders, rc1_approval, rc1_budget, rc1_manual, rc1_operations, rc1_supervised
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import OPEN, journal
 from test_rc1_supervised import setup
@@ -169,6 +169,39 @@ def test_unsent_review_requires_exact_intent_columns(journal, monkeypatch, dispo
     page, ok = rc1_operations.render(disposable_database, OPEN + timedelta(days=1))
     assert not ok and "BLOCKED" in page and "REVIEWED UNSENT" not in page
     assert len(client.accepted) == int(not sale)
+
+
+@pytest.mark.parametrize("fault", ["owner", "receipt", "transport"])
+def test_local_refusal_never_clears_uncertain_dispatch(journal, monkeypatch, fault):
+    client, digest = setup(monkeypatch, journal)
+    reason = "RC1_MIGRATION_NOT_RELEASED"
+    original = client.request
+
+    def request(path, **kwargs):
+        response = original(path, **kwargs)
+        if kwargs.get("order"):
+            raise PaperReadBlocked(reason)  # Same message after the broker accepted the order.
+        return response
+
+    def guard():
+        if fault == "transport" or not journal.execute(f"SELECT FROM {coord.CLAIMS}").fetchall():
+            return
+        if fault == "owner":
+            journal.execute(f"UPDATE {coord.CLAIMS} SET owner=gen_random_uuid()")
+        else:
+            journal.execute(f"UPDATE {execution.INTENTS} SET result=result || '{{\"broker_status\":\"accepted\"}}'")
+        raise PaperReadBlocked(reason)
+
+    monkeypatch.setattr(client, "request", request)
+    with rc1_budget.limited(client):
+        guarded = paper_orders.GuardedClient(client, guard)
+        result = rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
+    assert result["status"] == "unknown" and len(client.accepted) == int(fault == "transport")
+    assert journal.execute(f"SELECT count(*) FROM {coord.CLAIMS}").fetchone() == (1,)
+    receipt, = journal.execute(f"SELECT result FROM {execution.INTENTS}").fetchone()
+    assert receipt["status"] == "unknown" and receipt["reason"] == "RECONCILIATION_REQUIRED"
+    assert journal.execute(f"SELECT FROM {execution.INTENTS} i WHERE {rc1_approval.UNSENT_INTENT}").fetchone() is None
+    assert rc1_approval.pending(journal) == [OPEN]
 
 
 @pytest.mark.parametrize("side", ["sell", "buy"])

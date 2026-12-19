@@ -16,8 +16,9 @@ After the last pre-order read and acquisition of the dispatch locks,
 recheck permission and require one request
 remaining before creating the order intent or its submission claim.
 Retain the independent final permission check at submission. If a
-withdrawal arrives after the claim, preserve the uncertain outcome
-for explicit review. The worker is serial.
+withdrawal arrives after the claim but before the order reaches the
+client, follow the [local refusal rules](rebuild-order-evidence.md).
+Preserve uncertain outcomes for explicit review. The worker is serial.
 The submission itself still consumes the request at the transport boundary.
 
 Pace successful reads to half a second each including transport time.
