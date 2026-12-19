@@ -34,6 +34,18 @@ def journal(disposable_database, disposable_databases, monkeypatch):
         yield db
 
 
+def historical_baseline(monkeypatch, expected):
+    """Represent a specific pre-migration starting inventory in legacy receipt fixtures only."""
+    original = approval.require_first_inventory
+    pinned = expected.model_dump(mode="json")
+
+    def check(actual):
+        if actual.model_dump(mode="json") != pinned:
+            original(actual)
+
+    monkeypatch.setattr(approval, "require_first_inventory", check)
+
+
 def evidence():
     return rc1_targets.Account(account=UUID(int=9), session=str(OPEN), prior_equity="200", cash="200",
                                assets={"BIL": UUID(int=1)}, balances={}, quotes={})
