@@ -1,5 +1,15 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import {readFileSync} from "node:fs"
+
+test("the installed app and its page share a name and show the PAPER mode", () => {
+  const read = name => readFileSync(new URL(name,import.meta.url),"utf8")
+  const app = JSON.parse(read("app.webmanifest"))
+  assert.equal(app.short_name,"Caesar’s Palace")
+  assert.equal(app.name,app.short_name+" · PAPER")
+  assert.ok(read("index.html").includes("<title>"+app.name+"</title>"))
+  assert.ok(read("index.html").includes("<b>"+app.short_name+"</b>"))
+})
 
 test("separates cash, model, journal and missing observations", async t => {
   const nodes = new Map()

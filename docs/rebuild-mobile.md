@@ -1,4 +1,8 @@
-# Private Stocker mobile display
+# Caesar’s Palace
+
+Use this title for both displays, the installed mobile app and its alerts.
+Stocker remains the internal software and service name. The front end keeps
+the PAPER and SHADOW labels visible so the screens cannot be confused.
 
 Use a separate, read-only phone and TV view. It has no order buttons, broker
 connection or access to the planning and execution databases. The nightly

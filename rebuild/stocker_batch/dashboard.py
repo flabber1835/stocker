@@ -126,8 +126,8 @@ def render(session: date, source: str) -> tuple[str, bool]:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-    <title>Stocker · RC1 shadow · {session}</title><style>{style}</style></head>
-    <body><nav><b>Stocker</b><span>RC1 / SHADOW</span><time>Close · {session:%d %b %Y}</time></nav>
+    <title>Caesar’s Palace · RC1 shadow · {session}</title><style>{style}</style></head>
+    <body><nav><b>Caesar’s Palace</b><span>RC1 / SHADOW</span><time>Close · {session:%d %b %Y}</time></nav>
     <main>{body}</main></body></html>""", valid
 
 
