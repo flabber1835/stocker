@@ -247,10 +247,17 @@ def test_paper_drill(tmp_path, monkeypatch):
         assert portable.export(binaries, new, tmp_path / "again", include_paper=True) == snapshot
         with psycopg.connect(settings["STOCKER_PAPER_DSN"], autocommit=True) as db:
             assert db.execute(f"SELECT * FROM {coord.CLAIMS} ORDER BY 1").fetchall() == original
-            with db.transaction(force_rollback=True), portable._local(new, "planning", reading=True) as plan:
-                db.execute(f"""UPDATE {execution.INTENTS} SET result=result || jsonb_build_object(
-                    'broker_status','partially_filled','broker_order_id',gen_random_uuid()::text,
-                    'filled_shares','1000000','fill_price','100') WHERE kind='paper_entry'""")
+            # Keep the restored role read-only. Change only an in-memory copy of the receipt.
+            with monkeypatch.context() as damaged, portable._local(new, "planning", reading=True) as plan:
+                original_check = portable.rc1_paper_state._outcome
+
+                def oversized(receipt, leg, day, owner):
+                    if "notional" in leg:
+                        receipt = dict(receipt, broker_status="partially_filled", broker_order_id=str(UUID(int=50)),
+                                       filled_shares="1000000", fill_price="100")
+                    original_check(receipt, leg, day, owner)
+
+                damaged.setattr(portable.rc1_paper_state, "_outcome", oversized)
                 with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
                     portable._journal(db, "paper", paper_account=snapshot["paper_account"], planning=plan)
             assert db.execute(f"SELECT last_value,is_called FROM {portable.SEQUENCE}").fetchone() == (2, True)
