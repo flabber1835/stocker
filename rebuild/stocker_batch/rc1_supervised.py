@@ -92,11 +92,11 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
         if check._read(planning_dsn, close, account, parent)["request_id"] != digest:
             raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
-        _progress(db, client, account, selected, key)
+        completed, _ = _progress(db, client, account, selected, key)
         if paper_orders.past_deadline(deadline):
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
         if isinstance(client, paper_orders.GuardedClient):
-            client.opening_budget.check(selected.plan, deadline)
+            client.opening_budget.check(selected.plan, deadline, completed=completed)
         result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
                                              planning_dsn=planning_dsn)
         if result["status"] not in ("reconciled", "no_trade"):

@@ -93,10 +93,19 @@ def test_refuse_unproven_continuation(journal, monkeypatch, fault):
     assert len(client.accepted) == (0 if fault == "quiet" else 2)
 
 
-def test_revocation_at_second_leg_stops_submission(journal, monkeypatch):
+@pytest.mark.parametrize("after_claim", [False, True])
+def test_revocation_at_second_leg_stops_submission(journal, monkeypatch, after_claim):
     client, run = continuation(journal, monkeypatch)
-    result = run(authorize=lambda _: MANDATE if len(client.accepted) < 3 else None)
-    assert result["status"] == "unknown" and len(client.accepted) == 3
+
+    def authorize(db):
+        count, = db.execute(f"SELECT count(*) FROM {auto.coord.CLAIMS}").fetchone()
+        if len(client.accepted) < 3 or after_claim and count < 4:
+            return MANDATE
+
+    result = run(authorize=authorize)
+    assert result["status"] == ("unknown" if after_claim else "blocked")
+    assert result["reason"] == "RC1_AUTOMATION_HELD" and len(client.accepted) == 3
+    assert journal.execute(f"SELECT count(*) FROM {auto.coord.CLAIMS}").fetchone() == (3 + after_claim,)
     with pytest.raises(PaperReadBlocked):
         run()
     assert len(client.accepted) == 3
