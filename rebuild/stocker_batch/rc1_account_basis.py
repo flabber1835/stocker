@@ -136,11 +136,11 @@ def continuation(db, account, day, selected, key, review, client):
 
 
 def _history(db, account, day, selected, key, review, client, deadline):
-    from . import rc1_reconcile
+    from . import rc1_opening_cash, rc1_reconcile
 
     _require(client.account_id == account.account)
     deadline()
-    rows, activity = v3_broker.activity_history(client, day)
+    rows, activity = rc1_opening_cash.history_rows(account, client, day)
     if review is not None:
         _require(sha256(postgres.canonical_json(rows)).hexdigest() == review["activities"])
     else:
@@ -152,6 +152,6 @@ def _history(db, account, day, selected, key, review, client, deadline):
         _require(count == len(selected.saved["proposal"]["legs"]))
     for i in range(1, (account.session - day).days):
         deadline()
-        _require(not v3_broker.activity_history(client, day + timedelta(days=i))[1])
+        _require(not rc1_opening_cash.history_rows(account, client, day + timedelta(days=i))[1])
 
     deadline()

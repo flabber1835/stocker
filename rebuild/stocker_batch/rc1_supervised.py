@@ -134,6 +134,9 @@ def _open(db, client, account, selected, key, planning_dsn):
 
 
 def _verify(db, client, account, selected, key, day):
+    from . import rc1_opening_cash
+
+    rc1_opening_cash.recheck(db, account, client)
     # Even a quiet day needs a durable receipt. A successful lookup is not settlement.
     count, observed = _progress(db, client, account, selected, key)
     if count != len(selected.saved["proposal"]["legs"]):

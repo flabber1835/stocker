@@ -37,7 +37,7 @@ def _observe(account, client=None, proposal=None):
         expected = {s: (account.assets[s], q) for s, q in account.balances.items()}
         if account.cash_review is not None:
             from . import rc1_opening_cash
-            rc1_opening_cash.confirm(account, actual.activity)
+            rc1_opening_cash.confirm(account, actual.activity, client=client)
         elif actual.activity:
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
         if actual.cash != account.cash or expected != {

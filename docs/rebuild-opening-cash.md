@@ -38,8 +38,8 @@ Require every link to match the complete authenticated activity list,
 including the exact date, asset symbol, executed USD amount and activity
 ID. Use the existing cash reconciliation for dividends, cash consideration
 and related same-day dividend tax. Refuse reversals, fees, unsupported
-entries and duplicate entitlements. Require the immediately preceding
-verified session with identical positions and asset IDs. Recheck its
+entries and duplicate entitlements. Require the preceding verified opening
+with identical positions and asset IDs. Recheck its
 closing cash and prior reviewed payments under the account lock. A
 missing receipt or a changed position requires separate resolution.
 
@@ -49,3 +49,32 @@ amounts to opening cash a second time. A later statement review accounts
 for any additional cash separately. Preserve the links as evidence when
 checking for duplicate payments across dates. This path grants no
 automatic approval, order submission, change of exposure or shadow credit.
+
+## Dividend reported after verification
+
+If the broker later lists a dividend against an already verified day,
+keep that day's approval, receipts, statement and verification unchanged.
+On the next supervised opening, include the credit and any matching tax
+in the new approval's `cash_review`. Add `"posted": "2026-12-09"` to
+each earlier link in the example above when the broker lists it on
+December 9 and the new opening is December 10. Use the actual broker
+activity date. Leave `posted` absent on links for the new opening.
+Use the original verified closing cash as `previous_cash`. The new
+balance must include each confirmed adjustment exactly once.
+
+After missed openings use the normal supervised `recover_from` procedure.
+The eligible interval starts at that last verified opening and ends
+before the new one. Only dated exchange-session dividend credits and
+their matching same-day withholding qualify as earlier adjustments.
+Reject duplicate IDs or claims, missing or changed payments, unrelated
+activity and any change to positions. A wholly unused approval cannot
+consume a payment. An attempted opening still needs its own resolution.
+
+Re-read authenticated activities at observed review, approval, opening
+and verification, including a later manual resolution. For the prior
+verified day remove only independently proven additional rows from the
+comparison. The remainder must still reproduce the original fills and
+other approved activity or the exact reviewed statement digest. Every
+intervening date must otherwise be quiet. Retain the new links and their
+dates in the private approval and backup. Never alter an earlier record,
+backdate a trade, issue a credit or enable automatic reconciliation.

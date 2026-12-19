@@ -211,6 +211,8 @@ def closing(db, selected, key):
 
 def resolve(db, client, day, digest, fields):
     """The caller holds ACCOUNT_LOCK. Never change, retry or expire any intent."""
+    from . import rc1_opening_cash
+
     try:
         statement = _statement(fields, client.account_id)
         _require(statement.session == day and statement.preview_digest == digest and statement.reference.strip())
@@ -225,6 +227,7 @@ def resolve(db, client, day, digest, fields):
         clock = datetime.fromisoformat(client.request("/v2/clock")["timestamp"])
         _require(clock.tzinfo and abs(now - clock) <= timedelta(minutes=2)
                  and day < clock.astimezone(paper_orders.MARKET_ZONE).date())
+        rc1_opening_cash.recheck(db, Account.model_validate(selected.saved["proposal"]["account"]), client)
         rows, activities = v3_broker.activity_history(client, day)
         observed = v3_broker.Snapshot(client.account_id, day, statement.cash, statement.positions, activities)
         proof = _proof(db, selected, key, statement, observed)
