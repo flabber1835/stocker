@@ -14,3 +14,7 @@ ExecStartPost=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB 
 ExecStartPost=/usr/bin/systemctl --user --no-block start stocker-rc1-replay.service stocker-rc1-backup.service
 TimeoutStartSec=25min
 UMask=0077
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+ExecStopPost=-/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -ISB @RELEASE@/rebuild/deploy/job_usage.py %n ${SERVICE_RESULT}
