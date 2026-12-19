@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import timedelta
+from hashlib import sha256
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -17,6 +18,23 @@ from test_rc1_formation_leaders import identity
 from test_rc1_online import ROWS
 
 
+def inactive(row):
+    return dict(identity(sample.ASSET), symbol=row["acquiree_symbol"], cusip=row["acquiree_cusip"],
+                id=str(UUID(int=999)), status="inactive")
+
+
+def competing(row, end):
+    from test_rc1_cash_scope import OTHER
+
+    removal = dict(id=str(UUID(int=940)), symbol=row["acquiree_symbol"], cusip=row["acquiree_cusip"],
+                   process_date=str(DAYS[end + 2]))
+    omitted = dict(OTHER, effective_date=str(DAYS[end - 1]), process_date=str(DAYS[end]),
+                   payable_date=str(DAYS[end]))
+    second = dict(omitted, id=str(UUID(int=938)), acquiree_symbol="ANOTHER",
+                  acquiree_cusip="023135106", effective_date=str(DAYS[end]))
+    return dict(cash_mergers=[row, omitted, second], worthless_removals=[removal])
+
+
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
     close = closing_calendar(DAYS[-1]).session_close(DAYS[-1]).to_pydatetime()
@@ -24,11 +42,14 @@ def clock(monkeypatch):
     monkeypatch.setattr(buyer, "sleep", lambda _: None)
 
 
-@pytest.mark.parametrize("end", [260, 299, 300, 425])
+@pytest.mark.parametrize("end", [260, 277, 299, 300, 425])
 def test_fresh_market_response_qualifies_one_actual_return_then_replays_offline(tmp_path, monkeypatch, end):
     day = DAYS[end]
     asset = sample.ASSET
     row = dict(sample.DEAL, effective_date=str(day), process_date=str(day))
+    overlaps = end == 277
+    if overlaps:
+        row["payable_date"] = str(DAYS[end + 1])
     monkeypatch.setattr(sample, "DAY", day)
     monkeypatch.setattr(sample, "DEAL", row)
     root = tmp_path / "fresh"
@@ -37,17 +58,26 @@ def test_fresh_market_response_qualifies_one_actual_return_then_replays_offline(
 
     def get(path, **params):
         if path.startswith("/v2/assets/"):
-            assert path == "/v2/assets/" + row["acquirer_cusip"] and params == {"allow_missing": True}
+            assert params == {"allow_missing": True}
             lookups.append(path)
+            if overlaps and path == "/v2/assets/" + row["acquiree_cusip"]:
+                return inactive(row)
+            assert path == "/v2/assets/" + row["acquirer_cusip"]
             return identity(asset)
         assert path.startswith("/v2/assets")
         return ROWS
 
     client.request.side_effect = get
     mapper.lookup.side_effect = lambda batch: (YES,) * len(batch)
-    source._get_json.side_effect = sample._page
+    def page(origin, path, params):
+        data = sample._page(origin, path, params)
+        if overlaps and path == rc1_actions.PATH and data["corporate_actions"]["cash_mergers"]:
+            data["corporate_actions"] = competing(row, end)
+        return data
+
+    source._get_json.side_effect = page
     cold.acquire(root, DAYS[-1], CASH, client, source, mapper)
-    assert len(lookups) == 1
+    assert len(lookups) == 1 + overlaps
     seal = cold._receipt(root)
     offline(monkeypatch)
     monkeypatch.setattr("socket.socket.connect", lambda *_: pytest.fail("network"))
@@ -62,18 +92,103 @@ def test_fresh_market_response_qualifies_one_actual_return_then_replays_offline(
     price = 100 + max(299, end)
     expected = price / (price - 40) * (24 + 550 / (100 + end)) / 25 - 1
     assert result["trail"][max(0, end - 299)]["observation"]["recent_r40"] == pytest.approx(expected, abs=1e-13)
-    assert seal == cold._receipt(root) and len(lookups) == 1
+    assert seal == cold._receipt(root) and len(lookups) == 1 + overlaps
 
 
 def example(tmp_path):
     data = panel()
-    buyer.inputs._save(tmp_path / "start.gz", dict(session=str(DAYS[-1]), received=buyer.inputs.now().isoformat()))
-    (tmp_path / "event-links").mkdir()
+    stamp = buyer.inputs.now().isoformat()
+    buyer.inputs._save(tmp_path / "start.gz", dict(session=str(DAYS[-1]), received=stamp, started=stamp,
+                                                  identity=[buyer.inputs._identity(s.asset) for s in data.stocks.values()]))
+    (tmp_path / "event-links").mkdir(mode=0o700)
     row = dict(sample.DEAL)
     data.boundaries.update(rc1_history.action_index({"cash_mergers": [row]}))
     client = Mock()
     client.request.return_value = identity(sample.ASSET)
     return data, row, client
+
+
+def acquisition(root):
+    data, row, client = example(root)
+    row.update(process_date=str(DAYS[-2]), effective_date=str(DAYS[-3]), payable_date=str(DAYS[-2]))
+    groups = competing(row, -3)
+    data.boundaries.update(rc1_history.action_index(groups))
+    return data, groups, client, inactive(row)
+
+
+@pytest.mark.parametrize("change", [
+    dict(status="active"), dict(symbol="OLD"), dict(cusip="594918104"), dict(exchange="OTC"),
+    dict(id=str(UUID(int=2))), dict(id=str(UUID(int=0))), {"class": "crypto"}, dict(error=True), None,
+])
+def test_absent_target_requires_independent_inactive_response(tmp_path, change):
+    data, groups, client, answer = acquisition(tmp_path)
+    # The directory still includes this listing even when screening removed it.
+    data.stocks.pop(str(UUID(int=2)))
+    client.request.side_effect = [identity(sample.ASSET), None if change is None else answer | change]
+    assert not buyer.capture(tmp_path, data, groups, object(), client)
+    assert client.request.call_count == 2
+    assert not buyer.capture(tmp_path, data, groups, None, None)
+
+
+def test_target_cannot_be_a_benchmark(tmp_path):
+    data, groups, client, answer = acquisition(tmp_path)
+    assert not buyer.capture(tmp_path, data, groups, object(), client, {answer["symbol"]})
+    client.request.assert_called_once()
+
+
+@pytest.mark.parametrize("conflict", [dict(id=str(UUID(int=1001))), dict(exchange="ARCA")])
+def test_an_existing_conflicting_target_lookup_cannot_be_replaced(tmp_path, monkeypatch, conflict):
+    data, groups, client, answer = acquisition(tmp_path)
+    assert answer | conflict != answer
+    monkeypatch.setattr(buyer.rc1_reference, "sleep", lambda _: None)
+    client.request.side_effect = [answer | conflict, identity(sample.ASSET), answer]
+    reader = buyer.rc1_reference.Reader(tmp_path / "event-links", DAYS[-1], object(), client)
+    reader.read(buyer.alpaca_paper.PAPER_ORIGIN, "/v2/assets/" + answer["cusip"], None)
+    with pytest.raises(PlanningRefused):
+        buyer.capture(tmp_path, data, groups, object(), client)
+    assert client.request.call_count == 3
+
+
+def test_target_response_is_bound_to_the_same_acquisition_and_overlaps(tmp_path):
+    data, groups, client, answer = acquisition(tmp_path)
+    client.request.side_effect = [identity(sample.ASSET), answer]
+    approved = buyer.capture(tmp_path, data, groups, object(), client)
+    assert approved and buyer.capture(tmp_path, data, groups, object(), client) == approved
+    assert client.request.call_count == 2
+    assert buyer.capture(tmp_path, data, groups, None, None) == approved
+    groups["cash_mergers"][1]["rate"] += D(1)
+    with pytest.raises(PlanningRefused):
+        buyer.capture(tmp_path, data, groups, None, None)
+    groups["cash_mergers"][1]["rate"] -= D(1)
+    file, = (tmp_path / "event-links").glob("removed-*.gz")
+    saved = buyer.inputs._load(file)
+    saved["scope"]["acquisition"] = "0" * 64
+    file.unlink()
+    buyer.inputs._save(file, saved)
+    with pytest.raises(PlanningRefused):
+        buyer.capture(tmp_path, data, groups, None, None)
+
+
+def test_original_receipt_stays_readable_and_cannot_be_mixed_or_upgraded(tmp_path):
+    data, row, client = example(tmp_path)
+    groups = dict(cash_mergers=[row])
+    fp = rc1_actions.fingerprint("cash_mergers", row)
+    key = str(sample.ASSET.asset_id)
+    code = row["acquirer_cusip"]
+    scope = dict(events=[dict(session=str(DAYS[-1]), previous=str(DAYS[-2]), action=fp)],
+                 security=key, through=str(DAYS[-1]), origin=buyer.alpaca_paper.PAPER_ORIGIN,
+                 path="/v2/assets/" + code, acquisition=sha256((tmp_path / "start.gz").read_bytes()).hexdigest())
+    buyer.inputs._save(buyer.lookup_path(tmp_path, code), dict(scope=scope, received=buyer.inputs.now().isoformat(),
+                                                              response=identity(sample.ASSET)))
+    raw = buyer.postgres.canonical_json([(str(DAYS[-1]), key, fp)])
+    (tmp_path / "buyer-close-v1").write_bytes(sha256(raw).hexdigest().encode())
+    assert buyer.capture(tmp_path, data, groups, None, None) == {(DAYS[-1], key): fp}
+    with pytest.raises(PlanningRefused):
+        buyer.capture(tmp_path, data, groups, object(), client)
+    client.request.assert_not_called()
+    (tmp_path / "buyer-close-v2").touch()
+    with pytest.raises(PlanningRefused):
+        buyer.capture(tmp_path, data, groups, None, None)
 
 
 @pytest.mark.parametrize("fault", ["buyer", "prior", "partial", "malformed", "alias", "delivery", "target", "removal",

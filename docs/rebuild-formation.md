@@ -191,8 +191,8 @@ after calculation. No new start can use an evidence directory.
 
 ## Fresh cash-buyer evidence
 
-For a new 426-session capture, include an optional `buyer-close-v1`
-receipt under the same seal. Preserve old acquisitions with no receipt.
+For a new 426-session capture with cash mergers, include the current
+buyer receipt under the same seal. Preserve old acquisitions with no receipt.
 Use the original action capture and the dated asset lookup in the
 current acquisition. Store the lookup time and bind the lookup, action
 fingerprint, asset, previous session and event session. Reconstruct the
@@ -208,7 +208,7 @@ Consider only a single cash acquisition by a continuing security.
 Check explicit distinct identities, positive cash terms, eligibility,
 the full participant index, both sessions and any intervening date for
 overlaps, including unnamed or partially named buyers. Refuse aliases,
-other relevant actions and undated removals. An unprovable candidate
+other relevant actions and unresolved removals. An unprovable candidate
 receives no mark. An unavailable lookup or disputed receipt cannot grant
 authority. Before using a mark require the unchanged prior leader price,
 valid traded closes and consistent prices on both bases. Never use the
@@ -240,8 +240,8 @@ An undated removal can be isolated only for the exact acquired security
 of the named deal. Require a bare removal processed after the deal, a
 dated cash payment term, and exactly these two mentions of that target
 in the entire capture. Independently verify an inactive US listing by
-the target CUSIP. Exclude its symbol and asset ID from the full active
-directory and the strategy panel. Check earlier lookup responses for
+the target CUSIP. Exclude its symbol and asset ID from the complete
+active non-OTC directory and the strategy panel. Check earlier lookup responses for
 conflicts. Do not date the removal or infer that payment happened.
 Bind both lookups to the acquisition and the fingerprints of all relied-on
 events. Recheck the proofs on offline replay. An absent or uncertain
