@@ -1,0 +1,20 @@
+/* Layout for the phone and TV. Shared colors and typography are in dashboard.css. */
+button { color:var(--deep); background:var(--plot); border:0; padding:.65em 1em; min-height:44px;
+  cursor:pointer; font:bold 1rem var(--type); box-shadow:3px 3px var(--deep) }
+button:focus-visible { outline:3px solid var(--hot); outline-offset:3px }
+button:active { transform:translate(2px,2px) }
+button:disabled { background:var(--key); cursor:default }
+#status { background:var(--hot); color:var(--deep); padding:.55em .8em; font-weight:bold }
+#status.ready { background:var(--ok) }
+#status::before { content:"> "; font-weight:bold }
+#display[hidden] { display:none }
+#health .stat b { max-width:62%; text-align:right; color:var(--ok) }
+#health .stat b.issue { color:var(--hot) }
+#holdings { color:var(--plot); line-height:1.8 }
+footer { padding-bottom:.45em }
+@media(max-width:600px) {
+  header { margin:1rem 0 }
+  h1 { font-size:1.3rem }
+  th,td { font-size:.82rem; padding-right:.6em }
+  button { padding:.5em .65em; font-size:.9rem }
+}
