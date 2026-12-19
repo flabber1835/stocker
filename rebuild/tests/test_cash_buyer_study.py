@@ -66,7 +66,10 @@ def test_sealed_auction_and_price_pages_rebuild_without_any_online_reader(tmp_pa
     source._get_json.side_effect = _page
     mapper.lookup.side_effect = lambda batch: (YES,) * len(batch)
     root, extra = tmp_path / "study", tmp_path / "lookup"
-    assert cold.acquire(root, DAY, CASH, client, source, mapper)["verified"] == 26
+    with monkeypatch.context() as historical:
+        # Recreate a sealed study collected before the buyer lookup existed.
+        historical.setattr(cold.formation.rc1_cash_continuity, "capture", lambda *_: {})
+        assert cold.acquire(root, DAY, CASH, client, source, mapper)["verified"] == 26
     seal = cold._receipt(root)
     proofs = receipt(extra, seal, DEAL, ASSET)
     with pytest.raises(PlanningRefused) as old:

@@ -34,7 +34,9 @@ def test_study_version_and_exact_return_across_first_open(tmp_path, monkeypatch,
     source._get_json.side_effect = sample._page
     mapper.lookup.side_effect = lambda batch: (YES,) * len(batch)
     root, extra = tmp_path / "study", tmp_path / "lookup"
-    cold.acquire(root, final, CASH, client, source, mapper)
+    with monkeypatch.context() as historical:
+        historical.setattr(cold.formation.rc1_cash_continuity, "capture", lambda *_: {})
+        cold.acquire(root, final, CASH, client, source, mapper)
     seal = cold._receipt(root)
     proofs = receipt(extra, seal, deal, sample.ASSET)
     args = root, final, CASH, seal, extra, proofs

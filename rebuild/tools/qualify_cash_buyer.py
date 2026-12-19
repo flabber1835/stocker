@@ -7,7 +7,7 @@ from decimal import Decimal
 from math import isfinite
 from pathlib import Path
 
-from stocker_batch import postgres, rc1_action_index, rc1_actions, rc1_buyer_evidence
+from stocker_batch import postgres, rc1_action_index, rc1_actions, rc1_buyer_evidence, rc1_cash_continuity
 from stocker_batch import rc1_cold_start as cold, rc1_formation as formation, rc1_formation_inputs as inputs
 from stocker_batch import alpaca_paper, rc1_evidence, rc1_history, rc1_reference
 from stocker_batch.alpaca_data import action_window
@@ -49,6 +49,11 @@ def _interval(panel, key, day, *, study=STUDY):
 
 def _original(root, last, asset, code):
     """An absent file can be supplemented. A conflicting saved answer cannot."""
+    path = rc1_cash_continuity.lookup_path(root, code)
+    if path.exists():
+        answer = inputs._load(path).get("response")
+        if not rc1_evidence.matches(answer, asset, code) or {"error", "errors"} & answer.keys():
+            raise _invalid()
     request = (alpaca_paper.PAPER_ORIGIN, "/v2/assets/" + code, None)
     for directory in ("event-links", "reference"):
         reader = rc1_reference.Reader(root / directory, last, None, None)
