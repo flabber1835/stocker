@@ -64,6 +64,8 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
 
     def establish(db, client):
         start, digest = rc1_paper_inputs.build(r.dsn, r.day, client, shadow_account=r.account)
+        from test_rc1_approval import historical_baseline
+        historical_baseline(monkeypatch, start)
         approved = rc1_approval.approve(db, client, r.dsn, r.day, start, digest)
         result = rc1_supervised.run(db, client, "open", prior, digest, r.dsn)
         assert result["status"] == "verified" and result["filled"] == 0

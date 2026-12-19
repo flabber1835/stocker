@@ -143,6 +143,12 @@ def verified_parent(db, account, close):
     return load(db, account.account, close, row[0]) if row else None
 
 
+def require_first_inventory(account):
+    """An ordinary first approval cannot import positions from another operator."""
+    if account.balances:
+        raise PaperReadBlocked("RC1_MIGRATION_REQUIRED")
+
+
 def admission(db, account, close, proposal, *, client=None):
     """Only the last verified opening can explain a missing shadow position."""
     rc1_admission.validate(proposal)
@@ -164,6 +170,8 @@ def admission(db, account, close, proposal, *, client=None):
         if (prior_date != close or reduced or
                 review and (review.get("terminal") or review.get("unsent") or review.get("unattempted"))):
             raise PaperReadBlocked("RC1_RECOVERY_REQUIRED")
+    else:
+        require_first_inventory(account)
     missing = proposal.get("issuer_admission", {}).get("previous", {})
     prior = coord.find_session_approval(db, account.account, close)
     if not prior:

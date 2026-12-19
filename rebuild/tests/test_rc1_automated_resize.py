@@ -60,6 +60,8 @@ def test_automated_defense_waits_for_first_sale(installation, monkeypatch):
 
     def supervised(db, client):
         account, digest = rc1_paper_inputs.build(r.dsn, r.day, client, shadow_account=r.account)
+        from test_rc1_approval import historical_baseline
+        historical_baseline(monkeypatch, account)
         assert rc1_approval.approve(db, client, r.dsn, r.day, account, digest)["status"] == "approved"
         return rc1_supervised.run(db, client, "open", day, digest, r.dsn)
 

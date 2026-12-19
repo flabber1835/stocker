@@ -41,6 +41,8 @@ def test_current_defensive_exit_without_bill_marks_survives_restart(sealed, disp
 
     def establish(db, client):
         start, digest = rc1_paper_inputs.build(r.dsn, r.day, client, shadow_account=r.account)
+        from test_rc1_approval import historical_baseline
+        historical_baseline(monkeypatch, start)
         assert rc1_approval.approve(db, client, r.dsn, r.day, start, digest)["status"] == "approved"
         return rc1_supervised.run(db, client, "open", day, digest, r.dsn)
 
