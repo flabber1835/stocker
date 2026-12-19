@@ -65,6 +65,7 @@ def test_expired_handover_needs_full_proof_and_cannot_reopen(
         assert basis["interrupted"] == bool(symbols)
         if symbols:
             assert basis["no_fills"] and basis["exits"]
+            rc1_account_basis.confirm(db, future, dict(basis=basis), client)
         else:
             assert len(basis["omitted"]) == int(collision)
             ordinary = future.model_copy(update={"recover_from": None})
@@ -82,6 +83,14 @@ def test_expired_handover_needs_full_proof_and_cannot_reopen(
             assert not db.execute(f"SELECT FROM {table}").fetchall()
         rc1_paper_state.verify(db, client.account_id, database)
         assert all(not call.kwargs for call in client.request.call_args_list)
+        if not symbols:
+            request = selected.saved["request_id"]
+            with db.transaction(force_rollback=True):
+                execution.record_preflight(db, OPEN, request, dict(
+                    status="no_trade", target_session=str(OPEN), plan_request_id=request,
+                    plan_approval_id=key, paper_account_id=str(account.account)))
+                with pytest.raises(PaperReadBlocked):
+                    rc1_approval.admission(db, ordinary, OPEN, proposal, client=client)
         db.execute(f"UPDATE {coord.APPROVALS} SET rc1_review=rc1_review - 'unused_handover'")
         with pytest.raises(PaperReadBlocked):
             tuple(rc1_resolution._cash_history(db, client.account_id, future.session))

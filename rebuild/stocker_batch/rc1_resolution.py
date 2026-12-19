@@ -207,8 +207,8 @@ def closing(db, selected, key):
                                                   unsent=unsent, terminal=terminal)
         if review and review.get("unused_handover") is True:
             _require(account.migration and not receipts and not unsent and not terminal)
-            _require(not db.execute(f"SELECT FROM {execution.PREFLIGHT} WHERE plan_request_id=%s",
-                                    (selected.saved["request_id"],)).fetchone())
+            _require(db.execute(f"SELECT FROM {execution.PREFLIGHT} WHERE plan_request_id=%s",
+                                (selected.saved["request_id"],)).fetchone() is None)
         elif not sequence:
             rc1_reconcile._receipts(db, db, selected, key, account)
         else:
