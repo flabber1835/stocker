@@ -1,17 +1,20 @@
 """Delayed payment changes simulator funding only."""
 
 from datetime import date
+from decimal import Decimal
+from unittest.mock import Mock
+from uuid import UUID
 
 import psycopg
 import pytest
 
-from stocker_batch import execution, v3_actions, v3_cycle, v3_history
+from stocker_batch import execution, rc1_waiting, v3_actions, v3_cycle, v3_history
 from stocker_batch.planning import PlanningRefused
 from test_v3_history import formation, initialize, mark
 from v3_cycle_case import encode, signals
 
 
-def test_late_credit_waits_for_next_open_and_original_choice(disposable_database):
+def test_late_credit_waits_for_next_open_and_original_choice(disposable_database, monkeypatch):
     dsn = disposable_database
     with psycopg.connect(dsn, autocommit=True) as db:
         initialize(db)
@@ -58,8 +61,28 @@ def test_late_credit_waits_for_next_open_and_original_choice(disposable_database
         fill, = morning(third)["orders"]
         assert fill["security_id"] == entry["security_id"]
         assert fill["filled_notional"] == "850" and fill["intended"] == deferred["notional"]
-        assert "deferred" not in advance(third)["plan"]
+        fourth = advance(third)
+        assert "deferred" not in fourth["plan"]
+        for prior, current in ((second, third), (third, fourth)):
+            day = date.fromisoformat(current["plan"]["close_session"])
+            key, digest = prior["request_id"], prior["plan_digest"]
+            plan = v3_cycle.approved(db, day, key, digest)
+            rc1_waiting.transition(db, day, key, digest, plan, current["plan"])
+            with db.transaction(force_rollback=True):
+                db.execute(f"UPDATE {execution.PREFLIGHT} SET result=result-'digest' WHERE plan_request_id=%s", (key,))
+                with pytest.raises(PlanningRefused):
+                    rc1_waiting.transition(db, day, key, digest, plan, current["plan"])
         assert db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
+
+        # A staged opening must block an earlier close even if its balances still agree.
+        integrity = Mock(return_value=Decimal("50000"))
+        monkeypatch.setattr(rc1_waiting.rc1_integrity, "verify_current", integrity)
+        owner = UUID(int=20)
+        latest = date.fromisoformat(fourth["plan"]["close_session"])
+        rc1_waiting.verify(db, owner, latest, fourth["request_id"])
+        with pytest.raises(PlanningRefused):
+            rc1_waiting.verify(db, owner, date.fromisoformat(third["plan"]["close_session"]), third["request_id"])
+        integrity.assert_called_once_with(db, owner, publication=(fourth["request_id"], latest))
 
 
 def test_deferred_choice_cannot_create_a_duplicate_or_orphan_exit():

@@ -3,7 +3,7 @@
 from decimal import Decimal
 import json
 
-from . import disputes, postgres, rc1_account_basis, rc1_residual, v3_cycle
+from . import disputes, postgres, rc1_account_basis, rc1_residual, rc1_waiting, v3_cycle
 from .paper_orders import valid_paper_symbol
 from .planning import closing_calendar
 from .v3_allocation import BILL
@@ -31,10 +31,12 @@ def _publications(db, day, account, basis):
     """, (first, day)).fetchall()
     _require(tuple(row[0] for row in rows) == dates and not disputes.held(db, account.session))
     parent = digest_parent = prior = None
+    delayed = False
     for close, key, digest, shadow, frozen in rows:
         candidate = v3_cycle.approved(db, cal.next_session(close).date(), key, digest)
         _require(candidate["source"] == "historical" and candidate["close_session"] == str(close)
-                 and candidate.get("measurement_state") and not candidate.get("deferred")
+                 and candidate.get("measurement_state")
+                 and (not candidate.get("deferred") or parent is not None and close < day)
                  and candidate["action_account"] == str(shadow) == str(rows[0][3]) != str(account.account))
         snapshot = json.loads(frozen, parse_float=Decimal)
         market = snapshot["market"]
@@ -43,11 +45,17 @@ def _publications(db, day, account, basis):
                      (basis["request_id"], basis["plan_digest"], basis["exposure"]))
         else:
             _require(candidate.get("action_parent") == snapshot.get("prior_request_id") == parent
-                     and snapshot.get("prior_digest") == digest_parent and candidate["prior_exposure"] == prior
+                     and snapshot.get("prior_digest") == digest_parent
+                     and candidate["prior_exposure"] == Decimal(prior["target_core_exposure"])
                      and "formation" not in candidate
                      and all(e["kind"] in {"dividend", "pending_dividend", "dividend_release"}
                              for e in market.get("events", ())))
-        parent, digest_parent, prior = key, digest, Decimal(candidate["target_core_exposure"])
+            if prior.get("deferred") or candidate.get("deferred"):
+                rc1_waiting.transition(db, close, parent, digest_parent, prior, candidate)
+                delayed = True
+        if delayed and close == day:
+            rc1_waiting.verify(db, shadow, day, key)
+        parent, digest_parent, prior = key, digest, candidate
         yield candidate, market
 
 
