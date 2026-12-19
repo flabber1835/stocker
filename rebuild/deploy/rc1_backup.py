@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 from datetime import date
-import errno
 import fcntl
 from hashlib import sha256
 import os
@@ -15,12 +14,12 @@ from uuid import UUID
 import psycopg
 
 from deploy import rc1_database as database, rc1_files as files, rc1_retention, shadow_host
+from deploy.rc1_capacity import RESERVE, check as _space
 from deploy.rc1_files import require
 from stocker_batch import figi_cache, postgres, rc1_daily, rc1_rehearsal, rc1_report, rc1_restart
 
 
 KEEP = 7
-RESERVE = 1024**3
 GENERATION = re.compile(rf"({files.DAY})-([0-9a-f]{{64}})")
 
 
@@ -69,11 +68,6 @@ def _report(manifest, issue, *, restored=False):
         if restored:
             report["restored_stopped"] = True
     return report
-
-
-def _space(folder, needed):
-    if shutil.disk_usage(folder).free < needed + RESERVE:
-        raise OSError(errno.ENOSPC, "Insufficient local space for the isolated drill")
 
 
 def _observed(dsn, session):
@@ -141,6 +135,10 @@ def _restore(binaries, source, revision, expected, destination):
     return manifest, issue
 
 
+def _drill_space(parent, source, manifest):
+    _space(parent, 3 * sum(f.stat().st_size for f in source.rglob("*") if f.is_file()), len(manifest.captures))
+
+
 def restore(binaries: Path, source: Path, revision: str, expected: str, destination: Path):
     """The caller supplies a digest retained separately from the trusted local backup."""
     require(source.is_absolute() and destination.is_absolute()
@@ -148,7 +146,7 @@ def restore(binaries: Path, source: Path, revision: str, expected: str, destinat
     shadow_host.private(destination.parent, files.DIRECTORY)
     manifest = files.verify(source, revision, expected)
     require(source.name == f"{manifest.due}-{expected}")
-    _space(destination.parent, 3 * sum(f.stat().st_size for f in source.rglob("*") if f.is_file()))
+    _drill_space(destination.parent, source, manifest)
     return _report(*_restore(binaries, source, revision, expected, destination), restored=True)
 
 
@@ -165,8 +163,9 @@ def _drill(binaries, source, revision, expected, parent):
 
 def drill(binaries, source, revision, expected, parent):
     shadow_host.private(parent, files.DIRECTORY)
-    require(source.name == f"{files.verify(source, revision, expected).due}-{expected}")
-    _space(parent, 3 * sum(f.stat().st_size for f in source.rglob("*") if f.is_file()))
+    manifest = files.verify(source, revision, expected)
+    require(source.name == f"{manifest.due}-{expected}")
+    _drill_space(parent, source, manifest)
     return _report(*_drill(binaries, source, revision, expected, parent))
 
 
@@ -187,18 +186,28 @@ def retained_receipts(state, account, session, due, days):
     shadow_host.private(state, files.DIRECTORY)
     receipts = {}
     with _exclusive(state) as folder:
-        for path, header in _headers(folder):
+        for path, saved in _headers(folder):
             require(session is not None)
-            saved = files.verify(path, header.revision, header.result()["sha256"])
+            database.validate_header(saved.database)
+            require(date.fromisoformat(saved.database.session) <= saved.due)
             require(saved.database.account == str(account) and saved.due <= due
                     and saved.database.session <= str(session))
+            # Only receipt evidence is consumed here. Rotation and restore
+            # independently validate the full export, including unrelated tables.
+            root = path / "captures"
+            shadow_host.private(root, files.DIRECTORY)
+            shadow_host.private(root / "daily", files.DIRECTORY)
             for day in days:
                 name = f"daily/{day}.json"
                 original = saved.captures.get(name)
+                receipt = root / name
                 if original is None:
+                    require(not os.path.lexists(receipt))
                     continue
-                require(original.size <= 1024)
-                data = (path / "captures" / name).read_bytes()
+                shadow_host.private(receipt, files.REGULAR)
+                info = receipt.lstat()
+                require(info.st_nlink == 1 and info.st_size == original.size <= 1024)
+                data = receipt.read_bytes()
                 require(len(data) == original.size and sha256(data).hexdigest() == original.sha256
                         and receipts.setdefault(day, data) == data)
     return receipts
@@ -293,8 +302,8 @@ def _prepare(binaries, state, revision, due, work, dsn):
         inventory = files.captures(root, sealed=False)
         issue = _review_issue(db, root, session, inventory)
         evidence = sum(row.size for row in inventory.values())
-        _space(work, 3 * size + 2 * evidence)
-        _space(state.parent, 2 * size + evidence)
+        _space(work, 3 * size + 2 * evidence, 2 * len(inventory))
+        _space(state.parent, 2 * size + evidence, len(inventory))
         account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
         # Verify first so the report's blocked response cannot mask a journal conflict.
         pins = rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
@@ -327,7 +336,7 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
                 require(files.verify(complete, revision, digest) == manifest)
                 _prune(folder, manifest)
             else:
-                _space(state.parent, 3 * sum(f.stat().st_size for f in work.rglob("*") if f.is_file()))
+                _drill_space(state.parent, work, manifest)
                 require(_drill(binaries, work, revision, digest, state.parent) == (manifest, issue))
                 _prune(folder, manifest, staged=work)
             report = _report(manifest, issue)

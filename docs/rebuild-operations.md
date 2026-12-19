@@ -34,3 +34,21 @@ in its authorized range. When the latest verified opening in that range
 was for sales only, report a supervised restart separately and alert the
 operator. Keep the verified sales intact. A later verified ordinary
 opening in the range clears that warning. Neither report authorizes a trade.
+
+## Per-job resource use
+
+Stage the existing inventory, capture, evening, recovery, opening and
+monitor jobs with systemd CPU, memory and I/O accounting. After a job
+finishes, a short optional probe records one `rc1-usage` JSON line in
+the user journal. Use `journalctl --user -g rc1-usage -o cat` to compare
+durations, CPU microseconds, peak bytes and device read and write bytes
+across runs. Journal retention remains a host setting.
+
+The probe reads only its own service's cgroup and the manager's monotonic
+activation timestamp. It does not load service settings, trading inputs
+or database records. Device totals can differ from application bytes due
+to caching and the storage stack. Shared PostgreSQL work runs outside the
+batch cgroup. The probe's own startup can contribute to the totals.
+Unavailable measurements are null. The service result is systemd's
+assessment, which can include a skipped condition. Telemetry failure
+cannot change a job's exit status or trigger retries.

@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
 import psycopg
 
-from deploy import rc1_backup, rc1_database, rc1_files, shadow_host
+from deploy import rc1_backup, rc1_database, rc1_files, rc1_scratch, shadow_host
 from stocker_batch import rc1_daily, rc1_restart, sentinel_checkpoints
 from stocker_batch.alpaca_data import MARKET_ZONE
 from stocker_batch.planning import PlanningRefused
@@ -48,7 +48,7 @@ def pending(env, session, clock):
         for day, pin in ({session: None} | rc1_daily.publication_pins(db)).items():
             if not rc1_daily.receipt_path(root, day).exists():
                 return True
-            rc1_daily.verify_day(db, root, day, expected=pin)
+            rc1_daily.timer_check(db, root, day, pin, clock)
         return False
 
 
@@ -76,6 +76,11 @@ def command(args, clock):
         if report["status"] == "verified" and (
                 not report["captured"] or report["published"] != str(session) or report.get("missing_receipts")):
             report.update(status="attention", reason="RC1_DAILY_INCOMPLETE", backup_verified=True)
+        scratch = rc1_scratch.warning(args.state)
+        if scratch:
+            report.update(scratch)
+            if report["status"] == "verified":
+                report.update(status="attention", reason="RC1_SCRATCH_REVIEW", backup_verified=True)
         return report
     report = rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
                                  UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), session, apply=action == "replay",

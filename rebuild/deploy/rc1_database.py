@@ -265,9 +265,8 @@ def _binary(path):
         yield stream
 
 
-def validate(source: Path, metadata: dict) -> None:
-    """Check the complete inventory and bytes without running any database process."""
-    snapshot = Snapshot.model_validate(metadata)
+def validate_header(snapshot: Snapshot) -> None:
+    """Check the journal identities and declared inventory without reading the exports."""
     _require(str(UUID(snapshot.account)) == snapshot.account and UUID(snapshot.account).int)
     _require(snapshot.session is None or date.fromisoformat(snapshot.session).isoformat() == snapshot.session)
     _require(snapshot.journals.keys() == TABLES.keys())
@@ -278,9 +277,6 @@ def validate(source: Path, metadata: dict) -> None:
                  and account != snapshot.account and snapshot.session)
     else:
         _require(snapshot.paper_account is None)
-    shadow_host.private(source, stat.S_IFDIR | 0o700)
-    expected = {f"{name}.{key}.bin" for name in TABLES for key in TABLES[name]}
-    _require({p.name for p in source.iterdir()} == expected)
     for name, tables in TABLES.items():
         journal = snapshot.journals[name]
         _require(journal.tables.keys() == tables.keys())
@@ -295,6 +291,17 @@ def validate(source: Path, metadata: dict) -> None:
         for key in tables:
             item = journal.tables[key]
             _require(not item.rows or (active if name == "paper" else key != "stocker_rebuild.paper_account"))
+
+
+def validate(source: Path, metadata: dict) -> None:
+    """Check the complete inventory and bytes without running any database process."""
+    snapshot = Snapshot.model_validate(metadata)
+    validate_header(snapshot)
+    shadow_host.private(source, stat.S_IFDIR | 0o700)
+    expected = {f"{name}.{key}.bin" for name in TABLES for key in TABLES[name]}
+    _require({p.name for p in source.iterdir()} == expected)
+    for name, journal in snapshot.journals.items():
+        for key, item in journal.tables.items():
             path = source / f"{name}.{key}.bin"
             with _binary(path) as stream:
                 _require(file_digest(stream, "sha256").hexdigest() == item.sha256)
