@@ -36,10 +36,14 @@ class _Asset(paper_orders.Asset):
     id: UUID
 
 
-def _assets(client, tickers):
+def _assets(client, tickers, *, inherited=()):
     symbols = set(tickers.values()) | {BILL}
     if len(symbols) != len(tickers) + 1 or not all(map(paper_orders.valid_paper_symbol, symbols)):
         raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
+    for symbol in inherited:
+        if not paper_orders.valid_paper_symbol(symbol):
+            raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
+        symbols.add(symbol)
     assets = {}
     for symbol in sorted(symbols):
         asset = _Asset.model_validate(client.request(f"/v2/assets/{symbol}"))
@@ -69,7 +73,8 @@ def _opening_prices(assets, opened):
 
 
 def build(planning_dsn: str, close: date, client: PaperClient, *,
-          shadow_account: UUID | None = None) -> tuple[rc1_targets.Account, str]:
+          shadow_account: UUID | None = None,
+          migration: rc1_targets.Inventory | None = None) -> tuple[rc1_targets.Account, str]:
     """Caller owns the dedicated PAPER lock and independently checks the BIL pin."""
     if not planning_dsn or not planning_dsn.strip():
         raise PaperReadBlocked("RC1_PLANNING_DSN_REQUIRED")
@@ -86,13 +91,18 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
             plan = v3_cycle.approved(db, opening, key, digest)
         resize = plan["resize_snapshot"] is not None
         prior, cash, positions = _observe(client, opening, opened, resize)
-        assets = _assets(client, plan["action_tickers"])
+        if migration:
+            if migration.close != close or migration.paper != client.account_id or "formation" not in plan:
+                raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
+            migration.history(client, opening)
+        assets = _assets(client, plan["action_tickers"], inherited=migration.positions if migration else ())
         if any(assets.get(s) != asset for s, (asset, _) in positions.items()):
             raise PaperReadBlocked("RC1_POSITION_DISCREPANCY")
         account = rc1_targets.Account(
             account=client.account_id, session=str(opening), prior_equity=str(prior), cash=str(cash),
             assets=assets, balances={s: str(qty) for s, (_, qty) in positions.items()},
             quotes=_opening_prices(assets, opened) if resize else {},
+            migration=migration,
         )
         if _observe(client, opening, opened, resize) != (prior, cash, positions):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")

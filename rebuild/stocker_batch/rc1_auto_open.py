@@ -104,7 +104,7 @@ def _opening(db, client, planning, mandate, authorize, build):
     if prior is False:
         return dict(status="existing")
     account, digest = build(planning, close, client, shadow_account=mandate.shadow)
-    if account.reduce_only or account.recover_from is not None:
+    if account.reduce_only or account.recover_from is not None or account.migration is not None:
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     if (account.account != mandate.paper or account.session != day or account.assets.get("BIL") != mandate.bill
             or account.cash != prior.cash or {s: (account.assets[s], q) for s, q in account.balances.items()}

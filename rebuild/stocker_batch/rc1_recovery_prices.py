@@ -8,7 +8,7 @@ from .planning import PlanningRefused, closing_calendar
 
 
 def verify(account, proposal, client):
-    if not account.recover_from:
+    if not account.recover_from and not account.migration:
         if not account.reduce_only or Decimal(proposal["exposure"]) != Decimal("0.55"):
             return
         # A bad price can turn a proportional sale into an apparent full exit.
