@@ -309,21 +309,16 @@ def _unchanged(folder, state, revision, due, session, publication, inventory):
 
 def _prepare(binaries, state, revision, due, work, dsn):
     root = state / "captures"
+    _space(work, 0)
+    _space(state, 0)
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
         rc1_rehearsal.lock_rehearsal(db)
         if not db.execute("SELECT pg_try_advisory_lock(%s)", (figi_cache.LOCK,)).fetchone()[0]:
             raise database.SnapshotBusy("RC1 inventory busy")
-        size, = db.execute("SELECT pg_database_size(current_database())").fetchone()
-        # Each private role has CONNECT only for its own database.
-        with database._local(state, "paper", reading=True) as paper:
-            size += paper.execute("SELECT pg_database_size(current_database())").fetchone()[0]
         session, = db.execute("SELECT max(session) FROM stocker_rebuild.rc1_publication").fetchone()
         require(session and session <= due)
         inventory = files.captures(root, sealed=False)
         issue = _review_issue(db, root, session, inventory)
-        evidence = sum(row.size for row in inventory.values())
-        _space(work, 3 * size + 2 * evidence, 2 * len(inventory))
-        _space(state.parent, 2 * size + evidence, len(inventory))
         account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
         # Verify first so the report's blocked response cannot mask a journal conflict.
         pins = rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
@@ -333,6 +328,13 @@ def _prepare(binaries, state, revision, due, work, dsn):
         if same is not None:
             require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
             return same, missing, issue
+        size, = db.execute("SELECT pg_database_size(current_database())").fetchone()
+        # Each private role has CONNECT only for its own database.
+        with database._local(state, "paper", reading=True) as paper:
+            size += paper.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+        evidence = sum(row.size for row in inventory.values())
+        _space(work, 3 * size + 2 * evidence, 2 * len(inventory))
+        _space(state.parent, 2 * size + evidence, len(inventory))
         snapshot = database.export(binaries, state, work / "database", include_paper=True,
                                    check_space=lambda needed: _space(work, needed + evidence))
         require(snapshot["session"] == str(session))

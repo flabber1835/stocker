@@ -98,8 +98,23 @@ def test_backup_prepared_next_opening_and_recover_original(monkeypatch):
             good = folder / f"{r.day}-{current['sha256']}"
             assert current["published"] == str(r.day) and list(folder.iterdir()) == [good]
             _repeat(pg, state, r.day, current, monkeypatch)
+            with monkeypatch.context() as tight:
+                disk = SimpleNamespace(free=local.RESERVE - 1)
+                tight.setattr(local.shutil, "disk_usage", lambda path: disk)
+                with pytest.raises(OSError) as denied:
+                    local.backup(pg, state, REV, r.day)
+                assert denied.value.errno == errno.ENOSPC
+                disk.free = local.RESERVE
+                _repeat(pg, state, r.day, current, monkeypatch)
             # Same captures, close and table rows. A sequence change still needs a new generation.
             r.db.execute(f"SELECT nextval('{database.SEQUENCE}')")
+            with monkeypatch.context() as tight:
+                tight.setattr(local.shutil, "disk_usage", lambda path: SimpleNamespace(free=local.RESERVE))
+                tight.setattr(database, "export", Mock(side_effect=AssertionError("unsafe export")))
+                with pytest.raises(OSError) as denied:
+                    local.backup(pg, state, REV, r.day)
+                assert denied.value.errno == errno.ENOSPC
+                assert list(folder.iterdir()) == [good]
             changed = local.backup(pg, state, REV, r.day)
             assert changed["sha256"] != current["sha256"] and not good.exists()
             good = folder / f"{r.day}-{changed['sha256']}"
