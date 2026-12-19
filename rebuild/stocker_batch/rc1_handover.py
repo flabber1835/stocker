@@ -11,7 +11,7 @@ from uuid import UUID
 import psycopg
 
 from . import execution, postgres, rc1_cold_start, rc1_collect, rc1_signals, sentinel_checkpoints as journal
-from . import rc1_history, sentinel_planning, sentinel_replay, v3_cycle, wealth_v3
+from . import rc1_actions, rc1_history, sentinel_planning, sentinel_replay, v3_cycle, wealth_v3
 from .planning import PlanningRefused, decimal_text, session_input
 from .rc1_universe import Series
 
@@ -101,7 +101,8 @@ def publish(db, root, day, cash, account, expected, *, evidence=None):
         journal.lock_offline(db)
         row = rc1_collect.latest(db)
         if row is None:
-            if result["version"] != rc1_cold_start.formation.VERSION:
+            if (result["version"] != rc1_cold_start.formation.VERSION
+                    or result.get("action_scope") != rc1_actions.DELIVERY_SCOPE):
                 raise _invalid()
             _unused(db)
         else:

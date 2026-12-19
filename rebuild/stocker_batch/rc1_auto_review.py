@@ -28,6 +28,7 @@ def _cash(source, symbols, first, last):
     groups = source.get(rc1_actions.PATH, params).get("corporate_actions")
     if not isinstance(groups, dict) or not all(isinstance(rows, list) for rows in groups.values()):
         raise _required()
+    rc1_actions.check_families(groups)
     rc1_actions._validate(groups, first, last, set())
     if (any(rows for kind, rows in groups.items() if kind != "cash_dividends")
             or any(row.get("symbol") not in symbols for row in groups.get("cash_dividends", []))):
@@ -94,6 +95,7 @@ def _listings(source, plan, held_bill, previous, today, reviewed):
 
 
 def _scoped(capture, names):
+    rc1_actions.check_families(capture.groups)
     codes = set(names.values())
     for kind, rows in capture.groups.items():
         for row in rows:

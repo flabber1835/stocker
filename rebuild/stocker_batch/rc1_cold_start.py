@@ -57,6 +57,8 @@ def _reader(request, report, digest):
             raise inputs.invalid()
         if "action_scope" not in saved:
             scope = None
+        elif saved["action_scope"] == rc1_actions.PREVIOUS_SCOPE:
+            scope = rc1_actions.PREVIOUS_SCOPE
         elif saved["action_scope"] != scope:
             raise inputs.invalid()
         if request == 1 and saved.get("version") == "rc1-formation-3" and scope is None:

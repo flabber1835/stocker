@@ -7,29 +7,7 @@ from uuid import UUID
 
 from .alpaca_paper import parse_nonzero_uuid
 from .planning import PlanningRefused, session_input
-from .rc1_actions import fingerprint
-
-
-# Economic date, then the provider's participant prefixes. A processing date
-# never establishes an economic date. Keep old and new identifiers separate.
-_MERGER = ("effective_date", ("acquiree", "acquirer"))
-_CATALOG = {
-    "capital_gains_distributions": ("ex_date", ("security",)),
-    "cash_dividends": ("ex_date", ("security",)),
-    "forward_splits": ("ex_date", ("security",)),
-    "stock_dividends": ("ex_date", ("security",)),
-    "reverse_splits": ("ex_date", ("old", "new")),
-    "spin_offs": ("ex_date", ("source", "new")),
-    "rights_distributions": ("ex_date", ("source", "new")),
-    "unit_splits": ("effective_date", ("old", "new", "alternate")),
-    "cash_mergers": _MERGER,
-    "stock_mergers": _MERGER,
-    "stock_and_cash_mergers": _MERGER,
-    "reorganizations": ("effective_date", ("security",)),
-    "partial_calls": (None, ("security",)),
-    "worthless_removals": (None, ("security",)),
-    "name_changes": (None, ("old", "new")),
-}
+from .rc1_actions import ACTION_FAMILIES, check_families, fingerprint
 
 
 def _invalid():
@@ -58,7 +36,9 @@ class Event:
 
     @property
     def session(self):
-        field, _ = _CATALOG[self.kind]
+        if self.kind == "redemptions":
+            return self.effective_date or self.ex_date
+        field, _ = ACTION_FAMILIES[self.kind]
         return getattr(self, field or "effective_date")
 
 
@@ -73,7 +53,7 @@ def _participants(kind, row, roles):
     # These families also label the same security with an optional ISIN.
     # A secondary identifier cannot supply a missing primary participant.
     isin = None
-    if kind in {"capital_gains_distributions", "cash_dividends", "worthless_removals"}:
+    if kind in {"capital_gains_distributions", "cash_dividends", "worthless_removals", "redemptions"}:
         isin = _hint(row.get("isin"))
         fields.add("isin")
     for role in roles:
@@ -109,7 +89,7 @@ def _event(kind, row):
     if not isinstance(row, dict) or not all(isinstance(k, str) for k in row):
         raise _invalid()
     identifier = parse_nonzero_uuid(row.get("id"))
-    _, roles = _CATALOG[kind]
+    _, roles = ACTION_FAMILIES[kind]
     try:
         processed = session_input(row.get("process_date"))
         ex, effective, payable = (session_input(row[k]) if row.get(k) is not None else None
@@ -140,6 +120,10 @@ class Index:
         for event in events:
             hints = set()
             for part in event.participants:
+                # Retain a partial buyer as a conflict hint. It cannot be reviewed as an absent party.
+                if (event.kind == "cash_mergers" and part.role == "acquirer"
+                        and not (part.symbol and part.cusip)):
+                    self._incomplete.add(event.session)
                 symbol, code = ("symbol", part.symbol), ("cusip", part.cusip)
                 if part.symbol:
                     hints.add(symbol)
@@ -191,8 +175,7 @@ def build(groups: dict, *overlapping: dict) -> Index:
     """One event across windows. Reject revisions and in-window duplicates."""
     events = {}
     for capture in (groups, *overlapping):
-        if not isinstance(capture, dict) or capture.keys() - _CATALOG.keys():
-            raise _invalid()
+        check_families(capture)
         seen = set()
         for kind, rows in capture.items():
             if not isinstance(rows, list):

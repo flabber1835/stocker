@@ -22,8 +22,37 @@ MAX_PAGES = 1024
 MAX_ROWS = 1_024_000
 MAX_BYTES = 128 * 1024 * 1024
 DOWNLOAD_SECONDS = 15 * 60
-DELIVERY_SCOPE = "delivery-v2"
-MERGERS = {"cash_mergers", "stock_mergers", "stock_and_cash_mergers"}
+PREVIOUS_SCOPE = "delivery-v2"
+DELIVERY_SCOPE = "participant-v3"
+
+# Economic date, then the provider's participant prefixes. A processing date
+# never establishes an economic date. Keep old and new identifiers separate.
+_MERGER = ("effective_date", ("acquiree", "acquirer"))
+ACTION_FAMILIES = {
+    "capital_gains_distributions": ("ex_date", ("security",)),
+    "cash_dividends": ("ex_date", ("security",)),
+    "forward_splits": ("ex_date", ("security",)),
+    "stock_dividends": ("ex_date", ("security",)),
+    "reverse_splits": ("ex_date", ("old", "new")),
+    "spin_offs": ("ex_date", ("source", "new")),
+    "rights_distributions": ("ex_date", ("source", "new")),
+    "unit_splits": ("effective_date", ("old", "new", "alternate")),
+    "cash_mergers": _MERGER,
+    "stock_mergers": _MERGER,
+    "stock_and_cash_mergers": _MERGER,
+    "reorganizations": ("effective_date", ("security",)),
+    "redemptions": (None, ("security",)),
+    "partial_calls": (None, ("security",)),
+    "worthless_removals": (None, ("security",)),
+    "name_changes": (None, ("old", "new")),
+}
+MERGERS = {kind for kind, terms in ACTION_FAMILIES.items() if terms == _MERGER}
+
+
+def check_families(groups):
+    """Check decision scope before filtering. Preserve raw captures for later review."""
+    if not isinstance(groups, dict) or groups.keys() - ACTION_FAMILIES.keys():
+        raise PlanningRefused("RC1_ACTION_SCOPE_UNPROVEN", "Review unknown corporate action families")
 
 
 def _invalid():
@@ -72,6 +101,7 @@ def overlaps(kind, row, symbols, cusips):
 
 def check_interval(groups, previous, day, names, codes):
     """Required identities include those absent from the new closing panel."""
+    check_families(groups)
     if day - previous <= timedelta(days=1):
         return
     start, end = str(previous), str(day)
@@ -90,6 +120,7 @@ class Capture:
 
     def get(self, path, params, *, cusips=()):
         """Answer the held-name adapter from the exact frozen processing window."""
+        check_families(self.groups)
         first, last = session_input(params["start"]), session_input(params["end"])
         if path != PATH or not self.start <= first <= last <= self.end:
             raise _invalid()
