@@ -22,7 +22,8 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
     const timeout = setTimeout(() => controller.abort(),10000)
     try {
       const options = {cache:"no-store",signal:controller.signal,redirect:"error",mode:"same-origin"}
-      if (action) Object.assign(options,{method:"POST",headers:{"Content-Type":"application/json"},
+      if (action) Object.assign(options,{method:"POST",referrerPolicy:"same-origin",referrer:"/",
+                                         headers:{"Content-Type":"application/json"},
                                          body:JSON.stringify(body)})
       const response = await request(action ? "/alerts/"+action : "/alerts.json",options)
       if (!response.ok) throw Error()
