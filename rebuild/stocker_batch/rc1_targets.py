@@ -11,6 +11,7 @@ from . import rc1_admission, rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
 from .ranking import Name
+from .rc1_migration import Inventory
 from .rc1_opening_cash import OptionalReview
 from .v3_allocation import BILL
 from .wealth_v3 import Book
@@ -23,6 +24,7 @@ class Account(Contract):
     reduce_only: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     recover_from: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     cash_review: OptionalReview = None
+    migration: Inventory | None = Field(default=None, exclude_if=lambda value: value is None)
     cash: ShadowCash
     assets: dict[Name, UUID]
     balances: dict[Name, Positive]
@@ -39,6 +41,14 @@ def _size(plan, account, *, identities=None, carry=None):
     target = Decimal(plan["target_core_exposure"])
     prior = plan["prior_exposure"]
     symbols = plan["action_tickers"] | {BILL: BILL}
+    if account.migration:
+        account.migration.confirm(plan, account)
+        by_id = {str(uid): name for name, uid in account.assets.items()}
+        for sid, uid in identities.items():
+            if sid not in symbols:
+                if by_id.get(uid) not in account.balances:
+                    raise _invalid()
+                symbols[sid] = by_id[uid]
     if (not account.account.int or plan["target_session"] != str(account.session)
             or plan.get("deferred") or BILL in plan["action_tickers"]
             or len(set(symbols.values())) != len(symbols) or set(symbols.values()) != account.assets.keys()
@@ -49,7 +59,10 @@ def _size(plan, account, *, identities=None, carry=None):
         raise _invalid()
     balances = {sid: account.balances[t] for sid, t in symbols.items() if t in account.balances}
     held = {lot.security_id for lot in book.holdings} if prior else set()
-    if "formation" in plan:
+    reviewed = frozenset()
+    if account.migration:
+        reviewed = frozenset(balances.keys() - {h.security_id for h in book.holdings} - {BILL})
+    elif "formation" in plan:
         if balances or account.prior_equity != account.cash or account.cash != Decimal(plan["formation"]["cash"]):
             raise _invalid()
     elif (balances.keys() - {BILL} - held or (prior == 1 and BILL in balances)
@@ -70,7 +83,7 @@ def _size(plan, account, *, identities=None, carry=None):
             marks = {sid: Decimal(securities[sid]["raw_close"]) for sid in {h.security_id for h in book.holdings}}
         quotes = {sid: account.quotes[t] for sid, t in symbols.items() if t in account.quotes}
         orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), target, marks, cash=account.cash,
-                                          balances=balances, quotes=quotes, cap_entries=True)
+                                          balances=balances, quotes=quotes, cap_entries=True, reviewed_outside=reviewed)
     elif target:
         budget = v3_history.slot_budget(account.prior_equity)
         orders = v3_batch.ordinary(book, balances, target, budget, {}, [])
@@ -153,8 +166,8 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
     if account.reduce_only and (not require_panel or account.recover_from):
         raise _invalid()
     options = {"instruments": instruments} if require_panel else {}
-    if account.recover_from:
-        if not require_panel:
+    if account.recover_from or account.migration:
+        if not require_panel or (account.migration and (account.recover_from or account.reduce_only)):
             raise _invalid()
         options["extra"] = {account.assets[t]: t for t in account.balances
                             if t != BILL and t not in plan["action_tickers"].values()}
@@ -172,6 +185,9 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
         legs, evidence["deferred_buys"] = rc1_reductions.sales(plan, account, identities)
     else:
         legs = _size(plan, account, identities=identities, carry=missing if require_panel else None)
+        if account.migration:
+            # Match dispatch's ticker-sorted exits without changing purchase priority.
+            legs.sort(key=lambda leg: (0, leg["symbol"]) if "shares" in leg else (1, ""))
     proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
                     exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs, **evidence)
     if require_panel:

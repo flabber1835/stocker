@@ -46,6 +46,11 @@ def _observe(account, client=None, proposal=None):
 
     compare()
     verify_assets(client, account, proposal)
+    if account.migration:
+        from . import rc1_recovery_prices
+
+        account.migration.history(client, account.session)
+        rc1_recovery_prices.verify(account, proposal, client)
     compare()
 
 
@@ -72,7 +77,7 @@ def verify_assets(client, account, proposal=None, progress=None):
 
 
 def _observe_preview(account, client, saved):
-    if account.reduce_only:
+    if account.reduce_only or account.migration:
         _observe(account, client, saved["proposal"])
     else:
         _observe(account, client)
@@ -207,6 +212,7 @@ def run(dsn, day, path, *, observe=False):
             buys = sum((Decimal(leg["notional"]) for leg in legs if "notional" in leg), Decimal(0))
             shortfall = max(Decimal(0), buys - account.cash)
         return dict(status="preview", evidence="paper_observed" if observe else "operator_only",
+                    **({"migration": account.migration.mode} if account.migration else {}),
                     **rc1_admission.summary(proposal),
                     session=str(day), opening=proposal["session"], plan_digest=proposal["plan_digest"],
                     preview_digest=saved["request_id"], exposure=proposal["exposure"], legs=legs,
