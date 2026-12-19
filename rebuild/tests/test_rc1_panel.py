@@ -93,6 +93,22 @@ def test_first_observation_is_not_a_historical_listing_and_held_identity_cannot_
         rc1_panel.assemble(current, today, {}, previous=panel)
 
 
+def test_late_listing_can_seed_without_earlier_bars_but_unknown_origin_cannot():
+    catalog, prices, verified = start()
+    key = UUID(int=1)
+    verified[key] = catalog.entries[key].asset, END, END
+    panel = rc1_panel.assemble(catalog, prices, {}, verified=verified)
+    account = UUID(int=81)
+    seed = panel.origin(Decimal(125000), account)
+    assert str(key) not in seed.market.securities
+    assert panel.origin_history[key].first == END and not panel.origin_history[key].bars
+    with pytest.raises(PlanningRefused) as blocked:
+        replace(panel, origin_history={}).origin(Decimal(125000), account)
+    assert blocked.value.reason == "RC1_ORIGIN_HISTORY_REQUIRED"
+    current, today = following(panel)
+    assert not rc1_panel.assemble(current, today, {}, previous=panel).origin_history
+
+
 def test_history_break_and_missing_marks_never_fill_a_held_gap():
     catalog, prices, verified = start()
     prior = rc1_panel.assemble(catalog, prices, {}, verified=verified)

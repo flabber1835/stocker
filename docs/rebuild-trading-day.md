@@ -1965,6 +1965,21 @@ following close. Append one session at a time. Cut continuity at identity
 changes, listing gaps or action boundaries. Do not manufacture a missing
 held price. Reuse ranking prices when constructing Sentinel inputs.
 
+The separate 300-session import and collection commands can also seed a
+new journal directly. Use the same dated [formation](rebuild-formation.md)
+reader for those 41 observations. At collection, record the original
+listing start for each series whose screened history starts after the
+first measurement. Only when its original interval could reach that
+measurement, retain the original bars and boundaries for the origin.
+Bind these inputs to the panel digest and reproduce its screen before
+seeding. Without proof of a continuing leader, refuse a missing return.
+Leave the corroborated listing universe and its coverage rules unchanged.
+
+Discard these extra inputs at the next ordinary close. Existing published
+origins continue to use their recorded plans. A previously collected but
+unpublished origin missing that evidence must be recollected in a new
+journal before it can seed a book.
+
 A current total-return SPY series can retroactively change yesterday's
 level on the ex-date. Request the previous and current marks together
 and chain their return to the saved level. Never mix two adjustment

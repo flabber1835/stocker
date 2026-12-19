@@ -55,7 +55,7 @@ def sessions(panel, cash: Decimal, *, plan=None, histories=None, restart=False) 
     yield from _walk(panel, cash, calendar, market, restart=restart)
 
 
-def _origin_reader(panel, rows, continued):
+def origin_reader(panel, rows, continued):
     # A screen can only discard a prefix. A row still covering the first
     # observation cannot have lost any of its history to a later break.
     affected = [key for key, row in rows.items()
@@ -87,7 +87,7 @@ def _walk(panel, cash, calendar, market_reader, *, restart=False, legacy_origin=
         continued = []
         if end == 299:
             spy = {d: panel.spy[d] for d in panel.days[:300]}
-            reader = None if legacy_origin else _origin_reader(panel, rows, continued)
+            reader = None if legacy_origin else origin_reader(panel, rows, continued)
             seed, _ = v3_warmup.warmup(session, spy, rows, cash, native=True, rank_at=reader)
             prior, market, measurements = seed.prior, seed.market, seed.signals
         else:
