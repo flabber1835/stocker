@@ -10,11 +10,13 @@ Prepare a JSON object containing the [reviewed inventory fields](rebuild-migrati
 directly at the top level. Select `rehearsal` for a dry run. Reconcile
 the statement independently. The tool must never manufacture the statement
 from the same broker reads used to check it. In the opening window after
-the first minute, run the installed package with a new output filename.
+the first minute, use a new output filename. Start in the verified
+release directory and run both commands with its own interpreter.
 
 ```sh
-python -IB -m stocker_batch.rc1_migration_input "$STATEMENT" "$INPUT"
-python -IB -m stocker_batch.rc1_paper_check "$CLOSE" "$INPUT" --observe
+cd rebuild
+../.venv/bin/python -B -m stocker_batch.rc1_migration_input "$STATEMENT" "$INPUT"
+../.venv/bin/python -B -m stocker_batch.rc1_paper_check "$CLOSE" "$INPUT" --observe
 ```
 
 While holding the account lock, reject a previously bound or used
