@@ -5,6 +5,8 @@ Use only the current verified warmed formation and an independent
 under `migration` in the [private account input](rebuild-paper-check.md).
 Select `mode` equal to `rehearsal`. This choice is part of the preview
 digest. The supervised plan compiler refuses rehearsal records.
+For a read-only comparison in the opening window,
+[prepare the input from the reviewed statement](rebuild-migration-input.md).
 
 Keep the original account input fields. Include every target symbol,
 every existing holding and BIL exactly once in both the asset map and
