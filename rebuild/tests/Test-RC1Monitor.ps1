@@ -53,6 +53,17 @@ try {
     if ([IO.File]::ReadAllText($target) -cne $fixture -or [IO.File]::Exists($pendingFile)) {
         throw 'Incorrect initial publication'
     }
+    $updated = $fixture.Replace('Ready','Changed')
+    $reader = [IO.File]::Open($target,'Open','Read','Read')
+    try {
+        Assert-RC1Refused { Write-RC1Observation $Directory $updated }
+    } finally { $reader.Dispose() }
+    if ([IO.File]::ReadAllText($target) -cne $fixture -or
+        [IO.Directory]::GetFileSystemEntries($Directory,'.view*.pending').Length) {
+        throw 'Failed replacement changed the current view or stranded staging'
+    }
+    Write-RC1Observation $Directory $updated
+    if ([IO.File]::ReadAllText($target) -cne $updated) { throw 'Next publication failed' }
     $old = $fixture.Replace('"version":2','"version":1')
     $extra = $fixture.Replace('"plan":null','"account":null,"plan":null')
     foreach ($bad in @($old, $extra, $null)) {
@@ -65,10 +76,14 @@ try {
             $null -ne $view.plan -or $null -ne $view.fills -or
             $json -match 'hidden' -or $json -notmatch 'Z"') { throw 'Invalid failure report' }
     }
-    [IO.File]::WriteAllText($pendingFile,'preserve')
-    Assert-RC1Refused { Invoke-RC1Monitor }
-    if ([IO.File]::ReadAllText($target) -cne $json -or [IO.File]::ReadAllText($pendingFile) -cne 'preserve') {
-        throw 'Unrecognized file changed'
+    foreach ($name in '.view.pending','.view.interrupted.pending') {
+        $pendingFile = Join-Path $Directory $name
+        [IO.File]::WriteAllText($pendingFile,'preserve')
+        Assert-RC1Refused { Invoke-RC1Monitor }
+        if ([IO.File]::ReadAllText($target) -cne $json -or [IO.File]::ReadAllText($pendingFile) -cne 'preserve') {
+            throw 'Unrecognized file changed'
+        }
+        [IO.File]::Delete($pendingFile)
     }
 } finally {
     [IO.File]::Delete($target)

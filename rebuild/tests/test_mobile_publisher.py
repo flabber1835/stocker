@@ -27,6 +27,22 @@ def config(root, **extra):
     return ["--config", str(path)]
 
 
+def test_monitor_requires_the_same_private_state_socket(tmp_path, monkeypatch, capsys):
+    other = tmp_path / "other"
+    other.mkdir(mode=0o700)
+    for state in (tmp_path, other):
+        (state / "socket").mkdir(mode=0o700)
+    args = config(tmp_path) + ["--stdout", "--state"]
+    read = Mock(side_effect=[mobile.sources.Stale(), []])
+    monkeypatch.setattr(mobile, "_database", read)
+    assert mobile.main([*args, str(other)]) == 78
+    read.assert_not_called()
+    assert not capsys.readouterr().out
+    assert mobile.main([*args, str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["fills"] == []
+    assert [call.args[0] for call in read.call_args_list] == [tmp_path / "socket"] * 2
+
+
 def test_isolated_cli_with_no_bindings_emits_one_line_and_no_private_values(tmp_path):
     args = config(tmp_path)
     run = subprocess.run([sys.executable, "-IB", str(Path(mobile.__file__).resolve()), *args, "--stdout"],
