@@ -35,6 +35,28 @@ new ranking. An unused, ambiguous or partial request cannot produce a
 successful report. Repeat the calculation to verify reproducibility and
 return a separate research result, without publishing any decision.
 
+## Earlier returns in the 426-session study
+
+`tools.qualify_cash_buyer.replay` defaults to `retrospective-cash-buyer-1`.
+Its first eligible return remains the first simulated opening at index 300.
+Select `study=ORIGIN_STUDY` explicitly for `retrospective-cash-buyer-2`.
+This version also admits the 40 returns at indices 260 through 299.
+Index 259 establishes the first ranking and cannot consume a buyer proof.
+Both versions use the same separately sealed lookup, listing, price,
+participant and ownership checks. Check the complete action capture even
+before the opening records begin. An unverified overlapping distribution
+or unresolved party still blocks the measurement.
+
+The first decision groups all earlier marks. Version 2 requires each of
+those marks to name its own session. Later marks use the session of their
+decision. Match each requested security, action fingerprint and effective
+session exactly once. Refuse missing, misplaced or duplicated uses, or an
+unknown study version. Version 1 retains the original delivery-v2 boundary
+screen. For a separately reviewed absent target, explicitly select the
+same study at preparation and consumption. Its original default still
+excludes the initial window. All original independent review requirements
+remain in force. Neither study changes cold-start, daily or handover authority.
+
 The sealed May 18 case remains a negative control. The original lookup is
 missing and two other cash merger records that day lack a named buyer.
 Both gaps require evidence before that close can be qualified. No ticker

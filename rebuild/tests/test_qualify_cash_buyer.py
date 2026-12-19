@@ -60,9 +60,11 @@ def test_frozen_panel_and_new_study_have_distinct_authority(environment, baselin
     market._get_json.side_effect = lambda origin, path, params: dict(
         corporate_actions=groups if params["start"] <= str(DAY) <= params["end"] else {}, next_page_token=None)
 
-    def load(*args):
+    def load(*args, scope=None):
         if len(args) == 5:
             rc1_actions.capture(root / "actions", market, DAYS[0], DAY)
+        else:
+            assert scope == "delivery-v2"
         return data
 
     reader.side_effect = load
