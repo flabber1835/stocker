@@ -22,7 +22,8 @@ def _inputs(db, day, account, cash, row):
         raise _invalid()
     quotes = {ticker: rc1_prices.Quotes(bars=(), raw_open=str(o), signal_open=str(s))
               for ticker, (o, s) in state.opens.items()}
-    panel = rc1_panel.Panel(catalog, state.series, state.spy, rc1_prices.Prices((day,), quotes, state.spy))
+    panel = rc1_panel.Panel(catalog, state.series, state.spy, rc1_prices.Prices((day,), quotes, state.spy),
+                            state.origin_history)
     if row[1]:
         if (not cash or not cash.is_finite() or cash <= 0 or not postgres.planning_journal_empty(db)
                 or db.execute("SELECT 1 FROM stocker_sim.cash UNION ALL SELECT 1 FROM stocker_sim.positions"

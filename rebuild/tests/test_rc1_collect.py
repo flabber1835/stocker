@@ -15,6 +15,35 @@ from test_v3_feed import listing, feed
 from stocker_batch import execution, v3_posting, v3_feed, rc1_rehearsal as replay
 
 
+def test_initial_collection_cannot_erase_the_previous_leader(disposable_database, tmp_path, monkeypatch):
+    catalog, prices, verified = start()
+    day, key = catalog.session, UUID(int=1)
+    prices.equities["BIL"] = prices.equities["A0"]
+    intervals = capture.Intervals(session=str(day), reference="confirmed", listings={
+        k: dict(asset=row[0], first=str(row[1])) for k, row in verified.items()})
+    action = dict(id=str(UUID(int=1234)), source_symbol="A0", new_symbol="RIGHT",
+                  effective_date=str(day), process_date=str(day))
+    groups = {"rights_distributions": [action]}
+    monkeypatch.setattr(capture, "MarketData", Mock())
+    monkeypatch.setattr(capture.rc1_prices, "capture", Mock(return_value=prices))
+    monkeypatch.setattr(capture.rc1_actions, "capture", Mock(return_value=Mock(groups=groups)))
+    monkeypatch.setattr(capture.figi_cache, "read", lambda db, date: catalog)
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        initialize(db)
+        capture.initialize(db)
+        capture.figi_cache.initialize(db)
+        capture.collect(disposable_database, tmp_path, day, NOW, intervals=intervals)
+        with pytest.raises(PlanningRefused) as error:
+            rc1_project.project(db, day, UUID(int=99), Decimal("125000"))
+        assert error.value.reason == "RC1_CONTINUING_LEADER_UNPROVEN"
+        _, state = capture.restore(db, capture.latest(db))
+        assert not any(state.series[key].bars)
+        assert set(state.origin_history) == {key}
+        assert state.origin_history[key].bars == prices.equities["A0"].bars
+        assert not db.execute("SELECT 1 FROM stocker_rebuild.rc1_publication").fetchone()
+        assert not db.execute("SELECT 1 FROM stocker_sim.cash").fetchone()
+
+
 @pytest.mark.parametrize("mode", ["manual", "rehearse", "crash", "divergence"])
 def test_collect_once_and_pin_prior_close_and_interval_evidence(disposable_database, tmp_path, monkeypatch, mode):
     dsn = disposable_database

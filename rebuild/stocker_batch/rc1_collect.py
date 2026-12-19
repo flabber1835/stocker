@@ -61,6 +61,7 @@ class Rolling(Contract):
     bill: Positive
     previous_bill: tuple[str, Positive] | None = Field(default=None, exclude_if=lambda value: value is None)
     formation_types: dict[UUID, Decision] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    origin_history: dict[UUID, rc1_panel.OriginHistory] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def formation_coverage(self):
@@ -150,6 +151,8 @@ def _decode(db, row):
             raise _invalid()
     state = Rolling.model_validate_json(gzip.decompress(data))
     if day not in state.spy or len(state.spy) != 300 or (catalog is not None and state.formation_types):
+        raise _invalid()
+    if state.origin_history and (not initial or catalog is None):
         raise _invalid()
     return catalog, state
 
@@ -363,7 +366,7 @@ def _stage(dsn, root, day, now, intervals, captured, import_panel, connection, *
             closing_inputs(panel, plan, opening, events, terminal)
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
                  if q.raw_open and q.signal_open}
-        state = Rolling(series=panel.series, spy=panel.spy, opens=opens,
+        state = Rolling(series=panel.series, spy=panel.spy, opens=opens, origin_history=panel.origin_history,
                         bill=str(prices.equities[BILL].bars[-1].raw_close), previous_bill=previous_bill)
         digest, data = encode(day, not previous, key, state)
         if import_panel is not None:

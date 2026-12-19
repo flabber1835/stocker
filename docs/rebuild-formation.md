@@ -57,6 +57,11 @@ At each step require the prior leaders' returns, including the same checks
 on non-session events and independently confirmed survivor marks as during
 the following simulation. A separate origin leader proof covers the first
 40 returns on new acquisitions. Never infer missing evidence on old ones.
+If a pre-version-5 acquisition already sealed `leader-proof` or
+`special-proof`, it cannot take a supplement. When the corrected
+calculation requires missing origin evidence, leave that directory intact
+and start a fresh acquisition in a new directory. The new evidence must
+still prove the return before formation can continue.
 
 New qualifications and initial handovers require `rc1-formation-5`.
 Versions 3 and 4 retain their original calculations only for byte-exact

@@ -119,11 +119,27 @@ def test_sealed_request_without_report_always_uses_current_rules(environment, mo
 
 
 def test_v4_is_verifiable_but_cannot_start_a_new_journal(environment, database, monkeypatch):
-    environment[-1].return_value = replace(environment[-1].return_value, bill=D("91.53"))
+    panel = replace(environment[-1].return_value, bill=D("91.53"))
+    key = str(UUID(int=1))
+    stock = panel.stocks[key]
+    ex = panel.days[299]
+    ranked, prices = cold.formation.v3_warmup.ranking(panel.histories(298), 298)
+    assert key in cold.formation.v3_warmup.follow(None, ranked, prices).prices
+    row = dict(id=str(UUID(int=444)), source_symbol=stock.asset.ticker, new_symbol="CHILD",
+               process_date=str(ex), ex_date=str(ex))
+    panel.boundaries.update(cold.formation.rc1_history.action_index({"spin_offs": [row]}))
+    environment[-1].return_value = panel
     root, universe, digest = _old_acquisition(environment)
     offline(monkeypatch)
-    panel = environment[-1].return_value
-    report = cold.formation.verify_v4(panel, CASH)
+    with pytest.raises(PlanningRefused) as blocked:
+        cold.run(root, DAY, CASH, resume=True)
+    assert blocked.value.reason == "RC1_CONTINUING_LEADER_UNPROVEN"
+    assert not (root / cold.REPORT).exists() and cold._receipt(root) == digest
+    # The old end-of-window screen erased the entire prefix through ex-date.
+    # Build its expected result independently using a listing that starts just afterward.
+    control = replace(panel, boundaries={}, stocks=panel.stocks | {key: replace(stock, first=panel.days[300])})
+    report = cold.formation.replay(control, CASH) | {"version": "rc1-formation-4"}
+    assert cold.formation.verify_v4(panel, CASH) == report
     report.update(session=str(DAY), inputs=digest, classifications=cold.inputs.classify(root, universe, None),
                   listings=len(universe), verified=len(panel.stocks), action_scope=rc1_actions.DELIVERY_SCOPE)
     original = postgres.canonical_json(report)

@@ -1,6 +1,6 @@
 """Build one native origin or advance a dated RC1 price panel."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
@@ -10,6 +10,7 @@ from . import figi_cache, rc1_history, rc1_prices, rc1_signals, rc1_universe, v3
 from .figi import Identity
 from .planning import PlanningRefused, closing_calendar
 from .ranking import RankedSecurity
+from .ranking_window import Observation
 from .rc1_universe import Series
 from .v3_distributions import Conversion
 from .v3_entries import Quote
@@ -28,12 +29,48 @@ class History:
 
 
 @dataclass(frozen=True)
+class OriginHistory:
+    first: date
+    bars: tuple[Observation | None, ...] = ()
+    boundaries: tuple[rc1_history.Boundary, ...] = ()
+
+
+@dataclass(frozen=True)
 class Panel(History):
     prices: rc1_prices.Prices
+    origin_history: dict[UUID, OriginHistory] = field(default_factory=dict)
 
     def origin(self, cash: Decimal, account: UUID):
-        return rc1_universe.warmup(self.catalog.session, self.catalog, self.series, self.spy, cash,
-                                   account=account, native=True)[0]
+        from . import rc1_backtest, rc1_formation
+
+        day = self.catalog.session
+        rows = rc1_universe.histories(day, self.catalog, self.series, held={})
+        days = tuple(sorted(self.spy))
+        if len(days) != 300 or days[-1] != day:
+            raise _invalid()
+        late = {UUID(k) for k, row in rows.items() if row.first > days[259]}
+        if late != self.origin_history.keys():
+            raise PlanningRefused("RC1_ORIGIN_HISTORY_REQUIRED", "Collect the original warm-up history")
+        stocks, boundaries = {}, {}
+        for key, saved in self.origin_history.items():
+            screened = self.series[key]
+            asset = screened.asset
+            if saved.first > screened.valid_from:
+                raise _invalid()
+            if saved.first <= days[259]:
+                if len(saved.bars) != 300 or any(b and b.session != d for b, d in zip(saved.bars, days)):
+                    raise _invalid()
+                boundaries[asset.ticker] = saved.boundaries
+                original = Series(asset, saved.first, day, saved.bars)
+                if rc1_history.screen(original, boundaries, day) != screened:
+                    raise _invalid()
+            elif saved.bars or saved.boundaries:
+                raise _invalid()
+            stocks[str(key)] = rc1_formation.Stock(asset, saved.first, saved.bars, {})
+        # This direct import has no verified survivor marks or simulated ownership.
+        origin = rc1_formation.Panel(days, self.spy, stocks, boundaries, {})
+        return v3_warmup.warmup(day, self.spy, rows, cash, account=account, native=True,
+                                rank_at=rc1_backtest.origin_reader(origin, rows, []))[0]
 
     def closing_inputs(self, held: dict[str, str], events=(), *, terminal=None):
         session = self.catalog.session
@@ -260,7 +297,7 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
     remaining = dict(leaders or {})
     covered = opening.get("listings", {}) if opening else {}
     required = remaining.keys() | covered.keys()
-    series = {}
+    series, origin_history = {}, {}
     for key, item in catalog.entries.items():
         if item.decision.status != "eligible":
             continue
@@ -318,6 +355,9 @@ def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: di
                 continue
             row = Series(asset, day, day, (None,) * 299 + observed.bars)
         series[key] = rc1_history.screen(row, index, day)
+        if previous is None and series[key].valid_from > days[259]:
+            origin_history[key] = (OriginHistory(row.valid_from, row.bars, index.get(asset.ticker, ()))
+                                   if row.valid_from <= days[259] else OriginHistory(row.valid_from))
     if remaining or verified or splits or renames or acquisitions or not series:
         raise _invalid()
-    return Panel(catalog, series, spy, prices)
+    return Panel(catalog, series, spy, prices, origin_history)
