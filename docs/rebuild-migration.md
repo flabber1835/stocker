@@ -59,7 +59,10 @@ physically disabling legacy submission.
 
 The account binding and its first reviewed approval commit together. A
 binding without that pair is inconsistent even if the account ID matches.
-Do not adopt it. Under the journal and planning locks, check the session
+Do not adopt it, including for an ordinary cash-only start. A journal
+reserved without an account binding is still empty. A later ordinary
+approval requires an existing matched plan and approval for the bound
+account. Under the journal and planning locks, check the session
 deadline again immediately before committing a new handover approval.
 If review or lock acquisition consumed the window, roll back the complete
 transaction. An exact reread still requires the original account and release.
