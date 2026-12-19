@@ -43,10 +43,16 @@ close once the market data delay has elapsed. On holidays and weekends
 use the last exchange close. From the scheduled start of backup until
 its deadline, report a pending backup separately. A completion marker
 is a scheduling hint only. The probe never restores or recertifies data.
+Check the latest publication, matching panel digest and closing mark under
+a read-only transaction. Bound the monitored manifest to 32 MiB and the
+dated receipt to 1 KiB. Larger files require independent inspection.
+Expect a warning until the backup-check timer is installed and a
+scheduled backup has written its first completion marker.
 
 Only after separate authorization and activation, append `--opening` to
 expect the opening and opening-watch timers and services. Check their
-existing pinned policy and local opening evidence. Treat a missing opening
+existing pinned policy and the latest due local opening. The separate
+opening watcher checks the full policy window. Treat a missing opening
 or a required supervised restart as an alert. In ordinary disabled mode
 check for unintended opening activation without reading the PAPER journal
 or policy. Neither mode reads provider credentials or contacts a broker.
