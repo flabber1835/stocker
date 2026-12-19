@@ -12,7 +12,7 @@ from pydantic import TypeAdapter
 from . import execution, paper_coordination, postgres, rc1_funding, rc1_preview, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .paper_buy import filled_buy_matches, realized_buy_cost
-from .paper_orders import FillDecimal, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
+from .paper_orders import BROKER_EVIDENCE, UNSENT_REASONS, FillDecimal, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
 from .paper_sell import exit_order_id, planned_order_key
 from .planning import decimal_text
 from .rc1_targets import Account
@@ -151,7 +151,7 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
                  and terminal["status"] in ("partial", "blocked") and terminal in [i[3] for i in intents])
     if unsent is not None:
         _require(progress and unsent.get("status") == "blocked"
-                 and unsent.get("reason") == "PAPER_MARKET_WINDOW_ELAPSED")
+                 and unsent.get("reason") in UNSENT_REASONS and not any(k in unsent for k in BROKER_EVIDENCE))
         sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
         _require(0 < len(intents) <= len(sequence))
         symbol = sequence[len(intents) - 1]

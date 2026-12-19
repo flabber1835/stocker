@@ -7,7 +7,7 @@ from uuid import UUID
 from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_funding, rc1_resolution
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.paper_buy import filled_buy_matches, realized_buy_cost
-from stocker_batch.paper_orders import TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
+from stocker_batch.paper_orders import BROKER_EVIDENCE, UNSENT_REASONS, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
 from stocker_batch.paper_sell import exit_order_id, planned_order_key
 from stocker_batch.planning import decimal_text
 from stocker_batch.rc1_targets import Account
@@ -21,9 +21,8 @@ def _require(ok):
 def _outcome(receipt, leg, day, owner):
     status = receipt["status"]
     if owner is None:
-        _require(status == "blocked" and receipt["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
-                 and not {"broker_order_id", "broker_status", "filled_at", "filled_shares",
-                          "fill_price", "remaining_shares"} & receipt.keys())
+        _require(status == "blocked" and receipt["reason"] in UNSENT_REASONS
+                 and not any(k in receipt for k in BROKER_EVIDENCE))
         return
     _require(owner.int and status in ("unknown", "reconciled", "partial", "blocked"))
     # Committed before dispatch. A lookup may have added partial evidence
@@ -119,7 +118,7 @@ def _opening(db, account, selected, approval, verified, review):
             _require(last and last == review["terminal"] and review["unsent"] is None)
             rc1_resolution.closing(db, selected, approval)
         else:
-            _require(review["unsent"] == last and (last is None or last["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"))
+            _require(review["unsent"] == last and (last is None or last["reason"] in UNSENT_REASONS))
     elif verified:
         _require(not excluded and last is None)
 

@@ -5,6 +5,7 @@ from datetime import date
 from . import disputes, execution, paper_coordination as coord, postgres, rc1_paper_check as check, rc1_preview
 from . import rc1_admission, rc1_reconcile, rc1_targets
 from .alpaca_paper import PaperReadBlocked
+from .paper_orders import BROKER_EVIDENCE, UNSENT_REASONS
 
 
 # Compare the journal to the receipt proven against the approved leg. Match
@@ -21,7 +22,8 @@ _ORIGINAL_TERMS = """
 """
 
 UNSENT_INTENT = f"""
-    i.result->>'status'='blocked' AND i.result->>'reason'='PAPER_MARKET_WINDOW_ELAPSED'
+    i.result->>'status'='blocked' AND i.result->>'reason' IN {UNSENT_REASONS}
+    AND NOT (i.result ?| ARRAY{list(BROKER_EVIDENCE)})
     AND ({_ORIGINAL_TERMS})
     AND NOT EXISTS (SELECT FROM {coord.CLAIMS} c WHERE c.client_order_id=i.client_order_id)
 """

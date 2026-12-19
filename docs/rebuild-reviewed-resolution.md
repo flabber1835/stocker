@@ -14,7 +14,8 @@ Require the existing isolated account binding, authenticated read-only
 historical activity, the exact saved approval and a matching reconciled
 fill sequence. Reject UNKNOWN, working or ambiguous outcomes. A terminal
 non-fill or partial execution needs the separate proof below.
-A deadline refusal can be excluded only for one exact next leg, with
+A proven local deadline or authorization refusal can be excluded
+only for one exact next leg, with
 matching terms, no broker receipt or submission claim, a negative order
 lookup and matching balances and activity. Require no open orders. No
 rebroadcast or inferred fill is permitted. A quiet opening needs its
@@ -51,7 +52,7 @@ After the session date has passed, the same supervised resolution can close
 an interrupted opening with a proven sequence of fills and no later attempt.
 Include `unattempted` in the statement as the exact ordered array of remaining
 symbols, for example `["BIL"]` after a completed sale. If the next order
-has a deadline refusal, include its `unsent_id` separately and list only
+has a proven local refusal, include its `unsent_id` separately and list only
 symbols after that refusal. Omit the array when no orders remain. Require
 the saved approval, every earlier receipt and claim, complete historical
 activity and matching closing balances. Require no local intent or claim

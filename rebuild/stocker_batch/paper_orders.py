@@ -1,6 +1,7 @@
 """Shared preflight and order evidence for Alpaca PAPER."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -8,9 +9,11 @@ import re
 from time import monotonic, sleep
 from typing import Annotated, Callable, Literal
 from urllib.parse import urlencode
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import psycopg
+from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool, ValidationError
 
 from . import execution, paper_coordination
@@ -27,6 +30,8 @@ CLOSE_BUFFER_SECONDS = 60
 MARKET_ZONE = ZoneInfo("America/New_York")
 TERMINAL_WITHOUT_FULL_FILL = {"canceled", "expired", "rejected"}
 TERMINAL_BROKER_STATES = TERMINAL_WITHOUT_FULL_FILL | {"filled"}
+UNSENT_REASONS = ("PAPER_MARKET_WINDOW_ELAPSED", "RC1_MIGRATION_NOT_RELEASED", "RC1_AUTOMATION_HELD")
+BROKER_EVIDENCE = ("broker_order_id", "broker_status", "filled_at", "filled_shares", "fill_price", "remaining_shares")
 FillDecimal = Annotated[FiniteDecimal, Field(max_digits=28, decimal_places=18)]
 
 
@@ -173,8 +178,34 @@ class _AlreadyClaimed(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class LocalClaim:
+    claims: SubmissionClaims
+    owner: UUID
+    pending: dict
+
+    def refuse(self, order_id, reason):
+        """Only the original local dispatcher can attest that it did not call transport."""
+        db = self.claims.connection
+        if (self.pending.get("client_order_id") != order_id or self.pending.get("status") != "unknown"
+                or self.pending.get("plan_approval_id") != self.claims.approval_id
+                or self.pending.get("reason") != "RECONCILIATION_REQUIRED"
+                or any(k in self.pending for k in BROKER_EVIDENCE) or reason not in UNSENT_REASONS):
+            raise CoordinationUnavailable
+        refused = dict(self.pending, status="blocked", reason=reason)
+        with _transition(db, self.claims):
+            self.claims.release_unsent(order_id, self.owner)
+            updated = db.execute(f"""
+                UPDATE {execution.INTENTS} SET result=%s WHERE client_order_id=%s AND result=%s
+            """, (Jsonb(refused), order_id, Jsonb(self.pending)))
+            if updated.rowcount != 1:
+                raise CoordinationUnavailable
+        return refused
+
+
 def prepare_submission(connection, claims: SubmissionClaims | None, prepare: Callable[[], dict],
-                       expired: Callable[[], bool], *, check_before_claim: bool = False) -> tuple[dict, bool]:
+                       expired: Callable[[], bool], *,
+                       check_before_claim: bool = False) -> tuple[dict, bool, LocalClaim | None]:
     """In RC1 the intent and claim commit together. No broker I/O in either transition."""
     claiming_locally = False
     try:
@@ -183,22 +214,25 @@ def prepare_submission(connection, claims: SubmissionClaims | None, prepare: Cal
             order_id = pending["client_order_id"]
             refused = {**pending, "status": "blocked", "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
             if check_before_claim and expired():
-                return execution.finish(connection, refused), False
+                return execution.finish(connection, refused), False, None
             if claims is None:
-                return pending, True
+                return pending, True, None
             claiming_locally = claims.connection is connection
             owner = claims.claim(order_id)
             claiming_locally = False
             if owner is None:
                 raise _AlreadyClaimed
         # The commit itself may have crossed the deadline.
+        local = LocalClaim(claims, owner, pending) if claims.connection is connection else None
         if expired():
+            if local:
+                return local.refuse(order_id, refused["reason"]), False, None
             with _transition(connection, claims):
                 claims.release_unsent(order_id, owner)
-                return execution.finish(connection, refused), False
-        return pending, True
+                return execution.finish(connection, refused), False, None
+        return pending, True, local
     except _AlreadyClaimed:
-        return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}, False
+        return {**pending, "reason": "PAPER_SUBMISSION_ALREADY_CLAIMED"}, False, None
     except CoordinationUnavailable:
         if (claiming_locally and not connection.closed
                 and connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE):
@@ -210,8 +244,8 @@ def prepare_submission(connection, claims: SubmissionClaims | None, prepare: Cal
             except psycopg.Error:
                 absent = False
             if absent:
-                return {**pending, "status": "blocked", "reason": "PAPER_CLAIM_ROLLED_BACK"}, False
-        return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}, False
+                return {**pending, "status": "blocked", "reason": "PAPER_CLAIM_ROLLED_BACK"}, False, None
+        return {**pending, "reason": "PAPER_COORDINATOR_UNAVAILABLE"}, False, None
 
 
 def past_deadline(deadline: float) -> bool:
@@ -244,13 +278,25 @@ def intent_block(client) -> str | None:
     return None
 
 
-def submit_order(client, deadline, order):
+def submit_order(client, deadline, order, *, claim: LocalClaim | None = None):
+    """Return either a broker response or the exact durable local refusal."""
     if isinstance(client, GuardedClient):
-        client.guard()
+        try:
+            client.guard()
+            if past_deadline(deadline):
+                raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+        except PaperReadBlocked as error:
+            if claim is None or str(error) not in UNSENT_REASONS:
+                raise
+            try:
+                return None, claim.refuse(order["client_order_id"], str(error))
+            except CoordinationUnavailable:
+                raise PaperReadBlocked("PAPER_COORDINATOR_UNAVAILABLE") from None
         client = client.client
-    if past_deadline(deadline):
+    elif past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
-    return client.request("/v2/orders", order=order)
+    # An identical error after entering the client must retain UNKNOWN and the claim.
+    return client.request("/v2/orders", order=order), None
 
 
 def check_position_identity(positions, symbol, asset_id):

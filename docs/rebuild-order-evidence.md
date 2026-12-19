@@ -20,8 +20,20 @@ when increasing or reducing it and when checking remaining shares.
 The directory check alone cannot vouch for a separate position response.
 Keep the stricter of the local and broker-derived monotonic deadlines
 through the last authorization read. Recheck immediately before handing
-each order to the client. If the final guard fails after claim commit,
-preserve the unresolved intent and its claim for supervised review.
+each order to the client. For guarded RC1 buys and sales keep the owner
+returned by the current local claim only for this submission. If the
+final check refuses handover permission, automatic permission or the
+market deadline before calling the client, record the actual refusal as
+blocked and unsent. Require the unchanged original UNKNOWN intent and
+the same client order ID, approval and owner. Release that claim and
+record the refusal together in one synchronous local transaction.
+
+Never reconstruct the owner on restart. If the evidence differs, a
+commit is uncertain or the client was called, keep UNKNOWN and the
+claim for supervised reconciliation. An identical error from transport
+cannot establish a local refusal. The new record grants no retry or
+verification authority. Apply the existing past-session review before
+excluding it.
 
 For every later lookup preserve an observed fill timestamp and the
 average price at unchanged positive quantity. An increase in quantity

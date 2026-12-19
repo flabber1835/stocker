@@ -103,9 +103,10 @@ def test_revocation_at_second_leg_stops_submission(journal, monkeypatch, after_c
             return MANDATE
 
     result = run(authorize=authorize)
-    assert result["status"] == ("unknown" if after_claim else "blocked")
+    assert result["status"] == "blocked"
     assert result["reason"] == "RC1_AUTOMATION_HELD" and len(client.accepted) == 3
-    assert journal.execute(f"SELECT count(*) FROM {auto.coord.CLAIMS}").fetchone() == (3 + after_claim,)
+    assert journal.execute(f"SELECT count(*) FROM {auto.coord.CLAIMS}").fetchone() == (3,)
+    assert journal.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() == (3 + after_claim,)
     with pytest.raises(PaperReadBlocked):
         run()
     assert len(client.accepted) == 3
