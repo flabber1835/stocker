@@ -16,19 +16,13 @@
   <main>
     <p role="status" id="status">Connecting…</p>
     <div id="display" hidden>
-      <div class="grid">
-        <section><h2>Alpaca</h2>
-          <div class="metrics" id="metrics"></div>
-          <div id="positions"></div>
-        </section>
-        <section><h2>Wealth Core</h2>
-          <div class="line"><small id="opening"></small><strong id="allocation"></strong></div>
-          <div id="meter" aria-hidden="true"></div>
-          <small id="close"></small><p id="holdings"></p>
-          <div id="changes"></div>
-        </section>
-      </div>
-      <section><h2>Alpaca fills</h2><div id="fills"></div></section>
+      <section class="book">
+        <div class="line"><h2>Wealth Core</h2><strong id="allocation"></strong></div>
+        <div id="meter" aria-hidden="true"></div>
+        <div class="line"><small id="close"></small><small id="opening"></small></div>
+        <div id="slots"></div>
+      </section>
+      <section><h2>Trading journal</h2><div id="fills"></div></section>
       <details><summary>System checks</summary><div id="health"></div></details>
     </div>
   </main>

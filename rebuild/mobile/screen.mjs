@@ -1,10 +1,5 @@
 import {current, validView} from "./view.mjs"
 const el = id => document.getElementById(id)
-const money = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"})
-const dollars = n => {
-  if (typeof n !== "string" || !/^-?\d{1,30}(\.\d+)?$/.test(n)) throw Error("Amount unavailable")
-  return money.format(n)
-}
 const text = (tag, value) => {
   const node = document.createElement(tag)
   node.textContent = value
@@ -26,35 +21,31 @@ function table(id, columns, rows, empty) {
   host.replaceChildren(tab)
 }
 
-function metric(label,value) {
-  const tile = document.createElement("div")
-  tile.append(text("small",label), text("strong",value))
-  return tile
+const date = day => new Date(day).toLocaleDateString("en-US",
+  {month:"short",day:"numeric",timeZone:"UTC"})
+
+function slotRow(slot) {
+  const action = [slot.exit ? "Exit" : "",slot.entry ? "Enter "+slot.entry : ""].filter(Boolean)
+  const next = action.join(" / ") || (slot.cooldown ? "Cooldown "+slot.cooldown+"d" : "—")
+  return [String(slot.number).padStart(2,"0"),slot.symbol ?? "Cash",slot.shares ?? "—",next]
 }
 
-const date = day => new Date(day).toLocaleDateString("en-US",
-  {month:"short",day:"numeric",timeZone:"UTC",year:"numeric"})
-
-function display({account, plan, health, fills}) {
-  el("metrics").replaceChildren(
-    metric("Equity", account ? dollars(account.equity) : "—"),
-    metric("Cash", account ? dollars(account.cash) : "—"))
-  table("positions", ["Ticker","Shares","Value"], account?.positions.map(
-    p => [p.symbol,p.shares,dollars(p.value)]) ?? [], account ? "No positions" : "Unavailable")
-  el("close").textContent = plan ? "Holdings · "+date(plan.close) : ""
-  el("holdings").textContent = plan ? plan.holdings.join(" · ") || "None" : ""
-  el("opening").textContent = plan ? "Target · "+date(plan.opening) : "Plan unavailable"
-  el("allocation").textContent = plan ? Math.round(Number(plan.target)*100)+"%" : ""
+function display({plan, health, fills}) {
+  el("close").textContent = plan ? "Close · "+date(plan.close) : ""
+  el("opening").textContent = plan ? "Plan · "+date(plan.opening) : ""
+  el("allocation").textContent = plan ? "Target "+Math.round(Number(plan.target)*100)+"%" : ""
   el("meter").replaceChildren(...Array.from({length:plan ? 20 : 0},(_,i) => {
     const tick = text("span","")
     if (i < Number(plan.target)*20) tick.className = "on"
     return tick
   }))
-  if (plan) table("changes", ["Ticker","Planned action"],
-    plan.changes.map(c => [c.symbol,c.action]),"No entries or exits")
-  else el("changes").replaceChildren()
-  table("fills", ["Date","Side","Ticker","Shares"], fills?.map(
-    f => [f.day,f.side,f.symbol,f.shares]) ?? [], fills ? "No recent fills" : "Unavailable")
+  table("slots",["Slot","Ticker","Shares","Next open"],plan?.slots.map(slotRow) ?? [],"Plan unavailable")
+  if (plan) Array.from(el("slots").querySelectorAll("tbody tr")).forEach((row,i) => {
+    const s = plan.slots[i]
+    row.className = s.exit ? "exit" : s.entry ? "entry" : s.symbol ? "" : "cash"
+  })
+  table("fills", ["Date","Ticker","Action","Shares"], fills?.map(
+    f => [f.day,f.symbol,f.side,f.shares]) ?? [], fills ? "No recent fills" : "Journal unavailable")
   el("health").replaceChildren(...health.map(check => {
     const row = text("div","")
     row.className = "stat"
@@ -66,7 +57,7 @@ function display({account, plan, health, fills}) {
   const issues = health.filter(c => !c.ok)
   el("status").textContent = issues.length ?
     issues[0].name+" · "+issues[0].detail+(issues.length>1 ? " (+"+(issues.length-1)+")" : "") :
-    !account ? "Alpaca unavailable" : !plan ? "Plan unavailable" : !fills ? "Fills unavailable" : ""
+    !plan ? "Plan unavailable" : !fills ? "Journal unavailable" : ""
   el("display").hidden = false
 }
 
