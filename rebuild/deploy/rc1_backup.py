@@ -187,18 +187,28 @@ def retained_receipts(state, account, session, due, days):
     shadow_host.private(state, files.DIRECTORY)
     receipts = {}
     with _exclusive(state) as folder:
-        for path, header in _headers(folder):
+        for path, saved in _headers(folder):
             require(session is not None)
-            saved = files.verify(path, header.revision, header.result()["sha256"])
+            database.validate_header(saved.database)
+            require(date.fromisoformat(saved.database.session) <= saved.due)
             require(saved.database.account == str(account) and saved.due <= due
                     and saved.database.session <= str(session))
+            # Only receipt evidence is consumed here. Rotation and restore
+            # independently validate the full export, including unrelated tables.
+            root = path / "captures"
+            shadow_host.private(root, files.DIRECTORY)
+            shadow_host.private(root / "daily", files.DIRECTORY)
             for day in days:
                 name = f"daily/{day}.json"
                 original = saved.captures.get(name)
+                receipt = root / name
                 if original is None:
+                    require(not os.path.lexists(receipt))
                     continue
-                require(original.size <= 1024)
-                data = (path / "captures" / name).read_bytes()
+                shadow_host.private(receipt, files.REGULAR)
+                info = receipt.lstat()
+                require(info.st_nlink == 1 and info.st_size == original.size <= 1024)
+                data = receipt.read_bytes()
                 require(len(data) == original.size and sha256(data).hexdigest() == original.sha256
                         and receipts.setdefault(day, data) == data)
     return receipts
