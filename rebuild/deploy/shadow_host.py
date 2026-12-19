@@ -45,9 +45,8 @@ def settings(path):
     return result
 
 
-def inspect(release, state, revision):
-    from deploy.release_digest import application
-
+def local_settings(release, state, revision):
+    """Read the private simulator settings without invoking cluster tools."""
     require(os.getuid() != 0 and re.fullmatch("[0-9a-f]{40}", revision))
     for path in (release, state, state / "data", state / "socket"):
         require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(path)))
@@ -63,7 +62,13 @@ def inspect(release, state, revision):
     require(UUID(account).int and shadow == dict(
         STOCKER_PLANNING_DSN=f"postgresql://rc1_shadow@/planning?host={state}/socket",
         STOCKER_RC1_DIRECTORY=str(state / "captures"), STOCKER_RC1_SHADOW_ACCOUNT=account))
+    return shadow
 
+
+def inspect(release, state, revision):
+    from deploy.release_digest import application
+
+    shadow = local_settings(release, state, revision)
     pg = release / "runtime/pg16/bin"
     for name, expected in {"listen_addresses": "", "unix_socket_directories": str(state / "socket"),
                            "data_directory": str(state / "data"), "fsync": "on"}.items():

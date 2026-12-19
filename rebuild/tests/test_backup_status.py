@@ -36,6 +36,13 @@ def test_retry_only_skips_a_current_clean_generation(tmp_path, monkeypatch):
     assert not status.current(state, REV, str(UUID(int=2)), FIRST)
     assert not status.current(state, "f" * 40, header.database.account, FIRST)
     target = saved / receipt.relative_to(work)
+    assert status.current(state, REV, header.database.account, FIRST, bounded=True)
+    with monkeypatch.context() as limit:
+        fingerprint = Mock(side_effect=AssertionError("oversized receipt"))
+        limit.setattr(rc1_files, "fingerprint", fingerprint)
+        target.write_bytes(b"x" * 1025)
+        assert not status.current(state, REV, header.database.account, FIRST, bounded=True)
+        fingerprint.assert_not_called()
     target.write_bytes(b"bad")
     assert recovery.command(args, clock)["status"] == "pending"
     target.write_bytes(b"daily")

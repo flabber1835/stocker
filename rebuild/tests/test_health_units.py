@@ -91,12 +91,10 @@ def test_inert_systemd_calendar_output(monkeypatch):
         timer = name + ".timer"
         path = folder / (units.PREFIX + timer)
         if name == "backup-check":
-            # This independent observer also runs before the backup timer PR lands.
             expressions = ["Mon..Fri *-*-* 09:50:00 America/New_York",
                            "Mon..Fri *-*-* 19:25:00 America/New_York"]
-            if path.exists():
-                assert [s.split("=", 1)[1] for s in path.read_text().splitlines()
-                        if s.startswith("OnCalendar=")] == expressions
+            assert [s.split("=", 1)[1] for s in path.read_text().splitlines()
+                    if s.startswith("OnCalendar=")] == expressions
             expression = expressions[0]
         else:
             expression = next(s.split("=", 1)[1] for s in path.read_text().splitlines()

@@ -40,7 +40,7 @@ def _write(state, digest):
             temp.unlink(missing_ok=True)
 
 
-def current(state, revision, account, day):
+def current(state, revision, account, day, *, bounded=False):
     """An unverified or absent marker requests work, never a restore."""
     try:
         marker = state / MARKER
@@ -56,6 +56,9 @@ def current(state, revision, account, day):
             shadow_host.private(path, rc1_files.DIRECTORY)
         manifest = generation / "manifest.json"
         shadow_host.private(manifest, rc1_files.REGULAR)
+        if bounded and (manifest.stat().st_size > 32 * 1024**2
+                        or (generation / "captures/daily" / f"{day}.json").lstat().st_size > 1024):
+            return False
         raw = manifest.read_bytes()
         if sha256(raw).hexdigest() != digest:
             return False
