@@ -26,7 +26,7 @@ def sealed(disposable_database, tmp_path, monkeypatch):
 
 
 @contextmanager
-def sealed_history(disposable_database, tmp_path, monkeypatch):
+def sealed_history(disposable_database, tmp_path, monkeypatch, *, sessions=4):
     prices, actions = rc1_prices.capture, rc1_actions.capture
     with psycopg.connect(disposable_database, autocommit=True) as db:
         r = Rehearsal(db, disposable_database, tmp_path, monkeypatch)
@@ -40,7 +40,7 @@ def sealed_history(disposable_database, tmp_path, monkeypatch):
         r.origin = r.day
         r.days = []
         (tmp_path / "reviews").mkdir(exist_ok=True)
-        for _ in range(4):
+        for _ in range(sessions):
             r.next()
             r.days.append(r.day)
             rc1_daily.capture_day(db, tmp_path, r.day, r.now(), clock=r.now)

@@ -94,6 +94,10 @@ def captures(root, *, sealed):
                 if not sealed and name in {".capture.lock", ".actions.lock"}:
                     require(item.is_file())
                     continue
+                if not sealed and name == ".repair-cursor":
+                    shadow_host.private(item, REGULAR)
+                    require(item.stat().st_nlink == 1 and item.stat().st_size <= 10)
+                    continue
                 require(BATCH.fullmatch(name))
             else:
                 revision = folder.name == "reviews" and REVIEW_HISTORY.fullmatch(name)
