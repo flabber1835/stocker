@@ -1,10 +1,5 @@
 import {current, validView} from "./view.mjs"
 const el = id => document.getElementById(id)
-const money = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"})
-const dollars = n => {
-  if (typeof n !== "string" || !/^-?\d{1,30}(\.\d+)?$/.test(n)) throw Error("Amount unavailable")
-  return money.format(n)
-}
 const text = (tag, value) => {
   const node = document.createElement(tag)
   node.textContent = value
@@ -26,26 +21,31 @@ function table(id, columns, rows, empty) {
   host.replaceChildren(tab)
 }
 
-function metric(label,value,note) {
-  const tile = document.createElement("section")
-  tile.append(text("small",label), text("strong",value), text("footer",note))
-  return tile
+const date = day => new Date(day).toLocaleDateString("en-US",
+  {month:"short",day:"numeric",timeZone:"UTC"})
+
+function slotRow(slot) {
+  const action = [slot.exit ? "Exit" : "",slot.entry ? "Enter "+slot.entry : ""].filter(Boolean)
+  const next = action.join(" / ") || (slot.cooldown ? "Cooldown "+slot.cooldown+"d" : "—")
+  return [String(slot.number).padStart(2,"0"),slot.symbol ?? "Cash",slot.shares ?? "—",next]
 }
 
-function display({account, plan, health, fills}) {
-  el("metrics").replaceChildren(
-    metric("Paper equity", account ? dollars(account.equity) : "—", "Broker snapshot"),
-    metric("Cash", account ? dollars(account.cash) : "—", "Paper account"),
-    metric("Core target", plan ? (Number(plan.target)*100).toFixed(0)+"%" : "—", "Next opening"),
-    metric("Positions", account?.positions.length ?? "—", "Including bills"))
-  table("positions", ["Ticker","Shares","Value"], account?.positions.map(
-    p => [p.symbol,p.shares,dollars(p.value)]) ?? [], account ? "No positions." : "Account unavailable.")
-  el("close").textContent = plan ? "Close "+plan.close+" / Open "+plan.opening : "Plan unavailable"
-  el("holdings").textContent = plan ? "Model holdings · "+(plan.holdings.join(" · ") || "None") : ""
-  table("changes", ["Symbol","Planned action"], plan?.changes.map(c => [c.symbol,c.action]) ?? [],
-    plan ? "No entries or exits. Exposure can still change." : "Await a verified close.")
-  table("fills", ["Session","Side","Ticker","Filled"], fills?.map(
-    f => [f.day,f.side,f.symbol,f.shares]) ?? [], fills ? "No recent confirmed fills." : "Journal unavailable.")
+function display({plan, health, fills}) {
+  el("close").textContent = plan ? "Close · "+date(plan.close) : ""
+  el("opening").textContent = plan ? "Plan · "+date(plan.opening) : ""
+  el("allocation").textContent = plan ? "Target "+Math.round(Number(plan.target)*100)+"%" : ""
+  el("meter").replaceChildren(...Array.from({length:plan ? 20 : 0},(_,i) => {
+    const tick = text("span","")
+    if (i < Number(plan.target)*20) tick.className = "on"
+    return tick
+  }))
+  table("slots",["Slot","Ticker","Shares","Next open"],plan?.slots.map(slotRow) ?? [],"Plan unavailable")
+  if (plan) Array.from(el("slots").querySelectorAll("tbody tr")).forEach((row,i) => {
+    const s = plan.slots[i]
+    row.className = s.exit ? "exit" : s.entry ? "entry" : s.symbol ? "" : "cash"
+  })
+  table("fills", ["Date","Ticker","Action","Shares"], fills?.map(
+    f => [f.day,f.symbol,f.side,f.shares]) ?? [], fills ? "No recent fills" : "Journal unavailable")
   el("health").replaceChildren(...health.map(check => {
     const row = text("div","")
     row.className = "stat"
@@ -54,9 +54,10 @@ function display({account, plan, health, fills}) {
     row.append(text("span",check.name),result)
     return row
   }))
-  const ok = account && plan && fills && health.length && health.every(c => c.ok === true)
-  el("status").className = ok ? "ready" : ""
-  el("status").textContent = ok ? "Checks passed at observation" : "Review needed · See system checks"
+  const issues = health.filter(c => !c.ok)
+  el("status").textContent = issues.length ?
+    issues[0].name+" · "+issues[0].detail+(issues.length>1 ? " (+"+(issues.length-1)+")" : "") :
+    !plan ? "Plan unavailable" : !fills ? "Journal unavailable" : ""
   el("display").hidden = false
 }
 
@@ -64,15 +65,14 @@ let observed = NaN
 let pending = false
 function unavailable() {
   el("display").hidden = true
-  el("status").className = ""
-  el("status").textContent = "Snapshot unavailable or stale"
-  el("clock").textContent = "Waiting for a current report"
+  el("status").textContent = "No current data"
+  el("clock").textContent = ""
 }
 
 async function refresh() {
   if (!current(observed)) unavailable()
   if (pending || document.hidden) return
-  pending = el("refresh").disabled = true
+  pending = true
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(),10000)
   try {
@@ -82,12 +82,12 @@ async function refresh() {
     if (!validView(view)) throw Error()
     observed = Date.parse(view.observed)
     display(view)
-    el("clock").textContent = "Observed "+new Date(observed).toLocaleString()
+    el("clock").textContent = "As of "+new Date(observed).toLocaleString("en-US",
+      {month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})
   } catch { unavailable() }
-  finally { clearTimeout(timeout); pending = el("refresh").disabled = false }
+  finally { clearTimeout(timeout); pending = false }
 }
 
-el("refresh").onclick = refresh
 document.addEventListener("visibilitychange",refresh)
 window.addEventListener("pageshow",refresh)
 setInterval(refresh,60000)

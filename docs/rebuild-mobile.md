@@ -1,26 +1,27 @@
-# Private Stocker mobile display
+# Caesar’s Palace
 
-Use a separate, read-only phone and TV view. It has no order buttons, broker
-connection or access to the planning and execution databases. The nightly
-local dashboard remains usable on its own. The mobile page reuses its theme
-at /theme.css and owns its presentation in mobile.css. Neither stylesheet
-is a trading input. Keep the view, publisher, private transport and optional
-notifications independently testable.
+Use this title on both displays and in notifications. Stocker remains the
+internal name. The owner uses Snowball for balances and broker positions.
+The primary display shows the Wealth Core book, with its next decisions
+beside each slot, then the confirmed trading journal. Never load Alpaca
+balances, credentials or positions into this display. Read journal records
+from the local execution journal. Never substitute intent for a fill.
 
-A local publisher supplies a compact version 1 snapshot at /view.json.
-Use UTC ISO timestamps for observed, ISO session dates for the strategy,
-and decimal strings for dollar values and share quantities. Account contains
-equity, cash and positions (symbol, shares and value). Plan contains the close,
-opening, fractional target, simulated holdings and proposed changes. The
-health list contains named checks with an ok boolean and a short explanation.
-Fills contain a stable event identifier, date, side, symbol and shares.
-Only confirmed outcomes belong in fills. Never include a raw broker response,
-account identifier, database address or credential. Missing account or plan
-data must be explicit. Never substitute a model balance for a broker balance.
+The version 2 object at /view.json has five fields. observed is the UTC time
+of the observation. plan contains the close and opening ISO session dates,
+a fractional target as a decimal string and 20 ordered slots. A null plan
+means unavailable. Slots use display numbers 01 to 20 for canonical indices
+0 to 19. Each carries number, symbol, shares, exit, entry and cooldown.
+Current holdings and model quantities remain visible on exits. An entry
+ticker belongs to the next plan, never to current holdings. Show remaining
+cooldown in trading sessions. No action is a dash. Do not rank or choose a
+security here. fills contains confirmed journal entries with an opaque event
+id, day, side, symbol and decimal shares, or null for unavailable. health is
+a list of named checks, each with an ok boolean and short detail.
 
-Show the observation time. Remove old numbers on a failed refresh, clock
-anomaly or snapshot older than 15 minutes. Refresh only while visible and
-resume on return. The countdown to expiry also runs while an HTTP request
-is pending. An installed app never caches a financial response. A successful
-refresh cannot authorize execution. Nothing is installed on the Dell by a
-checkout, a build or a test.
+Theme colors and type live in the separate dashboard.css. Mobile layout is
+in mobile.css. No broker or execution controls. While visible, refresh each
+minute and on return. Show local time and hide stale or invalid snapshots
+even during an outstanding request. Allow 30 seconds of clock drift and
+expire at 15 minutes. Never cache financial responses. A checkout, build
+or test does not deploy or activate the system.
