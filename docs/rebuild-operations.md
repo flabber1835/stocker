@@ -38,8 +38,10 @@ opening in the range clears that warning. Neither report authorizes a trade.
 ## Per-job resource use
 
 Stage the existing inventory, capture, evening, recovery, opening and
-monitor jobs with systemd CPU, memory and I/O accounting. After a job
-finishes, a short optional probe records one `rc1-usage` JSON line in
+monitor jobs with systemd memory and I/O accounting. Read CPU usage
+directly from `usage_usec` in the service's cgroup v2 `cpu.stat` file.
+Omit the obsolete `CPUAccounting` option from the unit templates.
+After a job finishes, a short optional probe records one `rc1-usage` JSON line in
 the user journal. Use `journalctl --user -g rc1-usage -o cat` to compare
 durations, CPU microseconds, peak bytes and device read and write bytes
 across runs. Journal retention remains a host setting.
