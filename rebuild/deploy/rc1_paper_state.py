@@ -66,7 +66,8 @@ def _opening(db, account, selected, approval, verified, review):
     legs = {row["symbol"]: row for row in selected.saved["proposal"]["legs"]}
     quiet = db.execute(f"SELECT target_session, result FROM {execution.PREFLIGHT} WHERE plan_request_id=%s",
                        (key,)).fetchall()
-    if quiet or (verified and not legs):
+    unused = bool(review and review.get("unused_handover") is True)
+    if quiet or (verified and not legs and not unused):
         _require(not legs and quiet == [(day, dict(status="no_trade", target_session=str(day), plan_request_id=key,
                                                   plan_approval_id=approval, paper_account_id=str(account.account)))])
     intents = {oid: row for oid, *row in db.execute(f"""
@@ -115,7 +116,11 @@ def _opening(db, account, selected, approval, verified, review):
             last = result
     _require(not intents and not claims)
     if review is not None:
-        _require(verified and (not legs or count) and review["unattempted"] == excluded)
+        _require(verified and (not legs or count or unused) and review["unattempted"] == excluded)
+        if unused:
+            _require(account.migration and not count and not quiet and review["unsent"] is None
+                     and "terminal" not in review)
+            rc1_resolution.closing(db, selected, approval)
         if "terminal" in review:
             _require(last and last == review["terminal"] and review["unsent"] is None)
             rc1_resolution.closing(db, selected, approval)

@@ -17,7 +17,7 @@ from test_rc1_admission import COMMON, reference
 from test_rc1_paper_inputs import broker, market
 
 
-def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, crash=0):
+def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, crash=0, collision=False):
     root, panel, digest = prepare(environment, monkeypatch, crash=crash)
     panel.classifications.update({stock.asset.asset_id: COMMON for stock in panel.stocks.values()})
     handover.publish(db, root, DAY, CASH, SIM, digest)
@@ -28,6 +28,8 @@ def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, cras
     assets = dict(base.assets)
     if aligned:
         positions = {leg["symbol"]: str(Decimal(leg["notional"])/100) for leg in target}
+        if collision:
+            del positions[sorted(positions)[1]]
     elif replacement:
         old = {s.asset.ticker: s.asset.asset_id for s in panel.stocks.values() if s.asset.ticker not in assets}
         assert len(old) == 20
@@ -42,7 +44,7 @@ def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, cras
     client, rows, opened = broker(monkeypatch, OPEN, assets, cash=cash, balances=positions)
     rows[f"/v2/account/activities?date={DAY}&page_size=100"] = []
     _, prices = market(monkeypatch, assets, opened)
-    reference(monkeypatch, assets, opened)
+    reference(monkeypatch, assets, opened, collision=collision)
     proof = rc1_migration.Inventory(
         mode="rehearsal", close=str(DAY), paper=client.account_id, shadow=SIM, bill=assets["BIL"],
         formation_sha256=digest, activity_sha256=sha256(postgres.canonical_json([])).hexdigest(),
