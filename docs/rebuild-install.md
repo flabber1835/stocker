@@ -39,6 +39,22 @@ keys, stops its own server and reports success only after shutdown. A failed
 installation must be investigated and retained separately. Never retry in
 the same directory or start an incomplete cluster.
 
+## Private PostgreSQL logs
+
+New RC1 clusters use the PostgreSQL collector. Each hour in UTC gets one
+private file under `data/log`. PostgreSQL reuses a slot on the next
+week's time-based rotation. Keep logs out of snapshots and the shared
+system journal. The original `postgres.log` remains the small startup
+diagnostic file before collector handoff. Existing clusters and their
+configuration stay untouched.
+
+The dashboard watch separately warns about a log file of 64 MiB or larger,
+or an unreadable log directory. Inspect the server locally before taking
+action. Check sizes and names only. Do not publish log contents or remove
+any files. The 168 slots bound filenames during continuous operation.
+Startup can append to an old slot, and bursts within one hour can exceed
+the threshold. This check does not enforce a byte quota or affect trading.
+
 ## Manual restart and verification
 
 ```bash
