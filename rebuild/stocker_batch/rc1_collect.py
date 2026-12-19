@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 import psycopg
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from . import figi_cache, postgres, rc1_actions, rc1_leaders, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints
 from . import v3_open, v3_posting
@@ -71,6 +71,9 @@ class Rolling(Contract):
         return self
 
 
+_ROLLING = TypeAdapter(Rolling)
+
+
 def initialize(db):
     db.execute("""
         CREATE TABLE IF NOT EXISTS stocker_rebuild.rc1_rehearsal (
@@ -117,17 +120,27 @@ def current_symbols(plan, opening):
 def latest(db):
     return db.execute("""
         SELECT session, initial, evidence, digest, payload FROM stocker_rebuild.rc1_panel
-    """).fetchone()
+    """, binary=True).fetchone()
+
+
+def _digest(day, initial, evidence, data):
+    digest = sha256(f"{day}|{initial}|{evidence}".encode())
+    digest.update(data)
+    return digest.digest()
 
 
 def verify_capture(row):
     day, initial, evidence, digest, data = row
-    if sha256(f"{day}|{initial}|{evidence}".encode() + data).digest() != bytes(digest):
+    if _digest(day, initial, evidence, data) != bytes(digest):
         raise _invalid()
 
 
 def restore(db, row):
     verify_capture(row)
+    return _decode(db, row)
+
+
+def _decode(db, row):
     day, initial, evidence, _, data = row
     # A retrospective formation cannot backdate a provider observation.
     catalog = None
@@ -142,8 +155,28 @@ def restore(db, row):
 
 
 def encode(day, initial, evidence, state):
-    data = gzip.compress(state.model_dump_json().encode(), compresslevel=1, mtime=0)
-    return sha256(f"{day}|{initial}|{evidence}".encode() + data).digest(), data
+    data = gzip.compress(_ROLLING.dump_json(state), compresslevel=1, mtime=0)
+    return _digest(day, initial, evidence, data), data
+
+
+class CurrentPanel:
+    """One verified row, decoded only for BIL in the same read-only snapshot."""
+
+    def __init__(self, db, session):
+        self._db = db
+        self._row = latest(db)
+        if not self._row or self._row[0] != session:
+            raise PlanningRefused("RC1_PANEL_NOT_CURRENT", "Check the requested exchange close")
+        verify_capture(self._row)
+
+    @property
+    def digest(self):
+        return self._row[3]
+
+    def bill(self, db, session, capture):
+        if db is not self._db or session != self._row[0] or capture != self.digest:
+            raise _invalid()
+        return _decode(db, self._row)[1].bill
 
 
 def read_intervals(path: Path | None):

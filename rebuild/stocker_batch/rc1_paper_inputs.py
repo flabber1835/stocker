@@ -5,7 +5,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import alpaca_data, paper_morning, paper_orders, rc1_integrity
+from . import alpaca_data, paper_morning, paper_orders
 from . import rc1_paper_check as check, rc1_supervised, rc1_targets, v3_broker, v3_cycle
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar
@@ -82,8 +82,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
     source = planning_dsn, previous, close, opening, client.account_id, shadow_account
     try:
         with check.publication(*source) as (db, original, _):
-            key, digest, owner, _ = original
-            rc1_integrity.verify_current(db, owner, publication=(key, close))
+            key, digest, _, _ = original
             plan = v3_cycle.approved(db, opening, key, digest)
         resize = plan["resize_snapshot"] is not None
         prior, cash, positions = _observe(client, opening, opened, resize)
