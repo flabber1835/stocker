@@ -9,6 +9,11 @@ the receipts or the reviewed statement digest and require quiet intervening
 calendar dates. Compare a restarted batch with its original starting
 inventory, then prove its executed prefix separately. The first supervised
 baseline remains explicit and has no earlier verified inventory to import.
+An ordinary first approval or dispatch cannot adopt a populated account.
+Matching an ongoing simulated book's symbols or cash is not proof of
+exclusive ownership. Require a verified predecessor for ordinary held
+positions. The separate supervised handover must establish its own
+evidence. Preserve lookup and verification of historical approvals.
 
 For each ordinary continuation, match the verified PAPER opening's
 reviewed close, source request and plan digest to the preceding exchange

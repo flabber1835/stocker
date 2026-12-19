@@ -108,7 +108,7 @@ def test_wrong_predecessor_blocks_before_paper_reads(rehearsal, monkeypatch, dam
     client.request.assert_not_called()
 
 
-def test_steady_exposure_uses_paper_positions_and_rechecks_the_account(rehearsal, monkeypatch):
+def test_steady_exposure_uses_paper_positions_and_rechecks_the_account(rehearsal, monkeypatch, disposable_databases):
     r = rehearsal
     opening = closing_calendar(r.day).next_session(r.day).date()
     assets = {t: UUID(sid) for sid, t in r.plan["action_tickers"].items()}
@@ -122,6 +122,28 @@ def test_steady_exposure_uses_paper_positions_and_rechecks_the_account(rehearsal
     assert actual.cash == Decimal("44.55") and actual.prior_equity == CASH and actual.quotes == {}
     assert actual.balances == dict.fromkeys(assets, Decimal("1.123456789"))
     assert inputs.check.review(r.dsn, r.day, actual, client, digest)["proposal"]["legs"] == []
+
+    # A matching, quiet simulation is not authority to take over a noncash account.
+    import psycopg
+    from stocker_batch import paper_coordination as coord, postgres, rc1_approval
+
+    with psycopg.connect(disposable_databases(), autocommit=True) as paper:
+        postgres.initialize(paper)
+        execution.initialize(paper)
+        coord.initialize(paper)
+        with pytest.raises(PaperReadBlocked, match="RC1_MIGRATION_REQUIRED"):
+            rc1_approval.approve(paper, client, r.dsn, r.day, actual, digest)
+        assert not paper.execute(f"SELECT FROM {coord.APPROVALS}").fetchall()
+        assert not paper.execute(f"SELECT FROM {execution.PAPER_ACCOUNT}").fetchall()
+        from stocker_batch import rc1_supervised
+        from test_rc1_approval import historical_baseline
+
+        with monkeypatch.context() as prior:
+            historical_baseline(prior, actual)
+            rc1_approval.approve(paper, client, r.dsn, r.day, actual, digest)
+        with pytest.raises(PaperReadBlocked, match="RC1_MIGRATION_REQUIRED"):
+            rc1_supervised.run(paper, client, "open", opening, digest, r.dsn)
+        assert not paper.execute(f"SELECT FROM {execution.PREFLIGHT}").fetchall()
 
     with monkeypatch.context() as changed:
         original = inputs.check.rc1_report._decision

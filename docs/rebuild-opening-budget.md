@@ -31,3 +31,14 @@ later latency, partial fills, database work or pagination. Continue to
 enforce the earlier local or broker deadline before each dispatch. If
 the hard request limit is reached after a claim, preserve the unresolved
 evidence. Never skip identity or account checks to fit the budget.
+
+## Supervised handover
+
+Use the same single-invocation budget, pacing and final permission
+check for the first supervised account migration. A complete replacement
+can involve twenty existing stocks, twenty new stocks and one Treasury
+fund. Check the remaining time and request allowance before dispatch.
+Do not nest budgets or share an allowance across sessions. Release the
+budget even after a failure. Keep supervised lookup explicit. Applying
+the budget and permission check does not opt a supervised operator into
+automatic acknowledgement polling.

@@ -221,8 +221,8 @@ def past_deadline(deadline: float) -> bool:
 class GuardedClient:
     """Delegate reads. Only the final submission helper may issue a write."""
 
-    def __init__(self, client, guard):
-        self.client, self.guard = client, guard
+    def __init__(self, client, guard, *, poll=True):
+        self.client, self.guard, self.poll = client, guard, poll
 
     def __getattr__(self, name):
         return getattr(self.client, name)
@@ -262,7 +262,7 @@ def _waiting(result):
 
 def confirm_acknowledged(client, deadline, result, reconcile):
     """Only wait within the invocation that recorded a broker acknowledgement."""
-    if not isinstance(client, GuardedClient):
+    if not isinstance(client, GuardedClient) or not client.poll:
         return result
     for delay in (1, 2, 4, 8):
         if not _waiting(result) or monotonic() + delay >= deadline:

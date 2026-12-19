@@ -7,7 +7,7 @@ import pytest
 from stocker_batch import execution, paper_coordination as coord, paper_open, rc1_approval, rc1_paper_check
 from stocker_batch import rc1_preview, rc1_reconcile, rc1_targets, v3_broker
 from stocker_batch.alpaca_paper import PaperReadBlocked
-from test_rc1_approval import CLOSE, OPEN, journal
+from test_rc1_approval import CLOSE, OPEN, historical_baseline, journal
 from test_rc1_handoff import Broker
 
 
@@ -25,6 +25,7 @@ def batch(monkeypatch, db, *, quiet=False):
     saved = rc1_preview._compile(proposal, bind_account=False).saved
     monkeypatch.setattr(rc1_paper_check, "_read", lambda *args: saved)
     monkeypatch.setattr(rc1_paper_check, "_observe", lambda *args: None)
+    historical_baseline(monkeypatch, account)
     approved = rc1_approval.approve(db, client, "planning", CLOSE, account, saved["request_id"])
     key = approved["approval_id"]
     return client, rc1_approval.load(db, client.account_id, OPEN, key), key
