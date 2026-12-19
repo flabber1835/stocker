@@ -185,6 +185,9 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
         legs, evidence["deferred_buys"] = rc1_reductions.sales(plan, account, identities)
     else:
         legs = _size(plan, account, identities=identities, carry=missing if require_panel else None)
+        if account.migration:
+            # Match dispatch's ticker-sorted exits without changing purchase priority.
+            legs.sort(key=lambda leg: (0, leg["symbol"]) if "shares" in leg else (1, ""))
     proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
                     exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs, **evidence)
     if require_panel:
