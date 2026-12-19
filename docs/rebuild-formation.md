@@ -196,7 +196,7 @@ On the next consecutive close use a fresh inventory and carry history
 only for identical verified listings. Require the usual independent
 opening review and action evidence. A new listing starts its own history.
 
-The first opening starts entirely in the reviewed cash. Retain the true
+The first simulator opening starts entirely in the reviewed cash. Retain the true
 previous controller decision for reporting. Size the initial allocation
 from scratch even when exposure is unchanged, using the same transition
 calculation as the simulator. No old positions, claims, modeled income
@@ -204,3 +204,7 @@ or fills enter the account. Recover by the original plan and order IDs.
 Subsequent sessions use ordinary allocation rules. The handover supplies
 a plan for simulation and comparison only. It grants no trading approval,
 contacts no broker and starts no timer.
+
+The separate execution-only [PAPER handover](rebuild-migration.md)
+can reconcile an existing account to that target. This does not populate
+the simulator from the account or change the ordinary first opening.

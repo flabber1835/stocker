@@ -1,0 +1,123 @@
+"""Private disposable journals. No order transport is available."""
+
+from decimal import Decimal
+import json
+
+import psycopg
+import pytest
+
+from deploy import rc1_paper_state
+from stocker_batch import execution, paper_coordination, paper_open, paper_orders, paper_sell, postgres
+from stocker_batch import rc1_alignment, rc1_approval, rc1_auto_open, rc1_budget, rc1_supervised
+from stocker_batch.alpaca_paper import PaperReadBlocked
+from stocker_batch.planning import closing_calendar, PlanningRefused
+from test_rc1_migration_preview import database, environment, warm, inputs, DAY, OPEN, SIM
+from test_rc1_paper_inputs import broker
+
+
+@pytest.mark.parametrize("aligned", [True, False])
+def test_exclusive_first_opening_under_real_lock_without_order_transport(
+        database, disposable_database, disposable_databases, environment, tmp_path, monkeypatch, aligned):
+    planning, journal = disposable_database, disposable_databases()
+    assert planning != journal
+    with psycopg.connect(journal, autocommit=True) as db:
+        postgres.initialize(db)
+        execution.initialize(db)
+        paper_coordination.initialize(db)
+    client, rows, prices, _, proof = warm(database, environment, monkeypatch, aligned=aligned)
+    monkeypatch.setattr(paper_orders, "client_from_environment", lambda: client)
+    tmp_path.chmod(0o700)
+    monkeypatch.setenv("STOCKER_RC1_DIRECTORY", str(tmp_path / "captures"))
+    release = tmp_path / "migration-release.json"
+
+    def locked(db, paper):
+        rehearsal, key = inputs.build(planning, DAY, paper, migration=proof)
+        with pytest.raises(PlanningRefused, match="rehearsal"):
+            rc1_approval.approve(db, paper, planning, DAY, rehearsal, key)
+        current, digest = inputs.build(planning, DAY, paper, migration=proof.model_copy(update={"mode": "handover"}))
+        assert key != digest
+
+        def approve():
+            return rc1_approval.approve(db, paper, planning, DAY, current, digest)
+
+        def opening():
+            return rc1_supervised.run(db, paper, "open", OPEN, digest, planning)
+
+        with pytest.raises(PaperReadBlocked, match="NOT_RELEASED"):
+            approve()
+        assert not db.execute(f"SELECT FROM {paper_coordination.APPROVALS}").fetchall()
+        release.write_text(json.dumps(dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_V1", preview_digest=digest)))
+        release.chmod(0o600)
+        approved = approve()
+        assert approved["status"] == "approved" and approve() == approved
+        selected = rc1_approval.load(db, client.account_id, OPEN, approved["approval_id"])
+        proposal = selected.saved["proposal"]
+        plan = inputs.v3_cycle.approved(database, OPEN, proposal["request_id"], proposal["plan_digest"])
+        assert rc1_alignment._prices(database, current, plan, proposal, SIM) == (current.quotes, "approval")
+        release.chmod(0o644)
+        with pytest.raises(PaperReadBlocked, match="NOT_RELEASED"):
+            opening()
+        release.chmod(0o600)
+        prices["bars"]["BIL"][0]["o"] = Decimal(101)
+        with pytest.raises(PaperReadBlocked, match="PRICES_CHANGED"):
+            opening()
+        prices["bars"]["BIL"][0]["o"] = Decimal(100)
+        if not aligned:
+            assert len(proposal["legs"]) == 22
+            with monkeypatch.context() as limit:
+                limit.setattr(rc1_budget, "LIMIT", 1)
+                with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+                    opening()
+
+            # Exercise the real first sale right through its last position read.
+            position = paper_sell.position_shares
+
+            def withdraw_during_read(*args):
+                shares = position(*args)
+                release.chmod(0o644)
+                return shares
+
+            with monkeypatch.context() as step:
+                step.setattr(paper_orders, "lookup_order", lambda *_: None)
+                step.setattr(paper_sell, "position_shares", withdraw_during_read)
+                outcome = opening()
+                assert outcome["status"] == "blocked" and outcome["reason"] == "RC1_MIGRATION_NOT_RELEASED"
+                assert not db.execute(f"SELECT FROM {execution.INTENTS}").fetchall()
+                assert not db.execute(f"SELECT FROM {paper_coordination.CLAIMS}").fetchall()
+            release.chmod(0o600)
+
+            def withdraw(connection, guarded, *args, **kwargs):
+                assert isinstance(guarded, paper_orders.GuardedClient) and not guarded.poll
+                release.unlink()
+                paper_orders.submit_order(guarded, kwargs["submission_deadline"], {})
+                pytest.fail("withdrawal must precede transport")
+
+            monkeypatch.setattr(paper_open, "execute_approved", withdraw)
+            with pytest.raises(PaperReadBlocked, match="NOT_RELEASED"):
+                opening()
+            assert paper.opening_budget is None
+            return
+        assert proposal["legs"] == []
+        assert opening()["status"] == "verified"
+        with pytest.raises(PaperReadBlocked, match="JOURNAL_IN_USE"):
+            opening()
+        release.unlink()
+        assert rc1_supervised.run(db, paper, "verify", OPEN, digest)["filled"] == 0
+        assert db.execute(f"SELECT result->>'status' FROM {execution.PREFLIGHT}").fetchall() == [("no_trade",)]
+        next_day = closing_calendar(OPEN).next_session(OPEN).date()
+        next_client, next_rows, _ = broker(monkeypatch, next_day, current.assets, cash=str(current.cash),
+                                          balances={s: str(q) for s, q in current.balances.items()})
+        next_rows[f"/v2/account/activities?date={OPEN}&page_size=100"] = []
+        policy = rc1_auto_open.Mandate(paper.account_id, SIM, proof.bill, next_day, next_day)
+        previous = rc1_auto_open._previous(db, next_client, planning, policy, next_day, OPEN)
+        assert previous.cash == current.cash and len(previous.positions) == 20
+        next_rows["/v2/positions"].pop()
+        with pytest.raises(PaperReadBlocked):
+            rc1_auto_open._previous(db, next_client, planning, policy, next_day, OPEN)
+
+    paper_orders.run_paper_session(journal, locked, supervised=True)
+    assert all(not c.kwargs and len(c.args) == 1 for c in client.request.call_args_list)
+    with psycopg.connect(journal) as db:
+        assert not db.execute(f"SELECT FROM {execution.INTENTS}").fetchall()
+        assert not db.execute(f"SELECT FROM {paper_coordination.CLAIMS}").fetchall()
+        rc1_paper_state.verify(db, client.account_id, database)

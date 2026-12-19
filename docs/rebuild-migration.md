@@ -26,7 +26,31 @@ and round buy amounts down to cents. An exit contributes to marked
 equity. Only actually posted money can fund an order. Retain existing
 issuer checks, sale ordering, purchase caps and reconciliation.
 
-This calculation has no broker, approval or scheduling authority. The
-ordinary cash-only formation and ordinary simulator checks remain in
-force. Separate account evidence and operating checks are required before
-using it in a PAPER preview.
+## Separate supervised opening
+
+Keep the [reviewed inventory](rebuild-migration-inventory.md) and a
+[no-order preview](rebuild-migration-preview.md) separate from permission
+to submit. An ordinary cash start retains its existing requirements.
+For a real change of owner, stop legacy submission and verify its
+restart paths are disabled first. Resolve every open order and uncertain
+legacy outcome. Bind the independently verified PAPER identity only
+to the exclusive new owner. Preserve the former journal for reference.
+
+After separate approval, prepare a new observed preview in `handover`
+mode with the current session's data and the final statement. Recheck
+the entire comparison before recording the separate private release.
+Use the existing [supervised approval and opening](rebuild-paper-check.md)
+in the permitted opening window. Review the new digest for both steps.
+Only a new journal or an exact unfinished attempt at this first opening
+is eligible. Repeat the prior activity and price checks under the lock.
+Recheck the release before dispatch and at each submission. Apply the
+[opening budget](rebuild-opening-budget.md) to the supervised opening.
+
+Preserve the original command identity across a restart. An unresolved
+order requires lookup. Never reissue it from a fresh handover. Recheck
+the completed prefix and require a receipt even for a quiet opening.
+An interrupted migration with unresolved work cannot start automation.
+Remove the release after verification. Ordinary reconciliation,
+backup verification and [separate authorization](rebuild-automatic-paper.md)
+govern subsequent days. A release file is never a substitute for
+physically disabling legacy submission.
