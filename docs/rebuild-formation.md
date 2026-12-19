@@ -189,6 +189,33 @@ identities again. Use `--resume --evidence PATH` to replay and
 substitute any of the original inputs. Verify both receipts before and
 after calculation. No new start can use an evidence directory.
 
+## Fresh cash-buyer evidence
+
+For a new 426-session capture, include an optional `buyer-close-v1`
+receipt under the same seal. Preserve old acquisitions with no receipt.
+Use the original action capture and the dated asset lookup in the
+current acquisition. Store the lookup time and bind the lookup, action
+fingerprint, asset, previous session and event session. Reconstruct the
+proof offline before use. Bind each attempt to the hash of the original
+listing response and require retrieval at or after that response. Keep a
+negative or conflicting answer as an attempt. Use one response per buyer
+CUSIP, bound to every eligible event and a single asset in this capture.
+Never override a conflicting response with an offline study lookup.
+A supplement, reviewed historical study or
+daily adapter cannot populate this receipt for an existing capture.
+
+Consider only a single cash acquisition by a continuing security.
+Check explicit distinct identities, positive cash terms, eligibility,
+the full participant index, both sessions and any intervening date for
+overlaps, including unnamed or partially named buyers. Refuse aliases,
+other relevant actions and undated removals. An unprovable candidate
+receives no mark. An unavailable lookup or disputed receipt cannot grant
+authority. Before using a mark require the unchanged prior leader price,
+valid traded closes and consistent prices on both bases. Never use the
+mark for a holding or queued purchase. Use the actual close once for
+yesterday's basket while retaining the break for today's ranking.
+No settlement or account movement follows from this proof.
+
 ## Hand the verified book to the offline opening journal
 
 Keep cold acquisition and verification independent of account execution.

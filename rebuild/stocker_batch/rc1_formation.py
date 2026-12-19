@@ -8,7 +8,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_prices, rc1_reference
-from . import rc1_signals, v3_feed, v3_warmup, wealth_v3
+from . import rc1_cash_continuity, rc1_signals, v3_feed, v3_warmup, wealth_v3
 from . import rc1_formation_inputs as inputs, rc1_formation_dividends as dividends
 from . import rc1_formation_leaders as leaders
 from .figi import Decision, Identity
@@ -108,6 +108,11 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None, scope
     result = Panel(days, {k: float(v) for k, v in benchmarks["SPY"].items()}, stocks, boundaries,
                    events, foreign, special, bill=benchmarks["BIL"][day], grouped=grouped)
     result.continuing.update(leaders.capture(where, result, actions.groups, provider, binding))
+    if evidence is None:
+        buyers = rc1_cash_continuity.capture(root, result, actions.groups, source, client)
+        if buyers.keys() & result.continuing.keys():
+            raise inputs.invalid()
+        result.continuing.update(buyers)
     result.classifications.update(classifications)
     return result
 
