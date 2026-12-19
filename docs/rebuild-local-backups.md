@@ -277,6 +277,29 @@ including an interpreter or import failure, must flag an error. A healthy
 close skips the extra work. Investigate a
 failed backup independently even if the book is current.
 
+### Daily backup follow-up
+
+An optional weekday timer at 19:25 and 09:50 New York time checks the
+latest due backup separately from collection. The evening check allows
+time for the regular job. The morning check follows the protected opening.
+These checks never launch collection, replay or execution. They request
+the same backup service if a successful completion is missing. A request
+while that service is running coalesces with the running job.
+
+The scheduled backup invalidates its previous success marker before work.
+After a fully current verified result it atomically records the digest in
+the private state directory. A follow-up can skip only for that date's
+published generation and matching release, account, digest and receipt.
+This marker is a scheduling hint. Never use it as a trusted restore digest,
+as proof of present integrity or as trading authority. Keep old failure
+alerts visible. A missing, interrupted or deferred attempt is eligible for
+another check. Neither check changes the ordinary 17:05 backup.
+An unwritable marker raises a separate warning and must never block a
+backup or discard its verified result.
+Record a current, verified backup before reporting any independent scratch
+warning. Keep that warning visible for inspection. A leftover directory
+alone does not require another backup.
+
 The regular timers use persistent weekday wakes. On a late wake the backup and replay choose the latest completed eligible session, even on a holiday. Never label a missed observation as captured. The same-day collector skips non-sessions. Existing local alerts apply. The database must be running for commands against the current state. To check the installation, set `release`, `revision`, `state` and `pin` from the staged unit for that state. The pin binds the local database and shadow settings. Run these commands as the private Linux owner.
 
 ```sh

@@ -92,15 +92,27 @@ def command(args, clock):
         with rc1_backup._exclusive(args.state) as folder:
             return staged_work.review(folder, args.basename, args.remove_confirmed)
     session = due(clock)
+    if action == "backup-due":
+        from deploy import backup_status
+
+        ok = backup_status.current(args.state, args.revision, env["STOCKER_RC1_SHADOW_ACCOUNT"], session)
+        return dict(status="idle" if ok else "pending", session=str(session))
     if action == "pending":
         return dict(status="pending" if pending(env, session, clock) else "idle", session=str(session))
     if action == "backup":
         if getattr(args, "scheduled", False) and _opening_reserved(args, env, clock):
             return dict(status="deferred", reason="RC1_OPENING_RESERVED", session=str(session))
+        from deploy import backup_status
+
+        scheduled = getattr(args, "scheduled", False)
+        marker_ok = not scheduled or backup_status.record(args.state)
         report = rc1_backup.backup(pg, args.state, args.revision, session)
         if report["status"] == "verified" and (
                 not report["captured"] or report["published"] != str(session) or report.get("missing_receipts")):
             report.update(status="attention", reason="RC1_DAILY_INCOMPLETE", backup_verified=True)
+        if scheduled and report["status"] == "verified":
+            if not backup_status.record(args.state, report["sha256"]) or not marker_ok:
+                report.update(status="attention", reason="RC1_BACKUP_MARKER_FAILED", backup_verified=True)
         scratch = rc1_scratch.warning(args.state)
         if scratch:
             report.update(scratch)
@@ -153,7 +165,7 @@ def _scheduled(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     tasks = parser.add_subparsers(dest="command", required=True)
-    for name in ("assess", "replay", "backup", "verify", "restore", "drill", "pending", "review-stage"):
+    for name in ("assess", "replay", "backup", "verify", "restore", "drill", "pending", "backup-due", "review-stage"):
         task = tasks.add_parser(name, allow_abbrev=name != "review-stage")
         task.add_argument("revision", help="installed release commit")
         if name in {"backup", "replay"}:
@@ -180,7 +192,7 @@ def main(argv=None):
         low = (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
                or isinstance(error, psycopg.errors.DiskFull))
         report = dict(status="blocked", reason="RC1_LOCAL_LOW_SPACE" if low else "RC1_LOCAL_RECOVERY_FAILED")
-    if args.command == "pending":
+    if args.command in ("pending", "backup-due"):
         # Only the explicit idle code may be translated to a skipped ExecCondition.
         code = {"pending": 0, "idle": 42}.get(report["status"], 255)
         print(json.dumps(report, sort_keys=True), file=sys.stderr if code == 255 else sys.stdout)

@@ -94,7 +94,8 @@ def test_separate_staging_private_journal_and_revocation(tmp_path, monkeypatch, 
     watch = tmp_path / "monitor"
     monkeypatch.setattr(host, "RELEASE", release)
     assert host.main(["stage-watch", SHA, str(state), str(watch)]) == 0
-    assert len(list(units.iterdir())) == 16 and len(list(staged.iterdir())) == len(list(watch.iterdir())) == 2
+    assert len(list(units.iterdir())) == 18 and len(list(staged.iterdir())) == len(list(watch.iterdir())) == 2
+    assert {p.suffix for p in units.glob("stocker-rc1-backup-check.*")} == {".service", ".timer"}
     timer, service = staged / "stocker-rc1-opening.timer", staged / "stocker-rc1-opening.service"
     assert "Persistent=false" in timer.read_text() and "09:32:00 America/New_York" in timer.read_text()
     assert "Restart=no" in service.read_text() and "OnFailure=stocker-rc1-alert.service" in service.read_text()
