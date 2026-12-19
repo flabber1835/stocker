@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from stocker_batch import execution, paper_buy, paper_coordination, paper_sell, rc1_budget
+from stocker_batch import execution, paper_buy, paper_coordination, paper_orders, paper_sell, rc1_budget
 from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
 from test_rc1_approval import journal
 from test_rc1_auto_open import continuation
@@ -52,6 +52,41 @@ def test_twenty_sales_and_one_buy_use_observed_time(monkeypatch):
     clock.return_value = 321
     with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
         budget.check(plan, 780)
+
+
+def test_handover_budget_covers_full_replacement_and_is_never_nested(monkeypatch):
+    client = SimpleNamespace(opening_budget=None)
+    plan = SimpleNamespace(exits=range(21), buys=range(20))
+    monkeypatch.setattr(rc1_budget, "monotonic", lambda: 0)
+    with pytest.raises(PaperReadBlocked, match="AUTOMATION_HELD"):
+        with rc1_budget.limited(paper_orders.GuardedClient(client, lambda: None)):
+            pytest.fail("a wrapper cannot meter the underlying transport")
+    with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+        with rc1_budget.limited(client):
+            first = client.opening_budget
+            with pytest.raises(PaperReadBlocked, match="AUTOMATION_HELD"):
+                with rc1_budget.limited(client):
+                    pytest.fail("nested request allowance")
+            assert client.opening_budget is first
+            first.calls = rc1_budget.LIMIT - (21*8 + 20*7 + 6)
+            first.check(plan, 780)
+            first.charge()
+            first.check(plan, 780)
+    assert client.opening_budget is None
+
+
+def test_supervised_guard_does_not_poll_or_submit_on_withdrawal(monkeypatch):
+    client = SimpleNamespace(request=Mock(side_effect=AssertionError("no transport")))
+    guard = Mock(side_effect=PaperReadBlocked("withdrawn"))
+    guarded = paper_orders.GuardedClient(client, guard, poll=False)
+    result = dict(status="unknown", broker_order_id="one", broker_status="new", reason="RECONCILIATION_REQUIRED")
+    monkeypatch.setattr(paper_orders, "sleep", lambda _: pytest.fail("supervised lookup must be explicit"))
+    assert paper_orders.confirm_acknowledged(guarded, float("inf"), result, None) is result
+    guard.assert_not_called()
+    with pytest.raises(PaperReadBlocked, match="withdrawn"):
+        paper_orders.submit_order(guarded, float("inf"), {})
+    guard.assert_called_once()
+    client.request.assert_not_called()
 
 
 def test_pace_reads_and_count_failed_requests_without_retry(monkeypatch):

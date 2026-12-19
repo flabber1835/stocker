@@ -1,11 +1,25 @@
-"""Per-invocation limits for the automatic PAPER worker."""
+"""Per-invocation limits for guarded PAPER openings."""
 
+from contextlib import contextmanager
 from time import monotonic, sleep
 
 from .alpaca_paper import PaperReadBlocked
 
 LIMIT = 512
 READ_INTERVAL = 0.5
+
+
+@contextmanager
+def limited(client):
+    from .paper_orders import GuardedClient
+
+    if isinstance(client, GuardedClient) or vars(client).get("opening_budget") is not None:
+        raise PaperReadBlocked("RC1_AUTOMATION_HELD")
+    client.opening_budget = OpeningBudget()
+    try:
+        yield
+    finally:
+        client.opening_budget = None
 
 
 class OpeningBudget:
