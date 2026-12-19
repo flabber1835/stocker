@@ -1,0 +1,9 @@
+[Unit]
+Description=Optional RC1 issuer filing maintenance
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB @RELEASE@/rebuild/deploy/shadow_host.py issuer-extra @SHA@ @STATE@ @PIN@
+TimeoutStartSec=30s
+UMask=0077
+Restart=no

@@ -129,7 +129,15 @@ def queue(directory: Path):
                 future=future, partial=snapshot.partial, capacity_risk=_capacity_risk(now, deadlines))
 
 
-def maintain(directory: Path, email: str, *, initialize=False) -> str:
+def _evening_needed(snapshot, reviews, now):
+    saved = {item.review.cik: item for item in snapshot.filings}
+    return snapshot.partial and any(
+        review.reviewed <= now < review.reviewed + reference.MAX_AGE
+        and (review.cik not in saved or saved[review.cik].review != review or not saved[review.cik].current(now))
+        for review in reviews)
+
+
+def maintain(directory: Path, email: str, *, initialize=False, evening=False) -> str:
     """Bootstrap explicitly. A scheduled refresh cannot start over after a lost or damaged file."""
     import fcntl
 
@@ -141,18 +149,27 @@ def maintain(directory: Path, email: str, *, initialize=False) -> str:
         _require(os.path.samestat(directory.lstat(), os.fstat(folder)))
         now = reference._now()
         local = now.astimezone(MARKET)
+        if evening:
+            _require(not initialize)
+            if local.hour not in (18, 20, 22) or not 25 <= local.minute < 30:
+                return "idle"
         _require(local.hour != 9)
         prior = None
+        reviews = None
         if initialize:
             _require(not os.path.lexists(path))
         else:
             prior, attempted = _load(path, now)
+            if evening:
+                reviews = _reviews(directory)
+                if not _evening_needed(prior, reviews, now):
+                    return "idle"
             if not prior.partial and prior.observed.astimezone(MARKET).date() == local.date():
                 return "current"
             if now - attempted < timedelta(hours=1):
                 return "partial" if prior.partial else "deferred"
             _publish(path, folder, prior, now)
-        current = reference.refresh(email, prior, reviews=_reviews(directory))
+        current = reference.refresh(email, prior, reviews=reviews if reviews is not None else _reviews(directory))
         _require(current.observed >= now)
         _publish(path, folder, current, current.observed, initialize=initialize)
         return "partial" if current.partial else "refreshed"
