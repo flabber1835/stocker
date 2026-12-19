@@ -13,7 +13,7 @@ from stocker_batch import execution, rc1_daily as daily, rc1_repair as repair
 from stocker_batch.planning import PlanningRefused
 from test_figi_cache import journal as journal
 from test_rc1_daily import DAY, START, job, prices, provided as provided
-from test_rc1_restart import counts, recover, sealed as sealed
+from test_rc1_restart import counts, recover, sealed as sealed, sealed_history
 
 
 LATER = START + timedelta(days=1)
@@ -81,6 +81,37 @@ def test_ordered_replay_after_interrupted_receipts_resumes_in_bounded_passes(sea
     assert run(r, monkeypatch)["recovered"] == []
     assert recover(r, True)["replayed"] == 4 and counts(r) == (5, 4, 20)
     assert recover(r, True)["replayed"] == 0
+
+
+@pytest.mark.parametrize("budget", [1, 5])
+def test_persistent_older_failures_do_not_starve_the_next_gap(disposable_database, tmp_path, monkeypatch, budget):
+    monkeypatch.setattr(repair, "MAX_OLDER", budget)
+    with sealed_history(disposable_database, tmp_path, monkeypatch, sessions=budget + 2) as r:
+        blocked, ready = r.days[:budget], r.days[budget]
+        for day in [*blocked, ready]:
+            daily.receipt_path(r.root, day).unlink()
+        attempts = []
+        original = daily.recover_day
+
+        def delayed(db, root, day, *args, **kw):
+            attempts.append(day)
+            if day in blocked:
+                raise PlanningRefused("RC1_PRICE_BASIS_CONFLICT", "Check historical split basis")
+            return original(db, root, day, *args, **kw)
+
+        monkeypatch.setattr(daily, "recover_day", delayed)
+        first = run(r, monkeypatch)
+        assert attempts == blocked and first["reason"] == "RC1_PRICE_BASIS_CONFLICT"
+        attempts.clear()
+        second = run(r, monkeypatch)
+        assert attempts == [ready, *blocked[:-1]]
+        assert second["recovered"] == [str(ready)] and second["session"] == str(blocked[0])
+        assert second["status"] == "blocked" and recover(r, True)["replayed"] == 0
+        assert counts(r) == (1, 0, 0)
+        assert repair.CURSOR not in rc1_files.captures(r.root, sealed=False)
+        monkeypatch.setattr(daily, "recover_day", original)
+        assert run(r, monkeypatch)["recovered"] == list(map(str, blocked))
+        assert run(r, monkeypatch)["status"] == "complete"
 
 
 def test_today_survives_older_hole_and_account_conflict_is_read_only(sealed, monkeypatch):

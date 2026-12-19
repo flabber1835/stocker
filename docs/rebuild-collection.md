@@ -92,6 +92,15 @@ A later run can continue. Missing historical listings never prevent today's
 collection. Never request today's asset list or a new OpenFIGI decision as
 a substitute for a missing past observation.
 
+When more than five older receipts are missing, continue after the last
+older attempt on the next pass and wrap around in date order. Record that
+date just before attempting recovery so an interrupted request also yields
+its place. A private ten-byte `.repair-cursor` in the capture directory
+only affects scheduling. It is omitted from backups. Without a usable
+date start at the oldest gap. Always try today's collection first, check
+existing receipts and report the earliest unresolved date, including an
+attempt deferred by the limit. Replay still requires consecutive evidence.
+
 A past day needs its own original, complete dated inventory. Recover from
 the saved market batches first. Only when the opening has never been staged
 may missing batches be requested from Alpaca for the original interval.

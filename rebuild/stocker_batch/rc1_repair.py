@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from uuid import UUID
 
@@ -16,6 +17,42 @@ from .planning import PlanningRefused
 
 
 MAX_OLDER = 5
+CURSOR = ".repair-cursor"
+
+
+def _cursor(root, day=None):
+    """One advisory date under the rehearsal lock, never evidence for replay."""
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_RDONLY if day is None else os.O_WRONLY | os.O_CREAT)
+    try:
+        fd = os.open(root / CURSOR, flags, 0o600)
+    except FileNotFoundError:
+        if day is None:
+            return None
+        raise
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode != stat.S_IFREG | 0o600 or info.st_nlink != 1:
+            raise ValueError("Invalid collection cursor")
+        if day is None:
+            return os.read(fd, 11)
+        if os.write(fd, str(day).encode()) != 10:
+            raise OSError("Incomplete collection cursor")
+        os.ftruncate(fd, 10)
+    finally:
+        os.close(fd)
+
+
+def _order(root, older, today, due):
+    if today == due:
+        yield today, False
+    # This count only selects the traversal order. Recheck each path before use.
+    rotate = sum(not os.path.lexists(root / "daily" / f"{day}.json") for day in older) > MAX_OLDER
+    if rotate:
+        cursor = _cursor(root)
+        offset = next((i + 1 for i, d in enumerate(older) if str(d).encode() == cursor), 0)
+        older = older[offset:] + older[:offset]
+    for day in older:
+        yield day, rotate
 
 
 def _reason(error):
@@ -45,7 +82,7 @@ def repair(env, *, clock=rc1_schedule._clock):
             dates = ([today] if today == due else []) + older
             attempts = 0
             retained = None
-            for day in dates:
+            for day, rotate in _order(root, older, today, due):
                 now = clock()
                 if now < start or now.astimezone(MARKET_ZONE).date() != today:
                     raise PlanningRefused("RC1_CLOCK_INVALID", "Restart collection on the correct date")
@@ -65,6 +102,8 @@ def repair(env, *, clock=rc1_schedule._clock):
                         attempts += 1
                     if retained is None and os.path.lexists(root.parent / "backups"):
                         retained = rc1_schedule.retained_receipts(root, account, last, due, dates)
+                    if rotate:
+                        _cursor(root, day)
                     if retained and day in retained:
                         rc1_daily.restore_receipt(db, root, day, retained[day], pin, now)
                     elif day == today:
@@ -82,7 +121,7 @@ def repair(env, *, clock=rc1_schedule._clock):
                     reason = _reason(error)
                     if result["session"] is None or str(day) < result["session"]:
                         result.update(session=str(day), reason=reason)
-                    if attempts >= MAX_OLDER or reason in {"RC1_REPAIR_BACKUP_INVALID", "RC1_REPAIR_BACKUP_BUSY"}:
+                    if reason in {"RC1_REPAIR_BACKUP_INVALID", "RC1_REPAIR_BACKUP_BUSY"}:
                         break
         if not result["reason"]:
             result["status"] = "complete"
