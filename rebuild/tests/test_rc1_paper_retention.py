@@ -47,7 +47,7 @@ def test_lookup_progress_and_automatic_reverification(capture, journal, monkeypa
     assert rc1_supervised.run(journal, client, "recover", OPEN, digest)["status"] == "unknown"
     working = capture()
     rc1_retention.verify_history(*unknown, *working)
-    for fault in (dict(cash_before="999"), dict(broker_order_id=str(uuid4())),
+    for fault in (dict(cash_before="999"), dict(broker_order_id=str(uuid4())), dict(filled_shares="1000000"),
                   dict(filled_shares="0.5"), dict(fill_price="99"),
                   dict(filled_shares="2", fill_price="49"), dict(filled_shares="2", fill_price="50")):
         with journal.transaction(force_rollback=True):

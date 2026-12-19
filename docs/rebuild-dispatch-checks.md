@@ -27,7 +27,11 @@ Reconstruct the balance before each exact purchase in approved order
 when resuming, verifying an opening or checking a backup. Require each
 saved `cash_before` to equal that balance, including for an incomplete
 prefix. Start the conservative spending limit at the approved balance
-after confirmed sales. Debit the larger of the notional and unrounded
+after confirmed sales. For each attempted fixed purchase, require the
+posted cash to cover that order and all following approved purchases,
+even if the following purchases were never attempted. Compare only the
+current order to the conservative limit, as at dispatch.
+Debit the larger of the notional and unrounded
 gross purchase cost. For example, a $100 purchase filled at $100.004
 against $200 leaves $100 posted but only $99.996 available to spend.
 A mismatched receipt cannot supply the extra fraction of a cent. Keep

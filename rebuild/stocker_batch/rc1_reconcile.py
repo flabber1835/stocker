@@ -11,9 +11,9 @@ from pydantic import TypeAdapter
 
 from . import execution, paper_coordination, postgres, rc1_funding, rc1_preview, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
-from .paper_buy import filled_buy_matches, realized_buy_cost
+from .paper_buy import buy_cost_matches, realized_buy_cost
 from .paper_orders import FillDecimal, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
-from .paper_sell import exit_order_id, planned_order_key
+from .paper_sell import exit_order_id, planned_order_key, sale_fill_matches
 from .planning import decimal_text
 from .rc1_targets import Account
 
@@ -23,6 +23,12 @@ _FILL = TypeAdapter(FillDecimal)
 def _require(ok):
     if not ok:
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY")
+
+
+def distinct_orders(receipts):
+    """A pending intent without an acknowledgement has no broker ID yet."""
+    ids = [UUID(row["broker_order_id"]) for row in receipts if "broker_order_id" in row]
+    return len(set(ids)) == len(ids)
 
 
 def _activity(snapshot, seen):
@@ -68,7 +74,7 @@ def apply_receipt(leg, receipt, holdings):
                  and opening - requested == Decimal(leg["retain"]) >= 0
                  and receipt.get("retained_shares", "0") == leg["retain"]
                  and opening - units == Decimal(receipt["remaining_shares"])
-                 and (units == requested if complete else units < requested))
+                 and sale_fill_matches(requested, units, "filled" if complete else receipt["broker_status"]))
         if opening == units:
             del holdings[symbol]
         else:
@@ -79,12 +85,9 @@ def apply_receipt(leg, receipt, holdings):
         _require(cash.is_finite() and cash >= notional and decimal_text(cash) == receipt["cash_before"]
                  and Decimal(receipt["notional"]) == notional and "shares" not in receipt
                  and receipt["starting_shares"] == leg["starting_shares"])
-        if complete:
-            _require(filled_buy_matches(notional, units, price))
-            if "approved_notional" in leg:
-                _require(realized_buy_cost(units, price) == notional)
-        else:
-            _require(realized_buy_cost(units, price) < notional)
+        _require(buy_cost_matches(notional, realized_buy_cost(units, price),
+                                  "filled" if complete else receipt["broker_status"],
+                                  funded="approved_notional" in leg))
         if units:
             holdings[symbol] = opening + units
     return round(units * price, 2) * (1 if sell else -1)
@@ -206,7 +209,7 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
                      and fill_matches_session(receipt["filled_at"], str(day))))
                  and UUID(receipt["broker_order_id"]).int)
         results[symbol] = receipt
-    _require(len({row["broker_order_id"] for row in results.values()}) == len(results))
+    _require(distinct_orders(results.values()))
     return legs, results
 
 

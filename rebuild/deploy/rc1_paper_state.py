@@ -6,10 +6,11 @@ from uuid import UUID
 
 from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_funding, rc1_resolution
 from stocker_batch.alpaca_paper import PaperReadBlocked
-from stocker_batch.paper_buy import filled_buy_matches, realized_buy_cost
+from stocker_batch.paper_buy import buy_cost_matches, realized_buy_cost
 from stocker_batch.paper_orders import TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
-from stocker_batch.paper_sell import exit_order_id, planned_order_key
+from stocker_batch.paper_sell import exit_order_id, planned_order_key, sale_fill_matches
 from stocker_batch.planning import decimal_text
+from stocker_batch.rc1_reconcile import distinct_orders
 from stocker_batch.rc1_targets import Account
 
 
@@ -39,6 +40,11 @@ def _outcome(receipt, leg, day, owner):
     if filled:
         units, price = Decimal(receipt["filled_shares"]), Decimal(receipt["fill_price"])
         _require(units.is_finite() and units > 0 and price.is_finite() and price > 0)
+        if "shares" in leg:
+            _require(sale_fill_matches(Decimal(leg["shares"]), units, broker))
+        else:
+            _require(buy_cost_matches(Decimal(leg["notional"]), realized_buy_cost(units, price), broker,
+                                      funded="approved_notional" in leg))
     if status == "unknown":
         return
     if status != "reconciled":
@@ -48,16 +54,10 @@ def _outcome(receipt, leg, day, owner):
             sold = units if filled else Decimal(0)
             _require(sold < Decimal(leg["shares"])
                      and Decimal(receipt["remaining_shares"]) == Decimal(leg["starting_shares"]) - sold)
-        elif filled:
-            _require(realized_buy_cost(units, price) < Decimal(leg["notional"]))
         return
     _require(filled and broker == "filled" and fill_matches_session(receipt["filled_at"], str(day)))
     if "shares" in leg:
         _require(units == Decimal(leg["shares"]) and receipt["remaining_shares"] == leg["retain"])
-    else:
-        _require(filled_buy_matches(Decimal(leg["notional"]), units, price))
-        if "approved_notional" in leg:
-            _require(realized_buy_cost(units, price) == Decimal(leg["notional"]))
 
 
 def _opening(db, account, selected, approval, verified, review):
@@ -73,6 +73,7 @@ def _opening(db, account, selected, approval, verified, review):
         SELECT client_order_id, security_id, kind, shares, notional, result
         FROM {execution.INTENTS} WHERE plan_request_id=%s
     """, (key,))}
+    _require(distinct_orders(row[-1] for row in intents.values()))
     legs = rc1_funding.funded_legs(selected, legs, {row[0]: row[-1] for row in intents.values()})
     claims = dict(db.execute(f"SELECT client_order_id, owner FROM {coord.CLAIMS} WHERE approval_id=%s", (approval,)))
     sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
