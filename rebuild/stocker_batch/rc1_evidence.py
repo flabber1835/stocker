@@ -19,6 +19,10 @@ def invalid():
     return PlanningRefused("RC1_EVIDENCE_INVALID", "Review dated listing evidence")
 
 
+class ContractConflict(PlanningRefused):
+    """Two pages disagree on the coverage of a contract ID."""
+
+
 def monthly_expiry(calendar, cutoff: date) -> date:
     month = cutoff.replace(day=1)
     while True:
@@ -42,10 +46,11 @@ def contract_ids(rows, expiry, assets, *, previous=None, known=None):
     admitted, conflict, seen = set(), set(), set()
     if known is None:
         known = {str(a.asset_id): symbol for symbol, a in assets.items()}
-    for row in rows:
-        if not isinstance(row, dict):
-            raise invalid()
-        key = parse_nonzero_uuid(row.get("id"))
+    # A malformed sibling must not conceal a duplicate on an earlier page.
+    keyed = [(row, parse_nonzero_uuid(row.get("id")) if isinstance(row, dict) else None) for row in rows]
+    if previous and any(key in previous for _, key in keyed):
+        raise ContractConflict("RC1_EVIDENCE_INVALID", "Duplicate option contract across pages")
+    for row, key in keyed:
         if (not key or key in seen or row.get("expiration_date") != str(expiry)
                 or row.get("type") != "call" or row.get("status") != "inactive"):
             raise invalid()
@@ -80,8 +85,6 @@ def contract_ids(rows, expiry, assets, *, previous=None, known=None):
             raise invalid()
         admitted.add(symbol)
     if previous is not None:
-        if not previous.isdisjoint(seen):
-            raise invalid()
         previous.update(seen)
     return admitted - conflict, conflict
 

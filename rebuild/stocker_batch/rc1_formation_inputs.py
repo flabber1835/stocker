@@ -10,11 +10,14 @@ import os
 from pathlib import Path
 import time
 
+from pydantic import TypeAdapter, ValidationError
+
 from . import alpaca_data as api, alpaca_paper as paper, figi, postgres
 from . import rc1_actions, rc1_evidence as ev, rc1_prices, rc1_reference
 from .paper_price_refresh import publish_bytes
-from .planning import PlanningRefused, closing_calendar
-from .ranking import MINIMUM_LEADERS
+from .planning import PlanningRefused, Positive, closing_calendar
+from .ranking import MINIMUM_LEADERS, Finite
+from .rc1_signals import Price
 
 SESSIONS = 426
 FORMATION = 126
@@ -214,6 +217,28 @@ def evidence(root, days, close, universe, actions, source, client):
     return verified
 
 
+_DECIMAL_PRICE = TypeAdapter(Positive)
+_SIGNAL_PRICE = TypeAdapter(Price)
+_VOLUME = TypeAdapter(Finite)
+
+
+def _check_bar(symbol, bar, adjustment, last):
+    close = api.positive_bar_value(bar, "c", "close", symbol)
+    try:
+        if adjustment == "raw":
+            if symbol != rc1_prices.BILL or last:
+                _DECIMAL_PRICE.validate_python(str(close))
+            if symbol != rc1_prices.BILL:
+                _VOLUME.validate_python(rc1_prices.volume_of(bar))
+        else:
+            _SIGNAL_PRICE.validate_python(float(close))
+        if last and symbol != rc1_prices.BILL and adjustment in {"raw", "split"}:
+            opening = api.positive_bar_value(bar, "o", "opening price", symbol)
+            _DECIMAL_PRICE.validate_python(str(opening))
+    except ValidationError:
+        raise invalid() from None
+
+
 class Bars(api.MarketData):
     """Use the canonical literal-symbol SIP parser, including in network-free replay."""
 
@@ -223,12 +248,7 @@ class Bars(api.MarketData):
     def _bar_page(self, params, validate):
         def parse(rows):
             for (symbol, day), bar in rows.items():
-                api.positive_bar_value(bar, "c", "close", symbol)
-                if symbol != rc1_prices.BILL and params["adjustment"] in {"raw", "split"}:
-                    if params["adjustment"] == "raw":
-                        rc1_prices.volume_of(bar)
-                    if day == self.reader.day:
-                        api.positive_bar_value(bar, "o", "opening price", symbol)
+                _check_bar(symbol, bar, params["adjustment"], day == self.reader.day)
             return rows
 
         return self.reader.read(api.DATA_ORIGIN, "/v2/stocks/bars", params, validate=validate, parse=parse)

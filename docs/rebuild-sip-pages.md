@@ -32,6 +32,13 @@ proof or sealed acquisition never permits a replacement download. Offline
 verification can use only an already recorded correction. Do not repair
 valid price gaps, conflicting pages or sealed inputs.
 
+Check option IDs against earlier pages before considering any malformed row
+on the same page for correction. Validate raw equity closes, the final bill
+mark and final raw and split equity opens with the decimal price contract.
+Check that volume stays finite and that split and total-return closes stay
+finite and positive after conversion to the signal engine's float format.
+Earlier opens and unused benchmark fields do not acquire new requirements.
+
 ## Bound market-data downloads
 
 Read at most 32 MiB plus one overflow byte per response through the Alpaca

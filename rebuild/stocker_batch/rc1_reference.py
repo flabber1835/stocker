@@ -49,6 +49,8 @@ class Reader:
             try:
                 rows, token = checked
                 checked = parse(rows), token
+            except ev.ContractConflict:
+                raise
             except PlanningRefused:
                 # Only content failures in older, checksummed partial captures qualify.
                 if not saved or not retry or self.root.name not in {"quotes", "contracts"}:
