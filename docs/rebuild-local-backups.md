@@ -93,6 +93,22 @@ for the scratch path. The saved close stays stale and the attention alert
 stays active. Ordinary restart still checks its own path and all intervening
 dates. Other conflicts continue to block verification.
 
+### Detecting unfinished backup work
+
+The startup and evening dashboard watch also checks for unfinished local
+work. Inspect entries named like generated staging or retirement paths
+inside the backup store and scratch drill paths beside the state directory.
+Report counts for entries at least 90 minutes old, matching the normal
+backup service limit. Repeat after a successful snapshot. An unavailable
+check or possible leftovers request attention without invalidating the
+verified generation or preventing dashboard publication.
+
+Inspect only entry metadata. Do not follow links, traverse candidates,
+expose paths or remove anything. A long manual drill or another state
+sharing a parent may account for a warning. Before any manual cleanup
+confirm ownership, the job and database status, and which evidence must
+be preserved.
+
 ### Checking the restored publication
 
 In the isolated restore, compare the manifest's publication digest to the
