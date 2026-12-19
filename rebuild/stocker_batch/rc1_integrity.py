@@ -311,7 +311,7 @@ def _bill(db, session, capture):
     raise _invalid()
 
 
-def _mark(db, session, key, bill, cash, positions):
+def _mark(db, session, key, bill, cash, positions, panel):
     from .rc1_project import closing_equity
 
     row = db.execute(f"""
@@ -326,14 +326,14 @@ def _mark(db, session, key, bill, cash, positions):
     market = json.loads(snapshot)["market"]["securities"]
     held = {sid: shares for sid, shares in positions.items() if shares}
     if BILL in held and bill is None:
-        bill = _bill(db, session, capture)
+        bill = _bill(db, session, capture) if panel is None else panel.bill(db, session, capture)
     marks = {sid: Decimal(market[sid]["raw_close"]) for sid in held if sid in market}
     if closing_equity(cash, held.items(), marks, bill) != equity:
         raise _invalid()
     return equity
 
 
-def verify_current(db, account=None, *, publication=None):
+def verify_current(db, account=None, *, publication=None, panel: rc1_collect.CurrentPanel | None = None):
     """Check under the offline lock or a read-only report snapshot, even on a retry."""
     latest = db.execute("""
         SELECT session, request_id, account FROM stocker_rebuild.rc1_publication ORDER BY session DESC LIMIT 1
@@ -349,7 +349,7 @@ def verify_current(db, account=None, *, publication=None):
     if (account is not None and account != owner) or (publication is not None and publication != (head, last)):
         raise _invalid()
     try:
-        return _replay(db, owner, last, head)
+        return _replay(db, owner, last, head, panel=panel)
     except PlanningRefused:
         raise
     except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, OSError, EOFError):
@@ -363,7 +363,7 @@ def verify(db, account, last, bill):
     _replay(db, account, last, head, bill, scheduled=True)
 
 
-def _replay(db, account, last, head, bill=None, *, scheduled=False):
+def _replay(db, account, last, head, bill=None, *, scheduled=False, panel=None):
     """Check each fill at its own opening, before later trades or corporate actions."""
     cash, seed_equity, snapshot = db.execute(f"""
         SELECT p.seed, e.equity, c.frozen_input->>'snapshot'
@@ -413,7 +413,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
                 if key != head:
                     raise _invalid()
                 # A staged successor can have postings and fills after the published mark.
-                equity = _mark(db, last, head, bill, cash, positions)
+                equity = _mark(db, last, head, bill, cash, positions, panel)
             required = claims.opening(day, key, evidence, events, positions, scheduled=rehearsed is not None, pin=pin)
             cash = _settled(evidence, day, account, positions, cash, claims, required)
             for order, receipt in _orders(db, day, key, digest, frozen, pending):
@@ -439,7 +439,7 @@ def _replay(db, account, last, head, bill=None, *, scheduled=False):
                 if receipt != expected and not (pending and status == "unknown"):
                     raise _invalid()
         if not pending:
-            equity = _mark(db, last, head, bill, cash, positions)
+            equity = _mark(db, last, head, bill, cash, positions, panel)
     claims.check(db)
     if (fills or rejected or db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() != (observed,)
             or db.execute("SELECT balance FROM stocker_sim.cash").fetchall() != [(cash,)]

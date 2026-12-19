@@ -21,6 +21,7 @@ DATA_ORIGIN = "https://data.alpaca.markets"
 MARKET_ZONE = ZoneInfo("America/New_York")
 SIP_DELAY = timedelta(minutes=15)
 SYMBOLS_PER_REQUEST = 200
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 
 def action_window(first: date, last: date) -> tuple[date, date]:
@@ -118,7 +119,13 @@ class MarketData:
         request.add_unredirected_header("APCA-API-SECRET-KEY", self._secret)
         try:
             with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
-                return json.load(response, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique_keys)
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Oversized market response")
+                # HTTPResponse.read(size) can return early without raising IncompleteRead.
+                if getattr(response, "length", None):
+                    raise HTTPException("Incomplete market response")
+                return json.loads(data, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique_keys)
         except HTTPError as error:
             error.close()
             reason = "ALPACA_DATA_ACCESS_DENIED" if error.code in (401, 403) else "ALPACA_DATA_UNAVAILABLE"

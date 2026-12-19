@@ -50,10 +50,25 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   assert.equal(rows.length,20)
   assert.deepEqual(row(0),["01","ABC","8","Exit"])
   assert.deepEqual(row(1),["02","Cash","—","Enter DEF"])
-  assert.equal(row(2)[3],"Cooldown 4d")
+  assert.deepEqual(row(2),["03","Cooldown","—","4 sessions"])
   assert.equal(row(19)[0],"20")
   assert.equal(node("allocation").textContent,"Target 55%")
   assert.match(node("clock").textContent,/^As of /)
+  slots[0].shares = "36.123456789"
+  slots[3].shares = "0.000000001"
+  slots[3].symbol = "HI"
+  await listeners[0]()
+  const quantity = i => node("slots").querySelectorAll()[i].children[2].children[0]
+  assert.equal(quantity(0).children[0].textContent,"≈36.123")
+  assert.equal(quantity(0).children[1].textContent,"36.123456789")
+  assert.equal(quantity(3).children[0].textContent,"<0.001")
+  quantity(0).open = true
+  await listeners[0]()
+  assert.ok(quantity(0).open)
+  slots[0].shares = "36.234567891"
+  await listeners[0]()
+  assert.ok(!quantity(0).open)
+  assert.equal(quantity(0).children[1].textContent,"36.234567891")
   for (const [target,ticks] of [["0",0],["1",20],["0.55",11]]) {
     view.plan.target = target
     await listeners[0]()

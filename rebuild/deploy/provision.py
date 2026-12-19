@@ -33,6 +33,17 @@ def provision(binaries: Path, root: Path, *, initialized: bool = True):
        "--auth-local=peer", "--auth-host=reject", "--data-checksums")
     with (data / "postgresql.conf").open("a") as f:
         f.write(f"\nlisten_addresses = ''\nunix_socket_directories = '{sock}'\nunix_socket_permissions = 0700\n")
+        # PostgreSQL truncates an existing slot only on a time-based rotation.
+        f.write("""
+logging_collector = on
+log_file_mode = 0600
+log_directory = 'log'
+log_timezone = 'UTC'
+log_filename = 'rc1-%w-%H.log'
+log_rotation_age = '1h'
+log_rotation_size = 0
+log_truncate_on_rotation = on
+""")
     names = {"postgres": "rc1_owner", "planning": "rc1_shadow", "paper": "rc1_paper"}
     (data / "pg_ident.conf").write_text("".join(f"rc1 {user} {role}\n" for role in names.values()))
     (data / "pg_hba.conf").write_text("".join(

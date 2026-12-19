@@ -93,6 +93,22 @@ for the scratch path. The saved close stays stale and the attention alert
 stays active. Ordinary restart still checks its own path and all intervening
 dates. Other conflicts continue to block verification.
 
+### Detecting unfinished backup work
+
+The startup and evening dashboard watch also checks for unfinished local
+work. Inspect entries named like generated staging or retirement paths
+inside the backup store and scratch drill paths beside the state directory.
+Report counts for entries at least 90 minutes old, matching the normal
+backup service limit. Repeat after a successful snapshot. An unavailable
+check or possible leftovers request attention without invalidating the
+verified generation or preventing dashboard publication.
+
+Inspect only entry metadata. Do not follow links, traverse candidates,
+expose paths or remove anything. A long manual drill or another state
+sharing a parent may account for a warning. Before any manual cleanup
+confirm ownership, the job and database status, and which evidence must
+be preserved.
+
 ### Checking the restored publication
 
 In the isolated restore, compare the manifest's publication digest to the
@@ -131,6 +147,32 @@ private. Preserve the last usable generation across failures. Stop the
 backup before exhausting disk space and report low space. Storage on the
 same disk provides no protection against loss of the entire disk.
 
+### Capacity on the Dell
+
+Before qualifying an unattended WSL installation, identify the Windows
+volume containing the registered Ubuntu virtual disk. As the private
+Linux owner create a new `~/.stocker-rc1-windows-volume` file with mode
+0600 containing just its lowercase drive letter and a newline. Keep this
+machine setting outside the snapshot. For example, on drive C use
+`(umask 077 && set -C && printf 'c\n' > ~/.stocker-rc1-windows-volume)`.
+Requalify the setting after moving Ubuntu or restoring to a new machine.
+
+Once Ubuntu is running, Windows monitoring calls `Test-RC1Capacity.ps1`
+beside `rc1_capacity.py` on a local Windows drive. Require one Ubuntu
+WSL2 registration, matching Windows volume, private pin and WSL drive
+mount. A mismatch, unavailable check, less than 10 GiB available on
+either side or fewer than 10,000 free Linux inodes raises a warning.
+These early thresholds give the operator time to review growth.
+
+At each existing space check for export, staging and restore, require
+estimated free space plus one GiB on Linux and, when pinned, on the
+Windows drive. Stop this operation if the pin or mounted drive is
+invalid. Include an allowance for inode use by the staged files and
+drill. These are estimates, not reservations. Linux-only rehearsals
+without the pin retain their existing filesystem checks. Neither the
+Windows probe nor a refused backup controls execution, collection or
+database startup.
+
 Use a fresh owner-only drill directory alongside the private state.
 Keep the parent path at most 62 characters long to leave space for the
 unique scratch path within the 78-character provisioning limit. As during
@@ -168,8 +210,11 @@ make a single attempt.
 
 Keep the ordinary close, replay and backup deadlines unchanged. The extra
 timer is opt-in. It makes one bounded recovery pass per wake and never holds
-the ordinary retry loop open. It skips a verified current collection and
-published close, and skips a delayed wake during the ordinary jobs from
+the ordinary retry loop open. It checks the published close and the
+[scheduled receipt window](rebuild-collection.md#recovery-of-missed-collections)
+before skipping work. Between full sweeps, a valid receipt header can skip
+a timer wake without proving the current integrity of its market batches.
+It skips a delayed wake during the ordinary jobs from
 12:30 until 17:40. On startup a persistent timer may fire for missed work.
 The 12:15 pass can recover an earlier date even on weekends if the host is
 awake. It never acquires tomorrow's listings for a past date.

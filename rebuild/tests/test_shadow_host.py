@@ -72,7 +72,9 @@ def test_private_database_start(tmp_path, monkeypatch):
     assert "12:30:00 America/New_York" in (units / "stocker-rc1-inventory.timer").read_text()
     check = command(db, "ExecStartPre")
     start = command(db)
-    assert "repair" in command(units / "stocker-rc1-repair.service")
+    repair = command(units / "stocker-rc1-repair.service")
+    assert repair[-5:] == [str(release / ".venv/bin/python"), str(release / "rebuild/deploy/shadow_host.py"),
+                           SHA, str(root), check[-1]]
     assert "23:40:00 America/New_York" in (units / "stocker-rc1-repair.timer").read_text()
     run = command(units / "stocker-rc1-shadow.service")
     assert not (root / "data/postmaster.pid").exists()
