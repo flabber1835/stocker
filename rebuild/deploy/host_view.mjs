@@ -16,8 +16,12 @@ async function command(file,args,seconds) {
 }
 
 function unavailable() {
-  return {version:1,observed:new Date().toISOString(),account:null,plan:null,fills:null,
+  return {version:2,observed:new Date().toISOString(),plan:null,fills:null,
           health:[{name:"Dell",ok:false,detail:"Current report unavailable"}]}
+}
+
+function localView(view) {
+  return view?.version === 2 && !Object.hasOwn(view,"account") && validView(view)
 }
 
 function pathOK(path) {
@@ -28,7 +32,7 @@ function pathOK(path) {
 function linuxChecks(result,view) {
   try {
     const health = JSON.parse(result.toString("utf8"))
-    if (validView({...view,health}) && health.length === expected.length &&
+    if (localView({...view,health}) && health.length === expected.length &&
         health.every((check,i) => check.name === expected[i])) return health
   } catch {}
   return [{name:"Linux checks",ok:false,detail:"Status unavailable"}]
@@ -60,16 +64,17 @@ export async function collect(args,run=command) {
     ])
     if (mobile.status !== "fulfilled") return unavailable()
     const view = JSON.parse(mobile.value.toString("utf8"))
-    if (!validView(view)) return unavailable()
+    if (!localView(view)) return unavailable()
     const ok = storage.status === "fulfilled"
     view.health.push(...linuxChecks(linux.value,view),
       {name:"Storage",ok,detail:ok ? "Within thresholds" : "Check Windows and Linux space"})
-    return validView(view) ? view : unavailable()
+    return localView(view) ? view : unavailable()
   } catch { return unavailable() }
 }
 
 // ASCII on the Windows PowerShell 5.1 pipe, independent of the console code page.
 export function encode(view) {
+  if (!localView(view)) return JSON.stringify(unavailable())
   const data = JSON.stringify(view).replace(/[^\x20-\x7e]/g,
     ch => "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"))
   return data.length <= limit ? data : JSON.stringify(unavailable())

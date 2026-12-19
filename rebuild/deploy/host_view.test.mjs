@@ -6,8 +6,13 @@ import {collect,encode} from "./host_view.mjs"
 const args = ["/home/user/release","a".repeat(40),"/home/user/state","/home/user/report.json","disabled"]
 const health = ["manager","database","timers","services","close","backup","opening"].map(
   name => ({name,ok:true,detail:"ready"}))
-const report = {version:1,observed:new Date(Date.now()-60000).toISOString(),fills:[],plan:null,
-                account:{cash:"789.40",equity:"789.40",positions:[]},health:[{name:"Data",ok:true,detail:"✓"}]}
+const slots = Array.from({length:20},(_,i) => ({
+  number:i+1,symbol:i === 0 ? "ABC" : null,shares:i === 0 ? "7.5" : null,exit:false,
+  entry:i === 1 ? "XYZ" : null,cooldown:i === 2 ? 3 : 0
+}))
+const report = {version:2,observed:new Date(Date.now()-60000).toISOString(),fills:[],
+                plan:{close:"2026-12-18",opening:"2026-12-21",target:"0.55",slots},
+                health:[{name:"Wealth Core",ok:true,detail:"✓"}]}
 
 function fake(changes={}) {
   const calls = []
@@ -27,7 +32,7 @@ test("stopped or unknown distributions never receive commands", async () => {
   for (const list of [Buffer.from("Ubuntu-Test\n"),Buffer.alloc(0),new Error("sensitive")]) {
     const {run,calls} = fake({list})
     const view = await collect(args,run)
-    assert.ok(validView(view) && !view.health[0].ok && view.account === null)
+    assert.ok(validView(view) && !view.health[0].ok && !Object.hasOwn(view,"account"))
     assert.deepEqual(calls.map(c => c.name),["list"])
   }
   const {run,calls} = fake()
@@ -40,7 +45,8 @@ test("bounded projections retain observation time and expect disabled opening", 
     const {run,calls} = fake({list:Buffer.from("Ubuntu\n")})
     const view = await collect([...args.slice(0,-1),mode],run)
     assert.ok(validView(view))
-    assert.deepEqual(view.account,report.account)
+    assert.deepEqual(view.plan,report.plan)
+    assert.ok(!Object.hasOwn(view,"account"))
     assert.equal(view.observed,report.observed)
     assert.equal(view.health.length,9)
     assert.deepEqual(calls.map(c => c.timeout),[5,90,30,30])
@@ -56,21 +62,27 @@ test("bounded projections retain observation time and expect disabled opening", 
   }
 })
 
-test("missing reports replace financial values, other failures stay visible", async () => {
+test("missing reports replace stale plans, other failures stay visible", async () => {
   const error = new Error("private contents")
   for (const mobile of [error,{...report,observed:"2000-01-01T00:00:00Z"},
-      {...report,extra:"private contents"},Buffer.from("{")]) {
+      {...report,extra:"private contents"},{...report,account:null},{...report,account:"private contents"},
+      {...report,version:1,plan:null,account:null},{...report,plan:{...report.plan,slots:slots.slice(1)}},
+      {...report,plan:{...report.plan,slots:[...slots].reverse()}},Buffer.from("{")]) {
     const view = await collect(args,fake({mobile}).run)
     assert.ok(validView(view) && !view.health[0].ok)
-    assert.deepEqual([view.account,view.fills,view.plan],[null,null,null])
+    assert.deepEqual([view.version,view.fills,view.plan],[2,null,null])
+    assert.ok(!Object.hasOwn(view,"account"))
     assert.ok(!encode(view).includes("private"))
   }
   for (const checks of [error,health.slice(0,-1),[{name:"private contents"}],[]]) {
     const view = await collect(args,fake({health:checks,storage:error}).run)
     assert.ok(validView(view))
-    assert.deepEqual(view.account,report.account)
+    assert.deepEqual(view.plan,report.plan)
     assert.deepEqual(view.health.map(c => c.ok),[true,false,false])
     assert.ok(!encode(view).includes("private"))
   }
-  assert.equal(JSON.parse(encode({...report,health:Array(9000).fill(health[0])})).account,null)
+  for (const input of [{...report,health:Array(9000).fill(health[0])},{...report,account:null}]) {
+    const safe = JSON.parse(encode(input))
+    assert.ok(validView(safe) && safe.plan === null && !Object.hasOwn(safe,"account"))
+  }
 })
