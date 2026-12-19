@@ -109,7 +109,20 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
             release.chmod(0o600)
 
             def withdraw(connection, guarded, *args, **kwargs):
-                assert isinstance(guarded, paper_orders.GuardedClient) and not guarded.poll
+                assert isinstance(guarded, paper_orders.GuardedClient) and guarded.poll
+                # A definite acknowledgement can finish without restarting the
+                # handover. Only read calls are available in this fixture.
+                waits, lookups = [], []
+                ack = dict(status="unknown", reason="RECONCILIATION_REQUIRED", broker_order_id="one",
+                           broker_status="accepted", client_order_id="first")
+                with monkeypatch.context() as check:
+                    check.setattr(paper_orders, "sleep", waits.append)
+                    check.setattr(paper_orders, "lookup_order", lambda _, oid: lookups.append(oid) or "filled")
+                    assert paper_orders.confirm_acknowledged(
+                        guarded, kwargs["submission_deadline"], ack,
+                        lambda saved, raw: dict(status="reconciled", evidence=raw)
+                    ) == dict(status="reconciled", evidence="filled")
+                assert waits == [1] and lookups == ["first"]
                 release.unlink()
                 paper_orders.submit_order(guarded, kwargs["submission_deadline"], {})
                 pytest.fail("withdrawal must precede transport")

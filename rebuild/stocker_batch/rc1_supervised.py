@@ -84,7 +84,7 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
 
             rc1_approval.require_first(db, account, selected)
             with limited(client):
-                guarded = paper_orders.GuardedClient(client, lambda: account.migration.released(digest), poll=False)
+                guarded = paper_orders.GuardedClient(client, lambda: account.migration.released(digest))
                 return _open(db, guarded, account, selected, key, planning_dsn)
         return _open(db, client, account, selected, key, planning_dsn)
     if paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date() != day:
@@ -121,7 +121,8 @@ def _open(db, client, account, selected, key, planning_dsn):
     if account.migration:
         client.guard()
     if isinstance(client, paper_orders.GuardedClient):
-        client.opening_budget.check(selected.plan, deadline, completed=completed)
+        client.opening_budget.check(selected.plan, deadline, completed=completed,
+                                    reserve_confirmation=bool(account.migration))
     result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
                                          planning_dsn=planning_dsn)
     if result["status"] not in ("reconciled", "no_trade"):

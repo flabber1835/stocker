@@ -116,6 +116,21 @@ def test_handover_budget_covers_full_replacement_and_is_never_nested(monkeypatch
     assert client.opening_budget is None
 
 
+def test_acknowledged_replacement_reserves_read_and_wait_budget(monkeypatch):
+    monkeypatch.setattr(rc1_budget, "monotonic", lambda: 0)
+    plan = SimpleNamespace(exits=range(21), buys=range(20))
+    budget = rc1_budget.OpeningBudget()
+    budget.calls = 55
+    budget.check(plan, 840, reserve_confirmation=True)
+    full = 21 * 11 + 20 * 9 + 6
+    with pytest.raises(PaperReadBlocked):
+        budget.check(plan, full * .5 + 41 + 10, reserve_confirmation=True)
+    budget.calls = rc1_budget.LIMIT - full + 1
+    with pytest.raises(PaperReadBlocked):
+        budget.check(plan, 840, reserve_confirmation=True)
+    budget.check(plan, 840, completed=1, reserve_confirmation=True)
+
+
 def test_supervised_guard_does_not_poll_or_submit_on_withdrawal(monkeypatch):
     client = SimpleNamespace(request=Mock(side_effect=AssertionError("no transport")))
     guard = Mock(side_effect=PaperReadBlocked("withdrawn"))

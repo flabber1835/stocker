@@ -47,6 +47,15 @@ check for the first supervised account migration. A complete replacement
 can involve twenty existing stocks, twenty new stocks and one Treasury
 fund. Check the remaining time and request allowance before dispatch.
 Do not nest budgets or share an allowance across sessions. Release the
-budget even after a failure. Keep supervised lookup explicit. Applying
-the budget and permission check does not opt a supervised operator into
-automatic acknowledgement polling.
+budget even after a failure. After a definite broker acknowledgement,
+allow the same bounded read-only confirmation as an automatic opening
+within this single invocation. Check release before each lookup. Never
+repeat a submission or poll after a missing acknowledgement, error or
+expired window. An unresolved result at return still needs explicit
+supervised recovery. Ordinary unguarded manual openings are unchanged.
+
+For 41 acknowledgements confirmed at the first lookup, allow two extra
+reads per order and one extra position check per sale. Include these
+reads and the first one-second waits in the handover estimate. Slower
+confirmations may consume the remaining allowance. Never increase
+the hard limit to finish a batch.
