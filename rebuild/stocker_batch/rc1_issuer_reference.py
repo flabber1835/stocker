@@ -160,6 +160,8 @@ def _read(client, email, url, accept):
             if response.status != 200 or response.geturl() != url:
                 raise ValueError("Unexpected SEC response")
             raw = response.read(LIMIT + 1)
+            if getattr(response, "length", None):
+                raise HTTPException("Incomplete SEC response")
     except HTTPError as error:
         error.close()
         raise ValueError("SEC read failed") from None

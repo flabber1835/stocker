@@ -71,6 +71,24 @@ def test_only_public_tickers_sent_and_response_must_be_complete(monkeypatch):
         mapper.lookup((BRK,) * 11)
 
 
+@pytest.mark.parametrize("valid_prefix", [True, False])
+def test_declared_short_body_retries_but_complete_bad_json_stops(monkeypatch, valid_prefix):
+    from stocker_batch import rc1_formation_inputs
+
+    monkeypatch.delenv("OPENFIGI_API_KEY", raising=False)
+    monkeypatch.setattr(figi.time, "sleep", Mock())
+    good = json.dumps([{"data": [ROW]}]).encode()
+    short = BytesIO(good if valid_prefix else good[:-9])
+    short.length = 9
+    mapper = figi.Mapper()
+    mapper._http.open = Mock(side_effect=[short, BytesIO(good), BytesIO(good[:-9])])
+    assert rc1_formation_inputs._lookup(mapper, (BRK,))[0].status == "eligible"
+    assert mapper._http.open.call_count == 2
+    with pytest.raises(PlanningRefused) as blocked:
+        rc1_formation_inputs._lookup(mapper, (BRK,))
+    assert blocked.value.reason == "RC1_FIGI_RESPONSE_INVALID" and mapper._http.open.call_count == 3
+
+
 def test_explicit_warrant_without_a_share_class_is_only_an_exclusion():
     warrant = dict(ROW, securityType="Equity WRT", securityType2="Warrant", shareClassFIGI=None)
     excluded = figi.decide(BRK, {"data": [warrant, warrant]})

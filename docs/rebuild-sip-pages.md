@@ -34,3 +34,10 @@ Refuse the whole unfinished window on any limit or validation failure.
 Previously completed calendar-year captures remain usable. Retain the
 existing research receipt size and integrity checks and never impose a
 download deadline on offline replay.
+
+For OpenFIGI and SEC reference data, check the remaining declared body
+length after bounded reads. Even a valid JSON prefix cannot authorize
+classification or renew issuer evidence when transport ended early.
+Handle a short body as a transport failure under the existing retry
+limits. Oversized replies and fully received malformed JSON still fail
+their original checks.

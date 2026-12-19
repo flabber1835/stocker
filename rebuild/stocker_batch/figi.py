@@ -133,8 +133,10 @@ class Mapper:
         try:
             with self._http.open(request, timeout=20) as response:
                 body = response.read(4_000_001)
-            if len(body) > 4_000_000:
-                raise invalid_response()
+                if len(body) > 4_000_000:
+                    raise invalid_response()
+                if getattr(response, "length", None):
+                    raise HTTPException("Incomplete OpenFIGI response")
             rows = json.loads(body, object_pairs_hook=unique_keys)
         except HTTPError as err:
             if err.code in (401, 403):
