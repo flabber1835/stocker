@@ -61,7 +61,9 @@ def _reader(request, report, digest):
             raise inputs.invalid()
         if request == 1 and saved.get("version") == "rc1-formation-3" and scope is None:
             return formation.verify_legacy, scope
-        if saved.get("version") != "rc1-formation-4":
+        if saved.get("version") == "rc1-formation-4":
+            return formation.verify_v4, scope
+        if saved.get("version") != formation.VERSION or scope is None:
             raise inputs.invalid()
     return formation.replay, scope
 
@@ -153,7 +155,7 @@ def _calculate(root, day, cash, *, verify, evidence):
         result = replay(panel, cash)
         if postgres.canonical_json(result) != postgres.canonical_json(replay(panel, cash)):
             raise PlanningRefused("RC1_FORMATION_DIVERGED", "Reproduce the entire formation")
-        if not verify and result.get("version") != "rc1-formation-4":
+        if not verify and result.get("version") != formation.VERSION:
             raise inputs.invalid()
         result.update(inputs=digest, session=str(day), listings=len(universe),
                       classifications=counts, verified=len(panel.stocks))

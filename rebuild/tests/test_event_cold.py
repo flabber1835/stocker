@@ -1,5 +1,6 @@
 """One synthetic 426-session acquisition, publication and offline handover."""
 
+from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
 import json
@@ -62,7 +63,7 @@ def test_fresh_cold_start_carries_unpriced_right_into_verified_handover(database
     assert json.loads((root / "request.json").read_bytes())["version"] == 2
     assert cold.run(root, DAY, CASH, verify=True) == formed | {"status": "verified"}
     report = json.loads((root / cold.REPORT).read_bytes())
-    assert report["version"] == "rc1-formation-4" and len(report["trail"]) == 127
+    assert report["version"] == "rc1-formation-5" and len(report["trail"]) == 127
     book = report["book"]
     right, = book["pending"]
     assert right["notice"]["security_id"] == STOCK["id"] and right["notice"]["confirmed_price"]
@@ -113,8 +114,29 @@ def test_sealed_request_without_report_always_uses_current_rules(environment, mo
                 cold.run(root, DAY, CASH, resume=True)
         assert not (root / cold.REPORT).exists() and cold._receipt(root) == digest
     formed = cold.run(root, DAY, CASH, resume=True)
-    assert json.loads((root / cold.REPORT).read_bytes())["version"] == "rc1-formation-4"
+    assert json.loads((root / cold.REPORT).read_bytes())["version"] == "rc1-formation-5"
     assert formed["inputs"] == digest and cold.run(root, DAY, CASH, verify=True)["sha256"] == formed["sha256"]
+
+
+def test_v4_is_verifiable_but_cannot_start_a_new_journal(environment, database, monkeypatch):
+    environment[-1].return_value = replace(environment[-1].return_value, bill=D("91.53"))
+    root, universe, digest = _old_acquisition(environment)
+    offline(monkeypatch)
+    panel = environment[-1].return_value
+    report = cold.formation.verify_v4(panel, CASH)
+    report.update(session=str(DAY), inputs=digest, classifications=cold.inputs.classify(root, universe, None),
+                  listings=len(universe), verified=len(panel.stocks), action_scope=rc1_actions.DELIVERY_SCOPE)
+    original = postgres.canonical_json(report)
+    path = root / cold.REPORT
+    path.write_bytes(original)
+    monkeypatch.setattr(cold.formation, "replay", lambda *_: pytest.fail("new rules on old report"))
+    digest = sha256(original).hexdigest()
+    assert cold.run(root, DAY, CASH, verify=True)["sha256"] == digest
+    monkeypatch.setattr(rc1_handover, "_unused", lambda *_: pytest.fail("initial handover"))
+    with pytest.raises(PlanningRefused, match="empty offline journal"):
+        rc1_handover.publish(database, root, DAY, CASH, SIM, digest)
+    assert not database.execute("SELECT 1 FROM stocker_rebuild.rc1_publication").fetchone()
+    assert path.read_bytes() == original
 
 
 def test_old_report_requires_exact_input_binding_and_original_bytes(environment, monkeypatch):

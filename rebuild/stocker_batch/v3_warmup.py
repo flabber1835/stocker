@@ -87,7 +87,7 @@ def validate_panel(end: date, histories: dict[str, History]) -> tuple[date, ...]
 
 
 def warmup(end: date, spy: dict[date, float], histories: dict[str, History],
-           cash: Decimal, *, account: UUID | None = None, native: bool = False) -> tuple[Seed, Leaders]:
+           cash: Decimal, *, account: UUID | None = None, native: bool = False, rank_at=None) -> tuple[Seed, Leaders]:
     """Return an input for the journal's existing historical origin."""
     sessions = validate_panel(end, histories)
     if set(spy) != set(sessions):
@@ -98,7 +98,7 @@ def warmup(end: date, spy: dict[date, float], histories: dict[str, History],
     history = []
     leaders = None
     for i in range(259, 300):
-        ranked, prices = ranking(histories, i)
+        ranked, prices = ranking(histories, i) if rank_at is None else rank_at(i, leaders)
         leaders = follow(leaders, ranked, prices)
         if 295 <= i < 299:
             history.append(RankDay(session=str(sessions[i]), order=durable_leadership(ranked)))

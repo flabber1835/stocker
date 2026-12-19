@@ -13,9 +13,19 @@ ROLES = {"spin_offs": ("source", "new"), "stock_mergers": ("acquirer", "acquiree
 
 
 def capture(root, panel, groups, source, client):
-    receipt = root / "leader-proof"
+    confirmed = _capture(root, panel, groups, source, client, origin=False)
+    confirmed.update(_capture(root, panel, groups, source, client, origin=True))
+    return confirmed
+
+
+def _capture(root, panel, groups, source, client, *, origin):
+    receipt = root / ("origin-leader-proof" if origin else "leader-proof")
     if source is None and not receipt.exists():
         return {}
+    sessions = set(panel.days[260:300] if origin else panel.days[300:])
+    # Opening distribution records begin after the origin. Check the raw groups before that.
+    dividends = {(row.get("symbol"), row.get("ex_date"))
+                 for row in groups.get("cash_dividends", ())} if origin else set()
     reader = rc1_reference.Reader(root / "event-links", panel.days[-1], source, client)
     assets = {stock.asset.ticker: key for key, stock in panel.stocks.items()}
     candidates = defaultdict(list)
@@ -26,7 +36,7 @@ def capture(root, panel, groups, source, client):
             if ticker not in assets or not when:
                 continue
             day = session_input(when)
-            if day in panel.days[300:]:
+            if day in sessions and (ticker, str(day)) not in dividends:
                 candidates[day, assets[ticker]].append((kind, row, role, other))
 
     confirmed = {}
@@ -58,25 +68,30 @@ def _invalid():
 
 
 def complete(panel, end, previous, window, book):
-    day = panel.days[end]
-    missing = previous.prices.keys() - window.prices.keys()
-    if not missing:
+    if previous.prices.keys() <= window.prices.keys():
         return window, []
+    if previous.session != panel.days[end - 1] or window.session != panel.days[end]:
+        raise _invalid()
     occupied = {lot.security_id for lot in (*book.holdings, *book.entries)}
-    prices, used = dict(window.prices), []
-    for key in sorted(missing):
+    prices, used = complete_prices(panel, end, previous.prices, window.prices, occupied)
+    return window.model_copy(update={"prices": prices}), used
+
+
+def complete_prices(panel, end, previous, current, occupied):
+    day = panel.days[end]
+    prices, used = dict(current), []
+    for key in sorted(previous.keys() - current.keys()):
         fingerprint = panel.continuing.get((day, key))
-        if (not fingerprint or key in occupied or previous.session != panel.days[end - 1]
-                or window.session != day or key not in panel.stocks):
+        if not fingerprint or key in occupied or key not in panel.stocks:
             raise _invalid()
         before, today = panel.stocks[key].bars[end - 1:end + 1]
-        if (not before or not today or before.session != previous.session or today.session != day
+        if (not before or not today or before.session != panel.days[end - 1] or today.session != day
                 or not before.volume or not today.volume or not before.signal_close or not today.signal_close
-                or before.signal_close != previous.prices[key]):
+                or before.signal_close != previous[key]):
             raise _invalid()
         factor = (today.signal_close / float(today.raw_close)) / (before.signal_close / float(before.raw_close))
         if not isfinite(factor) or abs(factor - 1) > rc1_history.TOLERANCE:
             raise _invalid()
         prices[key] = today.signal_close
         used.append(dict(security=key, action=fingerprint, signal=today.signal_close))
-    return window.model_copy(update={"prices": prices}), used
+    return prices, used
