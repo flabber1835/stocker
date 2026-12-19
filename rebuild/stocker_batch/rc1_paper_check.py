@@ -10,7 +10,7 @@ from pathlib import Path
 
 import psycopg
 
-from . import disputes, planning, rc1_admission, rc1_report
+from . import disputes, planning, rc1_admission, rc1_integrity, rc1_report
 from . import alpaca_paper, execution, paper_orders, postgres, rc1_preview, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import PlanningRefused, closing_calendar, decimal_text
@@ -110,7 +110,7 @@ def publication(dsn, previous, close, opening, paper, shadow, *, account=None):
             raise PaperReadBlocked("PLAN_DISPUTED")
         if account is None:
             saved = None
-            snapshot = rc1_report._snapshot(db, close)
+            snapshot, panel = rc1_report._snapshot(db, close)
         else:
             saved, capture = rc1_preview._current(db, close, account)
             snapshot = rc1_report._decision(db, close, capture)
@@ -135,6 +135,8 @@ def publication(dsn, previous, close, opening, paper, shadow, *, account=None):
         key, owner = row
         if not owner.int or owner == paper or (shadow is not None and owner != shadow):
             raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
+        if account is None:
+            rc1_integrity.verify_current(db, owner, publication=(key, close), panel=panel)
         yield db, (key, snapshot["plan_digest"], owner, snapshot["capture"]), saved
 
 
