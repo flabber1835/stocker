@@ -109,7 +109,7 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None, scope
                    events, foreign, special, bill=benchmarks["BIL"][day], grouped=grouped)
     result.continuing.update(leaders.capture(where, result, actions.groups, provider, binding))
     if evidence is None:
-        buyers = rc1_cash_continuity.capture(root, result, actions.groups, source, client)
+        buyers = rc1_cash_continuity.capture(root, result, actions.groups, source, client, benchmarks)
         if buyers.keys() & result.continuing.keys():
             raise inputs.invalid()
         result.continuing.update(buyers)

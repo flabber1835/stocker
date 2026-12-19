@@ -97,7 +97,11 @@ def directory(root, day, client, *, resume=False):
     elif client is not None:
         client.account()
     private(root)
-    record = _load(root / "start.gz")
+    return listings(_load(root / "start.gz"), day)
+
+
+def listings(record, day):
+    """Validate the complete directory from the original acquisition response."""
     seen = datetime.fromisoformat(record["received"])
     if (record["session"] != str(day) or not seen.tzinfo or seen.astimezone(api.MARKET_ZONE).date() != day
             or not datetime.fromisoformat(record["started"]) <= seen <= now()):
