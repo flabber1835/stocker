@@ -248,7 +248,7 @@ def test_paper_drill(tmp_path, monkeypatch):
         with psycopg.connect(settings["STOCKER_PAPER_DSN"], autocommit=True) as db:
             assert db.execute(f"SELECT * FROM {coord.CLAIMS} ORDER BY 1").fetchall() == original
             # Keep the restored role read-only. Change only an in-memory copy of the receipt.
-            with monkeypatch.context() as damaged, portable._local(new, "planning", reading=True) as plan:
+            with db.transaction(), monkeypatch.context() as damaged, portable._local(new, "planning", reading=True) as plan:
                 original_check = portable.rc1_paper_state._outcome
 
                 def oversized(receipt, leg, day, owner):
