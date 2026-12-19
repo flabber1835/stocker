@@ -7,7 +7,7 @@ import psycopg
 import pytest
 
 from deploy import rc1_paper_state
-from stocker_batch import execution, paper_coordination, paper_open, paper_orders, postgres
+from stocker_batch import execution, paper_coordination, paper_open, paper_orders, paper_sell, postgres
 from stocker_batch import rc1_alignment, rc1_approval, rc1_auto_open, rc1_budget, rc1_supervised
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import closing_calendar, PlanningRefused
@@ -68,6 +68,23 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
                 limit.setattr(rc1_budget, "LIMIT", 1)
                 with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
                     opening()
+
+            # Exercise the real first sale right through its last position read.
+            position = paper_sell.position_shares
+
+            def withdraw_during_read(*args):
+                shares = position(*args)
+                release.chmod(0o644)
+                return shares
+
+            with monkeypatch.context() as step:
+                step.setattr(paper_orders, "lookup_order", lambda *_: None)
+                step.setattr(paper_sell, "position_shares", withdraw_during_read)
+                outcome = opening()
+                assert outcome["status"] == "blocked" and outcome["reason"] == "RC1_MIGRATION_NOT_RELEASED"
+                assert not db.execute(f"SELECT FROM {execution.INTENTS}").fetchall()
+                assert not db.execute(f"SELECT FROM {paper_coordination.CLAIMS}").fetchall()
+            release.chmod(0o600)
 
             def withdraw(connection, guarded, *args, **kwargs):
                 assert isinstance(guarded, paper_orders.GuardedClient) and not guarded.poll
