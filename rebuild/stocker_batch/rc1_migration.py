@@ -1,0 +1,79 @@
+"""Independent evidence for a single supervised takeover of a PAPER account."""
+
+from datetime import timedelta
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field
+
+from . import postgres, rc1_issuer_cache, v3_broker
+from .alpaca_paper import PaperReadBlocked
+from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, adjacent_sessions, closing_calendar
+from .v3_allocation import BILL
+
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class Position(Contract):
+    asset_id: UUID
+    shares: Positive
+
+
+class Inventory(Contract):
+    mode: Literal["rehearsal", "handover"]
+    close: Session
+    paper: UUID
+    shadow: UUID
+    bill: UUID
+    formation_sha256: Digest
+    activity_sha256: Digest
+    cash: ShadowCash
+    prior_equity: Positive
+    positions: dict[str, Position] = Field(min_length=1, max_length=21)
+
+    def confirm(self, plan, account):
+        """Compare independent evidence before any differences can be calculated."""
+        pins = {self.paper, self.shadow, self.bill}
+        if (len(pins) != 3 or not all(key.int for key in pins)
+                or account.recover_from or account.reduce_only or account.cash_review
+                or self.paper != account.account or self.bill != account.assets.get(BILL)
+                or plan.get("action_account") != str(self.shadow) or plan.get("source") != "historical"
+                or plan.get("close_session") != str(self.close) or plan.get("target_session") != str(account.session)
+                or not plan.get("resize_snapshot") or plan.get("action_parent") or plan.get("deferred")
+                or (plan.get("formation") or {}).get("sha256") != self.formation_sha256
+                or self.cash != account.cash or self.prior_equity != account.prior_equity
+                or self.positions.keys() != account.balances.keys() or len(self.positions.keys() - {BILL}) > 20
+                or any(not p.asset_id.int or account.assets.get(name) != p.asset_id or account.balances[name] != p.shares
+                       for name, p in self.positions.items())
+                or len(set(account.assets.values())) != len(account.assets)
+                or account.quotes.keys() != account.assets.keys()):
+            raise PlanningRefused("RC1_MIGRATION_MISMATCH", "Verify the complete statement and formation")
+
+    def history(self, client, session):
+        if client.account_id != self.paper or session != adjacent_sessions(closing_calendar(self.close), self.close)[1]:
+            raise PaperReadBlocked("RC1_MIGRATION_HISTORY")
+        rows, _ = v3_broker.activity_history(client, self.close)
+        if sha256(postgres.canonical_json(rows)).hexdigest() != self.activity_sha256:
+            raise PaperReadBlocked("RC1_MIGRATION_HISTORY")
+        for offset in range(1, (session - self.close).days):
+            if v3_broker.activity_history(client, self.close + timedelta(days=offset))[1]:
+                raise PaperReadBlocked("RC1_MIGRATION_HISTORY")
+
+    def released(self, digest):
+        """Require an independent operator release for this exact reviewed proposal."""
+        captures = Path(os.getenv("STOCKER_RC1_DIRECTORY", ""))
+        blocked = PaperReadBlocked("RC1_MIGRATION_NOT_RELEASED")
+        if (self.mode != "handover" or not captures.is_absolute() or captures.name != "captures"
+                or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)):
+            raise blocked
+        try:
+            rc1_issuer_cache._directory(captures.parent)
+            _, release = rc1_issuer_cache._private_json(captures.parent / "migration-release.json", 1024)
+        except (OSError, ValueError, RuntimeError):
+            raise blocked from None
+        if release != dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_V1", preview_digest=digest):
+            raise blocked
