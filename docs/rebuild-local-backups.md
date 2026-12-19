@@ -157,6 +157,24 @@ without the pin retain their existing filesystem checks. Neither the
 Windows probe nor a refused backup controls execution, collection or
 database startup.
 
+#### Capacity trends
+
+The Windows health probe records the first successful capacity reading
+of each UTC day on the Dell. Keep at most 30 days in an owner-only
+`~/.stocker-rc1-space-c.json` for drive C, outside application state.
+Only the date number and available bytes on Linux and Windows are stored.
+The normal backup and restore paths never record samples.
+
+Once seven samples span at least a week, compare the median of all
+pairwise daily rates of space loss on each volume with the available
+space above 10 GiB. Warn if either volume could reach that threshold
+within 30 days at that rate. This estimate includes unrelated disk use
+and can miss sudden changes. The fixed capacity checks always apply.
+If a reading is corrupt, future-dated or a pending write remains after
+an interruption, the probe warns. With the probe stopped, preserve
+the affected history and its `.pending` sibling separately for review
+before restarting measurement. Requalify on migration.
+
 Use a fresh owner-only drill directory alongside the private state.
 Keep the parent path at most 62 characters long to leave space for the
 unique scratch path within the 78-character provisioning limit. As during

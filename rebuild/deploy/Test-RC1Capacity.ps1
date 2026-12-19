@@ -1,4 +1,4 @@
-# Read-only. Run after establishing the Ubuntu session as the Windows owner.
+# Run after establishing Ubuntu. The probe stores private daily free-space samples only.
 function Get-RC1BackingDrive {
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss\*'
     $ubuntu = @(Get-ItemProperty -Path $path | Where-Object { $_.DistributionName -eq 'Ubuntu' })
@@ -24,7 +24,9 @@ try {
     $command = @('--distribution','Ubuntu','--user','stocker-rc1','--cd','/','--exec',
                  '/usr/bin/env','-i','PATH=/usr/bin:/bin','/usr/bin/python3','-ISB',$source,$drive)
     & $wsl @command
-    if ($LASTEXITCODE -ne 0) { throw 'Guest storage needs review' }
+    $result = $LASTEXITCODE
 } catch {
     throw 'RC1 storage or volume verification needs attention.'
 }
+if ($result -eq 2) { throw 'RC1 storage could fall below 10 GiB within 30 days.' }
+if ($result -ne 0) { throw 'RC1 storage or volume verification needs attention.' }
