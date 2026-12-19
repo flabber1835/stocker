@@ -6,7 +6,7 @@ function Assert-RC1Refused([scriptblock]$Code) {
     throw 'Expected the check to refuse'
 }
 
-# Synthetic security descriptors only. Do not change any Windows permissions.
+# Synthetic access checks. Only new disposable files may receive an owner.
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $aclFixture = [Security.AccessControl.DirectorySecurity]::new()
 $aclFixture.SetOwner($identity)
@@ -25,6 +25,9 @@ $share = [Security.AccessControl.FileSystemAccessRule]::new($public,'Read','Allo
 $aclFixture.AddAccessRule($share)
 Assert-RC1Refused { Confirm-RC1Access 'shared' }
 $aclFixture.RemoveAccessRuleSpecific($share)
+$aclFixture.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+Assert-RC1Refused { Confirm-RC1Access 'administrators as owner' }
+$aclFixture.SetOwner($identity)
 
 $Release = '/home/user/release'
 $State = '/home/user/state'
@@ -32,6 +35,16 @@ $Revision = 'a' * 40
 $Config = '/home/user/reference.json'
 $Directory = Join-Path $PSScriptRoot ('monitor-test-' + [guid]::NewGuid().ToString('N'))
 $target = Join-Path $Directory 'view.json'
+$reference = Join-Path $Directory 'inherited.json'
+function Assert-RC1PublishedAccess {
+    # Compare real inherited permissions, independently of the access-check stub.
+    $published = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $target
+    $expected = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $reference
+    if ($published.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $identity.Value -or
+        $published.GetSecurityDescriptorSddlForm('Access') -cne $expected.GetSecurityDescriptorSddlForm('Access')) {
+        throw 'Unexpected published owner or inherited permissions'
+    }
+}
 $pendingFile = Join-Path $Directory '.view.pending'
 $fixture = '{"version":2,"observed":"2026-10-01T01:00:00Z","plan":null,"fills":[],"health":[{"name":"Dell","ok":true,"detail":"Ready"}]}'
 function Get-RC1Observation {
@@ -49,11 +62,26 @@ try {
         if ([IO.File]::Exists($target)) { throw 'Published without all monitor dependencies' }
     }
     $omitted = $null
+    [IO.File]::WriteAllText($reference,'{}')
     Invoke-RC1Monitor
+    Assert-RC1PublishedAccess
     if ([IO.File]::ReadAllText($target) -cne $fixture -or [IO.File]::Exists($pendingFile)) {
         throw 'Incorrect initial publication'
     }
     $updated = $fixture.Replace('Ready','Changed')
+    # A failed owner assignment must happen before writing and preserve the prior report.
+    & {
+        $seen = [Collections.Generic.List[long]]::new()
+        function Set-RC1PendingOwner($Stream) {
+            $seen.Add($Stream.Length)
+            throw 'Owner assignment unavailable'
+        }
+        Assert-RC1Refused { Write-RC1Observation $Directory $updated }
+        if ($seen.Count -ne 1 -or $seen[0] -ne 0 -or [IO.File]::ReadAllText($target) -cne $fixture -or
+            [IO.Directory]::GetFileSystemEntries($Directory,'.view*.pending').Length) {
+            throw 'Owner failure was not isolated'
+        }
+    }
     $reader = [IO.File]::Open($target,'Open','Read','Read')
     try {
         Assert-RC1Refused { Write-RC1Observation $Directory $updated }
@@ -63,6 +91,7 @@ try {
         throw 'Failed replacement changed the current view or stranded staging'
     }
     Write-RC1Observation $Directory $updated
+    Assert-RC1PublishedAccess
     if ([IO.File]::ReadAllText($target) -cne $updated) { throw 'Next publication failed' }
     $old = $fixture.Replace('"version":2','"version":1')
     $extra = $fixture.Replace('"plan":null','"account":null,"plan":null')
@@ -86,6 +115,7 @@ try {
         [IO.File]::Delete($pendingFile)
     }
 } finally {
+    [IO.File]::Delete($reference)
     [IO.File]::Delete($target)
     [IO.File]::Delete($pendingFile)
     [IO.Directory]::Delete($Directory,$false)

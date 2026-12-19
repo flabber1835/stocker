@@ -69,6 +69,17 @@ function Get-RC1Observation($GuestRelease,$Commit,$GuestState,$MobileConfig,$Mod
     } finally { $process.Dispose() }
 }
 
+function Set-RC1PendingOwner([IO.FileStream]$Stream) {
+    # A scheduled login may default to group ownership. Persist only the owner.
+    $owner = [Security.AccessControl.FileSecurity]::new()
+    $owner.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $Stream.SetAccessControl($owner)
+    } else {
+        [IO.FileSystemAclExtensions]::SetAccessControl($Stream,$owner)
+    }
+}
+
 function Write-RC1Observation($Folder,$Json) {
     if ([IO.Directory]::GetFileSystemEntries($Folder,'.view*.pending').Length) {
         throw 'Review interrupted staging before publishing'
@@ -76,9 +87,16 @@ function Write-RC1Observation($Folder,$Json) {
     $pending = Join-Path $Folder ('.view.' + [guid]::NewGuid().ToString('N') + '.pending')
     $target = Join-Path $Folder 'view.json'
     # Only a successful exclusive create grants this run permission to clean up.
-    $stream = [IO.File]::Open($pending,'CreateNew','Write','None')
+    $rights = [Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::TakeOwnership
+    # Inherit permissions normally. Supplying an empty FileSecurity here would suppress them.
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $stream = [IO.FileStream]::new($pending,'CreateNew',$rights,'None',4096,'None')
+    } else {
+        $stream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($pending),'CreateNew',$rights,'None',4096,'None',$null)
+    }
     try {
         try {
+            Set-RC1PendingOwner $stream
             $data = [Text.Encoding]::UTF8.GetBytes($Json)
             $stream.Write($data,0,$data.Length)
             $stream.Flush($true)

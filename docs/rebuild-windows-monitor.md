@@ -29,6 +29,12 @@ paths. Configure the local server to read `view.json` inside that
 folder. Publish through a new, exclusive `.view.<unique id>.pending`
 file on the same volume, flush and replace atomically. On a handled
 failure remove only the staging file successfully created by this run.
+Windows can assign the Administrators group as the default file owner
+for a scheduled login. Create the pending file with normal inheritance,
+then set only its owner to the current user through the exclusive handle
+before writing any report bytes. Refuse publication if that fails. Never
+change the owner or permissions of an existing file. Keep the owner and
+access checks on both the pending file and the published destination.
 Leave the existing report in place and let the next scheduled run retry.
 Refuse any pre-existing staging file, including the previous
 `.view.pending` name. If a crash leaves one behind, preserve it privately for
