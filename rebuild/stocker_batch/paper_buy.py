@@ -14,7 +14,7 @@ from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish,
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
-    GuardedClient, check_position_identity, confirm_acknowledged, order_account, fill_matches_session, lookup_order,
+    check_position_identity, confirm_acknowledged, order_account, fill_matches_session, intent_block, lookup_order,
     past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
 from .planning import decimal_text
@@ -170,8 +170,6 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
         deadline = check_new_order(client, account, session, symbol, notional, new_position=new_position,
                                    starting=intent.get("starting_shares"), asset_id=intent.get("asset_id"),
                                    proposal=proposal)
-        if isinstance(client, GuardedClient):
-            client.before_intent()
     except (PaperReadBlocked, ValidationError) as error:
         return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
     if submission_deadline is not None:
@@ -179,6 +177,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
     with disputes.dispatch(connection, claims.connection, session) as held:
         if held:
             return {**blocked, "reason": "PLAN_DISPUTED"}
+        if (reason := intent_block(client)) is not None:
+            return {**blocked, "reason": reason}
         if past_deadline(deadline):
             return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
 

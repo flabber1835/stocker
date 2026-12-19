@@ -12,7 +12,8 @@ reads per leg add 168 calls. Repeated lagging sale positions can add
 another 80 reads and exhaust the cap. Stop for operator review in that
 case, even if the clock would allow more work.
 
-After the last pre-order read, recheck permission and require one request
+After the last pre-order read and acquisition of the dispatch locks,
+recheck permission and require one request
 remaining before creating the order intent or its submission claim.
 Retain the independent final permission check at submission. If a
 withdrawal arrives after the claim, preserve the uncertain outcome

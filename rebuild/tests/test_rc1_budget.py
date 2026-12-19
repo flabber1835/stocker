@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -5,7 +6,7 @@ from uuid import UUID
 
 import pytest
 
-from stocker_batch import execution, paper_buy, paper_coordination, paper_orders, paper_sell, rc1_budget
+from stocker_batch import disputes, execution, paper_buy, paper_coordination, paper_orders, paper_sell, rc1_budget
 from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
 from test_rc1_approval import journal
 from test_rc1_auto_open import MANDATE, continuation
@@ -41,21 +42,22 @@ def test_exhausted_after_final_read_leaves_no_claim(monkeypatch, journal, side):
 
 
 @pytest.mark.parametrize("side", ["sale", "buy"])
-def test_withdrawal_after_final_read_leaves_no_claim(monkeypatch, journal, side):
+def test_withdrawal_during_lock_wait_leaves_no_claim(monkeypatch, journal, side):
     client, run = continuation(journal, monkeypatch)
-    module, name = ((paper_sell, "position_shares") if side == "sale" else (paper_buy, "check_new_order"))
-    read = getattr(module, name)
+    dispatch = disputes.dispatch
     permission = Mock(return_value=MANDATE)
+    expected = 2 if side == "sale" else 3
 
+    @contextmanager
     def withdraw(*args, **kwargs):
-        value = read(*args, **kwargs)
-        permission.return_value = None
-        return value
+        with dispatch(*args, **kwargs) as held:
+            if len(client.accepted) == expected:
+                permission.return_value = None
+            yield held
 
-    monkeypatch.setattr(module, name, withdraw)
+    monkeypatch.setattr(disputes, "dispatch", withdraw)
     result = run(authorize=permission)
     assert result["status"] == "blocked" and result["reason"] == "RC1_AUTOMATION_HELD"
-    expected = 2 if side == "sale" else 3
     assert len(client.accepted) == expected
     for table in (execution.INTENTS, paper_coordination.CLAIMS):
         assert journal.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == expected
