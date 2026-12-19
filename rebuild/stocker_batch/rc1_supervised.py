@@ -76,40 +76,61 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
     rc1_approval.require_plan_pairs(db, client.account_id)
 
     account = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
+    if account.session != day or account.account != client.account_id:
+        raise PaperReadBlocked("RC1_APPROVAL_MISMATCH")
     if action == "open":
-        deadline = _deadline(day)
-        if not planning_dsn or disputes.paper_held(db, db, day):
-            raise PaperReadBlocked("RC1_OPENING_HELD")
-        if execution.outstanding_order_id(db, "") is not None:
-            raise PaperReadBlocked(execution.ORDER_PENDING)
-        if rc1_approval.pending(db, resume=key):
-            raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
-        _attest(db, account, key, False)
-        close = date.fromisoformat(selected.saved["reviewed_close"])
-        progress = _progress(db, client, account, selected, key)
-        check.verify_assets(client, account, selected.saved["proposal"], progress)
-        parent = rc1_approval.verified_parent(db, account, close)
-        if check._read(planning_dsn, close, account, parent)["request_id"] != digest:
-            raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
-        rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
-        _progress(db, client, account, selected, key)
-        if paper_orders.past_deadline(deadline):
-            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
-        if isinstance(client, paper_orders.GuardedClient):
-            client.opening_budget.check(selected.plan, deadline)
-        result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
-                                             planning_dsn=planning_dsn)
-        if result["status"] not in ("reconciled", "no_trade"):
-            return result
+        if account.migration:
+            from .rc1_budget import limited
 
-        try:
-            return _verify(db, client, account, selected, key, day)
-        except PaperReadBlocked:
-            return dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
+            rc1_approval.require_first(db, account, selected)
+            with limited(client):
+                guarded = paper_orders.GuardedClient(client, lambda: account.migration.released(digest), poll=False)
+                return _open(db, guarded, account, selected, key, planning_dsn)
+        return _open(db, client, account, selected, key, planning_dsn)
     if paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date() != day:
         raise PaperReadBlocked("RC1_VERIFICATION_DATE_INVALID")
     _attest(db, account, key, False)
     return _verify(db, client, account, selected, key, day)
+
+
+def _open(db, client, account, selected, key, planning_dsn):
+    day, digest = account.session, selected.saved["preview_digest"]
+    deadline = _deadline(day)
+    if not planning_dsn or disputes.paper_held(db, db, day):
+        raise PaperReadBlocked("RC1_OPENING_HELD")
+    if execution.outstanding_order_id(db, "") is not None:
+        raise PaperReadBlocked(execution.ORDER_PENDING)
+    if rc1_approval.pending(db, resume=key):
+        raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
+    _attest(db, account, key, False)
+    close = date.fromisoformat(selected.saved["reviewed_close"])
+    progress = _progress(db, client, account, selected, key)
+    check.verify_assets(client, account, selected.saved["proposal"], progress)
+    parent = rc1_approval.verified_parent(db, account, close)
+    if check._read(planning_dsn, close, account, parent)["request_id"] != digest:
+        raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
+    if account.migration:
+        from . import rc1_recovery_prices
+
+        account.migration.history(client, day)
+        rc1_recovery_prices.verify(account, selected.saved["proposal"], client)
+    rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
+    _progress(db, client, account, selected, key)
+    if paper_orders.past_deadline(deadline):
+        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+    if account.migration:
+        client.guard()
+    if isinstance(client, paper_orders.GuardedClient):
+        client.opening_budget.check(selected.plan, deadline)
+    result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
+                                         planning_dsn=planning_dsn)
+    if result["status"] not in ("reconciled", "no_trade"):
+        return result
+
+    try:
+        return _verify(db, client, account, selected, key, day)
+    except PaperReadBlocked:
+        return dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
 
 
 def _verify(db, client, account, selected, key, day):

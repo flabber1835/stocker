@@ -190,6 +190,21 @@ def admission(db, account, close, proposal, *, client=None):
     rc1_reconcile._receipts(db, db, previous, prior.approval_id, original)
 
 
+def require_first(db, account, selected):
+    """Permit only an empty journal or the same unfinished migration."""
+    account.migration.released(selected.saved["preview_digest"])
+    key = selected.saved["request_id"]
+    if db.execute(f"""
+        SELECT EXISTS (SELECT FROM {coord.APPROVALS}
+                       WHERE plan_request_id <> %s OR rc1_verified_at IS NOT NULL OR rc1_review IS NOT NULL)
+            OR EXISTS (SELECT FROM {postgres.TABLE} WHERE request_id <> %s)
+            OR EXISTS (SELECT FROM {execution.INTENTS} WHERE plan_request_id IS DISTINCT FROM %s)
+            OR EXISTS (SELECT FROM {execution.PREFLIGHT} WHERE plan_request_id IS DISTINCT FROM %s)
+            OR EXISTS (SELECT FROM {postgres.REJECTED_CAPTURES})
+    """, (key, key, key, key)).fetchone()[0]:
+        raise PaperReadBlocked("RC1_MIGRATION_JOURNAL_IN_USE")
+
+
 def approve(db, client, planning_dsn, close: date, account, digest: str, *, before_save=None):
     """Caller holds the account lock. Journal and coordinator share one transaction."""
     _journal(db, client.account_id)
@@ -206,6 +221,10 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
             from . import rc1_opening_cash
             rc1_opening_cash.basis(db, account)
         admission(db, account, close, saved["proposal"], client=client)
+        if account.migration:
+            if before_save is not None:
+                raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
+            require_first(db, account, selected)
         existing = coord.find_session_approval(db, client.account_id, day)
         if existing:
             if existing.plan_request_id != key:

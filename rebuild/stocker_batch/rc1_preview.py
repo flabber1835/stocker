@@ -36,7 +36,8 @@ def _compile(proposal, *, bind_account):
 
 def supervised(reviewed, close: date):
     """Give a reviewed opening a distinct identity from its rehearsal."""
-    if reviewed["proposal"]["account"].get("migration") is not None:
+    migration = reviewed["proposal"]["account"].get("migration")
+    if migration is not None and migration.get("mode") != "handover":
         raise PlanningRefused("RC1_MIGRATION_REHEARSAL", "A rehearsal cannot authorize trading")
     original = _compile(reviewed["proposal"], bind_account=False)
     if original.saved != reviewed:

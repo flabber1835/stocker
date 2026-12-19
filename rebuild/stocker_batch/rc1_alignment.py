@@ -26,6 +26,9 @@ _BAD_EVIDENCE = (ValueError, TypeError, KeyError, ArithmeticError, AttributeErro
 def _prices(db, account, plan, proposal, shadow):
     scope = proposal.get("account", {})
     repair = bool(scope.get("recover_from"))
+    migration = account.migration
+    if migration:
+        migration.confirm(plan, account)
     tickers = plan["action_tickers"] | {BILL: BILL}
     names = set(tickers.values())
     extra = account.assets.keys() - names
@@ -37,7 +40,7 @@ def _prices(db, account, plan, proposal, shadow):
         legs = {leg["symbol"]: leg for leg in proposal.get("legs", [])}
         for name in extra:
             leg = legs.get(name, {})
-            if (not repair or name not in account.balances or leg.get("asset_id") != str(account.assets[name])
+            if (not (repair or migration) or name not in account.balances or leg.get("asset_id") != str(account.assets[name])
                     or leg.get("retain") != "0" or leg.get("shares") != decimal_text(account.balances[name])):
                 raise Incomplete("ASSET_SCOPE_MISMATCH")
     if repair and account.quotes.keys() != account.assets.keys():
