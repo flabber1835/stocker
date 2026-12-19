@@ -77,6 +77,28 @@ def test_backup_enforces_fill_limits_without_settling_unknown(journal, planning,
     assert execution.outstanding_order_id(journal, "") == oid
 
 
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_unknown_receipt_cannot_contradict_acknowledged_fill(journal, planning, monkeypatch, attempt):
+    client, digest = setup(monkeypatch, journal)
+    client.interrupt = attempt
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    oid = list(client.accepted)[-1]
+    capture = snapshot_reader(journal, planning, client.account_id)
+    assert capture().tables[execution.INTENTS].rows == attempt  # No acknowledgement.
+    client.accepted[oid].update(status="partially_filled", filled_qty="1", filled_at=None)
+    result = rc1_supervised.run(journal, client, "recover", OPEN, digest)
+    assert result["status"] == "unknown" and result["filled_shares"] == "1"
+    original = capture()
+    missing = {k: v for k, v in result.items() if k not in {"filled_shares", "fill_price"}}
+    for damaged in (missing, dict(missing, broker_status="filled"), dict(result, broker_status="rejected")):
+        with journal.transaction(force_rollback=True):
+            journal.execute(f"UPDATE {execution.INTENTS} SET result=%s WHERE client_order_id=%s", (Jsonb(damaged), oid))
+            with pytest.raises(ValueError, match="Inconsistent RC1 PAPER history"):
+                capture()
+    assert capture() == original and execution.outstanding_order_id(journal, "") == oid
+
+
 def test_first_backup_checks_each_attempt_and_approval(journal, planning, monkeypatch):
     client, digest = setup(monkeypatch, journal)
     capture = snapshot_reader(journal, planning, client.account_id)

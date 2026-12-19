@@ -7,7 +7,9 @@ from uuid import UUID
 from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_funding, rc1_resolution
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.paper_buy import buy_cost_matches, realized_buy_cost
-from stocker_batch.paper_orders import BROKER_EVIDENCE, UNSENT_REASONS, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
+from stocker_batch.paper_orders import (
+    BROKER_EVIDENCE, UNSENT_REASONS, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session, fill_status_matches,
+)
 from stocker_batch.paper_sell import exit_order_id, planned_order_key, sale_fill_matches
 from stocker_batch.planning import decimal_text
 from stocker_batch.rc1_reconcile import distinct_orders
@@ -35,7 +37,7 @@ def _outcome(receipt, leg, day, owner):
     broker = receipt["broker_status"]
     _require(UUID(receipt["broker_order_id"]).int and isinstance(broker, str) and broker.strip())
     filled = "filled_shares" in receipt
-    _require(filled == ("fill_price" in receipt))
+    _require(filled == ("fill_price" in receipt) and fill_status_matches(broker, has_fill=filled))
     if filled:
         units, price = Decimal(receipt["filled_shares"]), Decimal(receipt["fill_price"])
         _require(units.is_finite() and units > 0 and price.is_finite() and price > 0)
@@ -48,13 +50,13 @@ def _outcome(receipt, leg, day, owner):
         return
     if status != "reconciled":
         _require(broker in TERMINAL_WITHOUT_FULL_FILL and receipt["reason"] == f"PAPER_ORDER_{broker.upper()}"
-                 and filled == (status == "partial") and not (filled and broker == "rejected"))
+                 and filled == (status == "partial"))
         if "shares" in leg:
             sold = units if filled else Decimal(0)
             _require(sold < Decimal(leg["shares"])
                      and Decimal(receipt["remaining_shares"]) == Decimal(leg["starting_shares"]) - sold)
         return
-    _require(filled and broker == "filled" and fill_matches_session(receipt["filled_at"], str(day)))
+    _require(broker == "filled" and fill_matches_session(receipt["filled_at"], str(day)))
     if "shares" in leg:
         _require(units == Decimal(leg["shares"]) and receipt["remaining_shares"] == leg["retain"])
 

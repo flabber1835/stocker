@@ -35,6 +35,12 @@ BROKER_EVIDENCE = ("broker_order_id", "broker_status", "filled_at", "filled_shar
 FillDecimal = Annotated[FiniteDecimal, Field(max_digits=28, decimal_places=18)]
 
 
+def fill_status_matches(broker: str, *, has_fill: bool) -> bool:
+    """Check broker evidence independently of whether local reconciliation finished."""
+    return ((broker != "rejected" or not has_fill)
+            and (broker not in {"filled", "partially_filled"} or has_fill))
+
+
 def fill_matches_session(filled_at: object, session: str) -> bool:
     if not isinstance(filled_at, str):
         return False
@@ -126,8 +132,7 @@ class MarketOrder(PaperOrder):
             and (self.status == "canceled" or self.canceled_at is None)
             and (self.status == "expired" or self.expired_at is None)
             and (self.status == "rejected" or self.failed_at is None)
-            and (self.status != "rejected" or self.filled_qty == 0)
-            and (self.status not in {"filled", "partially_filled"} or self.filled_qty > 0)
+            and fill_status_matches(self.status, has_fill=self.filled_qty > 0)
         )
 
     def evidence(self, pending: dict) -> dict:
