@@ -90,9 +90,9 @@ def _snapshot(paper, shadow, socket, market, *, clock):
         health.append(dict(name=name, ok=False, detail=detail))
         return None
 
-    account = read("PAPER account", "Observed", _account, market, paper)
-    plan = read("Strategy", "Published", _database, socket, "planning", shadow, observed)
-    fills = read("PAPER journal", "Verified openings", _database, socket, "paper", paper, observed)
+    account = read("Alpaca", "Current", _account, market, paper)
+    plan = read("Wealth Core", "Published", _database, socket, "planning", shadow, observed)
+    fills = read("Alpaca fills", "Verified openings", _database, socket, "paper", paper, observed)
     require(timedelta(0) <= clock() - observed < timedelta(seconds=90))
     return dict(version=1, observed=observed.isoformat(), account=account, plan=plan, fills=fills, health=health)
 

@@ -50,7 +50,8 @@ def test_optional_binding_and_partial_refresh_do_not_disclose_errors(tmp_path, m
     monkeypatch.setattr(mobile.sources, "account", Mock(return_value={"cash": "1"}))
     monkeypatch.setattr(mobile, "_database", Mock(side_effect=[mobile.sources.Stale(), ValueError("secret")]))
     snapshot = mobile._snapshot(PAPER, SHADOW, tmp_path, path, clock=lambda: NOW)
-    assert [c["detail"] for c in snapshot["health"]] == ["Observed", "Stale", "Unavailable"]
+    assert [c["name"] for c in snapshot["health"]] == ["Alpaca", "Wealth Core", "Alpaca fills"]
+    assert [c["detail"] for c in snapshot["health"]] == ["Current", "Stale", "Unavailable"]
     assert snapshot["account"] == {"cash": "1"} and snapshot["plan"] is snapshot["fills"] is None
     assert "secret" not in json.dumps(snapshot)
     client.assert_called_once_with("key", "secret", PAPER)

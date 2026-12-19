@@ -42,6 +42,8 @@ def test_account_projection_uses_two_pinned_reads_only():
     assert sources.account(client, PAPER) == dict(
         equity="1000", cash="10", positions=[dict(symbol="AX", shares="1.2", value="990")])
     assert client.request.call_args_list == [call("/v2/account"), call("/v2/positions")]
+    positions[0].update(qty="0.000000001", market_value="-0.00")
+    assert sources.account(client, PAPER)["positions"] == [dict(symbol="AX", shares="0.000000001", value="0")]
     positions[0]["side"] = "short"
     with pytest.raises(ValueError):
         sources.account(client, PAPER)

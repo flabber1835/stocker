@@ -25,7 +25,7 @@ def _require(ok):
 
 def _number(value: Decimal):
     _require(value.is_finite() and value.adjusted() < 30 and value.as_tuple().exponent >= -30)
-    return decimal_text(value)
+    return decimal_text(value) if value else "0"
 
 
 def _symbol(value):

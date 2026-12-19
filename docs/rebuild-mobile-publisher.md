@@ -28,9 +28,11 @@ outside the export directory. All paths are absolute and all private
 directories are owned by the operator with mode 0700.
 
 Emit one UTF-8 JSON line. Version 1 has a UTC `observed` timestamp,
-`account`, `plan`, `fills` and named `health` checks. A missing source
-returns null and a failed check with a fixed explanation. Only the
-filtered display snapshot is suitable for the private viewer. A
+`account`, `plan`, `fills` and named `health` checks. Use Alpaca, Wealth
+Core and Alpaca fills as labels. Preserve small fractional shares as
+fixed-point strings and publish a single unsigned zero for zero values.
+A missing source returns null and a failed check with a fixed explanation.
+Only the filtered snapshot is suitable for the private viewer. A
 successful exit includes partial observations and makes no claim that
 trading is running. Reject clock regression and reports taking 90 seconds
 or more. The viewer independently expires snapshots after 15 minutes.
