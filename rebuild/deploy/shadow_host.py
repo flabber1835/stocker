@@ -94,7 +94,7 @@ def stage(release, state, revision, destination):
     for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service",
                  "inventory.timer", "watch.service", "watch.timer", "capture.service", "capture.timer",
                  "replay.service", "replay.timer", "backup.service", "backup.timer",
-                 "repair.service", "repair.timer"):
+                 "repair.service", "repair.timer", "backup-check.service", "backup-check.timer"):
         name = "stocker-rc1-" + unit
         (destination / name).write_text(render_unit(templates / name, release, state, revision, pin))
 

@@ -58,7 +58,7 @@ def test_only_scheduled_active_backup_defers(tmp_path, monkeypatch, capsys, stam
     now = datetime.fromisoformat(stamp)
     monkeypatch.setattr(recovery, "datetime", Mock(now=Mock(return_value=now)))
     due = str(recovery.due(now))
-    backup = Mock(return_value=dict(status="verified", published=due, captured=True))
+    backup = Mock(return_value=dict(status="verified", published=due, captured=True, sha256="b" * 64))
     monkeypatch.setattr(recovery.rc1_backup, "backup", backup)
     argv = ["backup", SHA, str(tmp_path), PIN]
     assert recovery.main(argv if mode == "manual" else argv + ["--scheduled"]) == 0

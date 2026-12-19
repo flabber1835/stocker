@@ -1,0 +1,12 @@
+[Unit]
+Description=Check scheduled backup completion without waiting for a collection gap
+OnFailure=stocker-rc1-alert.service
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:50:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 19:25:00 America/New_York
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
