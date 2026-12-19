@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
 import psycopg
 
-from deploy import rc1_backup, rc1_database, rc1_files, rc1_scratch, shadow_host
+from deploy import rc1_backup, rc1_database, rc1_files, rc1_scratch, shadow_host, staged_work
 from stocker_batch import rc1_daily, rc1_restart, sentinel_checkpoints
 from stocker_batch.alpaca_data import MARKET_ZONE
 from stocker_batch.planning import PlanningRefused, closing_calendar
@@ -87,6 +87,10 @@ def command(args, clock):
 
     env, pin = shadow_host.inspect(RELEASE, args.state, args.revision)
     shadow_host.require(pin == args.pin)
+    if action == "review-stage":
+        shadow_host.private(args.state / "backups", rc1_files.DIRECTORY)
+        with rc1_backup._exclusive(args.state) as folder:
+            return staged_work.review(folder, args.basename, args.remove_confirmed)
     session = due(clock)
     if action == "backup-due":
         from deploy import backup_status
@@ -161,8 +165,8 @@ def _scheduled(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     tasks = parser.add_subparsers(dest="command", required=True)
-    for name in ("assess", "replay", "backup", "verify", "restore", "drill", "pending", "backup-due"):
-        task = tasks.add_parser(name)
+    for name in ("assess", "replay", "backup", "verify", "restore", "drill", "pending", "backup-due", "review-stage"):
+        task = tasks.add_parser(name, allow_abbrev=name != "review-stage")
         task.add_argument("revision", help="installed release commit")
         if name in {"backup", "replay"}:
             task.add_argument("--scheduled", action="store_true")
@@ -176,6 +180,9 @@ def main(argv=None):
         else:
             task.add_argument("state", type=Path)
             task.add_argument("pin", help="cluster and settings digest from staged units")
+            if name == "review-stage":
+                task.add_argument("basename")
+                task.add_argument("--remove-confirmed", metavar="PREVIEW_SHA256")
     args = parser.parse_args(argv)
     try:
         report = _scheduled(args) if getattr(args, "scheduled", False) else command(args, datetime.now(MARKET_ZONE))
