@@ -31,6 +31,12 @@ contents or account identifiers leave the probe.
 | backup | The independent scheduled backup completion marker matches the due date, release, account and retained receipt by 19:25 New York. |
 | opening | Opening is disabled unless the operator explicitly requests the checks for active operation. |
 
+Repair and backup-check each translate an explicit no-work result into
+a [systemd condition skip](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#%24SERVICE_RESULT).
+Accept `exec-condition` only on those loaded services when inactive and
+dead with no reload pending. Continue to check their timers, dated close
+and backup evidence separately. A skipped check cannot certify a backup.
+
 Ask systemctl for UTC timestamps with the C locale and set its timezone
 to UTC as well. Older versions can ignore the timestamp option on timer
 properties. Require a future UTC calendar time with a matching weekday,

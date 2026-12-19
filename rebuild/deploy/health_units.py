@@ -40,9 +40,9 @@ def _units(opening):
     return rows
 
 
-def _ready(row):
+def _ready(row, *, result="success"):
     return (row.get("LoadState") == "loaded" and row.get("NeedDaemonReload") == "no"
-            and row.get("Result") == "success")
+            and row.get("Result") == result)
 
 
 def _scheduled(rows, name, now):
@@ -63,6 +63,9 @@ def _scheduled(rows, name, now):
 
 
 def _service(row):
+    if row["Id"] in {PREFIX + "repair.service", PREFIX + "backup-check.service"}:
+        if _ready(row, result="exec-condition"):
+            return row.get("ActiveState") == "inactive" and row.get("SubState") == "dead"
     return _ready(row) and row.get("ActiveState") in {"inactive", "active", "activating", "deactivating"}
 
 

@@ -66,6 +66,28 @@ def test_report_only_affected_group(monkeypatch, key, fields, failed):
     assert [name for name, (ok, _) in units.check(NOW, True).items() if not ok] == [failed]
 
 
+@pytest.mark.parametrize("name", ["repair.service", "backup-check.service"])
+def test_idle_conditions_are_expected_only_when_stopped(monkeypatch, name):
+    idle = dict(Result="exec-condition", ActiveState="inactive", SubState="dead")
+    _status(monkeypatch, {name: idle})
+    assert all(ok for ok, _ in units.check(NOW, False).values())
+    for problem in (dict(ActiveState="failed"), dict(ActiveState="active"),
+                    dict(SubState="failed"), dict(NeedDaemonReload="yes"),
+                    dict(LoadState="not-found"), dict(Result="exit-code")):
+        _status(monkeypatch, {name: idle | problem})
+        assert not units.check(NOW, False)["services"][0]
+    _status(monkeypatch, {name: idle, name.replace(".service", ".timer"): {"UnitFileState": "disabled"}})
+    assert not units.check(NOW, False)["timers"][0]
+
+
+@pytest.mark.parametrize("name,group", [
+    ("backup.service", "services"), ("alert.service", "services"), ("opening.service", "opening"),
+])
+def test_unexpected_skip_remains_an_alert(monkeypatch, name, group):
+    _status(monkeypatch, {name: dict(Result="exec-condition", SubState="dead")}, enabled=True)
+    assert not units.check(NOW, True)[group][0]
+
+
 def test_active_timer_run_and_unavailable_manager(monkeypatch):
     _status(monkeypatch, {"backup.timer": {"SubState": "running"},
                           "backup.service": {"ActiveState": "activating"}})
