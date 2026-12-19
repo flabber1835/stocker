@@ -42,6 +42,10 @@ For current decisions, check the family before participant or date filtering.
 An unknown group cannot be declared unrelated. Keep complete raw data
 available for review. Treat redemption as a possible security movement
 and require an explicit economic date for use. Never infer a payoff.
+An undated redemption in a market-wide history stops that history even
+when the portfolio has no obvious match. A scoped opening can still
+exclude an unrelated security. All 16 historical redemptions in this
+sample were undated and occurred in 2023.
 A same-role symbol and CUSIP pair observed on or before an event can
 expose an additional conflict for a missing buyer or alternate symbol.
 Use it only to break price history. Never join histories, infer a holding

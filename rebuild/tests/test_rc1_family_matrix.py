@@ -43,7 +43,7 @@ def capture(*families):
     for i, family in enumerate(families, 1):
         row = dict(CASES[family], process_date=str(DAY), id=str(UUID(int=i)))
         if family == "cash_dividends":
-            row["rate"] = Decimal(i)
+            row["rate"] = Decimal(f"{i}.00")
         groups.setdefault(family, []).append(row)
     return rc1_actions.Capture(*action_window(DAY, DAY), groups)
 

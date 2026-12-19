@@ -121,6 +121,7 @@ def test_only_an_existing_journal_can_reuse_a_delivery_v2_report(database, envir
         before = rc1_collect.latest(database)
         old.setattr(rc1_actions, "DELIVERY_SCOPE", "participant-v3")
         assert rc1_cold_start.run(root, END, CASH, verify=True)["sha256"] == expected
+        assert environment[-1].call_args.kwargs["scope"] == "delivery-v2"
         assert rc1_handover.publish(*args) == published
         assert rc1_collect.latest(database) == before
     with pytest.raises(PlanningRefused) as blocked:
