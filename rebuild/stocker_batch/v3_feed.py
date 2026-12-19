@@ -215,7 +215,7 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
     # Never add private selector fields to the provider query.
     options = {}
     names = by_symbol.keys() | aliases
-    if isinstance(market, rc1_actions.Capture) and names:
+    if isinstance(market, rc1_actions.Capture):
         previous = closing_calendar(session).previous_session(session).date()
         identities = [*listings.values(), *(r.previous for r in split_changes)]
         rc1_actions.check_interval(market.groups, previous, session, names, {r.cusip for r in identities})
@@ -227,8 +227,7 @@ def _observe(market, session, listings, reviews, renames, split_changes, allow_g
             "data_quality": "all", "limit": 1000,
         }, **options)
         groups = payload.get("corporate_actions")
-        if not isinstance(groups, dict):
-            raise refuse()
+        rc1_actions.check_families(groups)
         for kind, rows in groups.items():
             if not isinstance(rows, list):
                 raise refuse()

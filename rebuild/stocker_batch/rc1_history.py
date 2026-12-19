@@ -11,7 +11,7 @@ from .planning import PlanningRefused, session_input
 from .figi import Identity
 from .figi_cache import Catalog
 from .ranking_window import Observation
-from .rc1_actions import DELIVERY_SCOPE, deliveries, fingerprint
+from .rc1_actions import DELIVERY_SCOPE, PREVIOUS_SCOPE, check_families, deliveries, fingerprint
 from .rc1_universe import Series, observed_series
 
 TOLERANCE = 0.0005
@@ -72,11 +72,24 @@ def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
     return Boundary(day)
 
 
-def _delivery_aliases(groups):
+def _hints(kind, row, scope):
+    """Include an unnamed buyer or alternate as a conflict hint only."""
+    moves = deliveries(kind, row)
+    if scope == DELIVERY_SCOPE and kind in ("cash_mergers", "unit_splits"):
+        role = "acquirer" if kind == "cash_mergers" else "alternate"
+        code = row.get(role + "_cusip")
+        if not row.get(role + "_symbol") and code is not None and code != "":
+            if not isinstance(code, str) or code.strip() != code:
+                raise _invalid()
+            return (*moves, (None, code))
+    return moves
+
+
+def _delivery_aliases(groups, scope):
     """Match only an explicit symbol and CUSIP pair from the same role."""
     aliases = defaultdict(dict)
     codes = {code for kind, rows in groups.items() for row in rows if isinstance(row, dict)
-             for _, code in deliveries(kind, row) if code}
+             for _, code in _hints(kind, row, scope) if code}
     if not codes:
         return aliases
     for kind, rows in groups.items():
@@ -100,9 +113,11 @@ def _delivery_aliases(groups):
 
 def action_index(groups: dict[str, list[dict]], *, scope=DELIVERY_SCOPE) -> dict[str, tuple[Boundary, ...]]:
     """Index a complete capture, preserving participants on both sides of an event."""
-    if scope not in (None, DELIVERY_SCOPE):
+    if scope not in (None, PREVIOUS_SCOPE, DELIVERY_SCOPE):
         raise _invalid()
-    aliases = _delivery_aliases(groups) if scope else {}
+    if scope == DELIVERY_SCOPE:
+        check_families(groups)
+    aliases = _delivery_aliases(groups, scope) if scope else {}
     by_symbol = defaultdict(list)
     for kind, rows in groups.items():
         if kind == "cash_dividends":
@@ -117,7 +132,7 @@ def action_index(groups: dict[str, list[dict]], *, scope=DELIVERY_SCOPE) -> dict
             symbols = set(values)
             change = replace(_boundary(kind, row, symbols), identity=fingerprint(kind, row))
             if scope:
-                for ticker, code in deliveries(kind, row):
+                for ticker, code in _hints(kind, row, scope):
                     if ticker:
                         symbols.add(ticker)
                     symbols.update(name for name, first in aliases.get(code, {}).items() if first <= change.session)

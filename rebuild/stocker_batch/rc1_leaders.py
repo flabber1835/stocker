@@ -61,12 +61,18 @@ def prepared_marks(db, day, account, key, digest, evidence):
 
 
 def _index(groups, day):
+    rc1_actions.check_families(groups)
     by_source = defaultdict(list)
     related = []
     for kind, rows in groups.items():
         for row in rows:
             rc1_actions.check_event_dates(row)
-            if (row.get("ex_date") or row.get("effective_date") or row.get("process_date")) != day:
+            when = row.get("ex_date") or row.get("effective_date")
+            if kind == "redemptions" and not when:
+                # Processing and payment cannot rule out a conflict on either side of an exchange.
+                related.append((kind, row))
+                continue
+            if (when or row.get("process_date")) != day:
                 continue
             related.append((kind, row))
             for key in ("symbol", "acquiree_symbol", "old_symbol", "source_symbol"):

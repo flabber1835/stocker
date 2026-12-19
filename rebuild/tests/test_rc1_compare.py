@@ -7,7 +7,7 @@ from uuid import UUID
 
 import psycopg
 
-from stocker_batch import postgres, rc1_collect, rc1_compare, rc1_formation, rc1_handover
+from stocker_batch import postgres, rc1_actions, rc1_collect, rc1_compare, rc1_formation, rc1_handover
 from stocker_batch import rc1_panel, rc1_project, rc1_rehearsal, sentinel_checkpoints, v3_feed
 from test_rc1_formation import CASH, DAYS, panel
 from test_rc1_panel import start, following
@@ -21,7 +21,7 @@ def test_warm_comparison_ignores_account_ids_and_detects_economic_drift(disposab
     a, b, c = (disposable_databases() for _ in range(3))
     for crash, targets in [(0, (a, b)), (1, (c,))]:
         source = replace(panel(crash=crash), bill=Decimal("91.53"))
-        result = rc1_formation.replay(source, CASH)
+        result = rc1_formation.replay(source, CASH) | dict(action_scope=rc1_actions.DELIVERY_SCOPE)
         digest = sha256(postgres.canonical_json(result)).hexdigest()
         replay = dict(sha256=digest), result, source
         monkeypatch.setattr(rc1_handover.rc1_cold_start, "_calculate", Mock(return_value=replay))

@@ -126,7 +126,7 @@ def test_handover_carries_screened_identity_and_preserves_old_digest(database, m
     bars = tuple(b.model_copy(update=dict(signal_close=b.signal_close / 2)) for b in stock.bars)
     last = bars[-1].model_copy(update=dict(raw_close=bars[-1].raw_close / 2))
     source.stocks[SID] = replace(stock, bars=(*bars[:-1], last))
-    result = rc1_formation.replay(source, CASH)
+    result = rc1_formation.replay(source, CASH) | dict(action_scope=rc1_actions.DELIVERY_SCOPE)
     digest = sha256(postgres.canonical_json(result)).hexdigest()
     args = database, None, DAY, CASH, SIM, digest
     cold = rc1_handover.rc1_cold_start
