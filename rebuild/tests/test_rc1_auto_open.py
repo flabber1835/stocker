@@ -55,6 +55,27 @@ def test_one_continuation_only(monkeypatch, journal, quiet):
     assert len(client.accepted) == (0 if quiet else 4)
 
 
+@pytest.mark.parametrize("reason", ["RC1_AUTOMATION_HELD", "PAPER_MARKET_WINDOW_ELAPSED"])
+def test_new_quiet_receipt_requires_authority_and_time_at_commit(monkeypatch, journal, reason):
+    client, run = continuation(journal, monkeypatch, quiet=True)
+
+    def authorize(db):
+        staged = db.execute(f"SELECT 1 FROM {execution.PREFLIGHT} WHERE target_session=%s", (TODAY,)).fetchone()
+        if staged:
+            if reason == "RC1_AUTOMATION_HELD":
+                return None
+            # The wall clock still looks current. Only the original monotonic deadline has passed.
+            monkeypatch.setattr(auto.paper_orders, "monotonic", lambda: float("inf"))
+        return MANDATE
+
+    outcome = run(authorize=authorize)
+    assert outcome["status"] == "blocked" and outcome["reason"] == reason
+    assert journal.execute(f"SELECT target_session FROM {execution.PREFLIGHT}").fetchall() == [(OPEN,)]
+    assert journal.execute(f"SELECT rc1_verified_at FROM {auto.coord.APPROVALS} "
+                           "WHERE target_session=%s", (TODAY,)).fetchone() == (None,)
+    assert not client.accepted
+
+
 def test_first_opening_and_existing_manual_approval_require_operator(monkeypatch, journal):
     monkeypatch.setattr(paper_morning, "utcnow", lambda: NOW)
     client = Mock(account_id=MANDATE.paper)

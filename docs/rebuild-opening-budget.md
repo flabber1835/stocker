@@ -21,6 +21,14 @@ client, follow the [local refusal rules](rebuild-order-evidence.md).
 Preserve uncertain outcomes for explicit review. The worker is serial.
 The submission itself still consumes the request at the transport boundary.
 
+A guarded opening without orders can become the basis for a later
+continuation. For each new no-trade receipt, recheck the handover release
+or automatic authorization and the original opening deadline after the
+account read and receipt insert, immediately before commit. Roll back
+the receipt if permission or time has run out. Keep the separate approval
+for review. Reading an existing receipt and verifying past openings
+remain independent of current submission permission.
+
 Pace successful reads to half a second each including transport time.
 Never wait between the final authority check and submission, before storing
 a submission response, or after a failed read. Never retry a POST or
