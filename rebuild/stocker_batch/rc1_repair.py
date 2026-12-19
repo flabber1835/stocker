@@ -40,7 +40,8 @@ def repair(env, *, clock=rc1_schedule._clock):
             last, pins = rc1_schedule.collection_pins(db, account, due, calendar)
             result["through"] = str(due)
             older = [d for d in pins if d <= last and d < today]
-            older.extend(d for d in calendar.sessions_in_range(last, due).date if last < d < today)
+            pending = list(calendar.sessions_in_range(last, due).date)[1:]
+            older.extend(d for d in pending if d < today)
             dates = ([today] if today == due else []) + older
             attempts = 0
             retained = None
@@ -51,7 +52,10 @@ def repair(env, *, clock=rc1_schedule._clock):
                 try:
                     pin = rc1_schedule.receipt_pin(pins, day)
                     if rc1_daily.receipt_path(root, day).exists():
-                        rc1_daily.verify_day(db, root, day, expected=pin)
+                        if day == due or pending and day == pending[0]:
+                            rc1_daily.verify_day(db, root, day, expected=pin)
+                        else:
+                            rc1_daily.timer_check(db, root, day, pin, start)
                         continue
                     if day != today:
                         if attempts >= MAX_OLDER:

@@ -1,0 +1,186 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import {mkdtempSync,rmdirSync,unlinkSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {openAlerts} from "./alert_journal.mjs"
+
+function journal(t) {
+  const folder = mkdtempSync(join(tmpdir(),"rc1-alerts-"))
+  const path = join(folder,"test.db")
+  let alerts = openAlerts(path)
+  t.after(() => {
+    alerts.close()
+    unlinkSync(path)
+    rmdirSync(folder)
+  })
+  return {alerts,path,restart:() => {
+    alerts.close()
+    alerts = openAlerts(path)
+    return alerts
+  }}
+}
+
+const first = {endpoint:"device-one"}
+const second = {endpoint:"device-two"}
+const view = (minute,ids=[],other={}) => ({
+  version:2,observed:new Date(Date.UTC(2026,11,18,12,minute)).toISOString(),
+  plan:{close:"2026-12-17",opening:"2026-12-18",changes:[],holdings:[],target:"1"},
+  fills:ids.map(id => ({id,day:"2026-12-18",symbol:"TEST",shares:"1",side:"buy"})),
+  health:[{name:"test",ok:true,detail:"private"}],...other
+})
+
+test("a healthy view is silent and each missing input starts a new incident",async t => {
+  const {alerts:a} = journal(t)
+  a.subscribe(first)
+  const sent = []
+  const send = async (_,notice) => { sent.push(notice.kind); return 201 }
+  a.observe(view(0))
+  assert.equal((await a.deliver(send)).sent,0)
+  for (const [i,field] of ["plan","fills"].entries()) {
+    a.observe(view(2*i+1,[],{[field]:null}))
+    await a.deliver(send)
+    a.observe(view(2*i+2))
+    await a.deliver(send)
+  }
+  assert.deepEqual(sent,["problem","resolved","problem","resolved"])
+})
+
+test("one incident and recovery across missing fields, stale views and restarts",async t => {
+  const j = journal(t)
+  let a = j.alerts
+  const sent = []
+  const deliver = () => a.deliver(async (sub,notice) => { sent.push(notice); return 201 })
+  a.subscribe(first)
+  a.observe(view(0))
+  a.observe(view(1,[],{health:[{name:"test",ok:false,detail:"private"}]}))
+  await deliver()
+  a = j.restart()
+  a.observe(null)
+  a.observe(view(1))
+  for (const [i,field] of ["plan","fills"].entries()) {
+    a.observe(view(i+2,[],{[field]:null}))
+    await deliver()
+  }
+  a.observe(view(5))
+  await deliver()
+  a.observe(view(2,[],{plan:null}))
+  await deliver()
+  assert.deepEqual(sent,[{kind:"problem",tag:"stocker-health"},{kind:"resolved",tag:"stocker-health"}])
+})
+
+test("initial fill history is silent per device and fresh IDs coalesce",async t => {
+  const j = journal(t)
+  let a = j.alerts
+  const sent = []
+  const deliver = () => a.deliver(async ({endpoint},notice) => {
+    if (notice.kind === "fill") sent.push([endpoint,notice])
+    return 200
+  })
+  a.subscribe(first)
+  a.observe(view(0,[],{fills:null}))
+  a.observe(view(1,["old"]))
+  await deliver()
+  a.subscribe(first)
+  a.subscribe(second)
+  a.observe(view(2,["old","new","new","another"]))
+  await deliver()
+  a = j.restart()
+  a.observe(view(3))
+  a.observe(view(4,["new","old"]))
+  await deliver()
+  a.observe(view(5,["fresh"]))
+  await deliver()
+  const fill = {kind:"fill",tag:"stocker-fill"}
+  assert.deepEqual(sent,[["device-one",fill],["device-one",fill],["device-two",fill]])
+})
+
+test("persist retry limits and backoff after failures",async t => {
+  let now = Date.now()
+  t.mock.method(Date,"now",() => now)
+  const j = journal(t)
+  const a = j.alerts
+  a.subscribe(first)
+  a.observe(null)
+  const reject = async () => { throw Object.assign(Error("synthetic outage"),{statusCode:200}) }
+  assert.equal((await a.deliver(reject)).failed,1)
+  const b = j.restart()
+  assert.equal((await b.deliver(reject)).failed,0)
+  now += 60000
+  assert.equal((await b.deliver(async () => 503)).failed,1)
+  now += 300000
+  assert.equal((await b.deliver(reject)).failed,1)
+  now += 300000
+  const c = j.restart()
+  c.observe(null)
+  assert.equal((await c.deliver(reject)).failed,0)
+})
+
+test("a lost acknowledgment cannot trigger an immediate resend on restart",async t => {
+  let now = Date.now()
+  t.mock.method(Date,"now",() => now)
+  const j = journal(t)
+  j.alerts.subscribe(first)
+  j.alerts.observe(null)
+  const {promise,resolve} = Promise.withResolvers()
+  const interrupted = j.alerts.deliver(() => promise)
+  const b = j.restart()
+  resolve(201)
+  await assert.rejects(interrupted)
+  assert.equal((await b.deliver(async () => 201)).sent,0)
+  now += 60000
+  assert.equal((await b.deliver(async () => 201)).sent,1)
+  assert.equal((await b.deliver(async () => 201)).sent,0)
+})
+
+test("concurrent claims, expired devices and replacements",async t => {
+  const {alerts:a,path} = journal(t)
+  const b = openAlerts(path)
+  try {
+    a.subscribe(first)
+    a.subscribe(second)
+    a.observe(null)
+    const sent = []
+    const send = async sub => {
+      sent.push(sub.endpoint)
+      if (sub.endpoint === first.endpoint) {
+        b.unsubscribe(first.endpoint)
+        b.subscribe(first)
+        return 410
+      }
+      throw {statusCode:404}
+    }
+    await Promise.all([a.deliver(send),b.deliver(send)])
+    assert.deepEqual(sent.sort(),[first.endpoint,second.endpoint])
+    assert.equal(a.has(first.endpoint),true)
+    assert.equal(a.has(second.endpoint),false)
+    a.observe(null)
+    assert.equal((await a.deliver(async () => 410)).expired,1)
+    assert.equal(a.has(first.endpoint),false)
+  } finally {
+    b.close()
+  }
+})
+
+test("device and history limits never evict a current registration or replay retired days",async t => {
+  assert.throws(() => openAlerts("relative.db"))
+  const {alerts:a} = journal(t)
+  assert.throws(() => a.subscribe({...first,extra:"x".repeat(8192)}))
+  for (let i=0;i<32;i++) a.subscribe({endpoint:"device-"+i})
+  assert.throws(() => a.subscribe(second))
+  assert.equal(a.has("device-0"),true)
+  a.observe(view(0))
+  for (let i=1;i<=11;i++) {
+    const data = view(i,["fill-"+i])
+    data.fills[0].day = "2026-12-"+String(i).padStart(2,"0")
+    a.observe(data)
+  }
+  assert.equal((await a.deliver(async () => 200)).sent,32)
+  const old = view(12,["fill-1"])
+  old.fills[0].day = "2026-12-01"
+  a.observe(old)
+  assert.equal((await a.deliver(async () => 200)).sent,0)
+  assert.throws(() => a.observe(view(13,Array(2049).fill("too many"))))
+  a.observe(view(13,["last"]))
+  assert.equal((await a.deliver(async () => 200)).sent,32)
+})

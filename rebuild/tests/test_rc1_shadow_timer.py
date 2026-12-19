@@ -47,7 +47,9 @@ def test_shadow_service_has_only_the_simulation_entry_point():
         "ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB "
         "@RELEASE@/rebuild/deploy/shadow_host.py run @SHA@ @STATE@ @PIN@",
         "ExecStartPost=/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -IB "
-        "@RELEASE@/rebuild/deploy/shadow_host.py publish @SHA@ @STATE@ @PIN@"]
+        "@RELEASE@/rebuild/deploy/shadow_host.py publish @SHA@ @STATE@ @PIN@",
+        "ExecStopPost=-/usr/bin/env -i PATH=/usr/bin:/bin @RELEASE@/.venv/bin/python -ISB "
+        "@RELEASE@/rebuild/deploy/job_usage.py %n ${SERVICE_RESULT}"]
     assert "Requires=stocker-rc1-db.service" in service and "After=stocker-rc1-db.service" in service
     db = (base / "stocker-rc1-db.service").read_text()
     assert "Type=forking" in db and " -w start" in db and "WantedBy=default.target" in db

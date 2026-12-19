@@ -311,16 +311,20 @@ def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, off
             audit.stamp("simulation")
     elif stage is not _Stage.PUBLISHED:
         raise _invalid()
-    # Keep committed opening outcomes. Advance the singleton panel only with its publication.
-    with postgres.read_committed_transaction(db):
-        if isinstance(stage, _Prepared):
-            panel = rc1_collect.collect(dsn, root, day, now, captured=stage.captured, connection=db)
-            if panel["status"] != "collected":
-                raise _invalid()
+
+    def publish():
         if audit:
             audit.stamp("panel")
             return audit.project(db, day, account)
         return rc1_project.project(db, day, account)
+
+    if isinstance(stage, _Prepared):
+        result = rc1_collect.collect(dsn, root, day, now, captured=stage.captured, connection=db, publish=publish)
+        if result["status"] != "projected":
+            raise _invalid()
+        return result
+    with postgres.read_committed_transaction(db):
+        return publish()
 
 
 def read_review(review_path):

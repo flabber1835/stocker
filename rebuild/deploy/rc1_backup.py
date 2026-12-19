@@ -13,7 +13,7 @@ from uuid import UUID
 
 import psycopg
 
-from deploy import rc1_database as database, rc1_files as files, rc1_retention, shadow_host
+from deploy import rc1_database as database, rc1_files as files, rc1_retention, shadow_host, staged_work
 from deploy.rc1_capacity import RESERVE, check as _space
 from deploy.rc1_files import require
 from stocker_batch import figi_cache, postgres, rc1_daily, rc1_rehearsal, rc1_report, rc1_restart
@@ -155,6 +155,8 @@ def _drill(binaries, source, revision, expected, parent):
     work = Path(tempfile.mkdtemp(dir=parent, prefix=".rc1-"))
     dest = work / "d"
     try:
+        if source.parent.name == "backups" and source.parent.parent.parent == parent:
+            staged_work.register(source.parent.parent, work, "drill")
         return _restore(binaries, source, revision, expected, dest)
     finally:
         if not os.path.lexists(dest / "data/postmaster.pid") and work.resolve() == work:
@@ -352,7 +354,10 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
     with _exclusive(state) as folder:
         work = Path(tempfile.mkdtemp(dir=folder, prefix=".pending-"))
         try:
+            registered = staged_work.register(state, work, "backup")
             manifest, missing, issue = _prepare(binaries, state, revision, due, work, dsn)
+            if registered:
+                os.removexattr(work, staged_work.TAG, follow_symlinks=False)
             digest = manifest.result()["sha256"]
             complete = folder / f"{due}-{digest}"
             if os.path.lexists(complete):

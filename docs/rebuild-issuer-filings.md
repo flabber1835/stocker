@@ -68,3 +68,24 @@ sticky quarantine also applies if a ticker is reassigned.
 
 No filing is requested by the opening, no symbol is preapproved in the
 application, and this maintenance cannot initialize trading authority.
+
+## Queue health
+
+After the inventory supervisor attempts maintenance, publish an
+`rc1-issuer-queue` journal line with counts only. Compare the current
+private review list with the last verified directory and filing
+confirmations. Report confirmed reviews, pending filings, reviews
+expiring within a week, expired reviews and future dates. Separately
+report any outstanding directory restriction reflected by partial
+maintenance. The observations are advisory. Do not change execution
+eligibility, refresh ages or contact a provider for the report.
+
+The ordinary schedule can try one filing per successful market day.
+Compare pending deadlines in order with future 12:30 New York inventory
+slots, starting tomorrow. Flag capacity risk if any deadline has too
+few slots even under ideal conditions. Conflicts, outages, retries
+and slow inventories can reduce actual capacity. For example, 64 new
+reviews with 30 days left cannot all fit the ordinary schedule.
+Recheck the review file for expired proof and use supervised extra
+maintenance where appropriate. A missing or invalid local source
+produces an unavailable report. It cannot fail inventory.

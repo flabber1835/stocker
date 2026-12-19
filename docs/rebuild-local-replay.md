@@ -34,6 +34,19 @@ authority.
    publishing a close, restarting or qualifying a backup. Never repair an
    inconsistency by replaying a credit or discarding an unpaid claim.
 
+   Stream the opening evidence in session order through a read-only
+   server cursor. For each group of at most 32 openings, read the intents
+   and their fills, rejections and registered order IDs together. Apply the
+   same frozen-batch checks as the simulator, including receipt order and
+   incomplete outcomes. Each opening has one plan key and each intent has
+   one order ID. Require exactly one registration per outcome, consume every
+   row in its group once, and reconcile the totals against all four tables
+   before accepting the replay. This bounds buffered opening and fill
+   history while retaining the portfolio, action IDs and claims needed
+   across sessions. Stream checkpoint payloads in order too, keeping the
+   complete row-version comparison. Never rely on a cached verification
+   across transactions.
+
    Match the latest published equity using the original raw
    closes and the panel's BIL mark. Compare the resulting cash and share
    balances with the simulator, including any committed effects of the one

@@ -37,9 +37,9 @@ def _curve(values):
                       for i, v in enumerate(values))
     return f"""<svg viewBox="0 0 480 102" role="img" aria-label="Shadow NAV from
         {_money(values[0])} to {_money(values[-1])}">
-        <path d="M0 8H480M0 50H480M0 92H480" stroke="#dce3df" fill="none"/>
-        <polygon points="0,101 {points} 480,101" fill="#0a796c" opacity=".09"/>
-        <polyline points="{points}" stroke="#087568" stroke-width="3" fill="none"/></svg>
+        <path d="M0 8H480M0 50H480M0 92H480" stroke="var(--rule)" fill="none"/>
+        <polygon points="0,101 {points} 480,101" fill="currentColor" opacity=".12"/>
+        <polyline points="{points}" stroke="currentColor" stroke-width="3" fill="none"/></svg>
         <footer>{len(values)} closes · {_money(lo)} low · {_money(hi)} high</footer>"""
 
 
@@ -86,7 +86,8 @@ def _body(data):
       <section><small>Core exposure</small><strong>{exposure:.0%}</strong>
         <footer>Previous {_pct(data['previous'])} · BIL {1-exposure:.0%}</footer></section>
       <section><small>Shadow positions</small><strong>{len(holdings)} / 20</strong>
-        <footer>{len(entries)} entries · {len(exits)} exits</footer></section>
+        <footer>{len(entries)} {"entry" if len(entries) == 1 else "entries"} ·
+        {len(exits)} {"exit" if len(exits) == 1 else "exits"}</footer></section>
     </div><div class="grid">
     <section><small>Wealth Core V3</small><h2>Shadow performance</h2>
     {_curve(data['nav_history'])}

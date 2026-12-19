@@ -224,6 +224,16 @@ def _issuer(state, *, initialize):
     return int(result == "partial")
 
 
+def _issuer_counts(state):
+    try:
+        from stocker_batch import rc1_issuer_cache
+
+        counts = rc1_issuer_cache.queue(state)
+    except Exception:
+        counts = {"unavailable": True}
+    print(json.dumps(dict(job="rc1-issuer-queue", **counts)))
+
+
 def _after_inventory(state, revision, pin):
     """Do not pass inventory credentials or the SEC contact through the child environment."""
     try:
@@ -235,10 +245,31 @@ def _after_inventory(state, revision, pin):
         local = datetime.now(MARKET_ZONE)
         if (time(12, 30) <= local.time() < time(16, 16)
                 and closing_calendar(local.date()).is_session(local.date())):
-            subprocess.run([sys.executable, "-IB", __file__, "issuer-refresh", revision, str(state), pin],
-                           env={}, timeout=15, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+            try:
+                subprocess.run([sys.executable, "-IB", __file__, "issuer-refresh", revision, str(state), pin],
+                               env={}, timeout=15, check=True, stdin=subprocess.DEVNULL, capture_output=True)
+            finally:
+                _issuer_counts(state)
     except Exception:
         _issuer_alert(state)
+
+
+def _log_warning(state):
+    """Check only the scheduled cluster's private log metadata."""
+    try:
+        logs = state / "data/log"
+        private(logs, stat.S_IFDIR | 0o700)
+        paths = [p for p in logs.iterdir() if re.fullmatch(r"rc1-[0-6]-(?:[01][0-9]|2[0-3])\.log", p.name)]
+        if not paths:
+            return True
+        for path in [*paths, state / "postgres.log"]:
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.getuid() or info.st_size >= 64 * 1024**2):
+                return True
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return False
 
 
 def main():
@@ -266,7 +297,11 @@ def main():
     if args.command in ("publish", "watch"):
         os.environ.clear()
         sys.path.insert(0, str(RELEASE / "rebuild"))
-        return refresh(args.state, shadow, args.command)
+        result = refresh(args.state, shadow, args.command)
+        if args.command == "watch" and _log_warning(args.state):
+            print("RC1 PostgreSQL logs need review.", file=sys.stderr)
+            return result or 1
+        return result
     market = args.state / "market.env"
     bindings = settings(market) if os.path.lexists(market) else {}
     require(not bindings or bindings.keys() == BINDINGS)
