@@ -42,6 +42,8 @@ def prepare(monkeypatch, journal, planning, *, adjustment="0", legacy=False):
 
 
 def approve(monkeypatch, journal, a, proposal, broker):
+    from test_rc1_approval import historical_baseline
+    historical_baseline(monkeypatch, a)
     saved = rc1_preview._compile(proposal, bind_account=False).saved
     monkeypatch.setattr(check, "_read", lambda *args: saved)
     monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime(2026, 12, 9, 14, 32, tzinfo=timezone.utc))
