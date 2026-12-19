@@ -46,7 +46,8 @@ private file under `data/log`. PostgreSQL reuses a slot on the next
 week's time-based rotation. Keep logs out of snapshots and the shared
 system journal. The original `postgres.log` remains the small startup
 diagnostic file before collector handoff. Existing clusters and their
-configuration stay untouched.
+configuration stay untouched. A cluster without the hourly collector
+will report missing slots on every watch until a planned migration.
 
 The dashboard watch separately warns about a log file of 64 MiB or larger,
 or an unreadable log directory. Inspect the server locally before taking

@@ -283,7 +283,7 @@ def main():
         result = refresh(args.state, shadow, args.command)
         if args.command == "watch" and _log_warning(args.state):
             print("RC1 PostgreSQL logs need review.", file=sys.stderr)
-            return 1
+            return result or 1
         return result
     market = args.state / "market.env"
     bindings = settings(market) if os.path.lexists(market) else {}
