@@ -80,10 +80,10 @@ def _verified(db, account):
     """, (account.account, account.session)).fetchone()
     _require(row and row[0] == day and not disputes.paper_held(db, db, day))
     _require(not any(d < account.session for d in rc1_approval.pending(db)))
-    _require(not db.execute(f"""
+    _require(db.execute(f"""
         SELECT FROM {coord.APPROVALS} WHERE account_id=%s AND target_session > %s
         AND target_session < %s AND rc1_review IS NOT NULL
-    """, (account.account, day, account.session)).fetchone())
+    """, (account.account, day, account.session)).fetchone() is None)
     _, key, review = row
     selected = rc1_approval.load(db, account.account, day, key)
     proposal = selected.saved["proposal"]
