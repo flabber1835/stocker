@@ -1,5 +1,6 @@
 /* The theme is shared with the local report. */
-nav { padding:1.25rem 0 1rem; gap:.7em }
+body { max-width:820px }
+nav { padding:1.1rem 0 .9rem; gap:.7em }
 nav b { font-size:clamp(1.25rem,5.7vw,1.7rem) }
 time { color:var(--ink) }
 #status { background:var(--hot); color:var(--deep); padding:.55em .8em; font-weight:bold }
@@ -7,19 +8,29 @@ time { color:var(--ink) }
 #status,.stat span { overflow-wrap:anywhere }
 #status:empty { display:none }
 #display { margin-top:var(--gap) }
-.grid { grid-template-columns:1fr 1fr }
-.grid section:first-child { border-color:var(--plot) }
-.grid section:last-child { border-color:var(--hot) }
-.metrics { grid-template-columns:1.2fr 1fr; margin-bottom:.8em }
-.metrics div:first-child strong, #holdings { color:var(--plot) }
-.metrics div:last-child { text-align:right }
-.line { display:flex; justify-content:space-between; align-items:center }
-#allocation { color:var(--hot); margin:0 }
-#meter { display:flex; gap:3px; height:.7rem; margin:.6rem 0 1.3rem }
+.book { border-color:var(--plot) }
+.book h2 { margin:0 }
+.line { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; align-items:center }
+#allocation { color:var(--hot); margin:0; font-size:1.05rem }
+#meter { display:flex; gap:3px; height:.55rem; margin:.7rem 0 .9rem }
 #meter:empty { display:none }
 #meter span { background:var(--rule); flex:1 }
 #meter .on { background:var(--hot) }
-#holdings { line-height:1.7; font-weight:bold; margin:.35em 0 1em }
+#slots { margin-top:.55rem }
+table { table-layout:fixed; white-space:normal }
+th,td { font-size:.95rem; padding:.34em .15em; overflow-wrap:anywhere }
+#slots :is(th,td):first-child { width:15%; color:var(--key) }
+#slots :is(th,td):nth-child(2) { width:23%; text-align:left }
+#slots :is(th,td):last-child { width:37% }
+#slots td:nth-child(2) { color:var(--plot); font-weight:bold }
+#slots .cash td { color:var(--key) }
+#slots td:last-child { color:var(--rule) }
+#slots .cash td:last-child { color:var(--key) }
+#slots :is(.entry,.exit) td:first-child { background:var(--screen) }
+#slots .exit td:last-child { color:var(--warn); font-weight:bold }
+#slots .entry td:last-child { color:var(--ok); font-weight:bold }
+#slots :is(.entry,.exit) { background:var(--screen) }
+#fills :is(th,td):first-child { width:35% }
 summary { cursor:pointer; color:var(--key); padding:.8em 0 }
 #health .stat b { max-width:62%; text-align:right; color:var(--ok) }
 #health .stat b.issue { color:var(--hot) }
@@ -30,6 +41,7 @@ summary { cursor:pointer; color:var(--key); padding:.8em 0 }
 #alerts button:focus-visible { outline:2px solid var(--plot) }
 @media(max-width:600px) {
   h2 { font-size:1.14rem; margin:0 0 .8em }
-  th,td { font-size:.82rem; padding-right:.6em }
-  #allocation { font-size:1.4rem }
+  th,td { font-size:clamp(.75rem,3.55vw,.95rem); padding:.35em .1em }
+  small { font-size:.78rem; letter-spacing:.025em }
+  #allocation { font-size:1rem }
 }
