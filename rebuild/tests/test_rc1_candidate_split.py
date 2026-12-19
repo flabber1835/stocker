@@ -114,6 +114,11 @@ def test_optional_split_does_not_bridge_disputed_evidence_or_cover_an_open_order
         del row["id"]
     elif fault == "date":
         row.update(effective_date=str(prior.catalog.session))
+        # Conflicting economic dates invalidate the response before screening any candidate.
+        with pytest.raises(PlanningRefused) as conflict:
+            rc1_panel.assemble(current, today, actions, previous=prior)
+        assert conflict.value.reason == "RC1_ACTION_CAPTURE_INVALID"
+        return
     elif fault == "alias":
         row.update(new_symbol="OTHER")
     elif fault == "same_symbol_alias":

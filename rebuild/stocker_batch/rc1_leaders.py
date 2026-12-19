@@ -65,7 +65,7 @@ def _index(groups, day):
     related = []
     for kind, rows in groups.items():
         for row in rows:
-            rc1_actions.check_event_dates(kind, row)
+            rc1_actions.check_event_dates(row)
             if (row.get("ex_date") or row.get("effective_date") or row.get("process_date")) != day:
                 continue
             related.append((kind, row))
