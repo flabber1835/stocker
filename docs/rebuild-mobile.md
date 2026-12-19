@@ -17,7 +17,8 @@ ticker belongs to the next plan, never to current holdings. Show remaining
 cooldown in trading sessions. No action is a dash. Do not rank or choose a
 security here. Keep fractional shares compact on phones. A dotted underline
 opens the exact quantity when the display would otherwise need to round it.
-This affects the presentation only. fills contains confirmed journal entries with an opaque event
+Keep the exact quantity open when the table has not changed. This affects
+the presentation only. fills contains confirmed journal entries with an opaque event
 id, day, side, symbol and decimal shares, or null for unavailable. health is
 a list of named checks, each with an ok boolean and short detail.
 

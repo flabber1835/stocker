@@ -20,9 +20,16 @@ function shares(value) {
   return cell
 }
 
+const lastRows = new WeakMap()
 function table(id, columns, rows, empty) {
   const host = el(id)
-  if (!rows.length) return host.replaceChildren(text("p", empty))
+  // Preserve focus and expanded quantities across unchanged polling results.
+  const currentRows = JSON.stringify([rows,empty])
+  if (lastRows.get(host) === currentRows) return
+  if (!rows.length) {
+    lastRows.delete(host)
+    return host.replaceChildren(text("p", empty))
+  }
   const tab = document.createElement("table")
   const heading = tab.createTHead().insertRow()
   for (const label of columns) heading.append(text("th",label))
@@ -34,6 +41,7 @@ function table(id, columns, rows, empty) {
   }
   host.className = "scroll"
   host.replaceChildren(tab)
+  lastRows.set(host,currentRows)
 }
 
 const date = day => new Date(day).toLocaleDateString("en-US",

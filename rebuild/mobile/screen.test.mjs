@@ -62,6 +62,13 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   assert.equal(quantity(0).children[0].textContent,"≈36.123")
   assert.equal(quantity(0).children[1].textContent,"36.123456789")
   assert.equal(quantity(3).children[0].textContent,"<0.001")
+  quantity(0).open = true
+  await listeners[0]()
+  assert.ok(quantity(0).open)
+  slots[0].shares = "36.234567891"
+  await listeners[0]()
+  assert.ok(!quantity(0).open)
+  assert.equal(quantity(0).children[1].textContent,"36.234567891")
   for (const [target,ticks] of [["0",0],["1",20],["0.55",11]]) {
     view.plan.target = target
     await listeners[0]()
