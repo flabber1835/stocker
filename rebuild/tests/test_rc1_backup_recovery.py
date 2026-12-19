@@ -21,6 +21,14 @@ from test_rc1_backup import FIRST, REV, generation, meta
 from test_rc1_restart import counts, recover, sealed_history
 
 
+def _repeat(pg, state, due, expected, monkeypatch):
+    with monkeypatch.context() as unchanged:
+        unchanged.setattr(database, "export", Mock(side_effect=AssertionError("duplicate export")))
+        unchanged.setattr(files, "copy_inputs", Mock(side_effect=AssertionError("duplicate copy")))
+        unchanged.setattr(local, "_drill", Mock(side_effect=AssertionError("duplicate drill")))
+        assert local.backup(pg, state, REV, due) == expected
+
+
 def test_backup_prepared_next_opening_and_recover_original(monkeypatch):
     pg = Path(os.environ.get("STOCKER_TEST_PG_BIN", "/usr/lib/postgresql/16/bin"))
     if not (pg / "initdb").exists():
@@ -89,7 +97,13 @@ def test_backup_prepared_next_opening_and_recover_original(monkeypatch):
             current = local.backup(pg, state, REV, r.day)
             good = folder / f"{r.day}-{current['sha256']}"
             assert current["published"] == str(r.day) and list(folder.iterdir()) == [good]
-            assert local.backup(pg, state, REV, r.day) == current
+            _repeat(pg, state, r.day, current, monkeypatch)
+            # Same captures, close and table rows. A sequence change still needs a new generation.
+            r.db.execute(f"SELECT nextval('{database.SEQUENCE}')")
+            changed = local.backup(pg, state, REV, r.day)
+            assert changed["sha256"] != current["sha256"] and not good.exists()
+            good = folder / f"{r.day}-{changed['sha256']}"
+            _repeat(pg, state, r.day, changed, monkeypatch)
             # Commit the damage in this disposable database so the backup connection sees it.
             r.db.execute("UPDATE stocker_sim.cash SET balance=balance+1")
             with pytest.raises(ValueError, match="original simulator"):
@@ -144,7 +158,7 @@ def test_review_correction_survives_rotation_and_restore(monkeypatch):
                 saved = store / f"{due}-{result['sha256']}"
                 assert (saved / previous).read_bytes() == unresolved and not first.exists()
                 assert not (state / previous).exists()
-            assert local.backup(pg, state, REV, due) == result
+            _repeat(pg, state, due, result, monkeypatch)
             new = Path(private) / "copy"
             assert local.restore(pg, saved, REV, result["sha256"], new)["status"] == "restored-stopped"
             assert (new / previous).read_bytes() == unresolved

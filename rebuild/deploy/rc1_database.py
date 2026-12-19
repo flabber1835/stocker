@@ -239,9 +239,20 @@ def _local(state, name, *, reading):
 def export(binaries: Path, state: Path, destination: Path, *, check_space=None, include_paper=False) -> dict:
     """Read only the private journals. The host caller checks the release and cluster pin."""
     _require(binaries.is_absolute() and destination.is_absolute() and destination.resolve() == destination)
+    result = _snapshot(state, destination, check_space, include_paper)
+    return result.model_dump(mode="json")
+
+
+def fingerprint(state: Path, *, include_paper=False) -> Snapshot:
+    """Hash the same binary COPY streams without writing another export."""
+    return _snapshot(state, None, None, include_paper)
+
+
+def _snapshot(state, destination, check_space, include_paper):
     account = shadow_host.settings(state / "shadow.env")["STOCKER_RC1_SHADOW_ACCOUNT"]
     _require(UUID(account).int and str(UUID(account)) == account)
-    destination.mkdir(mode=0o700)
+    if destination is not None:
+        destination.mkdir(mode=0o700)
     with _local(state, "planning", reading=True) as planning:
         with _local(state, "paper", reading=True) as paper:
             session = _identity(planning, account)
@@ -252,7 +263,7 @@ def export(binaries: Path, state: Path, destination: Path, *, check_space=None, 
                                           paper_account=paper_account, planning=planning)}
         journals["planning"] = _journal(planning, "planning", destination, check_space=check_space)
     return Snapshot(version="rc1-pg16-v2" if bound else "rc1-pg16-v1", account=account,
-                    session=session, journals=journals, paper_account=paper_account).model_dump(mode="json")
+                    session=session, journals=journals, paper_account=paper_account)
 
 
 @contextmanager

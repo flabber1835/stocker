@@ -288,6 +288,24 @@ def _prune(folder, current, *, staged=None):
     files.sync(folder)
 
 
+def _unchanged(folder, state, revision, due, session, publication, inventory):
+    """A candidate still needs full sealed verification before retention or reuse."""
+    snapshot = None
+    for _, saved in _headers(folder):
+        if (saved.due != due or saved.revision != revision or saved.database.session != str(session)
+                or saved.publication != publication or any(saved.captures.get(k) != v for k, v in inventory.items())):
+            continue
+        # Corrected reviews carry archived copies absent from the installation.
+        extras = saved.captures.keys() - inventory.keys()
+        if any(not k.startswith("reviews/") or not files.REVIEW_HISTORY.fullmatch(Path(k).name) for k in extras):
+            continue
+        if snapshot is None:
+            snapshot = database.fingerprint(state, include_paper=True)
+        if snapshot == saved.database:
+            return saved
+    return None
+
+
 def _prepare(binaries, state, revision, due, work, dsn):
     root = state / "captures"
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as db:
@@ -309,6 +327,11 @@ def _prepare(binaries, state, revision, due, work, dsn):
         # Verify first so the report's blocked response cannot mask a journal conflict.
         pins = rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
         publication = _observed(dsn, session)
+        missing = [str(day) for day in pins if f"daily/{day}.json" not in inventory]
+        same = _unchanged(work.parent, state, revision, due, session, publication, inventory)
+        if same is not None:
+            require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
+            return same, missing, issue
         snapshot = database.export(binaries, state, work / "database", include_paper=True,
                                    check_space=lambda needed: _space(work, needed + evidence))
         require(snapshot["session"] == str(session))
@@ -317,7 +340,7 @@ def _prepare(binaries, state, revision, due, work, dsn):
         _preserve_reviews(db, root, work, account, session, inventory)
     manifest = files.Manifest(revision=revision, due=due, database=database.Snapshot.model_validate(snapshot),
                               publication=publication, captures=inventory)
-    return manifest, [str(day) for day in pins if f"daily/{day}.json" not in inventory], issue
+    return manifest, missing, issue
 
 
 def backup(binaries: Path, state: Path, revision: str, due: date):
@@ -331,12 +354,13 @@ def backup(binaries: Path, state: Path, revision: str, due: date):
         work = Path(tempfile.mkdtemp(dir=folder, prefix=".pending-"))
         try:
             manifest, missing, issue = _prepare(binaries, state, revision, due, work, dsn)
-            digest = files.seal(work, manifest)
+            digest = manifest.result()["sha256"]
             complete = folder / f"{due}-{digest}"
             if os.path.lexists(complete):
                 require(files.verify(complete, revision, digest) == manifest)
                 _prune(folder, manifest)
             else:
+                require(files.seal(work, manifest) == digest)
                 _space(state.parent, 3 * sum(f.stat().st_size for f in work.rglob("*") if f.is_file()))
                 require(_drill(binaries, work, revision, digest, state.parent) == (manifest, issue))
                 _prune(folder, manifest, staged=work)
