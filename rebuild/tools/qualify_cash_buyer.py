@@ -14,14 +14,19 @@ from stocker_batch.alpaca_data import action_window
 from stocker_batch.planning import PlanningRefused, closing_calendar, session_input
 
 
+STUDY = "retrospective-cash-buyer-1"
+ORIGIN_STUDY = "retrospective-cash-buyer-2"
+
+
 def _invalid():
     return PlanningRefused("RC1_BUYER_SCOPE_UNPROVEN", "Review cash buyer roles, identity and both sessions")
 
 
-def _interval(panel, key, day):
+def _interval(panel, key, day, *, study=STUDY):
     """Panel creation has checked dated listing evidence and each primary auction."""
     stock = panel.stocks[key]
-    if day not in panel.days[300:] or len(stock.bars) != len(panel.days):
+    first_return = 260 if study == ORIGIN_STUDY else 300
+    if day not in panel.days[first_return:] or len(stock.bars) != len(panel.days):
         raise _invalid()
     end = panel.days.index(day)
     prior = panel.days[end - 1]
@@ -78,7 +83,7 @@ def _scope(index, row, day, prior, fingerprint, previous):
             raise _invalid()
 
 
-def _prepare(root, panel, capture, seal, sidecar, proofs):
+def _prepare(root, panel, capture, seal, sidecar, proofs, *, study=STUDY):
     """Caller must have reproduced this exact panel and capture under the same seal."""
     if not proofs or (capture.start, capture.end) != action_window(panel.days[0], panel.days[-1]):
         raise _invalid()
@@ -99,7 +104,7 @@ def _prepare(root, panel, capture, seal, sidecar, proofs):
         fingerprint = rc1_buyer_evidence.verify(sidecar, seal, row, stock.asset, digest)
         _original(root, panel.days[-1], stock.asset, row["acquirer_cusip"])
         day = session_input(row["effective_date"])
-        prior = _interval(panel, key, day)
+        prior = _interval(panel, key, day, study=study)
         _scope(index, row, day, prior, fingerprint, panel.events.get((prior, key), ()))
         boundaries = [b for b in panel.boundaries.get(stock.asset.ticker, ()) if b.session == day]
         if boundaries != [rc1_history.Boundary(day, identity=fingerprint)] or (day, key) in approved:
@@ -108,17 +113,30 @@ def _prepare(root, panel, capture, seal, sidecar, proofs):
     return replace(panel, continuing=panel.continuing | approved), approved
 
 
-def _consumed(result, approved):
+def _consumed(result, approved, *, study=STUDY):
     expected = Counter((str(d), key, fp) for (d, key), fp in approved.items())
-    observed = Counter((row["session"], mark["security"], mark["action"])
-                       for row in result["trail"] for mark in row["continued"]
-                       if mark["action"] in approved.values())
+    observed = Counter()
+    for i, row in enumerate(result["trail"]):
+        for mark in row["continued"]:
+            if mark["action"] not in approved.values():
+                continue
+            session = row["session"]
+            if study == ORIGIN_STUDY:
+                if i == 0:
+                    session = mark.get("session")
+                    if not isinstance(session, str) or session > row["session"]:
+                        raise _invalid()
+                elif "session" in mark:
+                    raise _invalid()
+            observed[session, mark["security"], mark["action"]] += 1
     if expected != observed:
         raise _invalid()
 
 
-def replay(root: Path, day: date, cash: Decimal, seal: str, sidecar: Path, proofs: dict[str, str]):
+def replay(root: Path, day: date, cash: Decimal, seal: str, sidecar: Path, proofs: dict[str, str], *, study=STUDY):
     """Reproduce a sealed 426-session panel and calculate twice without publishing."""
+    if study not in (STUDY, ORIGIN_STUDY):
+        raise _invalid()
     proofs = dict(proofs)
     with cold._locked(root):
         if cold._receipt(root) != seal:
@@ -128,12 +146,12 @@ def replay(root: Path, day: date, cash: Decimal, seal: str, sidecar: Path, proof
         inputs.classify(root, universe, None)
         panel = formation.panel(root, day, universe)
         capture = rc1_actions.capture(root / "actions", None, panel.days[0], day)
-        candidate, approved = _prepare(root, panel, capture, seal, sidecar, proofs)
+        candidate, approved = _prepare(root, panel, capture, seal, sidecar, proofs, study=study)
         result = formation.replay(candidate, cash)
-        _consumed(result, approved)
+        _consumed(result, approved, study=study)
         repeated = formation.replay(candidate, cash)
-        _, checked = _prepare(root, panel, capture, seal, sidecar, proofs)
+        _, checked = _prepare(root, panel, capture, seal, sidecar, proofs, study=study)
         if (checked != approved or postgres.canonical_json(repeated)
                 != postgres.canonical_json(result) or cold._receipt(root) != seal):
             raise _invalid()
-        return dict(study="retrospective-cash-buyer-1", inputs=seal, receipts=proofs, result=result)
+        return dict(study=study, inputs=seal, receipts=proofs, result=result)
