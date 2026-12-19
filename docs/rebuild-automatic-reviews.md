@@ -24,6 +24,26 @@ CUSIP during its observed listing interval. Verify every CUSIP checksum
 and look it up afresh against the active US equity directory. A first BIL
 listing or uncertain identity needs explicit review.
 
+### Starting daily reviews after formation
+
+Wait for the sealed daily collection. If the only verified close is the
+seed, report `RC1_SEED_REVIEW_REQUIRED` once per run. Formation has no
+pinned opening review. A fresh price or action lookup cannot supply the
+missing dated evidence. If the simulator now holds BIL and the preceding
+review did not include it, report `RC1_BILL_REVIEW_REQUIRED`. Neither
+condition clears by repeating the same provider requests.
+
+For each such session, independently verify the exact opening scope,
+identities and actions. Supply the ordinary private dated review described
+below only when the evidence supports it. Include BIL only if held before
+that opening. A purchase at the first simulated open can therefore require
+a second supervised review on the next session. Use the regular evening
+run or ordered offline recovery to verify and pin each review. Leave any
+uncertainty blocked. Automatic review resumes when the preceding review
+and both dated captures support it. No step grants trading permission.
+
+### Automatic checks
+
 Request all qualities and action types again for the exact symbols over
 the full processing window. Reject incomplete results and compare with
 the market-wide capture in both directions, including provider identities

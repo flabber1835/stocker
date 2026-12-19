@@ -55,8 +55,6 @@ def _listings(source, plan, held_bill, previous, today, reviewed):
     if issuers.keys() != tickers.keys() or BILL in issuers:
         raise _required()
     if held_bill:
-        if BILL not in reviewed:
-            raise _required()
         issuers[BILL], tickers[BILL] = reviewed[BILL].issuer_id, BILL
     if not tickers or len(set(tickers.values())) != len(tickers):
         raise _required()
@@ -226,6 +224,8 @@ def _inputs(db, root, previous, day, now, saved=None):
     if saved and (row[5] != saved.account or saved.previous_receipt != prior_seal.hex() or saved.receipt != seal.hex()):
         raise _required()
     catalogs = tuple(rc1_collect.inventory(db, d)[0] for d in (previous, day))
+    if held_bill and BILL not in prior.listings:
+        raise PlanningRefused("RC1_BILL_REVIEW_REQUIRED", "Review the newly held BIL listing")
     return (plan, held_bill, *catalogs, prior.listings), before, after, row[1], seal
 
 
@@ -282,7 +282,10 @@ def publish(db, root: Path, day: date, account: UUID, *, clock, source_factory=M
         raise PlanningRefused("RC1_DISTRIBUTION_REVIEW_REQUIRED", "Wait for today's sealed collection")
     calendar = closing_calendar(day)
     previous = calendar.previous_session(day).date()
-    last, _, _ = rc1_restart._verified(db, account, previous, calendar)
+    last, _, verified = rc1_restart._verified(db, account, previous, calendar)
+    if len(verified.publications) == 1:
+        rc1_daily.verify_day(db, root, day, now=now)
+        raise PlanningRefused("RC1_SEED_REVIEW_REQUIRED", "Review the first opening after the seed")
     if last != previous:
         _retain(db, root, account, last, previous, day, now, clock, source_factory)
         raise PlanningRefused("RC1_REVIEW_EVIDENCE_SAVED", "Advance the preceding close before review")
