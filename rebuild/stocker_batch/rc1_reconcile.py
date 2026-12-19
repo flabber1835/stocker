@@ -12,7 +12,9 @@ from pydantic import TypeAdapter
 from . import execution, paper_coordination, postgres, rc1_funding, rc1_preview, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .paper_buy import buy_cost_matches, realized_buy_cost
-from .paper_orders import BROKER_EVIDENCE, UNSENT_REASONS, FillDecimal, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session
+from .paper_orders import (
+    BROKER_EVIDENCE, UNSENT_REASONS, FillDecimal, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session, fill_status_matches,
+)
 from .paper_sell import exit_order_id, planned_order_key, sale_fill_matches
 from .planning import decimal_text
 from .rc1_targets import Account
@@ -61,11 +63,10 @@ def apply_receipt(leg, receipt, holdings):
         _require(units > 0 and price > 0)
     else:
         _require(not {"fill_price", "filled_shares"} & receipt.keys())
-    if complete:
-        _require(units)
-    else:
-        broker = receipt["broker_status"]
-        _require(broker in TERMINAL_WITHOUT_FULL_FILL and not (units and broker == "rejected")
+    broker = "filled" if complete else receipt["broker_status"]
+    _require(fill_status_matches(broker, has_fill=bool(units)))
+    if not complete:
+        _require(broker in TERMINAL_WITHOUT_FULL_FILL
                  and receipt["status"] == ("partial" if units else "blocked")
                  and receipt["reason"] == f"PAPER_ORDER_{broker.upper()}" and "filled_at" not in receipt)
     if sell:
@@ -74,7 +75,7 @@ def apply_receipt(leg, receipt, holdings):
                  and opening - requested == Decimal(leg["retain"]) >= 0
                  and receipt.get("retained_shares", "0") == leg["retain"]
                  and opening - units == Decimal(receipt["remaining_shares"])
-                 and sale_fill_matches(requested, units, "filled" if complete else receipt["broker_status"]))
+                 and sale_fill_matches(requested, units, broker))
         if opening == units:
             del holdings[symbol]
         else:
@@ -85,8 +86,7 @@ def apply_receipt(leg, receipt, holdings):
         _require(cash.is_finite() and cash >= notional and decimal_text(cash) == receipt["cash_before"]
                  and Decimal(receipt["notional"]) == notional and "shares" not in receipt
                  and receipt["starting_shares"] == leg["starting_shares"])
-        _require(buy_cost_matches(notional, realized_buy_cost(units, price),
-                                  "filled" if complete else receipt["broker_status"],
+        _require(buy_cost_matches(notional, realized_buy_cost(units, price), broker,
                                   funded="approved_notional" in leg))
         if units:
             holdings[symbol] = opening + units

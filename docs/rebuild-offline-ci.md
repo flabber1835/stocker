@@ -17,7 +17,9 @@ recovery. Reject missing, skipped, duplicate or failed cases. Review
 changes to those names alongside any test split or replacement.
 
 Run branch measurement separately so tracing cannot consume the required
-job's time budget. Use the same tests and isolated setup on a different
+job's time budget. Allow 50 minutes for this measurement because the
+instrumented suite can exceed 30 minutes on a hosted runner. Keep the
+required planning job at 20 minutes. Use the same tests and isolated setup on a different
 runner with a CI-only coverage dependency. Report executed lines and
 branches separately for the combined `stocker_batch` and `deploy` Python
 sources. These figures cover code executed in the pytest process. They
