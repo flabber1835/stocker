@@ -1,0 +1,9 @@
+{
+  "name": "Stocker 64 PAPER",
+  "short_name": "Stocker",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#302c98",
+  "background_color": "#302c98",
+  "icons": [{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]
+}
