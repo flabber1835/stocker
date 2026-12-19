@@ -43,7 +43,6 @@ def prepare(journal, monkeypatch, *, gap=False, quiet=True, posted=OPEN):
     proposal = dict(account=account.model_dump(mode="json"), session=str(session), exposure="1",
                     request_id="c" * 64, plan_digest="d" * 64, legs=[])
     if gap:
-        monkeypatch.setenv("STOCKER_PAPER_DSN", journal.info.dsn)
         monkeypatch.setattr(rc1_recovery_prices, "verify", lambda *args: None)
         proposal["basis"] = rc1_account_basis.read(account)
     saved = rc1_preview._compile(proposal, bind_account=False).saved
@@ -58,7 +57,9 @@ def prepare(journal, monkeypatch, *, gap=False, quiet=True, posted=OPEN):
 
 @pytest.mark.parametrize("gap,quiet,posted", [(False, True, OPEN), (False, False, OPEN),
                                              (True, False, NEXT), (True, True, OPEN)])
-def test_late_credit_once_preserves_old_verification(journal, monkeypatch, gap, quiet, posted):
+def test_late_credit_once_preserves_old_verification(journal, disposable_database, monkeypatch, gap, quiet, posted):
+    # Reconnect to the same disposable journal, including when CI requires authentication.
+    monkeypatch.setenv("STOCKER_PAPER_DSN", disposable_database)
     client, account, history, approve, digest = prepare(journal, monkeypatch, gap=gap, quiet=quiet, posted=posted)
     sql = f"SELECT * FROM {coord.APPROVALS} WHERE target_session=%s"
     initial = journal.execute(sql, (OPEN,)).fetchone()
