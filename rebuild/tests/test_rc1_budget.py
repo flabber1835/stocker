@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -5,10 +6,10 @@ from uuid import UUID
 
 import pytest
 
-from stocker_batch import execution, paper_buy, paper_coordination, paper_orders, paper_sell, rc1_budget
+from stocker_batch import disputes, execution, paper_buy, paper_coordination, paper_orders, paper_sell, rc1_budget
 from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
 from test_rc1_approval import journal
-from test_rc1_auto_open import continuation
+from test_rc1_auto_open import MANDATE, continuation
 
 
 def test_reserve_before_first_dispatch(monkeypatch, journal):
@@ -38,6 +39,46 @@ def test_exhausted_after_final_read_leaves_no_claim(monkeypatch, journal, side):
     assert len(client.accepted) == expected
     for table in (execution.INTENTS, paper_coordination.CLAIMS):
         assert journal.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == expected
+
+
+@pytest.mark.parametrize("side", ["sale", "buy"])
+def test_withdrawal_during_lock_wait_leaves_no_claim(monkeypatch, journal, side):
+    client, run = continuation(journal, monkeypatch)
+    dispatch = disputes.dispatch
+    permission = Mock(return_value=MANDATE)
+    expected = 2 if side == "sale" else 3
+
+    @contextmanager
+    def withdraw(*args, **kwargs):
+        with dispatch(*args, **kwargs) as held:
+            if len(client.accepted) == expected:
+                permission.return_value = None
+            yield held
+
+    monkeypatch.setattr(disputes, "dispatch", withdraw)
+    result = run(authorize=permission)
+    assert result["status"] == "blocked" and result["reason"] == "RC1_AUTOMATION_HELD"
+    assert len(client.accepted) == expected
+    for table in (execution.INTENTS, paper_coordination.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == expected
+
+
+def test_restart_reserves_only_unfinished_legs_and_final_observation(monkeypatch):
+    monkeypatch.setattr(rc1_budget, "monotonic", lambda: 0)
+    plan = SimpleNamespace(exits=range(21), buys=range(20))
+    budget = rc1_budget.OpeningBudget()
+    with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+        budget.check(plan, 100)
+    budget.check(plan, 100, completed=40)
+    for done, remaining in ((1, 20*8 + 20*7 + 6), (21, 20*7 + 6), (40, 13), (41, 6)):
+        budget.calls = rc1_budget.LIMIT - remaining
+        budget.check(plan, 780, completed=done)
+        budget.charge()
+        with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+            budget.check(plan, 780, completed=done)
+    for invalid in (-1, 42):
+        with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+            rc1_budget.OpeningBudget().check(plan, 780, completed=invalid)
 
 
 def test_twenty_sales_and_one_buy_use_observed_time(monkeypatch):

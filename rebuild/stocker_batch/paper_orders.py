@@ -233,6 +233,17 @@ class GuardedClient:
         return self.client.request(path, **kwargs)
 
 
+def intent_block(client) -> str | None:
+    """After acquiring the dispatch locks, before writing an intent."""
+    if isinstance(client, GuardedClient):
+        try:
+            client.opening_budget.require_available()
+            client.guard()
+        except PaperReadBlocked as error:
+            return str(error)
+    return None
+
+
 def submit_order(client, deadline, order):
     if isinstance(client, GuardedClient):
         client.guard()
