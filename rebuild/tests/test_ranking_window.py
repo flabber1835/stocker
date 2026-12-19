@@ -65,6 +65,17 @@ def test_window_uses_raw_liquidity_and_preserves_exact_zero_freshness():
     assert "6400999" not in frame.securities
 
 
+@pytest.mark.parametrize("start", [0, 1, -1])
+def test_signal_requires_listing_coverage_from_the_first_bar(start):
+    data, dates = list(windows())[-1]
+    listing = data["securities"]["BBB"]
+    listing["first_session"] = listing["bars"][start]["session"]
+    frame = compile_ranking(RankingWindow.model_validate(input_for(data, dates)))
+    row = frame.securities["BBB"]
+    assert (row.signals is not None) == (start == 0)
+    assert str(row.raw_close) == listing["bars"][-1]["raw_close"]
+
+
 def test_an_expired_listing_cannot_claim_the_current_ticker():
     data, dates = list(windows())[-1]
     original = data["securities"]["6400999"]

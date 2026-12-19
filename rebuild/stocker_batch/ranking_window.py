@@ -58,7 +58,7 @@ def certified_signals(listing: Listing) -> CertifiedSignals | None:
             or len(listing.bars) != LOOKBACK + 1):
         return None
     signal_day = listing.bars[-1]
-    if (listing.first_session is None or listing.first_session > signal_day.session
+    if (listing.first_session is None or listing.first_session > listing.bars[0].session
             or (listing.last_session is not None and listing.last_session < signal_day.session)
             or signal_day.raw_close < 1):
         return None
