@@ -17,3 +17,20 @@ data on each page that promises another page. For auctions, check the
 requested symbols and session dates and reject duplicate symbol and date
 pairs across pages. A complete response can omit a closing print. Leave
 that listing unconfirmed under the existing evidence rules.
+
+## Bound market-data downloads
+
+Read at most 32 MiB plus one overflow byte per response through the Alpaca
+market-data reader. Reject oversized replies before decoding JSON. Preserve
+the transport failure on a short declared body and the exact Decimal and
+duplicate-key checks. PAPER order responses use a separate client.
+
+For each corporate-action processing window, split by calendar year as
+before, accept at most 1,024 pages, 1,024,000 rows and 128 MiB of compact
+JSON page content. Check every page and its event identities before adding
+it to the result. Check a 15-minute elapsed budget before and after each
+online page. A request already in progress retains its transport timeout.
+Refuse the whole unfinished window on any limit or validation failure.
+Previously completed calendar-year captures remain usable. Retain the
+existing research receipt size and integrity checks and never impose a
+download deadline on offline replay.

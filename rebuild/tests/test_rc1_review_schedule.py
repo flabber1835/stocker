@@ -8,9 +8,9 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from stocker_batch import rc1_auto_review, rc1_daily, rc1_schedule as job
+from stocker_batch import rc1_auto_review, rc1_daily, rc1_repair, rc1_review_evidence, rc1_schedule as job
 from stocker_batch.planning import PlanningRefused
-from test_rc1_auto_review import ready as ready
+from test_rc1_auto_review import ready as ready, review_source
 from test_rc1_restart import counts, sealed as sealed
 from test_rc1_schedule import DAY, ENV, START
 
@@ -71,6 +71,28 @@ def test_manual_review_uses_only_current_seal_and_validates_inventory(ready, mon
     assert r.path.read_text() == manual
     forbidden.assert_not_called()
     r.source._get_json.assert_not_called()
+
+
+def test_late_collection_with_an_older_gap_keeps_deferred_evidence(sealed, monkeypatch):
+    r = review_source(sealed, through=sealed.days[0])
+    env = environment(r, monkeypatch)
+    before = counts(r)
+    late = r.now() + timedelta(minutes=40)
+    older = r.days[1]
+    for day in (older, r.day):
+        rc1_daily.receipt_path(r.root, day).unlink()
+    r.catalogs[older] = replace(r.catalogs[older], entries={})
+    result = rc1_repair.repair(env, clock=lambda: late)
+    assert result["status"] == "blocked" and result["session"] == str(older)
+    assert result["recovered"] == [str(r.day)]
+    assert job.run_job(env, job.Mode.LATE_REVIEW, clock=lambda: late) == 1
+    observation, digest = rc1_review_evidence.read(r.root, r.day)
+    assert observation.observed == late and observation.account == r.account
+    assert counts(r) == before and not r.path.exists()
+    r.source.historical_rows.reset_mock()
+    assert job.run_job(env, job.Mode.LATE_REVIEW, clock=lambda: late) == 1
+    assert rc1_review_evidence.read(r.root, r.day)[1] == digest
+    r.source.historical_rows.assert_not_called()
 
 
 def test_late_review_only_never_collects_or_attempts_an_opening(ready, monkeypatch, capsys):

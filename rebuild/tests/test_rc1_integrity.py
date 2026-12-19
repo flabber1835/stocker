@@ -140,4 +140,11 @@ def test_mark_uses_only_posted_cash_and_includes_bills_after_resize(rehearsal, m
     r.next("321")
     r.directory["BIL"] = listing(r.day, ticker="BIL", asset_id=UUID(int=902)).model_dump(mode="json")
     r.close()
+    latest = Mock(wraps=rc1_collect.latest)
+    verify = Mock(wraps=rc1_collect.verify_capture)
+    monkeypatch.setattr(rc1_collect, "latest", latest)
+    monkeypatch.setattr(rc1_collect, "verify_capture", verify)
     assert rc1_report.report(r.dsn, r.day)["status"] == "observed"
+    assert latest.call_count == verify.call_count == 1
+    r.db.execute("UPDATE stocker_sim.closing_equity SET equity=equity+1 WHERE session=%s", (r.day,))
+    assert rc1_report.report(r.dsn, r.day)["reason"] == "RC1_RESTART_CONFLICT"

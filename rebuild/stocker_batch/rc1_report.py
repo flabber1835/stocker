@@ -12,12 +12,9 @@ from . import execution, postgres, rc1_collect, rc1_integrity, sentinel_checkpoi
 from .planning import PlanningRefused, closing_calendar
 
 
-def _snapshot(db, session: date) -> dict:
-    panel = rc1_collect.latest(db)
-    if not panel or panel[0] != session:
-        raise PlanningRefused("RC1_PANEL_NOT_CURRENT", "Check the requested exchange close")
-    rc1_collect.verify_capture(panel)
-    return _decision(db, session, panel[3])
+def _snapshot(db, session: date) -> tuple[dict, rc1_collect.CurrentPanel]:
+    panel = rc1_collect.CurrentPanel(db, session)
+    return _decision(db, session, panel.digest), panel
 
 
 def _decision(db, session: date, capture: bytes) -> dict:
@@ -83,8 +80,8 @@ def report(dsn: str, session: date) -> dict:
             if db.execute(f"SELECT {execution.PAPER_INITIALIZED_SQL} OR EXISTS "
                           f"(SELECT 1 FROM {execution.PAPER_ACCOUNT})").fetchone()[0]:
                 return blocked | dict(reason="SENTINEL_OFFLINE_REQUIRED")
-            snapshot = _snapshot(db, session)
-            rc1_integrity.verify_current(db)
+            snapshot, panel = _snapshot(db, session)
+            rc1_integrity.verify_current(db, panel=panel)
             return snapshot
     except PlanningRefused as error:
         return blocked | dict(reason=error.reason)
