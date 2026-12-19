@@ -1,0 +1,8 @@
+{
+  "name": "rc1-private-display",
+  "private": true,
+  "engines": {"node": ">=24.2"},
+  "dependencies": {
+    "web-push": "3.6.7"
+  }
+}
