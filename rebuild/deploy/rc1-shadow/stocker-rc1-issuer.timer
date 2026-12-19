@@ -1,0 +1,10 @@
+[Unit]
+Description=Optional evening RC1 issuer filing passes
+
+[Timer]
+OnCalendar=*-*-* 18,20,22:25:00 America/New_York
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

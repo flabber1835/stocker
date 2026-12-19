@@ -87,14 +87,15 @@ def render_unit(template, release, state, revision, pin):
     return text
 
 
-def stage(release, state, revision, destination):
+def stage(release, state, revision, destination, *, issuer_only=False):
     _, pin = inspect(release, state, revision)
     templates = release / "rebuild/deploy/rc1-shadow"
     destination.mkdir(mode=0o700, exist_ok=False)
-    for unit in ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service",
+    units = ("db.service", "alert.service", "shadow.service", "shadow.timer", "inventory.service",
                  "inventory.timer", "watch.service", "watch.timer", "capture.service", "capture.timer",
                  "replay.service", "replay.timer", "backup.service", "backup.timer",
-                 "repair.service", "repair.timer", "backup-check.service", "backup-check.timer"):
+                 "repair.service", "repair.timer", "backup-check.service", "backup-check.timer")
+    for unit in (("issuer.service", "issuer.timer") if issuer_only else units):
         name = "stocker-rc1-" + unit
         (destination / name).write_text(render_unit(templates / name, release, state, revision, pin))
 
@@ -202,17 +203,20 @@ def _issuer_alert(state):
         print("RC1 issuer warning unavailable.", file=sys.stderr)
 
 
-def _issuer(state, *, initialize):
+def _issuer(state, *, initialize, evening=False):
     from stocker_batch import rc1_issuer_cache
 
     try:
         contact = state / "issuer.env"
+        if evening and not os.path.lexists(contact):
+            return 0
         info = contact.lstat()
         require(info.st_nlink == 1 and 0 < info.st_size <= 512)
         binding = settings(contact)
         require(binding.keys() == {"SENTINEL_SEC_CONTACT_EMAIL"})
-        result = rc1_issuer_cache.maintain(state, binding["SENTINEL_SEC_CONTACT_EMAIL"], initialize=initialize)
-        require(result in {"refreshed", "current", "partial", "deferred"})
+        result = rc1_issuer_cache.maintain(state, binding["SENTINEL_SEC_CONTACT_EMAIL"], initialize=initialize,
+                                            evening=evening)
+        require(result in {"refreshed", "current", "partial", "deferred"} or evening and result == "idle")
         if result in {"refreshed", "current"}:
             _issuer_marker(state, active=False)
     except Exception:
@@ -221,7 +225,9 @@ def _issuer(state, *, initialize):
     if result == "partial":
         _issuer_alert(state)
     print(json.dumps(dict(job="rc1-issuer", status=result)))
-    return int(result == "partial")
+    if evening:
+        _issuer_counts(state)
+    return int(result == "partial" and not evening)
 
 
 def _issuer_counts(state):
@@ -275,24 +281,25 @@ def _log_warning(state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("stage", "check", "run", "inventory", "capture", "repair",
-                                            "review", "publish", "watch", "issuer-init", "issuer-refresh"))
+                                            "review", "publish", "watch", "issuer-init", "issuer-refresh",
+                                            "stage-issuer", "issuer-extra"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
     args = parser.parse_args()
     os.umask(0o077)
-    if args.command == "stage":
-        stage(RELEASE, args.state, args.revision, Path(args.argument))
+    if args.command in ("stage", "stage-issuer"):
+        stage(RELEASE, args.state, args.revision, Path(args.argument), issuer_only=args.command == "stage-issuer")
         return 0
     shadow, pin = inspect(RELEASE, args.state, args.revision)
     require(pin == args.argument)
     if args.command == "check":
         return 0
 
-    if args.command in ("issuer-init", "issuer-refresh"):
+    if args.command in ("issuer-init", "issuer-refresh", "issuer-extra"):
         os.environ.clear()
         sys.path.insert(0, str(RELEASE / "rebuild"))
-        return _issuer(args.state, initialize=args.command == "issuer-init")
+        return _issuer(args.state, initialize=args.command == "issuer-init", evening=args.command == "issuer-extra")
 
     if args.command in ("publish", "watch"):
         os.environ.clear()

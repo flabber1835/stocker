@@ -89,3 +89,24 @@ reviews with 30 days left cannot all fit the ordinary schedule.
 Recheck the review file for expired proof and use supervised extra
 maintenance where appropriate. A missing or invalid local source
 produces an unavailable report. It cannot fail inventory.
+
+## Optional evening maintenance
+
+Stage the optional issuer pair separately with
+`shadow_host.py stage-issuer "$REVISION" "$STATE" "$NEW_DIRECTORY"`
+using the installed isolated interpreter. Ordinary staging omits it.
+Only install and enable the separate timer after an operator chooses
+extra SEC reads. It has no database dependencies or trading triggers.
+Never perform catch-up wakes. Run at 18:25, 20:25 and 22:25 New York
+time every day, including weekends. Ignore launches more than five
+minutes late and limit each job to 30 seconds.
+
+Do nothing without the private contact or unless a previous partial
+snapshot still needs an unexpired filing. Require the same existing
+cache and maintenance lock. Keep the one-hour cooldown, the original
+rotation cursor, one directory read and at most one filing per pass.
+Three additional daily attempts provide up to 90 opportunities over
+30 days. Human review dates, missing proof and provider failures
+still limit progress. Keep a partial result visible via the issuer
+warning and queue summary. Do not enable purchases or refresh a
+review date. No evening pass can initialize or replace a lost cache.
