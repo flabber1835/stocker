@@ -157,6 +157,7 @@ def _scope(db, day, review, settlement, prepared, prices, actions, observations,
         rc1_rehearsal.verify_prepared(db, day, key, digest, plan, review, settlement, prices, actions, observations,
                                       offline=not backup)
         return
+    rc1_rehearsal.check_review_identity(db, plan, review)
     book = plan["shadow_book"]
     changed = {r.security_id: r.previous for r in settlement.renames}
     lots = book["holdings"] + book["entries"]

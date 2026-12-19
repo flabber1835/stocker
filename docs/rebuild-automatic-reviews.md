@@ -42,6 +42,16 @@ run or ordered offline recovery to verify and pin each review. Leave any
 uncertainty blocked. Automatic review resumes when the preceding review
 and both dated captures support it. No step grants trading permission.
 
+Before preparing a new opening after formation, check that every reviewed
+CUSIP passes the same checksum required for automatic continuation. For a
+review containing BIL, also require a checksum-valid CUSIP and the exact
+dated asset ID for the literal BIL symbol, with an excluded OpenFIGI
+classification, composite and share class. Apply these checks also when
+assessing the next unprepared opening offline. A valid checksum cannot
+prove an issuer or connect a CUSIP to an asset. The independent reviewer
+still supplies that evidence. Existing prepared openings and completed
+reviews retain their original pins.
+
 ### Automatic checks
 
 Request all qualities and action types again for the exact symbols over
