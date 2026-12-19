@@ -475,6 +475,11 @@ The private qualification report `Stocker-qualification-0fc10ff34.md` records
 the archived evidence check. Its SHA-256 is
 `6f06a1f738e5641c2c4df91fa52a3f2095c393a92862e888e6e4a3ff00bed396`.
 
+Use the [economic qualification plan](rebuild-economic-qualification.md) to
+separate historical reproduction, validation of the intended rules and
+robustness of returns. It records the evidence still needed before a full
+backtest can support a decision.
+
 ## First implementation milestone
 
 Take one frozen, versioned market-data snapshot and the required starting
