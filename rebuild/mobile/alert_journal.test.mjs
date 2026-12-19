@@ -24,11 +24,26 @@ function journal(t) {
 const first = {endpoint:"device-one"}
 const second = {endpoint:"device-two"}
 const view = (minute,ids=[],other={}) => ({
-  version:1,observed:new Date(Date.UTC(2026,11,18,12,minute)).toISOString(),
-  account:{cash:"1",equity:"1",positions:[]},
+  version:2,observed:new Date(Date.UTC(2026,11,18,12,minute)).toISOString(),
   plan:{close:"2026-12-17",opening:"2026-12-18",changes:[],holdings:[],target:"1"},
   fills:ids.map(id => ({id,day:"2026-12-18",symbol:"TEST",shares:"1",side:"buy"})),
   health:[{name:"test",ok:true,detail:"private"}],...other
+})
+
+test("a healthy view is silent and each missing input starts a new incident",async t => {
+  const {alerts:a} = journal(t)
+  a.subscribe(first)
+  const sent = []
+  const send = async (_,notice) => { sent.push(notice.kind); return 201 }
+  a.observe(view(0))
+  assert.equal((await a.deliver(send)).sent,0)
+  for (const [i,field] of ["plan","fills"].entries()) {
+    a.observe(view(2*i+1,[],{[field]:null}))
+    await a.deliver(send)
+    a.observe(view(2*i+2))
+    await a.deliver(send)
+  }
+  assert.deepEqual(sent,["problem","resolved","problem","resolved"])
 })
 
 test("one incident and recovery across missing fields, stale views and restarts",async t => {
@@ -43,7 +58,7 @@ test("one incident and recovery across missing fields, stale views and restarts"
   a = j.restart()
   a.observe(null)
   a.observe(view(1))
-  for (const [i,field] of ["account","plan","fills"].entries()) {
+  for (const [i,field] of ["plan","fills"].entries()) {
     a.observe(view(i+2,[],{[field]:null}))
     await deliver()
   }

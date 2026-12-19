@@ -88,7 +88,7 @@ export function openAlerts(absolutePath) {
       const state = sql("SELECT * FROM cursor WHERE id=1").get()
       const stamp = view ? Date.parse(view.observed) : state.stamp
       if (view && (stamp < state.stamp || (stamp === state.stamp && state.lost))) return
-      const problem = Number(!view?.account || !view.plan || !view.fills || view.health.some(c => !c.ok))
+      const problem = Number(!view?.plan || !view.fills || view.health.some(c => !c.ok))
       const enqueue = sql("INSERT OR REPLACE INTO pending(device,topic,kind) VALUES(?,?,?)")
       const fresh = view?.fills && remember(view.fills,state.retired)
       for (const device of sql("SELECT id,problem,ready FROM devices").all()) {

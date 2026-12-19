@@ -8,8 +8,9 @@ has no broker connection, account settings, scheduling or trading role.
 It stores subscriptions, delivery state and recent opaque confirmed fill
 IDs and dates. Keep this file outside the release and trading backups.
 
-Treat an unavailable view, missing account, plan or fills, or any failed
-health check as one incident per device. Queue one problem on entry and
+Treat an unavailable view, missing plan or fills, or any failed health
+check as one incident per device. A healthy plan and empty fills list
+with passing checks need no alert. Queue one problem on entry and
 one resolution on recovery. Discard older observations. A lost view needs
 a newer observation to clear the warning. While offline, keep only the
 latest queued health state and one pending fill notice per device. No
