@@ -9,6 +9,21 @@ This is the local RC1 implementation of the [restart design](https://github.com/
 3. Attempt a local snapshot at 17:05 New York time on exchange days even if the new close could not publish. Run with local sockets only. Failures raise the existing local alert and have no authority over execution. Never report an older book as current. Report the backup date, last published session, availability of the due collection and manifest SHA-256 separately. Missing evidence must continue to alert even when the older state can be saved. Retries are idempotent for an identical snapshot.
 4. A trusted operator can also request a local snapshot or an isolated drill. This release never installs a task, contacts a storage server or enables trading. Sleep, wake and automatic scheduling require qualification on the intended machine.
 
+### Identical same-day retries
+
+Before staging another full copy, compare the source file hashes, release,
+due date, account, publication and verified closing session to a retained
+generation. A retained unresolved review may exist only in the backup.
+Stream the same ordered binary table data as a regular export under the
+same locks, including the dedicated PAPER journal. Require exact snapshot
+equality including sequences, row counts, digests and identity. Check the
+source inventory and publication again. Reuse only after verifying the
+complete sealed generation and the normal retention checks.
+
+A change goes through the normal export and restore drill. An unreadable
+or conflicting generation blocks rotation. This optimization saves staging
+writes on unchanged retries. It still reads source data and retained files.
+
 ## Retention
 
 Keep the latest seven distinct exchange dates with verified local backups for the same simulated identity. Each successful generation must pass a fresh isolated restore before publication. A repeat of identical input reuses the verified generation. A changed same-day retry can supersede a previous copy only after successful publication and without regressing the verified close. Never prune on failed creation or a regressed clock. Before pruning check all recognized generations and their hashes again. Refuse rotation if any previously backed-up source file is missing or has changed, except for the review correction below. Skip unknown directories, preserve damaged or foreign generations and alert the operator if the set cannot be verified. Never follow links or delete from the source installation. An interrupted cleanup may temporarily leave extra files.

@@ -192,10 +192,15 @@ def test_paper_drill(tmp_path, monkeypatch):
                     db.execute("SELECT pg_advisory_xact_lock(%s, %s)", lock)
                     with pytest.raises(ValueError):
                         portable.export(binaries, state, tmp_path / f"busy{i}", include_paper=True)
+                    with pytest.raises(portable.SnapshotBusy):
+                        portable.fingerprint(state, include_paper=True)
             with pytest.raises(ValueError):
                 portable.export(binaries, state, tmp_path / "disabled")
             original = db.execute(f"SELECT * FROM {coord.CLAIMS} ORDER BY 1").fetchall()
             snapshot = portable.export(binaries, state, files, include_paper=True)
+            assert portable.fingerprint(state, include_paper=True).model_dump(mode="json") == snapshot
+            db.execute(f"SELECT nextval('{portable.SEQUENCE}')")
+            assert portable.fingerprint(state, include_paper=True).model_dump(mode="json") != snapshot
     assert snapshot["version"] == "rc1-pg16-v2" and snapshot["paper_account"] == str(client.account_id)
     for change in (dict(version="rc1-pg16-v1"), dict(paper_account=snapshot["account"]), dict(paper_account=None)):
         with pytest.raises(ValueError):
