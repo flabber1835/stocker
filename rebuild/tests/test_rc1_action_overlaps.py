@@ -89,6 +89,33 @@ def test_contradictory_dates_cannot_hide_a_delivery(reader):
             v3_feed.observe(market, DAY, {"s": listing()})
 
 
+@pytest.mark.parametrize("family", ["rights_distributions", "spin_offs"])
+@pytest.mark.parametrize("later_ex", [False, True])
+def test_distribution_date_conflict_is_checked_before_filtering(family, later_ex):
+    tomorrow = DAY + timedelta(days=1)
+    row = dict(id=CASH["id"], source_symbol="XY", new_symbol="XYZ", process_date=str(DAY),
+               ex_date=str(tomorrow if later_ex else DAY), effective_date=str(DAY if later_ex else tomorrow))
+    source = rc1_actions.Capture(*action_window(DAY, DAY), {family: [row]})
+    with pytest.raises(PlanningRefused):
+        rc1_actions._validate(source.groups, source.start, source.end, set())
+    rc1_actions._validate(source.groups, source.start, source.end, set(), frozen=True)
+    assert rc1_history.action_index(source.groups, scope=None)["XY"][0].session == (tomorrow if later_ex else DAY)
+    with pytest.raises(PlanningRefused):
+        rc1_history.action_index(source.groups)
+    with pytest.raises(PlanningRefused):
+        rc1_leaders._index(source.groups, str(DAY))
+    with pytest.raises(PlanningRefused):
+        list(rc1_auto_review._scoped(source, {"XY": listing().cusip}))
+    for market in (source, feed(**source.groups)):
+        with pytest.raises(PlanningRefused):
+            v3_feed.observe(market, DAY, {"s": listing()})
+
+    row.update(effective_date=str(tomorrow), ex_date=str(tomorrow), payable_date=str(tomorrow + timedelta(days=2)))
+    rc1_actions._validate(source.groups, source.start, source.end, set())
+    assert rc1_history.action_index(source.groups)["XY"][0].session == tomorrow
+    assert v3_feed.observe(source, DAY, {"s": listing()}) == ()
+
+
 @pytest.mark.parametrize("family", ["cash_mergers", "stock_mergers", "stock_and_cash_mergers"])
 @pytest.mark.parametrize("reader", ["history", "leaders", "provider", "captured"])
 def test_later_ex_date_cannot_hide_a_merger_when_acquiree_is_outside_the_book(family, reader):

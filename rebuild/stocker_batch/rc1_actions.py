@@ -35,15 +35,14 @@ def _symbols(row):
     return {v for k, v in row.items() if v and (k == "symbol" or k.endswith("_symbol"))}
 
 
-def check_event_dates(kind, row):
-    if ((kind == "reorganizations" or kind in MERGERS) and row.get("effective_date") is not None
-            and row.get("ex_date") not in (None, row["effective_date"])):
+def check_event_dates(row):
+    if row.get("effective_date") is not None and row.get("ex_date") not in (None, row["effective_date"]):
         raise _invalid()
 
 
 def deliveries(kind, row):
     """Conflict hints only. A delivery never proves ownership or permits a posting."""
-    check_event_dates(kind, row)
+    check_event_dates(row)
     moves = row.get("stock_movements")
     if moves is None:
         return ()
@@ -139,7 +138,7 @@ def _download(source, first, last, *, ids=None, online=True):
     raise _invalid()
 
 
-def _validate(groups, first, last, ids):
+def _validate(groups, first, last, ids, *, frozen=False):
     for kind, rows in groups.items():
         for row in rows:
             if not isinstance(row, dict):
@@ -147,10 +146,11 @@ def _validate(groups, first, last, ids):
             identifier = parse_nonzero_uuid(row.get("id"))
             try:
                 processed = session_input(row.get("process_date"))
-                if kind in {"cash_dividends", "forward_splits", "reverse_splits"}:
-                    ex = session_input(row.get("ex_date"))
-                    if row.get("effective_date") is not None and session_input(row["effective_date"]) != ex:
-                        raise _invalid()
+                requires_ex = kind in {"cash_dividends", "forward_splits", "reverse_splits"}
+                if requires_ex:
+                    session_input(row.get("ex_date"))
+                if requires_ex or not frozen:
+                    check_event_dates(row)
                 symbols = _symbols(row)
             except (TypeError, ValueError):
                 raise _invalid() from None
@@ -197,7 +197,7 @@ def capture(root: Path, source: MarketData | None, first: date, last: date) -> C
                 if raw[:32] != sha256(scope + raw[32:]).digest():
                     raise _invalid()
                 groups = json.loads(gzip.decompress(raw[32:]), object_hook=_decode)
-                _validate(groups, current, through, ids)
+                _validate(groups, current, through, ids, frozen=True)
             else:
                 if source is None:
                     raise PlanningRefused("RC1_ACTION_CAPTURE_MISSING", "Restore the prepared action file")
