@@ -113,6 +113,6 @@ manual review and accepts its previous keyword combinations. Reject an
 unknown mode or conflicting selections. Repair retains its own command.
 
 The host scripts share template substitutions only. Keep separate explicit
-lists for the ordinary sixteen units, the opt-in opening pair and the
+lists for the ordinary eighteen units, the opt-in opening pair and the
 opt-in opening monitor pair. Rendering any set leaves the other sets absent
 from the new directory and never installs or enables a job.
