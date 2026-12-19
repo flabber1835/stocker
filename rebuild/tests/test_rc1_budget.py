@@ -8,7 +8,7 @@ import pytest
 from stocker_batch import execution, paper_buy, paper_coordination, paper_orders, paper_sell, rc1_budget
 from stocker_batch.alpaca_paper import PaperClient, PaperReadBlocked
 from test_rc1_approval import journal
-from test_rc1_auto_open import continuation
+from test_rc1_auto_open import MANDATE, continuation
 
 
 def test_reserve_before_first_dispatch(monkeypatch, journal):
@@ -38,6 +38,45 @@ def test_exhausted_after_final_read_leaves_no_claim(monkeypatch, journal, side):
     assert len(client.accepted) == expected
     for table in (execution.INTENTS, paper_coordination.CLAIMS):
         assert journal.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == expected
+
+
+@pytest.mark.parametrize("side", ["sale", "buy"])
+def test_withdrawal_after_final_read_leaves_no_claim(monkeypatch, journal, side):
+    client, run = continuation(journal, monkeypatch)
+    module, name = ((paper_sell, "position_shares") if side == "sale" else (paper_buy, "check_new_order"))
+    read = getattr(module, name)
+    permission = Mock(return_value=MANDATE)
+
+    def withdraw(*args, **kwargs):
+        value = read(*args, **kwargs)
+        permission.return_value = None
+        return value
+
+    monkeypatch.setattr(module, name, withdraw)
+    result = run(authorize=permission)
+    assert result["status"] == "blocked" and result["reason"] == "RC1_AUTOMATION_HELD"
+    expected = 2 if side == "sale" else 3
+    assert len(client.accepted) == expected
+    for table in (execution.INTENTS, paper_coordination.CLAIMS):
+        assert journal.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == expected
+
+
+def test_restart_reserves_only_unfinished_legs_and_final_observation(monkeypatch):
+    monkeypatch.setattr(rc1_budget, "monotonic", lambda: 0)
+    plan = SimpleNamespace(exits=range(21), buys=range(20))
+    budget = rc1_budget.OpeningBudget()
+    with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+        budget.check(plan, 100)
+    budget.check(plan, 100, completed=40)
+    for done, remaining in ((1, 20*8 + 20*7 + 6), (21, 20*7 + 6), (40, 13), (41, 6)):
+        budget.calls = rc1_budget.LIMIT - remaining
+        budget.check(plan, 780, completed=done)
+        budget.charge()
+        with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+            budget.check(plan, 780, completed=done)
+    for invalid in (-1, 42):
+        with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+            rc1_budget.OpeningBudget().check(plan, 780, completed=invalid)
 
 
 def test_twenty_sales_and_one_buy_use_observed_time(monkeypatch):

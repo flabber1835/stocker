@@ -153,7 +153,7 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
             reason = "PAPER_POSITION_DIFFERS_FROM_REMAINDER" if resume_after else plan.position_mismatch
             return {**blocked, "reason": reason}
         if isinstance(client, GuardedClient):
-            client.opening_budget.require_available()
+            client.before_intent()
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**blocked, "reason": reason}

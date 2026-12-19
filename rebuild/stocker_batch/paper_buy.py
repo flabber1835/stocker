@@ -171,7 +171,7 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                                    starting=intent.get("starting_shares"), asset_id=intent.get("asset_id"),
                                    proposal=proposal)
         if isinstance(client, GuardedClient):
-            client.opening_budget.require_available()
+            client.before_intent()
     except (PaperReadBlocked, ValidationError) as error:
         return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
     if submission_deadline is not None:

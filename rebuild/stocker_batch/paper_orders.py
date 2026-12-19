@@ -224,6 +224,10 @@ class GuardedClient:
     def __init__(self, client, guard, *, poll=True):
         self.client, self.guard, self.poll = client, guard, poll
 
+    def before_intent(self):
+        self.opening_budget.require_available()
+        self.guard()
+
     def __getattr__(self, name):
         return getattr(self.client, name)
 
