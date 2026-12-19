@@ -24,6 +24,12 @@ A change goes through the normal export and restore drill. An unreadable
 or conflicting generation blocks rotation. This optimization saves staging
 writes on unchanged retries. It still reads source data and retained files.
 
+Before checking for reuse, require the ordinary free-space and inode
+reserves on the source and backup volumes, including any pinned Windows
+volume. Only a new export needs the additional space estimated for a
+staged copy and restore drill. Check both estimates before starting that
+export. A successful reuse leaves the independent capacity warning active.
+
 ## Retention
 
 Keep the latest seven distinct exchange dates with verified local backups for the same simulated identity. Each successful generation must pass a fresh isolated restore before publication. A repeat of identical input reuses the verified generation. A changed same-day retry can supersede a previous copy only after successful publication and without regressing the verified close. Never prune on failed creation or a regressed clock. Before pruning check all recognized generations and their hashes again. Refuse rotation if any previously backed-up source file is missing or has changed, except for the review correction below. Skip unknown directories, preserve damaged or foreign generations and alert the operator if the set cannot be verified. Never follow links or delete from the source installation. An interrupted cleanup may temporarily leave extra files.
