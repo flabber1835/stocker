@@ -10,6 +10,7 @@
   <link rel="icon" href="/icon.svg">
   <link rel="manifest" href="/app.webmanifest">
   <script type="module" src="/screen.mjs"></script>
+  <script type="module" src="/alerts.mjs"></script>
 </head>
 <body>
   <nav><b>Caesar’s Palace</b><time id="clock"></time></nav>
@@ -30,6 +31,11 @@
       </div>
       <section><h2>Alpaca fills</h2><div id="fills"></div></section>
       <details><summary>System checks</summary><div id="health"></div></details>
+    </div>
+    <div id="alerts" hidden>
+      <button type="button" id="alerts-on" hidden>Enable alerts</button>
+      <button type="button" id="alerts-off" hidden>Turn off alerts</button>
+      <span role="status" id="alerts-status"></span>
     </div>
   </main>
 </body>

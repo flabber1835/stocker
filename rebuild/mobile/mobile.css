@@ -23,6 +23,11 @@ time { color:var(--ink) }
 summary { cursor:pointer; color:var(--key); padding:.8em 0 }
 #health .stat b { max-width:62%; text-align:right; color:var(--ok) }
 #health .stat b.issue { color:var(--hot) }
+#alerts { color:var(--key); font-size:.85rem }
+#alerts button { background:none; color:var(--plot); text-decoration:underline; font:inherit;
+  border:0; min-height:44px; padding:0 .6em 0 0; cursor:pointer }
+#alerts button:disabled { color:var(--key); cursor:wait }
+#alerts button:focus-visible { outline:2px solid var(--plot) }
 @media(max-width:600px) {
   h2 { font-size:1.14rem; margin:0 0 .8em }
   th,td { font-size:.82rem; padding-right:.6em }
