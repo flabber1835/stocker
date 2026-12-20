@@ -163,9 +163,15 @@ def test_reject_wrong_day_missing_capture_or_prior_pin_before_provider(ready):
 def test_block_unconfirmed_identity_or_price_and_recheck_seal_after_read(ready):
     r = ready
     read = r.source._get_json.side_effect
-    r.source._get_json.side_effect = lambda *args: dict(read(*args), status="inactive")
-    with pytest.raises(PlanningRefused):
-        r.publish()
+    for change in (dict(status="inactive"), dict(error="partial"), dict(errors=[])):
+        def respond(origin, *args, extra=change):
+            record = read(origin, *args)
+            return record | extra if origin == PAPER_ORIGIN else record
+
+        r.source._get_json.side_effect = respond
+        with pytest.raises(PlanningRefused):
+            r.publish()
+        assert not r.path.exists()
     r.source._get_json.side_effect = read
     bars = r.source.historical_rows.side_effect
     r.source.historical_rows.side_effect = lambda s, d, a, c: bars(s, d, a, c) if a == "raw" else {

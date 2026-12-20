@@ -284,6 +284,8 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """, (day, account, pin, *prior, Jsonb(opens), Jsonb(marks),
               Jsonb(confirmation) if confirmation else None, inputs))
+        if confirmation is not None:
+            rc1_leaders.confirmation_time(day)
         return _Prepared(prior[1], (prices, actions))
 
 

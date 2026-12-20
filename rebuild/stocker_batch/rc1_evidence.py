@@ -117,8 +117,13 @@ def dividend_ids(rows, days, cutoff):
     return {s: (next(iter(identifiers[s])), d) for s, d in latest.items() if s not in conflict}, conflict
 
 
+def asset_response(record):
+    """Check the original response before selecting fields for identity evidence."""
+    return isinstance(record, dict) and "error" not in record and "errors" not in record
+
+
 def matches(record, asset, cusip):
-    return (isinstance(record, dict) and valid_cusip(cusip) and record.get("cusip", cusip) == cusip
+    return (asset_response(record) and valid_cusip(cusip) and record.get("cusip", cusip) == cusip
             and record.get("id") == str(asset.asset_id) and record.get("exchange") == asset.exchange
             and record.get("symbol") == asset.ticker and record.get("class") == "us_equity"
             and record.get("status") == "active")

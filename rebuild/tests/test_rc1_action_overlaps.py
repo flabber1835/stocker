@@ -1,7 +1,7 @@
 """No action delivery may silently cross the scope of an RC1 decision."""
 
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -181,8 +181,10 @@ def test_reviewed_rename_cannot_hide_a_delivery():
     ("source", "ticker"), ("source", "cusip"), ("successor", "ticker"), ("successor", "cusip"),
     (None, None),
 ])
-def test_leader_exchange_checks_both_parties_before_lookup(automatic, party, field, gap):
+def test_leader_exchange_checks_both_parties_before_lookup(automatic, party, field, gap, monkeypatch):
     day = DAY - timedelta(days=int(gap))
+    stamp = datetime.combine(day, datetime.min.time(), timezone.utc).replace(hour=22)
+    monkeypatch.setattr(rc1_leaders, "datetime", Mock(now=Mock(return_value=stamp)))
     before = day - timedelta(days=3 if gap else 1)
     source = listing(before, issuer_id="SID:" + str(UUID(int=1)))
     target = listing(day, asset_id=UUID(int=2), ticker="NEXT", cusip="999999999", issuer_id="SID:" + str(UUID(int=2)))

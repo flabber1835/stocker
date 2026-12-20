@@ -20,18 +20,32 @@ from test_v3_feed import CASH, DAY, feed, listing
 STAMP = datetime.combine(DAY, datetime.min.time(), timezone.utc).replace(hour=22)
 
 
-def capture(root, *, clock=lambda: STAMP):
+def capture(root, *, clock=lambda: STAMP, **extra):
     row = listing(cusip="037833100")
     original = asset(row.ticker)
     identity, = figi.inventory([original])
     catalog = SimpleNamespace(session=DAY, entries={row.asset_id: SimpleNamespace(asset=identity)})
     source = feed()
     cash = dict(CASH, cusip=row.cusip, rate=Decimal("0.57000"))
-    source._get_json.side_effect = [original, dict(corporate_actions=dict(cash_dividends=[cash]), next_page_token=None)]
+    source._get_json.side_effect = [original | extra,
+                                    dict(corporate_actions=dict(cash_dividends=[cash]), next_page_token=None)]
     bar = dict.fromkeys("ohlcv", Decimal("100.0000"))
     source.historical_rows = Mock(side_effect=lambda names, days, *args: {"XY": dict.fromkeys(days, bar)})
     evidence.collect(root, DAY, UUID(int=7), {"stock": row}, catalog, bytes(32), b"a" * 32,
                      source, start=STAMP, clock=clock)
+
+
+@pytest.mark.parametrize("key", ["error", "errors"])
+def test_matching_identity_with_provider_error_is_never_proof(tmp_path, key):
+    with pytest.raises(PlanningRefused):
+        capture(tmp_path, **{key: ""})
+    assert not evidence.path(tmp_path, DAY).exists()
+    capture(tmp_path)
+    original, _ = evidence.read(tmp_path, DAY)
+    next(iter(original.assets.values()))[key] = "partial"
+    evidence.path(tmp_path, DAY).write_bytes(original.encode())
+    with pytest.raises(PlanningRefused):
+        evidence.read(tmp_path, DAY)
 
 
 def test_observation_preserves_precision_exact_queries_and_private_backup(tmp_path):

@@ -58,8 +58,10 @@ def test_dividend_requires_unique_dated_identifier_and_current_match():
     assert not read(record, dict(record, cusip="222222226"))[0]
     stock = dict(id=str(ASSET.asset_id), symbol="ABC", exchange="NASDAQ", status="active", **{"class": "us_equity"})
     assert ev.matches(stock, ASSET, record["cusip"])
+    for missing in stock:
+        assert not ev.matches({k: v for k, v in stock.items() if k != missing}, ASSET, record["cusip"])
     for change in (dict(id="different"), dict(symbol="NEW"), dict(exchange="NYSE"),
-                   dict(status="inactive"), dict(cusip="different")):
+                   dict(status="inactive"), dict(cusip="different"), dict(error=None), dict(errors=[])):
         assert not ev.matches(stock | change, ASSET, record["cusip"])
 
 
