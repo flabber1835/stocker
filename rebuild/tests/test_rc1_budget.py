@@ -81,6 +81,22 @@ def test_restart_reserves_only_unfinished_legs_and_final_observation(monkeypatch
             rc1_budget.OpeningBudget().check(plan, 780, completed=invalid)
 
 
+def test_funded_restart_retains_final_observation_and_confirmation(monkeypatch):
+    monkeypatch.setattr(rc1_budget, "monotonic", lambda: 0)
+    plan = SimpleNamespace(exits=range(2), buys=range(20))
+    budget = rc1_budget.OpeningBudget()
+    budget.check(plan, 60, completed=2, funded_buys=1, reserve_confirmation=True)
+    with pytest.raises(PaperReadBlocked):
+        budget.check(plan, 18.5, completed=2, funded_buys=1, reserve_confirmation=True)
+    with pytest.raises(PaperReadBlocked):
+        budget.check(plan, 13, completed=2, funded_buys=0)
+    for done, funded in ((1, 1), (4, 1), (2, 21), (2, -1), (2, True), (None, 1)):
+        with pytest.raises(PaperReadBlocked):
+            budget.check(plan, 840, completed=done, funded_buys=funded)
+    with pytest.raises(PaperReadBlocked):
+        budget.check(plan, 840, completed=2, fractional=True, funded_buys=1)
+
+
 def test_twenty_sales_and_one_buy_use_observed_time(monkeypatch):
     clock = Mock(return_value=0)
     monkeypatch.setattr(rc1_budget, "monotonic", clock)

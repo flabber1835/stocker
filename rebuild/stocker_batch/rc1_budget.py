@@ -41,11 +41,17 @@ class OpeningBudget:
         if wait > 0:
             sleep(wait)
 
-    def check(self, plan, deadline, *, completed=0, reserve_confirmation=False, fractional=False):
+    def check(self, plan, deadline, *, completed=0, reserve_confirmation=False, fractional=False, funded_buys=None):
         sales, buys = len(plan.exits), len(plan.buys)
-        if type(completed) is not int or not 0 <= completed <= sales + buys:
+        quiet = not sales and not buys
+        if funded_buys is not None:
+            if fractional or type(funded_buys) is not int or not 0 <= funded_buys <= buys:
+                raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")
+            buys = funded_buys
+        minimum = sales if funded_buys is not None else 0
+        if type(completed) is not int or not minimum <= completed <= sales + buys:
             raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")
-        if not sales and not buys:
+        if quiet:
             return
         now = monotonic()
         # Only the confirmed prefix can reuse local receipts. Sales precede buys.

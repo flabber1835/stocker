@@ -98,6 +98,39 @@ def test_only_submit_affordable_purchases(monkeypatch, journal, planning, cash, 
     assert snap.tables[execution.INTENTS].rows == len(purchases)
 
 
+@pytest.mark.parametrize("cash,stop,remaining", [("1.99", "verify", 0), ("45", "buy", 1), ("45", "verify", 0)])
+def test_guarded_restart_only_reserves_funded_work(monkeypatch, journal, cash, stop, remaining):
+    from stocker_batch import paper_open, paper_orders, rc1_budget
+
+    broker, digest = prepare(monkeypatch, journal, cash, "1.99", "50")
+
+    def interrupt(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as crash:
+        if stop == "buy":
+            crash.setattr(paper_open, "execute_planned_buy", interrupt)
+        else:
+            crash.setattr(rc1_supervised, "_verify", interrupt)
+        with pytest.raises(SystemExit):
+            rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
+    assert journal.execute(f"SELECT count(*) FROM {execution.PREFLIGHT}").fetchone() == (1,)
+    before = len(broker.accepted)
+
+    def resume(limit):
+        monkeypatch.setattr(rc1_budget, "LIMIT", limit)
+        with rc1_budget.limited(broker):
+            guarded = paper_orders.GuardedClient(broker, lambda: None)
+            return rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
+
+    with pytest.raises(alpaca_paper.PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+        resume(6 + 7 * remaining - 1)
+    assert len(broker.accepted) == before
+    assert resume(6 + 7 * remaining)["status"] == "verified"
+    assert len(broker.accepted) == before + remaining
+    assert all(order["symbol"] == "BIL" for order in broker.accepted.values())
+
+
 def test_reported_average_cannot_change_remaining_cents():
     leg = dict(symbol="A", asset_id="asset", notional="5", starting_shares="0", approved_notional="9")
     receipt = dict(leg, cash_before="10", filled_shares="3", fill_price="1.666667")
