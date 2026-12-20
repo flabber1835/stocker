@@ -36,14 +36,19 @@ class Manifest(BaseModel):
     database: rc1_database.Snapshot
     publication: Digest
     captures: dict[str, File]
+    formation: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def encode(self):
         return postgres.canonical_json(self.model_dump(mode="json"))
 
     def result(self):
-        return dict(status="verified", due=str(self.due), published=self.database.session,
-                    captured=f"daily/{self.due}.json" in self.captures,
-                    sha256=sha256(self.encode()).hexdigest())
+        report = dict(status="verified", due=str(self.due), published=self.database.session,
+                      captured=f"daily/{self.due}.json" in self.captures,
+                      sha256=sha256(self.encode()).hexdigest())
+        if self.formation is not None:
+            require(self.database.session == str(self.due) and not report["captured"])
+            report["formation_seed"] = True
+        return report
 
 
 def require(ok):

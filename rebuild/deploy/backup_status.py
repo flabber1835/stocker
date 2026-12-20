@@ -56,17 +56,20 @@ def current(state, revision, account, day, *, bounded=False):
             shadow_host.private(path, rc1_files.DIRECTORY)
         manifest = generation / "manifest.json"
         shadow_host.private(manifest, rc1_files.REGULAR)
-        if bounded and (manifest.stat().st_size > 32 * 1024**2
-                        or (generation / "captures/daily" / f"{day}.json").lstat().st_size > 1024):
+        if bounded and manifest.stat().st_size > 32 * 1024**2:
             return False
         raw = manifest.read_bytes()
         if sha256(raw).hexdigest() != digest:
             return False
         header = rc1_files.Manifest.model_validate_json(raw)
         name = f"daily/{day}.json"
-        return (header.revision == revision and header.database.account == account
-                and header.database.session == str(day) and header.due == day
-                and name in header.captures
-                and rc1_files.fingerprint(generation / "captures" / name) == header.captures[name])
+        if (header.revision != revision or header.database.account != account
+                or header.database.session != str(day) or header.due != day):
+            return False
+        receipt = generation / "captures" / name
+        if header.formation is not None:
+            return name not in header.captures and not os.path.lexists(receipt)
+        return (name in header.captures and (not bounded or receipt.lstat().st_size <= 1024)
+                and rc1_files.fingerprint(receipt) == header.captures[name])
     except (OSError, ValueError, RuntimeError):
         return False

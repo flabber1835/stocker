@@ -98,6 +98,22 @@ def _read(root, day, now, symbols, digest):
     return prices, actions
 
 
+def formation_seed(db, day) -> str | None:
+    """A retrospective origin owns a formation panel instead of a dated observation."""
+    row = db.execute(f"""
+        SELECT c.result->'plan'->'formation'->>'sha256'
+        FROM stocker_rebuild.rc1_publication p
+        JOIN stocker_rebuild.rc1_panel m ON (m.session,m.digest)=(p.session,p.capture)
+        JOIN {postgres.TABLE} c ON c.request_id=p.request_id
+        WHERE p.session=%s AND p.seed IS NOT NULL AND m.initial
+          AND c.result->>'plan_digest'=p.plan_digest
+          AND c.result->'plan'->'formation'->>'capture'=encode(p.capture,'hex')
+          AND m.evidence=%s || (c.result->'plan'->'formation'->>'sha256')
+          AND NOT EXISTS (SELECT FROM stocker_rebuild.rc1_publication WHERE session<>p.session)
+    """, (day, rc1_collect.FORMATION)).fetchone()
+    return row[0] if row and re.fullmatch("[0-9a-f]{64}", row[0]) else None
+
+
 def publication_pins(db) -> dict[date, bytes]:
     """Oldest first. A missing link must never send a published day to the provider."""
     rows = db.execute("""
