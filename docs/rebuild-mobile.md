@@ -25,8 +25,15 @@ the presentation only. fills contains confirmed journal entries with an opaque e
 id, day, side, symbol and decimal shares, or null for unavailable. health is
 a list of named checks, each with an ok boolean and short detail.
 
-Theme colors and type live in the separate dashboard.css. Mobile layout is
-in mobile.css. No broker or execution controls. While visible, refresh each
+The mobile theme owns its colors and font in `rebuild/mobile/theme.css`.
+Use the full RGB palette with a blue screen, cyan headings, black tables
+and yellow labels. Pair red and green with explicit action text. Preserve
+the session date on planned actions and show confirmed trades separately.
+The app uses real text, including when a quantity expands or the font fails
+to load. Keep the layout in `mobile.css` and leave the standalone report's
+`dashboard.css` self-contained. See the [local font installation](rebuild-private-display.md#local-font).
+
+No broker or execution controls. While visible, refresh each
 minute and on return. Show local time and hide stale or invalid snapshots
 even during an outstanding request. Allow 30 seconds of clock drift and
 expire at 15 minutes. During a page visit remember the latest accepted

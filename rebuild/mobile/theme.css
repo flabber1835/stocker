@@ -1,0 +1,17 @@
+/* Style's C64 Pro Mono is installed only on the private display host. */
+@font-face {
+  font-family:"C64 Pro Mono";
+  src:url("/C64_Pro_Mono-STYLE.woff2") format("woff2");
+  font-display:swap;
+}
+:root {
+  color-scheme:dark;
+  --type:"C64 Pro Mono","Courier New",monospace;
+  --screen:#0000ff;
+  --panel:#000000;
+  --ink:#ffffff;
+  --heading:#00ffff;
+  --accent:#ffff00;
+  --buy:#00ff00;
+  --sell:#ff0000;
+}

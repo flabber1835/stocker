@@ -6,7 +6,7 @@ const text = (tag, value) => {
   return node
 }
 
-function shares(value) {
+function shares(value, line, ticker) {
   if (value.length <= 7) return text("td",value)
   const fraction = value.split(".")[1]
   if (!fraction) return text("td",value)
@@ -14,9 +14,21 @@ function shares(value) {
   const format = new Intl.NumberFormat("en-US",{useGrouping:false,maximumFractionDigits:digits})
   const short = Number(value)<0.001 ? "<0.001" : "≈"+format.format(value)
   const cell = document.createElement("td")
-  const detail = document.createElement("details")
-  detail.append(text("summary",short),text("span",value))
-  cell.append(detail)
+  const button = text("button",short)
+  button.type = "button"
+  button.setAttribute("aria-label",ticker+" "+short+" shares, exact quantity")
+  button.setAttribute("aria-expanded","false")
+  const detail = document.createElement("tr")
+  detail.className = "exact"
+  const full = text("td",ticker+" "+value+" shares")
+  full.colSpan = 4
+  detail.append(full)
+  button.onclick = () => {
+    if (detail.isConnected) detail.remove()
+    else line.after(detail)
+    button.setAttribute("aria-expanded",String(detail.isConnected))
+  }
+  cell.append(button)
   return cell
 }
 
@@ -36,8 +48,14 @@ function table(id, columns, rows, empty) {
   const body = tab.createTBody()
   for (const values of rows) {
     const line = body.insertRow()
-    for (const [i,value] of values.entries())
-      line.append(columns[i] === "Shares" ? shares(value) : text("td",value))
+    for (const [i,value] of values.entries()) {
+      const column = columns[i]
+      const cell = column === "Shares" ? shares(value,line,values[1]) : text("td",value)
+      if (column === "Action") line.className = value.toLowerCase()
+      if (column === "Action" || (id === "slots" && i === 3))
+        cell.replaceChildren(text("span",value))
+      line.append(cell)
+    }
   }
   host.className = "scroll"
   host.replaceChildren(tab)
@@ -55,8 +73,8 @@ function slotRow(slot) {
 }
 
 function display({plan, health, fills}) {
-  el("close").textContent = plan ? "Close · "+date(plan.close) : ""
-  el("opening").textContent = plan ? "Plan · "+date(plan.opening) : ""
+  el("close").textContent = plan ? "Close "+date(plan.close) : ""
+  el("opening").textContent = plan ? "Plan "+date(plan.opening) : ""
   el("allocation").textContent = plan ? "Target "+Math.round(Number(plan.target)*100)+"%" : ""
   el("meter").replaceChildren(...Array.from({length:plan ? 20 : 0},(_,i) => {
     const tick = text("span","")
@@ -65,7 +83,7 @@ function display({plan, health, fills}) {
   }))
   table("slots",["Slot","Ticker","Shares",plan ? date(plan.opening) : ""],
         plan?.slots.map(slotRow) ?? [],"Plan unavailable")
-  if (plan) Array.from(el("slots").querySelectorAll("tbody tr")).forEach((row,i) => {
+  if (plan) Array.from(el("slots").querySelectorAll("tbody tr:not(.exact)")).forEach((row,i) => {
     const s = plan.slots[i]
     row.className = s.exit ? "exit" : s.entry ? "entry" : s.symbol ? "" : "cash"
   })
