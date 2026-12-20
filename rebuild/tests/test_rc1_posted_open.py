@@ -14,11 +14,13 @@ from test_rc1_targets import account
 
 
 class CashBroker(Broker):
+    multiplier = "1"
+
     def account(self, model=alpaca_paper.PaperAccount):
         return model.model_validate(dict(id=self.account_id, currency="USD", cash=str(self.cash),
                                          status=self.status, last_equity=self.last_equity,
-                                         buying_power=str(self.cash), multiplier="1",
-                                         trading_blocked=False, account_blocked=False))
+                                         buying_power=str(self.cash), multiplier=self.multiplier,
+                                         trading_blocked=False, account_blocked=False, trade_suspended_by_user=False))
 
 
 def prepare(monkeypatch, journal, cash, first, second, *, sell=False):
@@ -35,6 +37,30 @@ def prepare(monkeypatch, journal, cash, first, second, *, sell=False):
                     request_id="a" * 64, plan_digest="b" * 64, legs=legs, funding=rc1_posted.POLICY,
                     ownership=owners, entry_slots={})
     return approve(monkeypatch, journal, a, proposal, CashBroker(OPEN, a.assets, price=5, interrupt=2 if sell else None))
+
+
+def test_recheck_before_first_unfinished_sale(monkeypatch, journal):
+    a = account(account=Broker.account_id, session=str(OPEN), cash="1", balances={"A": "2", "N": "3", "BIL": "1"})
+    legs = [dict(symbol=s, asset_id=str(a.assets[s]), starting_shares=q, shares=q, retain="0")
+            for s, q in (("A", "2"), ("N", "3"))]
+    legs.append(dict(symbol="BIL", asset_id=str(a.assets["BIL"]), starting_shares="1", notional="20"))
+    proposal = dict(account=a.model_dump(mode="json"), session=str(OPEN), exposure="0",
+                    request_id="a" * 64, plan_digest="b" * 64, legs=legs, funding=rc1_posted.POLICY,
+                    ownership={"BIL": dict(security_id="BIL", asset_id=str(a.assets["BIL"]))}, entry_slots={})
+    broker, digest = approve(monkeypatch, journal, a, proposal, CashBroker(OPEN, a.assets, price=5, interrupt=1))
+
+    def opening():
+        return rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
+
+    with pytest.raises(SystemExit):
+        opening()
+    broker.multiplier = "2"
+    assert rc1_supervised.run(journal, broker, "recover", OPEN, digest)["status"] == "reconciled"
+    assert opening()["reason"] == "RC1_BUYING_POWER_INVALID"
+    assert len(broker.accepted) == 1 and "N" in broker.held
+    broker.multiplier = "1"
+    assert opening()["status"] == "verified"
+    assert len(broker.accepted) == 3
 
 
 def test_recover_partial_budget_without_a_second_buy(monkeypatch, journal, planning):

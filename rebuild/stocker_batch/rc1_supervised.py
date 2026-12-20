@@ -122,7 +122,7 @@ def _open(db, client, account, selected, key, planning_dsn):
         account.migration.history(client, day)
         rc1_recovery_prices.verify(account, selected.saved["proposal"], client)
     rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
-    completed, _ = _progress(db, client, account, selected, key)
+    completed, observed = _progress(db, client, account, selected, key)
     if paper_orders.past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     if account.migration:
@@ -132,7 +132,7 @@ def _open(db, client, account, selected, key, planning_dsn):
         client.opening_budget.check(selected.plan, deadline, completed=completed,
                                     reserve_confirmation=bool(account.migration), **options)
     result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
-                                         planning_dsn=planning_dsn)
+                                         planning_dsn=planning_dsn, verified_prefix=(completed, observed.cash))
     if result["status"] not in ("reconciled", "no_trade"):
         return result
 

@@ -59,6 +59,7 @@ class TradingAccount(PaperAccount):
 class OpeningAccount(TradingAccount):
     status: Literal["ACTIVE"]
     last_equity: Positive
+    trade_suspended_by_user: StrictBool
 
 
 def opening_account(client: PaperClient, *, model: type[OpeningAccount] = OpeningAccount) -> OpeningAccount:
@@ -163,7 +164,8 @@ def existing_order(client: PaperClient, order_id: str) -> PaperOrder | None:
 
 
 def require_trading_enabled(account: TradingAccount) -> None:
-    if account.trading_blocked or account.account_blocked:
+    if (account.trading_blocked or account.account_blocked
+            or isinstance(account, OpeningAccount) and account.trade_suspended_by_user):
         raise PaperReadBlocked("PAPER_ACCOUNT_TRADING_BLOCKED")
 
 

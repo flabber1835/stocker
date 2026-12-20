@@ -32,6 +32,7 @@ def broker(monkeypatch, day, assets, *, cash="125000", balances=None):
     client = PaperClient("test", "test", UUID(int=901))
     rows = {
         "/v2/account": dict(id=str(client.account_id), currency="USD", status="ACTIVE", cash=cash,
+                            multiplier="1", buying_power=cash, trade_suspended_by_user=False,
                             last_equity="125000", trading_blocked=False, account_blocked=False),
         "/v2/clock": dict(is_open=True, timestamp=stamp.isoformat(), next_close=calendar.session_close(day).isoformat()),
         "/v2/positions": [dict(symbol=s, asset_id=str(assets[s]), side="long", qty=q)

@@ -23,7 +23,7 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         postgres.initialize(db)
         execution.initialize(db)
         paper_coordination.initialize(db)
-    client, _, closes, _, proof = warm(database, environment, monkeypatch, aligned=aligned)
+    client, rows, closes, _, proof = warm(database, environment, monkeypatch, aligned=aligned)
     monkeypatch.setattr(paper_orders, "client_from_environment", lambda: client)
     tmp_path.chmod(0o700)
     monkeypatch.setenv("STOCKER_RC1_DIRECTORY", str(tmp_path / "captures"))
@@ -41,6 +41,19 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
             database.execute("UPDATE stocker_rebuild.rc1_panel SET payload=%s", (payload,))
 
     def locked(db, paper):
+        account = rows["/v2/account"]
+        if not aligned:
+            for field, value in (("multiplier", "2"), ("buying_power", "0"),
+                                 ("trade_suspended_by_user", True), ("trade_suspended_by_user", "false")):
+                with monkeypatch.context() as invalid:
+                    invalid.setitem(account, field, value)
+                    with pytest.raises(PaperReadBlocked):
+                        inputs.build(planning, DAY, paper, migration=proof)
+            for field in ("buying_power", "multiplier", "trade_suspended_by_user"):
+                with monkeypatch.context() as missing:
+                    missing.delitem(account, field)
+                    with pytest.raises(PaperReadBlocked):
+                        inputs.build(planning, DAY, paper, migration=proof)
         rehearsal, key = inputs.build(planning, DAY, paper, migration=proof)
         with pytest.raises(PlanningRefused, match="rehearsal"):
             rc1_approval.approve(db, paper, planning, DAY, rehearsal, key)
@@ -81,6 +94,12 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
                     approve()
         for table in (execution.PAPER_ACCOUNT, postgres.TABLE, paper_coordination.APPROVALS):
             assert not db.execute(f"SELECT FROM {table}").fetchall()
+        if not aligned:
+            with monkeypatch.context() as changed:
+                changed.setitem(account, "multiplier", "2")
+                with pytest.raises(PaperReadBlocked, match="BUYING_POWER_INVALID"):
+                    approve()
+            assert not db.execute(f"SELECT FROM {paper_coordination.APPROVALS}").fetchall()
         approved = approve()
         assert approved["status"] == "approved" and approve() == approved
         selected = rc1_approval.load(db, client.account_id, OPEN, approved["approval_id"])
@@ -95,6 +114,12 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         require_intact_panel(opening)
         if not aligned:
             assert len(proposal["legs"]) == 22
+            with monkeypatch.context() as changed:
+                changed.setitem(account, "buying_power", "0")
+                outcome = opening()
+                assert outcome["status"] == "blocked" and outcome["reason"] == "RC1_BUYING_POWER_INVALID"
+                assert not db.execute(f"SELECT FROM {execution.INTENTS}").fetchall()
+                assert not db.execute(f"SELECT FROM {paper_coordination.CLAIMS}").fetchall()
             with monkeypatch.context() as limit:
                 limit.setattr(rc1_budget, "LIMIT", 1)
                 with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):

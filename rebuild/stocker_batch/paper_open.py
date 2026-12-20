@@ -229,7 +229,8 @@ def _posted_buys(connection, client, coordinator, selected, approval_id, details
 
 def execute_approved(connection, client: PaperClient, coordinator, session: date, selected: QualificationPlan,
                      approval_id: str, *, resume_after: str | None = None, submission_deadline: float | None = None,
-                     recovery_symbol: str | None = None, planning_dsn: str | None = None) -> dict:
+                     recovery_symbol: str | None = None, planning_dsn: str | None = None,
+                     verified_prefix: tuple[int, Decimal] | None = None) -> dict:
     plan_id = selected.saved["request_id"]
     day = {"target_session": session.isoformat(), "plan_request_id": plan_id, "plan_approval_id": approval_id}
     exits, buys = selected.plan.exits, selected.plan.buys
@@ -278,14 +279,18 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     prior_equity = (Decimal(selected.saved["proposal"]["account"]["prior_equity"])
                     if selected.rc1 and recovery_symbol is None else None)
     claims = coordination.SubmissionClaims(coordinator, approval_id)
-    for symbol, shares in sorted(exits.items()):
+    first_sale, funding_cash = -1, None
+    if fractional and exits and recovery_symbol is None:
+        first_sale, funding_cash = verified_prefix or (0, Decimal(selected.saved["proposal"]["account"]["cash"]))
+    for index, (symbol, shares) in enumerate(sorted(exits.items())):
         if recovery_symbol is not None and symbol != recovery_symbol:
             continue
         key = planned_order_key(client.account_id, session, f"sell:{symbol}" if count > 1 else None)
         exit_plan = PaperExit(plan_id, symbol, shares, key, position_mismatch="PAPER_POSITION_DIFFERS_FROM_PLAN",
                               bind_account=bind_account, claims=claims, submission_deadline=submission_deadline,
                               retain=Decimal(details.get(symbol, {}).get("retain", "0")),
-                              asset_id=details.get(symbol, {}).get("asset_id"), prior_equity=prior_equity)
+                              asset_id=details.get(symbol, {}).get("asset_id"), prior_equity=prior_equity,
+                              funding_cash=funding_cash if index == first_sale else None)
         with guard():
             outcome = execute_exit(connection, client, session, exit_plan,
                                    resume_after=resume_after if resume_symbol == symbol else None)

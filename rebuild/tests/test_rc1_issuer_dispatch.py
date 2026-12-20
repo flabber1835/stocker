@@ -59,7 +59,7 @@ def test_new_purchase_rechecks_fresh_positions_before_intent(monkeypatch, fault,
     db, client = Mock(), Mock(account_id=UUID(int=11))
     db.execute.return_value.fetchone.return_value = None
     client.account.return_value = Mock(cash=Decimal(100), last_equity=Decimal(100),
-                                       trading_blocked=False, account_blocked=False)
+                                       trading_blocked=False, account_blocked=False, trade_suspended_by_user=False)
     clock, asset = responses("09:32:00")
     client.request.side_effect = [None, clock, dict(asset, id=OTHER if fault == "identity" else ASSET)]
     positions = [PaperPosition(symbol="OLD", asset_id=ASSET if fault == "alias" else OTHER, side="long", qty="1")]

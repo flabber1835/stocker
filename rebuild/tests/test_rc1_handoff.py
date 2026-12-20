@@ -34,7 +34,7 @@ class Broker:
     def account(self, model=alpaca_paper.PaperAccount):
         return model.model_validate(dict(id=self.account_id, currency="USD", cash=str(self.cash),
                                          status=self.status, last_equity=self.last_equity,
-                                         trading_blocked=False, account_blocked=False))
+                                         trading_blocked=False, account_blocked=False, trade_suspended_by_user=False))
 
     def open_orders(self):
         return []

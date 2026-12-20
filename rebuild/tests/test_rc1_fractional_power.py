@@ -17,7 +17,7 @@ DAY = date(2026, 12, 16)
 def broker(**changes):
     client = PaperClient("test", "test", UUID(int=7))
     data = dict(id=str(client.account_id), currency="USD", status="ACTIVE", cash="100",
-                buying_power="100", multiplier="1", trading_blocked=False, account_blocked=False,
+                buying_power="100", multiplier="1", trading_blocked=False, account_blocked=False, trade_suspended_by_user=False,
                 last_equity="2000") | changes
 
     def response(path, *, allow_missing=False):
