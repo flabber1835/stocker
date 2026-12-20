@@ -39,13 +39,14 @@ def _recover(db, client, day, selected, approval_id):
     return result
 
 
-def _progress(db, client, account, selected, approval_id, *, final=False):
+def _progress(db, client, account, selected, approval_id, *, final=False, sequence_out=None):
     equity = v3_broker.opening_account(client)
     observed = v3_broker.observe(client, account.account, account.session, expected=equity)
     if account.prior_equity != equity.last_equity or equity.cash != observed.cash:
         raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
-    verify = rc1_reconcile.complete if final else rc1_reconcile.progress
-    return verify(db, selected, approval_id, observed), observed
+    if final:
+        return rc1_reconcile.complete(db, selected, approval_id, observed), observed
+    return rc1_reconcile.progress(db, selected, approval_id, observed, sequence_out=sequence_out), observed
 
 
 def _attest(db, account, key, verified):
@@ -122,13 +123,19 @@ def _open(db, client, account, selected, key, planning_dsn):
         account.migration.history(client, day)
         rc1_recovery_prices.verify(account, selected.saved["proposal"], client)
     rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
-    completed, observed = _progress(db, client, account, selected, key)
+    sequence = []
+    completed, observed = _progress(db, client, account, selected, key, sequence_out=sequence)
     if paper_orders.past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     if account.migration:
         client.guard()
     if isinstance(client, paper_orders.GuardedClient):
-        options = {"fractional": True} if rc1_posted.active(selected) and not rc1_posted._prior(db, selected) else {}
+        options = {}
+        if rc1_posted.active(selected):
+            if rc1_posted._prior(db, selected) is None:
+                options["fractional"] = True
+            else:
+                options["funded_buys"] = len(sequence) - len(selected.plan.exits)
         client.opening_budget.check(selected.plan, deadline, completed=completed,
                                     reserve_confirmation=bool(account.migration), **options)
     result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,

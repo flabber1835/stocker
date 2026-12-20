@@ -37,6 +37,11 @@ automatically repeat a rate-limited request.
 Before starting a nonempty batch, budget eight remaining calls per sale,
 seven per purchase and six for final observation. On a restart, count
 only work after the latest verified prefix of sales followed by purchases.
+For a saved fractional funding decision use the same reconstructed order
+sequence as reconciliation. Deferred buys have no request cost. Keep
+the six final reads even when every proposed purchase was deferred.
+Before that funding decision, reserve all proposed orders and the
+separate buying-power checks.
 Retain the full original plan for identity checks and reconciliation.
 Reserve final observation even when all legs have receipts. Use at least the greater
 of the pacing interval and elapsed time per request. This includes local
