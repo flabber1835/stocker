@@ -2159,7 +2159,13 @@ review, settle a holding, post cash or approve a broker order.
 
 Translate a verified native projection in the execution layer. Pin the
 session, source digest, account, dated ticker and asset identities, posted
-cash, fractional balances, prior closing equity and opening marks. Preserve
+cash, fractional balances, prior closing equity and the valuation source.
+For new fractional PAPER resizes, including the first opening and account
+handover, use the [verified prior close](rebuild-paper-inputs.md) for
+account valuation. A sale specifies shares and a purchase specifies a dollar
+ceiling. An unexpectedly high sale price cannot increase that ceiling.
+Unused cash remains in the account. A subsequent authorized purchase can
+use it. Cash alone never triggers a new purchase or a rebalance. Preserve
 the same allocation calculation as the simulator when Sentinel changes
 exposure. Keep the intended remaining shares for each reduction. On
 unchanged exposure, leave continuing positions alone, sell full exits

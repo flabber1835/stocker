@@ -101,7 +101,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
         account = rc1_targets.Account(
             account=client.account_id, session=str(opening), prior_equity=str(prior), cash=str(cash),
             assets=assets, balances={s: str(qty) for s, (_, qty) in positions.items()},
-            quotes=_opening_prices(assets, opened) if resize else {},
+            quotes={}, price_session=str(close) if resize else None,
             migration=migration,
         )
         if _observe(client, opening, opened, resize) != (prior, cash, positions):
@@ -111,7 +111,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
                 raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
         if paper_orders.past_deadline(deadline):
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
-        return account, saved["request_id"]
+        return rc1_targets.Account.model_validate(saved["proposal"]["account"]), saved["request_id"]
     except PlanningRefused:
         raise
     except (psycopg.Error, ValueError, KeyError, TypeError, ArithmeticError, AttributeError, OSError, EOFError):

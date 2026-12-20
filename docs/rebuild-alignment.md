@@ -20,10 +20,15 @@ Use inclusive exchange dates in YYYY-MM-DD format. Read both journals in
 separate repeatable read, read-only transactions. For each session require
 the dedicated account, exact reviewed approval and prior closing publication,
 same shadow account and BIL identity, matching request, digest and opening
-date. Use the opening marks frozen with that approval for a resize.
-The supervised operator supplies those marks. The report verifies their
-recorded scope and digest and cannot verify their source or capture time.
-Otherwise require the matching dated offline rehearsal. Supply the private
+date. A `prior-close-v1` approval records prices used to size the orders.
+Match its session and capture to the closing publication. Never use these
+prices to measure the opening. Only historical approvals without a valuation
+tag can supply frozen opening marks for a resize, recovery or reduction.
+For those marks the report verifies the recorded scope and digest and
+cannot verify their source or capture time.
+
+For tagged approvals and any other opening without approved opening marks,
+require the matching dated offline rehearsal. Supply the private
 STOCKER_RC1_DIRECTORY capture root for this check. Read the original daily
 receipt and reproduce every opening quote, including BIL, from the capture
 bound to the rehearsal input digest. Refuse missing files, a changed
@@ -105,10 +110,17 @@ size of any economic difference.
 An opening with `recover_from` must reprove its saved predecessor using the
 dedicated journal in this snapshot. Require the recorded resize decision.
 The strategy's prior exposure alone cannot tell whether a missed transition
-actually ran. Price every required name at the approved opening marks. A
-position beyond the current panel must be in the proven opening balances
-and have a matching full exit for its exact shares and asset. Reject missing
-or unrelated marks. An interval skipped before recovery leaves the wealth
+actually ran. Price every required name at the same opening. A position
+inherited during recovery or migration beyond the current panel must be in
+the proven opening balances and have a matching full exit for its exact
+shares and asset. For a tagged approval, price that exit from the same
+verified daily capture only if its dated eligible listing matches both the
+asset UUID and ticker and the raw opening bar has traded volume. For every
+tagged comparison, recheck the opening date's stock identities and mark the
+report incomplete if a split or stock dividend could change the share
+units of a starting position. Keep the
+rehearsal's own quote scope exact. Missing or conflicting evidence makes
+the comparison incomplete. An interval skipped before recovery leaves the wealth
 gap unknown even when the requested range begins on the recovery day.
 A skipped opening cannot start or close a measured gap.
 

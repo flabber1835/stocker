@@ -72,9 +72,7 @@ def test_automated_defense_waits_for_first_sale(installation, monkeypatch):
     _, rows, opened = broker(monkeypatch, opening, assets)
     rows["/v2/account"]["last_equity"] = "100000"
     rows[f"/v2/account/activities?date={day}&page_size=100"] = []
-    fetch, payload = market(monkeypatch, assets, opened)
-    for symbol, series in payload["bars"].items():
-        series[0]["o"] = Decimal(400 if symbol == "BIL" else 320)
+    fetch, _ = market(monkeypatch, assets, opened)
 
     ledger = Broker(opening, assets, price=320, interrupt=None)
     ledger.held = {s: Decimal(q) for s, q in balances.items()}
@@ -139,7 +137,7 @@ def test_automated_defense_waits_for_first_sale(installation, monkeypatch):
         assert paper_host.run(release, state, SHA, pin) == dict(status="existing")
     assert lookups == [posted[0], posted[0]] and len(posted) == len(set(posted)) == 21
     assert ledger.held == {"BIL": 250} and ledger.cash == 0
-    assert fetch.call_count == 1
+    fetch.assert_not_called()
     with psycopg.connect(journal) as db:
         assert db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() == (21,)
         rc1_paper_state.verify(db, client.account_id, r.db)

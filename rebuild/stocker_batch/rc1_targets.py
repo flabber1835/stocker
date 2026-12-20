@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 import json
+from math import isfinite
 from uuid import UUID
 
 from pydantic import Field, StrictBool
@@ -29,6 +30,7 @@ class Account(Contract):
     assets: dict[Name, UUID]
     balances: dict[Name, Positive]
     quotes: dict[Name, Positive]
+    price_session: Session | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _invalid():
@@ -107,7 +109,7 @@ def _legs(orders, symbols, account):
     return legs
 
 
-def _identities(db, day, capture, plan, *, require_panel, instruments=None, extra=None, baseline=None):
+def _identities(db, day, capture, plan, *, require_panel, instruments=None, extra=None, baseline=None, prices=None):
     if "formation" in plan and not require_panel:
         return {}
     from . import rc1_collect
@@ -120,6 +122,8 @@ def _identities(db, day, capture, plan, *, require_panel, instruments=None, extr
         raise _invalid()
     result = {}
     symbols = plan["action_tickers"].copy()
+    if prices is not None:
+        prices[BILL] = state.bill
     # An obsolete holding is supplied by broker UUID. Resolve its permanent key
     # in the same verified panel used for the current strategy.
     for key, name in (extra or {}).items():
@@ -140,6 +144,13 @@ def _identities(db, day, capture, plan, *, require_panel, instruments=None, extr
         if str(key) != sid and baseline is not None and (not item.since or item.since >= baseline):
             raise _invalid()
         result[sid] = str(key)
+        if prices is not None:
+            bar = series.bars[-1] if series.bars else None
+            if (series.valid_from > day or not bar or bar.session != day
+                    or not bar.volume or not isfinite(bar.volume) or bar.volume <= 0
+                    or not bar.raw_close or not bar.raw_close.is_finite() or bar.raw_close <= 0):
+                raise _invalid()
+            prices[symbols[sid]] = bar.raw_close
         if instruments is not None:
             decision = item.decision if item else state.formation_types.get(key)
             since = max(series.valid_from, item.since or day) if item else day
@@ -173,8 +184,21 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
                             if t != BILL and t not in plan["action_tickers"].values()}
     if account.recover_from or account.reduce_only:
         options["baseline"] = account.recover_from or day
+    resize = require_panel and plan["resize_snapshot"] is not None and not (account.recover_from or account.reduce_only)
+    if account.price_session is not None:
+        if not resize or account.price_session != day:
+            raise _invalid()
+        options["prices"] = {}
     identities = _identities(db, day, row[2], plan, require_panel=require_panel, **options)
     evidence = {}
+    if resize:
+        if account.price_session is None:
+            raise _invalid()
+        prices = options["prices"]
+        if prices.keys() != account.assets.keys() or account.quotes and account.quotes != prices:
+            raise _invalid()
+        account = account.model_copy(update={"quotes": prices})
+        evidence["valuation"] = dict(source="prior-close-v1", session=str(day), capture=row[2].hex())
     if account.recover_from:
         from . import rc1_catchup
         orders, symbols, missing, evidence = rc1_catchup.propose(db, day, plan, account, identities)

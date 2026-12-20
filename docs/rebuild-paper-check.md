@@ -5,8 +5,10 @@ private UTF-8 JSON file from reviewed account evidence using the Account
 schema in `rebuild/stocker_batch/rc1_targets.py`. Give the dedicated account
 UUID, next exchange session, prior_equity and cash in decimal strings.
 Map ticker to UUID in assets for every decision ticker plus BIL. In
-balances include all positive holdings in decimal shares. In quotes supply
-the independent decimal opening marks needed for a resize. Empty balances
+balances include all positive holdings in decimal shares. For a new resize
+use the [generated account](rebuild-paper-inputs.md) with its complete
+prior-close quotes and `price_session`. Supervised repairs keep the
+[separate opening price rules](rebuild-recovery-prices.md). Empty balances
 mean a verified flat account. Never use simulator cash as a broker receipt.
 
 ```bash
@@ -22,7 +24,7 @@ blocked trading or unexplained activity. For this pre-trade check any activity
 requires separate reconciliation. The [supervised opening cash review](rebuild-opening-cash.md)
 can prove a supported payment already included in the balance. Check the identity and tradability of
 every listed asset, then repeat the account observation. Refuse if the
-publication changes during observation. Quotes remain operator evidence.
+publication changes during observation. Untagged quotes remain operator evidence.
 This comparison cannot guarantee atomic broker observations or fill prices.
 
 The report contains the proposal digest, planned trades, spendable cash

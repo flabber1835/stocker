@@ -55,13 +55,17 @@ def market(monkeypatch, symbols, opened):
     return source._get_json, payload
 
 
-def test_formation_uses_only_the_opening_sip_minute(database, disposable_database, environment, monkeypatch):
+def test_formation_uses_only_the_published_raw_close(database, disposable_database, environment, monkeypatch):
+    from stocker_batch import rc1_approval
+
     root, panel, digest = prepare(environment, monkeypatch)
     panel.classifications.update({stock.asset.asset_id: COMMON for stock in panel.stocks.values()})
     handover.publish(database, root, DAY, CASH, SIM, digest)
     plan = inputs.v3_cycle.approved(database, OPEN, *database.execute(
         "SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication").fetchone())
-    expected = account(plan)
+    base = account(plan)
+    prices = {s.asset.ticker: s.bars[-1].raw_close for s in panel.stocks.values() if s.asset.ticker in base.assets}
+    expected = base.model_copy(update={"quotes": prices | {"BIL": panel.bill}, "price_session": DAY})
     client, rows, opened = broker(monkeypatch, OPEN, expected.assets)
     fetch, _ = market(monkeypatch, expected.assets, opened)
     reference(monkeypatch, expected.assets, opened)
@@ -69,10 +73,18 @@ def test_formation_uses_only_the_opening_sip_minute(database, disposable_databas
     assert actual == expected
     reviewed, _ = rc1_preview._current(database, DAY, expected)
     assert key == reviewed["request_id"] and len(reviewed["proposal"]["issuer_admission"]["bindings"]) == 20
-    assert key != rc1_preview.preview(database, DAY, expected, bind_account=False).saved["request_id"]
-    fetch.assert_called_once_with(alpaca_data.DATA_ORIGIN, "/v2/stocks/bars", dict(
-        symbols=",".join(sorted(expected.assets)), feed="sip", adjustment="raw", asof="-", timeframe="1Min",
-        start="2026-12-16T14:30:00+00:00", end="2026-12-16T14:30:59+00:00"))
+    assert key != rc1_preview.preview(database, DAY, base, bind_account=False).saved["request_id"]
+    capture, = database.execute("SELECT capture FROM stocker_rebuild.rc1_publication").fetchone()
+    assert reviewed["proposal"]["valuation"] == dict(source="prior-close-v1", session=str(DAY), capture=capture.hex())
+    fetch.assert_not_called()
+    for changes in ({"price_session": OPEN}, {"price_session": None}, {"quotes": base.quotes}, {"quotes": prices},
+                    {"reduce_only": True}, {"recover_from": DAY}):
+        with pytest.raises(PlanningRefused):
+            rc1_preview._current(database, DAY, expected.model_copy(update=changes))
+    rows["/v2/clock"]["timestamp"] = (opened + timedelta(seconds=59)).isoformat()
+    with pytest.raises(PaperReadBlocked, match="PAPER_MARKET_NOT_OPEN_FOR_SESSION"):
+        rc1_approval.admission(database, actual, DAY, reviewed["proposal"], client=client)
+    rows["/v2/clock"]["timestamp"] = (opened + timedelta(minutes=2)).isoformat()
     assert not database.execute(f"SELECT FROM {execution.INTENTS}").fetchall()
     rows["/v2/assets/" + next(iter(plan["action_tickers"].values()))]["id"] = str(UUID(int=177))
     with pytest.raises(PlanningRefused):

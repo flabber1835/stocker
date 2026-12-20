@@ -1,6 +1,5 @@
 """Private disposable journals. No order transport is available."""
 
-from decimal import Decimal
 import json
 
 import psycopg
@@ -24,18 +23,29 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         postgres.initialize(db)
         execution.initialize(db)
         paper_coordination.initialize(db)
-    client, rows, prices, _, proof = warm(database, environment, monkeypatch, aligned=aligned)
+    client, _, closes, _, proof = warm(database, environment, monkeypatch, aligned=aligned)
     monkeypatch.setattr(paper_orders, "client_from_environment", lambda: client)
     tmp_path.chmod(0o700)
     monkeypatch.setenv("STOCKER_RC1_DIRECTORY", str(tmp_path / "captures"))
     release = tmp_path / "migration-release.json"
+
+    def require_intact_panel(action):
+        # Damage the source bytes without changing the published digest.
+        payload, = database.execute("SELECT payload FROM stocker_rebuild.rc1_panel").fetchone()
+        database.execute("UPDATE stocker_rebuild.rc1_panel SET payload=%s", (payload + b" ",))
+        try:
+            with pytest.raises(PlanningRefused) as blocked:
+                action()
+            assert blocked.value.reason == "RC1_COLLECTION_CONFLICT"
+        finally:
+            database.execute("UPDATE stocker_rebuild.rc1_panel SET payload=%s", (payload,))
 
     def locked(db, paper):
         rehearsal, key = inputs.build(planning, DAY, paper, migration=proof)
         with pytest.raises(PlanningRefused, match="rehearsal"):
             rc1_approval.approve(db, paper, planning, DAY, rehearsal, key)
         current, digest = inputs.build(planning, DAY, paper, migration=proof.model_copy(update={"mode": "handover"}))
-        assert key != digest
+        assert key != digest and current.quotes == closes
 
         def approve():
             return rc1_approval.approve(db, paper, planning, DAY, current, digest)
@@ -48,6 +58,7 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         assert not db.execute(f"SELECT FROM {paper_coordination.APPROVALS}").fetchall()
         release.write_text(json.dumps(dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_V1", preview_digest=digest)))
         release.chmod(0o600)
+        require_intact_panel(approve)
         if aligned:
             # A binding cannot exist on its own, even on a reserved journal.
             with db.transaction(force_rollback=True):
@@ -75,15 +86,13 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         selected = rc1_approval.load(db, client.account_id, OPEN, approved["approval_id"])
         proposal = selected.saved["proposal"]
         plan = inputs.v3_cycle.approved(database, OPEN, proposal["request_id"], proposal["plan_digest"])
-        assert rc1_alignment._prices(database, current, plan, proposal, SIM) == (current.quotes, "approval")
+        with pytest.raises(rc1_alignment.Incomplete, match="OPENING_MARKS_MISSING"):
+            rc1_alignment._prices(database, current, plan, proposal, SIM)
         release.chmod(0o644)
         with pytest.raises(PaperReadBlocked, match="NOT_RELEASED"):
             opening()
         release.chmod(0o600)
-        prices["bars"]["BIL"][0]["o"] = Decimal(101)
-        with pytest.raises(PaperReadBlocked, match="PRICES_CHANGED"):
-            opening()
-        prices["bars"]["BIL"][0]["o"] = Decimal(100)
+        require_intact_panel(opening)
         if not aligned:
             assert len(proposal["legs"]) == 22
             with monkeypatch.context() as limit:
@@ -148,6 +157,8 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         assert db.execute(f"SELECT rc1_verified_at FROM {paper_coordination.APPROVALS}").fetchall() == [(None,)]
         release.chmod(0o600)
         assert opening()["status"] == "verified"
+        report = rc1_alignment.report(journal, planning, OPEN, OPEN)
+        assert report["status"] == "incomplete" and report["sessions"][0]["reason"] == "OPENING_MARKS_MISSING"
         with pytest.raises(PaperReadBlocked, match="JOURNAL_IN_USE"):
             opening()
         release.unlink()

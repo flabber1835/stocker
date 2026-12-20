@@ -8,7 +8,10 @@ from .planning import PlanningRefused, closing_calendar
 
 
 def verify(account, proposal, client):
-    if not account.recover_from and not account.migration:
+    if account.price_session is not None:
+        if account.recover_from or account.reduce_only:
+            raise PaperReadBlocked("RC1_RECOVERY_UNPROVEN")
+    elif not account.recover_from and not account.migration:
         if not account.reduce_only or Decimal(proposal["exposure"]) != Decimal("0.55"):
             return
         # A bad price can turn a proportional sale into an apparent full exit.
@@ -27,6 +30,16 @@ def verify(account, proposal, client):
         rc1_paper_inputs._check_clock(client, account.session, opened, resize=True)
     except (ValueError, TypeError, KeyError):
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION") from None
+    if account.price_session is not None:
+        # The planning read reconstructed the proposal from the pinned capture.
+        valuation = proposal.get("valuation", {})
+        if (valuation.get("source") != "prior-close-v1" or valuation.get("session") != str(account.price_session)
+                or proposal.get("account") != account.model_dump(mode="json")
+                or account.quotes.keys() != account.assets.keys()):
+            raise PaperReadBlocked("RC1_OPENING_PRICES_CHANGED")
+        if paper_orders.past_deadline(deadline):
+            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+        return
     try:
         raw = rc1_paper_inputs._opening_prices(account.assets, opened)
         prices = {name: Decimal(value) for name, value in raw.items()}

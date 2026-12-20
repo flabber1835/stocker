@@ -60,7 +60,9 @@ def test_expired_handover_needs_full_proof_and_cannot_reopen(
         assert resolve() == {"status": "resolved", "filled": 0}
         assert len({c.args[1] for c in lookup.call_args_list}) == len(symbols)
         assert rc1_resolution.closing(db, selected, key) == (account.cash, account.balances)
-        future = account.model_copy(update={"session": now.date(), "recover_from": OPEN, "migration": None})
+        # The next opening must not inherit the handover's dated price evidence.
+        future = account.model_copy(update={"session": now.date(), "recover_from": OPEN, "migration": None,
+                                            "price_session": None, "quotes": {}})
         basis, _, _ = rc1_account_basis._verified(db, future)
         assert basis["interrupted"] == bool(symbols)
         if symbols:

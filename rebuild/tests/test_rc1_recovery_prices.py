@@ -87,6 +87,14 @@ def test_unknown_prior_is_not_a_quiet_day():
         prices.verify(account(reduce_only=True), dict(exposure="0.55", legs=[dict(retain="0")]), None)
 
 
+@pytest.mark.parametrize("options", [dict(recover_from=str(PRIOR)), dict(reduce_only=True)])
+def test_manual_repair_cannot_select_prior_close(sip, options):
+    client, _, fetch, _ = sip
+    with pytest.raises(PaperReadBlocked, match="RC1_RECOVERY_UNPROVEN"):
+        prices.verify(account(price_session=str(PRIOR), **options), dict(exposure="0.55"), client)
+    fetch.assert_not_called()
+
+
 @pytest.mark.parametrize("reduction, prior, exposure, retain", [
     (True, "1", "0", "0"), (True, "0.55", "0", "0"), (True, "0.55", "0.55", "0"),
     (True, "1", "1", "0"), (False, "1", "0.55", "8.8"),
