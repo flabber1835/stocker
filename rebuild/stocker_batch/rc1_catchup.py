@@ -59,20 +59,25 @@ def _publications(db, day, account, basis):
         yield candidate, market
 
 
-def _episodes(sequence, plan, exits):
+def _episodes(sequence, plan, exits, pending=()):
     """A sold and later repurchased name is not the same holding."""
     seen, previous, tickers = set(), {}, {}
     anchor = None
-    for candidate, market in sequence:
+    stable = True
+    for index, (candidate, market) in enumerate(sequence):
         if anchor is None:
             anchor = candidate
             seen.update(exits.keys() - anchor["action_tickers"].keys())
+        stable &= candidate["target_core_exposure"] == anchor["target_core_exposure"]
         book = candidate["shadow_book"]
         current = {}
         for lot in (*book["holdings"], *book["entries"]):
             sid = lot["security_id"]
             name = candidate["action_tickers"][sid]
             identity = lot["slot"], lot["issuer_id"]
+            if name in pending:
+                # Dated publications are consecutive. Entries become age zero at the next close.
+                identity += (index + 1 if "intended" in lot else index - lot.get("age", 0),)
             _require(sid not in current and tickers.setdefault(sid, name) == name
                      and (sid not in seen or previous.get(sid) == identity))
             if not lot.get("exit_reason"):
@@ -80,14 +85,14 @@ def _episodes(sequence, plan, exits):
             seen.add(sid)
         previous = current
     _require(anchor and candidate == plan)
-    return anchor, current, market
+    return anchor, current, market, stable
 
 
 def prior_for_sales(db, day, plan, account):
     prior = account.model_copy(update={"recover_from": day})
     basis = rc1_account_basis.read(prior)
-    _, _, latest = _episodes(_publications(db, day, prior, basis), plan, basis["exits"])
-    _require(not latest.get("events"))
+    _, _, latest, _ = _episodes(_publications(db, day, prior, basis), plan, basis["exits"])
+    _require(not latest.get("events") and not basis.get("fractional_history"))
     return basis
 
 
@@ -95,7 +100,11 @@ def propose(db, day, plan, account, identities):
     basis = rc1_account_basis.read(account)
     exits = {sid: basis["exits"][asset] for sid, asset in identities.items() if asset in basis["exits"]}
     _require(len(exits) == len(basis["exits"]))
-    anchor, continuing, latest = _episodes(_publications(db, day, account, basis), plan, exits)
+    history = basis.get("fractional_history")
+    completed = set(basis.get("fractional_completed", ()))
+    tracked = completed.union(history["remaining"] if history else ())
+    anchor, continuing, latest, stable = _episodes(
+        _publications(db, day, account, basis), plan, exits, tracked)
     resizing = basis["resizing"]
     if resizing is None:
         resizing = anchor["resize_snapshot"] is not None
@@ -136,17 +145,44 @@ def propose(db, day, plan, account, identities):
     if reversed_unfilled:
         unfinished = {}
     resize = (changed and not reversed_unfilled
-              or not changed and resizing and (basis["interrupted"] or basis["reduced"])
-              or target < 1 and (BILL not in balances or BILL in unfinished))
+              or not changed and resizing and (basis["interrupted"] or basis["reduced"]))
     missing = {t: asset for t, asset in basis["omitted"].items()
                if not changed and ids.get(t) in continuing and first.get(ids[t]) == t}
     _require(all(identities[ids[t]] == asset for t, asset in missing.items()))
     marks = {sid: Decimal(latest["securities"][sid]["raw_close"]) for sid in continuing
              if target and sid in latest["securities"] and latest["securities"][sid].get("raw_close") is not None}
-    orders = rc1_residual.remaining(plan, account, marks, balances, quotes, resize=resize,
-                                    omitted={ids[t] for t in missing}, unfinished=unfinished)
-    evidence = dict(basis=basis, recovery_resize=resize, implemented_exposure=implemented)
+    omitted = {ids[t] for t in missing}
+    evidence = dict(basis=basis, implemented_exposure=implemented)
     obsolete = {identities[sid]: sid for sid in old.keys() - tickers.keys() if identities[sid] != sid}
     if obsolete:
         evidence["obsolete_security_ids"] = obsolete
+    if basis.get("fractional"):
+        from . import rc1_fractional_continuation, rc1_fractional_history, rc1_fractional_targets
+
+        if not stable:
+            history = None
+        try:
+            ownership = rc1_fractional_continuation.ownership(plan, account.assets)
+            carry = rc1_fractional_history.carried(history, ownership, target)
+            if history:
+                expected = {history["ownership"][t]["security_id"] for t in history["remaining"]}
+                _require(carry.keys() == expected & (continuing.keys() | {BILL}))
+            spent = completed & ownership.keys() if stable and resize else set()
+            allocation = rc1_residual.fractional(plan, account, marks, balances, quotes, resize=resize,
+                                                 omitted=omitted, carry=carry, spent={ids[t] for t in spent})
+            evidence.update(rc1_fractional_targets._proposal(
+                account, target, symbols, ownership, balances, allocation, omitted))
+            if resize:
+                spent.update(symbols[sid] for sid in carry.keys() & balances.keys() - allocation.budgets.keys())
+                spent.difference_update(evidence.get("fractional_residuals", {}))
+                if spent:
+                    evidence["recovery_completed"] = sorted(spent)
+        except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, IndexError):
+            raise rc1_residual.invalid() from None
+        orders = []
+    else:
+        resize |= target < 1 and (BILL not in balances or BILL in unfinished)
+        orders = rc1_residual.remaining(plan, account, marks, balances, quotes, resize=resize,
+                                        omitted=omitted, unfinished=unfinished)
+    evidence["recovery_resize"] = resize
     return orders, symbols, missing, evidence
