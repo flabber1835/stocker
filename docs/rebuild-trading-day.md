@@ -1540,6 +1540,18 @@ rounded half-cent tie, a zero credit or an unexplained deduction. Keep
 older untyped claims and all merger proceeds exact. The dividend rule
 cannot establish cash in lieu or an issuer's allocation convention.
 
+Retain the provider UUID and full row fingerprint for each ordinary
+dividend in a new captured opening. Check every reappearing ID against
+its original evidence before a review, posting or publication, including
+after sale or payment. This comparison covers the whole capture and
+does not require the old listing to be tradable today. For earlier
+openings without a row fingerprint, use the original dated listing and
+the shared parser to verify the identity, ex-date, rate and payable date.
+An automatic review must also account for a previously applied payment
+that disappears while its processing date still overlaps. Stop on a
+conflict and continue collecting daily evidence separately. No comparison
+authorizes spending a claim or posting a broker credit.
+
 Direct historical replay must also reject an action or activity already
 credited in any committed opening, even if a claim loses its paid marker.
 An identical retry of that same prepared opening still returns its original

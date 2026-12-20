@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import figi, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_evidence
-from . import rc1_dividend_approvals
+from . import rc1_action_versions, rc1_dividend_approvals
 from . import rc1_event_parser, rc1_review_evidence as observations
 from .wealth_v3 import Book
 from . import rc1_formation_dividends as dividends
@@ -223,6 +223,7 @@ def _inputs(db, root, previous, day, now, saved=None):
     before, prior_seal = rc1_daily.verified_receipt(db, root, previous, expected=row[2], now=now if saved else None)
     rc1_rehearsal.reviewed_actions(before[1], previous, prior, settlement)
     after, seal = rc1_daily.verified_receipt(db, root, day, now=now)
+    rc1_action_versions.verify(db, day, after[1], prior=before[1])
     if saved and (row[5] != saved.account or saved.previous_receipt != prior_seal.hex() or saved.receipt != seal.hex()):
         raise _required()
     catalogs = tuple(rc1_collect.inventory(db, d)[0] for d in (previous, day))
