@@ -45,7 +45,13 @@ def test_weekend_formation_drill_does_not_claim_daily_capture(environment, monke
         env = shadow_host.settings(state / "shadow.env")
         owner = env["STOCKER_RC1_SHADOW_ACCOUNT"]
         monkeypatch.setattr(shadow_host, "inspect", lambda *_: (env, "pin"))
-        monkeypatch.setattr(recovery, "RELEASE", pg.parents[2])
+        # CI installs PostgreSQL outside the release layout. Exercise the same
+        # command and real binaries on both bundled and system installations.
+        release = state.parent / "release"
+        runtime = release / "runtime/pg16"
+        runtime.mkdir(parents=True)
+        (runtime / "bin").symlink_to(pg.resolve(), target_is_directory=True)
+        monkeypatch.setattr(recovery, "RELEASE", release)
         args = SimpleNamespace(command="backup", state=state, revision=REV, pin="pin", scheduled=True)
         with rc1_database._temporary(pg, state), psycopg.connect(env["STOCKER_PLANNING_DSN"], autocommit=True) as db:
             rc1_handover.publish(db, root, day, fixture.CASH, UUID(owner), expected)
