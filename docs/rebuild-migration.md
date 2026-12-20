@@ -12,7 +12,9 @@ No scheduled job may initiate this operation.
 Use [the ordinary exposure transition](rebuild-trading-day.md#sizing-a-simulated-change-of-sentinel-exposure)
 even when the exposure percentage is unchanged. The prior close sets the
 strategy weights. Posted cash and every verified long position marked at
-the same raw opening minute set the account equity. The handover must
+that same verified raw close set the account equity for new handovers.
+Recheck the [price evidence](rebuild-paper-inputs.md) at review and opening.
+The handover must
 identify the exact set of held securities outside the shadow holdings and
 the Treasury sleeve. This includes any planned entrant already owned.
 By default that set must be empty. Missing or excess identities block

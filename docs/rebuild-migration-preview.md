@@ -10,7 +10,8 @@ For a read-only comparison in the opening window,
 
 Keep the original account input fields. Include every target symbol,
 every existing holding and BIL exactly once in both the asset map and
-the raw opening price map. Only existing holdings appear in balances.
+the raw prior-close price map. Use the close date as `price_session`.
+Only existing holdings appear in balances.
 Require an exact dated panel match for every equity, including proposed
 exits. An unknown holding is a reason to investigate. Never infer an
 exit from an unrecognized ticker. BIL uses its separate UUID pin.
@@ -33,6 +34,6 @@ Inspect the proposed full exits, trims, increases,
 new positions, cash shortfall and issuer omissions privately. A retained
 position needing no trade has no leg. Shortfall is calculated before
 any proceeds. The optional observed check also reads the complete prior
-activity, checks intervening dates and independently compares raw
-opening prices. Never infer that legacy has stopped from this preview.
+activity, checks intervening dates and independently compares the prices
+with the verified publication. Never infer that legacy has stopped from this preview.
 The automatic opening cannot request a migration.

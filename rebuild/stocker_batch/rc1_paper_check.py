@@ -158,7 +158,8 @@ def require_parent(db, previous, shadow, selected):
 
 def _read(dsn, day, account, parent=None):
     previous, opening = planning.adjacent_sessions(closing_calendar(day), day)
-    if opening != account.session or account.quotes.keys() - account.assets.keys():
+    if (opening != account.session or account.quotes.keys() - account.assets.keys()
+            or account.price_session is not None and account.quotes.keys() != account.assets.keys()):
         raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
     with publication(dsn, previous, day, opening, account.account, None, account=account) as (db, source, saved):
         if parent is not None:

@@ -21,7 +21,7 @@ cd rebuild
 
 While holding the account lock, reject a previously bound or used
 journal before contacting the broker. Compare the statement to the pinned
-account, collect raw opening prices and prepare the
+account, load the verified prior closes and prepare the
 [private preview input](rebuild-migration-preview.md). Leave the top-level
 account identifier to the independent client binding. Save a complete
 new file only. Show the opening date, mode and digest on success.

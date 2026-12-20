@@ -76,9 +76,9 @@ Keep the timer absent until the supervised pilot, statement comparison and host
 qualification succeed and the owner explicitly authorizes automation. Follow
 the [trading-day contract](rebuild-trading-day.md), including independent
 formation and the full economic comparison. The [October 16 decision](rebuild-trading-day.md#october-16-controller-comparison)
-has been reconciled using the recorded prior state. Check
-the first completed minute of real-time SIP is available for a resize. Without
-that entitlement an affected opening stops. Separately verify the account,
+has been reconciled using the recorded prior state. Require the complete
+[prior close](rebuild-paper-inputs.md) for a fractional resize. No real-time
+SIP subscription is required for that calculation. Separately verify the account,
 BIL identity, shadow identity, release and host pin. A private, single-link
 0600 regular file `STATE/paper-automation.json` must contain exactly these
 fields with no duplicate keys.

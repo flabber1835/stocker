@@ -14,13 +14,30 @@ from . import disputes, execution, paper_coordination as coord, postgres
 from . import rc1_approval, rc1_funding, rc1_resolution, rc1_targets, v3_cycle
 from .alpaca_paper import PaperReadBlocked
 from .paper_orders import valid_paper_symbol
-from .planning import PlanningRefused, Positive, closing_calendar, decimal_text
+from .planning import PlanningRefused, Positive, closing_calendar, decimal_text, session_input
 from .rc1_alignment_values import Incomplete, Opening, measure
 from .v3_allocation import BILL
 
 _PRICES = TypeAdapter(dict[str, Positive])
 _BAD_EVIDENCE = (ValueError, TypeError, KeyError, ArithmeticError, AttributeError, PlanningRefused,
                  PaperReadBlocked, coord.CoordinationUnavailable)
+
+
+def _same_units(db, account, actions):
+    from . import rc1_actions, rc1_collect
+
+    _, eligible = rc1_collect.inventory(db, account.session)
+    if any(eligible[uid].asset.ticker != name for name, uid in account.assets.items() if name != BILL):
+        raise Incomplete("OPENING_MARKS_UNPROVEN")
+    rc1_actions.check_families(actions.groups)
+    held = set(account.balances)
+    for kind in ("forward_splits", "reverse_splits", "unit_splits", "stock_dividends"):
+        for event in actions.groups.get(kind, ()):
+            if not rc1_actions.overlaps(kind, event, held, set()):
+                continue
+            day = session_input(event.get(rc1_actions.ACTION_FAMILIES[kind][0]))
+            if account.price_session < day <= account.session:
+                raise Incomplete("OPENING_MARKS_UNPROVEN")
 
 
 def _prices(db, account, plan, proposal, shadow):
@@ -45,7 +62,7 @@ def _prices(db, account, plan, proposal, shadow):
                 raise Incomplete("ASSET_SCOPE_MISMATCH")
     if repair and account.quotes.keys() != account.assets.keys():
         raise Incomplete("RECOVERY_MARKS_INCOMPLETE")
-    if ((repair or scope.get("reduce_only") or plan["resize_snapshot"] is not None)
+    if ("valuation" not in proposal and (repair or scope.get("reduce_only") or plan["resize_snapshot"] is not None)
             and account.quotes.keys() == account.assets.keys()):
         return account.quotes, "approval"
     row = db.execute("""
@@ -62,13 +79,20 @@ def _prices(db, account, plan, proposal, shadow):
     if not root.is_absolute() or ".." in root.parts or not row[4]:
         raise Incomplete("OPENING_MARKS_UNPROVEN")
     try:
-        capture, _ = rc1_daily.verify_day(db, root, account.session, expected=row[4])
+        capture, actions = rc1_daily.verify_day(db, root, account.session, expected=row[4])
+        if "valuation" in proposal or extra:
+            _same_units(db, account, actions)
         verified = rc1_rehearsal._opening_quotes(plan["action_tickers"], capture)
+        prices = {tickers[sid]: price for sid, price in verified.items()}
+        if extra:
+            # The rehearsal omits inherited exits. Its verified daily receipt
+            # also pins the full catalog and raw bars in this same snapshot.
+            prices.update(rc1_rehearsal._opening_quotes({name: name for name in extra}, capture))
     except (*_BAD_EVIDENCE, OSError, EOFError):
         raise Incomplete("OPENING_MARKS_UNPROVEN") from None
     if _PRICES.validate_python(row[3]) != verified:
         raise Incomplete("OPENING_MARKS_MISMATCH")
-    return {tickers[sid]: price for sid, price in verified.items()}, "rehearsal"
+    return prices, "rehearsal"
 
 
 def _opening(db, planning, paper, day, close, identities, scope):
@@ -108,13 +132,17 @@ def _opening(db, planning, paper, day, close, identities, scope):
         if recovery and not isinstance(proposal.get("recovery_resize"), bool):
             raise Incomplete("RECOVERY_RESIZE_UNKNOWN")
     publication = planning.execute("""
-        SELECT account, request_id, plan_digest FROM stocker_rebuild.rc1_publication WHERE session=%s
+        SELECT account, request_id, plan_digest, capture FROM stocker_rebuild.rc1_publication WHERE session=%s
     """, (close,)).fetchone()
-    if (not publication or publication[1:] != (proposal["request_id"], proposal["plan_digest"])
+    if (not publication or publication[1:3] != (proposal["request_id"], proposal["plan_digest"])
             or saved["reviewed_close"] != str(close) or account.session != day or account.account != paper
             or disputes.held(planning, day) or disputes.held(db, day)):
         raise Incomplete("PUBLICATION_MISMATCH")
-    shadow, request, digest = publication
+    if "valuation" in proposal or account.price_session is not None:
+        expected = dict(source="prior-close-v1", session=str(close), capture=publication[3].hex())
+        if account.price_session != close or proposal.get("valuation") != expected:
+            raise Incomplete("PUBLICATION_MISMATCH")
+    shadow, request, digest = publication[:3]
     if not shadow.int or paper == shadow or identities and identities != (shadow, account.assets[BILL]):
         raise Incomplete("ACCOUNT_SCOPE_MISMATCH")
     plan = v3_cycle.approved(planning, day, request, digest)
