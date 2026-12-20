@@ -11,7 +11,7 @@ import psycopg
 from pydantic import TypeAdapter
 
 from . import disputes, execution, paper_coordination as coord, postgres
-from . import rc1_approval, rc1_funding, rc1_resolution, rc1_targets, v3_cycle
+from . import rc1_approval, rc1_funding, rc1_posted, rc1_resolution, rc1_targets, v3_cycle
 from .alpaca_paper import PaperReadBlocked
 from .paper_orders import valid_paper_symbol
 from .planning import PlanningRefused, Positive, closing_calendar, decimal_text, session_input
@@ -159,17 +159,25 @@ def _opening(db, planning, paper, day, close, identities, scope):
     # Only a verified exception can leave an incomplete sale prefix. No
     # dependent buy was permitted, even if the starting cash was adequate.
     sales = selected.plan.exits
+    posted = rc1_posted.active(selected)
+    before_funding = False
     if review and any(receipts.get(name, {}).get("status") != "reconciled" for name in sales):
         permitted = {name: legs[name] for name in sales}
     else:
-        permitted = rc1_funding.funded_legs(selected, legs, receipts, opening=True)
+        permitted = rc1_funding.applied(db, selected, key, legs, receipts, opening=not posted or review is None)
+        if posted and review and any("approved_notional" not in permitted[name] for name in selected.plan.buys):
+            # A reviewed interruption before funding did not authorize the gross budgets.
+            permitted = {name: legs[name] for name in sales}
+            before_funding = True
     resize = proposal["recovery_resize"] if recovery else plan["resize_snapshot"] is not None
     exits = frozenset(plan["action_tickers"][h["security_id"]] for h in plan["shadow_book"]["holdings"]
                       if h.get("exit_reason"))
     opening = Opening(account, prices, proposal, permitted, cash, balances,
-                      bool(opening_cash or review and review["cash_proof"]["links"]), resize, exits)
+                      bool(opening_cash or review and review["cash_proof"]["links"]), resize, exits, before_funding)
     material = dict(preview=saved["preview_digest"], receipts=receipts, review=review, source=source,
                     prices={name: decimal_text(price) for name, price in prices.items()})
+    if posted:
+        material["permitted"] = permitted
     evidence = dict(price_source=source, reviewed=bool(review),
                     evidence_sha256=sha256(postgres.canonical_json(material)).hexdigest())
     if review:

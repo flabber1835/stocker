@@ -9,7 +9,8 @@ import sys
 
 import psycopg
 
-from . import execution as journal, paper_coordination, rc1_approval
+from . import execution as journal, paper_coordination, postgres, rc1_approval, rc1_funding, rc1_posted
+from .alpaca_paper import PaperReadBlocked
 from .paper_orders import valid_paper_symbol
 from .planning import decimal_text
 
@@ -21,6 +22,38 @@ def _amount(value):
     if not amount.is_finite() or amount < 0 or amount.adjusted() > 40 or amount.as_tuple().exponent < -40:
         raise ValueError("Invalid recorded quantity")
     return decimal_text(amount)
+
+
+def _checks(db, day):
+    approval = db.execute(f"""
+        SELECT a.account_id, a.approval_id, a.rc1_verified_at IS NOT NULL, a.rc1_review IS NOT NULL
+        FROM {postgres.TABLE} p JOIN {paper_coordination.APPROVALS} a ON a.plan_request_id=p.request_id
+        WHERE p.target_session=%s AND p.frozen_input->>'funding'=%s
+    """, (day, rc1_posted.POLICY)).fetchone()
+    if approval:
+        try:
+            account, key, verified, reviewed = approval
+            selected = rc1_approval.load(db, account, day, key)
+            if reviewed:
+                from . import rc1_resolution
+                rc1_resolution.closing(db, selected, key)
+            complete = verified and not reviewed
+            legs = {leg["symbol"]: leg for leg in selected.saved["proposal"]["legs"]}
+            rows = db.execute(f"SELECT security_id, result FROM {journal.INTENTS} WHERE plan_request_id=%s",
+                              (selected.saved["request_id"],)).fetchall()
+            receipts = dict(rows)
+            applied = rc1_funding.applied(db, selected, key, legs, receipts, opening=complete)
+            if len(rows) != len(receipts) or complete and set(rc1_posted.sequence(selected, applied)) != receipts.keys():
+                return ["UNKNOWN"]
+            buys = selected.plan.buys
+            if all("approved_notional" in applied[name] for name in buys):
+                count = sum(applied[name]["notional"] != "0" for name in buys)
+                return [f"FUNDING · {count} of {len(buys)} purchases funded"]
+        except (PaperReadBlocked, paper_coordination.CoordinationUnavailable, ValueError, TypeError, KeyError,
+                AttributeError, ArithmeticError):
+            return ["UNKNOWN"]
+    return [s.upper() if s in ("reconciled", "no_trade", "blocked") else "UNKNOWN"
+            for s, in db.execute(f"SELECT result->>'status' FROM {journal.PREFLIGHT} WHERE target_session=%s", (day,))]
 
 
 def _read(db, day):
@@ -54,12 +87,7 @@ def _read(db, day):
         cells = [str(date.fromisoformat(session)) if session else "Missing", symbol, status.upper(),
                  size, _amount(filled), _amount(price)]
         lines.append("<tr>" + "".join(f"<td>{escape(value)}</td>" for value in cells) + "</tr>")
-    preflight = []
-    for status, in db.execute(f"SELECT result->>'status' FROM {journal.PREFLIGHT} WHERE target_session=%s",
-                              (day,)):
-        if status not in ("reconciled", "no_trade", "blocked"):
-            status = "unknown"
-        preflight.append(status.upper())
+    preflight = _checks(db, day)
     pending = rc1_approval.pending(db)
     review = bool(pending or unknown or blocked or set(preflight) & {"UNKNOWN", "BLOCKED"} or (lines and not bound))
     heading = "Review required" if review else "Journal snapshot"
