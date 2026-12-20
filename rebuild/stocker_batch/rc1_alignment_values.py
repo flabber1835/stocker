@@ -30,6 +30,7 @@ class Opening:
     reviewed_cash: bool
     resize: bool
     shadow_exits: frozenset[str] = frozenset()
+    before_funding: bool = False
 
     @property
     def previous_cash(self):
@@ -69,7 +70,8 @@ def _reference(opening, before, legs, omitted):
     for name, leg in legs.items():
         if "shares" in leg:
             shares[name] = Decimal(leg["retain"])
-        else:
+        elif Decimal(leg["notional"]):
+            # An explicit zero funds no change to the prior reference shares.
             # A notional has no specified share count. Only use equivalent
             # units at this reference open to measure later price effects.
             shares[name] = Decimal(leg["starting_shares"]) + Decimal(leg["notional"]) / opening.prices[name]
@@ -184,9 +186,12 @@ def _measure(opening, previous):
         elif name in deferred:
             reason = "reduction only"
         elif name in original and name not in allowed:
-            reason = "sales incomplete"
+            reason = "funding not recorded" if opening.before_funding else "sales incomplete"
         elif name in allowed and allowed[name].get("notional") != original[name].get("notional"):
             reason = "funding limit"
+            if ("group_limit" in allowed[name] and Decimal(allowed[name]["notional"]) > 0
+                    and Decimal(original[name]["notional"]) - Decimal(allowed[name]["notional"]) == 1):
+                reason = "order reserve"
         elif amounts[2] != amounts[0]:
             reason = "execution difference" if name in original else "carried difference"
         if name != BILL:
