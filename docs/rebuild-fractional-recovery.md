@@ -19,7 +19,11 @@ At unchanged exposure retain ordinary holdings and carry the precise
 gross remainders, including BIL. An unfunded Treasury purchase alone
 cannot trigger a portfolio resize. A current entry or missed position
 without a prior budget uses the latest supervised allocation within
-remaining Core capacity. Include obsolete holdings once in equity and
+remaining Core capacity. For a missed continuing holding without a
+carried budget, also limit the gross purchase to one exposure-adjusted
+slot of prior closing equity. Apply the normal headroom only after
+setting that limit. A true resize and a verified remainder keep their
+separate sizing rules. Include obsolete holdings once in equity and
 sell only actual shares. For an interrupted resize use the new opening
 allocation and cap each continuing purchase at its proven remainder.
 During this repair, a fully spent purchase has a zero ceiling. Apply the
@@ -30,7 +34,9 @@ new purchase or continuing debt.
 If a missed change reversed before execution and BIL had never been
 funded, size the missing Treasury position afresh while retaining
 existing Core shares.
-Keep issuer omissions separate. Require fresh issuer admission for
+Keep issuer omissions only during an uninterrupted exposure and holding
+episode. A round trip through zero ends the omission even when the latest
+target equals the original one. Require fresh issuer admission for
 every new holding, including a retry after zero fills.
 
 Use the same fractional order translation, priority and posted funding
