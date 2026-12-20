@@ -47,3 +47,12 @@ prior label on exit. The read-only monitor requires that exact label on
 another backend of the same role and database holding the exclusive
 account lock. Neither an approval, a running timer nor the lock alone
 proves progress. This evidence grants no trading authority.
+
+Verification can finish during a monitor poll. The newest approval can
+then have a verification time later than the poll start, or the worker
+can release its lock while the reader still sees the unfinished approval.
+For those two cases during the opening window, allow one fresh read of
+the PAPER journal after every other check passes. Require the same
+approval, fully verified by the new read time. A missing worker alone
+never excuses incomplete work. Keep the original observation time and
+90-second limit. Never retry a dispute, unknown outcome or stale input.

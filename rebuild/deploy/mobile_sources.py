@@ -100,6 +100,10 @@ class OpeningInProgress(Exception):
     """The automated session still owns the account. No fill rows are publishable."""
 
 
+class OpeningTransition(ValueError):
+    """Verification may have committed during this poll. Require a fresh proof."""
+
+
 def _working(db, digest):
     return db.execute("""
         SELECT EXISTS (
@@ -111,7 +115,7 @@ def _working(db, digest):
     """, (*execution.ACCOUNT_LOCK, rc1_auto_open.worker_label(digest))).fetchone()[0]
 
 
-def fills(db, paper: UUID, now: datetime):
+def fills(db, paper: UUID, now: datetime, *, confirm=None):
     bound, outstanding = rc1_approval.journal_state(db, paper)
     _require(paper.int and bound == (paper,))
     approvals = db.execute(f"""
@@ -121,9 +125,14 @@ def fills(db, paper: UUID, now: datetime):
         WHERE account_id=%s ORDER BY target_session DESC LIMIT 5
     """, (paper,)).fetchall()
     _require(approvals)
-    if outstanding and outstanding != [approvals[0][0]]:
+    latest, key, stamp, _, ordinary = approvals[0]
+    if confirm is not None:
+        prior_key, prior_stamp, started = confirm
+        _require(key == prior_key and ordinary and stamp is not None and started <= stamp <= now
+                 and (prior_stamp is None or prior_stamp == stamp))
+    if outstanding and outstanding != [latest]:
         raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
-    _current(approvals[0][0], now, opening=True)
+    _current(latest, now, opening=True)
     recent = []
     progress = None
     for day, approval, verified, review, no_review in approvals:
@@ -131,6 +140,9 @@ def fills(db, paper: UUID, now: datetime):
         _require(not disputes.held(db, day))
         if verified is None:
             _require(no_review)
+        elif verified > now:
+            _require(day == latest and no_review
+                     and opened + timedelta(minutes=1) <= now < verified < opened + paper_orders.OPENING_WINDOW)
         else:
             _require(opened <= verified <= now)
         selected = rc1_approval.load(db, paper, day, approval)
@@ -138,7 +150,7 @@ def fills(db, paper: UUID, now: datetime):
         _require(observed.account == paper and observed.session == day)
         rc1_paper_state._opening(db, observed, selected, approval, verified, review)
         if verified is None:
-            if day == approvals[0][0]:
+            if day == latest:
                 deadline = opened + paper_orders.OPENING_WINDOW
                 _require(opened + timedelta(minutes=1) <= now < deadline)
                 progress = selected.saved["preview_digest"], min(deadline, now + timedelta(minutes=6))
@@ -155,7 +167,10 @@ def fills(db, paper: UUID, now: datetime):
                                shares=_number(Decimal(result["filled_shares"]))))
     if progress:
         digest, until = progress
-        _require(_working(db, digest))
-        raise OpeningInProgress(until)
-    _require(not outstanding)
+        if _working(db, digest):
+            raise OpeningInProgress(until)
+    else:
+        _require(not outstanding)
+    if stamp is None or stamp > now:
+        raise OpeningTransition(key, stamp, now)
     return recent

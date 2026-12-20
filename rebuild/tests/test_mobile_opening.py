@@ -1,12 +1,13 @@
 """Monitor a synthetic continuation through separate, provisioned PAPER role connections."""
 
 from datetime import timedelta
+from unittest.mock import Mock
 
 import psycopg
 import pytest
 
 from deploy import mobile
-from stocker_batch import execution, paper_coordination as coord, rc1_supervised
+from stocker_batch import disputes, execution, paper_coordination as coord, rc1_supervised
 from test_rc1_approval import OPEN, planning_source
 from test_rc1_auto_open import NOW, TODAY, continuation
 from test_rc1_receipt_history import installation
@@ -74,3 +75,57 @@ def test_progress_requires_a_matching_active_worker(installation, disposable_dat
         assert seen == [False, "sell", "buy", True] and db.info.parameter_status("application_name") == "fixture"
     if stop:
         assert not sample()[1]["ok"]
+
+
+def test_verification_during_poll_requires_one_fresh_verified_snapshot(installation, disposable_databases, monkeypatch):
+    _, state, shadow = installation
+    socket = state / "socket"
+    planning_source(disposable_databases, monkeypatch)
+    with psycopg.connect(host=str(socket), dbname="paper", user="rc1_paper", autocommit=True) as db:
+        client, run = continuation(db, monkeypatch)
+        assert run()["status"] == "verified"
+        db.execute(f"UPDATE {coord.APPROVALS} SET rc1_verified_at=%s WHERE target_session=%s",
+                   (NOW - timedelta(days=1), OPEN))
+
+        def mark(stamp):
+            db.execute(f"UPDATE {coord.APPROVALS} SET rc1_verified_at=%s WHERE target_session=%s", (stamp, TODAY))
+
+        end = NOW + timedelta(seconds=2)
+        verified = NOW + timedelta(seconds=1)
+        reader = Mock(wraps=mobile.sources.fills)
+        monkeypatch.setattr(mobile.sources, "fills", reader)
+
+        def sample(expected_reads, healthy):
+            reader.reset_mock()
+            view = mobile._snapshot(client.account_id, shadow.account, socket, clock=Mock(side_effect=[NOW, end, end]))
+            assert view["health"][1]["ok"] is healthy
+            assert (len(view["fills"]) == 4) if healthy else view["fills"] is None
+            assert view["observed"] == NOW.isoformat() and reader.call_count == expected_reads
+
+        # Verification commits as the planning journal is being read.
+        mark(verified)
+        sample(2, True)
+        with pytest.raises(ValueError):
+            mobile._snapshot(client.account_id, shadow.account, socket,
+                             clock=Mock(side_effect=[NOW, end, NOW + timedelta(seconds=90)]))
+        mark(end + timedelta(seconds=1))
+        sample(2, False)
+
+        # The worker finishes between reading its approval and checking its lock.
+        def completed(*args):
+            mark(verified)
+            return False
+
+        mark(None)
+        with monkeypatch.context() as race:
+            race.setattr(mobile.sources, "_working", completed)
+            sample(2, True)
+            mark(None)
+            verified = NOW - timedelta(seconds=1)
+            sample(2, False)
+        mark(None)
+        sample(2, False)
+        mark(end)
+        with db.transaction():
+            disputes.record(db, TODAY, "a" * 64, "b" * 64, {})
+        sample(1, False)
