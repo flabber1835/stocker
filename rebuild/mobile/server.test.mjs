@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import {createHash} from "node:crypto"
+import {existsSync} from "node:fs"
 import {once} from "node:events"
 import {mkdtemp, writeFile, rm} from "node:fs/promises"
 import {request} from "node:http"
@@ -29,16 +31,41 @@ async function fixture(t,push) {
   const get = (url,headers={},method="GET",body) => new Promise((resolve,reject) => {
     const r = request({host:"127.0.0.1",port:server.address().port,path:url,method,
       headers:{host:config.host,"tailscale-user-login":config.login,...headers}},res => {
-      let data = ""
-      res.setEncoding("utf8")
-      res.on("data",part => { data+=part })
-      res.on("end",() => resolve({status:res.statusCode,headers:res.headers,data}))
+      const chunks = []
+      res.on("data",part => chunks.push(part))
+      res.on("end",() => resolve({status:res.statusCode,headers:res.headers,data:Buffer.concat(chunks)}))
     })
     r.on("error",reject)
     r.end(body)
   })
   return {get,path,config}
 }
+
+test("private RGB theme uses a local, unmodified C64 font with a system fallback",async t => {
+  const {get} = await fixture(t)
+  const css = (await get("/theme.css")).data.toString()
+  const name = "C64_Pro_Mono-STYLE.woff2"
+  assert.deepEqual(css.match(/url\([^)]+\)/g),['url("/'+name+'")'])
+  assert.match(css,/font-display:\s*swap/)
+  assert.match(css,/"C64 Pro Mono",.*monospace/)
+  const app = JSON.parse((await get("/app.webmanifest")).data)
+  assert.equal(app.theme_color,"#0000ff")
+  assert.equal(app.background_color,app.theme_color)
+  assert.ok((await get("/")).data.includes('name="theme-color" content="'+app.theme_color+'"'))
+  for (const rgb of ["#ff0000","#00ff00",app.theme_color,"#00ffff","#ffff00","#000000","#ffffff"])
+    assert.ok(css.includes(rgb))
+  assert.equal((await get("/"+name,{"tailscale-user-login":"other"})).status,403)
+  const font = await get("/"+name)
+  if (!existsSync(new URL(name,import.meta.url))) {
+    // A source checkout intentionally contains no licensed binary.
+    assert.equal(font.status,503)
+    return
+  }
+  assert.equal(font.status,200)
+  assert.equal(font.headers["content-type"],"font/woff2")
+  assert.equal(createHash("sha256").update(font.data).digest("hex"),
+    "c61ff9e64e3ae6742ec168181d5ee92dc4b570bed77b8a2c70bd4e062a419834")
+})
 
 test("broken push setup preserves valid reports and disables enrollment",async t => {
   const root = await mkdtemp(join(tmpdir(),"display-setup-"))

@@ -24,3 +24,17 @@ trading, review, recovery or backup. The standalone report remains available
 locally when the mobile server is offline.
 
 For optional alerts, see the [private notification settings](rebuild-alert-dispatch.md).
+
+## Local font
+
+Stage the unmodified `fonts/C64_Pro_Mono-STYLE.woff2` from
+[Style's C64 TrueType v1.2.1](https://style64.org/release/c64-truetype-v1.2.1-style)
+beside `server.mjs` on the Windows display host. Verify SHA-256
+`c61ff9e64e3ae6742ec168181d5ee92dc4b570bed77b8a2c70bd4e062a419834`.
+Keep this [licensed font](https://style64.org/c64-truetype/license) out of
+source control. Use its original filename for private same-origin web
+embedding only. There is no external font request at runtime. If the font
+is missing, the page falls back to the device's monospace font.
+Run `node --test rebuild/mobile/*.test.mjs` on the staged copy to check
+the installed font and the display. The font is independent of the Linux
+monitor and never needs to be copied into a trading release.

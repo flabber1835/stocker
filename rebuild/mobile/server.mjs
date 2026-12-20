@@ -6,7 +6,8 @@ import {configure,enrollment,monitor} from "./notifications.mjs"
 
 const assets = new Map([
   ["/",["index.html","text/html; charset=utf-8"]],
-  ["/theme.css",["../stocker_batch/dashboard.css","text/css"]],
+  ["/theme.css",["theme.css","text/css"]],
+  ["/C64_Pro_Mono-STYLE.woff2",["C64_Pro_Mono-STYLE.woff2","font/woff2"]],
   ["/mobile.css",["mobile.css","text/css"]],
   ["/screen.mjs",["screen.mjs","text/javascript"]],
   ["/view.mjs",["view.mjs","text/javascript"]],

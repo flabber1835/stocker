@@ -3,7 +3,7 @@
   "short_name": "Caesar’s Palace",
   "start_url": "/",
   "display": "standalone",
-  "theme_color": "#302c98",
-  "background_color": "#302c98",
+  "theme_color": "#0000ff",
+  "background_color": "#0000ff",
   "icons": [{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]
 }

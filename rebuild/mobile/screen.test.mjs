@@ -18,6 +18,9 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   const nodes = new Map()
   class Element {
     children = []
+    setAttribute(key,value) { this[key] = value }
+    after(row) { this.next = row; row.isConnected = true }
+    remove() { this.isConnected = false }
     append(...c) { this.children.push(...c) }
     replaceChildren(...c) { this.children = c }
     createTHead() { return this.head = new Element() }
@@ -54,6 +57,8 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   view.fills = [{day:"2026-12-21",symbol:"ABC",side:"sell",shares:"8",id:"1"}]
   await listeners[0]()
   assert.equal(node("fills").querySelectorAll()[0].children[0].textContent,"2026-12-21")
+  assert.equal(node("fills").querySelectorAll()[0].className,"sell")
+  assert.equal(node("fills").querySelectorAll()[0].children[2].children[0].textContent,"sell")
   assert.equal(heading(),"Dec 21")
   time = Date.parse("2026-12-21T22:20:00Z")
   view.observed = new Date(time).toISOString()
@@ -63,6 +68,10 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   const rows = node("slots").querySelectorAll()
   const row = i => rows[i].children.map(cell=>cell.textContent)
   assert.equal(rows.length,20)
+  assert.equal(rows[0].className,"exit")
+  assert.equal(rows[1].className,"entry")
+  assert.equal(rows[0].children[3].children[0].textContent,"Exit")
+  assert.equal(rows[1].children[3].children[0].textContent,"Enter DEF")
   assert.deepEqual(row(0),["01","ABC","8","Exit"])
   assert.deepEqual(row(1),["02","Cash","—","Enter DEF"])
   assert.deepEqual(row(2),["03","Cooldown","—","4 sessions"])
@@ -70,20 +79,28 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   assert.equal(node("allocation").textContent,"Target 55%")
   assert.match(node("clock").textContent,/^As of /)
   slots[0].shares = "36.123456789"
+  view.fills[0].side = "BUY"
   slots[3].shares = "0.000000001"
   slots[3].symbol = "HI"
   await listeners[0]()
+  assert.equal(node("fills").querySelectorAll()[0].className,"buy")
   const quantity = i => node("slots").querySelectorAll()[i].children[2].children[0]
-  assert.equal(quantity(0).children[0].textContent,"≈36.123")
-  assert.equal(quantity(0).children[1].textContent,"36.123456789")
-  assert.equal(quantity(3).children[0].textContent,"<0.001")
-  quantity(0).open = true
+  assert.equal(quantity(0).textContent,"≈36.123")
+  assert.equal(quantity(3).textContent,"<0.001")
+  quantity(0).onclick()
+  const expanded = () => node("slots").querySelectorAll()[0].next.children[0]
+  assert.equal(expanded().textContent,"ABC 36.123456789 shares")
+  assert.equal(expanded().colSpan,4)
   await listeners[0]()
-  assert.ok(quantity(0).open)
+  assert.equal(quantity(0)["aria-expanded"],"true")
+  quantity(0).onclick()
+  assert.equal(quantity(0)["aria-expanded"],"false")
+  quantity(0).onclick()
   slots[0].shares = "36.234567891"
   await listeners[0]()
-  assert.ok(!quantity(0).open)
-  assert.equal(quantity(0).children[1].textContent,"36.234567891")
+  assert.equal(quantity(0)["aria-expanded"],"false")
+  quantity(0).onclick()
+  assert.equal(expanded().textContent,"ABC 36.234567891 shares")
   for (const [target,ticks] of [["0",0],["1",20],["0.55",11]]) {
     view.plan.target = target
     await listeners[0]()
