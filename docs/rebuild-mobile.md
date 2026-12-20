@@ -13,7 +13,10 @@ a fractional target as a decimal string and 20 ordered slots. A null plan
 means unavailable. Slots use display numbers 01 to 20 for canonical indices
 0 to 19. Each carries number, symbol, shares, exit, entry and cooldown.
 Current holdings and model quantities remain visible on exits. An entry
-ticker belongs to the next plan, never to current holdings. Show remaining
+ticker belongs to the displayed plan, never to current holdings. Label
+slot decisions with their planned opening date. Keep that date through
+the session until a later plan replaces it, even if all slots stay the
+same or confirmed fills already appear in the journal. Show remaining
 cooldown in trading sessions. No action is a dash. Do not rank or choose a
 security here. Keep fractional shares compact on phones. A dotted underline
 opens the exact quantity when the display would otherwise need to round it.

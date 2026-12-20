@@ -24,7 +24,7 @@ const lastRows = new WeakMap()
 function table(id, columns, rows, empty) {
   const host = el(id)
   // Preserve focus and expanded quantities across unchanged polling results.
-  const currentRows = JSON.stringify([rows,empty])
+  const currentRows = JSON.stringify([columns,rows,empty])
   if (lastRows.get(host) === currentRows) return
   if (!rows.length) {
     lastRows.delete(host)
@@ -63,7 +63,8 @@ function display({plan, health, fills}) {
     if (i < Number(plan.target)*20) tick.className = "on"
     return tick
   }))
-  table("slots",["Slot","Ticker","Shares","Next open"],plan?.slots.map(slotRow) ?? [],"Plan unavailable")
+  table("slots",["Slot","Ticker","Shares",plan ? date(plan.opening) : ""],
+        plan?.slots.map(slotRow) ?? [],"Plan unavailable")
   if (plan) Array.from(el("slots").querySelectorAll("tbody tr")).forEach((row,i) => {
     const s = plan.slots[i]
     row.className = s.exit ? "exit" : s.entry ? "entry" : s.symbol ? "" : "cash"
