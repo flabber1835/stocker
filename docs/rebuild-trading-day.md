@@ -1595,6 +1595,14 @@ separate broker activity evidence as a dividend. Use existing V3
 termination, cancellation and vacancy rules in the shadow book. A
 canceled pending purchase earns no proceeds.
 
+A queued entry can retire before its first fill, including at the first
+modeled opening. Require a dated reviewed listing, the same prior ranked
+identity and close, and the verified cash merger. Confirm the original
+asset and ticker have left the directory. Cancel that entry with no
+movement, claim, proceeds or opening quote. A previous leader still earns
+its verified terminal return. Keep the existing parent and settlement
+checks for owned positions.
+
 ### RC1 stock and mixed consideration
 
 Require matching reviewed terms and independently dated successor identity
