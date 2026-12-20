@@ -89,6 +89,16 @@ def test_published_receipt_conflict_preserves_original_evidence(published, monke
     assert before == {p: p.read_bytes() for p in r.root.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("prepared", [True, False])
+def test_scheduled_retry_with_live_receipt_requires_intact_opening_link(published, prepared):
+    r = published
+    if prepared:
+        r.db.execute("DELETE FROM stocker_rebuild.rc1_publication WHERE session=%s", (r.day,))
+    r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET plan_digest='wrong' WHERE session=%s", (r.day,))
+    result = daily.run(r.dsn, r.root, r.day, r.now(), account=r.account, clock=r.now, verify_only=True)
+    assert result["status"] == "blocked"
+
+
 def test_published_backlog_preserves_today_and_bounded_attempts(published, monkeypatch):
     r = published
     for day in r.days:
