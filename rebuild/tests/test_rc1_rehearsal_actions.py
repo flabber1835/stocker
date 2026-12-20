@@ -545,7 +545,8 @@ def automatic_exchange(r, rows, reviews, attempt):
 
     lookup.side_effect = read
     for path, good in directory.items():
-        for change in (dict(id=ID), dict(symbol="WRONG"), dict(status="unknown"), {"class": "crypto"}):
+        for change in (dict(id=ID), dict(symbol="WRONG"), dict(status="unknown"), {"class": "crypto"},
+                       dict(error="partial"), dict(errors=[])):
             directory[path] = good | change
             assert attempt([], rows) == unresolved
         directory[path] = good
@@ -608,6 +609,7 @@ def test_two_unheld_leaders_exchange_into_one_new_listing_across_restart(
         assert db.execute("SELECT count(*) FROM stocker_rebuild.rc1_rehearsal").fetchone() == (1,)
         r.prices.equities[ticker] = quote.model_copy(update=dict(bars=(bar,)))
         if automatic:
+            monkeypatch.setattr(daily.rc1_leaders, "datetime", Mock(now=Mock(return_value=r.now())))
             lookup = automatic_exchange(r, rows, reviews, attempt)
         with monkeypatch.context() as crash:
             crash.setattr(daily.execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))

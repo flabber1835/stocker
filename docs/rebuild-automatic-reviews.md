@@ -24,6 +24,11 @@ CUSIP during its observed listing interval. Verify every CUSIP checksum
 and look it up afresh against the active US equity directory. A first BIL
 listing or uncertain identity needs explicit review.
 
+For current and delayed reviews reject any asset response containing
+`error` or `errors`, even when the value is empty and the identity matches.
+Apply this check before retaining selected fields, and on reading a saved
+observation. The same rule applies to automatic leader confirmations.
+
 ### Starting daily reviews after formation
 
 Wait for the sealed daily collection. If the only verified close is the

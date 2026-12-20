@@ -7,7 +7,8 @@ from hashlib import sha256
 from urllib.parse import quote
 from uuid import UUID
 
-from . import rc1_actions
+from . import rc1_actions, rc1_evidence
+from .alpaca_data import MARKET_ZONE
 from .alpaca_paper import PAPER_ORIGIN, parse_nonzero_uuid
 from .planning import Contract, PlanningRefused, session_input
 from .postgres import canonical_json
@@ -156,18 +157,27 @@ def check_exchange_scope(groups, previous, day, reviews, *, related=None):
     return assets
 
 
-def _confirm(reader, reviews, assets):
+def confirmation_time(day):
+    stamp = datetime.now(timezone.utc)
+    if stamp.astimezone(MARKET_ZONE).date() != day:
+        raise _invalid()
+    return stamp
+
+
+def _confirm(reader, reviews, assets, day):
     if reader is None:
         # An offline catch-up cannot confirm a past identity with a current lookup.
         raise _invalid()
+    stamp = confirmation_time(day)
     for cusip, (listing, status) in assets.items():
         record = reader._get_json(PAPER_ORIGIN, "/v2/assets/" + quote(cusip, safe=""), {})
-        if (not isinstance(record, dict) or record.get("class") != "us_equity"
+        stamp = confirmation_time(day)
+        if (not rc1_evidence.asset_response(record) or record.get("class") != "us_equity"
                 or record.get("status") != status or record.get("symbol") != listing.ticker
                 or parse_nonzero_uuid(record.get("id")) != listing.asset_id
                 or record.get("cusip", cusip) != cusip):
             raise _invalid()
-    return dict(confirmed_at=datetime.now(timezone.utc).isoformat(),
+    return dict(confirmed_at=stamp.isoformat(),
                 exchanges=[r.model_dump(mode="json") for r in reviews])
 
 
@@ -214,4 +224,4 @@ def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader):
             raise _invalid()
         marks[sid] = float(after.raw_close * Decimal(str(before.signal_close)) / before.raw_close)
     assets = check_exchange_scope(groups, plan["close_session"], catalog.session, reviews, related=related)
-    return marks, _confirm(reader, reviews, assets) if automatic else None
+    return marks, _confirm(reader, reviews, assets, catalog.session) if automatic else None

@@ -106,14 +106,14 @@ def _lookup(root, end, online, client, code, receipt, scope, earliest, matches):
             raise inputs.invalid()
     except (KeyError, TypeError, ValueError):
         raise inputs.invalid() from None
-    if not matches(answer) or {"error", "errors"} & answer.keys():
+    if not matches(answer):
         return False
     for name in ("reference", "event-links"):
         reader = rc1_reference.Reader(root / name, end, None, None)
         request = scope["origin"], path, None
         if reader.location(*request)[1].exists():
             saved = reader.read(*request)
-            if (not matches(saved) or {"error", "errors"} & saved.keys()
+            if (not matches(saved)
                     or saved["id"] != answer["id"] or saved["exchange"] != answer["exchange"]):
                 raise inputs.invalid()
     return True
@@ -126,7 +126,7 @@ def _absent(root, panel, online, client, use, acquisition, earliest, universe, b
         return False
 
     def matches(answer):
-        if not isinstance(answer, dict):
+        if not rc1_evidence.asset_response(answer):
             return False
         identifier = alpaca_paper.parse_nonzero_uuid(answer.get("id"))
         return (identifier and str(identifier) == answer["id"]

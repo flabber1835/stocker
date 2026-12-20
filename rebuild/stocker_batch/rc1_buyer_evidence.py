@@ -50,8 +50,7 @@ def _scope(root, seal, row, asset):
 
 def _encode(scope, close, asset, response, received):
     # The exact request path binds the CUSIP even when the asset response omits it.
-    if (not rc1_evidence.matches(response, asset, scope["cusip"])
-            or "error" in response or "errors" in response):
+    if not rc1_evidence.matches(response, asset, scope["cusip"]):
         raise _invalid()
     try:
         stamp = datetime.fromisoformat(received)

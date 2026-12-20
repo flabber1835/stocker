@@ -2180,6 +2180,10 @@ actions on either side and incomplete reviews. Use the read-only Alpaca
 asset endpoint once per distinct CUSIP to confirm that the old UUIDs
 are inactive and the new UUID is active. Match the symbols and US equity
 class as well. A reused ticker alone cannot establish identity.
+Reject any response containing `error` or `errors`. Check the actual
+New York date before lookup, on receipt and just before committing a new
+automatic confirmation. If the session date has changed, roll back the
+opening. An already committed confirmation remains usable on restart.
 
 Store the matched identities, event IDs and actual UTC confirmation time
 in the rehearsal transaction with the marks. An interrupted opening reuses

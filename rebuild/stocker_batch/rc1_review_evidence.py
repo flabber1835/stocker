@@ -69,6 +69,7 @@ class Observation(Contract):
         for item in self.listings.values():
             asset = self.assets[item.cusip]
             if (item.session != day or not rc1_evidence.valid_cusip(item.cusip)
+                    or not rc1_evidence.asset_response(asset)
                     or not item.asset_id.int or asset.get("id") != str(item.asset_id)
                     or asset.get("symbol") != item.ticker or asset.get("cusip", item.cusip) != item.cusip
                     or asset.get("status") != "active" or asset.get("class") != "us_equity"

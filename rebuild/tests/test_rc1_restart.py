@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal
 import json
 import shutil
@@ -288,9 +288,47 @@ def test_fresh_leader_confirmation_only_on_same_day_outside_recovery(
         assert late["reason"] == "RC1_LEADER_EXCHANGE_UNRESOLVED"
         lookup.assert_not_called()
         saved.write_bytes(body)
-        lookup.side_effect = [
+        responses = [
             {"class": "us_equity", "id": sid, "symbol": ticker, "status": "inactive"},
             {"class": "us_equity", "id": str(key), "symbol": "NEW", "status": "active"}]
+        clock = Mock()
+        monkeypatch.setattr(rc1_rehearsal.rc1_leaders, "datetime", clock)
+        local = r.now().astimezone(rc1_rehearsal.MARKET_ZONE)
+        last = local.replace(hour=23, minute=59, second=59).astimezone(timezone.utc)
+        midnight = last + timedelta(seconds=1)
+        clock.now.return_value = midnight
+        assert r.run()["reason"] == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        lookup.assert_not_called()
+
+        def late_response(*args):
+            if lookup.call_count == 1:
+                return responses[0]
+            clock.now.return_value = midnight
+            return responses[1]
+
+        clock.now.return_value = last
+        lookup.side_effect = late_response
+        with monkeypatch.context() as late:
+            late.setattr(rc1_rehearsal.v3_posting, "prepare", Mock(side_effect=AssertionError))
+            assert r.run()["reason"] == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        assert lookup.call_count == 2 and counts(r) == (1, 0, 0)
+        lookup.reset_mock()
+        clock.now.return_value = last
+        lookup.side_effect = responses
+        with monkeypatch.context() as slow:
+            prepare = rc1_rehearsal.v3_posting.prepare
+
+            def delayed_prepare(*args, **kwargs):
+                result = prepare(*args, **kwargs)
+                clock.now.return_value = midnight
+                return result
+
+            slow.setattr(rc1_rehearsal.v3_posting, "prepare", delayed_prepare)
+            assert r.run()["reason"] == "RC1_LEADER_EXCHANGE_UNRESOLVED"
+        assert lookup.call_count == 2 and counts(r) == (1, 0, 0)
+        lookup.reset_mock()
+        clock.now.return_value = last
+        lookup.side_effect = responses
         with monkeypatch.context() as crash:
             crash.setattr(execution, "run_simulated_open", Mock(return_value={"status": "unknown"}))
             assert r.run()["reason"] == "RC1_OPENING_UNRESOLVED"
@@ -300,6 +338,8 @@ def test_fresh_leader_confirmation_only_on_same_day_outside_recovery(
         marks, confirmation, digest, plan = db.execute("""
             SELECT leader_marks, leader_confirmation, input_digest, plan_digest FROM stocker_rebuild.rc1_rehearsal
         """).fetchone()
+        assert confirmation["confirmed_at"] == last.isoformat()
+        clock.now.return_value = midnight
         assert digest == rc1_collect.input_digest(*rc1_daily.verify_day(db, tmp_path, r.day))
         assert recover(r, True)["reason"] == "RC1_LEADER_REVIEW_REQUIRED"
         simulate = execution.run_simulated_open
