@@ -15,13 +15,22 @@ class _Account(OpeningAccount):
     multiplier: Positive
 
 
+def _check_power(account):
+    if (not isinstance(account, _Account) or account.multiplier != 1
+            or abs(Fraction(account.cash) - Fraction(account.buying_power)) > 1):
+        raise PaperReadBlocked("RC1_BUYING_POWER_INVALID")
+
+
+def recheck_sale(client: PaperClient, prior_equity: Decimal) -> None:
+    """Check continued eligibility while proceeds from the last sale may still be posting."""
+    _check_power(order_account(client, prior_equity, model=_Account))
+
+
 def _observe(client, prior_equity, expected_cash):
     account = order_account(client, prior_equity, model=_Account)
     if account.cash != expected_cash:
         raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
-    if (not isinstance(account, _Account) or account.multiplier != 1
-            or abs(Fraction(account.cash) - Fraction(account.buying_power)) > 1):
-        raise PaperReadBlocked("RC1_BUYING_POWER_INVALID")
+    _check_power(account)
     return account
 
 
