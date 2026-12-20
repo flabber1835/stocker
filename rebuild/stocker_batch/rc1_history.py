@@ -227,7 +227,8 @@ def verify_split_versions(previous: dict[UUID, Series], groups: dict) -> None:
             expected = known.get(parse_nonzero_uuid(row.get("id")))
             if kind in ("forward_splits", "reverse_splits", "cash_dividends"):
                 expected = expected or dates.get((row.get("symbol"), row.get("ex_date")))
-            if expected and expected != fingerprint(kind, row):
+            # Earlier panels could retain a split without noticing an identifier-only party.
+            if expected and (expected != fingerprint(kind, row) or extra_split_party(row)):
                 raise PlanningRefused("RC1_ACTION_VERSION_CONFLICT", "Review the earlier price history and split terms")
 
 

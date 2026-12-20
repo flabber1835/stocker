@@ -67,6 +67,11 @@ event parser to compare the provider ID and listing on ordinary splits
 as well, including separately collected action data.
 Recheck a repeated split against the original dated evidence before
 accepting that adjustment in the retained series.
+An older panel can carry the exact fingerprint of a split with an
+additional participant. If that row returns, stop for review even when
+its fingerprint is unchanged. A retained fingerprint alone cannot
+authorize the extra party. Continue to accept previously reviewed changes
+between the original listing and its successor.
 
 ## Repeated split observations
 

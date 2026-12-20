@@ -44,6 +44,23 @@ def advance(prior, actions, price=200, signal=None):
                               prices, actions, previous=prior)
 
 
+@pytest.mark.parametrize("field", ["source_cusip", "acquirer_cusip"])
+def test_retained_fingerprint_cannot_authorize_an_extra_split_party(monkeypatch, field):
+    prior, current, today, actions = split_case(1, 3)
+    row = actions["forward_splits"][0]
+    row.update(cusip="123456789")
+    row[field] = "111111111"
+    # Simulate the earlier reader which saw no ticker conflict on this row.
+    with monkeypatch.context() as old:
+        old.setattr(rc1_history, "split_identity_conflict", lambda r: False)
+        panel = rc1_panel.assemble(current, today, actions, previous=prior)
+    saved = reload_panel(monkeypatch, panel)
+    assert all(saved.series[KEY].bars) and saved.series[KEY].applied_splits
+    with pytest.raises(PlanningRefused) as refused:
+        advance(saved, actions, price=134)
+    assert refused.value.reason == "RC1_ACTION_VERSION_CONFLICT"
+
+
 @pytest.mark.parametrize("role", ["ordinary", "leader", "already_adjusted"])
 def test_changed_provider_split_cannot_repeat_after_serialization(monkeypatch, role):
     prior, current, today, actions = split_case(adjusted=role == "already_adjusted")
