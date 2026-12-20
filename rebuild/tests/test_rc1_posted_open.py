@@ -1,0 +1,96 @@
+"""Offline opening across two disposable databases, including an interrupted submit."""
+
+from decimal import Decimal as D
+
+import pytest
+from psycopg.types.json import Jsonb
+
+from stocker_batch import alpaca_paper, execution, rc1_posted, rc1_reconcile, rc1_supervised
+from test_rc1_approval import OPEN, journal
+from test_rc1_funding import approve
+from test_rc1_handoff import Broker
+from test_rc1_paper_state import planning, snapshot_reader
+from test_rc1_targets import account
+
+
+class CashBroker(Broker):
+    def account(self, model=alpaca_paper.PaperAccount):
+        return model.model_validate(dict(id=self.account_id, currency="USD", cash=str(self.cash),
+                                         status=self.status, last_equity=self.last_equity,
+                                         buying_power=str(self.cash), multiplier="1",
+                                         trading_blocked=False, account_blocked=False))
+
+
+def prepare(monkeypatch, journal, cash, first, second, *, sell=False):
+    balances = {"N": "18", "BIL": "1"}
+    if sell:
+        balances["A"] = "2"
+    a = account(account=Broker.account_id, session=str(OPEN), cash=cash, balances=balances)
+    owners = {name: dict(security_id=name if name == "BIL" else str(a.assets[name]),
+                         asset_id=str(a.assets[name])) for name in ("N", "BIL")}
+    legs = [dict(symbol="A", asset_id=str(a.assets["A"]), starting_shares="2", shares="2", retain="0")] if sell else []
+    for name, amount in (("N", first), ("BIL", second)):
+        legs.append(dict(symbol=name, asset_id=str(a.assets[name]), starting_shares=balances[name], notional=amount))
+    proposal = dict(account=a.model_dump(mode="json"), session=str(OPEN), exposure="0.55",
+                    request_id="a" * 64, plan_digest="b" * 64, legs=legs, funding=rc1_posted.POLICY,
+                    ownership=owners, entry_slots={})
+    return approve(monkeypatch, journal, a, proposal, CashBroker(OPEN, a.assets, price=5, interrupt=2 if sell else None))
+
+
+def test_recover_partial_budget_without_a_second_buy(monkeypatch, journal, planning):
+    broker, digest = prepare(monkeypatch, journal, "1", "30", "50", sell=True)
+    with pytest.raises(SystemExit):
+        rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
+    sale, buy = broker.accepted.values()
+    assert sale["qty"] == "2" and buy["notional"] == "10" and buy["symbol"] == "N"
+    snapshot = snapshot_reader(journal, planning, broker.account_id)
+    assert snapshot().tables[execution.INTENTS].rows == 2
+    with journal.transaction(force_rollback=True):
+        journal.execute(f"UPDATE {execution.PREFLIGHT} SET result=result || %s", (Jsonb({"cash": "12"}),))
+        with pytest.raises(alpaca_paper.PaperReadBlocked, match="RC1_FUNDING_DISCREPANCY"):
+            rc1_supervised.run(journal, broker, "recover", OPEN, digest)
+    assert rc1_supervised.run(journal, broker, "recover", OPEN, digest)["status"] == "reconciled"
+    assert rc1_supervised.run(journal, broker, "verify", OPEN, digest)["status"] == "verified"
+    assert broker.lookups == [buy["client_order_id"]] and broker.cash == 1
+    assert snapshot().tables[execution.INTENTS].rows == len(broker.accepted) == 2
+
+
+@pytest.mark.parametrize("cash,first,second,purchases,left", [
+    ("1050", "900", "100", [("N", "899"), ("BIL", "99")], 52),
+    ("45", "1.99", "50", [("BIL", "44")], 1),
+    ("1.99", "30", "50", [], "1.99"),
+])
+def test_only_submit_affordable_purchases(monkeypatch, journal, planning, cash, first, second, purchases, left):
+    broker, digest = prepare(monkeypatch, journal, cash, first, second)
+    opened = rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
+    assert opened["status"] == "verified", opened
+    assert [(o["symbol"], o["notional"]) for o in broker.accepted.values()] == purchases
+    assert broker.cash == D(left)
+    assert rc1_supervised.run(journal, broker, "verify", OPEN, digest)["status"] == "verified"
+    snap = snapshot_reader(journal, planning, broker.account_id)()
+    assert snap.tables[execution.PREFLIGHT].rows == 1
+    assert snap.tables[execution.INTENTS].rows == len(purchases)
+
+
+def test_reported_average_cannot_change_remaining_cents():
+    leg = dict(symbol="A", asset_id="asset", notional="5", starting_shares="0", approved_notional="9")
+    receipt = dict(leg, cash_before="10", filled_shares="3", fill_price="1.666667")
+    rows = [dict(symbol="A", side="buy", qty="1", price=p) for p in ("1", "2", "2")]
+    assert rc1_reconcile._match(leg, receipt, rows, {}) == -5
+    with pytest.raises(alpaca_paper.PaperReadBlocked, match="RC1_FILL_DISCREPANCY"):
+        rc1_reconcile._match(dict(leg, group_limit="10"), receipt, rows, {})
+
+
+def test_missing_completed_decision_never_refreshes_buying_power(monkeypatch, journal, planning):
+    from stocker_batch import rc1_fractional_power
+
+    broker, digest = prepare(monkeypatch, journal, "2", "30", "50")
+    with monkeypatch.context() as short:
+        short.setattr(rc1_fractional_power, "read", lambda *args: D("1.99"))
+        assert rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")["status"] == "verified"
+    assert not broker.accepted
+    journal.execute(f"DELETE FROM {execution.PREFLIGHT}")
+    for action in ("verify", "open", "open"):
+        with pytest.raises(alpaca_paper.PaperReadBlocked):
+            rc1_supervised.run(journal, broker, action, OPEN, digest, "planning")
+    assert not broker.accepted

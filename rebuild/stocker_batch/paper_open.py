@@ -9,13 +9,13 @@ import re
 import psycopg
 from pydantic import ValidationError
 
-from . import disputes, paper_coordination as coordination, rc1_funding
+from . import disputes, paper_coordination as coordination, rc1_funding, rc1_posted
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .execution import INTENTS, PAPER_ACCOUNT, PREFLIGHT, OpeningPlan, has_opening_intents, record_preflight
 from .paper_buy import execute_planned_buy
-from .paper_orders import GuardedClient, past_deadline, run_paper_session, valid_paper_symbol
+from .paper_orders import GuardedClient, intent_block, past_deadline, run_paper_session, valid_paper_symbol
 from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_order_key
-from .planning import ALPACA_CLOSE_SOURCE, CloseInput, decimal_text
+from .planning import ALPACA_CLOSE_SOURCE, CloseInput, closing_calendar, decimal_text
 from .postgres import TABLE as PLANS, alpaca_capture_id, captured_plan_matches
 from .v3_allocation import BILL
 
@@ -181,16 +181,50 @@ def approve_once(connection, client: PaperClient, coordinator_dsn: str, session:
     return result
 
 
-def cash_after_buy(limit: Decimal | None, result: dict) -> Decimal | None:
+def cash_after_buy(limit: Decimal | None, result: dict, *, fractional=False) -> Decimal | None:
     try:
         before, shares, price, notional = (Decimal(result[key]) for key in ("cash_before", "filled_shares", "fill_price", "notional"))
         if any(not value.is_finite() or value <= 0 for value in (before, shares, price, notional)):
             return None
         with localcontext() as context:
             context.prec = 64
-            return rc1_funding.remaining_limit(limit, before, notional, shares * price)
+            remaining = rc1_funding.remaining_limit(limit, before, notional, shares * price)
+            return remaining - 1 if fractional else remaining
     except (KeyError, DecimalException, TypeError, ValueError):
         return None
+
+
+def _posted_buys(connection, client, coordinator, selected, approval_id, details, receipts, deadline, recovery_symbol):
+    """Freeze the posted dollars once. An interrupted order can only use its original terms."""
+    if recovery_symbol is not None:
+        if receipts.get(recovery_symbol, {}).get("status") != "unknown":
+            raise PaperReadBlocked("PAPER_RECOVERY_INTENT_MISMATCH")
+        return rc1_posted.funded(connection, selected, approval_id, details, receipts, lookup_symbol=recovery_symbol)
+
+    from . import rc1_fractional_power, rc1_paper_inputs
+
+    session = selected.plan.target_session
+    proposal = selected.saved["proposal"]
+
+    def authorize():
+        if (reason := intent_block(client)) is not None:
+            raise PaperReadBlocked(reason)
+        if deadline is None or past_deadline(deadline):
+            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+
+    def read_power(cash):
+        authorize()
+        opened = closing_calendar(session).session_open(session).to_pydatetime()
+        rc1_paper_inputs._check_clock(client, session, opened, resize="valuation" in proposal)
+        power = rc1_fractional_power.read(client, Decimal(proposal["account"]["prior_equity"]), cash)
+        authorize()
+        return power
+
+    with disputes.dispatch(connection, coordinator, session) as held:
+        if held:
+            raise PaperReadBlocked("PLAN_DISPUTED")
+        return rc1_posted.funded(connection, selected, approval_id, details, receipts,
+                                 read_power=read_power, before_commit=authorize)
 
 
 def execute_approved(connection, client: PaperClient, coordinator, session: date, selected: QualificationPlan,
@@ -211,8 +245,12 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         """, (approval_id,)).fetchone() is None:
             return {**day, "status": "blocked", "reason": "RC1_OPENING_CLOSED"}
     count = len(exits) + len(buys)
-    if recovery_symbol is not None and recovery_symbol not in exits and recovery_symbol not in buys:
+    funded = selected.rc1 and "funding" in selected.saved["proposal"]
+    fractional = funded and rc1_posted.active(selected)
+    if recovery_symbol is not None and (recovery_symbol not in exits and recovery_symbol not in buys
+                                        or fractional and submission_deadline != 0):
         return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
+
     def guard():
         if selected.saved.get("status") != "rc1_supervised":
             return nullcontext()
@@ -258,7 +296,6 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             return {**day, **outcome, "orders": results}
         bind_account = False
 
-    funded = selected.rc1 and "funding" in selected.saved["proposal"]
     expected = required = None
     if funded:
         # A recovery lookup skips earlier legs. Derive the original terms
@@ -268,8 +305,14 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         """, (plan_id,)).fetchall()
         if len(dict(receipts)) != len(receipts):
             raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
-        details = rc1_funding.funded_legs(selected, details, dict(receipts), opening=True,
-                                          lookup_symbol=recovery_symbol if submission_deadline == 0 else None)
+        if fractional:
+            with guard():
+                details = _posted_buys(connection, client, coordinator, selected, approval_id, details,
+                                       dict(receipts), submission_deadline, recovery_symbol)
+            buys = {name: buys[name] for name in rc1_posted.sequence(selected, details) if name in buys}
+        else:
+            details = rc1_funding.funded_legs(selected, details, dict(receipts), opening=True,
+                                              lookup_symbol=recovery_symbol if submission_deadline == 0 else None)
     elif selected.rc1 and buys and recovery_symbol is None:
         expected = rc1_funding.cash_after_sales(selected, details, {r["security_id"]: r for r in results})
         required = sum(buys.values())
@@ -287,15 +330,21 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             if (selected.saved["status"] == "rc1_supervised" and symbol != BILL
                     and Decimal(intent["starting_shares"]) == 0):
                 proposal = selected.saved["proposal"]
+                if fractional:
+                    proposal = dict(proposal, legs=[details[leg["symbol"]] for leg in proposal["legs"]])
         if funded:
             leg = details[symbol]
             intent.update(notional=leg["notional"], approved_notional=leg["approved_notional"])
             expected = Decimal(leg["cash_before"])
+            if fractional:
+                # The receipt captures earlier fills on restart. Also account for fills in this call.
+                maximum = Decimal(leg["group_limit"])
+                cash_limit = maximum if cash_limit is None else min(cash_limit, maximum)
         with guard():
             outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                           submission_deadline=submission_deadline, cash_limit=cash_limit,
                                           expected_cash=expected, required_cash=required, prior_equity=prior_equity,
-                                          proposal=proposal,
+                                          proposal=proposal, fractional=fractional,
                                           new_position=proposal is not None or symbol == selected.admission_candidate)
         if count == 1 or recovery_symbol is not None:
             return outcome
@@ -303,7 +352,7 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         if outcome["status"] != "reconciled":
             return {**day, **outcome, "orders": results}
         if index < len(buys):
-            cash_limit = cash_after_buy(cash_limit, outcome)
+            cash_limit = cash_after_buy(cash_limit, outcome, fractional=fractional)
             if cash_limit is None:
                 return {**day, "status": "blocked", "reason": "PAPER_BUY_BUDGET_UNCONFIRMED", "orders": results}
             if required is not None:

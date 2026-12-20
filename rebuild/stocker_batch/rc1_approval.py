@@ -3,7 +3,7 @@
 from datetime import date
 
 from . import disputes, execution, paper_coordination as coord, postgres, rc1_paper_check as check, rc1_preview
-from . import rc1_admission, rc1_reconcile, rc1_targets
+from . import rc1_admission, rc1_posted, rc1_reconcile, rc1_targets
 from .alpaca_paper import PaperReadBlocked
 from .paper_orders import BROKER_EVIDENCE, UNSENT_REASONS
 
@@ -193,12 +193,18 @@ def admission(db, account, close, proposal, *, client=None):
         rc1_account_basis.continuation(db, account, close, previous, prior.approval_id, review, client)
     if not missing:
         return
+    original = rc1_targets.Account.model_validate(previous.saved["proposal"]["account"])
+    required = len(previous.saved["proposal"]["legs"])
+    if rc1_posted.active(previous):
+        _, receipts = rc1_reconcile._receipts(db, db, previous, prior.approval_id, original)
+        required = len(receipts)
     if disputes.paper_held(db, db, close) or db.execute(f"""
         SELECT FROM {coord.APPROVALS} a WHERE approval_id=%s AND rc1_verified_at IS NOT NULL
         AND (SELECT count(*) FROM {coord.CLAIMS} c WHERE c.approval_id=a.approval_id)=%s
-    """, (prior.approval_id, len(previous.saved["proposal"]["legs"]))).fetchone() is None:
+    """, (prior.approval_id, required)).fetchone() is None:
         raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
-    original = rc1_targets.Account.model_validate(previous.saved["proposal"]["account"])
+    if rc1_posted.active(previous):
+        return
     if (prior_state and review and review.get("unused_handover") is True
             and not previous.saved["proposal"]["legs"]):
         # continuation already proved the unused closing, including absence of preflight.

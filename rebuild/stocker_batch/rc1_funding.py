@@ -14,6 +14,18 @@ def _require(ok):
         raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
 
 
+def applied(db, selected, approval_id, legs, receipts, *, opening=False):
+    """Resolve the approval's original funding policy without a broker call."""
+    from . import rc1_posted
+
+    if not rc1_posted.active(selected):
+        return funded_legs(selected, legs, receipts, opening=opening)
+    terms = rc1_posted.funded(db, selected, approval_id, legs, receipts)
+    if opening:
+        _require(all("approved_notional" in terms[s] for s in selected.plan.buys))
+    return terms
+
+
 def funded_legs(selected, legs, receipts, *, opening=False, lookup_symbol=None):
     """Return a derived view only. An incomplete sale prefix can still be backed up."""
     buys = selected.plan.buys

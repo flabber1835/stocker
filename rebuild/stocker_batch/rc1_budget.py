@@ -41,7 +41,7 @@ class OpeningBudget:
         if wait > 0:
             sleep(wait)
 
-    def check(self, plan, deadline, *, completed=0, reserve_confirmation=False):
+    def check(self, plan, deadline, *, completed=0, reserve_confirmation=False, fractional=False):
         sales, buys = len(plan.exits), len(plan.buys)
         if type(completed) is not int or not 0 <= completed <= sales + buys:
             raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")
@@ -52,6 +52,8 @@ class OpeningBudget:
         exits = max(0, sales - completed)
         entries = buys - max(0, completed - sales)
         remaining = 8 * exits + 7 * entries + 6
+        if fractional:
+            remaining += 2  # Session clock and buying power before the first group receipt.
         waits = 0
         if reserve_confirmation:
             # One acknowledged lookup per remaining order, plus sales position evidence.

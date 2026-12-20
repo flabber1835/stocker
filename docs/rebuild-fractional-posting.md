@@ -31,7 +31,31 @@ balances to the next decision. A zero amount never represents a fill.
 Only actual reconciled debits reduce statement cash. Keep any surplus until
 a later approved purchase. A fresh posting cannot authorize a second buy.
 
-This increment implements the receipt and replay rules. It has no order
-transport. Activation needs the approval, execution and recovery changes.
-Historical exact-dollar and `posted-sales-v1` records retain their original
-meaning.
+Continuation subtracts the larger of the actual gross cost and posted debit,
+then floors the remaining gross budget to cents. For a repeating average fill
+price, also prove that rounding the exact activity cost **up** to cents
+matches rounding the reported quantity times average **up** to cents. If the
+two imply different unspent budgets, require review before continuing.
+
+## Dispatch, verification and recovery
+
+For an approved group, check the remaining window, lock and authorization
+before recording funds. Respect the [current account limits](rebuild-fractional-power.md)
+at preflight and again at each purchase. Include preceding actual debits
+and headroom in the remaining group limit. A lookup may recover an existing
+command even if a later purchase would now be unaffordable. A missing or
+ambiguous order outcome still requires lookup by its original ID.
+
+Use the same filtered sequence for issuer checks on positions, attempted
+orders, statement verification, manual review, backup and restore. Keep
+the complete signed issuer roster and original IDs. A valid funding
+receipt with no funded buys can prove a completed decision after matching
+activity, positions and cash. Report only actual fills. The offline report
+compares gross allocations, funded dollars and actual holdings separately.
+Only unattempted orders that were actually affordable need a statement
+exception after preflight. Before funding, treat every outstanding order
+as unattempted. Preserve the original record on each restart.
+
+The preview builder must supply a verified gross allocation before the
+new policy can run. Historical exact-dollar and `posted-sales-v1` records
+retain their original meaning.

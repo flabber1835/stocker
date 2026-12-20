@@ -4,7 +4,7 @@ from datetime import date
 from time import monotonic
 
 from . import disputes, execution, paper_coordination, paper_morning, paper_open, paper_orders
-from . import rc1_admission, rc1_approval, rc1_paper_check as check, rc1_reconcile, rc1_targets, v3_broker
+from . import rc1_admission, rc1_approval, rc1_paper_check as check, rc1_posted, rc1_reconcile, rc1_targets, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import closing_calendar
 
@@ -39,12 +39,13 @@ def _recover(db, client, day, selected, approval_id):
     return result
 
 
-def _progress(db, client, account, selected, approval_id):
+def _progress(db, client, account, selected, approval_id, *, final=False):
     equity = v3_broker.opening_account(client)
     observed = v3_broker.observe(client, account.account, account.session, expected=equity)
     if account.prior_equity != equity.last_equity or equity.cash != observed.cash:
         raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
-    return rc1_reconcile.progress(db, selected, approval_id, observed), observed
+    verify = rc1_reconcile.complete if final else rc1_reconcile.progress
+    return verify(db, selected, approval_id, observed), observed
 
 
 def _attest(db, account, key, verified):
@@ -78,6 +79,12 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
     account = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
     if account.session != day or account.account != client.account_id:
         raise PaperReadBlocked("RC1_APPROVAL_MISMATCH")
+    if rc1_posted.active(selected) and db.execute(f"""
+        SELECT FROM {paper_coordination.APPROVALS}
+        WHERE approval_id=%s AND rc1_verified_at IS NOT NULL AND rc1_review IS NULL
+    """, (key,)).fetchone() is not None:
+        # Never erase the only evidence that even an all-skipped decision was final.
+        rc1_reconcile._receipts(db, db, selected, key, account)
     if action == "open":
         if account.migration:
             from .rc1_budget import limited
@@ -121,8 +128,9 @@ def _open(db, client, account, selected, key, planning_dsn):
     if account.migration:
         client.guard()
     if isinstance(client, paper_orders.GuardedClient):
+        options = {"fractional": True} if rc1_posted.active(selected) and not rc1_posted._prior(db, selected) else {}
         client.opening_budget.check(selected.plan, deadline, completed=completed,
-                                    reserve_confirmation=bool(account.migration))
+                                    reserve_confirmation=bool(account.migration), **options)
     result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
                                          planning_dsn=planning_dsn)
     if result["status"] not in ("reconciled", "no_trade"):
@@ -139,11 +147,7 @@ def _verify(db, client, account, selected, key, day):
 
     rc1_opening_cash.recheck(db, account, client)
     # Even a quiet day needs a durable receipt. A successful lookup is not settlement.
-    count, observed = _progress(db, client, account, selected, key)
-    if count != len(selected.saved["proposal"]["legs"]):
-        raise PaperReadBlocked("RC1_OPENING_INCOMPLETE")
-    if not count:
-        rc1_reconcile._receipts(db, db, selected, key, observed)
+    count, _ = _progress(db, client, account, selected, key, final=True)
     _attest(db, account, key, True)
     return dict(status="verified", opening=str(day), filled=count,
                 **rc1_admission.summary(selected.saved["proposal"]))

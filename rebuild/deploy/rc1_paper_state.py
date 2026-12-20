@@ -4,7 +4,8 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_funding, rc1_resolution
+from stocker_batch import execution, paper_coordination as coord, postgres, rc1_approval, rc1_funding
+from stocker_batch import rc1_posted, rc1_resolution
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.paper_buy import buy_cost_matches, realized_buy_cost
 from stocker_batch.paper_orders import (
@@ -69,20 +70,26 @@ def _opening(db, account, selected, approval, verified, review):
     day = account.session
     key = selected.saved["request_id"]
     legs = {row["symbol"]: row for row in selected.saved["proposal"]["legs"]}
-    quiet = db.execute(f"SELECT target_session, result FROM {execution.PREFLIGHT} WHERE plan_request_id=%s",
-                       (key,)).fetchall()
+    checks = db.execute(f"SELECT target_session, result FROM {execution.PREFLIGHT} WHERE plan_request_id=%s",
+                        (key,)).fetchall()
     unused = bool(review and review.get("unused_handover") is True)
-    if quiet or (verified and not legs and not unused):
-        _require(not legs and quiet == [(day, dict(status="no_trade", target_session=str(day), plan_request_id=key,
-                                                  plan_approval_id=approval, paper_account_id=str(account.account)))])
+    posted = rc1_posted.active(selected)
+    if not posted and (checks or verified and not legs and not unused):
+        _require(not legs and checks == [(day, dict(status="no_trade", target_session=str(day), plan_request_id=key,
+                                                   plan_approval_id=approval, paper_account_id=str(account.account)))])
     intents = {oid: row for oid, *row in db.execute(f"""
         SELECT client_order_id, security_id, kind, shares, notional, result
         FROM {execution.INTENTS} WHERE plan_request_id=%s
     """, (key,))}
     _require(distinct_orders(row[-1] for row in intents.values()))
-    legs = rc1_funding.funded_legs(selected, legs, {row[0]: row[-1] for row in intents.values()})
+    legs = rc1_funding.applied(db, selected, approval, legs, {row[0]: row[-1] for row in intents.values()},
+                               opening=bool(posted and verified and review is None))
+    # Validate the complete signed roster, including purchases skipped by funding.
+    for symbol, leg in legs.items():
+        _require(str(account.assets[symbol]) == leg["asset_id"]
+                 and decimal_text(account.balances.get(symbol, Decimal(0))) == leg["starting_shares"])
     claims = dict(db.execute(f"SELECT client_order_id, owner FROM {coord.CLAIMS} WHERE approval_id=%s", (approval,)))
-    sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
+    sequence = rc1_posted.sequence(selected, legs)
     excluded = {}
     last = None
     count = len(intents)
@@ -92,8 +99,6 @@ def _opening(db, account, selected, approval, verified, review):
         side = "sell" if sell else "buy"
         order_key = planned_order_key(account.account, day, f"{side}:{symbol}" if len(legs) > 1 else None)
         oid = exit_order_id(order_key)
-        _require(str(account.assets[symbol]) == leg["asset_id"]
-                 and decimal_text(account.balances.get(symbol, Decimal(0))) == leg["starting_shares"])
         if index >= count:
             excluded[oid] = symbol
             continue
@@ -121,9 +126,9 @@ def _opening(db, account, selected, approval, verified, review):
             last = result
     _require(not intents and not claims)
     if review is not None:
-        _require(verified and (not legs or count or unused) and review["unattempted"] == excluded)
+        _require(verified and (not legs or count or unused or posted and checks) and review["unattempted"] == excluded)
         if unused:
-            _require(account.migration and not count and not quiet and review["unsent"] is None
+            _require(account.migration and not count and not checks and review["unsent"] is None
                      and "terminal" not in review)
             rc1_resolution.closing(db, selected, approval)
         if "terminal" in review:
