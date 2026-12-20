@@ -20,7 +20,7 @@ when increasing or reducing it and when checking remaining shares.
 The directory check alone cannot vouch for a separate position response.
 Keep the stricter of the local and broker-derived monotonic deadlines
 through the last authorization read. Recheck immediately before handing
-each order to the client. For guarded RC1 buys and sales keep the owner
+each order to the client. For supervised and guarded RC1 buys and sales keep the owner
 returned by the current local claim only for this submission. If the
 final check refuses handover permission, automatic permission or the
 market deadline before calling the client, record the actual refusal as
