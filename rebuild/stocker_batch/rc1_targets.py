@@ -202,7 +202,7 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
     if account.recover_from:
         from . import rc1_catchup
         orders, symbols, missing, evidence = rc1_catchup.propose(db, day, plan, account, identities)
-        legs = _legs(orders, symbols, account)
+        legs = evidence.pop("legs") if "legs" in evidence else _legs(orders, symbols, account)
     elif account.reduce_only:
         from . import rc1_catchup, rc1_reductions
         evidence["basis"] = rc1_catchup.prior_for_sales(db, day, plan, account)
@@ -219,6 +219,17 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
                       if not h.get("exit_reason") and Decimal(plan["target_core_exposure"])}
         rc1_admission.admit(proposal, instruments, missing, continuing)
         legs = proposal["legs"]
-    if any("shares" in leg for leg in legs) and any("notional" in leg for leg in legs):
+    if "ownership" in proposal:
+        admitted = {leg["symbol"] for leg in legs if "notional" in leg}
+        proposal["entry_slots"] = {s: slot for s, slot in proposal["entry_slots"].items() if s in admitted}
+        if not admitted:
+            proposal.pop("funding", None)
+        omitted = proposal.get("issuer_admission", {}).get("omitted", {})
+        if "fractional_residuals" in proposal:
+            for name in omitted:
+                proposal["fractional_residuals"].pop(name, None)
+            if not proposal["fractional_residuals"]:
+                del proposal["fractional_residuals"]
+    elif any("shares" in leg for leg in legs) and any("notional" in leg for leg in legs):
         proposal["funding"] = rc1_funding.POLICY
     return proposal, row[2]
