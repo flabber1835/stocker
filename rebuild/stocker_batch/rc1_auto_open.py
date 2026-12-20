@@ -79,6 +79,22 @@ def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
     return current
 
 
+def continuation(db, client, planning, mandate, day, close, build):
+    """Read the previous opening and build a fresh preview under the caller's account lock."""
+    options = {}
+    prior = _previous(db, client, planning, mandate, day, close, carry_out=options)
+    if prior is False:
+        return None
+    account, digest = build(planning, close, client, shadow_account=mandate.shadow, **options)
+    if account.reduce_only or account.recover_from is not None or account.migration is not None:
+        raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
+    if (account.account != mandate.paper or account.session != day or account.assets.get("BIL") != mandate.bill
+            or account.cash != prior.cash or {s: (account.assets[s], q) for s, q in account.balances.items()}
+            != {p.symbol: (p.asset_id, p.shares) for p in prior.positions}):
+        raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
+    return account, digest
+
+
 def opening(db, client, planning, mandate, authorize, build):
     """Recheck private authority on the locked connection, before approval and at dispatch."""
     with limited(client):
@@ -95,17 +111,10 @@ def _opening(db, client, planning, mandate, authorize, build):
             raise PaperReadBlocked("RC1_AUTOMATION_HELD")
 
     guard()
-    options = {}
-    prior = _previous(db, client, planning, mandate, day, close, carry_out=options)
-    if prior is False:
+    preview = continuation(db, client, planning, mandate, day, close, build)
+    if preview is None:
         return dict(status="existing")
-    account, digest = build(planning, close, client, shadow_account=mandate.shadow, **options)
-    if account.reduce_only or account.recover_from is not None or account.migration is not None:
-        raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
-    if (account.account != mandate.paper or account.session != day or account.assets.get("BIL") != mandate.bill
-            or account.cash != prior.cash or {s: (account.assets[s], q) for s, q in account.balances.items()}
-            != {p.symbol: (p.asset_id, p.shares) for p in prior.positions}):
-        raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
+    account, digest = preview
     guard()
     approved = rc1_approval.approve(db, client, planning, close, account, digest, before_save=guard)
     if approved["status"] != "approved":
