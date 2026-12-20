@@ -8,7 +8,8 @@ test("enrollment is disabled by default and only the configured owner origin can
   const rows = new Set()
   const push = {key:"fixture",journal:{
     subscribe:device => rows.add(device.endpoint),
-    unsubscribe:endpoint => rows.delete(endpoint), has:endpoint => rows.has(endpoint)
+    unsubscribe:endpoint => rows.delete(endpoint), has:endpoint => rows.has(endpoint),
+    unconfirmed:endpoint => rows.has(endpoint)
   }}
   const key = n => Buffer.alloc(n,4).toString("base64url")
   const body = JSON.stringify({endpoint:"https://web.push.apple.com/fixture",
@@ -16,13 +17,16 @@ test("enrollment is disabled by default and only the configured owner origin can
   const run = (action,owner,enabled=true) => {
     const req = {url:"/alerts/"+action,method:"POST",headers:{origin:owner,"content-type":"application/json"},
                  async *[Symbol.asyncIterator]() { yield Buffer.from(body) }}
-    return enrollment(req,(code,data)=>code===200 ? JSON.parse(data).subscribed : code,origin,enabled && push)
+    return enrollment(req,(code,data)=>code===200 ? JSON.parse(data) : code,origin,enabled && push)
   }
   assert.equal(await run("subscribe",origin,false),404)
   assert.equal(await run("subscribe",undefined),403)
-  assert.equal(await run("status",origin),false)
-  assert.equal(await run("subscribe",origin),true)
-  assert.equal(await run("unsubscribe",origin),false)
+  const off = {subscribed:false,deliveryUnconfirmed:false}
+  const warning = {subscribed:true,deliveryUnconfirmed:true}
+  assert.deepEqual(await run("status",origin),off)
+  assert.deepEqual(await run("subscribe",origin),warning)
+  assert.deepEqual(await run("status",origin),warning)
+  assert.deepEqual(await run("unsubscribe",origin),off)
 })
 
 test("a slow provider cannot hide a health transition or start a duplicate delivery", async () => {

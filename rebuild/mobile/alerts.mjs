@@ -7,7 +7,7 @@ function applicationKey(key) {
 }
 
 export async function alerts({panel,on,off,status},worker,notifications,request) {
-  let registration, subscription, key, busy = false, enabled = false
+  let registration, subscription, key, busy = false, enabled = false, checking = false, generation = 0
 
   function show(message) {
     panel.hidden = !key && !subscription && !message
@@ -29,9 +29,27 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
       if (!response.ok) throw Error()
       const result = await response.json()
       if (!action) return applicationKey(result.key)
-      if (typeof result.subscribed !== "boolean") throw Error()
-      return result.subscribed
+      if (typeof result.subscribed !== "boolean" || typeof result.deliveryUnconfirmed !== "boolean") throw Error()
+      return result
     } finally { clearTimeout(timeout) }
+  }
+
+  function registered(result) {
+    enabled = result.subscribed
+    if (!enabled) return ""
+    return result.deliveryUnconfirmed ? "Registered · Delivery unconfirmed" : "Alerts on"
+  }
+
+  async function refresh() {
+    if (busy || checking || !subscription || !key) return
+    const before = generation
+    checking = true
+    try {
+      const result = await api("status",subscription.toJSON())
+      if (before === generation) show(registered(result))
+    } catch {
+      if (before === generation) show("Alert status unavailable.")
+    } finally { checking = false }
   }
 
   async function enable() {
@@ -43,8 +61,7 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
       registration = await worker.ready
     }
     subscription ??= await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key})
-    enabled = await api("subscribe",subscription.toJSON())
-    return enabled ? "Alerts on" : "Could not enable alerts."
+    return registered(await api("subscribe",subscription.toJSON())) || "Could not enable alerts."
   }
 
   async function disable() {
@@ -53,12 +70,13 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
     if (!await subscription.unsubscribe() && await registration.pushManager.getSubscription()) throw Error()
     subscription = null
     enabled = false
-    try { if (!await api("unsubscribe",body)) return "Alerts off" } catch {}
+    try { if (!(await api("unsubscribe",body)).subscribed) return "Alerts off" } catch {}
     return "Off on this device. Server removal unconfirmed."
   }
 
   async function change(action) {
     if (busy) return
+    generation++
     busy = true
     show("Updating…")
     let message
@@ -77,13 +95,18 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
     registration = await worker.getRegistration("/")
     subscription = await registration?.pushManager.getSubscription()
     key = await api()
-    if (subscription) enabled = await api("status",subscription.toJSON())
-    show(enabled ? "Alerts on" : "")
+    if (subscription) await refresh()
+    else show("")
   } catch { show(subscription ? "Alert status unavailable." : "") }
+  return refresh
 }
 
 if (typeof document !== "undefined" && navigator.serviceWorker && window.PushManager && window.Notification) {
   const el = id => document.getElementById(id)
   alerts({panel:el("alerts"),on:el("alerts-on"),off:el("alerts-off"),status:el("alerts-status")},
-         navigator.serviceWorker,window.Notification,window.fetch.bind(window))
+         navigator.serviceWorker,window.Notification,window.fetch.bind(window)).then(refresh => {
+    const check = () => { if (!document.hidden) refresh() }
+    document.addEventListener("visibilitychange",check)
+    setInterval(check,60000)
+  })
 }

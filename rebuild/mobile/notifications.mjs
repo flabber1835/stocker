@@ -29,7 +29,8 @@ export async function enrollment(req,reply,origin,push) {
   catch { return reply(400) }
   if (url === "/alerts/subscribe") push.journal.subscribe(device)
   if (url === "/alerts/unsubscribe") push.journal.unsubscribe(device.endpoint)
-  return json({subscribed:push.journal.has(device.endpoint)})
+  return json({subscribed:push.journal.has(device.endpoint),
+               deliveryUnconfirmed:push.journal.unconfirmed(device.endpoint)})
 }
 
 export function monitor(push,read,report) {

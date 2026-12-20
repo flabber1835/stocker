@@ -31,3 +31,17 @@ HTTP 404 or 410. A crash after acceptance but before recording success
 can repeat the latest notification. Reuse a fixed generic tag for each
 channel and persist the retry limit across restarts. Never hold the
 database transaction open during delivery.
+
+Registration and recent delivery failures are separate. Persist the last
+unconfirmed notice per device and channel when committing the final
+attempt. A crash before recording acceptance also leaves it unconfirmed.
+A provider acceptance for that notice or a newer one on the same channel
+clears the warning for that subscription. Removing the device removes
+its warnings. Keep the retry limit and suppress repeat notifications for
+an unchanged incident even after reconnecting. An upgrade cannot recover
+already discarded notices.
+
+Enrollment responses include a delivery warning flag without notification
+details. Check it at startup, on returning to the app and each visible
+minute. Show registration with a delivery warning until it clears. A
+provider acceptance cannot establish receipt on the phone.

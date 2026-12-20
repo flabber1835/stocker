@@ -114,6 +114,43 @@ test("persist retry limits and backoff after failures",async t => {
   const c = j.restart()
   c.observe(null)
   assert.equal((await c.deliver(reject)).failed,0)
+  assert.equal(c.has(first.endpoint),true)
+  assert.equal(c.unconfirmed(first.endpoint),true)
+  c.subscribe(first)
+  c.subscribe(second)
+  c.observe(view(0,[],{plan:null}))
+  assert.equal((await c.deliver(async sub => sub.endpoint === second.endpoint ? 201 : 503)).sent,1)
+  assert.equal(c.unconfirmed(second.endpoint),false)
+  c.observe(view(1,["fresh"],{plan:null}))
+  assert.equal((await c.deliver(async () => 201)).sent,2)
+  assert.equal(c.unconfirmed(first.endpoint),true)
+  c.observe(view(2))
+  assert.equal(c.unconfirmed(first.endpoint),true)
+  assert.equal((await c.deliver(async () => 201)).sent,2)
+  assert.equal(c.unconfirmed(first.endpoint),false)
+})
+
+test("an interrupted final claim survives restart until acceptance or opt out",async t => {
+  let now = Date.now()
+  t.mock.method(Date,"now",() => now)
+  const j = journal(t)
+  const a = j.alerts
+  a.subscribe(first)
+  a.observe(null)
+  for (const delay of [60000,300000]) {
+    await a.deliver(async () => 503)
+    now += delay
+  }
+  assert.equal(a.unconfirmed(first.endpoint),false)
+  const {promise,resolve} = Promise.withResolvers()
+  const interrupted = a.deliver(() => promise)
+  const b = j.restart()
+  resolve(201)
+  await assert.rejects(interrupted)
+  assert.equal(b.unconfirmed(first.endpoint),true)
+  b.unsubscribe(first.endpoint)
+  b.subscribe(first)
+  assert.equal(b.unconfirmed(first.endpoint),false)
 })
 
 test("a lost acknowledgment cannot trigger an immediate resend on restart",async t => {
