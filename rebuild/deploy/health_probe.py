@@ -23,7 +23,17 @@ from stocker_batch import rc1_daily
 from stocker_batch.alpaca_data import MARKET_ZONE
 
 
-NAMES = ("manager", "database", "timers", "services", "close", "backup", "opening")
+NAMES = ("manager", "database", "timers", "services", "close", "backup", "opening", "issuers")
+
+
+def _issuers(state):
+    try:
+        (state / shadow_host.ISSUER_WARNING).lstat()
+    except FileNotFoundError:
+        return True, "No maintenance warning"
+    except OSError:
+        return False, "Issuer status unavailable"
+    return False, "Check issuer data"
 
 
 def _latest(shadow):
@@ -90,6 +100,7 @@ def report(state, revision, opening, now):
             pass
     try:
         shadow = shadow_host.local_settings(RELEASE, state, revision)
+        results["issuers"] = _issuers(state)
         calendar, due = rc1_daily.completed_session(local)
         results["backup"] = _backup(state, revision, shadow["STOCKER_RC1_SHADOW_ACCOUNT"], local, calendar, due)
         results["close"] = _close(shadow, local, calendar, due)

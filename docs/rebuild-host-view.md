@@ -28,7 +28,7 @@ and any account property, even a null one. A plan contains its close,
 opening, target and exactly 20 ordered slots. Keep each slot number,
 symbol, shares, exit flag, planned entry and remaining cooldown sessions
 as published. Never reconstruct them from balances or executed orders.
-Append the seven expected Linux checks in order and one storage
+Append the eight expected Linux checks in order and one storage
 check. Missing or malformed health results yield a failed check.
 Preserve the original observation time. Never pass through errors or
 command output. If Ubuntu or the snapshot is unavailable, publish a

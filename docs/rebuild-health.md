@@ -14,7 +14,7 @@ enables anything. It cannot grant trading authority.
 ```
 
 Require one JSON array on stdout. Every entry has a fixed `name`, a boolean
-`ok` and a short `detail`. Require all seven names in the order below.
+`ok` and a short `detail`. Require all eight names in the order below.
 Zero exit means a report was produced. A false check, a missing or invalid
 report, a timeout or a nonzero exit needs attention. Give the outer caller
 30 seconds. Linux caps the probe at 15 seconds with shorter command and
@@ -30,6 +30,11 @@ contents or account identifiers leave the probe.
 | close | The shadow journal for this installation has the required exchange close by 17:10 New York. |
 | backup | The independent scheduled backup completion marker matches the due date, release, account and retained receipt by 19:25 New York. |
 | opening | Opening is disabled unless the operator explicitly requests the checks for active operation. |
+| issuers | The private state is readable and has no outstanding issuer maintenance warning. |
+
+Inspect only the presence of the same issuer warning used by the local
+dashboard. Failed inspection also needs attention. A clear warning
+does not certify any individual issuer or authorize an admission.
 
 Repair and backup-check each translate an explicit no-work result into
 a [systemd condition skip](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#%24SERVICE_RESULT).
@@ -58,7 +63,10 @@ scheduled backup has written its first completion marker.
 Only after separate authorization and activation, append `--opening` to
 expect the opening and opening-watch timers and services. Check their
 existing pinned policy and the latest due local opening. The separate
-opening watcher checks the full policy window. Treat a missing opening
+opening watcher checks the full policy window. In the same read-only
+snapshot require no outstanding dispute through each due day and a
+verification timestamp between that session's open and the probe time.
+Treat a missing opening
 or a required supervised restart as an alert. In ordinary disabled mode
 check for unintended opening activation without reading the PAPER journal
 or policy. Neither mode reads provider credentials or contacts a broker.
