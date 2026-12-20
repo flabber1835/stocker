@@ -36,6 +36,10 @@ export function openAlerts(absolutePath) {
         id INTEGER PRIMARY KEY AUTOINCREMENT, device INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
         topic TEXT NOT NULL, kind TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
         due INTEGER NOT NULL DEFAULT 0, UNIQUE(device,topic));
+      CREATE TABLE IF NOT EXISTS unconfirmed (
+        device INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, topic TEXT NOT NULL,
+        notice INTEGER NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(device,topic));
+      INSERT OR IGNORE INTO unconfirmed SELECT device,topic,id,kind FROM pending WHERE tries>=${delays.length};
       CREATE TABLE IF NOT EXISTS fills (id TEXT PRIMARY KEY, day TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cursor (
         id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, lost INTEGER NOT NULL, retired TEXT NOT NULL);
@@ -47,6 +51,9 @@ export function openAlerts(absolutePath) {
 
   function has(endpoint) {
     return !!sql("SELECT 1 FROM devices WHERE endpoint=?").get(endpoint)
+  }
+  function unconfirmed(endpoint) {
+    return !!sql("SELECT 1 FROM unconfirmed u JOIN devices d ON d.id=u.device WHERE d.endpoint=?").get(endpoint)
   }
   function subscribe(subscription) {
     const data = JSON.stringify(subscription)
@@ -108,7 +115,13 @@ export function openAlerts(absolutePath) {
       // A second worker or a replaced notification may have taken this job.
       const claim = sql(`UPDATE pending SET tries=tries+1,due=? WHERE id=? AND tries=?
                          AND EXISTS(SELECT 1 FROM devices WHERE id=? AND subscription=?)`)
-      if (!claim.run(Date.now()+delays[tries],id,tries,device,subscription).changes) continue
+      const final = tries+1 === delays.length
+      const claimed = write(() => {
+        if (!claim.run(Date.now()+delays[tries],id,tries,device,subscription).changes) return false
+        if (final) sql("INSERT OR REPLACE INTO unconfirmed VALUES(?,?,?,?)").run(device,topic,id,kind)
+        return true
+      })
+      if (!claimed) continue
       let status
       try {
         status = await send(JSON.parse(subscription),{kind,tag:"stocker-"+topic})
@@ -120,12 +133,17 @@ export function openAlerts(absolutePath) {
         ++result.expired
       } else {
         const sent = Number.isInteger(status) && status >= 200 && status < 300
-        if (sent || tries+1 === delays.length) sql("DELETE FROM pending WHERE id=?").run(id)
+        if (sent || final) write(() => {
+          sql("DELETE FROM pending WHERE id=?").run(id)
+          if (sent) sql(`DELETE FROM unconfirmed WHERE device=? AND topic=? AND notice<=?
+                         AND EXISTS(SELECT 1 FROM devices WHERE id=? AND subscription=?)`)
+            .run(device,topic,id,device,subscription)
+        })
         if (sent) ++result.sent
         else ++result.failed
       }
     }
     return result
   }
-  return {subscribe,unsubscribe,has,observe,deliver,close:() => db.close()}
+  return {subscribe,unsubscribe,has,unconfirmed,observe,deliver,close:() => db.close()}
 }

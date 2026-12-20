@@ -8,7 +8,7 @@ const key = Buffer.from([4,...Array(64).fill(250)]).toString("base64url")
 const device = {endpoint:"private device",keys:{auth:"fixture"}}
 const html = readFileSync(new URL("index.html",import.meta.url),"utf8")
 
-async function fixture({existing=false,permission="granted",server=true,offline=false}={}) {
+async function fixture({existing=false,permission="granted",server=true,offline=false,warning=()=>false}={}) {
   const events = [], requests = []
   const ui = {panel:{},on:{},off:{},status:{}}
   const subscription = {toJSON:() => device,unsubscribe:async () => { events.push("local off"); return true }}
@@ -36,7 +36,7 @@ async function fixture({existing=false,permission="granted",server=true,offline=
   const request = async (url,options) => {
     requests.push(url)
     assert.equal(options.cache,"no-store")
-    if (offline) throw Error(device.endpoint)
+    if (typeof offline === "function" ? offline() : offline) throw Error(device.endpoint)
     if (url === "/alerts.json") return {ok:server,json:async () => ({key})}
     assert.equal(options.method,"POST")
     // WebKit can send a null Origin when a POST inherits no-referrer.
@@ -47,10 +47,10 @@ async function fixture({existing=false,permission="granted",server=true,offline=
     assert.equal(options.headers["Content-Type"],"application/json")
     assert.deepEqual(JSON.parse(options.body),device)
     events.push(url)
-    return {ok:server,json:async () => ({subscribed:!url.endsWith("/unsubscribe")})}
+    return {ok:server,json:async () => ({subscribed:!url.endsWith("/unsubscribe"),deliveryUnconfirmed:warning()})}
   }
-  await alerts(ui,worker,notifications,request)
-  return {ui,events,requests}
+  const refresh = await alerts(ui,worker,notifications,request)
+  return {ui,events,requests,refresh}
 }
 
 test("single enrollment after explicit consent, even on a double tap",async () => {
@@ -72,6 +72,32 @@ test("existing subscription checks status silently once and never re-subscribes"
   assert.deepEqual(requests,["/alerts.json","/alerts/status"])
   assert.deepEqual(events,["/alerts/status"])
   assert.ok(ui.on.hidden && !ui.off.hidden)
+})
+
+test("an enrolled phone starting offline recovers its delivery warning without a restart",async () => {
+  let disconnected = true
+  const {ui,requests,events,refresh} = await fixture({existing:true,offline:()=>disconnected,warning:()=>true})
+  assert.match(ui.status.textContent,/status unavailable/i)
+  disconnected = false
+  await Promise.all([refresh(),refresh()])
+  assert.deepEqual(requests,["/alerts.json","/alerts.json","/alerts/status"])
+  assert.deepEqual(events,["/alerts/status"])
+  assert.match(ui.status.textContent,/delivery unconfirmed/i)
+  assert.ok(ui.on.hidden && !ui.off.hidden)
+})
+
+test("registration stays enabled while delivery is unconfirmed and updates without a new prompt",async () => {
+  let warning = true
+  const {ui,events,refresh} = await fixture({existing:true,warning:()=>warning})
+  assert.match(ui.status.textContent,/delivery unconfirmed/i)
+  assert.ok(ui.on.hidden && !ui.off.hidden)
+  warning = false
+  await refresh()
+  assert.equal(ui.status.textContent,"Alerts on")
+  assert.deepEqual(events,["/alerts/status","/alerts/status"])
+  warning = true
+  await Promise.all([refresh(),ui.off.onclick()])
+  assert.equal(ui.status.textContent,"Alerts off")
 })
 
 test("denial and disabled enrollment cannot start a subscription",async () => {
