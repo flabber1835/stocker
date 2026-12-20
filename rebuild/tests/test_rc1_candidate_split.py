@@ -28,14 +28,14 @@ def split_case(old=1, new=2, *, adjusted=False):
     if kind == "reverse_splits":
         row.update(new_symbol=SYMBOL, old_cusip="123456789", new_cusip="123456789")
     quote = today.equities[SYMBOL]
-    raw = D(400) * old / new
-    signal = D(400) if adjusted else raw
+    raw = round(D(400) * old / new, 4)
+    signal = raw * new / old if adjusted else raw
     bar = quote.bars[-1].model_copy(update=dict(raw_close=raw, signal_close=float(signal)))
     today.equities[SYMBOL] = quote.model_copy(update=dict(raw_open=raw, signal_open=signal, bars=(bar,)))
     return prior, current, today, {kind: [row]}
 
 
-@pytest.mark.parametrize("old,new", [(1, 2), (10, 1)])
+@pytest.mark.parametrize("old,new", [(1, 2), (10, 1), (D("0.1"), D("0.3")), (D("0.7"), D("0.07"))])
 @pytest.mark.parametrize("adjusted", [False, True])
 def test_daily_candidate_matches_historical_ranking_and_returns_on_both_closes(old, new, adjusted):
     prior, current, today, actions = split_case(old, new, adjusted=adjusted)
@@ -151,10 +151,19 @@ def test_optional_split_does_not_bridge_disputed_evidence_or_cover_an_open_order
     assert all(daily.series[UUID(int=1)].bars)
 
 
+def test_leader_uses_the_same_decimal_rate_as_the_price_history():
+    prior, current, today, actions = split_case(D("0.1"), D("0.3"))
+    leader = {SID: prior.series[KEY].bars[-1].signal_close}
+    panel = rc1_panel.assemble(current, today, actions, previous=prior, leaders=leader)
+    assert panel.series[KEY].signal_scale == 3 and all(panel.series[KEY].bars)
+
+
 @pytest.mark.parametrize("role", ["ordinary", "leader", "historical"])
-def test_price_adjustment_does_not_prove_a_changed_split_identity(role):
+@pytest.mark.parametrize("field", ["new_cusip", "source_cusip", "acquirer_cusip"])
+def test_price_adjustment_does_not_prove_a_changed_split_identity(role, field):
     prior, current, today, actions = split_case(10, 1, adjusted=True)
-    actions["reverse_splits"][0]["new_cusip"] = "111111111"
+    original = actions["reverse_splits"][0].copy()
+    actions["reverse_splits"][0][field] = "111111111"
     if role == "leader":
         leader = {SID: prior.series[KEY].bars[-1].signal_close}
         with pytest.raises(PlanningRefused):
@@ -172,12 +181,12 @@ def test_price_adjustment_does_not_prove_a_changed_split_identity(role):
         panel = rc1_formation.Panel(days, {}, {SID: stock}, rc1_history.action_index(actions), {})
         # The provider-adjusted close and ratio agree. Only the identifier conflicts.
         assert not any(panel.histories(len(days) - 1)[SID].bars)
-        actions["reverse_splits"][0]["new_cusip"] = "123456789"
+        actions["reverse_splits"][0] = original
         clean = replace(panel, boundaries=rc1_history.action_index(actions))
         assert all(clean.histories(len(days) - 1)[SID].bars)
 
 
-@pytest.mark.parametrize("fault", ["unreviewed", "provider", "previous", "current", "alias", "date"])
+@pytest.mark.parametrize("fault", ["unreviewed", "provider", "previous", "current", "alias", "extra_code", "date"])
 def test_separate_capture_must_match_the_reviewed_identifier_change(fault):
     prior, current, today, actions = split_case(10, 1, adjusted=True)
     row = actions["reverse_splits"][0]
@@ -201,6 +210,8 @@ def test_separate_capture_must_match_the_reviewed_identifier_change(fault):
         row["id"] = str(UUID(int=992))
     elif fault == "alias":
         row["source_symbol"] = SYMBOL
+    elif fault == "extra_code":
+        row["source_cusip"] = "222222222"
     elif fault == "date":
         row["effective_date"] = str(prior.catalog.session)
     else:

@@ -259,14 +259,10 @@ def _split_ratio(actions, asset, day, *, candidate=False):
         return None
     if len(rows) != 1 or rows[0].get("ex_date") != str(day) or rows[0].get("effective_date") not in (None, str(day)):
         raise _invalid()
-    row = rows[0]
-    try:
-        old, new = Decimal(str(row["old_rate"])), Decimal(str(row["new_rate"]))
-        if not old.is_finite() or not new.is_finite() or min(old, new) <= 0:
-            raise _invalid()
-        return new / old
-    except (ArithmeticError, KeyError):
-        raise _invalid() from None
+    ratio = rc1_history.split_ratio(rows[0])
+    if ratio is None:
+        raise _invalid()
+    return ratio
 
 
 def assemble(catalog: figi_cache.Catalog, prices: rc1_prices.Prices, actions: dict, *, opening=None,
