@@ -135,7 +135,7 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                         *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
                         expected_cash: Decimal | None = None, required_cash: Decimal | None = None,
                         prior_equity: Decimal | None = None, proposal: dict | None = None,
-                        new_position: bool = False) -> dict:
+                        new_position: bool = False, fractional: bool = False) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
     blocked = {**intent, "status": "blocked"}
@@ -169,8 +169,13 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
-        account = (order_account(client, prior_equity) if "asset_id" in intent
-                   else client.account(TradingAccount))
+        if fractional:
+            from . import rc1_fractional_power
+
+            account = rc1_fractional_power.for_buy(client, prior_equity, expected_cash, notional, cash_limit)
+        else:
+            account = (order_account(client, prior_equity) if "asset_id" in intent
+                       else client.account(TradingAccount))
         if expected_cash is not None and account.cash != expected_cash:
             return {**blocked, "reason": "RC1_ACCOUNT_DISCREPANCY"}
         previous = existing_order(client, order_id)

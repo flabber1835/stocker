@@ -61,17 +61,18 @@ class OpeningAccount(TradingAccount):
     last_equity: Positive
 
 
-def opening_account(client: PaperClient) -> OpeningAccount:
+def opening_account(client: PaperClient, *, model: type[OpeningAccount] = OpeningAccount) -> OpeningAccount:
     try:
-        bound = client.account(OpeningAccount)
+        bound = client.account(model)
     except ValueError:
         raise PaperReadBlocked("RC1_BROKER_EVIDENCE_INVALID") from None
     require_trading_enabled(bound)
     return bound
 
 
-def order_account(client: PaperClient, prior_equity: Decimal | None) -> OpeningAccount:
-    bound = opening_account(client)
+def order_account(client: PaperClient, prior_equity: Decimal | None, *,
+                  model: type[OpeningAccount] = OpeningAccount) -> OpeningAccount:
+    bound = opening_account(client, model=model)
     if bound.last_equity != prior_equity:
         raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
     return bound
