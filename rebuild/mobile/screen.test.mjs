@@ -118,4 +118,16 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   assert.ok(node("display").hidden)
   await listeners[0]()
   assert.ok(node("display").hidden)
+  const year = new Date(stamp).getUTCFullYear()+1
+  Object.assign(view.plan,{close:year+"-01-07",opening:year+"-01-08"})
+  view.observed = year+"-01-08T14:42:00Z"
+  time = Date.parse(view.observed)
+  view.fills = null
+  view.health = [{name:"Alpaca fills",ok:true,detail:"Opening in progress",activeUntil:year+"-01-08T14:45:00Z"}]
+  await listeners[0]()
+  assert.equal(node("status").textContent,"Opening in progress")
+  assert.equal(node("fills").children[0].textContent,"Opening in progress")
+  time += 180000
+  listeners[1]()
+  assert.ok(node("display").hidden)
 })

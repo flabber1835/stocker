@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from hashlib import sha256
 from uuid import UUID
 
 from . import disputes, paper_coordination as coord, paper_morning, paper_orders
@@ -79,6 +80,10 @@ def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
     return current
 
 
+def worker_label(digest):
+    return "rc1-opening/" + sha256(digest.encode("ascii")).hexdigest()[:32]
+
+
 def opening(db, client, planning, mandate, authorize, build):
     """Recheck private authority on the locked connection, before approval and at dispatch."""
     with limited(client):
@@ -107,8 +112,19 @@ def _opening(db, client, planning, mandate, authorize, build):
             != {p.symbol: (p.asset_id, p.shares) for p in prior.positions}):
         raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
     guard()
-    approved = rc1_approval.approve(db, client, planning, close, account, digest, before_save=guard)
-    if approved["status"] != "approved":
-        return approved
-    guard()
-    return rc1_supervised.run(db, paper_orders.GuardedClient(client, guard), "open", day, digest, planning)
+    previous = db.info.parameter_status("application_name")
+
+    def before_save():
+        guard()
+        # Visible with the new approval. The monitor also requires our account lock.
+        db.execute("SELECT set_config('application_name',%s,false)", (worker_label(digest),))
+
+    try:
+        approved = rc1_approval.approve(db, client, planning, close, account, digest, before_save=before_save)
+        if approved["status"] != "approved":
+            return approved
+        guard()
+        return rc1_supervised.run(db, paper_orders.GuardedClient(client, guard), "open", day, digest, planning)
+    finally:
+        if not db.closed and db.info.parameter_status("application_name") != previous:
+            db.execute("SELECT set_config('application_name',%s,false)", (previous,))

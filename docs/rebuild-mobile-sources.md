@@ -33,3 +33,17 @@ after close and require it from 17:10. Accept today's verified opening
 only after the exchange opens and require it when the opening window
 ends. On non-session days use the preceding session. An expired observation
 is a failed display check, never a reason to alter trading.
+
+During the automated opening the approval commits before final
+verification. Keep fills unavailable. Report "Opening in progress" only
+from minute one through the exclusive opening deadline when the current
+approval, its ordered receipts and every other checked opening pass the
+usual checks except for that one final verification. An unknown or
+otherwise unresolved order is still an incident, even during submission.
+
+The automated worker labels its own PostgreSQL session in the approval
+transaction with an opaque digest of the reviewed preview. Restore the
+prior label on exit. The read-only monitor requires that exact label on
+another backend of the same role and database holding the exclusive
+account lock. Neither an approval, a running timer nor the lock alone
+proves progress. This evidence grants no trading authority.

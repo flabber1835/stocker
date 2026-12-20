@@ -1,6 +1,7 @@
 // Server-side delivery state only. The caller validates subscriptions and current views.
 import {isAbsolute} from "node:path"
 import {DatabaseSync} from "node:sqlite"
+import {openingUntil} from "./view.mjs"
 
 const devices = 32
 const capacity = 2048
@@ -88,6 +89,11 @@ export function openAlerts(absolutePath) {
       const state = sql("SELECT * FROM cursor WHERE id=1").get()
       const stamp = view ? Date.parse(view.observed) : state.stamp
       if (view && (stamp < state.stamp || (stamp === state.stamp && state.lost))) return
+      if (view && openingUntil(view) && view.health.every(c => c.ok)) {
+        // Neither a resolved incident nor a new fill baseline until final verification.
+        sql("UPDATE cursor SET stamp=?,lost=0 WHERE id=1").run(stamp)
+        return
+      }
       const problem = Number(!view?.plan || !view.fills || view.health.some(c => !c.ok))
       const enqueue = sql("INSERT OR REPLACE INTO pending(device,topic,kind) VALUES(?,?,?)")
       const fresh = view?.fills && remember(view.fills,state.retired)

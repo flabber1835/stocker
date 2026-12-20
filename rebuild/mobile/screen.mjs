@@ -1,4 +1,4 @@
-import {current, validView} from "./view.mjs"
+import {current, openingUntil, validView} from "./view.mjs"
 const el = id => document.getElementById(id)
 const text = (tag, value) => {
   const node = document.createElement(tag)
@@ -68,8 +68,9 @@ function display({plan, health, fills}) {
     const s = plan.slots[i]
     row.className = s.exit ? "exit" : s.entry ? "entry" : s.symbol ? "" : "cash"
   })
+  const unavailable = activeUntil ? "Opening in progress" : "Journal unavailable"
   table("fills", ["Date","Ticker","Action","Shares"], fills?.map(
-    f => [f.day,f.symbol,f.side,f.shares]) ?? [], fills ? "No recent fills" : "Journal unavailable")
+    f => [f.day,f.symbol,f.side,f.shares]) ?? [], fills ? "No recent fills" : unavailable)
   el("health").replaceChildren(...health.map(check => {
     const row = text("div","")
     row.className = "stat"
@@ -81,11 +82,13 @@ function display({plan, health, fills}) {
   const issues = health.filter(c => !c.ok)
   el("status").textContent = issues.length ?
     issues[0].name+" · "+issues[0].detail+(issues.length>1 ? " (+"+(issues.length-1)+")" : "") :
-    !plan ? "Plan unavailable" : !fills ? "Journal unavailable" : ""
+    !plan ? "Plan unavailable" : !fills ? unavailable : ""
   el("display").hidden = false
 }
 
 let observed = NaN
+let activeUntil = 0
+const fresh = () => current(observed) && (!activeUntil || Date.now() < activeUntil)
 let pending = false
 function unavailable(message="No current data") {
   el("display").hidden = true
@@ -94,7 +97,7 @@ function unavailable(message="No current data") {
 }
 
 async function refresh() {
-  if (!current(observed)) unavailable()
+  if (!fresh()) unavailable()
   if (pending || document.hidden) return
   pending = true
   const controller = new AbortController()
@@ -103,10 +106,12 @@ async function refresh() {
     const response = await fetch("/view.json",{cache:"no-store",signal:controller.signal})
     if (!response.ok) throw Error()
     const view = await response.json()
-    if (!validView(view)) throw Error()
+    const now = Date.now()
+    if (!validView(view,now)) throw Error()
     const stamp = Date.parse(view.observed)
     if (stamp < observed) return unavailable("Older report received. Waiting for current data.")
     observed = stamp
+    activeUntil = openingUntil(view,now)
     display(view)
     el("clock").textContent = "As of "+new Date(observed).toLocaleString("en-US",
       {month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})
@@ -117,5 +122,5 @@ async function refresh() {
 document.addEventListener("visibilitychange",refresh)
 window.addEventListener("pageshow",refresh)
 setInterval(refresh,60000)
-setInterval(() => { if (!current(observed)) unavailable() },1000)
+setInterval(() => { if (!fresh()) unavailable() },1000)
 refresh()

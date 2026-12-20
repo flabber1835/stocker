@@ -62,6 +62,10 @@ def _snapshot(paper, shadow, socket, *, clock):
     def read(name, success, source, *args):
         try:
             value = source(*args)
+        except sources.OpeningInProgress as progress:
+            health.append(dict(name=name, ok=True, detail="Opening in progress",
+                               activeUntil=progress.args[0].isoformat()))
+            return None
         except sources.Stale:
             detail = "Stale"
         except Exception:

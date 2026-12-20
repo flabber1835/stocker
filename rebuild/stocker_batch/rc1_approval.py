@@ -101,7 +101,8 @@ def require_plan_pairs(db, account_id):
         raise PaperReadBlocked("RC1_PLAN_CONFLICT" if mismatch[0] else "RC1_APPROVAL_MISMATCH")
 
 
-def _journal(db, account_id):
+def journal_state(db, account_id):
+    """Check the journal and report outstanding verifications to read-only observers."""
     if not disputes.paper_database(db):
         raise PaperReadBlocked("PAPER_JOURNAL_NOT_INITIALIZED")
     bound = db.execute(f"SELECT account_id FROM {execution.PAPER_ACCOUNT}").fetchone()
@@ -124,13 +125,19 @@ def _journal(db, account_id):
     if bound and not coord.dedicated(db):
         raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
     require_plan_pairs(db, account_id)
-    if pending(db):
-        raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
+    outstanding = pending(db)
     from . import rc1_resolution
     for day, key in db.execute(f"""
         SELECT target_session, approval_id FROM {coord.APPROVALS} WHERE rc1_review ? 'terminal'
     """):
         rc1_resolution.closing(db, load(db, account_id, day, key), key)
+    return bound, outstanding
+
+
+def _journal(db, account_id):
+    bound, outstanding = journal_state(db, account_id)
+    if outstanding:
+        raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
     return bound
 
 
