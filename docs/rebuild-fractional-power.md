@@ -4,9 +4,13 @@
 
 For mixed fractional openings check posted cash, prior equity, the 1×
 multiplier and the $1 cash to buying power tolerance during the observed
-preview, again during approval and on the first new sale's existing
-account read. On a restart select that sale using the reconciled prefix
-and compare against the reconciled cash after completed sales.
+preview, again during approval and on the existing account read before
+each new sale. Require an exact cash match on the first sale against the
+approved cash or, on restart, the reconciled balance after completed sales.
+During an uninterrupted sale sequence the latest receipt may still be
+posting. Check eligibility and the cash to buying power tolerance before
+each subsequent sale. Reconcile posted cash exactly again before funding
+any purchase. An eligibility change stops the next sale before its intent.
 Require explicit clearance of the user suspension flag on
 RC1 opening accounts alongside the account and trading flags. Missing
 or malformed evidence blocks the opening. A sales-only reduction has

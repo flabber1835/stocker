@@ -290,7 +290,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
                               bind_account=bind_account, claims=claims, submission_deadline=submission_deadline,
                               retain=Decimal(details.get(symbol, {}).get("retain", "0")),
                               asset_id=details.get(symbol, {}).get("asset_id"), prior_equity=prior_equity,
-                              funding_cash=funding_cash if index == first_sale else None)
+                              funding_cash=funding_cash if index == first_sale else None,
+                              recheck_power=0 <= first_sale < index)
         with guard():
             outcome = execute_exit(connection, client, session, exit_plan,
                                    resume_after=resume_after if resume_symbol == symbol else None)

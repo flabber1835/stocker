@@ -41,6 +41,7 @@ class PaperExit:
     asset_id: str | None = None
     prior_equity: Decimal | None = None
     funding_cash: Decimal | None = None
+    recheck_power: bool = False
 
 
 def planned_order_key(account_id: UUID, session: date, leg: str | None = None) -> str:
@@ -142,10 +143,13 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
     if outstanding is not None:
         return {**blocked, "reason": ORDER_PENDING, "outstanding_client_order_id": outstanding}
     try:
-        if plan.funding_cash is not None:
+        if plan.funding_cash is not None or plan.recheck_power:
             from . import rc1_fractional_power
 
-            rc1_fractional_power.read(client, plan.prior_equity, plan.funding_cash)
+            if plan.funding_cash is not None:
+                rc1_fractional_power.read(client, plan.prior_equity, plan.funding_cash)
+            else:
+                rc1_fractional_power.recheck_sale(client, plan.prior_equity)
         elif plan.asset_id is not None:
             order_account(client, plan.prior_equity)
         else:

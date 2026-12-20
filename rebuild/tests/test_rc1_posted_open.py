@@ -39,15 +39,61 @@ def prepare(monkeypatch, journal, cash, first, second, *, sell=False):
     return approve(monkeypatch, journal, a, proposal, CashBroker(OPEN, a.assets, price=5, interrupt=2 if sell else None))
 
 
-def test_recheck_before_first_unfinished_sale(monkeypatch, journal):
+def two_sales(monkeypatch, journal, *, interrupt=None, mixed=True):
     a = account(account=Broker.account_id, session=str(OPEN), cash="1", balances={"A": "2", "N": "3", "BIL": "1"})
     legs = [dict(symbol=s, asset_id=str(a.assets[s]), starting_shares=q, shares=q, retain="0")
             for s, q in (("A", "2"), ("N", "3"))]
-    legs.append(dict(symbol="BIL", asset_id=str(a.assets["BIL"]), starting_shares="1", notional="20"))
     proposal = dict(account=a.model_dump(mode="json"), session=str(OPEN), exposure="0",
-                    request_id="a" * 64, plan_digest="b" * 64, legs=legs, funding=rc1_posted.POLICY,
+                    request_id="a" * 64, plan_digest="b" * 64, legs=legs,
                     ownership={"BIL": dict(security_id="BIL", asset_id=str(a.assets["BIL"]))}, entry_slots={})
-    broker, digest = approve(monkeypatch, journal, a, proposal, CashBroker(OPEN, a.assets, price=5, interrupt=1))
+    if mixed:
+        legs.append(dict(symbol="BIL", asset_id=str(a.assets["BIL"]), starting_shares="1", notional="20"))
+        proposal["funding"] = rc1_posted.POLICY
+    return approve(monkeypatch, journal, a, proposal, CashBroker(OPEN, a.assets, price=5, interrupt=interrupt))
+
+
+@pytest.mark.parametrize("drift,reason", [
+    ({}, None), ({"multiplier": "2"}, "RC1_BUYING_POWER_INVALID"),
+    ({"buying_power": "12.01"}, "RC1_BUYING_POWER_INVALID"),
+    ({"cash": "10"}, None),  # The last dollar of the $11 balance has yet to post.
+])
+def test_mixed_opening_rechecks_before_second_sale(monkeypatch, journal, drift, reason):
+    broker, digest = two_sales(monkeypatch, journal)
+    account = broker.account
+    reads = []
+
+    def observe(model=alpaca_paper.PaperAccount):
+        result = account(model)
+        if len(broker.accepted) == 1:
+            reads.append(model)
+            return model.model_validate(result.model_dump(mode="json") | drift)
+        return result
+
+    def opening():
+        return rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
+
+    with monkeypatch.context() as changed:
+        changed.setattr(broker, "account", observe)
+        result = opening()
+    assert len(reads) == 1
+    if reason:
+        assert result["status"] == "blocked" and result["reason"] == reason
+        assert set(broker.held) == {"N", "BIL"} and broker.cash == 11
+        assert journal.execute(f"SELECT security_id FROM {execution.INTENTS}").fetchall() == [("A",)]
+        result = opening()
+    assert result["status"] == "verified"
+    assert [order["symbol"] for order in broker.accepted.values()] == ["A", "N", "BIL"]
+
+
+def test_sales_only_do_not_require_purchase_eligibility(monkeypatch, journal):
+    broker, digest = two_sales(monkeypatch, journal, mixed=False)
+    broker.multiplier = "2"
+    assert rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")["status"] == "verified"
+    assert [order["symbol"] for order in broker.accepted.values()] == ["A", "N"]
+
+
+def test_recheck_before_first_unfinished_sale(monkeypatch, journal):
+    broker, digest = two_sales(monkeypatch, journal, interrupt=1)
 
     def opening():
         return rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
