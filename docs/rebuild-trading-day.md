@@ -2135,9 +2135,14 @@ listing. Only the exact reviewed acquisition can preserve the acquirer's
 own price history. A later conflicting record still stops the replay.
 Do not splice in the source's history or request a nonexistent source open.
 
-Check recurring conversion IDs against the complete capture before posting
-any cash, resuming a prepared opening or publishing the next panel. Use
-the original opening's registered provider UUID and acquisition fingerprint.
+Check recurring conversion and cash-only takeover IDs against the complete
+capture before posting any cash, resuming a prepared opening or publishing
+the next panel. Use the original opening's registered provider UUID and
+full row fingerprint. Store cash-only fingerprints separately from the
+terms to keep older openings readable. For earlier cash-only claims,
+reapply the original dated review to the captured row using the same
+parser and require the original listing, effective date, amount and
+payable date. Earlier reviews cannot prove unstored provider metadata.
 Compare the family and full row even if a date moved or neither symbol
 still appears in the portfolio. An identical repeat is harmless. A change
 holds the new decision for review and leaves the earlier opening intact.

@@ -357,8 +357,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
         else:
             items = v3_feed.reviewed(market, session, distributions, reviews,
                                      renames=renames, split_changes=split_changes)
-        if isinstance(market, Capture) and (versions := rc1_action_versions.dividend_versions(market, items)):
-            request["dividend_versions"] = versions
+        if isinstance(market, Capture):
+            request.update(rc1_action_versions.payment_versions(market, items))
         if pending or releases:
             check_releases(distributions, book)
             if releases:

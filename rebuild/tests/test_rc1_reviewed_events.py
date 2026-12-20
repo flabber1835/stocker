@@ -13,8 +13,7 @@ from test_rc1_rehearsal_actions import rehearsal
 from test_v3_feed import ID
 
 
-def test_cash_takeover_marks_departing_leader_without_a_sale(rehearsal, monkeypatch):
-    r = rehearsal
+def _cash_takeover(r):
     r.next()
     state = r.plan["measurement_state"]
     sid = min(r.directory.keys() & state["prices"].keys())
@@ -29,6 +28,44 @@ def test_cash_takeover_marks_departing_leader_without_a_sale(rehearsal, monkeypa
                   terms=dict(kind="cash", security_id=sid, cash_per_share="420", delay=1))
     move = dict(account=str(r.account), security_id=sid, session=str(r.day), action_id=ID,
                 before="15.625", after="0", status="confirmed")
+    return sid, state, review, move
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_retired_cash_takeover_rechecked_before_posting(rehearsal, legacy):
+    r = rehearsal
+    sid, _, review, move = _cash_takeover(r)
+    original, = r.actions["cash_mergers"]
+    r.review["settlement"] = dict(reviews=[review], movements=[move])
+    r.close()
+    prior = r.day
+    assert sid not in r.plan["action_tickers"]
+    if legacy:
+        r.db.execute("UPDATE stocker_sim.opening_actions SET evidence=evidence-'cash_versions' WHERE session=%s",
+                     (prior,))
+    r.next()
+    payment = dict(account=str(r.account), session=str(r.day), action_id=ID, activity_id="paid",
+                   security_id=sid, amount="6562.5", balance="6562.5", status="posted")
+    r.review["settlement"] = dict(postings=[payment])
+    future = str(rc1_collect.closing_calendar(r.day).next_session(r.day).date())
+    if not legacy:
+        r.actions = dict(cash_mergers=[original | dict(process_date=str(r.day))])
+        assert r.run().get("reason") == "RC1_PRIOR_ACTION_CONFLICT"
+    for change in (dict(rate=Decimal("421")), dict(effective_date=future), dict(payable_date=future),
+                   dict(acquiree_symbol="RENAMED"), dict(acquiree_cusip="999999999")):
+        r.actions = dict(cash_mergers=[original | change])
+        result = r.run()
+        assert (result.get("reason"), r.cash()) == ("RC1_PRIOR_ACTION_CONFLICT", 0)
+        assert rc1_collect.latest(r.db)[0] == prior
+        assert r.db.execute("SELECT activity_id FROM stocker_sim.claims WHERE action_id=%s", (ID,)).fetchone() == (None,)
+    r.actions = dict(cash_mergers=[original])
+    r.close()
+    assert r.cash() == Decimal("6562.5")
+
+
+def test_cash_takeover_marks_departing_leader_without_a_sale(rehearsal, monkeypatch):
+    r = rehearsal
+    sid, state, review, move = _cash_takeover(r)
     assert r.run(settlement=dict(reviews=[review]))["status"] == "blocked"
     assert r.run(settlement=dict(movements=[move]))["status"] == "blocked"
     r.review["settlement"] = dict(reviews=[review], movements=[move])
