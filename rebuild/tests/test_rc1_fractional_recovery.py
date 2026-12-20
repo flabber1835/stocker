@@ -125,6 +125,38 @@ def test_budget_expires_at_intervening_resize_and_issuer_omissions_remain_separa
         recover(monkeypatch, ("0.55",) * 3, {"A": "12"}, balances={}, omitted={"A": str(A)})
 
 
+@pytest.mark.parametrize("exposure,cap", [("1", "100"), ("0.55", "55")])
+def test_missed_appreciated_position_uses_one_slot_only_without_a_budget(exposure, cap):
+    from stocker_batch import rc1_residual
+    from test_v3_allocation import book
+
+    lot = book().holdings[0].model_copy(update={"shares": D(2)})
+    plan = dict(shadow_book=book(holdings=[lot], cash="800", entries=[]).model_dump(mode="json"),
+                shadow_nav="1000", target_core_exposure=exposure)
+    actual = SimpleNamespace(cash=D(2000), prior_equity=D(2000))
+
+    def budget(*, resize=False, carry=None):
+        result = rc1_residual.fractional(plan, actual, {"A": D(100)}, {}, {"A": D(100), "BIL": D(50)},
+                                         resize=resize, omitted=set(), carry=carry or {}, spent=set())
+        return result.budgets["A"]
+
+    assert budget() == D(cap)
+    assert budget(resize=True) == D(400) * D(exposure)
+    for remainder in (D(0), D("12.34"), D("120")):
+        assert budget(carry={"A": remainder}) == remainder
+    actual.prior_equity = D("0.09")
+    assert budget() == 0
+
+
+def test_zero_exposure_retires_issuer_omission_even_if_target_returns(monkeypatch):
+    admissions = []
+    monkeypatch.setattr(rc1_targets.rc1_admission, "admit",
+                        lambda p, _, missing, continuing: admissions.append((missing, continuing)))
+    proposal = recover(monkeypatch, ("0.55", "0", "0.55"), {"BIL": "10"}, balances={}, omitted={"A": str(A)})
+    assert admissions == [({}, {"A"})]
+    assert any(leg["symbol"] == "A" and D(leg["notional"]) > 0 for leg in proposal["legs"])
+
+
 def test_matching_endpoints_cannot_hide_a_broken_episode(monkeypatch):
     with pytest.raises(PlanningRefused) as failure:
         recover(monkeypatch, ("0.55",) * 3, {"A": "25"}, ages=(0, 3, 2))

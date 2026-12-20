@@ -147,7 +147,7 @@ def propose(db, day, plan, account, identities):
     resize = (changed and not reversed_unfilled
               or not changed and resizing and (basis["interrupted"] or basis["reduced"]))
     missing = {t: asset for t, asset in basis["omitted"].items()
-               if not changed and ids.get(t) in continuing and first.get(ids[t]) == t}
+               if stable and ids.get(t) in continuing and first.get(ids[t]) == t}
     _require(all(identities[ids[t]] == asset for t, asset in missing.items()))
     marks = {sid: Decimal(latest["securities"][sid]["raw_close"]) for sid in continuing
              if target and sid in latest["securities"] and latest["securities"][sid].get("raw_close") is not None}

@@ -54,8 +54,11 @@ def fractional(plan, account, marks, balances, quotes, *, resize, omitted, carry
             held_value = sum(balances[sid] * quotes[sid] for sid in current & balances.keys())
             available = max(Decimal(0), equity * exposure - held_value - sum(carry.values()))
             missing = wanted - balances.keys() - omitted - carry.keys() - {BILL}
+            slot = (v3_history.slot_budget(account.prior_equity) * exposure * 100 // 1) / 100
             for sid in sorted(missing, key=lambda s: (entries.get(s, V5_SLOTS), s)):
                 amount = min(targets.get(sid, Decimal(0)), (available * 100 // 1) / 100)
+                if sid in current:
+                    amount = min(amount, slot)
                 budgets[sid] = amount
                 available -= amount
         slots = {sid: slot for sid, slot in entries.items() if budgets.get(sid)}
