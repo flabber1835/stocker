@@ -28,8 +28,9 @@ BIL has no strategy UUID. Include its current PAPER asset ID in the preview
 and require the automation caller to compare it with an independent pin.
 Never use simulated balances, buying power or anticipated proceeds as cash.
 
-For a resize, including a warmed formation or migration, wait for the same
-first regular minute to complete. Set `price_session` to the preceding close.
+For a resize (including a warmed formation or migration), a new entry or
+any fractional purchase history, wait for the first regular minute to
+complete. Set `price_session` to the preceding close.
 Derive all marks in the verified publication snapshot. Match each stock,
 including inherited exits, by dated asset ID and symbol. Require that day's
 positive raw close and positive volume, plus the panel's raw BIL close.
@@ -39,15 +40,41 @@ changes. Never switch sources after a failure. The existing account,
 activity, clock, order and share checks still apply. Prior closes size the
 plan only. Actual sale receipts and posted cash determine available dollars.
 
-An ordinary unchanged-exposure opening needs no price set. A new resize
-cannot omit its price session, including when supplied manually. Retain
+Only omit prices on ordinary days with no resize, entries or fractional
+history. Even a zero remaining budget needs a price session when the
+prior decision carried that budget forward. Retain
 historical approval loading, receipt lookup and reconciliation. Block new
 submissions from an older untagged resize until reviewed. Supervised recovery and
 reductions-only plans reject a price session and retain their separate
 opening SIP checks.
 The simulator and later alignment report continue to use opening marks.
 
-Return the Account and preview digest in memory only. This helper has no
-command, schedule, approval or submission authority. It cannot rebuild
-an existing approval after an interruption. Existing approval checks,
-per-order cash and position limits, and UNKNOWN recovery remain separate.
+## Prepare an ordinary supervised continuation
+
+Use the same dedicated PAPER binding, journal and planning settings as
+the supervised terminal. Keep opening automation off during manual review.
+Use absolute paths in private directories (0700). Prepare a private
+`$PINS` JSON file (0600) with exactly three fields, `paper`, `shadow` and
+`bill`, containing the independently reviewed PAPER account, shadow account
+and BIL asset UUIDs. This file grants no trading permission. Choose a
+new `$INPUT` filename. Set `$CLOSE` to the previous exchange session in
+YYYY-MM-DD format. Run from 09:31 until just before 09:45 New York time.
+
+```bash
+python -B -m stocker_batch.rc1_continuation_input "$CLOSE" "$PINS" "$INPUT"
+python -B -m stocker_batch.rc1_paper_check "$CLOSE" "$INPUT" --observe
+```
+
+Proceed to the second command only after a `prepared` result. The builder
+takes the PAPER account lock and reads the journals without writing them.
+It checks the immediately preceding verified opening, reconciles receipts
+and account activity, and reconstructs outstanding budgets from the journal.
+It writes only a new 0600 input file, omitting the account ID. Never type
+in missing budgets or reuse a file after a blocked check. Resolve any hold,
+gap or existing approval separately.
+
+Compare both preview digests and review the proposed orders privately.
+Neither command approves or submits orders. A separately confirmed
+[supervised approval](rebuild-paper-check.md) rechecks the evidence and
+exact funding history under the account lock. Keep first openings,
+migrations, recoveries and reductions on their own reviewed paths.

@@ -5,9 +5,10 @@ private UTF-8 JSON file from reviewed account evidence using the Account
 schema in `rebuild/stocker_batch/rc1_targets.py`. Give the dedicated account
 UUID, next exchange session, prior_equity and cash in decimal strings.
 Map ticker to UUID in assets for every decision ticker plus BIL. In
-balances include all positive holdings in decimal shares. For a new resize
-use the [generated account](rebuild-paper-inputs.md) with its complete
-prior-close quotes and `price_session`. Supervised repairs keep the
+balances include all positive holdings in decimal shares. For ordinary
+continuations use the [generated input](rebuild-paper-inputs.md) and
+`--observe`. Resizes, new entries and any carried fractional history require
+complete prior-close quotes and `price_session`. Supervised repairs keep the
 [separate opening price rules](rebuild-recovery-prices.md). Empty balances
 mean a verified flat account. Never use simulator cash as a broker receipt.
 
