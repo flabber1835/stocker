@@ -105,6 +105,8 @@ def _recheck(state, manifest):
         require(manifest.publication)
         rc1_restart.verify_backup(db, UUID(manifest.database.account), session, manifest.due,
                                   expected_publication=manifest.publication)
+        if manifest.formation is not None:
+            require(rc1_daily.formation_seed(db, manifest.due) == manifest.formation)
         published = rc1_restart.verify_published_receipts(db, root)
         for path in sorted((root / "daily").glob("*.json")):
             day = date.fromisoformat(path.stem)
@@ -289,11 +291,12 @@ def _prune(folder, current, *, staged=None):
     files.sync(folder)
 
 
-def _unchanged(folder, state, revision, due, session, publication, inventory):
+def _unchanged(folder, state, revision, due, session, publication, inventory, formation):
     """A candidate still needs full sealed verification before retention or reuse."""
     snapshot = None
     for _, saved in _headers(folder):
-        if (saved.due != due or saved.revision != revision or saved.database.session != str(session)
+        if (saved.formation != formation or saved.due != due or saved.revision != revision
+                or saved.database.session != str(session)
                 or saved.publication != publication or any(saved.captures.get(k) != v for k, v in inventory.items())):
             continue
         # Corrected reviews carry archived copies absent from the installation.
@@ -324,7 +327,9 @@ def _prepare(binaries, state, revision, due, work, dsn):
         pins = rc1_restart.verify_backup(db, UUID(account), session, due, source_root=root)
         publication = _observed(dsn, session)
         missing = [str(day) for day in pins if f"daily/{day}.json" not in inventory]
-        same = _unchanged(work.parent, state, revision, due, session, publication, inventory)
+        formation = (rc1_daily.formation_seed(db, due)
+                     if session == due and f"daily/{due}.json" not in inventory else None)
+        same = _unchanged(work.parent, state, revision, due, session, publication, inventory, formation)
         if same is not None:
             require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
             return same, missing, issue
@@ -342,7 +347,7 @@ def _prepare(binaries, state, revision, due, work, dsn):
         require(files.captures(root, sealed=False) == inventory and _observed(dsn, session) == publication)
         _preserve_reviews(db, root, work, account, session, inventory)
     manifest = files.Manifest(revision=revision, due=due, database=database.Snapshot.model_validate(snapshot),
-                              publication=publication, captures=inventory)
+                              publication=publication, captures=inventory, formation=formation)
     return manifest, missing, issue
 
 

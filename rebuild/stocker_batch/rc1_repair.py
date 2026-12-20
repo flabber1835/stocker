@@ -94,6 +94,8 @@ def repair(env, *, clock=rc1_schedule._clock):
                         else:
                             rc1_daily.timer_check(db, root, day, pin, start)
                         continue
+                    if day == last and pin is None and rc1_daily.formation_seed(db, day):
+                        continue
                     if day != today:
                         if attempts >= MAX_OLDER:
                             raise PlanningRefused("RC1_REPAIR_PENDING", "Continue the next bounded pass")

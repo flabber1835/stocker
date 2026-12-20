@@ -14,7 +14,7 @@ from test_rc1_restart import counts, recover
 def _manifest(r):
     assert recover(r, True)["replayed"] == 4
     return SimpleNamespace(database=SimpleNamespace(account=str(r.account), session=str(r.day)), due=r.day,
-                           publication=local._observed(r.dsn, r.day), captures={})
+                           publication=local._observed(r.dsn, r.day), captures={}, formation=None)
 
 
 def test_isolated_recheck_replays_every_opening_once_per_attempt(installation, monkeypatch):

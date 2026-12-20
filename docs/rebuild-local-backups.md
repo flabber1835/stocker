@@ -307,6 +307,16 @@ the same backup service if a successful completion is missing. A request
 while that service is running coalesces with the running job.
 
 The scheduled backup invalidates its previous success marker before work.
+The sole retrospective formation can be the due close, for example
+when a Saturday installation starts from Friday's history. There is no
+dated daily observation to restore for that seed. When the daily file is
+absent, record the verified formation digest in the manifest and repeat
+the identity check in the isolated drill. Report `formation_seed=true`
+and `captured=false`. Only that explicit, current generation can satisfy
+the completion check without a daily receipt. A later ordinary close,
+an older publication or an ordinary initial collection never qualifies.
+Leave earlier manifest encodings unchanged and never manufacture a file.
+
 After a fully current verified result it atomically records the digest in
 the private state directory. A follow-up can skip only for that date's
 published generation and matching release, account, digest and receipt.

@@ -47,6 +47,8 @@ def pending(env, session, clock):
         root = Path(env["STOCKER_RC1_DIRECTORY"])
         for day, pin in ({session: None} | rc1_daily.publication_pins(db)).items():
             if not rc1_daily.receipt_path(root, day).exists():
+                if day == session and pin is None and rc1_daily.formation_seed(db, day):
+                    continue
                 return True
             rc1_daily.timer_check(db, root, day, pin, clock)
         return False
@@ -108,7 +110,8 @@ def command(args, clock):
         marker_ok = not scheduled or backup_status.record(args.state)
         report = rc1_backup.backup(pg, args.state, args.revision, session)
         if report["status"] == "verified" and (
-                not report["captured"] or report["published"] != str(session) or report.get("missing_receipts")):
+                not (report["captured"] or report.get("formation_seed"))
+                or report["published"] != str(session) or report.get("missing_receipts")):
             report.update(status="attention", reason="RC1_DAILY_INCOMPLETE", backup_verified=True)
         if scheduled and report["status"] == "verified":
             if not backup_status.record(args.state, report["sha256"]) or not marker_ok:
