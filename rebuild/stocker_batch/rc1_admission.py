@@ -141,7 +141,8 @@ def check_positions(proposal, symbol, positions):
     for leg in proposal["legs"]:
         if leg["symbol"] == symbol:
             break
-        if "notional" in leg:
+        # A zero in the funded view keeps its issuer reservation but creates no position.
+        if "notional" in leg and leg["notional"] != "0":
             expected.add(leg["symbol"])
     seen = set()
     for position in positions:

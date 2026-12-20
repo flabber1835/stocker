@@ -105,7 +105,7 @@ def _terms(legs, proof, receipts, lookup_symbol):
     return result
 
 
-def funded(db, selected, approval, legs, receipts, *, read_power=None, lookup_symbol=None):
+def funded(db, selected, approval, legs, receipts, *, read_power=None, lookup_symbol=None, before_commit=None):
     """Only fresh dispatch supplies read_power. Replay never samples the account."""
     try:
         _require(active(selected))
@@ -127,6 +127,8 @@ def funded(db, selected, approval, legs, receipts, *, read_power=None, lookup_sy
                     VALUES (%s, %s, %s) ON CONFLICT DO NOTHING RETURNING result
                 """, (selected.plan.target_session, selected.saved["request_id"], Jsonb(proof))).fetchone()
                 _require(saved == (proof,))
+                if before_commit is not None:
+                    before_commit()
         else:
             _require(proof == _proof(selected, approval, receipts, cash, Decimal(proof["buying_power"])))
         terms = _terms(legs, proof, receipts, lookup_symbol)

@@ -3,7 +3,8 @@
 from datetime import date
 from hashlib import sha256
 
-from . import paper_coordination, postgres, rc1_funding, rc1_targets
+from . import paper_coordination, postgres, rc1_funding, rc1_posted, rc1_targets
+from .alpaca_paper import PaperReadBlocked
 from .execution import OpeningPlan
 from .paper_open import QualificationPlan
 from .planning import PlanningRefused
@@ -26,7 +27,12 @@ def _compile(proposal, *, bind_account):
     if len(sizes.keys() | buys.keys()) != len(rows) or sizes.keys() & buys.keys():
         raise PlanningRefused("RC1_PREVIEW_AMBIGUOUS", "One account leg per symbol is required")
     plan = OpeningPlan(target_session=proposal["session"], exits=sizes, buys=buys)
-    if "funding" in proposal and (proposal["funding"] != rc1_funding.POLICY or not sizes or not buys
+    if proposal.get("funding") == rc1_posted.POLICY:
+        try:
+            rc1_posted.validate(proposal, plan.buys)
+        except PaperReadBlocked:
+            raise PlanningRefused("RC1_PREVIEW_MISMATCH", "Check the gross budgets and purchase order") from None
+    elif "funding" in proposal and (proposal["funding"] != rc1_funding.POLICY or not sizes or not buys
                                    or any(n * 100 % 1 for n in plan.buys.values())):
         raise PlanningRefused("RC1_PREVIEW_MISMATCH", "Check the reviewed maximum purchase amounts")
     key = sha256(b"rc1-paper-preview-1\0" + postgres.canonical_json(proposal)).hexdigest()

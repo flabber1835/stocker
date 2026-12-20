@@ -5,11 +5,12 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from hashlib import sha256
 import json
+from math import ceil
 from uuid import UUID
 
 from pydantic import TypeAdapter
 
-from . import execution, paper_coordination, postgres, rc1_funding, rc1_preview, v3_broker, v3_statement
+from . import execution, paper_coordination, postgres, rc1_funding, rc1_posted, rc1_preview, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .paper_buy import buy_cost_matches, realized_buy_cost
 from .paper_orders import (
@@ -128,6 +129,8 @@ def _match(leg, receipt, rows, holdings):
     average = _FILL.validate_python(receipt["fill_price"])
     _require(units == Decimal(receipt["filled_shares"]) and average.is_finite() and average > 0
              and _mean_matches(units, cost, average, len(rows)))
+    if "group_limit" in leg:
+        _require(ceil(100 * cost) == ceil(100 * units * Fraction(average)))
     return apply_receipt(leg, receipt, holdings)
 
 
@@ -146,16 +149,15 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
     key = selected.saved["request_id"]
     _require(db.execute(f"SELECT account_id FROM {execution.PAPER_ACCOUNT}").fetchall() == [(account,)])
     intents = _session_intents(db, key, day)
-    legs = rc1_funding.funded_legs(selected, legs, {row[1]: row[3] for row in intents})
+    legs = rc1_funding.applied(db, selected, approval_id, legs, {row[1]: row[3] for row in intents})
+    sequence = rc1_posted.sequence(selected, legs)
     if terminal is not None:
-        sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
         _require(progress and unsent is None and 0 < len(intents) <= len(sequence)
                  and terminal["security_id"] == sequence[len(intents) - 1]
                  and terminal["status"] in ("partial", "blocked") and terminal in [i[3] for i in intents])
     if unsent is not None:
         _require(progress and unsent.get("status") == "blocked"
                  and unsent.get("reason") in UNSENT_REASONS and not any(k in unsent for k in BROKER_EVIDENCE))
-        sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
         _require(0 < len(intents) <= len(sequence))
         symbol = sequence[len(intents) - 1]
         leg = legs[symbol]
@@ -181,9 +183,9 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
         _require(not db.execute(f"""
             SELECT FROM {execution.PREFLIGHT} WHERE target_session=%s AND
                 (plan_request_id IS DISTINCT FROM %s OR %s)
-        """, (day, key, bool(legs))).fetchall())
+        """, (day, key, bool(legs) and not rc1_posted.active(selected))).fetchall())
     else:
-        _require(len(legs) == len(intents))
+        _require(len(sequence) == len(intents))
     saved = postgres.load_result(db, key)
     _require(saved == selected.saved)
     if not legs:
@@ -196,7 +198,7 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
     _require(paper_coordination.has_claims(coordinator, tuple(i[0] for i in intents), approval_id))
     results = {}
     for oid, symbol, kind, receipt, stored_key, shares, notional in intents:
-        _require(symbol in legs and symbol not in results)
+        _require(symbol in sequence and symbol not in results)
         side = "sell" if "shares" in legs[symbol] else "buy"
         order_key = planned_order_key(account, day, f"{side}:{symbol}" if len(legs) > 1 else None)
         _require(stored_key == key and kind == ("paper_exit" if side == "sell" else "paper_entry")
@@ -224,7 +226,8 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
             holdings = account.balances.copy()
             ids, cash, trades = _activity(observed, prior.seen)
             change = Decimal(0)
-            for symbol, leg in legs.items():
+            for symbol in rc1_posted.sequence(selected, legs):
+                leg = legs[symbol]
                 receipt = receipts[symbol]
                 _require(account.assets[symbol] == UUID(leg["asset_id"]))
                 change += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings)
@@ -238,7 +241,8 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
 
 
-def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None, cash_links=(), reviewed_cash=()):
+def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None, cash_links=(), reviewed_cash=(),
+             sequence_out=None):
     """Verify an exact prefix of a supervised opening. No submission or settlement."""
     try:
         with localcontext() as ctx:
@@ -249,7 +253,7 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
                                        unsent=unsent, terminal=terminal)
             account = Account.model_validate(selected.saved["proposal"]["account"])
             _require(account.session == observed.session and account.account == observed.account)
-            sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
+            sequence = rc1_posted.sequence(selected, legs)
             completed = sequence[:len(receipts)]
             _require(set(completed) == receipts.keys())
             seen = frozenset(link.identifier for link in reviewed_cash)
@@ -284,6 +288,19 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
                 v3_statement.reconcile(prior, nontrade, cash_links, {}, {})
             else:
                 _require(not extra and observed.cash == cash)
+            if sequence_out is not None:
+                sequence_out.extend(sequence)
             return len(completed) - int(terminal is not None)
     except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
         raise PaperReadBlocked("RC1_FILL_DISCREPANCY") from None
+
+
+def complete(db, selected, key, observed):
+    """A zero-funded decision still requires the original immutable preflight."""
+    sequence = []
+    count = progress(db, selected, key, observed, sequence_out=sequence)
+    if count != len(sequence):
+        raise PaperReadBlocked("RC1_OPENING_INCOMPLETE")
+    if not count:
+        _receipts(db, db, selected, key, observed)
+    return count

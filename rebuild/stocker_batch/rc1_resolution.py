@@ -7,7 +7,7 @@ from hashlib import sha256
 from psycopg.types.json import Jsonb
 
 from . import disputes, execution, paper_coordination as coord, paper_morning, paper_orders, postgres
-from . import rc1_approval, rc1_reconcile, v3_broker, v3_statement
+from . import rc1_approval, rc1_posted, rc1_reconcile, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .paper_buy import BuyOrder
 from .paper_sell import SellOrder, exit_order_id, planned_order_key
@@ -151,15 +151,15 @@ def _proof(db, selected, key, statement, observed, *, unused=False):
     if statement.cash_links:
         _require(all(link.reverses is None for link in statement.cash_links))
         history = _cash_history(db, observed.account, observed.session)
+    sequence = []
     count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent, terminal=terminal,
-                                   cash_links=statement.cash_links, reviewed_cash=history)
-    sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
+                                   cash_links=statement.cash_links, reviewed_cash=history, sequence_out=sequence)
     if unused:
         _require(not count and not unsent and not terminal)
     elif not sequence:
         rc1_reconcile._receipts(db, db, selected, key, observed)
     else:
-        _require(count or unsent or terminal)
+        _require(count or unsent or terminal or rc1_posted.active(selected) and rc1_posted._prior(db, selected))
     remaining = sequence[count + int(unsent is not None or terminal is not None):]
     _require(tuple(remaining) == statement.unattempted)
     attempts = _attempts(db, key) if terminal else None
@@ -202,9 +202,9 @@ def closing(db, selected, key):
                 _require(terminal == _exception(db, selected, key, terminal["client_order_id"], terminal=True))
         else:
             _require(digest is None)
-        sequence = sorted(selected.plan.exits) + list(selected.plan.buys)
         legs, receipts = rc1_reconcile._receipts(db, db, selected, key, account, progress=True,
                                                   unsent=unsent, terminal=terminal)
+        sequence = rc1_posted.sequence(selected, legs)
         if review and review.get("unused_handover") is True:
             _require(account.migration and not receipts and not unsent and not terminal)
             _require(db.execute(f"SELECT FROM {execution.PREFLIGHT} WHERE plan_request_id=%s",
@@ -212,7 +212,7 @@ def closing(db, selected, key):
         elif not sequence:
             rc1_reconcile._receipts(db, db, selected, key, account)
         else:
-            _require(unsent or receipts)
+            _require(unsent or receipts or rc1_posted.active(selected) and rc1_posted._prior(db, selected))
         attempted = sequence[:len(receipts)]
         _require(set(attempted) == receipts.keys())
         remaining = sequence[len(receipts) + int(unsent is not None):]

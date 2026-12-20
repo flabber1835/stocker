@@ -71,11 +71,7 @@ def _previous(db, client, planning, mandate, day, close):
             raise PaperReadBlocked("RC1_ACTIVITY_DISCREPANCY")
     _, history = v3_broker.activity_history(client, close)
     observed = replace(current, session=close, activity=history)
-    count = rc1_reconcile.progress(db, selected, key, observed)
-    if count != len(selected.saved["proposal"]["legs"]):
-        raise PaperReadBlocked("RC1_OPENING_INCOMPLETE")
-    if not count:
-        rc1_reconcile._receipts(db, db, selected, key, observed)
+    rc1_reconcile.complete(db, selected, key, observed)
     return current
 
 
