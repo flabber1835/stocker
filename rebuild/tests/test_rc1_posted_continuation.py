@@ -13,7 +13,7 @@ from stocker_batch.alpaca_paper import PaperReadBlocked
 from test_rc1_approval import CLOSE, OPEN, journal
 from test_rc1_auto_open import NOW, TODAY
 from test_rc1_funding import approve
-from test_rc1_paper_state import planning, snapshot_reader
+from test_rc1_paper_state import planning, planning_dsn, snapshot_reader
 from test_rc1_posted_open import CashBroker
 from test_rc1_targets import account
 
@@ -93,7 +93,7 @@ def test_verified_carry_only(monkeypatch, journal, planning, fault):
         return inputs.build(dsn, close, client, shadow_account=shadow_account, fractional_history=fractional_history)
 
     def run():
-        return auto.opening(journal, broker, planning.info.dsn, mandate, lambda _: mandate, build)
+        return auto.opening(journal, broker, planning_dsn(planning), mandate, lambda _: mandate, build)
 
     if fault:
         with pytest.raises(PaperReadBlocked, match="RC1_FUNDING_DISCREPANCY"):
