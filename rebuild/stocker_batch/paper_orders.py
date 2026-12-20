@@ -286,21 +286,19 @@ def intent_block(client) -> str | None:
 
 def submit_order(client, deadline, order, *, claim: LocalClaim | None = None):
     """Return either a broker response or the exact durable local refusal."""
-    if isinstance(client, GuardedClient):
-        try:
+    try:
+        if isinstance(client, GuardedClient):
             client.guard()
-            if past_deadline(deadline):
-                raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
-        except PaperReadBlocked as error:
-            if claim is None or str(error) not in UNSENT_REASONS:
-                raise
-            try:
-                return None, claim.refuse(order["client_order_id"], str(error))
-            except CoordinationUnavailable:
-                raise PaperReadBlocked("PAPER_COORDINATOR_UNAVAILABLE") from None
-        client = client.client
-    elif past_deadline(deadline):
-        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+            client = client.client
+        if past_deadline(deadline):
+            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+    except PaperReadBlocked as error:
+        if claim is None or str(error) not in UNSENT_REASONS:
+            raise
+        try:
+            return None, claim.refuse(order["client_order_id"], str(error))
+        except CoordinationUnavailable:
+            raise PaperReadBlocked("PAPER_COORDINATOR_UNAVAILABLE") from None
     # An identical error after entering the client must retain UNKNOWN and the claim.
     return client.request("/v2/orders", order=order), None
 

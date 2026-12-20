@@ -171,6 +171,45 @@ def test_unsent_review_requires_exact_intent_columns(journal, monkeypatch, dispo
     assert len(client.accepted) == int(not sale)
 
 
+@pytest.mark.parametrize("side", ["sell", "buy"])
+@pytest.mark.parametrize("failure", ["deadline", "lost_owner", "after_transport"])
+def test_manual_final_deadline_only_releases_proven_unsent_orders(journal, monkeypatch, side, failure):
+    client, digest = setup(monkeypatch, journal)
+    sale = side == "sell"
+    original = client.request
+
+    def submit(broker, deadline, order, *, claim):
+        assert broker is client and claim is not None
+        if failure == "lost_owner":
+            journal.execute(f"UPDATE {coord.CLAIMS} SET owner=gen_random_uuid() WHERE client_order_id=%s",
+                            (order["client_order_id"],))
+        return paper_orders.submit_order(broker, deadline if failure == "after_transport" else 0, order, claim=claim)
+
+    def request(path, **kwargs):
+        response = original(path, **kwargs)
+        if kwargs.get("order", {}).get("side") == side:
+            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+        return response
+
+    monkeypatch.setattr(paper_sell if sale else paper_buy, "submit_order", submit)
+    monkeypatch.setattr(client, "request", request)
+    result = rc1_supervised.run(journal, client, "open", OPEN, digest, "planning")
+    assert len(client.accepted) == int(not sale) + int(failure == "after_transport")
+    oid, receipt = journal.execute(f"""
+        SELECT client_order_id, result FROM {execution.INTENTS} WHERE result->>'status'<>'reconciled'
+    """).fetchone()
+    claimed = journal.execute(f"SELECT 1 FROM {coord.CLAIMS} WHERE client_order_id=%s", (oid,)).fetchone()
+    assert bool(claimed) == (failure != "deadline")
+    if failure != "deadline":
+        assert result["status"] == receipt["status"] == "unknown"
+        assert rc1_approval.pending(journal) == [OPEN]
+        return
+    assert result["status"] == receipt["status"] == "blocked"
+    assert receipt["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
+    _, resolve = review(monkeypatch, journal, client, digest)
+    assert resolve(unsent_id=oid, unattempted=["BIL"] if sale else []) == dict(status="resolved", filled=int(not sale))
+
+
 @pytest.mark.parametrize("fault", ["owner", "receipt", "transport"])
 def test_local_refusal_never_clears_uncertain_dispatch(journal, monkeypatch, fault):
     client, digest = setup(monkeypatch, journal)
