@@ -36,7 +36,7 @@ async function fixture({existing=false,permission="granted",server=true,offline=
   const request = async (url,options) => {
     requests.push(url)
     assert.equal(options.cache,"no-store")
-    if (offline) throw Error(device.endpoint)
+    if (typeof offline === "function" ? offline() : offline) throw Error(device.endpoint)
     if (url === "/alerts.json") return {ok:server,json:async () => ({key})}
     assert.equal(options.method,"POST")
     // WebKit can send a null Origin when a POST inherits no-referrer.
@@ -71,6 +71,18 @@ test("existing subscription checks status silently once and never re-subscribes"
   const {ui,events,requests} = await fixture({existing:true})
   assert.deepEqual(requests,["/alerts.json","/alerts/status"])
   assert.deepEqual(events,["/alerts/status"])
+  assert.ok(ui.on.hidden && !ui.off.hidden)
+})
+
+test("an enrolled phone starting offline recovers its delivery warning without a restart",async () => {
+  let disconnected = true
+  const {ui,requests,events,refresh} = await fixture({existing:true,offline:()=>disconnected,warning:()=>true})
+  assert.match(ui.status.textContent,/status unavailable/i)
+  disconnected = false
+  await Promise.all([refresh(),refresh()])
+  assert.deepEqual(requests,["/alerts.json","/alerts.json","/alerts/status"])
+  assert.deepEqual(events,["/alerts/status"])
+  assert.match(ui.status.textContent,/delivery unconfirmed/i)
   assert.ok(ui.on.hidden && !ui.off.hidden)
 })
 

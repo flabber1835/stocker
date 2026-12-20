@@ -43,5 +43,7 @@ already discarded notices.
 
 Enrollment responses include a delivery warning flag without notification
 details. Check it at startup, on returning to the app and each visible
-minute. Show registration with a delivery warning until it clears. A
+minute. If a subscribed phone starts offline, retry the settings lookup
+on the next check without prompting or re-enrolling the device.
+Show registration with a delivery warning until it clears. A
 provider acceptance cannot establish receipt on the phone.

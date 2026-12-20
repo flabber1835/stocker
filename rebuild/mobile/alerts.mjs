@@ -41,10 +41,15 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
   }
 
   async function refresh() {
-    if (busy || checking || !subscription || !key) return
+    if (busy || checking || !subscription) return
     const before = generation
     checking = true
     try {
+      if (!key) {
+        const recovered = await api()
+        if (before !== generation) return
+        key = recovered
+      }
       const result = await api("status",subscription.toJSON())
       if (before === generation) show(registered(result))
     } catch {
