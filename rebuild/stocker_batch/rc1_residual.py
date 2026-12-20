@@ -3,7 +3,7 @@
 from decimal import Decimal, localcontext
 
 from . import v3_allocation, v3_history, v3_open
-from .planning import PlanningRefused, decimal_text
+from .planning import PlanningRefused, V5_SLOTS, decimal_text
 from .v3_allocation import BILL
 from .wealth_v3 import Book
 
@@ -14,6 +14,53 @@ def invalid():
 
 def _exit(sid, shares):
     return dict(security_id=sid, shares=decimal_text(shares), retain="0")
+
+
+def fractional(plan, account, marks, balances, quotes, *, resize, omitted, carry, spent):
+    """Keep supervised opening marks and apply the continuing gross caps once."""
+    from .rc1_fractional_sizing import Allocation
+
+    book = Book.model_validate(plan["shadow_book"])
+    exposure = Decimal(plan["target_core_exposure"])
+    held = {h.security_id for h in book.holdings}
+    current = {h.security_id for h in book.holdings if not h.exit_reason}
+    entries = {e.security_id: e.slot for e in book.entries}
+    wanted = current | entries.keys() if exposure else set()
+    if exposure < 1:
+        wanted.add(BILL)
+    outside = balances.keys() - held - {BILL}
+    if (plan.get("deferred") or len(held) != len(book.holdings) or held & entries.keys()
+            or len(entries) != len(book.entries) or entries.keys() & balances.keys()
+            or not carry.keys() <= wanted or omitted & (balances.keys() | carry.keys())
+            or not spent <= balances.keys() or spent & carry.keys()
+            or not omitted <= current or quotes.keys() != held | entries.keys() | outside | {BILL}):
+        raise invalid()
+    with localcontext() as ctx:
+        ctx.prec = 64
+        orders = v3_allocation.transition(book, Decimal(plan["shadow_nav"]), exposure, marks,
+                                          cash=account.cash, balances=balances, quotes=quotes,
+                                          cap_entries=True, reviewed_outside=frozenset(outside))
+        targets = {o["security_id"]: Decimal(o["notional"]) for o in orders if "notional" in o}
+        retain = {o["security_id"]: Decimal(o["retain"]) for o in orders if "shares" in o
+                  and (resize or o["security_id"] not in wanted)}
+        if resize:
+            budgets = {sid: min(amount, carry.get(sid, amount)) for sid, amount in targets.items()
+                       if sid not in omitted and sid not in spent}
+        else:
+            budgets = dict(carry)
+            if BILL in targets and BILL not in balances and BILL not in carry:
+                budgets[BILL] = targets[BILL]
+            equity = account.cash + sum(q * quotes[sid] for sid, q in balances.items())
+            held_value = sum(balances[sid] * quotes[sid] for sid in current & balances.keys())
+            available = max(Decimal(0), equity * exposure - held_value - sum(carry.values()))
+            missing = wanted - balances.keys() - omitted - carry.keys() - {BILL}
+            for sid in sorted(missing, key=lambda s: (entries.get(s, V5_SLOTS), s)):
+                amount = min(targets.get(sid, Decimal(0)), (available * 100 // 1) / 100)
+                budgets[sid] = amount
+                available -= amount
+        slots = {sid: slot for sid, slot in entries.items() if budgets.get(sid)}
+        priority = sorted(budgets, key=lambda s: (slots.get(s, V5_SLOTS), "SENTINEL:BIL" if s == BILL else s))
+        return Allocation(retain, {sid: budgets[sid] for sid in priority}, slots)
 
 
 def remaining(plan, account, marks, balances, quotes, *, resize, omitted, unfinished):

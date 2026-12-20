@@ -95,12 +95,29 @@ def _verified(db, account):
     no_fills = interrupted and held == {s: Decimal(q) for s, q in previous["balances"].items()}
     basis = dict(session=str(day), approval_id=key, request_id=proposal["request_id"],
                  plan_digest=proposal["plan_digest"], exposure=proposal["exposure"],
-                 unfinished=_unfinished(proposal, review, _funded(db, selected, review) if interrupted else None),
                  interrupted=interrupted, exits=exits, no_fills=no_fills,
                  omitted=proposal.get("issuer_admission", {}).get("omitted", {}),
                  reduced=previous.get("reduce_only", False),
                  resizing=proposal.get("recovery_resize"),
                  inherited=proposal.get("implemented_exposure") if no_fills else None)
+    if "ownership" in proposal or basis["reduced"] and proposal.get("basis", {}).get("fractional"):
+        from . import rc1_fractional_history, rc1_posted
+
+        _require(rc1_posted.active(selected) == bool(selected.plan.buys))
+        try:
+            history = rc1_fractional_history.evidence(db, selected, key)
+        except ValueError:
+            raise PaperReadBlocked("RC1_RECOVERY_UNPROVEN") from None
+        basis.update(fractional=True, fractional_history=history, unfinished={})
+        if interrupted:
+            remaining = history["remaining"] if history else {}
+            completed = selected.plan.buys.keys() - remaining.keys()
+            completed.update(proposal.get("recovery_completed", ()))
+            if completed & held.keys():
+                basis["fractional_completed"] = sorted(completed & held.keys())
+    else:
+        funded = _funded(db, selected, review) if interrupted else None
+        basis["unfinished"] = _unfinished(proposal, review, funded)
     if exits and proposal.get("obsolete_security_ids"):
         basis["obsolete_security_ids"] = proposal["obsolete_security_ids"]
     return basis, selected, review
@@ -148,8 +165,7 @@ def _history(db, account, day, selected, key, review, client, deadline):
                           for s, q in account.balances.items())
         cash = account.cash_review.previous_cash if account.cash_review else account.cash
         observed = v3_broker.Snapshot(account.account, day, cash, positions, activity)
-        count = rc1_reconcile.progress(db, selected, key, observed)
-        _require(count == len(selected.saved["proposal"]["legs"]))
+        rc1_reconcile.complete(db, selected, key, observed)
     for i in range(1, (account.session - day).days):
         deadline()
         _require(not rc1_opening_cash.history_rows(account, client, day + timedelta(days=i))[1])
