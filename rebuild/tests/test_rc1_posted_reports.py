@@ -13,7 +13,7 @@ from stocker_batch import rc1_alignment, rc1_collect, rc1_daily, rc1_operations,
 from stocker_batch.paper_sell import exit_order_id, planned_order_key
 from test_rc1_alignment import captured_prices, sample
 from test_rc1_approval import CLOSE, OPEN, journal
-from test_rc1_paper_state import planning, snapshot_reader
+from test_rc1_paper_state import planning, planning_dsn, snapshot_reader
 
 
 def test_skipped_increase_preserves_the_previous_permitted_shares():
@@ -113,7 +113,7 @@ def test_zero_or_one_purchase_in_backup_operations_and_alignment(
     monkeypatch.setattr(rc1_daily, "verify_day", lambda *a, **kw: (read(*a, **kw)[0], SimpleNamespace(groups={})))
 
     def alignment():
-        return rc1_alignment.report(disposable_database, planning.info.dsn, OPEN, OPEN)
+        return rc1_alignment.report(disposable_database, planning_dsn(planning), OPEN, OPEN)
 
     measured, = alignment()["sessions"]
     assert measured["status"] == "gap", measured

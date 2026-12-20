@@ -36,6 +36,11 @@ def planning(disposable_databases):
         yield db
 
 
+def planning_dsn(planning):
+    # Connection.info.dsn intentionally omits the password used by the CI service.
+    return psycopg.conninfo.make_conninfo(os.environ["STOCKER_TEST_DATABASE_URL"], dbname=planning.info.dbname)
+
+
 def snapshot_reader(journal, planning, account):
     def capture():
         with journal.transaction():
