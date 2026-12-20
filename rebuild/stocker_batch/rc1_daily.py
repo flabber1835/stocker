@@ -336,11 +336,26 @@ def recover_day(db, root: Path, day: date, now: datetime, *, clock, expected=Non
     return _capture(db, root, day, now, clock=clock, later=True, expected=expected)
 
 
-def _capture(db, root, day, now, *, clock, later, expected):
+def _existing(db, root, day, now, expected, account):
+    if account is not None:
+        # Scheduled capture may race with an opening after the inventory check.
+        from . import rc1_schedule
+
+        _, pins = rc1_schedule.collection_pins(db, account, day, closing_calendar(day), allow_empty=True)
+        expected = rc1_schedule.receipt_pin(pins, day)
+    try:
+        data = _receipt_bytes(root, day)
+        require_repairable(root, day, data)
+        return _verify_receipt(db, root, day, data, expected, now=now)
+    except (ValueError, OSError, EOFError):
+        raise _invalid() from None
+
+
+def _capture(db, root, day, now, *, clock, later, expected, account=None):
     _ready(day, now, later=later)
     path = receipt_path(root, day)
     if path.exists():
-        return verify_day(db, root, day, expected=expected)
+        return _existing(db, root, day, clock(), expected, account)
     require_repairable(root, day)
     symbols, fingerprint = _inventory(db, day)
     prepared = db.execute("SELECT input_digest FROM stocker_rebuild.rc1_rehearsal WHERE session=%s",
@@ -359,7 +374,7 @@ def _capture(db, root, day, now, *, clock, later, expected):
             if error.reason not in {"RC1_PRICE_CAPTURE_MISSING", "RC1_ACTION_CAPTURE_MISSING"}:
                 raise
             if path.exists():
-                return verify_day(db, root, day)
+                return _existing(db, root, day, clock(), expected, account)
             digest = _batches(root, day, symbols, now, MarketData())
     result = _read(root, day, now, symbols, digest)
     if later:
@@ -375,7 +390,7 @@ def _capture(db, root, day, now, *, clock, later, expected):
     try:
         _publish(root, path, receipt.encode())
     except FileExistsError:
-        return verify_day(db, root, day, expected=expected)
+        return _existing(db, root, day, clock(), expected, account)
     return result
 
 
@@ -389,16 +404,16 @@ def _publish(root, path, data):
     publish_bytes(path, data)
 
 
-def run(dsn, root, day, now, *, clock, verify_only=False):
+def run(dsn, root, day, now, *, account, clock, verify_only=False):
     try:
         with psycopg.connect(dsn, autocommit=True) as db:
             with db.transaction():
                 sentinel_checkpoints.lock_offline(db)
             if verify_only:
                 _ready(day, now)
-                verify_day(db, root, day)
+                _existing(db, root, day, now, None, account)
             else:
-                capture_day(db, root, day, now, clock=clock)
+                _capture(db, root, day, now, clock=clock, later=False, expected=None, account=account)
         return dict(session=str(day), status="captured")
     except PlanningRefused as error:
         return dict(session=str(day), status="blocked", reason=error.reason)

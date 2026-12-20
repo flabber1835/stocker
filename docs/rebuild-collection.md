@@ -135,7 +135,11 @@ refreshing inventory, even when no review or opening has used the receipt
 yet. A manual or early backup may already contain its original completion
 time. Use the configured shadow account and current publication history
 to check the backup and any opening pin. A retry with a live receipt
-continues to verify it locally without scanning backups. If it disappears
+continues to verify it locally without scanning backups. Recheck the
+configured account and original publication or preparation link under
+the rehearsal lock. Require the exact automatic review seal where one
+exists and reject timestamps later than the current observation. Apply
+the same rule to a competing publication. If the live file disappears
 before verification, stop that attempt without issuing a new receipt.
 Reuse a negative backup lookup across scheduled retries only while the set of
 generations is unchanged. Keep the repair job's single lookup for all missing

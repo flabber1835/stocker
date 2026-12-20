@@ -127,6 +127,29 @@ def test_quiet_day_replays_once_without_touching_original_or_rechecking_network(
     assert r.publish(source_factory=Mock(side_effect=AssertionError)) == "existing"
 
 
+def test_retry_checks_live_receipt_before_and_after_automatic_publication(ready):
+    r = ready
+    path = rc1_daily.receipt_path(r.root, r.day)
+    original = rc1_daily.Receipt.model_validate_json(path.read_bytes())
+
+    def retry(delta):
+        data = original.model_copy(update={"captured_at": r.now() + timedelta(seconds=delta)}).encode()
+        path.write_bytes(data)
+        result = rc1_daily.run(r.dsn, r.root, r.day, r.now(), account=r.account, clock=r.now, verify_only=True)
+        assert path.read_bytes() == data
+        return result["status"]
+
+    assert retry(1) == "blocked"
+    assert retry(0) == "captured"
+    assert r.publish() == "published"
+    assert retry(-1) == "blocked"
+    assert retry(0) == "captured"
+    assert recover(r, True)["replayed"] == 1
+    r.path.unlink()  # Require the journal seal independently of the review file.
+    assert retry(-1) == "blocked"
+    assert retry(0) == "captured"
+
+
 def test_existing_and_competing_reviews_are_preserved_even_when_unresolved(ready):
     r = ready
     manual = json.dumps(r.review)

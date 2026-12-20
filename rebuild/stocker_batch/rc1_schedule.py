@@ -268,7 +268,8 @@ def run_job(env, mode: Mode | None, *, clock=_clock, wait=sleep):
                 if mode is Mode.INVENTORY:
                     return event("classified")
                 if mode is Mode.CAPTURE:
-                    result = rc1_daily.run(dsn, root, day, now, clock=clock, verify_only=present)
+                    result = rc1_daily.run(dsn, root, day, now, account=UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]),
+                                           clock=clock, verify_only=present)
                 elif mode is Mode.MANUAL:
                     result = rc1_rehearsal.evening(dsn, env, now=now)
                 elif mode is Mode.AUTOMATIC:
