@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from hashlib import sha256
 from uuid import UUID
 
 from . import disputes, paper_coordination as coord, paper_morning, paper_orders
@@ -31,6 +32,10 @@ def window(mandate):
     if not start + timedelta(minutes=1) <= now < start + paper_orders.OPENING_WINDOW:
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     return day, cal.previous_session(day).date()
+
+
+def worker_label(digest):
+    return "rc1-opening/" + sha256(digest.encode("ascii")).hexdigest()[:32]
 
 
 def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
@@ -116,8 +121,19 @@ def _opening(db, client, planning, mandate, authorize, build):
         return dict(status="existing")
     account, digest = preview
     guard()
-    approved = rc1_approval.approve(db, client, planning, close, account, digest, before_save=guard)
-    if approved["status"] != "approved":
-        return approved
-    guard()
-    return rc1_supervised.run(db, paper_orders.GuardedClient(client, guard), "open", day, digest, planning)
+    previous = db.info.parameter_status("application_name")
+
+    def before_save():
+        guard()
+        # Visible with the new approval. The monitor also requires our account lock.
+        db.execute("SELECT set_config('application_name',%s,false)", (worker_label(digest),))
+
+    try:
+        approved = rc1_approval.approve(db, client, planning, close, account, digest, before_save=before_save)
+        if approved["status"] != "approved":
+            return approved
+        guard()
+        return rc1_supervised.run(db, paper_orders.GuardedClient(client, guard), "open", day, digest, planning)
+    finally:
+        if not db.closed and db.info.parameter_status("application_name") != previous:
+            db.execute("SELECT set_config('application_name',%s,false)", (previous,))

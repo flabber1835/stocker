@@ -16,6 +16,16 @@ a newer observation to clear the warning. While offline, keep only the
 latest queued health state and one pending fill notice per device. No
 financial details or diagnostic text enter either notification.
 
+While an automated opening is [independently confirmed in
+progress](rebuild-mobile-sources.md), the publisher may attach a UTC
+`activeUntil` to the passing Alpaca fills check. Keep fills null. Expire
+this observation after six minutes (one polling interval plus a minute)
+or at the opening deadline, whichever comes first. During that interval
+only, if the plan is current and all checks pass, preserve the existing
+incident and fill baseline without queuing a problem or resolution.
+Missing worker evidence on the next poll, another failed check, a missing
+plan or expiration must still warn. Verified fills resume normal handling.
+
 Use each device's first available fills as its baseline. Renewing the
 same endpoint preserves its baseline. Null fills leave the baseline alone.
 Coalesce new IDs into one fill notification per fresh observation. Retain

@@ -4,6 +4,7 @@ import {mkdtempSync,rmdirSync,unlinkSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import {openAlerts} from "./alert_journal.mjs"
+import {validView} from "./view.mjs"
 
 function journal(t) {
   const folder = mkdtempSync(join(tmpdir(),"rc1-alerts-"))
@@ -67,6 +68,56 @@ test("one incident and recovery across missing fields, stale views and restarts"
   a.observe(view(2,[],{plan:null}))
   await deliver()
   assert.deepEqual(sent,[{kind:"problem",tag:"stocker-health"},{kind:"resolved",tag:"stocker-health"}])
+})
+
+test("a proven opening preserves incidents and the fill baseline until verification or loss",async t => {
+  let time = Date.parse("2026-12-18T14:32:00Z")
+  t.mock.method(Date,"now",() => time)
+  const {alerts:a} = journal(t)
+  const sent = []
+  a.subscribe(first)
+  const poll = async v => {
+    a.observe(v)
+    await a.deliver(async (_,notice) => { sent.push(notice.kind); return 201 })
+  }
+  const active = () => view(0,[],{observed:new Date(time).toISOString(),fills:null,
+    health:[{name:"Alpaca fills",ok:true,detail:"Opening in progress",
+             activeUntil:new Date(time+360000).toISOString()}]})
+  await poll(view(0))
+  await poll(active())
+  time += 60000
+  await poll({...view(0,["new"]),observed:new Date(time).toISOString()})
+  assert.deepEqual(sent,["fill"])
+  time += 60000
+  await poll(active())
+  await poll({...active(),health:[{name:"Alpaca fills",ok:false,detail:"Unavailable"}]})
+  time += 60000
+  await poll(active())
+  assert.deepEqual(sent,["fill","problem"])
+  await poll({...view(0,["new"]),observed:new Date(time).toISOString()})
+  time += 60000
+  const failed = active()
+  failed.health.push({name:"Disk",ok:false,detail:"Check storage"})
+  await poll(failed)
+  assert.deepEqual(sent,["fill","problem","resolved","problem"])
+})
+
+test("a progress report expires early, respects New York time and cannot accompany actual fills",() => {
+  for (const [day,hour] of [["2026-12-18","14"],["2026-06-18","13"]]) {
+    const stamp = minute => day+"T"+hour+":"+minute+":00+00:00"
+    const now = Date.parse(stamp(39))
+    const plan = {opening:day,close:"2026-06-17",target:"1",slots:Array.from({length:20},(_,i)=>({
+      number:i+1,symbol:null,shares:null,exit:false,entry:null,cooldown:0}))}
+    const check = {name:"Alpaca fills",ok:true,detail:"Opening in progress",activeUntil:stamp(45)}
+    const v = view(0,[],{observed:stamp(39),plan,fills:null,health:[check]})
+    assert.ok(validView(v,now+359999))
+    assert.ok(!validView(v,now+360000))
+    assert.ok(!validView({...v,fills:[]},now))
+    assert.ok(!validView({...v,observed:stamp(38)},now))
+    assert.ok(!validView({...v,observed:stamp(44),health:[{...check,activeUntil:stamp(46)}]},now+300000))
+    assert.ok(!validView({...v,health:[check,check]},now))
+    assert.ok(!validView({...v,health:[{...check,ok:false}]},now))
+  }
 })
 
 test("initial fill history is silent per device and fresh IDs coalesce",async t => {

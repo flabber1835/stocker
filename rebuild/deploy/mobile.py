@@ -41,7 +41,7 @@ def _config(path):
     return paper, shadow, Path(data["socket"])
 
 
-def _database(socket, name, owner, observed):
+def _database(socket, name, owner, observed, **checks):
     user, reader = {"planning": ("rc1_shadow", sources.plan), "paper": ("rc1_paper", sources.fills)}[name]
     private(socket, DIRECTORY)
     options = "-c default_transaction_read_only=on -c statement_timeout=3000 -c lock_timeout=500"
@@ -52,7 +52,7 @@ def _database(socket, name, owner, observed):
             SELECT current_database(), current_user, inet_server_addr() IS NULL,
                    current_setting('transaction_read_only')
         """).fetchone() == (name, user, True, "on"))
-        return reader(db, owner, observed)
+        return reader(db, owner, observed, **checks)
 
 
 def _snapshot(paper, shadow, socket, *, clock):
@@ -62,6 +62,10 @@ def _snapshot(paper, shadow, socket, *, clock):
     def read(name, success, source, *args):
         try:
             value = source(*args)
+        except sources.OpeningInProgress as progress:
+            health.append(dict(name=name, ok=True, detail="Opening in progress",
+                               activeUntil=progress.args[0].isoformat()))
+            return None
         except sources.Stale:
             detail = "Stale"
         except Exception:
@@ -73,9 +77,20 @@ def _snapshot(paper, shadow, socket, *, clock):
         health.append(dict(name=name, ok=False, detail=detail))
         return None
 
+    checked = observed
+
+    def read_fills():
+        nonlocal checked
+        try:
+            return _database(socket, "paper", paper, observed)
+        except sources.OpeningTransition as transition:
+            checked = clock()
+            require(timedelta(0) <= checked - observed < timedelta(seconds=90))
+            return _database(socket, "paper", paper, checked, confirm=transition.args)
+
     plan = read("Wealth Core", "Published", _database, socket, "planning", shadow, observed)
-    fills = read("Alpaca fills", "Verified openings", _database, socket, "paper", paper, observed)
-    require(timedelta(0) <= clock() - observed < timedelta(seconds=90))
+    fills = read("Alpaca fills", "Verified openings", read_fills)
+    require(observed <= checked <= clock() < observed + timedelta(seconds=90))
     return dict(version=2, observed=observed.isoformat(), plan=plan, fills=fills, health=health)
 
 

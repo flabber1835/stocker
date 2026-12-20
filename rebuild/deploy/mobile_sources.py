@@ -9,7 +9,8 @@ from pydantic import TypeAdapter
 
 from deploy import rc1_paper_state
 from stocker_batch import disputes, execution, paper_coordination as coord, paper_orders, postgres
-from stocker_batch import rc1_approval, rc1_report, rc1_targets
+from stocker_batch import rc1_approval, rc1_auto_open, rc1_report, rc1_targets
+from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import V5_SLOTS, closing_calendar, decimal_text
 from stocker_batch.ranking import COOLDOWN_SESSIONS
 from stocker_batch.v3_choice import Cooldown
@@ -95,23 +96,53 @@ def plan(db, shadow: UUID, now: datetime):
     return dict(close=str(close), opening=str(opening), target=target, slots=_slots(snapshot, cooling))
 
 
-def fills(db, paper: UUID, now: datetime):
-    _require(paper.int and rc1_approval._journal(db, paper) == (paper,))
+class OpeningInProgress(Exception):
+    """The automated session still owns the account. No fill rows are publishable."""
+
+
+class OpeningTransition(ValueError):
+    """Verification may have committed during this poll. Require a fresh proof."""
+
+
+def _working(db, digest):
+    return db.execute("""
+        SELECT EXISTS (
+            SELECT FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+            WHERE l.database=a.datid AND a.datname=current_database() AND a.usename=current_user
+              AND l.pid<>pg_backend_pid() AND l.locktype='advisory' AND l.mode='ExclusiveLock'
+              AND l.granted AND l.classid=%s AND l.objid=%s AND l.objsubid=2 AND a.application_name=%s
+        )
+    """, (*execution.ACCOUNT_LOCK, rc1_auto_open.worker_label(digest))).fetchone()[0]
+
+
+def fills(db, paper: UUID, now: datetime, *, confirm=None):
+    bound, outstanding = rc1_approval.journal_state(db, paper)
+    _require(paper.int and bound == (paper,))
     approvals = db.execute(f"""
-        SELECT target_session, approval_id, rc1_verified_at, rc1_review, rc1_review IS NULL
+        SELECT target_session, approval_id, rc1_verified_at, rc1_review,
+               rc1_review IS NULL AND rc1_cash_digest IS NULL
         FROM {coord.APPROVALS}
         WHERE account_id=%s ORDER BY target_session DESC LIMIT 5
     """, (paper,)).fetchall()
     _require(approvals)
-    _current(approvals[0][0], now, opening=True)
+    latest, key, stamp, _, ordinary = approvals[0]
+    if confirm is not None:
+        prior_key, prior_stamp, started = confirm
+        _require(key == prior_key and ordinary and stamp is not None and started <= stamp <= now
+                 and (prior_stamp is None or prior_stamp == stamp))
+    if outstanding and outstanding != [latest]:
+        raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
+    _current(latest, now, opening=True)
     recent = []
+    progress = None
     for day, approval, verified, review, no_review in approvals:
         opened = closing_calendar(day).session_open(day).to_pydatetime()
         _require(not disputes.held(db, day))
         if verified is None:
-            # _journal checked all approvals for intents, claims and no-trade receipts
-            # in this same read snapshot. Still validate the unused proposal below.
-            _require(day < approvals[0][0] and no_review)
+            _require(no_review)
+        elif verified > now:
+            _require(day == latest and no_review
+                     and opened + timedelta(minutes=1) <= now < verified < opened + paper_orders.OPENING_WINDOW)
         else:
             _require(opened <= verified <= now)
         selected = rc1_approval.load(db, paper, day, approval)
@@ -119,6 +150,10 @@ def fills(db, paper: UUID, now: datetime):
         _require(observed.account == paper and observed.session == day)
         rc1_paper_state._opening(db, observed, selected, approval, verified, review)
         if verified is None:
+            if day == latest:
+                deadline = opened + paper_orders.OPENING_WINDOW
+                _require(opened + timedelta(minutes=1) <= now < deadline)
+                progress = selected.saved["preview_digest"], min(deadline, now + timedelta(minutes=6))
             continue
         for kind, result in db.execute(f"""
             SELECT kind, result FROM {execution.INTENTS}
@@ -130,4 +165,12 @@ def fills(db, paper: UUID, now: datetime):
             identity = sha256(("rc1-mobile-fill-v1/" + result["client_order_id"]).encode()).hexdigest()
             recent.append(dict(id=identity, day=str(day), side=side, symbol=_symbol(result["security_id"]),
                                shares=_number(Decimal(result["filled_shares"]))))
+    if progress:
+        digest, until = progress
+        if _working(db, digest):
+            raise OpeningInProgress(until)
+    else:
+        _require(not outstanding)
+    if stamp is None or stamp > now:
+        raise OpeningTransition(key, stamp, now)
     return recent

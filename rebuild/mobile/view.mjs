@@ -17,17 +17,31 @@ function slot(row,index) {
 }
 const day = s => short(s) && /^\d{4}-\d\d-\d\d$/.test(s) &&
   Number.isFinite(Date.parse(s)) && new Date(s).toISOString().startsWith(s)
+const timestamp = s => short(s) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)$/.test(s) &&
+  day(s.slice(0,10))
 const list = (values, valid) => Array.isArray(values) && values.every(valid)
 export function current(stamp, now = Date.now()) {
   const age = now - stamp
   return age >= -30000 && age < 900000
 }
+export function openingUntil(view, now = Date.now()) {
+  const checks = view.health.filter(row => row && Object.hasOwn(row,"activeUntil"))
+  if (checks.length !== 1 || view.fills !== null || view.plan?.opening !== view.observed.slice(0,10)) return 0
+  const [{name,ok,detail,activeUntil}] = checks
+  if (name !== "Alpaca fills" || ok !== true || detail !== "Opening in progress" || !timestamp(activeUntil)) return 0
+  const time = Date.parse(view.observed), end = Date.parse(activeUntil)
+  const local = new Date(time).toLocaleTimeString("en-US",
+    {hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"America/New_York"})
+  if (local < "09:31" || local >= "09:45") return 0
+  const deadline = time - time%60000 + (45-Number(local.slice(-2)))*60000
+  return current(time,now) && end > Math.max(now,time) && end <= Math.min(time+360000,deadline) ? end : 0
+}
 export function validView(v, now = Date.now()) {
   if (!shape(v,"fills health observed plan version") || v.version !== 2 ||
-      !short(v.observed) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)$/.test(v.observed) ||
-      !day(v.observed.slice(0,10)) || !current(Date.parse(v.observed),now)) return false
+      !timestamp(v.observed) || !current(Date.parse(v.observed),now)) return false
   const {fills:f, health:h, plan:p} = v
-  return list(h,c => shape(c,"detail name ok") && short(c.name) && short(c.detail) &&
+  return list(h,c => (shape(c,"detail name ok") || shape(c,"detail name ok activeUntil") && openingUntil(v,now)) &&
+      short(c.name) && short(c.detail) &&
       typeof c.ok === "boolean") && h.length > 0 &&
     (p === null || (shape(p,"close opening slots target") && day(p.close) &&
       day(p.opening) && p.close < p.opening && ["0","0.55","1"].includes(p.target) &&
