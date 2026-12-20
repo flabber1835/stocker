@@ -67,7 +67,16 @@ def _invalid():
     return PlanningRefused("RC1_CONTINUING_LEADER_UNPROVEN", "Verify the continuing leader and both closes")
 
 
+def require_trades(rows, end, day, previous, current):
+    """Ordinary prior-leader returns need traded prices even after a name leaves the rankings."""
+    for key in previous.keys() & current.keys():
+        bar = rows[key].bars[end] if key in rows else None
+        if not bar or bar.session != day or not bar.volume or bar.signal_close != current[key]:
+            raise _invalid()
+
+
 def complete(panel, end, previous, window, book):
+    require_trades(panel.stocks, end, panel.days[end], previous.prices, window.prices)
     if previous.prices.keys() <= window.prices.keys():
         return window, []
     if previous.session != panel.days[end - 1] or window.session != panel.days[end]:

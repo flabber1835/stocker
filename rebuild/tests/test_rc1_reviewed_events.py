@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 import json
 from unittest.mock import Mock
@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 
 from stocker_batch import execution, rc1_collect, rc1_formation as formation
-from stocker_batch.planning import PlanningRefused
+from stocker_batch.planning import PlanningRefused, closing_calendar
 from test_rc1_rehearsal_actions import rehearsal
 from test_v3_feed import ID
 
@@ -92,13 +92,18 @@ def test_reviewed_rename_keeps_history_through_repeated_capture(rehearsal):
     assert r.db.execute("SELECT count(*) FROM stocker_sim.fills").fetchone() == (20,)
 
 
-def test_saturday_dividend_cannot_disappear_from_formation(monkeypatch, tmp_path):
-    first = date(2026, 12, 11)
-    axis = [first] * 301 + [first + timedelta(days=3)]
+@pytest.mark.parametrize("index,closed", [(299, date(2026, 12, 12)), (300, date(2026, 12, 12)),
+                                          (299, date(2026, 12, 25))])
+def test_non_session_dividend_cannot_disappear_from_formation(monkeypatch, tmp_path, index, closed):
+    cal = closing_calendar(closed)
+    first = cal.date_to_session(closed, direction="previous")
+    start = cal.sessions_window(first, -(index + 1))[0]
+    axis = list(cal.sessions_window(start, 426).date)
+    assert axis[index] < closed < axis[index + 1]
     asset = Mock(asset_id=UUID(int=3))
     monkeypatch.setattr(formation.inputs, "batches", lambda *args: [(None, {"A": asset})])
     monkeypatch.setattr(formation.inputs, "freeze", Mock())
     monkeypatch.setattr(formation.rc1_reference, "Reader", Mock())
     with pytest.raises(PlanningRefused, match="trading session"):
         formation._distributions(tmp_path, axis, {}, dict(cash_dividends=[
-            dict(symbol="A", ex_date="2026-12-12")]), {"A": asset}, None, None)
+            dict(symbol="A", ex_date=str(closed))]), {"A": asset}, None, None)

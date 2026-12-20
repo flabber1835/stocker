@@ -14,6 +14,20 @@ from test_rc1_formation import CASH, DAYS, D, panel
 DAY = DAYS[-2]
 
 
+@pytest.mark.parametrize("end", [260, 299, 300, 301])
+@pytest.mark.parametrize("volume", [0., None])
+def test_an_untraded_regular_close_cannot_move_a_prior_leader(end, volume):
+    data = panel()
+    first = next(rc1_backtest.sessions(data, CASH))
+    key = min(first.state.prices.keys() - {e.security_id for e in first.current.book.entries})
+    stock = data.stocks[key]
+    mark = stock.bars[end].model_copy(update=dict(raw_close=D(200), signal_close=200., volume=volume))
+    data.stocks[key] = replace(stock, bars=(*stock.bars[:end], mark, *stock.bars[end + 1:]))
+    with pytest.raises(PlanningRefused) as blocked:
+        next(row for row in rc1_backtest.sessions(data, CASH) if row.index >= end)
+    assert blocked.value.reason == "RC1_CONTINUING_LEADER_UNPROVEN"
+
+
 def terms(asset, kind):
     role, other = leaders.ROLES[kind]
     date = "ex_date" if kind == "spin_offs" else "effective_date"

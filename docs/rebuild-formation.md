@@ -20,6 +20,16 @@ or copy its controller. Use the explicitly reviewed simulated capital.
 Leave any existing journal intact. This is a separate rehearsal and
 cannot authorize execution.
 
+For every opening interval starting just after the 300th close, require
+distribution ex-dates on trading sessions. Include holidays and weekends
+before the first modeled opening in that check. The empty book at this
+boundary earns no payment.
+
+Measure each prior leader's return only with a traded mark, including the
+40 returns used to initialize leadership. A nonzero provider price with
+missing or zero volume cannot establish a return. Preserve unrelated
+candidates' price histories and the existing checks for exceptional marks.
+
 ## Acquisition
 
 Record the actual acquisition times of the starting directory and each

@@ -68,6 +68,7 @@ def origin_reader(panel, rows, continued):
         ranked, prices = v3_warmup.ranking(dated, end)
         if previous:
             rc1_event_history.check_interval(panel, end, previous.prices)
+            leaders.require_trades(dated, end, panel.days[end], previous.prices, prices)
             if not previous.prices.keys() <= prices.keys():
                 prices, used = leaders.complete_prices(panel, end, previous.prices, prices, set())
                 continued.extend(dict(item, session=str(panel.days[end])) for item in used)
