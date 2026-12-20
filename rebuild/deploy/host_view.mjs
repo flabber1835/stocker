@@ -6,7 +6,7 @@ import {validView} from "../mobile/view.mjs"
 
 const execute = promisify(execFile)
 const limit = 256 * 1024
-const expected = ["manager","database","timers","services","close","backup","opening"]
+const expected = ["manager","database","timers","services","close","backup","opening","issuers"]
 
 async function command(file,args,seconds) {
   const result = await execute(file,args,{

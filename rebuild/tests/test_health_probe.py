@@ -48,6 +48,20 @@ def test_deadlines_without_opening_access(monkeypatch, tmp_path, stamp, day, cur
     forbidden.assert_not_called()
 
 
+def test_issuer_warning_reaches_probe_and_clears_after_refresh(monkeypatch, tmp_path):
+    tmp_path.chmod(0o700)
+    def status():
+        return _report(monkeypatch, tmp_path, "2026-12-20T12:00")["issuers"]
+
+    assert status()
+    probe.shadow_host._issuer_marker(tmp_path, active=True)
+    assert not status()
+    probe.shadow_host._issuer_marker(tmp_path, active=False)
+    assert status()
+    monkeypatch.setattr(type(tmp_path), "lstat", Mock(side_effect=PermissionError))
+    assert not status()
+
+
 def test_matching_simulated_close_only(sealed):
     r = sealed
     assert recover(r, True)["replayed"] == 4

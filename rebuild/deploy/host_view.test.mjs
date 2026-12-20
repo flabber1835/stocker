@@ -4,7 +4,7 @@ import {validView} from "../mobile/view.mjs"
 import {collect,encode} from "./host_view.mjs"
 
 const args = ["/home/user/release","a".repeat(40),"/home/user/state","/home/user/report.json","disabled"]
-const health = ["manager","database","timers","services","close","backup","opening"].map(
+const health = ["manager","database","timers","services","close","backup","opening","issuers"].map(
   name => ({name,ok:true,detail:"ready"}))
 const slots = Array.from({length:20},(_,i) => ({
   number:i+1,symbol:i === 0 ? "ABC" : null,shares:i === 0 ? "7.5" : null,exit:false,
@@ -48,7 +48,7 @@ test("bounded projections retain observation time and expect disabled opening", 
     assert.deepEqual(view.plan,report.plan)
     assert.ok(!Object.hasOwn(view,"account"))
     assert.equal(view.observed,report.observed)
-    assert.equal(view.health.length,9)
+    assert.equal(view.health.length,10)
     assert.deepEqual(calls.map(c => c.timeout),[5,90,30,30])
     for (const c of calls.slice(1,3)) {
       assert.deepEqual(c.params.slice(0,11),["--distribution","Ubuntu","--user","stocker-rc1","--cd","/",
@@ -60,6 +60,13 @@ test("bounded projections retain observation time and expect disabled opening", 
     assert.match(encode(view),/^[\x20-\x7e]+$/)
     assert.deepEqual(JSON.parse(encode(view)),view)
   }
+})
+
+test("issuer maintenance reaches mobile health independently of the close", async () => {
+  const warning = {name:"issuers",ok:false,detail:"Check issuer data"}
+  const view = await collect(args,fake({health:[...health.slice(0,-1),warning]}).run)
+  assert.deepEqual(view.health.filter(c=>!c.ok),[warning])
+  assert.deepEqual(view.plan,report.plan)
 })
 
 test("journal state mismatch cannot display another installation's health",async () => {
