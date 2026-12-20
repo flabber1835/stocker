@@ -34,6 +34,10 @@ def window(mandate):
     return day, cal.previous_session(day).date()
 
 
+def worker_label(digest):
+    return "rc1-opening/" + sha256(digest.encode("ascii")).hexdigest()[:32]
+
+
 def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
     if not rc1_approval._journal(db, mandate.paper):
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
@@ -78,10 +82,6 @@ def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
         if history := rc1_fractional_history.verified(db, selected, key):
             carry_out["fractional_history"] = history
     return current
-
-
-def worker_label(digest):
-    return "rc1-opening/" + sha256(digest.encode("ascii")).hexdigest()[:32]
 
 
 def opening(db, client, planning, mandate, authorize, build):
