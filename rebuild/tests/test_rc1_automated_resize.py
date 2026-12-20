@@ -105,7 +105,7 @@ def test_automated_defense_waits_for_first_sale(installation, monkeypatch):
                 data = ledger.request("/v2/orders", order=pending)
                 pending = None
         elif path == "/v2/account":
-            data = dict(rows[path], cash=str(ledger.cash))
+            data = dict(rows[path], cash=str(ledger.cash), multiplier="1", buying_power=str(ledger.cash))
         elif path == "/v2/positions":
             data = [dict(symbol=s, qty=str(q), side="long", asset_id=str(assets[s])) for s, q in ledger.held.items()]
         elif path == f"/v2/account/activities?date={opening}&page_size=100":
@@ -136,7 +136,7 @@ def test_automated_defense_waits_for_first_sale(installation, monkeypatch):
         assert client.opening_budget is None and waits
         assert paper_host.run(release, state, SHA, pin) == dict(status="existing")
     assert lookups == [posted[0], posted[0]] and len(posted) == len(set(posted)) == 21
-    assert ledger.held == {"BIL": 250} and ledger.cash == 0
+    assert ledger.held == {"BIL": Decimal("249.9975")} and ledger.cash == 1
     fetch.assert_not_called()
     with psycopg.connect(journal) as db:
         assert db.execute(f"SELECT count(*) FROM {execution.INTENTS}").fetchone() == (21,)

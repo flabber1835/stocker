@@ -14,7 +14,7 @@ from stocker_batch import rc1_approval, rc1_paper_check, rc1_preview, rc1_superv
 from test_rc1_approval import CLOSE, OPEN, journal
 from test_rc1_backup import REV
 from test_rc1_cash_history import CREDIT, VERIFIED, quiet_review
-from test_rc1_handoff import Broker
+from test_rc1_posted_open import CashBroker
 from test_rc1_paper_state import planning
 from test_rc1_receipt_history import installation
 from test_rc1_supervised import setup
@@ -154,19 +154,25 @@ def test_daily_backup_protects_interrupted_paper_history(common_catalog, install
     dsn = shadow_host.settings(state / "paper.env")["STOCKER_PAPER_DSN"]
     empty = local.backup(pg, state, REV, r.day)
     assets = {ticker: UUID(sid) for sid, ticker in r.plan["action_tickers"].items()} | {"BIL": UUID(int=900)}
-    client = Broker(OPEN, assets, price=100, interrupt=1)
+    from datetime import datetime
+    from stocker_batch import paper_morning
+
+    client = CashBroker(OPEN, assets, price=100, interrupt=1)
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: datetime.fromisoformat(client.timestamp))
     client.cash = Decimal(125000)
     client.last_equity = "125000"
     account = rc1_targets.Account(account=client.account_id, session=str(OPEN), cash="125000", prior_equity="125000",
-                                  assets=assets, balances={}, quotes=dict.fromkeys(assets, "100"))
+                                  assets=assets, balances={}, quotes={}, price_session=str(CLOSE))
     monkeypatch.setattr(rc1_paper_check, "_observe", Mock())
     reference(monkeypatch, assets, r.now())
     with psycopg.connect(dsn, autocommit=True) as db:
         preview, _ = rc1_preview._current(r.db, CLOSE, account)
+        account = rc1_targets.Account.model_validate(preview["proposal"]["account"])
         key = rc1_approval.approve(db, client, r.dsn, CLOSE, account, preview["request_id"])["approval_id"]
         selected = rc1_approval.load(db, client.account_id, OPEN, key)
         with pytest.raises(SystemExit):
-            paper_open.execute_approved(db, client, db, OPEN, selected, key, planning_dsn=r.dsn)
+            paper_open.execute_approved(db, client, db, OPEN, selected, key, planning_dsn=r.dsn,
+                                        submission_deadline=rc1_supervised._deadline(OPEN))
         result = local.backup(pg, state, REV, r.day)
         assert result == local.backup(pg, state, REV, r.day) and result != empty
         assert str(client.account_id) not in str(result)

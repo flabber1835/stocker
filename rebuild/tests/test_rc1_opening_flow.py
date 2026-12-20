@@ -57,6 +57,7 @@ def test_supervised_formation_then_automated_quiet_opening(
                 data = broker.request(path, order=json.loads(request.data))
             elif path == "/v2/account":
                 data = dict(id=str(client.account_id), status="ACTIVE", currency="USD", cash=str(broker.cash),
+                            multiplier="1", buying_power=str(broker.cash),
                             last_equity="125000", trading_blocked=False, account_blocked=False)
             elif path == "/v2/clock":
                 data = dict(timestamp=now.isoformat(), is_open=True, next_close=calendar.session_close(now.date()).isoformat())
@@ -89,7 +90,7 @@ def test_supervised_formation_then_automated_quiet_opening(
             assert len(omitted) == 1 and omitted <= set(sorted(set(assets) - {"BIL"})[:2])
             assert broker.cash > 0
         else:
-            assert broker.cash == 0
+            assert broker.cash == 20
         extra = dict(issuer_omissions=sorted(omitted)) if collision else {}
         assert result == dict(status="verified", opening=str(first), filled=20 - collision, **extra)
         assert len(broker.accepted) == 20 - collision
@@ -108,8 +109,8 @@ def test_supervised_formation_then_automated_quiet_opening(
     assert scheduled() == dict(status="existing")
     assert len(broker.accepted) == 20 - collision
     with psycopg.connect(journal) as db:
-        assert db.execute(f"SELECT target_session, result->>'status' FROM {execution.PREFLIGHT}").fetchall() == [
-            (second, "no_trade")]
+        assert db.execute(f"SELECT target_session, result->>'status' FROM {execution.PREFLIGHT} "
+                          "ORDER BY target_session").fetchall() == [(first, "funding"), (second, "no_trade")]
         with psycopg.connect(planning) as shadow_db:
             rc1_paper_state.verify(db, client.account_id, shadow_db)
         if collision:

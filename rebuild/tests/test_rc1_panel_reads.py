@@ -80,7 +80,8 @@ def test_each_independent_snapshot_reads_and_hashes_the_panel_once(rehearsal, mo
     assert check._read(r.dsn, r.day, actual) == reviewed
     assert latest.call_count == verify.call_count == 5
     assert len({id(call.args[0]) for call in latest.call_args_list}) == 5
-    assert rc1_preview.preview(r.db, r.day, actual, bind_account=False).saved == reviewed
+    assert rc1_preview._current(r.db, r.day, actual)[0] == reviewed
+    assert reviewed["proposal"]["ownership"] and reviewed["proposal"]["legs"] == []
     assert latest.call_count == verify.call_count == 6
 
 

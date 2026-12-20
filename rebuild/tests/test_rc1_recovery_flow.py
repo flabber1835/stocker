@@ -91,10 +91,11 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
         if order is not None:
             if order["side"] == "buy":
                 assert order["symbol"] == "BIL" and not ledger.held and ledger.cash == 95000
+                assert order["notional"] == "94999"
                 ledger.price = Decimal(400)
             return ledger.request(path, order=order)
         if path == "/v2/account":
-            return dict(rows[path], cash=str(ledger.cash))
+            return dict(rows[path], cash=str(ledger.cash), buying_power=str(ledger.cash), multiplier="1")
         if path == "/v2/positions":
             return [dict(symbol=s, qty=str(q), side="long", asset_id=str(assets[s])) for s, q in ledger.held.items()]
         if path == f"/v2/account/activities?date={opening}&page_size=100":
@@ -142,7 +143,7 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
     result = dispatch()
     assert fetch.call_count == 5
     assert result["status"] == "verified" and result["filled"] == len(ledger.accepted) == 21
-    assert ledger.held == {"BIL": Decimal("237.5")} and ledger.cash == 0
+    assert ledger.held == {"BIL": Decimal("237.4975")} and ledger.cash == 1
     with psycopg.connect(journal, autocommit=True) as db:
         assert coord.find_session_approval(db, client.account_id, r.day) is None
         selected = rc1_approval.load(db, client.account_id, opening, key)
@@ -160,7 +161,9 @@ def test_missed_defense_uses_latest_open_and_rechecks_gap(sealed, disposable_dat
     r.db.execute("UPDATE stocker_rebuild.rc1_rehearsal SET quotes=%s WHERE session=%s", (Jsonb(original), prior))
     assert first_open()["status"] == "aligned"
     item, = rc1_alignment.report(journal, r.dsn, opening, opening)["sessions"]
-    assert item["status"] == "aligned" and item["recover_from"] == str(prior)
+    assert item["status"] == "gap" and item["recover_from"] == str(prior)
+    bill = next(row for row in item["positions"] if row["symbol"] == "BIL")
+    assert bill["reason"] == "order reserve" and bill["gap_usd"] == "-1"
     assert item["basis"] == "restarted" and item["wealth_gap_usd"] is None
     assert item["sessions_to_alignment"] is None
     unknown, restored = rc1_alignment.report(journal, r.dsn, r.day, opening)["sessions"]

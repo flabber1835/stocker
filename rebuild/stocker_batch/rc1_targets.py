@@ -31,17 +31,18 @@ class Account(Contract):
     balances: dict[Name, Positive]
     quotes: dict[Name, Positive]
     price_session: Session | None = Field(default=None, exclude_if=lambda value: value is None)
+    fractional_history: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+def needs_prices(plan, history):
+    return plan["resize_snapshot"] is not None or bool(plan["shadow_book"]["entries"]) or history is not None
 
 
 def _invalid():
     return PlanningRefused("RC1_ACCOUNT_TARGETS_UNRESOLVED", "Confirm account scope and prior positions")
 
 
-def _size(plan, account, *, identities=None, carry=None):
-    identities = {} if identities is None else identities
-    book = Book.model_validate(plan["shadow_book"])
-    target = Decimal(plan["target_core_exposure"])
-    prior = plan["prior_exposure"]
+def _symbols(plan, account, identities):
     symbols = plan["action_tickers"] | {BILL: BILL}
     if account.migration:
         account.migration.confirm(plan, account)
@@ -59,6 +60,55 @@ def _size(plan, account, *, identities=None, carry=None):
             or any(str(account.assets[t]) != identities.get(sid, sid) for sid, t in plan["action_tickers"].items())
             or not account.balances.keys() <= account.assets.keys()):
         raise _invalid()
+    return symbols
+
+
+def _fractional(plan, account, identities, missing):
+    from . import rc1_fractional_continuation, rc1_fractional_history, rc1_fractional_targets
+
+    symbols = _symbols(plan, account, identities)
+    history = account.fractional_history
+    try:
+        owners = rc1_fractional_continuation.ownership(plan, account.assets)
+        carry = rc1_fractional_history.carried(history, owners, plan["target_core_exposure"])
+    except (TypeError, ValueError, KeyError, ArithmeticError):
+        raise _invalid() from None
+    positions = {sid for sid, name in symbols.items() if name in account.balances}
+    book = Book.model_validate(plan["shadow_book"])
+    held = {lot.security_id for lot in book.holdings}
+    omitted = set()
+    outside = positions - held - {BILL} if account.migration else set()
+    if "formation" in plan:
+        if history is not None:
+            raise _invalid()
+    else:
+        prior = plan["prior_exposure"]
+        expected = (held if prior else set()) | ({BILL} if prior < 1 else set())
+        if history and Decimal(history["exposure"]) != prior:
+            raise _invalid()
+        for sid in expected - positions - carry.keys():
+            name = symbols[sid]
+            asset = str(account.assets[name])
+            # An unfunded holding may exit or be resized before it ever owns a share.
+            if history and name in history["remaining"]:
+                previous = history["ownership"][name]
+                if (previous["asset_id"] != asset or previous["security_id"] != sid
+                        or plan["resize_snapshot"] is None and name in owners):
+                    raise _invalid()
+            elif sid == BILL:
+                raise _invalid()
+            else:
+                missing[name] = asset  # Requires an exact prior issuer omission under lock.
+            omitted.add(sid)
+    return rc1_fractional_targets.build(plan, account, symbols, carry=carry, omitted=omitted,
+                                        reviewed_outside=outside)
+
+
+def _size(plan, account, *, identities=None, carry=None):
+    symbols = _symbols(plan, account, {} if identities is None else identities)
+    book = Book.model_validate(plan["shadow_book"])
+    target = Decimal(plan["target_core_exposure"])
+    prior = plan["prior_exposure"]
     balances = {sid: account.balances[t] for sid, t in symbols.items() if t in account.balances}
     held = {lot.security_id for lot in book.holdings} if prior else set()
     reviewed = frozenset()
@@ -184,14 +234,17 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
                             if t != BILL and t not in plan["action_tickers"].values()}
     if account.recover_from or account.reduce_only:
         options["baseline"] = account.recover_from or day
-    resize = require_panel and plan["resize_snapshot"] is not None and not (account.recover_from or account.reduce_only)
+    ordinary = require_panel and not (account.recover_from or account.reduce_only)
+    if account.fractional_history is not None and not ordinary:
+        raise _invalid()
+    priced = ordinary and needs_prices(plan, account.fractional_history)
     if account.price_session is not None:
-        if not resize or account.price_session != day:
+        if not priced or account.price_session != day:
             raise _invalid()
         options["prices"] = {}
     identities = _identities(db, day, row[2], plan, require_panel=require_panel, **options)
     evidence = {}
-    if resize:
+    if priced:
         if account.price_session is None:
             raise _invalid()
         prices = options["prices"]
@@ -207,11 +260,14 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
         from . import rc1_catchup, rc1_reductions
         evidence["basis"] = rc1_catchup.prior_for_sales(db, day, plan, account)
         legs, evidence["deferred_buys"] = rc1_reductions.sales(plan, account, identities)
+    elif priced:
+        evidence.update(_fractional(plan, account, identities, missing))
+        legs = evidence.pop("legs")
     else:
         legs = _size(plan, account, identities=identities, carry=missing if require_panel else None)
-        if account.migration:
-            # Match dispatch's ticker-sorted exits without changing purchase priority.
-            legs.sort(key=lambda leg: (0, leg["symbol"]) if "shares" in leg else (1, ""))
+        if ordinary:
+            from . import rc1_fractional_continuation
+            evidence.update(ownership=rc1_fractional_continuation.ownership(plan, account.assets), entry_slots={})
     proposal = dict(request_id=row[0], plan_digest=row[1], session=str(account.session),
                     exposure=plan["target_core_exposure"], account=account.model_dump(mode="json"), legs=legs, **evidence)
     if require_panel:

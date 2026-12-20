@@ -70,7 +70,10 @@ def test_expired_handover_needs_full_proof_and_cannot_reopen(
             rc1_account_basis.confirm(db, future, dict(basis=basis), client)
         else:
             assert len(basis["omitted"]) == int(collision)
-            ordinary = future.model_copy(update={"recover_from": None})
+            from stocker_batch import rc1_fractional_history
+            history = rc1_fractional_history.evidence(db, selected, key)
+            assert history and set(history["remaining"].values()) == {"0"}
+            ordinary = future.model_copy(update={"recover_from": None, "fractional_history": history})
             proposal = dict(account=ordinary.model_dump(mode="json"), legs=[],
                             issuer_admission=dict(previous=basis["omitted"]))
             rc1_approval.admission(db, ordinary, OPEN, proposal, client=client)

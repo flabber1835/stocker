@@ -74,6 +74,7 @@ def _opening_prices(assets, opened):
 
 def build(planning_dsn: str, close: date, client: PaperClient, *,
           shadow_account: UUID | None = None,
+          fractional_history: dict | None = None,
           migration: rc1_targets.Inventory | None = None) -> tuple[rc1_targets.Account, str]:
     """Caller owns the dedicated PAPER lock and independently checks the BIL pin."""
     if not planning_dsn or not planning_dsn.strip():
@@ -89,8 +90,8 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
         with check.publication(*source) as (db, original, _):
             key, digest, _, _ = original
             plan = v3_cycle.approved(db, opening, key, digest)
-        resize = plan["resize_snapshot"] is not None
-        prior, cash, positions = _observe(client, opening, opened, resize)
+        priced = rc1_targets.needs_prices(plan, fractional_history)
+        prior, cash, positions = _observe(client, opening, opened, priced)
         if migration:
             if migration.close != close or migration.paper != client.account_id or "formation" not in plan:
                 raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
@@ -101,10 +102,10 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
         account = rc1_targets.Account(
             account=client.account_id, session=str(opening), prior_equity=str(prior), cash=str(cash),
             assets=assets, balances={s: str(qty) for s, (_, qty) in positions.items()},
-            quotes={}, price_session=str(close) if resize else None,
+            quotes={}, price_session=str(close) if priced else None, fractional_history=fractional_history,
             migration=migration,
         )
-        if _observe(client, opening, opened, resize) != (prior, cash, positions):
+        if _observe(client, opening, opened, priced) != (prior, cash, positions):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
         with check.publication(*source, account=account) as (_, current, saved):
             if original != current:
