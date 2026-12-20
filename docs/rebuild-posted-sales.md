@@ -36,3 +36,29 @@ including an interrupted or proven unsent one, in reconciliation, the
 following opening and local backup verification. Leave an unattempted
 suffix unfilled. Review it through the existing [statement process](rebuild-reviewed-resolution.md).
 No recovery or backup grants trading permission.
+
+## Offline qualification of fractional PAPER funding
+
+Qualify the current PAPER rule separately from the active proposal formats.
+Use the opening intent order and purchase arithmetic from `1b965da16d7e`
+in `sentinel/execution/executor.py` and `fractional_progress.py`. The
+inputs are already admitted fractional purchases, each with its remaining
+gross dollar budget after earlier confirmed fills and reserves. Entries
+go first in zero-based slot order, then other increases by stable security
+ID. Keep the original budget for each ID. Surplus cash stays unallocated.
+
+Start a group with the lesser of posted cash less reserved debits and
+buying power, floored at zero. For each purchase reserve $1 of headroom
+inside both its budget and the remaining cash limit. Round affordable
+principal down to cents and require at least $1. Subtract principal and
+headroom once from the group limit. An allocation below $2 stays in cash.
+If cash is insufficient, defer the purchase. Distinguish the case where
+a pending credit would take the original group limit across the minimum,
+without counting that credit as cash.
+
+Report any budget still large enough for a further purchase assuming an
+exact full fill. This is a forecast only. Actual continuation requires
+reconciled fills, a fresh cash check and the original allocation bound.
+This calculation grants no submission authority. Whole-share fallback
+and the special end-of-window defensive sweep are outside its scope.
+Existing approvals, `posted-sales-v1` and recovery stay unchanged.
