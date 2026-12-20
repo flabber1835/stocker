@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from uuid import UUID
 
 from . import disputes, paper_coordination as coord, paper_morning, paper_orders
+from . import rc1_fractional_history
 from . import rc1_approval, rc1_paper_check as check, rc1_reconcile, rc1_supervised, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .rc1_budget import limited
@@ -32,7 +33,7 @@ def window(mandate):
     return day, cal.previous_session(day).date()
 
 
-def _previous(db, client, planning, mandate, day, close):
+def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
     if not rc1_approval._journal(db, mandate.paper):
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     if disputes.paper_held(db, db, day):
@@ -72,6 +73,9 @@ def _previous(db, client, planning, mandate, day, close):
     _, history = v3_broker.activity_history(client, close)
     observed = replace(current, session=close, activity=history)
     rc1_reconcile.complete(db, selected, key, observed)
+    if carry_out is not None:
+        if history := rc1_fractional_history.verified(db, selected, key):
+            carry_out["fractional_history"] = history
     return current
 
 
@@ -91,10 +95,11 @@ def _opening(db, client, planning, mandate, authorize, build):
             raise PaperReadBlocked("RC1_AUTOMATION_HELD")
 
     guard()
-    prior = _previous(db, client, planning, mandate, day, close)
+    options = {}
+    prior = _previous(db, client, planning, mandate, day, close, carry_out=options)
     if prior is False:
         return dict(status="existing")
-    account, digest = build(planning, close, client, shadow_account=mandate.shadow)
+    account, digest = build(planning, close, client, shadow_account=mandate.shadow, **options)
     if account.reduce_only or account.recover_from is not None or account.migration is not None:
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     if (account.account != mandate.paper or account.session != day or account.assets.get("BIL") != mandate.bill

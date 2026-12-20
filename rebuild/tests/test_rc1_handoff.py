@@ -127,7 +127,11 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
         from stocker_batch import rc1_paper_check
 
         path = tmp_path / "private.json"
-        path.write_text(account.model_dump_json())
+        marks = {}
+        rc1_targets._identities(db, prior, rc1_collect.latest(db)[3], first["plan"],
+                                require_panel=True, prices=marks)
+        priced = account.model_copy(update={"price_session": prior, "quotes": marks})
+        path.write_text(priced.model_dump_json())
         with monkeypatch.context() as offline_only:
             offline_only.setattr(alpaca_paper, "client_from_environment", Mock(side_effect=AssertionError))
             offline_only.delenv("STOCKER_RC1_DIRECTORY", raising=False)
@@ -137,7 +141,8 @@ def test_native_formation_matches_recovered_paper_batch(disposable_databases, tm
             assert report["status"] == "preview" and report["evidence"] == "operator_only", report
             assert len(report["legs"]) == 20 and str(account.account) not in str(report)
             assert Decimal(report["buys"]) == Decimal(amount) * 20 and report["shortfall"] == "0"
-            path.write_text(account.model_copy(update={"account": simulated}).model_dump_json())
+            assert report["funding"] == "fractional-posted-v2"
+            path.write_text(priced.model_copy(update={"account": simulated}).model_dump_json())
             assert rc1_paper_check.run(offline, prior, path)["reason"] == "RC1_ACCOUNT_SCOPE_INVALID"
         selected = rc1_preview.preview(db, prior, account, bind_account=True)
         key = selected.saved["request_id"]

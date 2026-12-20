@@ -160,6 +160,8 @@ def admission(db, account, close, proposal, *, client=None):
         rc1_recovery_prices.verify(account, proposal, client)
     if account.recover_from or account.reduce_only:
         from . import rc1_account_basis
+        if account.fractional_history is not None:
+            raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
         basis = account.model_copy(update={"recover_from": close}) if account.reduce_only else account
         rc1_account_basis.confirm(db, basis, proposal, client)
         return
@@ -179,6 +181,8 @@ def admission(db, account, close, proposal, *, client=None):
     missing = proposal.get("issuer_admission", {}).get("previous", {})
     prior = coord.find_session_approval(db, account.account, close)
     if not prior:
+        if account.fractional_history is not None:
+            raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
         if prior_state:
             raise PaperReadBlocked("RC1_RECOVERY_REQUIRED")
         if missing:
@@ -191,6 +195,10 @@ def admission(db, account, close, proposal, *, client=None):
     if prior_state:
         from . import rc1_account_basis
         rc1_account_basis.continuation(db, account, close, previous, prior.approval_id, review, client)
+    from . import rc1_fractional_history
+    expected = rc1_fractional_history.verified(db, previous, prior.approval_id) if prior_state else None
+    if account.fractional_history != expected:
+        raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
     if not missing:
         return
     original = rc1_targets.Account.model_validate(previous.saved["proposal"]["account"])

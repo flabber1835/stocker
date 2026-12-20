@@ -84,7 +84,12 @@ def test_full_replacement_rehearses_in_dispatch_order(
     for leg in legs:
         if "notional" in leg:
             name = leg["symbol"]
-            assert Decimal(leg["notional"]) + Decimal(leg["starting_shares"]) * closes[name] == intended[name]
+            expected = intended[name]
+            if name == "BIL":
+                # Current PAPER floors the sleeve to tradable shares before converting to dollars.
+                units = (expected / closes[name]).quantize(Decimal(".000000001"), rounding=ROUND_DOWN)
+                expected = (units * closes[name]).quantize(Decimal(".01"), rounding=ROUND_DOWN)
+            assert Decimal(leg["notional"]) + Decimal(leg["starting_shares"]) * closes[name] == expected
     assert all(Decimal(leg["shares"]) == current.balances[leg["symbol"]] for leg in legs if "shares" in leg)
     assert all(not call.kwargs and len(call.args) == 1 for call in client.request.call_args_list)
     assert not database.execute(f"SELECT 1 FROM {execution.INTENTS}").fetchone()
@@ -131,7 +136,7 @@ def test_rehearsal_reaches_same_target_without_submissions(
                 assert remaining == 0
         else:
             assert expected[symbol] == before * closes[symbol] + Decimal(leg["notional"])
-    assert report["funding"] == "posted-sales-v1"
+    assert report["funding"] == "fractional-posted-v2"
     assert not database.execute(f"SELECT 1 FROM {execution.INTENTS}").fetchone()
     assert not database.execute("SELECT 1 FROM stocker_sim.positions").fetchone()
     assert all(not call.kwargs and len(call.args) == 1 for call in client.request.call_args_list)
