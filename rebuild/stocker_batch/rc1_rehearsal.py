@@ -133,7 +133,12 @@ def _opening_listings(plan, catalog, review, settlement, prior_state):
             raise _invalid()
         if event.kind == "cash":
             sid = event.security_id
-            if sid in entries or "action_parent" not in plan:
+            if sid in entries:
+                if (not rc1_evidence.valid_cusip(review.listings[sid].cusip)
+                        or any(lot["security_id"] == sid for lot in plan["shadow_book"]["holdings"])
+                        or any(v.asset.ticker == continuing[sid] for v in catalog.entries.values())):
+                    raise _invalid()
+            elif "action_parent" not in plan:
                 raise _invalid()
             asset = review.listings[sid].asset_id
             old = prior_state().series.get(asset)
