@@ -12,7 +12,7 @@ import psycopg
 from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from . import figi_cache, postgres, rc1_actions, rc1_leaders, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints
-from . import v3_open, v3_posting
+from . import rc1_action_versions, v3_open, v3_posting
 from .alpaca_data import MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .figi import Decision, Identity
@@ -355,6 +355,7 @@ def _stage(dsn, root, day, now, intervals, captured, import_panel, connection, *
                 raise _invalid()
         terminal, leaders = {}, {}
         if previous:
+            rc1_action_versions.verify(db, day, actions)
             terminal = rc1_leaders.prepared_marks(db, day, *bound[1:4], opening)
             required = plan["measurement_state"]["prices"]
             leaders = {sid: value for sid, value in required.items()
