@@ -63,7 +63,7 @@ def _distributions(root, days, universe, groups, verified, source, client):
     for kind in ("cash_dividends", "forward_splits", "reverse_splits"):
         for row in groups.get(kind, []):
             ex = row.get("ex_date")
-            if ex and str(days[300]) <= ex <= str(days[-1]):
+            if ex and str(days[299]) < ex <= str(days[-1]):
                 by_symbol[row["symbol"]].append((kind, row))
 
     reader = rc1_reference.Reader(root / "event-links", days[-1], source, client)
