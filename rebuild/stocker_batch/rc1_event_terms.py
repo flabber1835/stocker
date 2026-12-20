@@ -11,7 +11,7 @@ from pydantic import Field
 
 from .planning import Contract, PlanningRefused, Session, session_input
 from .ranking import Name
-from .rc1_actions import MERGERS, fingerprint
+from .rc1_actions import MERGERS, extra_split_party, fingerprint
 from .v3_actions import Action, CashDeal, Dividend, Split
 from .v3_distributions import Conversion
 
@@ -56,7 +56,7 @@ def _terms(sid, kind, row, session, listing, identifier, change):
         if change and (change.provider_id != identifier or change.ratio != ratio or "new_cusip" not in row):
             raise refuse()
         old_cusip = change.previous.cusip if change else listing.cusip
-        if (row.get("ex_date") != session.isoformat() or ratio == 1 or (ratio < 1) != reverse
+        if (row.get("ex_date") != session.isoformat() or ratio == 1 or (ratio < 1) != reverse or extra_split_party(row)
                 or row.get("old_cusip" if reverse else "cusip") != old_cusip
                 or row.get("new_symbol", listing.ticker) != listing.ticker
                 or row.get("new_cusip", listing.cusip) != listing.cusip):

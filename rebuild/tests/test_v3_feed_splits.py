@@ -57,6 +57,7 @@ def test_reverse_with_stable_identity_only():
         return v3_feed.observe(feed(reverse_splits=[row | change]), DAY, {"stable": listing()})
     assert read()[0].event.ratio == D(".25")
     for bad in (dict(new_symbol="OTHER"), dict(new_cusip="111111111"), dict(old_rate=D(3)),
+                dict(acquirer_cusip="111111111"), dict(source_cusip="111111111"),
                 dict(new_rate=D(10)), dict(new_rate=D(0)), dict(new_rate=D("NaN"))):
         with pytest.raises(PlanningRefused):
             read(**bad)

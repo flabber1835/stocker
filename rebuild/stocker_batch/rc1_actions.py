@@ -64,6 +64,12 @@ def _symbols(row):
     return {v for k, v in row.items() if v and (k == "symbol" or k.endswith("_symbol"))}
 
 
+def extra_split_party(row):
+    """Only the original listing and its reported successor may participate."""
+    return any(key.endswith(("_symbol", "_cusip")) and key not in {"new_symbol", "old_cusip", "new_cusip"}
+               and value not in (None, "") for key, value in row.items())
+
+
 def check_event_dates(row):
     if row.get("effective_date") is not None and row.get("ex_date") not in (None, row["effective_date"]):
         raise _invalid()

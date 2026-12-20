@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date
+from decimal import Decimal
 from math import isfinite
 from uuid import UUID
 
@@ -11,7 +12,7 @@ from .planning import PlanningRefused, session_input
 from .figi import Identity
 from .figi_cache import Catalog
 from .ranking_window import Observation
-from .rc1_actions import DELIVERY_SCOPE, PREVIOUS_SCOPE, check_families, deliveries, fingerprint
+from .rc1_actions import DELIVERY_SCOPE, PREVIOUS_SCOPE, check_families, deliveries, extra_split_party, fingerprint
 from .rc1_universe import Series, observed_series
 
 TOLERANCE = 0.0005
@@ -43,9 +44,22 @@ def _invalid():
 def split_identity_conflict(row, *, new_code=None):
     code = row.get("old_cusip", row.get("cusip"))
     return (row.get("new_symbol", row["symbol"]) != row["symbol"]
-            or any(k.endswith("_symbol") and k != "new_symbol" and v for k, v in row.items())
+            or extra_split_party(row)
             or bool(row.get("stock_movements")) or row.get("new_cusip", code) != (new_code or code)
             or row.get("cusip", code) != code)
+
+
+def split_ratio(row) -> Decimal | None:
+    """Divide provider decimals before converting the quotient to a historical price factor."""
+    try:
+        old, new = Decimal(str(row["old_rate"])), Decimal(str(row["new_rate"]))
+        if old.is_finite() and new.is_finite() and min(old, new) > 0:
+            ratio = new / old
+            if 0 < float(ratio) < float("inf"):
+                return ratio
+    except (ArithmeticError, KeyError):
+        pass
+    return None
 
 
 def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
@@ -57,18 +71,10 @@ def _boundary(kind: str, row: dict, symbols: set[str]) -> Boundary:
     except ValueError:
         raise _invalid() from None
     if kind in ("forward_splits", "reverse_splits") and symbols == {row.get("symbol")}:
-        try:
-            if isinstance(row["old_rate"], bool) or isinstance(row["new_rate"], bool):
-                return Boundary(day)
-            old, new = float(row["old_rate"]), float(row["new_rate"])
-            if 0 < old < float("inf") and 0 < new < float("inf"):
-                ratio = new / old
-                if (kind == "forward_splits" and 1 < ratio < float("inf")
-                        or kind == "reverse_splits" and 0 < ratio < 1):
-                    return Boundary(day, ratio, provider_id=parse_nonzero_uuid(row.get("id")),
-                                    identity_change=split_identity_conflict(row))
-        except (KeyError, TypeError, ValueError, OverflowError):
-            pass
+        ratio = float(split_ratio(row) or 0)
+        if kind == "forward_splits" and ratio > 1 or kind == "reverse_splits" and 0 < ratio < 1:
+            return Boundary(day, ratio, provider_id=parse_nonzero_uuid(row.get("id")),
+                            identity_change=split_identity_conflict(row))
     return Boundary(day)
 
 

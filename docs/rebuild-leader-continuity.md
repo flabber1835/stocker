@@ -11,6 +11,11 @@ the rolling panel, reconstruct the same closing marks as projection, including
 reviewed conversions and terminal prices. Every preceding leader must have a
 valid closing observation. A refusal leaves the preceding panel intact.
 
+Use the same decimal division of provider rates in the historical boundary
+and daily adjustment checks. Convert only the quotient to the existing
+price history format. Ratios such as 0.3 for 0.1 and 3 for 1 give the same adjustment.
+Continue to compare the full, original row when verifying a repeated event.
+
 Screen the entire interval between the last published session and today's
 close. A structural event on a non-trading date cannot be assigned to
 either adjacent session. Break an ordinary candidate's history at that
@@ -49,6 +54,8 @@ Restart with the unscaled new observation only when the screen allows it.
 ## Conflicting split identities
 
 Use the same identity check in historical formation and daily ranking.
+A second party identified solely by a CUSIP also breaks continuity. Only the
+listing's own prior and current CUSIPs may participate in a reviewed split.
 A changed CUSIP or an extra party cannot by itself prove a continuous
 price series. Break the history of an ordinary candidate and stop when
 a required controller mark depends on that split. Preserve the separate
