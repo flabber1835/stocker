@@ -76,8 +76,8 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, acti
     # The review pins the deal but its payable date comes from the captured feed.
     rc1_action_versions.verify(db, day, actions)
     rc1_integrity.verify_terms(saved[2], observations)
-    if ("dividend_versions" in saved[2]
-            and saved[2]["dividend_versions"] != rc1_action_versions.dividend_versions(actions, observations)):
+    versions = rc1_action_versions.payment_versions(actions, observations)
+    if any(field in saved[2] and saved[2][field] != versions.get(field) for field in rc1_action_versions.PAYMENTS):
         raise _invalid()
     quotes, pin, inputs, marks, confirmation = db.execute("""
         SELECT quotes, review, input_digest, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal
