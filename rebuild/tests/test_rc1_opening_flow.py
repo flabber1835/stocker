@@ -58,7 +58,7 @@ def test_supervised_formation_then_automated_quiet_opening(
             elif path == "/v2/account":
                 data = dict(id=str(client.account_id), status="ACTIVE", currency="USD", cash=str(broker.cash),
                             multiplier="1", buying_power=str(broker.cash),
-                            last_equity="125000", trading_blocked=False, account_blocked=False)
+                            last_equity="125000", trading_blocked=False, account_blocked=False, trade_suspended_by_user=False)
             elif path == "/v2/clock":
                 data = dict(timestamp=now.isoformat(), is_open=True, next_close=calendar.session_close(now.date()).isoformat())
             elif path == "/v2/positions":

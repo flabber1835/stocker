@@ -173,7 +173,7 @@ def test_each_pair_of_account_reads_must_match(progress, fault):
     client = Broker(OPEN, account.assets)
     client.account_id = account.account
     row = dict(id=account.account, currency="USD", cash="200", last_equity="200",
-               status="ACTIVE", trading_blocked=False, account_blocked=False)
+               status="ACTIVE", trading_blocked=False, account_blocked=False, trade_suspended_by_user=False)
     first = dict(row, status="SUSPENDED") if fault == "first_status" else row
     second = dict(row, last_equity="201") if fault == "second_equity" else row
     if fault == "second_block":

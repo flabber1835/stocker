@@ -22,7 +22,7 @@ def test_observe_twice_without_any_order_request(monkeypatch, fault):
     broker = Mock(account_id=UUID(int=51) if fault == "identity" else uid)
     broker.account.return_value = v3_broker.OpeningAccount(
         id=uid, currency="USD", status="ACTIVE", cash="500", last_equity="600" if fault != "equity" else "601",
-        account_blocked=False, trading_blocked=False)
+        account_blocked=False, trade_suspended_by_user=False, trading_blocked=False)
     broker.request.return_value = dict(id=str(UUID(int=2 if fault == "asset" else 1)), symbol="BIL",
                                        status="active", tradable=True, fractionable=True, **{"class": "us_equity"})
     monkeypatch.setattr(check.alpaca_paper, "client_from_environment", lambda: broker)

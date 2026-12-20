@@ -110,6 +110,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
         with check.publication(*source, account=account) as (_, current, saved):
             if original != current:
                 raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
+        check.check_sale_funding(client, account, saved)
         if paper_orders.past_deadline(deadline):
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
         return rc1_targets.Account.model_validate(saved["proposal"]["account"]), saved["request_id"]

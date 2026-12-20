@@ -76,11 +76,21 @@ def verify_assets(client, account, proposal=None, progress=None):
             raise PaperReadBlocked("RC1_ASSET_DISCREPANCY")
 
 
+def check_sale_funding(client, account, saved):
+    """Prove mixed-order account eligibility without counting anticipated proceeds."""
+    from . import rc1_fractional_power, rc1_posted
+
+    proposal = saved["proposal"]
+    if proposal.get("funding") == rc1_posted.POLICY and any("shares" in leg for leg in proposal["legs"]):
+        rc1_fractional_power.read(client, account.prior_equity, account.cash)
+
+
 def _observe_preview(account, client, saved):
     if account.reduce_only or account.migration:
         _observe(account, client, saved["proposal"])
     else:
         _observe(account, client)
+    check_sale_funding(client, account, saved)
 
 
 def _planning_connection(dsn):
