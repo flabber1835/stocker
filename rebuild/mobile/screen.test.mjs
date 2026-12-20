@@ -20,7 +20,7 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
     children = []
     append(...c) { this.children.push(...c) }
     replaceChildren(...c) { this.children = c }
-    createTHead() { return new Element() }
+    createTHead() { return this.head = new Element() }
     createTBody() { return this.body = new Element() }
     insertRow() { const r = new Element(); this.append(r); return r }
     querySelectorAll() { return this.children[0].body.children }
@@ -34,7 +34,9 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   Object.assign(slots[0],{symbol:"ABC",shares:"8",exit:true})
   slots[1].entry = "DEF"
   slots[2].cooldown = 4
-  const view = {version:2, observed:new Date().toISOString(), fills:[],
+  let time = Date.parse("2026-12-21T14:10:00Z")
+  t.mock.method(Date,"now",() => time)
+  const view = {version:2, observed:new Date(time).toISOString(), fills:[],
     health:[{name:"Collection",ok:true,detail:"Current"}],
     plan:{close:"2026-12-18",opening:"2026-12-21",target:"0.55",slots}}
   const listeners = []
@@ -45,6 +47,19 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   await import("./screen.mjs")
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(node("display").hidden,false)
+  const heading = () => node("slots").children[0].head.children[0].children[3].textContent
+  assert.equal(heading(),"Dec 21")
+  time = Date.parse("2026-12-21T17:00:00Z")
+  view.observed = new Date(time).toISOString()
+  view.fills = [{day:"2026-12-21",symbol:"ABC",side:"sell",shares:"8",id:"1"}]
+  await listeners[0]()
+  assert.equal(node("fills").querySelectorAll()[0].children[0].textContent,"2026-12-21")
+  assert.equal(heading(),"Dec 21")
+  time = Date.parse("2026-12-21T22:20:00Z")
+  view.observed = new Date(time).toISOString()
+  Object.assign(view.plan,{close:"2026-12-21",opening:"2026-12-22"})
+  await listeners[0]()
+  assert.equal(heading(),"Dec 22")
   const rows = node("slots").querySelectorAll()
   const row = i => rows[i].children.map(cell=>cell.textContent)
   assert.equal(rows.length,20)
@@ -76,8 +91,7 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
     assert.equal(node("meter").children.filter(n => n.className === "on").length,ticks)
   }
   const stamp = Date.now()
-  let time = stamp - 60000
-  t.mock.method(Date,"now",() => time)
+  time = stamp - 60000
   listeners[1]()
   assert.ok(node("display").hidden)
   time = stamp
