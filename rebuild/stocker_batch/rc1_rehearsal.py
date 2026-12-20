@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
 
 from . import execution, postgres, rc1_actions, rc1_collect, rc1_daily, rc1_prices, rc1_project, rc1_universe
+from . import rc1_action_versions
 from . import rc1_evidence, rc1_integrity, rc1_leaders, sentinel_checkpoints, v3_cycle, v3_feed, v3_posting
 from .alpaca_data import MARKET_ZONE, MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
@@ -73,6 +74,7 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, acti
             or saved[2].get("events") != saved[1]):
         raise _invalid()
     # The review pins the deal but its payable date comes from the captured feed.
+    rc1_action_versions.verify(db, day, actions)
     rc1_integrity.verify_terms(saved[2], observations)
     quotes, pin, inputs, marks, confirmation = db.execute("""
         SELECT quotes, review, input_digest, leader_marks, leader_confirmation FROM stocker_rebuild.rc1_rehearsal

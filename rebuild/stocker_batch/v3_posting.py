@@ -10,7 +10,8 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
-from . import postgres, sentinel_checkpoints, v3_cycle, v3_feed, v3_history
+from . import postgres, rc1_action_versions, sentinel_checkpoints, v3_cycle, v3_feed, v3_history
+from .rc1_actions import Capture
 from .planning import Contract, PlanningRefused, Session, decimal_text
 from .ranking import Name
 from .v3_actions import CashDeal, Dividend, Split
@@ -281,6 +282,8 @@ def prepare(connection, market, session: date, key: str, digest: str,
         sentinel_checkpoints.lock_offline(connection)
         scales = {r.terms.security_id: r.terms.source_scale for r in reviews if isinstance(r.terms, Conversion)}
         plan = v3_cycle.approved(connection, session, key, digest, source_scales=scales)
+        if isinstance(market, Capture):
+            rc1_action_versions.verify(connection, session, market)
         account = plan.get("action_account")
         if not account or (expected_account is not None and str(expected_account) != account):
             raise _invalid()

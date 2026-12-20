@@ -2115,6 +2115,14 @@ listing. Only the exact reviewed acquisition can preserve the acquirer's
 own price history. A later conflicting record still stops the replay.
 Do not splice in the source's history or request a nonexistent source open.
 
+Check recurring conversion IDs against the complete capture before posting
+any cash, resuming a prepared opening or publishing the next panel. Use
+the original opening's registered provider UUID and acquisition fingerprint.
+Compare the family and full row even if a date moved or neither symbol
+still appears in the portfolio. An identical repeat is harmless. A change
+holds the new decision for review and leaves the earlier opening intact.
+Keep collecting the daily evidence independently.
+
 Follow the [terminal leadership rule](economic-audit-399-remediation.md).
 A departing leader earns its final contractual consideration per share,
 using the successor's current raw close and the source's prior signal
