@@ -40,8 +40,8 @@ function linuxChecks(result,view) {
 
 export async function collect(args,run=command) {
   try {
-    const [release,revision,state,config,mode] = args
-    if (args.length !== 5 || ![release,state,config].every(pathOK) ||
+    const [release,revision,state,config,mode,publisher=release] = args
+    if (![5,6].includes(args.length) || ![release,state,config,publisher].every(pathOK) ||
         !/^[a-f0-9]{40}$/.test(revision) || !["disabled","opening"].includes(mode)) return unavailable()
     const system = join(process.env.SystemRoot || "C:\\Windows","System32")
     const wsl = join(system,"wsl.exe")
@@ -49,16 +49,16 @@ export async function collect(args,run=command) {
     const names = raw.toString(raw.includes(0) ? "utf16le" : "utf8").replace(/^\uFEFF/,"").split(/\r?\n/)
     if (!names.some(name => name.trim() === "Ubuntu")) return unavailable()
 
-    const guest = (job,tail,seconds) => run(wsl,[
+    const guest = (source,job,tail,seconds) => run(wsl,[
       "--distribution","Ubuntu","--user","stocker-rc1","--cd","/","--exec","/usr/bin/env","-i",
       "PATH=/usr/bin:/bin","/usr/bin/timeout","-k","3s",String(seconds-5)+"s",
-      release+"/.venv/bin/python","-IB",release+"/rebuild/deploy/"+job+".py",...tail
+      release+"/.venv/bin/python","-IB",source+"/rebuild/deploy/"+job+".py",...tail
     ],seconds)
     const checks = [revision,state]
     if (mode === "opening") checks.push("--opening")
     const [mobile,linux,storage] = await Promise.allSettled([
-      guest("mobile",["--config",config,"--state",state,"--stdout"],90),
-      guest("health_probe",checks,30),
+      guest(publisher,"mobile",["--config",config,"--state",state,"--stdout"],90),
+      guest(release,"health_probe",checks,30),
       run(join(system,"WindowsPowerShell","v1.0","powershell.exe"),
           ["-NoLogo","-NoProfile","-NonInteractive","-File",join(import.meta.dirname,"Test-RC1Capacity.ps1")],30)
     ])

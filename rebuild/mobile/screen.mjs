@@ -32,64 +32,89 @@ function shares(value, line, ticker) {
   return cell
 }
 
+// The journal and the plan are separate. Preserve expanded fill details
+// across polls when the rows have not changed.
 const lastRows = new WeakMap()
-function table(id, columns, rows, empty) {
+function table(id, columns, rows, empty, label) {
   const host = el(id)
-  // Preserve focus and expanded quantities across unchanged polling results.
-  const currentRows = JSON.stringify([columns,rows,empty])
+  const currentRows = JSON.stringify([rows,empty,label])
   if (lastRows.get(host) === currentRows) return
   if (!rows.length) {
     lastRows.delete(host)
     return host.replaceChildren(text("p", empty))
   }
   const tab = document.createElement("table")
+  tab.setAttribute("aria-label",label)
   const heading = tab.createTHead().insertRow()
-  for (const label of columns) heading.append(text("th",label))
+  for (const column of columns) {
+    const cell = text("th",column)
+    if (!column) cell.setAttribute("aria-label","Company")
+    heading.append(cell)
+  }
   const body = tab.createTBody()
   for (const values of rows) {
     const line = body.insertRow()
     for (const [i,value] of values.entries()) {
       const column = columns[i]
       const cell = column === "Shares" ? shares(value,line,values[1]) : text("td",value)
-      if (column === "Action") line.className = value.toLowerCase()
-      if (column === "Action" || (id === "slots" && i === 3))
+      if (column === "Action" || column === "Trade") {
+        line.className = value.toLowerCase()
         cell.replaceChildren(text("span",value))
+      }
       line.append(cell)
     }
   }
-  host.className = "scroll"
   host.replaceChildren(tab)
   lastRows.set(host,currentRows)
 }
 
-const date = day => new Date(day).toLocaleDateString("en-US",
-  {month:"short",day:"numeric",timeZone:"UTC"})
-
-function slotRow(slot) {
-  const action = [slot.exit ? "Exit" : "",slot.entry ? "Enter "+slot.entry : ""].filter(Boolean)
-  const next = action.join(" / ") || (slot.cooldown ? slot.cooldown+(slot.cooldown===1 ? " session" : " sessions") : "—")
-  const label = slot.cooldown ? "Cooldown" : slot.symbol ?? "Cash"
-  return [String(slot.number).padStart(2,"0"),label,slot.shares ?? "—",next]
+function slotRow(slot, plan) {
+  if (slot.cooldown) return ["----",slot.cooldown+(slot.cooldown===1 ? " session" : " sessions"),"COOL"]
+  const symbol = slot.symbol ?? slot.entry
+  if (!symbol) return ["----","Cash","-"]
+  let trade = "-"
+  if (slot.exit) trade = "CLOSE"
+  else if (slot.entry) trade = "OPEN"
+  else if (plan.previous !== undefined) {
+    const change = Number(plan.target) - Number(plan.previous)
+    trade = change > 0 ? "ADD" : change < 0 ? "TRIM" : "HOLD"
+  }
+  return [symbol,slot.company ?? "-",trade]
 }
 
-function display({plan, health, fills}) {
-  el("close").textContent = plan ? "Close "+date(plan.close) : ""
-  el("opening").textContent = plan ? "Plan "+date(plan.opening) : ""
-  el("allocation").textContent = plan ? "Target "+Math.round(Number(plan.target)*100)+"%" : ""
-  el("meter").replaceChildren(...Array.from({length:plan ? 20 : 0},(_,i) => {
-    const tick = text("span","")
-    if (i < Number(plan.target)*20) tick.className = "on"
-    return tick
-  }))
-  table("slots",["Slot","Ticker","Shares",plan ? date(plan.opening) : ""],
-        plan?.slots.map(slotRow) ?? [],"Plan unavailable")
-  if (plan) Array.from(el("slots").querySelectorAll("tbody tr:not(.exact)")).forEach((row,i) => {
-    const s = plan.slots[i]
-    row.className = s.exit ? "exit" : s.entry ? "entry" : s.symbol ? "" : "cash"
+let openAt = NaN
+let planDay
+function countdown() {
+  const seconds = Math.ceil((openAt-Date.now())/1000)
+  const pair = n => String(n).padStart(2,"0")
+  const value = seconds > 0 ?
+    "OPEN IN "+pair(Math.floor(seconds/3600))+"h "+pair(Math.floor(seconds/60)%60)+"m "+pair(seconds%60)+"s" :
+    planDay ? "PLAN "+planDay : ""
+  if (el("countdown").textContent !== value) el("countdown").textContent = value
+}
+
+function exposure(target) {
+  const percent = value => Math.round(Number(value)*100)+"%"
+  const levels = ["0","0.55","1"].map(value => {
+    const tag = text("span",percent(value))
+    if (value === target) tag.className = "selected"
+    return tag
   })
+  el("meter").setAttribute("aria-label",target ? "Target exposure "+percent(target) : "Target unavailable")
+  el("meter").replaceChildren(levels[0],text("i",""),levels[1],text("i",""),levels[2])
+}
+
+function display({plan, health, fills, nextOpen}) {
+  planDay = plan?.opening
+  openAt = !planDay || nextOpen?.slice(0,10) === planDay ? Date.parse(nextOpen) : NaN
+  countdown()
+  exposure(plan?.target)
+  el("dates").textContent = plan ? "Close "+plan.close+" / Plan "+plan.opening : ""
+  table("slots",["Ticker","","Trade"],plan?.slots.map(slot => slotRow(slot,plan)) ?? [],
+    "Plan unavailable",plan ? "Wealth Core plan for "+plan.opening : "")
   const unavailable = activeUntil ? "Opening in progress" : "Journal unavailable"
   table("fills", ["Date","Ticker","Action","Shares"], fills?.map(
-    f => [f.day,f.symbol,f.side,f.shares]) ?? [], fills ? "No recent fills" : unavailable)
+    f => [f.day,f.symbol,f.side,f.shares]) ?? [], fills ? "No recent fills" : unavailable,"Confirmed fills")
   el("health").replaceChildren(...health.map(check => {
     const row = text("div","")
     row.className = "stat"
@@ -100,7 +125,7 @@ function display({plan, health, fills}) {
   }))
   const issues = health.filter(c => !c.ok)
   el("status").textContent = issues.length ?
-    issues[0].name+" · "+issues[0].detail+(issues.length>1 ? " (+"+(issues.length-1)+")" : "") :
+    issues[0].name+" "+issues[0].detail+(issues.length>1 ? " +"+(issues.length-1) : "") :
     !plan ? "Plan unavailable" : !fills ? unavailable : ""
   el("display").hidden = false
 }
@@ -112,7 +137,10 @@ let pending = false
 function unavailable(message="No current data") {
   el("display").hidden = true
   el("status").textContent = message
+  openAt = NaN
   el("clock").textContent = ""
+  el("dates").textContent = ""
+  el("health").replaceChildren()
 }
 
 async function refresh() {
@@ -126,7 +154,7 @@ async function refresh() {
     if (!response.ok) throw Error()
     const view = await response.json()
     const now = Date.now()
-    if (!validView(view,now)) throw Error()
+    if (!validView(view,now,{allowNames:true})) throw Error()
     const stamp = Date.parse(view.observed)
     if (stamp < observed) return unavailable("Older report received. Waiting for current data.")
     observed = stamp
@@ -141,5 +169,9 @@ async function refresh() {
 document.addEventListener("visibilitychange",refresh)
 window.addEventListener("pageshow",refresh)
 setInterval(refresh,60000)
-setInterval(() => { if (!fresh()) unavailable() },1000)
+setInterval(() => {
+  if (!fresh()) {
+    if (!el("display").hidden) unavailable()
+  } else if (!document.hidden && !el("display").hidden) countdown()
+},1000)
 refresh()

@@ -18,6 +18,16 @@ PAPER = UUID(int=778)
 NOW = datetime(2026, 12, 9, 16, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize("now, expected", [
+    ("2026-03-06T14:29:59.999999", "2026-03-06T14:30:00"),
+    ("2026-03-06T14:30:00", "2026-03-09T13:30:00"),
+    ("2026-11-26T10:15:15", "2026-11-27T14:30:00"),
+    ("2026-12-19T00:20:00", "2026-12-21T14:30:00"),
+])
+def test_countdown_tracks_exchange_open_across_holiday_dst_and_weekend(now, expected):
+    assert sources.next_open(datetime.fromisoformat(now + "+00:00")) == expected + "+00:00"
+
+
 def test_holiday_and_early_close_use_the_exchange_session():
     friday = date(2026, 11, 27)
     early_close = datetime(2026, 11, 27, 18, tzinfo=timezone.utc)
@@ -64,13 +74,22 @@ def test_twenty_slots_cover_entries_exits_and_the_last_cooling_session():
             sources._slots(snapshot, invalid)
 
 
-def test_snapshot_reads_only_an_undisputed_current_published_plan(rehearsal):
+def test_snapshot_reads_only_an_undisputed_current_published_plan(rehearsal, monkeypatch):
     r = rehearsal
     with r.db.transaction():
         r.db.execute("SET TRANSACTION READ ONLY")
         view = sources.plan(r.db, r.account, r.now())
-        assert set(view) == {"close", "opening", "target", "slots"}
+        assert set(view) == {"close", "opening", "target", "previous", "slots"}
+        assert view["previous"] == "1"
         assert view["target"] == "1" and len(view["slots"]) == 20
+        decision = sources.rc1_report._decision
+        with monkeypatch.context() as patch:
+            previous = "0.55"
+            patch.setattr(sources.rc1_report, "_decision", lambda *args: dict(decision(*args), previous=previous))
+            assert sources.plan(r.db, r.account, r.now()) == dict(view, previous=previous)
+            previous = "0.56"
+            with pytest.raises(ValueError):
+                sources.plan(r.db, r.account, r.now())
         assert all(row["symbol"] and row["shares"] and not row["cooldown"] for row in view["slots"])
         assert str(r.account) not in json.dumps(view)
         with pytest.raises(ValueError):

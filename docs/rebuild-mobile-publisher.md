@@ -24,7 +24,15 @@ before reading either journal. A mismatch returns exit code 78 and no
 snapshot. Standalone publication without this optional check remains
 available.
 
-The publisher uses only the [local journals](rebuild-mobile-sources.md).
+The publisher uses only the [local journals](rebuild-mobile-sources.md)
+and the installed exchange calendar. Include the next scheduled opening
+in UTC as nextOpen when available, independently of journal availability.
+Include previous from the same verified decision as the plan target.
+The viewer also accepts earlier version 2 snapshots without these fields.
+When upgrading only the display, the Windows monitor may use a separately
+verified publisher directory with the installed Python runtime. Keep the
+health probe on the actual trading release and revision. Never replace
+the trading release or its pinned application in place.
 It accepts no provider configuration and makes no broker requests.
 Keep configuration outside the export directory. All paths are absolute
 and all private directories are owned by the operator with mode 0700.

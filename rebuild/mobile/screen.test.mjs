@@ -11,7 +11,8 @@ test("the book precedes the journal without a broker panel or refresh control", 
   assert.doesNotMatch(read("index.html"),/Alpaca|Equity|Account/)
   assert.match(read("index.html"),/Wealth Core[\s\S]+Trading journal/)
   assert.ok(read("index.html").includes("<title>"+app.name+"</title>"))
-  assert.ok(read("index.html").includes("<b>"+app.short_name+"</b>"))
+  assert.ok(read("index.html").includes('src="/forum.svg" width="272" height="112" alt="'+app.short_name+'"'))
+  assert.match(read("forum.svg"),/viewBox="0 0 272 112" shape-rendering="crispEdges"/)
 })
 
 test("shows 20 ordered slots and the next action, hides invalid or stale views", async t => {
@@ -34,14 +35,16 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   }
   const slots = Array.from({length:20},(_,i)=>({number:i+1,symbol:null,shares:null,
     entry:null,exit:false,cooldown:0}))
-  Object.assign(slots[0],{symbol:"ABC",shares:"8",exit:true})
+  Object.assign(slots[0],{symbol:"ABC",shares:"8",exit:true,company:"Example"})
   slots[1].entry = "DEF"
+  slots[1].company = "New Co"
   slots[2].cooldown = 4
+  Object.assign(slots[3],{symbol:"HI",shares:"0.000000001"})
   let time = Date.parse("2026-12-21T14:10:00Z")
   t.mock.method(Date,"now",() => time)
-  const view = {version:2, observed:new Date(time).toISOString(), fills:[],
+  const view = {version:2, nextOpen:"2026-12-21T14:30:00+00:00", observed:new Date(time).toISOString(), fills:[],
     health:[{name:"Collection",ok:true,detail:"Current"}],
-    plan:{close:"2026-12-18",opening:"2026-12-21",target:"0.55",slots}}
+    plan:{close:"2026-12-18",opening:"2026-12-21",target:"0.55",previous:"0.55",slots}}
   const listeners = []
   globalThis.document = {createElement:() => new Element(),getElementById:node,addEventListener(){}}
   globalThis.window = {addEventListener(){}}
@@ -50,8 +53,20 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   await import("./screen.mjs")
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(node("display").hidden,false)
-  const heading = () => node("slots").children[0].head.children[0].children[3].textContent
-  assert.equal(heading(),"Dec 21")
+  const heading = () => node("slots").children[0].head.children[0].children.map(c => c.textContent)
+  assert.deepEqual(heading(),["Ticker","","Trade"])
+  assert.equal(node("dates").textContent,"Close 2026-12-18 / Plan 2026-12-21")
+  assert.equal(node("countdown").textContent,"OPEN IN 00h 20m 00s")
+  time += 1000
+  listeners[1]()
+  assert.equal(node("countdown").textContent,"OPEN IN 00h 19m 59s")
+  time = Date.parse("2026-12-21T14:29:59Z")
+  view.observed = new Date(time).toISOString()
+  await listeners[0]()
+  time += 1000
+  listeners[1]()
+  assert.equal(node("countdown").textContent,"PLAN 2026-12-21")
+  view.nextOpen = "2026-12-22T14:30:00+00:00"
   time = Date.parse("2026-12-21T17:00:00Z")
   view.observed = new Date(time).toISOString()
   view.fills = [{day:"2026-12-21",symbol:"ABC",side:"sell",shares:"8",id:"1"}]
@@ -59,54 +74,63 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   assert.equal(node("fills").querySelectorAll()[0].children[0].textContent,"2026-12-21")
   assert.equal(node("fills").querySelectorAll()[0].className,"sell")
   assert.equal(node("fills").querySelectorAll()[0].children[2].children[0].textContent,"sell")
-  assert.equal(heading(),"Dec 21")
+  assert.match(node("dates").textContent,/Plan 2026-12-21$/)
+  assert.equal(node("countdown").textContent,"PLAN 2026-12-21")
   time = Date.parse("2026-12-21T22:20:00Z")
   view.observed = new Date(time).toISOString()
   Object.assign(view.plan,{close:"2026-12-21",opening:"2026-12-22"})
   await listeners[0]()
-  assert.equal(heading(),"Dec 22")
-  const rows = node("slots").querySelectorAll()
-  const row = i => rows[i].children.map(cell=>cell.textContent)
-  assert.equal(rows.length,20)
-  assert.equal(rows[0].className,"exit")
-  assert.equal(rows[1].className,"entry")
-  assert.equal(rows[0].children[3].children[0].textContent,"Exit")
-  assert.equal(rows[1].children[3].children[0].textContent,"Enter DEF")
-  assert.deepEqual(row(0),["01","ABC","8","Exit"])
-  assert.deepEqual(row(1),["02","Cash","—","Enter DEF"])
-  assert.deepEqual(row(2),["03","Cooldown","—","4 sessions"])
-  assert.equal(row(19)[0],"20")
-  assert.equal(node("allocation").textContent,"Target 55%")
+  assert.match(node("dates").textContent,/Plan 2026-12-22$/)
+  assert.equal(node("countdown").textContent,"OPEN IN 16h 10m 00s")
+  delete view.nextOpen
+  const rows = () => node("slots").querySelectorAll()
+  const row = i => rows()[i].children.map(cell=>cell.textContent)
+  assert.equal(rows().length,20)
+  assert.equal(rows()[0].className,"close")
+  assert.equal(rows()[1].className,"open")
+  assert.equal(rows()[0].children[2].children[0].textContent,"CLOSE")
+  assert.equal(rows()[1].children[2].children[0].textContent,"OPEN")
+  assert.deepEqual(row(0),["ABC","Example","CLOSE"])
+  assert.deepEqual(row(1),["DEF","New Co","OPEN"])
+  assert.deepEqual(row(2),["----","4 sessions","COOL"])
+  assert.deepEqual(row(3),["HI","-","HOLD"])
+  assert.deepEqual(row(19),["----","Cash","-"])
   assert.match(node("clock").textContent,/^As of /)
-  slots[0].shares = "36.123456789"
+  view.fills[0].shares = "36.123456789"
   view.fills[0].side = "BUY"
-  slots[3].shares = "0.000000001"
-  slots[3].symbol = "HI"
   await listeners[0]()
   assert.equal(node("fills").querySelectorAll()[0].className,"buy")
-  const quantity = i => node("slots").querySelectorAll()[i].children[2].children[0]
-  assert.equal(quantity(0).textContent,"≈36.123")
-  assert.equal(quantity(3).textContent,"<0.001")
-  quantity(0).onclick()
-  const expanded = () => node("slots").querySelectorAll()[0].next.children[0]
-  assert.equal(expanded().textContent,"ABC 36.123456789 shares")
-  assert.equal(expanded().colSpan,4)
+  const fill = () => node("fills").querySelectorAll()[0]
+  const quantity = () => fill().children[3].children[0]
+  assert.equal(quantity().textContent,"≈36.123")
+  quantity().onclick()
+  assert.equal(fill().next.children[0].textContent,"ABC 36.123456789 shares")
+  assert.equal(fill().next.children[0].colSpan,4)
   await listeners[0]()
-  assert.equal(quantity(0)["aria-expanded"],"true")
-  quantity(0).onclick()
-  assert.equal(quantity(0)["aria-expanded"],"false")
-  quantity(0).onclick()
-  slots[0].shares = "36.234567891"
+  assert.equal(quantity()["aria-expanded"],"true")
+  quantity().onclick()
+  assert.equal(quantity()["aria-expanded"],"false")
+  quantity().onclick()
+  view.fills[0].shares = "0.000000001"
   await listeners[0]()
-  assert.equal(quantity(0)["aria-expanded"],"false")
-  quantity(0).onclick()
-  assert.equal(expanded().textContent,"ABC 36.234567891 shares")
-  for (const [target,ticks] of [["0",0],["1",20],["0.55",11]]) {
+  assert.equal(quantity()["aria-expanded"],"false")
+  assert.equal(quantity().textContent,"<0.001")
+  quantity().onclick()
+  assert.equal(fill().next.children[0].textContent,"ABC 0.000000001 shares")
+  for (const [target,trade] of [["0","TRIM"],["1","ADD"],["0.55","HOLD"]]) {
     view.plan.target = target
     await listeners[0]()
-    assert.equal(node("meter").children.length,20)
-    assert.equal(node("meter").children.filter(n => n.className === "on").length,ticks)
+    const indicators = node("meter").children.filter(n=>n.className==="selected")
+    const expected = {"0":"0%","0.55":"55%","1":"100%"}[target]
+    assert.deepEqual(indicators.map(n=>n.textContent),[expected])
+    assert.equal(node("meter")["aria-label"],"Target exposure "+expected)
+    assert.deepEqual([0,2,4].map(i=>node("meter").children[i].textContent),["0%","55%","100%"])
+    assert.equal(row(3)[2],trade)
+    assert.deepEqual([row(0)[2],row(1)[2],row(2)[2]],["CLOSE","OPEN","COOL"])
   }
+  delete view.plan.previous
+  await listeners[0]()
+  assert.equal(row(3)[2],"-")
   const stamp = Date.now()
   time = stamp - 60000
   listeners[1]()
@@ -115,7 +139,9 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   for (const bad of [
     {observed:view.observed.slice(0,-1)}, {plan:{...view.plan,target:"1.5"}},
     {fills:[{day:"2026-12-18",symbol:"ABC",side:"watch",shares:"1",id:"1"}]},
-    {account:null}, {version:1},
+    {account:null}, {version:1}, {plan:{...view.plan,previous:"0.5"}},
+    {plan:{...view.plan,slots:slots.with(2,{...slots[2],company:"Fake"})}},
+    {plan:{...view.plan,slots:slots.with(0,{...slots[0],company:"Bad\nName"})}},
     ...[slots.slice(1),slots.toReversed(),slots.with(1,slots[0]),
       slots.with(2,{...slots[2],cooldown:22}),slots.with(0,{...slots[0],shares:"-1"}),
       slots.with(0,{...slots[0],entry:"DEF"})].map(items=>({plan:{...view.plan,slots:items}})),
@@ -132,6 +158,17 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   await listeners[0]()
   assert.equal(node("slots").children[0].textContent,"Plan unavailable")
   assert.match(node("status").textContent,/Plan unavailable/)
+  assert.equal(node("meter").children.some(c=>c.className==="selected"),false)
+  assert.equal(node("dates").textContent,"")
+  view.nextOpen = new Date(time+3600000).toISOString()
+  await listeners[0]()
+  assert.equal(node("countdown").textContent,"OPEN IN 01h 00m 00s")
+  for (const next of [view.observed,"not a date",false]) {
+    view.nextOpen = next
+    await listeners[0]()
+    assert.equal(node("display").hidden,true)
+  }
+  delete view.nextOpen
   // A healthy but older report cannot clear a newer warning, even on a second poll.
   view.plan = {close:"2026-12-18",opening:"2026-12-21",target:"1",slots}
   view.observed = new Date(stamp-300000).toISOString()
@@ -147,6 +184,8 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   time = stamp + 901000
   listeners[1]()
   assert.ok(node("display").hidden)
+  assert.equal(node("health").children.length,0)
+  assert.equal(node("dates").textContent,"")
   await listeners[0]()
   assert.ok(node("display").hidden)
   const year = new Date(stamp).getUTCFullYear()+1

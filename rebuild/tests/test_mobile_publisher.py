@@ -49,8 +49,9 @@ def test_isolated_cli_with_no_bindings_emits_one_line_and_no_private_values(tmp_
                          cwd=tmp_path, capture_output=True, env={"PATH": "/usr/bin:/bin"}, timeout=20, check=True)
     assert len(run.stdout.splitlines()) == 1
     view = json.loads(run.stdout)
-    assert view.keys() == {"version", "observed", "plan", "fills", "health"}
+    assert view.keys() == {"version", "observed", "plan", "fills", "health", "nextOpen"}
     assert view["version"] == 2 and datetime.fromisoformat(view["observed"]).utcoffset() == timedelta(0)
+    assert datetime.fromisoformat(view["nextOpen"]) > datetime.fromisoformat(view["observed"])
     assert view["plan"] is view["fills"] is None
     assert len(view["health"]) == 2 and all(not check["ok"] for check in view["health"])
     for private in (PAPER, SHADOW, tmp_path):
@@ -64,6 +65,15 @@ def test_partial_refresh_does_not_disclose_errors(tmp_path, monkeypatch):
     assert [c["detail"] for c in snapshot["health"]] == ["Stale", "Unavailable"]
     assert "account" not in snapshot and snapshot["plan"] is snapshot["fills"] is None
     assert "secret" not in json.dumps(snapshot)
+    assert snapshot["nextOpen"] == "2026-12-14T14:30:00+00:00"
+
+
+def test_no_countdown_without_calendar_preserves_journal(monkeypatch):
+    monkeypatch.setattr(mobile, "_database", Mock(side_effect=[mobile.sources.Stale(), []]))
+    monkeypatch.setattr(mobile.sources, "closing_calendar", Mock(side_effect=ValueError("calendar")))
+    snapshot = mobile._snapshot(PAPER, SHADOW, None, clock=lambda: NOW)
+    assert "nextOpen" not in snapshot and snapshot["fills"] == []
+    assert [check["ok"] for check in snapshot["health"]] == [False, True]
 
 
 @pytest.mark.parametrize("elapsed", [-1, 90])

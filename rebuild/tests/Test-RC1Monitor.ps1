@@ -48,9 +48,11 @@ function Assert-RC1PublishedAccess {
 $pendingFile = Join-Path $Directory '.view.pending'
 $fixture = '{"version":2,"observed":"2026-10-01T01:00:00Z","plan":null,"fills":[],"health":[{"name":"Dell","ok":true,"detail":"Ready"}]}'
 function Get-RC1Observation {
-    param($GuestRelease,$Commit,$GuestState,$MobileConfig,$Mode)
+    param($GuestRelease,$Commit,$GuestState,$MobileConfig,$Mode,$GuestPublisher)
     if ($Mode -ne 'disabled' -or $GuestRelease -ne $Release -or $Commit -ne $Revision -or
-        $GuestState -ne $State -or $MobileConfig -ne $Config) { throw 'Unsafe invocation' }
+        $GuestState -ne $State -or $MobileConfig -ne $Config -or $GuestPublisher -cne $Publisher) {
+        throw 'Unsafe invocation'
+    }
     if (!$fixture) { throw 'hidden failure text' }
     return $fixture
 }
@@ -93,6 +95,12 @@ try {
     Write-RC1Observation $Directory $updated
     Assert-RC1PublishedAccess
     if ([IO.File]::ReadAllText($target) -cne $updated) { throw 'Next publication failed' }
+    $Publisher = '/home/user/../other'
+    Assert-RC1Refused { Invoke-RC1Monitor }
+    $Publisher = '/home/user/display-abc'
+    $fixture = $fixture.Replace('"plan":null','"plan":null,"nextOpen":"2026-10-01T13:30:00+00:00"')
+    Invoke-RC1Monitor
+    if ([IO.File]::ReadAllText($target) -cne $fixture) { throw 'Missing display countdown' }
     $old = $fixture.Replace('"version":2','"version":1')
     $extra = $fixture.Replace('"plan":null','"account":null,"plan":null')
     foreach ($bad in @($old, $extra, $null)) {

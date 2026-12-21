@@ -1,5 +1,6 @@
 # Windows owner only. The separate scheduler definition is disabled by default.
-param([string]$Release,[string]$Revision,[string]$State,[string]$Config,[string]$Directory,[switch]$Opening)
+param([string]$Release,[string]$Revision,[string]$State,[string]$Config,[string]$Directory,[switch]$Opening,
+      [string]$Publisher)
 
 function Confirm-RC1Access($Path, [switch]$Folder) {
     $acl = Get-Acl -LiteralPath $Path
@@ -42,13 +43,14 @@ function Confirm-RC1Destination($Folder) {
     }
 }
 
-function Get-RC1Observation($GuestRelease,$Commit,$GuestState,$MobileConfig,$Mode) {
+function Get-RC1Observation($GuestRelease,$Commit,$GuestState,$MobileConfig,$Mode,$GuestPublisher) {
     $collector = Join-Path $PSScriptRoot 'host_view.mjs'
     $process = [Diagnostics.Process]::new()
     try {
         $start = $process.StartInfo
         $start.FileName = Join-Path $env:ProgramFiles 'nodejs\node.exe'
         $start.Arguments = '"{0}" {1} {2} {3} {4} {5}' -f $collector,$GuestRelease,$Commit,$GuestState,$MobileConfig,$Mode
+        if ($GuestPublisher) { $start.Arguments += ' ' + $GuestPublisher }
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         $start.EnvironmentVariables.Remove('NODE_OPTIONS')
@@ -112,8 +114,10 @@ function Write-RC1Observation($Folder,$Json) {
 }
 
 function Confirm-RC1MonitorInputs {
-    foreach ($argument in @($Release,$State,$Config)) {
-        if ($argument -notmatch '^/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$' -or $argument -match '/\.\.?(/|$)') {
+    $paths = @($Release,$State,$Config)
+    if ($Publisher) { $paths += $Publisher }
+    foreach ($argument in $paths) {
+        if ($argument -notmatch '^/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*\z' -or $argument -match '/\.\.?(/|$)') {
             throw 'Invalid Linux path'
         }
     }
@@ -136,10 +140,11 @@ function Invoke-RC1Monitor {
     Confirm-RC1MonitorInputs
     $mode = if ($Opening) { 'opening' } else { 'disabled' }
     try {
-        $json = Get-RC1Observation $Release $Revision $State $Config $mode
+        $json = Get-RC1Observation $Release $Revision $State $Config $mode $Publisher
         $view = $json | ConvertFrom-Json
         $fields = @($view.PSObject.Properties.Name | Sort-Object) -join ','
-        if ($fields -cne 'fills,health,observed,plan,version' -or $view.version -ne 2 -or
+        if ($fields -cnotin @('fills,health,observed,plan,version','fills,health,nextOpen,observed,plan,version') -or
+            $view.version -ne 2 -or
             ($view.version -isnot [int] -and $view.version -isnot [long])) { throw 'Wrong collector version' }
     } catch {
         $check = @{name='Dell';ok=$false;detail='Collector unavailable'}

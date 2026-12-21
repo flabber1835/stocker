@@ -7,8 +7,12 @@ function shape(obj, names) {
 const short = s => typeof s === "string" && !!s.trim() && s.length <= 160
 const symbol = s => short(s) && /^[A-Z0-9./_-]{1,24}$/.test(s)
 const decimal = n => short(n) && /^\d{1,30}(\.\d+)?$/.test(n)
-function slot(row,index) {
-  return shape(row,"cooldown entry exit number shares symbol") && row.number === index+1 &&
+const exposure = n => ["0","0.55","1"].includes(n)
+function slot(row,index,allowNames) {
+  const fields = "cooldown entry exit number shares symbol"
+  return (shape(row,fields) || (allowNames && shape(row,fields+" company") && short(row.company) &&
+      row.company.trim() === row.company && !/[\p{C}<>]/u.test(row.company) && (row.symbol || row.entry))) &&
+    row.number === index+1 &&
     typeof row.exit === "boolean" && Number.isSafeInteger(row.cooldown) && row.cooldown >= 0 && row.cooldown <= 21 &&
     (row.symbol === null ? row.shares === null && !row.exit :
       symbol(row.symbol) && decimal(row.shares) && Number(row.shares)>0) &&
@@ -36,16 +40,19 @@ export function openingUntil(view, now = Date.now()) {
   const deadline = time - time%60000 + (45-Number(local.slice(-2)))*60000
   return current(time,now) && end > Math.max(now,time) && end <= Math.min(time+360000,deadline) ? end : 0
 }
-export function validView(v, now = Date.now()) {
-  if (!shape(v,"fills health observed plan version") || v.version !== 2 ||
+export function validView(v, now = Date.now(), {allowNames=false}={}) {
+  const fields = "fills health observed plan version"
+  if (!(shape(v,fields) || (shape(v,fields+" nextOpen") && timestamp(v.nextOpen) &&
+      Date.parse(v.nextOpen) > Date.parse(v.observed))) || v.version !== 2 ||
       !timestamp(v.observed) || !current(Date.parse(v.observed),now)) return false
   const {fills:f, health:h, plan:p} = v
   return list(h,c => (shape(c,"detail name ok") || shape(c,"detail name ok activeUntil") && openingUntil(v,now)) &&
       short(c.name) && short(c.detail) &&
       typeof c.ok === "boolean") && h.length > 0 &&
-    (p === null || (shape(p,"close opening slots target") && day(p.close) &&
-      day(p.opening) && p.close < p.opening && ["0","0.55","1"].includes(p.target) &&
-      list(p.slots,slot) && p.slots.length === 20)) &&
+    (p === null || ((shape(p,"close opening slots target") ||
+      shape(p,"close opening slots target previous") && exposure(p.previous)) && day(p.close) &&
+      day(p.opening) && p.close < p.opening && exposure(p.target) &&
+      list(p.slots,(row,index) => slot(row,index,allowNames)) && p.slots.length === 20)) &&
     (f === null || list(f,r => shape(r,"day id shares side symbol") && short(r.id) &&
       day(r.day) && symbol(r.symbol) && decimal(r.shares) && Number(r.shares)>0 &&
       short(r.side) && /^(buy|sell)$/i.test(r.side)))

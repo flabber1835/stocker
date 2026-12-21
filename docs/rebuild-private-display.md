@@ -25,6 +25,18 @@ locally when the mobile server is offline.
 
 For optional alerts, see the [private notification settings](rebuild-alert-dispatch.md).
 
+## Optional company names
+
+Set STOCKER_MOBILE_SEC_CONTACT to the approved SEC contact only on
+the private display host to enable an independent bulk directory read.
+Use the SEC company tickers and exchanges file, once at startup and
+daily thereafter, with a bounded timeout and no redirects. Keep only
+unambiguous names in memory for at most three days. Never send tickers,
+plans or viewer activity to a provider. Only the displayed symbols may
+receive a company label, as plain text. Missing names leave a dash.
+Neither publication, health, alerts nor trading depends on this lookup.
+The phone makes no third-party requests.
+
 ## Local font
 
 Stage the unmodified `fonts/C64_Pro_Mono-STYLE.woff2` from

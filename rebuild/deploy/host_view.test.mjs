@@ -62,6 +62,24 @@ test("bounded projections retain observation time and expect disabled opening", 
   }
 })
 
+test("isolated display publisher keeps the installed runtime and health probe", async () => {
+  const publisher = "/home/user/display-abc"
+  const mobile = {...report,nextOpen:new Date(Date.now()+3600000).toISOString(),
+                  plan:{...report.plan,previous:"1"}}
+  const {run,calls} = fake({mobile})
+  const view = await collect([...args,publisher],run)
+  assert.equal(view.nextOpen,mobile.nextOpen)
+  assert.deepEqual(view.plan,mobile.plan)
+  assert.equal(calls[1].params.at(-6),publisher+"/rebuild/deploy/mobile.py")
+  assert.equal(calls[1].params.at(-8),args[0]+"/.venv/bin/python")
+  assert.deepEqual(calls[2].params.slice(-3),[args[0]+"/rebuild/deploy/health_probe.py",args[1],args[2]])
+  for (const invalid of ["relative","/root/../user","/root bad","/home/user\n"]) {
+    const bad = fake()
+    assert.equal((await collect([...args,invalid],bad.run)).plan,null)
+    assert.equal(bad.calls.length,0)
+  }
+})
+
 test("issuer maintenance reaches mobile health independently of the close", async () => {
   const warning = {name:"issuers",ok:false,detail:"Check issuer data"}
   const view = await collect(args,fake({health:[...health.slice(0,-1),warning]}).run)

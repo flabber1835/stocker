@@ -1,6 +1,6 @@
 """Read display fields from the published strategy and PAPER journal only."""
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
@@ -59,6 +59,18 @@ def _slots(snapshot, cooling):
     return slots
 
 
+def next_open(now: datetime) -> str:
+    """The next exchange opening is independent of any published plan."""
+    _require(now.tzinfo is not None)
+    today = now.astimezone(paper_orders.MARKET_ZONE).date()
+    calendar = closing_calendar(today)
+    session = calendar.date_to_session(today, direction="next")
+    opening = calendar.session_open(session).to_pydatetime()
+    if opening <= now:
+        opening = calendar.session_open(calendar.next_session(session)).to_pydatetime()
+    return opening.astimezone(timezone.utc).isoformat()
+
+
 def _current(day, now: datetime, *, opening):
     _require(now.tzinfo is not None)
     local = now.astimezone(paper_orders.MARKET_ZONE)
@@ -91,9 +103,11 @@ def plan(db, shadow: UUID, now: datetime):
     opening = closing_calendar(close).next_session(close).date()
     _require(not disputes.held(db, opening))
     snapshot = rc1_report._decision(db, close, capture)
-    target = snapshot["exposure"]
-    _require(target in ("0", "0.55", "1") and snapshot["opening"] == str(opening))
-    return dict(close=str(close), opening=str(opening), target=target, slots=_slots(snapshot, cooling))
+    target, previous = snapshot["exposure"], snapshot["previous"]
+    levels = ("0", "0.55", "1")
+    _require(target in levels and previous in levels and snapshot["opening"] == str(opening))
+    return dict(close=str(close), opening=str(opening), target=target, previous=previous,
+                slots=_slots(snapshot, cooling))
 
 
 class OpeningInProgress(Exception):
