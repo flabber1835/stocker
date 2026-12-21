@@ -7,10 +7,11 @@
 :root {
   color-scheme:dark;
   --type:"C64 Pro Mono","Courier New",monospace;
-  --screen:#0000ff;
+  --screen:#2e2c9b;
+  --frame:#706deb;
+  --neutral:#ababab;
   --panel:#000000;
   --ink:#ffffff;
-  --heading:#00ffff;
   --accent:#ffff00;
   --buy:#00ff00;
   --sell:#ff0000;

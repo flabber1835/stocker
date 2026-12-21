@@ -2,6 +2,7 @@ import {createServer} from "node:http"
 import {open, readFile} from "node:fs/promises"
 import {isAbsolute} from "node:path"
 import {validView} from "./view.mjs"
+import {companyLabels} from "./names.mjs"
 import {configure,enrollment,monitor} from "./notifications.mjs"
 
 const assets = new Map([
@@ -14,6 +15,7 @@ const assets = new Map([
   ["/alerts.mjs",["alerts.mjs","text/javascript"]],
   ["/worker.js",["worker.js","text/javascript"]],
   ["/icon.svg",["icon.svg","image/svg+xml"]],
+  ["/forum.svg",["forum.svg","image/svg+xml"]],
   ["/app.webmanifest",["app.webmanifest","application/manifest+json"]]
 ])
 const headers = {
@@ -41,8 +43,8 @@ export function settings(env) {
   return {origin,login,host:url.host,path}
 }
 
-export function displayServer(config,push=null,{pushFailed=false}={}) {
-  return createServer({requestTimeout:15000,headersTimeout:10000}, async (req,res) => {
+export function displayServer(config,push=null,{pushFailed=false,secContact}={}) {
+  const server = createServer({requestTimeout:15000,headersTimeout:10000}, async (req,res) => {
     const reply = (status,data="",type="text/plain") =>
       res.writeHead(status,{...headers,"Content-Type":type}).end(data)
     const h = req.headers
@@ -58,6 +60,7 @@ export function displayServer(config,push=null,{pushFailed=false}={}) {
       if (req.url === "/view.json") {
         const view = await snapshot(config.path)
         if (!view) return reply(503)
+        label(view.plan)
         if (pushFailed) view.health.push({name:"Notifications",ok:false,detail:"Push unavailable"})
         return reply(200,JSON.stringify(view),"application/json")
       }
@@ -66,17 +69,20 @@ export function displayServer(config,push=null,{pushFailed=false}={}) {
       return reply(200,await readFile(new URL(asset[0],import.meta.url)),asset[1])
     } catch { return reply(503) }
   })
+  const label = companyLabels(server,secContact)
+  return server
 }
 
 export async function prepareDisplay(env,setup=configure,report=console.error) {
   const config = settings(env)
+  const secContact = env.STOCKER_MOBILE_SEC_CONTACT
   let push
   try { push = await setup(env) }
   catch {
     report("Check private push configuration")
-    return displayServer(config,null,{pushFailed:true})
+    return displayServer(config,null,{pushFailed:true,secContact})
   }
-  const server = displayServer(config,push)
+  const server = displayServer(config,push,{secContact})
   if (push) server.once("listening",() => {
     const poll = monitor(push,() => snapshot(config.path),report)
     setInterval(poll,60000).unref()

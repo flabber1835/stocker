@@ -90,8 +90,14 @@ def _snapshot(paper, shadow, socket, *, clock):
 
     plan = read("Wealth Core", "Published", _database, socket, "planning", shadow, observed)
     fills = read("Alpaca fills", "Verified openings", read_fills)
+    view = dict(version=2, observed=observed.isoformat(), plan=plan, fills=fills, health=health)
+    try:
+        view["nextOpen"] = sources.next_open(observed)
+    except Exception:
+        # An unavailable calendar must not hide journal evidence or add an incident.
+        pass
     require(observed <= checked <= clock() < observed + timedelta(seconds=90))
-    return dict(version=2, observed=observed.isoformat(), plan=plan, fills=fills, health=health)
+    return view
 
 
 def _write(path, payload):
