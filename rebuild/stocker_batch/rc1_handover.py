@@ -31,7 +31,8 @@ def _capture(panel, book, evidence, *, legacy_splits=False):
         series[UUID(key)] = Series(panel.stocks[key].asset, row.first, day, row.bars, applied_splits=splits)
     rolling = rc1_collect.Rolling(series=series, spy={d: panel.spy[d] for d in panel.days[-300:]},
                                   opens={}, bill=str(panel.bill),
-                                  formation_types=dict(sorted(panel.classifications.items())))
+                                  formation_types=dict(sorted(panel.classifications.items())),
+                                  exit_marks=dict(sorted(panel.exit_marks.items())))
     tickers, securities, signals = {}, {}, {}
     for lot in (*book.holdings, *book.entries):
         key = lot.security_id
@@ -112,6 +113,8 @@ def publish(db, root, day, cash, account, expected, *, evidence=None):
                 _, original = rc1_collect.restore(db, row)
                 if not original.formation_types:
                     panel = replace(panel, classifications={})
+                if not original.exit_marks:
+                    panel = replace(panel, exit_marks={})
                 legacy = not any(s.applied_splits for s in original.series.values())
                 capture, data, tickers, market = _capture(panel, book, origin, legacy_splits=legacy)
             if row[:4] != (day, True, origin, capture) or db.execute(

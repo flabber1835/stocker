@@ -86,13 +86,17 @@ def test_evidence_gate_and_exclusions(tmp_path, monkeypatch):
     assert len(days) == 426 and days[-1] == DAY
     monkeypatch.setattr(data, "batches", lambda *_: [(0, stocks)])
     dates = {s: days[133] for s in stocks}
-    monkeypatch.setattr(data, "identifiers", lambda *_: (dates, {"T1"}, []))
+    dividends = [{"T2": ("123456789", days[120])}]
+    monkeypatch.setattr(data, "identifiers", lambda *_: (dates, {"T1"}, dividends))
+    monkeypatch.setattr(rc1_reference.Reader, "read", lambda *_: asset("OTHER", 100))
+    monkeypatch.setattr(data.ev, "matches", lambda *_: False)
     check = Mock(side_effect=lambda reader, axis, items, proposed, end: proposed)
     monkeypatch.setattr(rc1_reference, "confirmed", check)
-    proof = data.evidence(tmp_path, days, close, rows, None, object(), None)
-    assert len(proof) == 29 and "T1" not in proof
+    proof, conflicts = data.evidence(tmp_path, days, close, rows, None, object(), None)
+    assert conflicts == {"T1", "T2"}
+    assert len(proof) == 28 and conflicts.isdisjoint(proof)
     assert check.call_args.args[-1] == close + timedelta(minutes=5)
-    assert data.evidence(tmp_path, days, close, rows, None, None, None) == proof
+    assert data.evidence(tmp_path, days, close, rows, None, None, None) == (proof, conflicts)
     dates.update({f"T{k}": days[134] for k in range(2, 7)})
     with pytest.raises(PlanningRefused) as error:
         data.evidence(tmp_path, days, close, rows, None, None, None)

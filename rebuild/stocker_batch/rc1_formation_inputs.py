@@ -208,6 +208,7 @@ def evidence(root, days, close, universe, actions, source, client):
                     if ev.matches(answer, stocks[symbol], code):
                         first = ex
                     elif answer is not None:
+                        conflicts.add(symbol)
                         continue
             if first:
                 proposed[symbol] = first
@@ -218,7 +219,7 @@ def evidence(root, days, close, universe, actions, source, client):
         freeze(root / f"group-{group:03d}.json", postgres.canonical_json(receipt), source is not None)
     if sum(first <= days[133] for first in verified.values()) < MINIMUM_LEADERS:
         raise PlanningRefused("RC1_LISTING_HISTORY_REQUIRED", "Require coverage for the first warm-up ranking")
-    return verified
+    return verified, conflicts
 
 
 _DECIMAL_PRICE = TypeAdapter(Positive)
