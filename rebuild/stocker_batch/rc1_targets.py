@@ -180,9 +180,10 @@ def _identities(db, day, capture, plan, *, require_panel, instruments=None, extr
     for key, name in (extra or {}).items():
         series = state.series.get(key)
         if series is None:
+            if migration is None or catalog is not None or baseline is not None:
+                raise _invalid()
             mark = state.exit_marks.get(key)
-            if (not migration or not mark or catalog is not None or baseline is not None
-                    or not require_panel or prices is None or instruments is None
+            if (not mark or not require_panel or prices is None or instruments is None
                     or row[2] != rc1_collect.FORMATION + migration.formation_sha256
                     or plan.get("formation", {}).get("capture") != capture.hex()
                     or name not in migration.positions or migration.positions[name].asset_id != key
