@@ -13,6 +13,7 @@ from pydantic import Field
 from . import postgres, rc1_issuer_cache, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, adjacent_sessions, closing_calendar
+from .planning import decimal_text
 from .v3_allocation import BILL
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -52,6 +53,17 @@ class Inventory(Contract):
                 or len(set(account.assets.values())) != len(account.assets)
                 or account.quotes.keys() != account.assets.keys()):
             raise PlanningRefused("RC1_MIGRATION_MISMATCH", "Verify the complete statement and formation")
+
+    def confirm_exits(self, plan, proposal):
+        """Every inherited stock outside the plan must leave in one exact full sale."""
+        for name in self.positions.keys() - set(plan["action_tickers"].values()) - {BILL}:
+            position = self.positions[name]
+            shares = decimal_text(position.shares)
+            expected = dict(symbol=name, asset_id=str(position.asset_id), starting_shares=shares,
+                            shares=shares, retain="0")
+            if (name in proposal["ownership"]
+                    or [leg for leg in proposal["legs"] if leg["symbol"] == name] != [expected]):
+                raise PlanningRefused("RC1_MIGRATION_MISMATCH", "Require a full exit for each outside holding")
 
     def history(self, client, session):
         if client.account_id != self.paper or session != adjacent_sessions(closing_calendar(self.close), self.close)[1]:

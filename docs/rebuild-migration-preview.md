@@ -12,8 +12,9 @@ Keep the original account input fields. Include every target symbol,
 every existing holding and BIL exactly once in both the asset map and
 the raw prior-close price map. Use the close date as `price_session`.
 Only existing holdings appear in balances.
-Require an exact dated panel match for every equity, including proposed
-exits. An unknown holding is a reason to investigate. Never infer an
+Require an exact dated match for every equity. Only an inherited full
+exit may use a [separate formation mark](rebuild-migration.md#inherited-stocks-outside-the-ranking-history)
+when the history panel lacks that listing. Never infer an
 exit from an unrecognized ticker. BIL uses its separate UUID pin.
 [Net the confirmed differences](rebuild-migration.md) without seeding
 the shadow simulator with broker positions.

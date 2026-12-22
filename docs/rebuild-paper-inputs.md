@@ -32,7 +32,10 @@ For a resize (including a warmed formation or migration), a new entry or
 any fractional purchase history, wait for the first regular minute to
 complete. Set `price_session` to the preceding close.
 Derive all marks in the verified publication snapshot. Match each stock,
-including inherited exits, by dated asset ID and symbol. Require that day's
+including inherited exits, by dated asset ID and symbol. Only an inherited
+full exit missing from the history panel may use the same capture's
+[separate formation mark](rebuild-migration.md#inherited-stocks-outside-the-ranking-history).
+Require that day's
 positive raw close and positive volume, plus the panel's raw BIL close.
 Bind `prior-close-v1`, the date, capture digest and full price set to the
 proposal. Refuse incomplete evidence, changed prices or unexplained position

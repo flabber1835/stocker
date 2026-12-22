@@ -159,7 +159,8 @@ def _legs(orders, symbols, account):
     return legs
 
 
-def _identities(db, day, capture, plan, *, require_panel, instruments=None, extra=None, baseline=None, prices=None):
+def _identities(db, day, capture, plan, *, require_panel, instruments=None, extra=None, baseline=None, prices=None,
+                migration=None):
     if "formation" in plan and not require_panel:
         return {}
     from . import rc1_collect
@@ -178,7 +179,22 @@ def _identities(db, day, capture, plan, *, require_panel, instruments=None, extr
     # in the same verified panel used for the current strategy.
     for key, name in (extra or {}).items():
         series = state.series.get(key)
-        if series is None or str(series.permanent_id or key) in symbols:
+        if series is None:
+            if migration is None or catalog is not None or baseline is not None:
+                raise _invalid()
+            mark = state.exit_marks.get(key)
+            if (not mark or not require_panel or prices is None or instruments is None
+                    or row[2] != rc1_collect.FORMATION + migration.formation_sha256
+                    or plan.get("formation", {}).get("capture") != capture.hex()
+                    or name not in migration.positions or migration.positions[name].asset_id != key
+                    or mark.asset.ticker != name or str(key) in symbols or name in symbols.values()):
+                raise _invalid()
+            symbols[str(key)] = name
+            result[str(key)] = str(key)
+            prices[name] = mark.bar.raw_close
+            instruments[name] = mark.asset, mark.decision, day
+            continue
+        if str(series.permanent_id or key) in symbols:
             raise _invalid()
         symbols[str(series.permanent_id or key)] = name
     for key, series in state.series.items():
@@ -232,6 +248,8 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
             raise _invalid()
         options["extra"] = {account.assets[t]: t for t in account.balances
                             if t != BILL and t not in plan["action_tickers"].values()}
+        if account.migration:
+            options["migration"] = account.migration
     if account.recover_from or account.reduce_only:
         options["baseline"] = account.recover_from or day
     ordinary = require_panel and not (account.recover_from or account.reduce_only)
@@ -288,4 +306,6 @@ def _propose(db, day: date, account: Account, *, require_panel: bool):
                 del proposal["fractional_residuals"]
     elif any("shares" in leg for leg in legs) and any("notional" in leg for leg in legs):
         proposal["funding"] = rc1_funding.POLICY
+    if account.migration:
+        account.migration.confirm_exits(plan, proposal)
     return proposal, row[2]

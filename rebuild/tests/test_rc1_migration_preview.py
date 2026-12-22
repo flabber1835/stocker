@@ -9,6 +9,7 @@ import pytest
 import test_rc1_handover
 
 from stocker_batch import execution, postgres, rc1_migration, rc1_paper_inputs as inputs, rc1_preview, rc1_targets
+from stocker_batch import rc1_collect, rc1_exit_marks
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import PlanningRefused
 from test_rc1_formation import asset, figi
@@ -17,9 +18,13 @@ from test_rc1_admission import COMMON, reference
 from test_rc1_paper_inputs import broker, market
 
 
-def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, crash=0, collision=False):
+def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, crash=0, collision=False, outside=False):
     root, panel, digest = prepare(environment, monkeypatch, crash=crash)
     panel.classifications.update({stock.asset.asset_id: COMMON for stock in panel.stocks.values()})
+    if outside:
+        inherited, = figi.inventory([asset("OLD", 123)])
+        bar = next(iter(panel.stocks.values())).bars[-1]
+        panel.exit_marks[inherited.asset_id] = rc1_exit_marks.ExitMark(asset=inherited, decision=COMMON, bar=bar)
     handover.publish(db, root, DAY, CASH, SIM, digest)
     plan = inputs.v3_cycle.approved(db, OPEN, *db.execute(
         "SELECT request_id, plan_digest FROM stocker_rebuild.rc1_publication").fetchone())
@@ -42,6 +47,9 @@ def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, cras
     else:
         first, second, *_ = [leg["symbol"] for leg in target]
         old = next(s.asset for s in panel.stocks.values() if s.asset.ticker not in assets)
+        if outside:
+            old = inherited
+            closes[old.ticker] = bar.raw_close
         assets[old.ticker] = old.asset_id
         positions = {first: "80.5", second: "1.25", old.ticker: "2.25", "BIL": "12"}
     cash = str(CASH - sum(Decimal(q) * closes[name] for name, q in positions.items()))
@@ -56,6 +64,49 @@ def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, cras
         prior_equity=str(CASH), cash=cash,
         positions={s: dict(asset_id=assets[s], shares=q) for s, q in positions.items()})
     return client, rows, {s: closes[s] for s in assets}, target, proof
+
+
+def test_inherited_mark_prices_only_one_full_exit(database, disposable_database, environment, monkeypatch):
+    client, _, closes, _, proof = warm(database, environment, monkeypatch, outside=True)
+    dsn = disposable_database
+    current, digest = inputs.build(dsn, DAY, client, shadow_account=SIM, migration=proof)
+    preview = inputs.check.review(dsn, DAY, current, client, digest)
+    proposal = preview["proposal"]
+    uid = current.assets["OLD"]
+    row = rc1_collect.latest(database)
+    _, panel = rc1_collect.restore(database, row)
+    assert uid not in panel.series and uid in panel.exit_marks and current.quotes == closes
+    assert "OLD" not in proposal["ownership"] and "OLD" in proposal["issuer_admission"]["bindings"]
+    sale, = [leg for leg in proposal["legs"] if leg["symbol"] == "OLD"]
+    assert sale == dict(symbol="OLD", starting_shares="2.25", shares="2.25", retain="0", asset_id=str(uid))
+    plan = inputs.v3_cycle.approved(database, OPEN, proposal["request_id"], proposal["plan_digest"])
+    for legs in ([], [sale, sale], [sale | {"retain": "1", "shares": "1.25"}], [sale | {"notional": "10"}]):
+        with pytest.raises(PlanningRefused, match="full exit"):
+            proof.confirm_exits(plan, proposal | {"legs": legs})
+    size = rc1_targets._fractional
+
+    def partial(*args):
+        result = size(*args)
+        next(leg for leg in result["legs"] if leg["symbol"] == "OLD").update(shares="1.25", retain="1")
+        return result
+
+    with monkeypatch.context() as fault:
+        fault.setattr(rc1_targets, "_fractional", partial)
+        with pytest.raises(PlanningRefused, match="full exit"):
+            inputs.check._read(dsn, DAY, current)
+    for update in (dict(migration=None), dict(quotes=closes | {"OLD": Decimal("1")}),
+                   dict(balances=current.balances | {"OLD": Decimal("2")})):
+        with pytest.raises(PlanningRefused):
+            inputs.check._read(dsn, DAY, current.model_copy(update=update))
+    for migration, name in ((None, "OLD"), (proof, "WRONG"), (proof.model_copy(update={
+            "formation_sha256": "f" * 64}), "OLD")):
+        with pytest.raises(PlanningRefused):
+            rc1_targets._identities(database, DAY, row[3], plan, require_panel=True, instruments={}, prices={},
+                                    migration=migration, extra={uid: name})
+    with pytest.raises(PlanningRefused, match="rehearsal"):
+        rc1_preview.supervised(preview, DAY)
+    assert all(not call.kwargs and len(call.args) == 1 for call in client.request.call_args_list)
+    assert not database.execute(f"SELECT 1 FROM {execution.INTENTS}").fetchone()
 
 
 @pytest.mark.parametrize("crash, exposure, counts", [(0, "1", (21, 20)), (1, "0.55", (20, 21)), (6, "0", (20, 1))])

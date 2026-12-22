@@ -12,7 +12,7 @@ import psycopg
 from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from . import figi_cache, postgres, rc1_actions, rc1_leaders, rc1_panel, rc1_prices, rc1_universe, sentinel_checkpoints
-from . import rc1_action_versions, v3_open, v3_posting
+from . import rc1_action_versions, rc1_exit_marks, v3_open, v3_posting
 from .alpaca_data import MarketData, SIP_DELAY
 from .alpaca_paper import PaperReadBlocked
 from .figi import Decision, Identity
@@ -61,6 +61,7 @@ class Rolling(Contract):
     bill: Positive
     previous_bill: tuple[str, Positive] | None = Field(default=None, exclude_if=lambda value: value is None)
     formation_types: dict[UUID, Decision] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    exit_marks: dict[UUID, rc1_exit_marks.ExitMark] = Field(default_factory=dict, exclude_if=lambda value: not value)
     origin_history: dict[UUID, rc1_panel.OriginHistory] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
@@ -69,6 +70,10 @@ class Rolling(Contract):
                 or any(self.series[key].asset.asset_id != key or decision.status != "eligible"
                        for key, decision in self.formation_types.items())):
             raise ValueError("formation classifications must cover the eligible listings")
+        if self.exit_marks:
+            if not self.formation_types or not self.spy:
+                raise ValueError("exit marks require a classified formation")
+            rc1_exit_marks.validate(self.exit_marks, self.series, max(self.spy))
         return self
 
 
@@ -150,7 +155,8 @@ def _decode(db, row):
         if not catalog or catalog.missing:
             raise _invalid()
     state = Rolling.model_validate_json(gzip.decompress(data))
-    if day not in state.spy or len(state.spy) != 300 or (catalog is not None and state.formation_types):
+    if (day not in state.spy or len(state.spy) != 300 or (catalog is not None and state.formation_types)
+            or state.exit_marks and max(state.spy) != day):
         raise _invalid()
     if state.origin_history and (not initial or catalog is None):
         raise _invalid()

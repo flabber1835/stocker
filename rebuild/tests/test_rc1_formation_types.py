@@ -1,11 +1,12 @@
 from dataclasses import replace
+from decimal import Decimal
 import gzip
 from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 
-from stocker_batch import figi, figi_cache, rc1_collect as collect, rc1_formation as form
+from stocker_batch import figi, figi_cache, rc1_collect as collect, rc1_formation as form, rc1_exit_marks as exits
 from stocker_batch import rc1_formation_inputs as inputs, rc1_handover as handover
 from stocker_batch.planning import PlanningRefused
 from test_figi import asset
@@ -27,17 +28,42 @@ def test_sealed_equity_decisions_follow_only_verified_stocks(tmp_path, monkeypat
     inputs.classify(tmp_path, rows, mapper)
     monkeypatch.setattr(inputs, "axis", lambda *_: (DAYS, None))
     monkeypatch.setattr(form.rc1_actions, "capture", lambda *_: Mock(groups={}))
-    monkeypatch.setattr(inputs, "evidence", lambda *_: {"A": DAYS[0], "C": DAYS[0]})
+    conflicts = set()
+    monkeypatch.setattr(inputs, "evidence", lambda *_: ({"A": DAYS[0], "C": DAYS[0]}, conflicts))
     monkeypatch.setattr(form, "_distributions", lambda *_: {})
     monkeypatch.setattr(inputs, "benchmarks", lambda *_: {"SPY": {}, "BIL": {DAY: 99}})
-    monkeypatch.setattr(inputs.Bars, "historical_rows", lambda self, names, *_: {name: {} for name in names})
+    monkeypatch.setattr(inputs.Bars, "historical_rows", lambda self, names, *_: {
+        name: {DAY: {"c": Decimal(50), "o": Decimal(51), "v": Decimal(100)}} for name in names})
     monkeypatch.setattr(inputs, "freeze", lambda *_: None)
     monkeypatch.setattr(form.dividends, "capture", lambda *args, **kwargs: {})
     monkeypatch.setattr(form.leaders, "capture", lambda *_: {})
     data = form.panel(tmp_path, DAY, rows)
     assert data.classifications == {rows[0].asset_id: YES, rows[2].asset_id: ADR}
     assert data.stocks.keys() == set(map(str, data.classifications))
+    assert set(data.exit_marks) == {rows[3].asset_id}
+    conflicts.add("D")
+    assert not form.panel(tmp_path, DAY, rows).exit_marks
     assert mapper.lookup.call_count == 1
+
+
+def test_exit_close_requires_current_clean_price_basis_and_positive_volume():
+    stock, = figi.inventory([asset("OLD")])
+    bars = tuple(form.Observation(session=str(day), raw_close="10", signal_close=10., volume=20.)
+                 for day in DAYS[-2:])
+    mark = exits.screened(stock, YES, DAYS, bars, {})
+    assert mark.bar == bars[-1]
+    assert not exits.screened(stock, NO, DAYS, bars, {})
+    for last in (None, bars[0], bars[-1].model_copy(update={"volume": 0.}),
+                 bars[-1].model_copy(update={"signal_close": 5.})):
+        assert not exits.screened(stock, YES, DAYS, (bars[0], last), {})
+    assert not exits.screened(stock, YES, DAYS, bars, {"OLD": (form.rc1_history.Boundary(DAY),)})
+    duplicate = (form.rc1_history.Boundary(DAY, ratio=2.),) * 2
+    assert not exits.screened(stock, YES, DAYS, bars, {"OLD": duplicate})
+    sibling, = figi.inventory([asset("OLD", 2)])
+    for key, known, day in ((SIM, {}, DAY), (stock.asset_id, {}, DAYS[-2]),
+                            (stock.asset_id, {sibling.asset_id: collect.Series(sibling, DAY, DAY, ())}, DAY)):
+        with pytest.raises(ValueError, match="exit mark"):
+            exits.validate({key: mark}, known, day)
 
 
 def test_panel_types_are_optional_only_as_a_set_and_never_replace_dated_inventory(monkeypatch):
@@ -77,11 +103,15 @@ def test_handover_retries_preserve_exact_panel_and_never_backdate_inventory(
     row = collect.latest(database)
     panel.classifications.clear()
     panel.classifications.update(reversed(types.items()))
+    outside, = figi.inventory([asset("OLD", 999)])
+    panel.exit_marks[outside.asset_id] = exits.ExitMark(
+        asset=outside, decision=YES, bar=next(iter(panel.stocks.values())).bars[-1])
     assert handover.publish(*args) == first
     assert collect.latest(database) == row
     catalog, saved = collect.restore(database, row)
     assert catalog is None and not figi_cache.read(database, DAY)
     assert saved.formation_types == ({} if legacy else types)
+    assert not saved.exit_marks
     if not legacy:
         panel.classifications[next(iter(types))] = ADR
         with pytest.raises(PlanningRefused) as blocked:

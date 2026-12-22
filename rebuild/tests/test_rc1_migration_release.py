@@ -14,16 +14,16 @@ from test_rc1_migration_preview import database, environment, warm, inputs, DAY,
 from test_rc1_paper_inputs import broker
 
 
-@pytest.mark.parametrize("aligned", [True, False])
+@pytest.mark.parametrize("aligned, outside", [(True, False), (False, False), (False, True)])
 def test_exclusive_first_opening_under_real_lock_without_order_transport(
-        database, disposable_database, disposable_databases, environment, tmp_path, monkeypatch, aligned):
+        database, disposable_database, disposable_databases, environment, tmp_path, monkeypatch, aligned, outside):
     planning, journal = disposable_database, disposable_databases()
     assert planning != journal
     with psycopg.connect(journal, autocommit=True) as db:
         postgres.initialize(db)
         execution.initialize(db)
         paper_coordination.initialize(db)
-    client, rows, closes, _, proof = warm(database, environment, monkeypatch, aligned=aligned)
+    client, rows, closes, _, proof = warm(database, environment, monkeypatch, aligned=aligned, outside=outside)
     monkeypatch.setattr(paper_orders, "client_from_environment", lambda: client)
     tmp_path.chmod(0o700)
     monkeypatch.setenv("STOCKER_RC1_DIRECTORY", str(tmp_path / "captures"))

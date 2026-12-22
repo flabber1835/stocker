@@ -11,6 +11,7 @@ from . import alpaca_paper, rc1_actions, rc1_evidence, rc1_history, rc1_prices, 
 from . import rc1_cash_continuity, rc1_signals, v3_feed, v3_warmup, wealth_v3
 from . import rc1_formation_inputs as inputs, rc1_formation_dividends as dividends
 from . import rc1_formation_leaders as leaders
+from . import rc1_exit_marks
 from .figi import Decision, Identity
 from .planning import PlanningRefused, closing_calendar, decimal_text, session_input
 from .ranking import RankedSecurity
@@ -38,6 +39,7 @@ class Panel:
     boundaries: dict
     events: dict
     classifications: dict[UUID, Decision] = field(default_factory=dict, kw_only=True)
+    exit_marks: dict[UUID, rc1_exit_marks.ExitMark] = field(default_factory=dict, kw_only=True)
     foreign: dict = field(default_factory=dict)
     domestic_special: dict = field(default_factory=dict)
     continuing: dict = field(default_factory=dict)
@@ -87,14 +89,18 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None, scope
     days, close = inputs.axis(day)
     actions = rc1_actions.capture(root / "actions", source, days[0], day)
     boundaries = rc1_history.action_index(actions.groups, scope=scope)
-    verified = inputs.evidence(root, days, close, universe, actions, source, client)
+    verified, conflicts = inputs.evidence(root, days, close, universe, actions, source, client)
     events = _distributions(root, days, universe, actions.groups, verified, source, client)
     market = inputs.Bars(root, day, source)
     benchmarks = inputs.benchmarks(market, days, close)
-    stocks, classifications = {}, {}
+    stocks, classifications, exit_marks = {}, {}, {}
     for asset, quotes, raw, split, decision in inputs.equities(root, market, universe, days, close):
         name = asset.ticker
         if name not in verified:
+            if name not in conflicts:
+                mark = rc1_exit_marks.screened(asset, decision, days, quotes.bars, boundaries)
+                if mark:
+                    exit_marks[asset.asset_id] = mark
             continue
         classifications[asset.asset_id] = decision
         opens = {d: (raw[d].get("o"), split[d].get("o")) for d in days[300:] if d in raw}
@@ -106,7 +112,7 @@ def panel(root, day, universe, source=None, client=None, *, evidence=None, scope
     where, provider, binding = evidence if evidence is not None else (root, source, client)
     special = dividends.capture(where, days, close, stocks, events, provider, domestic_special=True)
     result = Panel(days, {k: float(v) for k, v in benchmarks["SPY"].items()}, stocks, boundaries,
-                   events, foreign, special, bill=benchmarks["BIL"][day], grouped=grouped)
+                   events, foreign, special, bill=benchmarks["BIL"][day], grouped=grouped, exit_marks=exit_marks)
     result.continuing.update(leaders.capture(where, result, actions.groups, provider, binding))
     if evidence is None:
         buyers = rc1_cash_continuity.capture(root, result, actions.groups, source, client, benchmarks)

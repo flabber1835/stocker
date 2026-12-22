@@ -20,6 +20,26 @@ the Treasury sleeve. This includes any planned entrant already owned.
 By default that set must be empty. Missing or excess identities block
 the calculation.
 
+### Inherited stocks outside the ranking history
+
+An inherited long position can have a verified identity and closing
+price without enough continuous history to rank. At formation, retain
+separate closing marks for these stocks from the same sealed input.
+Require a unique active listing, eligible classification, no conflicting
+identifier evidence, a screened close for the exact session and positive
+volume. Bind the marks to the initial capture. Exclude them from ranking,
+the shadow book, continuing panels and recovery. Replaying an existing
+publication must preserve its bytes. An older publication without these
+marks still blocks an unpriced exit.
+
+Only a reviewed migration inventory can use such a mark, for an asset
+absent from both the strategy and the ordinary panel. Match the broker
+UUID and ticker, require the usual issuer review, value the position at
+the raw close and require exactly one sale of the entire verified balance
+with zero retained shares. Refuse substitutions for invalid panel rows.
+Keep the existing checks for cash, activity, live positions, approvals
+and exclusive submission authority.
+
 Compute one difference per security. Keep an aligned quantity, trim only
 the excess, add only the shortfall, and propose the exact full balance
 for a verified holding with zero target. The same rules apply to the
