@@ -1,6 +1,6 @@
 """Independent evidence for a single supervised takeover of a PAPER account."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -87,5 +87,14 @@ class Inventory(Contract):
             _, release = rc1_issuer_cache._private_json(captures.parent / "migration-release.json", 1024)
         except (OSError, ValueError, RuntimeError):
             raise blocked from None
-        if release != dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_V1", preview_digest=digest):
+        if release == dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_V1", preview_digest=digest):
+            return None
+        stamp = release.get("start_utc") if isinstance(release, dict) else None
+        if (not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp)
+                or release != dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_LATE_V2",
+                                   preview_digest=digest, start_utc=stamp)):
             raise blocked
+        try:
+            return datetime.fromisoformat(stamp)
+        except ValueError:
+            raise blocked from None

@@ -1,5 +1,6 @@
 """Private disposable journals. No order transport is available."""
 
+from datetime import datetime, timedelta
 import json
 
 import psycopg
@@ -14,9 +15,12 @@ from test_rc1_migration_preview import database, environment, warm, inputs, DAY,
 from test_rc1_paper_inputs import broker
 
 
-@pytest.mark.parametrize("aligned, outside", [(True, False), (False, False), (False, True)])
+@pytest.mark.parametrize("aligned, outside, late", [
+    (True, False, False), (False, False, False), (False, True, False),
+    (True, False, True), (False, True, True),
+])
 def test_exclusive_first_opening_under_real_lock_without_order_transport(
-        database, disposable_database, disposable_databases, environment, tmp_path, monkeypatch, aligned, outside):
+        database, disposable_database, disposable_databases, environment, tmp_path, monkeypatch, aligned, outside, late):
     planning, journal = disposable_database, disposable_databases()
     assert planning != journal
     with psycopg.connect(journal, autocommit=True) as db:
@@ -61,6 +65,19 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         rehearsal, key = inputs.build(planning, DAY, paper, migration=proof)
         with pytest.raises(PlanningRefused, match="rehearsal"):
             rc1_approval.approve(db, paper, planning, DAY, rehearsal, key)
+        if late:
+            stamp = closing_calendar(OPEN).session_open(OPEN).to_pydatetime() + timedelta(hours=1)
+
+            class Clock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return stamp.astimezone(tz)
+
+            monkeypatch.setattr(inputs.v3_broker, "datetime", Clock)
+            monkeypatch.setattr(inputs.paper_morning, "utcnow", lambda: stamp)
+            rows["/v2/clock"]["timestamp"] = stamp.isoformat()
+            with pytest.raises(PaperReadBlocked, match="WINDOW_ELAPSED"):
+                inputs.build(planning, DAY, paper, migration=proof)
         current, digest = inputs.build(planning, DAY, paper, migration=proof.model_copy(update={"mode": "handover"}))
         assert key != digest and current.quotes == closes
 
@@ -75,6 +92,38 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         assert not db.execute(f"SELECT FROM {paper_coordination.APPROVALS}").fetchall()
         release.write_text(json.dumps(dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_V1", preview_digest=digest)))
         release.chmod(0o600)
+        if late:
+            with pytest.raises(PaperReadBlocked, match="WINDOW_ELAPSED"):
+                approve()
+            permit = dict(mode="RC1_LEGACY_STOPPED_AND_RECONCILED_LATE_V2", preview_digest=digest,
+                          start_utc=stamp.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            release.write_text(json.dumps(permit))
+            with monkeypatch.context() as skew:
+                skew.setitem(rows["/v2/clock"], "timestamp", (stamp - timedelta(seconds=1)).isoformat())
+                with pytest.raises(PaperReadBlocked, match="NOT_OPEN_FOR_SESSION"):
+                    approve()
+            assert not db.execute(f"SELECT FROM {execution.PAPER_ACCOUNT}").fetchall()
+            # The broker is 59 seconds ahead. The insert consumes its last second.
+            with monkeypatch.context() as slowed:
+                original = paper_coordination.approve
+                elapsed = 0
+
+                def slow_commit(*args):
+                    nonlocal elapsed
+                    result = original(*args)
+                    elapsed += 2
+                    return result
+
+                stamp += timedelta(minutes=14)
+                slowed.setattr(paper_orders, "monotonic", lambda: elapsed)
+                slowed.setattr(paper_coordination, "approve", slow_commit)
+                slowed.setitem(rows["/v2/clock"], "timestamp", (stamp + timedelta(seconds=59)).isoformat())
+                with pytest.raises(PaperReadBlocked, match="WINDOW_ELAPSED"):
+                    approve()
+                stamp -= timedelta(minutes=14)
+                assert elapsed == 2
+                assert not db.execute(f"SELECT FROM {execution.PAPER_ACCOUNT}").fetchall()
+                assert not db.execute(f"SELECT FROM {paper_coordination.APPROVALS}").fetchall()
         require_intact_panel(approve)
         if aligned:
             # A binding cannot exist on its own, even on a reserved journal.
@@ -150,6 +199,15 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
 
             def withdraw(connection, guarded, *args, **kwargs):
                 assert isinstance(guarded, paper_orders.GuardedClient) and guarded.poll
+                if late:
+                    assert isinstance(guarded, paper_orders.LateHandoverClient)
+                    opened = closing_calendar(OPEN).session_open(OPEN).to_pydatetime()
+                    inputs._check_clock(guarded, OPEN, opened, resize=True)
+                    changed = (stamp - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    release.write_text(json.dumps(permit | {"start_utc": changed}))
+                    with pytest.raises(PaperReadBlocked, match="NOT_RELEASED"):
+                        guarded.guard()
+                    release.write_text(json.dumps(permit))
                 # A definite acknowledgement can finish without restarting the
                 # handover. Only read calls are available in this fixture.
                 waits, lookups = [], []
