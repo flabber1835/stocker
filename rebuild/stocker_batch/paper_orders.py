@@ -276,6 +276,29 @@ class GuardedClient:
         return self.client.request(path, **kwargs)
 
 
+class LateHandoverClient(GuardedClient):
+    """Only the supervised first-opening path can install the reviewed interval."""
+
+    def __init__(self, client, guard, start: datetime):
+        super().__init__(client, guard)
+        self.start = start
+
+
+def session_window(session: date, *, late_start=None, handover_read=False):
+    calendar = closing_calendar(session)
+    if not calendar.is_session(session):
+        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+    opened = calendar.session_open(session).to_pydatetime()
+    if late_start is None and not handover_read:
+        return opened, opened + OPENING_WINDOW
+    cutoff = calendar.session_close(session).to_pydatetime() - OPENING_WINDOW
+    if late_start is None:
+        return opened, cutoff
+    if not opened + OPENING_WINDOW <= late_start <= cutoff - OPENING_WINDOW:
+        raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+    return late_start, late_start + OPENING_WINDOW
+
+
 def intent_block(client) -> str | None:
     """After acquiring the dispatch locks, before writing an intent."""
     if isinstance(client, GuardedClient):
@@ -356,13 +379,18 @@ def check_market_and_asset(client: PaperClient, session: date, symbol: str, asse
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
     deadline = clock_request_started + (clock.next_close - clock.timestamp).total_seconds() - CLOSE_BUFFER_SECONDS
     if asset_id is not None:
-        calendar = closing_calendar(session)
-        if not calendar.is_session(session):
+        late = client.start if isinstance(client, LateHandoverClient) else None
+        start, end = session_window(session, late_start=late)
+        if late is not None:
+            from . import paper_morning
+
+            now = paper_morning.utcnow()
+            if (not start <= now < end or abs(clock.timestamp - now) > timedelta(minutes=2)
+                    or clock.next_close != closing_calendar(session).session_close(session).to_pydatetime()):
+                raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
+        if not start <= clock.timestamp < end:
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
-        opened = calendar.session_open(session).to_pydatetime()
-        if not opened <= clock.timestamp < opened + OPENING_WINDOW:
-            raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
-        remaining = (opened + OPENING_WINDOW - clock.timestamp).total_seconds()
+        remaining = (end - clock.timestamp).total_seconds()
         deadline = min(deadline, clock_request_started + remaining)
     if past_deadline(deadline):
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")

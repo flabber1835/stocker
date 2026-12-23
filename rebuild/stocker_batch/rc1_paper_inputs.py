@@ -12,20 +12,27 @@ from .planning import PlanningRefused, adjacent_sessions, closing_calendar
 from .v3_allocation import BILL
 
 
-def _check_clock(client, opening, opened, *, resize):
+def _check_clock(client, opening, opened, *, resize, handover_read=False, late_start=None):
+    requested = paper_orders.monotonic()
     clock = paper_orders.MarketClock.model_validate(client.request("/v2/clock"))
     now = paper_morning.utcnow()
-    start = opened + timedelta(minutes=1) if resize else opened
+    if isinstance(client, paper_orders.GuardedClient):
+        handover_read = False
+        late_start = client.start if isinstance(client, paper_orders.LateHandoverClient) else None
+    start, end = paper_orders.session_window(opening, late_start=late_start, handover_read=handover_read)
+    if resize:
+        start = max(start, opened + timedelta(minutes=1))
     if (not clock.is_open or not start <= min(now, clock.timestamp)
-            or max(now, clock.timestamp) >= opened + paper_orders.OPENING_WINDOW
+            or max(now, clock.timestamp) >= end
             or abs(now - clock.timestamp) > timedelta(minutes=2)
             or clock.next_close != closing_calendar(opening).session_close(opening).to_pydatetime()):
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
+    return requested + (end - max(now, clock.timestamp)).total_seconds()
 
 
-def _observe(client, opening, opened, resize):
+def _observe(client, opening, opened, resize, *, handover_read=False):
     equity = v3_broker.opening_account(client)
-    _check_clock(client, opening, opened, resize=resize)
+    _check_clock(client, opening, opened, resize=resize, handover_read=handover_read)
     actual = v3_broker.observe(client, client.account_id, opening, expected=equity)
     if actual.activity or actual.cash != equity.cash:
         raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
@@ -84,14 +91,15 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
     calendar = closing_calendar(close)
     previous, opening = adjacent_sessions(calendar, close)
     opened = calendar.session_open(opening).to_pydatetime()
-    deadline = rc1_supervised._deadline(opening)
+    handover = migration is not None and migration.mode == "handover"
+    deadline = rc1_supervised._deadline(opening, handover_read=handover)
     source = planning_dsn, previous, close, opening, client.account_id, shadow_account
     try:
         with check.publication(*source) as (db, original, _):
             key, digest, _, _ = original
             plan = v3_cycle.approved(db, opening, key, digest)
         priced = rc1_targets.needs_prices(plan, fractional_history)
-        prior, cash, positions = _observe(client, opening, opened, priced)
+        prior, cash, positions = _observe(client, opening, opened, priced, handover_read=handover and priced)
         if migration:
             if migration.close != close or migration.paper != client.account_id or "formation" not in plan:
                 raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
@@ -105,7 +113,7 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
             quotes={}, price_session=str(close) if priced else None, fractional_history=fractional_history,
             migration=migration,
         )
-        if _observe(client, opening, opened, priced) != (prior, cash, positions):
+        if _observe(client, opening, opened, priced, handover_read=handover and priced) != (prior, cash, positions):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
         with check.publication(*source, account=account) as (_, current, saved):
             if original != current:

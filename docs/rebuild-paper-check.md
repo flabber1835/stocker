@@ -104,7 +104,8 @@ fills, prior equity and listing identities. Repeat the observation around
 the asset checks. Never use the opening observation to change the plan.
 
 Allow new submissions only in the first 15 minutes of the exchange's
-regular session. Measure the remaining time before making provider calls
+regular session except for the [separately timed first PAPER handover](rebuild-migration.md#local-exception-for-a-missed-first-opening).
+Measure the remaining time before making provider calls
 and pass the monotonic deadline through the existing execution path. Its
 market clock, cash, position, per-order checks and durable claims still
 apply. A completed batch needs an independent check of every receipt

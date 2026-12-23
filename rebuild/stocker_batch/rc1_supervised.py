@@ -9,14 +9,13 @@ from .alpaca_paper import PaperReadBlocked
 from .planning import closing_calendar
 
 
-def _deadline(day):
+def _deadline(day, *, late_start=None, handover_read=False):
     start = monotonic()
     now = paper_morning.utcnow()
     calendar = closing_calendar(day)
     if not calendar.is_session(day):
         raise PaperReadBlocked("INVALID_SESSION")
-    opened = calendar.session_open(day).to_pydatetime()
-    end = opened + paper_morning.OPENING_WINDOW
+    opened, end = paper_orders.session_window(day, late_start=late_start, handover_read=handover_read)
     if not opened <= now < end:
         raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     return start + (end - now).total_seconds()
@@ -90,9 +89,14 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
         if account.migration:
             from .rc1_budget import limited
 
-            rc1_approval.require_first(db, account, selected)
+            start = rc1_approval.require_first(db, account, selected)
+
+            def guard():
+                rc1_approval.confirm_release(account, digest, start)
+
             with limited(client):
-                guarded = paper_orders.GuardedClient(client, lambda: account.migration.released(digest))
+                guarded = (paper_orders.GuardedClient(client, guard) if start is None
+                           else paper_orders.LateHandoverClient(client, guard, start))
                 return _open(db, guarded, account, selected, key, planning_dsn)
         return _open(db, client, account, selected, key, planning_dsn)
     if paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date() != day:
@@ -103,7 +107,8 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
 
 def _open(db, client, account, selected, key, planning_dsn):
     day, digest = account.session, selected.saved["preview_digest"]
-    deadline = _deadline(day)
+    late = client.start if isinstance(client, paper_orders.LateHandoverClient) else None
+    deadline = _deadline(day, late_start=late)
     if not planning_dsn or disputes.paper_held(db, db, day):
         raise PaperReadBlocked("RC1_OPENING_HELD")
     if execution.outstanding_order_id(db, "") is not None:
