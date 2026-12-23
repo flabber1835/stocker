@@ -38,10 +38,13 @@ backup, a restored database, a reboot or a fresh installation.
 
 ### Acknowledged orders within one opening
 
-Only the automatic worker that just received and saved a matching broker ID
-can wait for a working order. For accepted, pending-new, new or partially
-filled responses, query the original client ID after 1, 2, 4 and 8 seconds
-at most. A filled sale whose position has not updated can use the same
+Only the guarded worker that just received and saved a matching broker ID
+can wait for a working order. For accepted, new or partially filled responses,
+query the original client ID after waits of 1, 2, 4 and 8 seconds at most.
+For a pending-new acknowledgement give the broker four seconds before
+the first lookup, then wait 3, 4 and 4 seconds at most. Both paths allow
+at most four lookups and 15 seconds of scheduled waits. A filled sale
+whose position has not updated can use the same
 limited checks only for a single long balance between the expected and
 starting shares. Contradictory positions require review. Require the same
 account, original terms, broker ID and nonregressing quantity and cumulative
@@ -55,7 +58,9 @@ ends the wait. Only a successful read may establish a lagging balance.
 Reject a held asset under a different ticker in either direction before
 using its balance or concluding that a position is absent.
 
-Missing or inconsistent evidence, failed transport, terminal non-fill,
+Only the narrow interim timestamp case in [order evidence](rebuild-order-evidence.md)
+can consume another lookup on a mismatch. Other inconsistent evidence,
+missing evidence, failed transport, terminal non-fill,
 revocation or exhaustion stops the batch. Unresolved results retain their
 claim and require supervised recovery. No new run polls on startup and no
 manual command gains an automatic retry. The complete batch still needs

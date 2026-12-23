@@ -73,6 +73,82 @@ def test_automatic_ack_does_not_repeat_a_post(monkeypatch, journal, case):
     assert lookups == [posts[0]] * count
 
 
+@pytest.mark.parametrize("side", ["sell", "buy"])
+@pytest.mark.parametrize("case,count", [
+    ("confirmed", 2), ("persisting", 4), ("valid_partial", 3), ("regression", 2),
+    ("gross", 2), ("price", 2), ("wrong_day", 1), ("other_id", 1), ("terms", 1),
+    ("full", 1), ("revoked", 1), ("terminal", 1), ("after_partial", 3),
+])
+def test_quarantined_interim_timestamp(monkeypatch, journal, side, case, count):
+    from test_rc1_order_continuity import saved
+
+    client, run = continuation(journal, monkeypatch)
+    request, waits, posts, reads = client.request, [], [], []
+
+    def lookup(path, *, order=None, allow_missing=False):
+        raw = request(path, order=order, allow_missing=allow_missing)
+        if order is not None:
+            posts.append(order["client_order_id"])
+            if order["side"] == side:
+                return dict(raw, status="pending_new", filled_qty="0", filled_at=None, filled_avg_price=None)
+        elif path.startswith("/v2/orders:by_client_order_id?") and raw and raw["side"] == side:
+            assert raw["client_order_id"] == posts[-1]
+            reads.append(saved(journal, posts[-1]))
+            half = Decimal(raw["filled_qty"]) / 2
+            partial = dict(raw, status="partially_filled", filled_qty=str(half))
+            if case == "after_partial":
+                if len(reads) == 2:
+                    return partial
+                return dict(partial, filled_qty=str(half / 2), filled_at=None)
+            if len(reads) == 1 or case == "persisting":
+                return partial | {
+                    "wrong_day": dict(filled_at="2001-01-02T15:00:00Z"),
+                    "other_id": dict(id=str(MANDATE.shadow)),
+                    "terms": {"qty" if side == "sell" else "notional": "222"},
+                    "full": dict(filled_qty=raw["filled_qty"]),
+                    "terminal": dict(canceled_at=raw["filled_at"]),
+                }.get(case, {})
+            if len(reads) == 2:
+                if case == "valid_partial":
+                    return dict(partial, filled_at=None)
+                if case == "regression":
+                    return dict(partial, filled_qty=str(half / 2))
+                if case == "gross":
+                    return dict(raw, filled_avg_price="1")
+                if case == "price":
+                    return dict(partial, filled_at=None, filled_avg_price="1")
+        return raw
+
+    monkeypatch.setattr(client, "request", lookup)
+    monkeypatch.setattr(paper_orders, "sleep", waits.append)
+    result = run(authorize=lambda _: None if case == "revoked" and reads else MANDATE)
+    assert len(reads) == count and waits == [4, 3, 4, 4][:count + (case == "revoked")]
+    assert reads[0][0]["broker_status"] == "pending_new" and reads[0][1]
+    if case == "after_partial":
+        assert reads[1][0]["broker_status"] == "partially_filled" and reads[1] == reads[2]
+    else:
+        assert all(receipt == reads[0] for receipt in reads[:2])
+    assert len(set(posts)) == len(posts)
+    if case in {"confirmed", "valid_partial"}:
+        if case == "valid_partial":
+            assert reads[2][0]["broker_status"] == "partially_filled"
+        assert result["status"] == "verified" and result["filled"] == len(posts) == 2
+        assert run() == {"status": "existing"}
+    else:
+        assert result["status"] == "unknown" and saved(journal, posts[-1]) == reads[-1]
+        assert len(posts) == (1 if side == "sell" else 2)
+        with pytest.raises(PaperReadBlocked, match="UNRESOLVED_INTENT"):
+            run()
+
+
+def test_pending_new_does_not_start_a_wait_that_reaches_the_deadline(monkeypatch):
+    monkeypatch.setattr(paper_orders, "monotonic", lambda: 10)
+    monkeypatch.setattr(paper_orders, "sleep", lambda _: pytest.fail("no time for a lookup"))
+    guarded = paper_orders.GuardedClient(None, lambda: pytest.fail("no poll"))
+    ack = dict(status="unknown", broker_order_id="one", broker_status="pending_new", reason="RECONCILIATION_REQUIRED")
+    assert paper_orders.confirm_acknowledged(guarded, 14, ack, None) is ack
+
+
 @pytest.mark.parametrize("polled", [False, True])
 def test_confirmed_sale_saved_before_failed_position_read(monkeypatch, journal, polled):
     client, run = continuation(journal, monkeypatch)
