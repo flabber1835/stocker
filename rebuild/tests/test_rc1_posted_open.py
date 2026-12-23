@@ -23,6 +23,52 @@ class CashBroker(Broker):
                                          trading_blocked=False, account_blocked=False, trade_suspended_by_user=False))
 
 
+@pytest.mark.parametrize("fault", [None, "interrupt", "cash", "shares", "activity", "overspend", "two_cents"])
+def test_one_cent_under_requires_exact_independent_prefix(monkeypatch, journal, planning, fault):
+    from dataclasses import replace
+    from stocker_batch import paper_buy
+
+    broker, digest = prepare(monkeypatch, journal, "202", "101", "101")
+    request, snapshot = broker.request, broker.snapshot
+    difference = D({"overspend": "-0.01", "two_cents": "0.02"}.get(fault, "0.01"))
+
+    def fill(path, **kwargs):
+        response = request(path, **kwargs)
+        if path == "/v2/orders" and response["symbol"] == "N":
+            response["filled_qty"] = str(D(response["filled_qty"]) - difference / broker.price)
+            if fault != "cash":
+                broker.cash += difference
+            if fault != "shares":
+                broker.held["N"] -= difference / broker.price
+            if fault == "activity":
+                monkeypatch.setattr(broker, "snapshot", lambda: replace(snapshot(), activity=()))
+            if fault == "interrupt":
+                raise SystemExit
+        return response
+
+    monkeypatch.setattr(broker, "request", fill)
+
+    def opening():
+        return rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
+
+    if fault == "interrupt":
+        with pytest.raises(SystemExit):
+            opening()
+        assert rc1_supervised.run(journal, broker, "recover", OPEN, digest)["status"] == "reconciled"
+        assert len(broker.accepted) == 1
+        assert snapshot_reader(journal, planning, broker.account_id)().tables[execution.INTENTS].rows == 1
+    result = opening()
+    if fault in ("cash", "shares", "activity", "overspend", "two_cents"):
+        assert result["status"] == "unknown"
+        assert journal.execute(f"SELECT result->>'status' FROM {execution.INTENTS}").fetchall() == [("unknown",)]
+        assert len(broker.accepted) == 1
+        return
+    assert result["status"] == "verified" and broker.cash == D("2.01")
+    assert [o["notional"] for o in broker.accepted.values()] == ["100", "100"]
+    assert not paper_buy.buy_cost_matches(D(100), D("99.99"), "filled", funded=True)
+    assert snapshot_reader(journal, planning, broker.account_id)().tables[execution.INTENTS].rows == 2
+
+
 def prepare(monkeypatch, journal, cash, first, second, *, sell=False):
     balances = {"N": "18", "BIL": "1"}
     if sell:
@@ -170,9 +216,9 @@ def test_guarded_restart_only_reserves_funded_work(monkeypatch, journal, cash, s
             return rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
 
     with pytest.raises(alpaca_paper.PaperReadBlocked, match="BUDGET_EXHAUSTED"):
-        resume(6 + 7 * remaining - 1)
+        resume(6 + 15 * remaining - 1)
     assert len(broker.accepted) == before
-    assert resume(6 + 7 * remaining)["status"] == "verified"
+    assert resume(6 + 15 * remaining)["status"] == "verified"
     assert len(broker.accepted) == before + remaining
     assert all(order["symbol"] == "BIL" for order in broker.accepted.values())
 

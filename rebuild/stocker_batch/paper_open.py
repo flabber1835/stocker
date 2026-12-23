@@ -341,7 +341,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         if funded:
             leg = details[symbol]
             intent.update(notional=leg["notional"], approved_notional=leg["approved_notional"])
-            expected = Decimal(leg["cash_before"])
+            if not fractional or expected is None:
+                expected = Decimal(leg["cash_before"])
             if fractional:
                 # The receipt captures earlier fills on restart. Also account for fills in this call.
                 maximum = Decimal(leg["group_limit"])
@@ -361,12 +362,13 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             cash_limit = cash_after_buy(cash_limit, outcome, fractional=fractional)
             if cash_limit is None:
                 return {**day, "status": "blocked", "reason": "PAPER_BUY_BUDGET_UNCONFIRMED", "orders": results}
-            if required is not None:
+            if required is not None or fractional:
                 # Posted cash uses actual gross cents. Keep the separate conservative limit above.
                 with localcontext() as context:
                     context.prec = 64
                     expected -= round(Decimal(outcome["filled_shares"]) * Decimal(outcome["fill_price"]), 2)
-                    required -= notional
+                    if required is not None:
+                        required -= notional
         bind_account = False
     return {**day, "status": "reconciled", "orders": results}
 

@@ -97,6 +97,49 @@ def test_funded_restart_retains_final_observation_and_confirmation(monkeypatch):
         budget.check(plan, 840, completed=2, fractional=True, funded_buys=1)
 
 
+def test_reserve_cent_verification_for_each_remaining_purchase(monkeypatch):
+    monkeypatch.setattr(rc1_budget, "monotonic", lambda: 0)
+    budget = rc1_budget.OpeningBudget()
+    plan = SimpleNamespace(exits=range(21), buys=range(20))
+    with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+        budget.check(plan, 840, fractional=True, reserve_confirmation=True)
+    budget.calls = rc1_budget.LIMIT - (2 * 15 + 6)
+    budget.check(plan, 840, completed=39, funded_buys=20)
+    budget.charge()
+    with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+        budget.check(plan, 840, completed=39, funded_buys=20)
+    budget.calls = rc1_budget.LIMIT - 21
+    budget.check(plan, 840, completed=40, funded_buys=20)
+    for _ in range(6):
+        budget.charge()
+    budget.before_fractional_buy(840)
+    budget.charge()
+    with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
+        budget.before_fractional_buy(840)
+
+
+def test_no_new_claim_without_room_to_verify_debit(monkeypatch, journal):
+    from test_rc1_posted_open import OPEN, prepare
+    from stocker_batch import rc1_supervised
+
+    broker, digest = prepare(monkeypatch, journal, "202", "101", "101")
+    check = paper_buy.check_new_order
+
+    def almost_spent(*args, **kwargs):
+        deadline = check(*args, **kwargs)
+        broker.opening_budget.calls = rc1_budget.LIMIT - 14
+        return deadline
+
+    monkeypatch.setattr(paper_buy, "check_new_order", almost_spent)
+    with rc1_budget.limited(broker):
+        guarded = paper_orders.GuardedClient(broker, lambda: None)
+        result = rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
+    assert result.get("reason") == "RC1_OPENING_BUDGET_EXHAUSTED"
+    assert not broker.accepted
+    for table in (execution.INTENTS, paper_coordination.CLAIMS):
+        assert not journal.execute(f"SELECT FROM {table}").fetchall()
+
+
 def test_twenty_sales_and_one_buy_use_observed_time(monkeypatch):
     clock = Mock(return_value=0)
     monkeypatch.setattr(rc1_budget, "monotonic", clock)

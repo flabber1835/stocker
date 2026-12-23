@@ -104,7 +104,7 @@ def _spent(name, budget, receipt, gross):
     price = _FILL.validate_python(receipt.get("fill_price"))
     debit = round(gross, 2)
     _require(units > 0 and price > 0 and round(Fraction(units) * Fraction(price), 2) == debit
-             and buy_cost_matches(principal, debit, broker, funded=True))
+             and buy_cost_matches(principal, debit, broker, funded=True, fractional=True))
     return max(gross, debit) * 100 + HEADROOM_CENTS
 
 

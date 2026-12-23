@@ -13,7 +13,7 @@ from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked, parse_no
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
-    TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
+    TERMINAL_WITHOUT_FULL_FILL, GuardedClient, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     check_position_identity, confirm_acknowledged, order_account, fill_matches_session, intent_block, lookup_order,
     past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
@@ -43,8 +43,10 @@ def filled_buy_matches(notional: Decimal, shares: Decimal, price: Decimal) -> bo
     return full_buy_cost_matches(notional, realized_buy_cost(shares, price))
 
 
-def buy_cost_matches(notional, realized, broker, *, funded, approved=True):
+def buy_cost_matches(notional, realized, broker, *, funded, approved=True, fractional=False):
     """Apply the same cent limits to acknowledgements and replayed fills."""
+    if funded and fractional and approved and broker == "filled":
+        return realized > 0 and Fraction(notional) - Fraction(realized) in (0, Fraction(1, 100))
     if funded and (realized > notional or broker == "filled" and realized != notional):
         return False
     if approved and broker in TERMINAL_WITHOUT_FULL_FILL and realized >= notional:
@@ -83,7 +85,7 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
     return deadline
 
 
-def reconcile(connection, pending: dict, raw_order) -> dict:
+def reconcile(connection, pending: dict, raw_order, *, fractional_client=None) -> dict:
     if raw_order is None:
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = BuyOrder.model_validate(raw_order)
@@ -92,10 +94,12 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
     approved = "plan_approval_id" in pending
     if not order.matches(pending, "buy") or order.notional != notional:
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+    fractional = fractional_client is not None and approved and "approved_notional" in pending
+    realized = None
     if order.filled_qty and price is not None:
         realized = realized_buy_cost(order.filled_qty, price)
         if not buy_cost_matches(notional, realized, order.status, funded="approved_notional" in pending,
-                                approved=approved):
+                                approved=approved, fractional=fractional):
             return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
 
     result = order.evidence(pending)
@@ -106,10 +110,19 @@ def reconcile(connection, pending: dict, raw_order) -> dict:
             result["filled_at"] = order.filled_at
         result["status"] = "reconciled"
         del result["reason"]
+        if fractional and realized != notional:
+            from . import rc1_posted
+
+            with connection.transaction():
+                connection.execute("SET LOCAL synchronous_commit = on")
+                saved = finish(connection, result)
+                rc1_posted.verify_debit(connection, fractional_client, saved)
+                return saved
     return finish(connection, result) if result != pending else pending
 
 
-def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None, claim=None) -> dict:
+def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None, claim=None,
+           fractional=False) -> dict:
     order_id = pending["client_order_id"]
     try:
         if deadline is not None:
@@ -122,13 +135,14 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
         else:
             client.account()
             raw_order = lookup_order(client, order_id)
-        result = reconcile(connection, pending, raw_order)
+        result = reconcile(connection, pending, raw_order, fractional_client=client if fractional else None)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**pending, "reason": reason}
     if deadline is None:
         return result
-    return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(connection, saved, raw))
+    return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(
+        connection, saved, raw, fractional_client=client if fractional else None))
 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
@@ -149,7 +163,7 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                 or any(pending.get(key) != value for key, value in intent.items())):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         if pending["status"] == "unknown":
-            pending = settle(connection, client, pending)
+            pending = settle(connection, client, pending, fractional=fractional)
         if (expected_cash is not None and pending["status"] == "reconciled"
                 and pending.get("cash_before") != decimal_text(expected_cash)):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
@@ -195,6 +209,11 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             return {**blocked, "reason": reason}
         if past_deadline(deadline):
             return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        if fractional and isinstance(client, GuardedClient):
+            try:
+                client.opening_budget.before_fractional_buy(deadline)
+            except PaperReadBlocked as error:
+                return {**blocked, "reason": str(error)}
 
         def prepare():
             with connection.transaction() if bind_account else nullcontext():
@@ -204,7 +223,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                                    shares=None, notional=notional, kind="paper_entry")
 
         pending, ready, claim = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
-        return settle(connection, client, pending, deadline=deadline, claim=claim) if ready else pending
+        return settle(connection, client, pending, deadline=deadline, claim=claim,
+                      fractional=fractional) if ready else pending
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:

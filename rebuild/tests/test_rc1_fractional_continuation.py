@@ -36,6 +36,7 @@ def test_several_groups_consume_only_actual_fills_and_one_reserve_per_command():
 
 
 @pytest.mark.parametrize("cost, expected", [
+    ("9.99", {"A": D("2.01")}), ("9.991", {"A": D("2")}),
     ("9.996", {"A": D("2")}), ("10", {"A": D("2")}), ("10.001", {}),
 ])
 def test_exact_cost_or_posted_debit_whichever_is_larger(cost, expected):

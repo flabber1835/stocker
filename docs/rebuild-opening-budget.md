@@ -35,7 +35,16 @@ a submission response, or after a failed read. Never retry a POST or
 automatically repeat a rate-limited request.
 
 Before starting a nonempty batch, budget eight remaining calls per sale,
-seven per purchase and six for final observation. On a restart, count
+seven per purchase and six for final observation. For fractional-posted-v2
+also reserve the first confirmation pair and its wait for each purchase,
+counted once even on a handover, plus six reads to verify a possible
+one-cent underspend against the entire prefix. At the final pre-claim
+check for each such purchase require room for the POST, one account and
+order confirmation, six prefix reads and the final observation. A large
+replacement may exceed the 512-call allowance. For example, 21 sales and
+20 fractional purchases with supervised confirmation need 539 calls even
+before the initial reads. Refuse that batch before submission. Additional
+activity pages and delays may still exhaust the budget. On a restart, count
 only work after the latest verified prefix of sales followed by purchases.
 For a saved fractional funding decision use the same reconstructed order
 sequence as reconciliation. Deferred buys have no request cost. Keep
