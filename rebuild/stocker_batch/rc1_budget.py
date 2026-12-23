@@ -7,6 +7,7 @@ from .alpaca_paper import PaperReadBlocked
 
 LIMIT = 512
 READ_INTERVAL = 0.5
+OBSERVATION_READS = 6
 
 
 @contextmanager
@@ -57,14 +58,24 @@ class OpeningBudget:
         # Only the confirmed prefix can reuse local receipts. Sales precede buys.
         exits = max(0, sales - completed)
         entries = buys - max(0, completed - sales)
-        remaining = 8 * exits + 7 * entries + 6
+        remaining = 8 * exits + 7 * entries + OBSERVATION_READS
+        if fractional or funded_buys is not None:
+            remaining += entries * OBSERVATION_READS
         if fractional:
             remaining += 2  # Session clock and buying power before the first group receipt.
-        waits = 0
+        waits = entries if fractional or funded_buys is not None else 0
         if reserve_confirmation:
             # One acknowledged lookup per remaining order, plus sales position evidence.
             waits = exits + entries
-            remaining += 2 * waits + exits
+            remaining += exits
+        remaining += 2 * waits
+        self._reserve(now, deadline, remaining, waits)
+
+    def before_fractional_buy(self, deadline):
+        # One submission and one lookup pair, then a possible cent check and final observation.
+        self._reserve(monotonic(), deadline, 3 + 2 * OBSERVATION_READS, 1)
+
+    def _reserve(self, now, deadline, remaining, waits):
         mean = max(READ_INTERVAL, (now - self.started) / max(self.calls, 1))
         if self.calls + remaining > LIMIT or now + mean * remaining + waits + 10 >= deadline:
             raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")

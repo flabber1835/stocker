@@ -216,9 +216,9 @@ def test_guarded_restart_only_reserves_funded_work(monkeypatch, journal, cash, s
             return rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
 
     with pytest.raises(alpaca_paper.PaperReadBlocked, match="BUDGET_EXHAUSTED"):
-        resume(6 + 7 * remaining - 1)
+        resume(6 + 15 * remaining - 1)
     assert len(broker.accepted) == before
-    assert resume(6 + 7 * remaining)["status"] == "verified"
+    assert resume(6 + 15 * remaining)["status"] == "verified"
     assert len(broker.accepted) == before + remaining
     assert all(order["symbol"] == "BIL" for order in broker.accepted.values())
 

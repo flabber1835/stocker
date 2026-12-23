@@ -13,7 +13,7 @@ from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked, parse_no
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
-    TERMINAL_WITHOUT_FULL_FILL, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
+    TERMINAL_WITHOUT_FULL_FILL, GuardedClient, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     check_position_identity, confirm_acknowledged, order_account, fill_matches_session, intent_block, lookup_order,
     past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
@@ -209,6 +209,11 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             return {**blocked, "reason": reason}
         if past_deadline(deadline):
             return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        if fractional and isinstance(client, GuardedClient):
+            try:
+                client.opening_budget.before_fractional_buy(deadline)
+            except PaperReadBlocked as error:
+                return {**blocked, "reason": str(error)}
 
         def prepare():
             with connection.transaction() if bind_account else nullcontext():
