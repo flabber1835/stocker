@@ -78,6 +78,7 @@ supervised recovery. Ordinary unguarded manual openings are unchanged.
 
 For 41 acknowledgements confirmed at the first lookup, allow two extra
 reads per order and one extra position check per sale. Include these
-reads and the first one-second waits in the handover estimate. Slower
+reads and four seconds per first wait in both automatic and handover
+estimates. Reserve the same wait before a fractional purchase. Slower
 confirmations may consume the remaining allowance. Never increase
 the hard limit to finish a batch.

@@ -14,7 +14,7 @@ from test_rc1_auto_open import MANDATE, continuation
 
 def test_reserve_before_first_dispatch(monkeypatch, journal):
     client, run = continuation(journal, monkeypatch)
-    monkeypatch.setattr(rc1_budget, "LIMIT", 8 + 7 + 6 - 1)
+    monkeypatch.setattr(rc1_budget, "LIMIT", 11 + 9 + 6 - 1)
     with pytest.raises(PaperReadBlocked, match="BUDGET_EXHAUSTED"):
         run()
     assert len(client.accepted) == 2  # supervised predecessor only
@@ -183,7 +183,10 @@ def test_acknowledged_replacement_reserves_read_and_wait_budget(monkeypatch):
     budget.check(plan, 840, reserve_confirmation=True)
     full = 21 * 11 + 20 * 9 + 6
     with pytest.raises(PaperReadBlocked):
-        budget.check(plan, full * .5 + 41 + 10, reserve_confirmation=True)
+        budget.check(plan, full * .5 + 41 * 4 + 10, reserve_confirmation=True)
+    budget.check(plan, full * .5 + 41 * 4 + 11, reserve_confirmation=True)
+    with pytest.raises(PaperReadBlocked):
+        budget.before_fractional_buy(15 * .5 + 4 + 10)
     budget.calls = rc1_budget.LIMIT - full + 1
     with pytest.raises(PaperReadBlocked):
         budget.check(plan, 840, reserve_confirmation=True)

@@ -23,17 +23,22 @@ class CashBroker(Broker):
                                          trading_blocked=False, account_blocked=False, trade_suspended_by_user=False))
 
 
-@pytest.mark.parametrize("fault", [None, "interrupt", "cash", "shares", "activity", "overspend", "two_cents"])
+@pytest.mark.parametrize("fault", [None, "interim", "interrupt", "cash", "shares", "activity", "overspend", "two_cents"])
 def test_one_cent_under_requires_exact_independent_prefix(monkeypatch, journal, planning, fault):
     from dataclasses import replace
-    from stocker_batch import paper_buy
+    from stocker_batch import paper_buy, paper_orders, rc1_budget
 
     broker, digest = prepare(monkeypatch, journal, "202", "101", "101")
     request, snapshot = broker.request, broker.snapshot
+    waits, posts = [], []
     difference = D({"overspend": "-0.01", "two_cents": "0.02"}.get(fault, "0.01"))
 
     def fill(path, **kwargs):
         response = request(path, **kwargs)
+        if kwargs.get("order"):
+            posts.append(kwargs["order"]["client_order_id"])
+        if fault == "interim" and path.startswith("/v2/orders:by_client_order_id?") and response and len(waits) == 1:
+            return dict(response, status="partially_filled", filled_qty="10")
         if path == "/v2/orders" and response["symbol"] == "N":
             response["filled_qty"] = str(D(response["filled_qty"]) - difference / broker.price)
             if fault != "cash":
@@ -44,11 +49,18 @@ def test_one_cent_under_requires_exact_independent_prefix(monkeypatch, journal, 
                 monkeypatch.setattr(broker, "snapshot", lambda: replace(snapshot(), activity=()))
             if fault == "interrupt":
                 raise SystemExit
+            if fault == "interim":
+                return dict(response, status="pending_new", filled_qty="0", filled_at=None, filled_avg_price=None)
         return response
 
     monkeypatch.setattr(broker, "request", fill)
 
     def opening():
+        if fault == "interim":
+            monkeypatch.setattr(paper_orders, "sleep", waits.append)
+            with rc1_budget.limited(broker):
+                guarded = paper_orders.GuardedClient(broker, lambda: None)
+                return rc1_supervised.run(journal, guarded, "open", OPEN, digest, "planning")
         return rc1_supervised.run(journal, broker, "open", OPEN, digest, "planning")
 
     if fault == "interrupt":
@@ -64,6 +76,8 @@ def test_one_cent_under_requires_exact_independent_prefix(monkeypatch, journal, 
         assert len(broker.accepted) == 1
         return
     assert result["status"] == "verified" and broker.cash == D("2.01")
+    if fault == "interim":
+        assert waits == [4, 3] and len(set(posts)) == len(posts) == 2
     assert [o["notional"] for o in broker.accepted.values()] == ["100", "100"]
     assert not paper_buy.buy_cost_matches(D(100), D("99.99"), "filled", funded=True)
     assert snapshot_reader(journal, planning, broker.account_id)().tables[execution.INTENTS].rows == 2

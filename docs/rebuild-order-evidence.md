@@ -40,6 +40,23 @@ average price at unchanged positive quantity. An increase in quantity
 may change the average. A conflict must leave the original journal
 unchanged, allowing a later consistent lookup and a verified backup.
 
+## Working fills during guarded confirmation
+
+A lookup can report a strictly partial execution with a same-session
+fill timestamp before the final response. This observation cannot be
+saved as a receipt or prove a fill. Only after a durable working
+acknowledgement, allow another read inside the existing confirmation
+budget when this timestamp is the only inconsistency. Require original
+identity, terms, positive quantity and price, and strictly less than
+the submitted shares or dollars. Refuse replacements or conflicting
+terminal fields. Check later progress against the largest quantity and
+cumulative value observed in this invocation, including any interim
+observation. Never pass a corrected response to reconciliation.
+
+Keep the original journal and claim until normal evidence arrives.
+If time or lookups run out, return UNKNOWN with the mismatch reason.
+No restart, additional submission, or relaxation for final orders follows.
+
 ## Repeating average prices on independently reported fills
 
 For an executed RC1 leg, compare the sum of distinct execution quantities

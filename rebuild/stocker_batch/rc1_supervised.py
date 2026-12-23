@@ -142,7 +142,7 @@ def _open(db, client, account, selected, key, planning_dsn):
             else:
                 options["funded_buys"] = len(sequence) - len(selected.plan.exits)
         client.opening_budget.check(selected.plan, deadline, completed=completed,
-                                    reserve_confirmation=bool(account.migration), **options)
+                                    reserve_confirmation=client.poll, **options)
     result = paper_open.execute_approved(db, client, db, day, selected, key, submission_deadline=deadline,
                                          planning_dsn=planning_dsn, verified_prefix=(completed, observed.cash))
     if result["status"] not in ("reconciled", "no_trade"):

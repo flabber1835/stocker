@@ -26,6 +26,7 @@ from .paper_coordination import CLAIMS, CoordinationUnavailable, SubmissionClaim
 from .planning import closing_calendar, decimal_text
 
 OPENING_WINDOW = timedelta(minutes=15)
+PENDING_NEW_WAITS = (4, 3, 4, 4)
 
 CLOSE_BUFFER_SECONDS = 60
 MARKET_ZONE = ZoneInfo("America/New_York")
@@ -347,11 +348,38 @@ def _waiting(result):
             and result.get("broker_status") in {"accepted", "pending_new", "new", "partially_filled"})
 
 
+def _interim_fill(prior, raw):
+    """A premature timestamp can justify a read, never a receipt or a submission."""
+    if (prior["broker_status"] in TERMINAL_BROKER_STATES or not isinstance(raw, dict)
+            or raw.get("status") != "partially_filled"
+            or not fill_matches_session(raw.get("filled_at"), prior["target_session"])):
+        return None
+    if "shares" in prior:
+        from .paper_sell import SellOrder
+
+        side, order = "sell", SellOrder.model_validate(raw)
+        if not order.filled_qty < order.qty == Decimal(prior["shares"]):
+            return None
+    else:
+        from .paper_buy import BuyOrder
+
+        side, order = "buy", BuyOrder.model_validate(raw)
+        if (order.notional != Decimal(prior["notional"]) or order.filled_avg_price is None
+                or Fraction(order.filled_qty) * Fraction(order.filled_avg_price) >= Fraction(order.notional)):
+            return None
+    # Test that the timestamp alone prevented a match. Never reconcile this copy.
+    if order.model_copy(update={"filled_at": None}).matches(prior, side):
+        return order.evidence(prior)
+    return None
+
+
 def confirm_acknowledged(client, deadline, result, reconcile):
     """Only wait within the invocation that recorded a broker acknowledgement."""
     if not isinstance(client, GuardedClient) or not client.poll:
         return result
-    for delay in (1, 2, 4, 8):
+    waits = PENDING_NEW_WAITS if result.get("broker_status") == "pending_new" else (1, 2, 4, 8)
+    interim = None
+    for delay in waits:
         if not _waiting(result) or monotonic() + delay >= deadline:
             break
         sleep(delay)
@@ -364,11 +392,22 @@ def confirm_acknowledged(client, deadline, result, reconcile):
             if past_deadline(deadline):
                 break
             raw = lookup_order(client, result["client_order_id"])
+            progress = _interim_fill(interim or result, raw)
+            if progress is not None:
+                interim = progress
+                continue
+            if interim and raw is not None:
+                side = "sell" if "shares" in result else "buy"
+                if not MarketOrder.model_validate(raw).matches(interim, side):
+                    break
+            interim = None
             result = reconcile(result, raw)
         except PaperReadBlocked as exc:
             return {**result, "reason": str(exc)}
         except ValidationError:
             return {**result, "reason": "PAPER_RESPONSE_INVALID"}
+    if interim:
+        return {**result, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     return result
 
 
