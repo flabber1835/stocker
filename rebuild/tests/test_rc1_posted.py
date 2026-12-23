@@ -106,3 +106,13 @@ def test_funds_must_commit_before_purchase_and_partial_prefix_remains_readable(j
     assert posted.funded(journal, *args, lookup_symbol="A") == prefix
     with pytest.raises(PaperReadBlocked):
         posted.funded(journal, *args)
+
+
+def test_cent_left_in_cash_does_not_raise_group_limit(journal):
+    args = group(journal, sale=False, cash="202", amounts={"B": "101", "A": "101"})
+    rows = posted.funded(journal, *args, read_power=lambda cash: cash)
+    args[-1]["B"] = dict(rows["B"], status="reconciled", filled_shares="1", fill_price="99.99")
+    terms = posted.funded(journal, *args)
+    assert terms["A"]["cash_before"] == "102.01"
+    assert terms["A"]["group_limit"] == "101"
+    assert terms["A"]["notional"] == "100"

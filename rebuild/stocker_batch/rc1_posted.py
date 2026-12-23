@@ -23,6 +23,19 @@ def active(selected):
     return selected.saved["proposal"].get("funding") == POLICY
 
 
+def verify_debit(db, client, receipt):
+    """A one-cent exception commits only with the entire observed prefix."""
+    from datetime import date
+    from . import rc1_approval, rc1_supervised, rc1_targets
+
+    day = date.fromisoformat(receipt["target_session"])
+    key = receipt["plan_approval_id"]
+    selected = rc1_approval.load(db, client.account_id, day, key)
+    _require(active(selected) and selected.saved["request_id"] == receipt["plan_request_id"])
+    account = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
+    rc1_supervised._progress(db, client, account, selected, key)
+
+
 def _decisions(proposal, buys, cash, power):
     owners = proposal["ownership"]
     slots = proposal["entry_slots"]
@@ -79,6 +92,8 @@ def _prior(db, selected):
 
 def _terms(legs, proof, receipts, lookup_symbol):
     """Preserve the original leg set for order IDs. A zero is a deferred buy."""
+    from .paper_buy import buy_cost_matches
+
     result = legs.copy()
     with localcontext() as ctx:
         ctx.prec = 64
@@ -95,12 +110,13 @@ def _terms(legs, proof, receipts, lookup_symbol):
             if amount:
                 if name in receipts and not (name == lookup_symbol and receipts[name].get("status") == "unknown"):
                     _require(amount + 1 <= min(cash, limit))
-                # The posted debit of a reconciled funded buy equals its principal.
+                # A verified cent stays in cash, never in the remaining group limit.
                 gross = amount
                 if name in receipts and receipts[name].get("status") == "reconciled":
                     gross = Decimal(receipts[name]["filled_shares"]) * Decimal(receipts[name]["fill_price"])
-                    _require(gross.is_finite() and gross > 0 and round(gross, 2) == amount)
-                cash -= amount
+                    _require(gross.is_finite() and gross > 0 and buy_cost_matches(
+                        amount, round(gross, 2), "filled", funded=True, fractional=True))
+                cash -= round(gross, 2)
                 limit -= max(gross, amount) + 1
     return result
 

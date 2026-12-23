@@ -31,6 +31,18 @@ balances to the next decision. A zero amount never represents a fill.
 Only actual reconciled debits reduce statement cash. Keep any surplus until
 a later approved purchase. A fresh posting cannot authorize a second buy.
 
+For a fully filled fractional-posted-v2 purchase, Alpaca can debit one
+cent less than the submitted notional. The reported order amount must
+still match the command exactly. Accept this one-cent shortfall only
+when the complete prefix of trades, individual fills, holdings and posted
+cash agree in the transaction that saves the receipt. Roll back to
+UNKNOWN on a discrepancy. Reject a larger shortfall or any excess debit.
+Apply the actual debit to subsequent cash checks and replay. Keep the
+original order limits and dollar reserves unchanged. The cent cannot
+increase a subsequent purchase in the same group. An unresolved cent
+requires same-day account evidence. If the session date has changed,
+keep it UNKNOWN for review. Older funding formats retain their rules.
+
 Continuation subtracts the larger of the actual gross cost and posted debit,
 then floors the remaining gross budget to cents. For a repeating average fill
 price, also prove that rounding the exact activity cost **up** to cents

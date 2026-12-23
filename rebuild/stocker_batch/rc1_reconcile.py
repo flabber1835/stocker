@@ -88,7 +88,7 @@ def apply_receipt(leg, receipt, holdings):
                  and Decimal(receipt["notional"]) == notional and "shares" not in receipt
                  and receipt["starting_shares"] == leg["starting_shares"])
         _require(buy_cost_matches(notional, realized_buy_cost(units, price), broker,
-                                  funded="approved_notional" in leg))
+                                  funded="approved_notional" in leg, fractional="group_limit" in leg))
         if units:
             holdings[symbol] = opening + units
     return round(units * price, 2) * (1 if sell else -1)

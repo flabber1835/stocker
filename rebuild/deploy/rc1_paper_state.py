@@ -50,7 +50,7 @@ def _outcome(receipt, leg, day, owner):
             _require(sale_fill_matches(Decimal(leg["shares"]), units, broker))
         else:
             _require(buy_cost_matches(Decimal(leg["notional"]), realized_buy_cost(units, price), broker,
-                                      funded="approved_notional" in leg))
+                                      funded="approved_notional" in leg, fractional="group_limit" in leg))
     if status == "unknown":
         return
     if status != "reconciled":
