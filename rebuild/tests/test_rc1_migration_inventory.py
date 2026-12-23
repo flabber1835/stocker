@@ -23,6 +23,19 @@ def inventory(mode="rehearsal"):
                                prior_equity="100", cash="11", positions={"A": dict(asset_id=STOCK, shares="1.25")})
 
 
+def test_equity_precision_does_not_extend_to_shares_or_quotes():
+    fields = inventory().model_dump(mode="json")
+    value = "1.1234567891"
+    with pytest.raises(ValueError):
+        migration.Inventory.model_validate(fields | {"positions": {"A": dict(asset_id=STOCK, shares=value)}})
+    account = dict(account=PAPER, session=str(DAY), cash="11", prior_equity=value,
+                   assets={"A": STOCK}, balances={"A": "1"}, quotes={"A": "1"})
+    rc1_targets.Account.model_validate(account)
+    for field in ("balances", "quotes"):
+        with pytest.raises(ValueError):
+            rc1_targets.Account.model_validate(account | {field: {"A": value}})
+
+
 def test_inventory_requires_exact_scope_and_formation():
     proof = inventory()
     account = rc1_targets.Account(account=PAPER, session=str(DAY), cash="11", prior_equity="100",

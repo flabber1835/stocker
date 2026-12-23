@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import Field
 
 from . import postgres, rc1_issuer_cache, v3_broker
-from .alpaca_paper import PaperReadBlocked
+from .alpaca_paper import ClosingEquity, PaperReadBlocked
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, adjacent_sessions, closing_calendar
 from .planning import decimal_text
 from .v3_allocation import BILL
@@ -33,7 +33,7 @@ class Inventory(Contract):
     formation_sha256: Digest
     activity_sha256: Digest
     cash: ShadowCash
-    prior_equity: Positive
+    prior_equity: ClosingEquity
     positions: dict[str, Position] = Field(min_length=1, max_length=21)
 
     def confirm(self, plan, account):

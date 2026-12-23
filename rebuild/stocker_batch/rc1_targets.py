@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import Field, StrictBool
 
 from . import rc1_admission, rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_history
+from .alpaca_paper import ClosingEquity
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
 from .ranking import Name
@@ -21,7 +22,7 @@ from .wealth_v3 import Book
 class Account(Contract):
     account: UUID
     session: Session
-    prior_equity: Positive
+    prior_equity: ClosingEquity
     reduce_only: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     recover_from: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     cash_review: OptionalReview = None

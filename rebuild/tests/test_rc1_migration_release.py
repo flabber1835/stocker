@@ -7,7 +7,7 @@ import pytest
 
 from deploy import rc1_paper_state
 from stocker_batch import execution, paper_coordination, paper_open, paper_orders, paper_sell, postgres
-from stocker_batch import rc1_alignment, rc1_approval, rc1_auto_open, rc1_budget, rc1_supervised
+from stocker_batch import rc1_alignment, rc1_approval, rc1_auto_open, rc1_budget, rc1_migration, rc1_supervised
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import closing_calendar, PlanningRefused
 from test_rc1_migration_preview import database, environment, warm, inputs, DAY, OPEN, SIM
@@ -24,6 +24,10 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         execution.initialize(db)
         paper_coordination.initialize(db)
     client, rows, closes, _, proof = warm(database, environment, monkeypatch, aligned=aligned, outside=outside)
+    if aligned or outside:
+        rows["/v2/account"]["last_equity"] = "125000.01234567891"
+        proof = rc1_migration.Inventory.model_validate(
+            proof.model_dump(mode="json") | {"prior_equity": rows["/v2/account"]["last_equity"]})
     monkeypatch.setattr(paper_orders, "client_from_environment", lambda: client)
     tmp_path.chmod(0o700)
     monkeypatch.setenv("STOCKER_RC1_DIRECTORY", str(tmp_path / "captures"))
@@ -104,6 +108,8 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
         assert approved["status"] == "approved" and approve() == approved
         selected = rc1_approval.load(db, client.account_id, OPEN, approved["approval_id"])
         proposal = selected.saved["proposal"]
+        saved = proposal["account"]
+        assert saved["prior_equity"] == saved["migration"]["prior_equity"] == account["last_equity"]
         plan = inputs.v3_cycle.approved(database, OPEN, proposal["request_id"], proposal["plan_digest"])
         with pytest.raises(rc1_alignment.Incomplete, match="OPENING_MARKS_MISSING"):
             rc1_alignment._prices(database, current, plan, proposal, SIM)
