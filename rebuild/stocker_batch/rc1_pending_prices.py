@@ -45,7 +45,7 @@ def scale(prices, ticker, day, raw, adjusted, *, invalid=v3_pending.invalid):
             or quote.bars[-1].session != day or quote.raw_open != quote.signal_open
             or float(quote.bars[-1].raw_close) != quote.bars[-1].signal_close):
         raise invalid()
-    return dividends._scale(raw, adjusted, quote.bars[-1], (quote.raw_open, quote.signal_open))
+    return dividends._scale(raw, adjusted, quote.bars[-1], (quote.raw_open, quote.signal_open), daily_review=True)
 
 
 def capture(ticker, days, raw, adjusted) -> Pair:

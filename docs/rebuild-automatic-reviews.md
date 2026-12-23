@@ -68,7 +68,16 @@ actions, disputed identity, changed historical evidence and unsupported
 terms require an operator.
 
 Independently request literal raw and dividend-adjusted SIP bars on both
-sessions. Verify both raw observations against their sealed inputs.
+sessions. Match the raw open and close exactly to the sealed prices
+and require an unchanged split basis. Late trades can increase daily
+SIP volume without changing those prices. For each day require positive
+sealed volume and equal positive volumes in the two review responses.
+Allow an increase only in whole shares within the exact integer range
+of the stored volume. Reject decreases. Keep the sealed volume for all
+ranking, liquidity and execution decisions. Bind the later values to
+the review evidence only. Use the same checks for deferred observations
+and pending rights. Retrospective formation still requires an exact match.
+
 Quiet names must have unchanged prices across adjustments. For an
 ex-date dividend require the same bounded price-factor evidence used in
 formation, in addition to the matching rate and payable date. These

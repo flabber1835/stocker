@@ -111,6 +111,51 @@ def test_split_basis_difference_on_either_day_requires_review(mismatch):
         auto._prices(source, {"id": listing()}, {}, *observations)
 
 
+def _sealed(day, volume=1000000.):
+    quote = rc1_prices.Quotes(raw_open="400", signal_open="400", bars=[
+        dict(session=str(day), raw_close="400", signal_close=400., volume=volume)])
+    return rc1_prices.Prices((day,), {"XY": quote}, {})
+
+
+def test_review_binds_later_volume_but_preserves_both_sealed_inputs():
+    days = [DAY - timedelta(days=1), DAY]
+    sealed = [_sealed(day) for day in days]
+    raw = {d: _bar(400) for d in days}
+
+    def check(adjusted):
+        source = Mock()
+        source.historical_rows.side_effect = [{"XY": raw}, {"XY": adjusted}]
+        return auto._prices(source, {"id": listing()}, {}, *sealed)
+
+    digest = check(raw)
+    for d in days:
+        raw[d]["v"] += 103
+        updated = check(raw)
+        assert updated != digest
+        digest = updated
+        assert all(p.equities["XY"].bars[-1].volume == 1000000 for p in sealed)
+        with pytest.raises(PlanningRefused):
+            check(raw | {d: dict(raw[d], v=raw[d]["v"] + 1)})
+
+
+@pytest.mark.parametrize("sealed,latest", [
+    (None, D(10)), (0., D(10)), (10., D(9)), (10., D("9.99999999999999999")),
+    (10., D("10.5")), (10.5, D(11)), (10., D(2**53 + 1)), (10., D("NaN")), (10., D("Infinity")),
+])
+def test_invalid_later_volume_blocks_even_when_both_responses_agree(sealed, latest):
+    bar = dict(_bar(400), v=latest)
+    with pytest.raises(PlanningRefused):
+        auto.rc1_pending_prices.scale(_sealed(DAY, sealed), "XY", DAY, bar, bar)
+
+
+@pytest.mark.parametrize("field", ["o", "c"])
+def test_later_volume_cannot_hide_a_price_revision(field):
+    bar = dict(_bar(400), v=D(1000001), h=D(401))
+    bar[field] = D(401)
+    with pytest.raises(PlanningRefused):
+        auto.rc1_pending_prices.scale(_sealed(DAY), "XY", DAY, bar, bar)
+
+
 def test_quiet_day_replays_once_without_touching_original_or_rechecking_network(ready):
     r = ready
     files = {p: p.read_bytes() for p in r.root.rglob("*") if p.is_file()}

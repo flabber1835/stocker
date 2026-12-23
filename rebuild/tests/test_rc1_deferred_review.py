@@ -26,9 +26,20 @@ def retain(r):
     return evidence.path(r.root, r.day)
 
 
-def test_collect_while_behind_then_replay_only_with_the_matching_predecessor(behind):
+@pytest.mark.parametrize("extra", [0, 125])
+def test_collect_while_behind_then_replay_only_with_the_matching_predecessor(behind, extra):
     r = behind
     original = rc1_daily.receipt_path(r.root, r.day).read_bytes()
+    bars = r.source.historical_rows.side_effect
+
+    def later(*args):
+        data = bars(*args)
+        for series in data.values():
+            for bar in series.values():
+                bar["v"] += extra
+        return data
+
+    r.source.historical_rows.side_effect = later
     path = retain(r)
     observed, digest = evidence.read(r.root, r.day)
     assert observed.observed == r.now() and observed.account == r.account
