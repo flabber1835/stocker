@@ -22,6 +22,7 @@ from .ranking import MINIMUM_LEADERS, Name
 from .rc1_universe import Series
 from .v3_cycle import approved
 from .v3_allocation import BILL
+from .v3_pending import Digest
 from .ranking_window import LOOKBACK
 
 FORMATION = "rc1-formation:"
@@ -55,6 +56,7 @@ class Intervals(Contract):
 
 
 class Rolling(Contract):
+    distribution: tuple[Digest, str] | None = Field(default=None, exclude_if=lambda value: value is None)
     series: dict[UUID, Series]
     spy: dict[date, float]
     opens: dict[str, tuple[Positive, Positive]]
@@ -66,6 +68,10 @@ class Rolling(Contract):
 
     @model_validator(mode="after")
     def formation_coverage(self):
+        if self.distribution is not None:
+            digest, data = self.distribution
+            if sha256(data.encode()).hexdigest() != digest:
+                raise ValueError("distribution record mismatch")
         if self.formation_types and (self.formation_types.keys() != self.series.keys()
                 or any(self.series[key].asset.asset_id != key or decision.status != "eligible"
                        for key, decision in self.formation_types.items())):
@@ -270,13 +276,16 @@ def closing_inputs(panel, plan, opening, events, terminal):
 
 
 def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel: str | None = None,
-            connection=None, publish=None):
+            connection=None, publish=None, proof=None):
     if publish is None:
+        if proof is not None:
+            raise _invalid()
         return _stage(dsn, root, day, now, intervals, captured, import_panel, connection, publishing=False)
     if connection is None or captured is None:
         raise _invalid()
     with postgres.read_committed_transaction(connection):
-        staged = _stage(dsn, root, day, now, intervals, captured, import_panel, connection, publishing=True)
+        staged = _stage(dsn, root, day, now, intervals, captured, import_panel, connection, publishing=True,
+                        proof=proof)
         if staged["status"] != "collected":
             return staged
         # Only the verified projection ranks the staged panel. Never commit it alone.
@@ -290,7 +299,7 @@ def collect(dsn, root, day, now, *, intervals=None, captured=None, import_panel:
         return result
 
 
-def _stage(dsn, root, day, now, intervals, captured, import_panel, connection, *, publishing):
+def _stage(dsn, root, day, now, intervals, captured, import_panel, connection, *, publishing, proof=None):
     if import_panel is not None and captured is not None:
         raise _invalid()
     calendar = closing_calendar(day)
@@ -366,14 +375,28 @@ def _stage(dsn, root, day, now, intervals, captured, import_panel, connection, *
             required = plan["measurement_state"]["prices"]
             leaders = {sid: value for sid, value in required.items()
                        if sid not in plan["action_tickers"] and sid not in terminal}
+        distribution = state.distribution if previous else None
+        if proof is not None:
+            from . import rc1_late_distribution
+
+            if not publishing or not previous or distribution is not None:
+                raise _invalid()
+            previous = rc1_late_distribution.correct(db, root, day, proof, row, previous, plan, opening, captured)
+            distribution = (proof.review.evidence, proof.evidence.decode())
         panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified,
                                    opening=opening, leaders=leaders)
+        if proof is not None:
+            for party in (proof.review.parent, proof.review.distributed):
+                rolled = panel.series.get(party.asset)
+                if not rolled or rolled.bars[:-1] != previous.series[party.asset].bars[1:]:
+                    raise _invalid()
         if previous and not publishing:
             events = v3_posting.require_prepared(db, prior, plan)
             closing_inputs(panel, plan, opening, events, terminal)
         opens = {s: (str(q.raw_open), str(q.signal_open)) for s, q in prices.equities.items()
                  if q.raw_open and q.signal_open}
         state = Rolling(series=panel.series, spy=panel.spy, opens=opens, origin_history=panel.origin_history,
+                        distribution=distribution,
                         bill=str(prices.equities[BILL].bars[-1].raw_close), previous_bill=previous_bill)
         digest, data = encode(day, not previous, key, state)
         if import_panel is not None:

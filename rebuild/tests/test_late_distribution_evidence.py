@@ -10,7 +10,8 @@ from stocker_batch.planning import PlanningRefused
 from test_rc1_late_distribution import DELIVERED, ROW, SOURCE, reviewed
 
 
-@pytest.mark.parametrize("fault", ["", "different_record", "digest", "lookup_error", "wrong_class", "unbound"])
+@pytest.mark.parametrize("fault", ["", "different_record", "digest", "lookup_error", "wrong_class", "unbound",
+                                   "directory_only", "unknown"])
 def test_issuer_and_directory_binding(fault):
     def record(party):
         return {"cusip": party.cusip, "symbol": party.ticker, "exchange": "NYSE", "status": "active",
@@ -29,6 +30,10 @@ def test_issuer_and_directory_binding(fault):
         data["distributed"]["class"] = "crypto"
     if fault == "unbound":
         data["terms"]["ratio"] = "0.1"
+    if fault == "directory_only":
+        data["issuer_filing"] = "https://www.sec.gov/Archives/edgar/data/"
+    if fault == "unknown":
+        data["notes"] = "unreviewed"
     raw = postgres.canonical_json(data)
     digest = sha256(raw).hexdigest()
     approval = reviewed().model_copy(update={"evidence": digest})
