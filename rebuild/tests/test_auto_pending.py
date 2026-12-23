@@ -50,7 +50,7 @@ def publish(tmp_path, monkeypatch):
     rights = ()
 
     def run(rows=(FOREIGN,), *, kind="ADR", prior=None, independent=None, pending=(),
-            adjusted="399.430000", broken=None, extra=None, truncated=False, stale=False):
+            adjusted="399.430000", broken=None, extra=None, truncated=False, stale=False, later_volume=None):
         nonlocal rights
         rights = pending
         entries = {}
@@ -84,6 +84,10 @@ def publish(tmp_path, monkeypatch):
                     prices["XZ"][PREVIOUS] = _bar("399.430000")
                 if broken:
                     broken(prices)
+            if later_volume and set(days) == {PREVIOUS, DAY} and "XY" in prices:
+                for series in prices.values():
+                    for bar in series.values():
+                        bar["v"] = later_volume
             return prices
 
         source._get_json.side_effect = respond
@@ -101,6 +105,13 @@ def publish(tmp_path, monkeypatch):
         return review
 
     return run
+
+
+def test_later_volume_preserved_on_pending_recheck_and_ordinary_cash(publish):
+    review = publish([FOREIGN, OTHER], later_volume=D(1000050))
+    assert review.ordinary["other"].per_share == OTHER["rate"]
+    assert review.pending[0].confirmed_price and not review.releases
+    assert all(p.raw.v == p.adjusted.v == D(1000050) for p in review.pending_prices["first"])
 
 
 @pytest.mark.parametrize("kind", ["ADR", "NY Reg Shrs", "GDR"])

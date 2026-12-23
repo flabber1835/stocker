@@ -47,6 +47,14 @@ def test_foreign_gross_only_inside_formation_and_only_on_ex_date(case):
         form.v3_feed._terms(key, "cash_dividends", row, EX, listing, UUID(row["id"]), None)
 
 
+def test_formation_still_requires_exact_volume_even_if_both_requests_increased(case):
+    data, key, _, proof = case
+    proof.raw[EX]["v"] += 1
+    proof.adjusted[EX]["v"] += 1
+    with pytest.raises(PlanningRefused):
+        form._actions(data, EX, key)
+
+
 def test_later_factors_cancel_and_gross_is_unchanged(case):
     data, key, row, proof = case
     proof.adjusted.update({BEFORE: prices(D("418.4")), EX: prices(D(420))})

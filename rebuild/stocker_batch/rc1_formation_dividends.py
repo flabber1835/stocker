@@ -72,13 +72,28 @@ def _positive(amount):
     return isinstance(amount, Decimal) and amount.is_finite() and amount > 0
 
 
-def _scale(raw, adjusted, bar, opening):
+def _review_volume(sealed: float | None, observed: Decimal) -> bool:
+    """A later SIP observation can include more trades. Keep the sealed ranking input."""
+    if sealed is None or not sealed > 0:
+        return False
+    if observed == Decimal(str(sealed)):
+        return True
+    # Only accept growth in the range where a stored float can distinguish adjacent shares.
+    return sealed.is_integer() and sealed < observed < 2**53 and observed == observed.to_integral_value()
+
+
+def _scale(raw, adjusted, bar, opening, *, daily_review=False):
     for row in (raw, adjusted):
-        if (not row or not all(_positive(row.get(field)) for field in "ohlcv")
+        if (not isinstance(row, dict) or not all(_positive(row.get(field)) for field in "ohlcv")
                 or not row["l"] <= min(row["o"], row["c"]) <= max(row["o"], row["c"]) <= row["h"]):
             raise invalid()
-    if (not bar or raw["v"] != adjusted["v"] or float(raw["v"]) != bar.volume
+    if (not bar or raw["v"] != adjusted["v"]
             or raw["c"] != bar.raw_close or (opening and raw["o"] != opening[0])):
+        raise invalid()
+    if daily_review:
+        if not _review_volume(bar.volume, raw["v"]):
+            raise invalid()
+    elif float(raw["v"]) != bar.volume:
         raise invalid()
     lows, highs = [], []
     for field in "ohlc":
