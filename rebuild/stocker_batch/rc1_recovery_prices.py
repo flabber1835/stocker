@@ -24,10 +24,12 @@ def verify(account, proposal, client):
         if prior != 1:
             raise PaperReadBlocked("RC1_RECOVERY_UNPROVEN")
 
-    deadline = rc1_supervised._deadline(account.session)
+    handover = (account.migration is not None and account.migration.mode == "handover"
+                and account.price_session == account.migration.close)
+    deadline = rc1_supervised._deadline(account.session, handover_read=handover)
     opened = closing_calendar(account.session).session_open(account.session).to_pydatetime()
     try:
-        rc1_paper_inputs._check_clock(client, account.session, opened, resize=True)
+        rc1_paper_inputs._check_clock(client, account.session, opened, resize=True, handover_read=handover)
     except (ValueError, TypeError, KeyError):
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION") from None
     if account.price_session is not None:

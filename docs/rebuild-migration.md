@@ -88,3 +88,27 @@ account. Under the journal and planning locks, check the session
 deadline again immediately before committing a new handover approval.
 If review or lock acquisition consumed the window, roll back the complete
 transaction. An exact reread still requires the original account and release.
+
+## Local exception for a missed first opening
+
+For a first, supervised PAPER handover only, a new observed comparison may
+use the same target session after its first 15 minutes. Keep the previous
+close's verified prices and the exact same plan and journal format. Require
+the prior-close valuation, current broker and host clocks, a quiet account
+and all normal inventory, issuer, funding and approval checks. Actual fills
+may differ from opening prices. The final 15 minutes before the calendar
+close are excluded, including on short sessions.
+
+The usual V1 release expires at the original deadline. A human may instead
+attest to a reviewed handover using the same private release file with exactly
+`mode` set to `RC1_LEGACY_STOPPED_AND_RECONCILED_LATE_V2`, `preview_digest`
+and `start_utc` in YYYY-MM-DDTHH:MM:SSZ format. This authorizes one fixed
+15-minute window starting after the normal window and ending before the
+closing buffer. Review the full proposed trades and the timing before
+issuing it. Both terminal confirmations remain mandatory. Recheck the
+release and interval at approval, dispatch and each order. Replacing the
+release cannot extend a running batch. An interrupted batch still requires
+the same evidence and prefix checks. A later interval requires a new
+human attestation and OPEN confirmation for the exact approved digest.
+Never automatically renew permission.
+Ordinary openings, recovery lookups and scheduled jobs keep their deadlines.

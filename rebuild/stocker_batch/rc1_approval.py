@@ -227,9 +227,22 @@ def admission(db, account, close, proposal, *, client=None):
     rc1_reconcile._receipts(db, db, previous, prior.approval_id, original)
 
 
+def confirm_release(account, digest, start):
+    from .rc1_supervised import _deadline
+
+    if account.migration.released(digest) != start:
+        raise PaperReadBlocked("RC1_MIGRATION_NOT_RELEASED")
+    _deadline(account.session, late_start=start)
+
+
 def require_first(db, account, selected):
     """Permit only an empty journal or the same unfinished migration."""
-    account.migration.released(selected.saved["preview_digest"])
+    from .rc1_supervised import _deadline
+
+    start = account.migration.released(selected.saved["preview_digest"])
+    if start is not None and account.price_session != account.migration.close:
+        raise PaperReadBlocked("RC1_MIGRATION_NOT_RELEASED")
+    _deadline(account.session, late_start=start)
     key = selected.saved["request_id"]
     if db.execute(f"""
         SELECT EXISTS (SELECT FROM {coord.APPROVALS}
@@ -240,6 +253,7 @@ def require_first(db, account, selected):
             OR EXISTS (SELECT FROM {postgres.REJECTED_CAPTURES})
     """, (key, key, key, key)).fetchone()[0]:
         raise PaperReadBlocked("RC1_MIGRATION_JOURNAL_IN_USE")
+    return start
 
 
 def approve(db, client, planning_dsn, close: date, account, digest: str, *, before_save=None):
@@ -259,9 +273,15 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
             rc1_opening_cash.basis(db, account)
         admission(db, account, close, saved["proposal"], client=client)
         if account.migration:
+            from . import rc1_paper_inputs
+            from .planning import closing_calendar
+
             if before_save is not None:
                 raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
-            require_first(db, account, selected)
+            start = require_first(db, account, selected)
+            opened = closing_calendar(day).session_open(day).to_pydatetime()
+            rc1_paper_inputs._check_clock(client, day, opened, resize=True, late_start=start)
+            confirm_release(account, digest, start)
         existing = coord.find_session_approval(db, client.account_id, day)
         if bound and not existing:
             if account.migration:
@@ -291,10 +311,7 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
             if not approval_id:
                 raise PaperReadBlocked("PAPER_APPROVAL_CONFLICT")
             if account.migration:
-                from .rc1_supervised import _deadline
-
-                account.migration.released(digest)
-                _deadline(day)
+                confirm_release(account, digest, start)
     return dict(status="approved", opening=str(day), approval_id=approval_id,
                 **rc1_admission.summary(saved["proposal"]))
 
