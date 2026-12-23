@@ -12,6 +12,13 @@ complete prior-close quotes and `price_session`. Supervised repairs keep the
 [separate opening price rules](rebuild-recovery-prices.md). Empty balances
 mean a verified flat account. Never use simulator cash as a broker receipt.
 
+Closing equity can include the product of a nine-place share quantity and
+a nine-place price. Preserve up to 18 fractional digits and the existing
+11 whole digits for positive, finite equity supplied as a decimal string.
+Require exact agreement between Alpaca's `last_equity`, the reviewed
+`prior_equity` and any migration inventory. Never round a discrepancy away.
+Share and quote limits, posted cash checks and order sizing remain unchanged.
+
 ```bash
 python -B -m stocker_batch.rc1_paper_check "$SESSION" "$INPUT"
 python -B -m stocker_batch.rc1_paper_check "$SESSION" "$INPUT" --observe

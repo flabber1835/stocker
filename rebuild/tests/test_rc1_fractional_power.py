@@ -29,6 +29,26 @@ def broker(**changes):
     return client
 
 
+def test_equity_precision_does_not_change_purchase_checks():
+    value = "99999999999.999999999999999999"
+    client = broker(last_equity=value)
+    assert power.read(client, D(value), D(100)) == 100
+    with pytest.raises(PaperReadBlocked, match="RC1_EQUITY_DISCREPANCY"):
+        power.read(client, D("99999999999.999999999999999998"), D(100))
+    with localcontext() as ctx:
+        ctx.prec = 5
+        assert power.read(broker(last_equity=value + "00"), D(value), D(100)) == 100
+
+
+@pytest.mark.parametrize("invalid", [
+    "0", "-1", "NaN", "Infinity", "100000000000", "1.0000000000000000001",
+    "12345678901.1234567890123456789", "1.000000000000000000000000000001", 100, 1.5, None,
+])
+def test_invalid_closing_equity_is_blocked(invalid):
+    with pytest.raises(PaperReadBlocked, match="RC1_BROKER_EVIDENCE_INVALID"):
+        power.read(broker(last_equity=invalid), D(100), D(100))
+
+
 @pytest.mark.parametrize("available", ["99", "100", "101"])
 def test_preserves_native_power_for_group_allocation(available):
     client = broker(buying_power=available)

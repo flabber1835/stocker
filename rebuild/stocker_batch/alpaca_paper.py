@@ -9,9 +9,9 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError, field_validator
 
-from .planning import decimal_input
+from .planning import DECIMAL_JSON, decimal_input
 from .json_fields import unique_keys
 
 PAPER_ORIGIN = "https://paper-api.alpaca.markets"
@@ -25,6 +25,18 @@ REQUEST_TIMEOUT = 10
 REPLACEMENT_STATES = {"replaced", "pending_replace"}
 FiniteDecimal = Annotated[Decimal, BeforeValidator(decimal_input), Field(allow_inf_nan=False)]
 NonEmptyText = Annotated[str, Field(min_length=1)]
+
+
+def _equity_scale(value: Decimal) -> Decimal:
+    # Normalizing in the current decimal context can hide nonzero low digits.
+    _, digits, exponent = value.as_tuple()
+    if exponent < -18 and any(digits[exponent + 18:]):
+        raise ValueError("closing equity exceeds 18 decimal places")
+    return value
+
+
+ClosingEquity = Annotated[Decimal, Field(gt=0, lt=10**11, allow_inf_nan=False),
+                          BeforeValidator(decimal_input), AfterValidator(_equity_scale), DECIMAL_JSON]
 
 
 class PaperAccount(BaseModel):

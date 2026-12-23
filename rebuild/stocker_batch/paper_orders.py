@@ -18,11 +18,12 @@ from pydantic import AwareDatetime, BaseModel, Field, StrictBool, ValidationErro
 
 from . import execution, paper_coordination
 from .alpaca_paper import (
-    REPLACEMENT_STATES, FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked, client_from_environment,
+    REPLACEMENT_STATES, ClosingEquity, FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked,
+    client_from_environment,
 )
 from .execution import ACCOUNT_LOCK
 from .paper_coordination import CLAIMS, CoordinationUnavailable, SubmissionClaims
-from .planning import Positive, closing_calendar, decimal_text
+from .planning import closing_calendar, decimal_text
 
 OPENING_WINDOW = timedelta(minutes=15)
 
@@ -58,7 +59,7 @@ class TradingAccount(PaperAccount):
 
 class OpeningAccount(TradingAccount):
     status: Literal["ACTIVE"]
-    last_equity: Positive
+    last_equity: ClosingEquity
     trade_suspended_by_user: StrictBool
 
 

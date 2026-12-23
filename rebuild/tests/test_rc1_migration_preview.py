@@ -66,6 +66,27 @@ def warm(db, environment, monkeypatch, *, aligned=False, replacement=False, cras
     return client, rows, {s: closes[s] for s in assets}, target, proof
 
 
+def test_fractional_closing_equity_survives_review_exactly(database, disposable_database, environment, monkeypatch):
+    client, rows, _, _, proof = warm(database, environment, monkeypatch)
+    dsn = disposable_database
+    original, _ = inputs.build(dsn, DAY, client, migration=proof)
+    first = inputs.check._read(dsn, DAY, original)
+    value = "125000.12345678901"
+    rows["/v2/account"]["last_equity"] = value
+    proof = rc1_migration.Inventory.model_validate(proof.model_dump(mode="json") | {"prior_equity": value})
+    current, digest = inputs.build(dsn, DAY, client, migration=proof)
+    saved = rc1_targets.Account.model_validate_json(current.model_dump_json())
+    assert saved.prior_equity == saved.migration.prior_equity == Decimal(value)
+    reviewed = inputs.check.review(dsn, DAY, saved, client, digest)
+    assert reviewed["request_id"] != first["request_id"]
+    assert reviewed["proposal"]["legs"] == first["proposal"]["legs"]
+    rows["/v2/account"]["last_equity"] = value + "0000001"
+    with pytest.raises(PaperReadBlocked, match="RC1_EQUITY_DISCREPANCY"):
+        inputs.check.review(dsn, DAY, saved, client, digest)
+    assert all(not call.kwargs and len(call.args) == 1 for call in client.request.call_args_list)
+    assert not database.execute(f"SELECT 1 FROM {execution.INTENTS}").fetchone()
+
+
 def test_inherited_mark_prices_only_one_full_exit(database, disposable_database, environment, monkeypatch):
     client, _, closes, _, proof = warm(database, environment, monkeypatch, outside=True)
     dsn = disposable_database
