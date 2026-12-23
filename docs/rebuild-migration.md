@@ -106,7 +106,10 @@ and `start_utc` in YYYY-MM-DDTHH:MM:SSZ format. This authorizes one fixed
 15-minute window starting after the normal window and ending before the
 closing buffer. Review the full proposed trades and the timing before
 issuing it. Both terminal confirmations remain mandatory. Recheck the
-release and interval at approval, dispatch and each order. Replacing the
+release and interval at approval, dispatch and each order. Before the
+first binding commits, also check the remaining time from the earlier
+of the two clocks' deadlines, measured from the start of the broker read.
+Replacing the
 release cannot extend a running batch. An interrupted batch still requires
 the same evidence and prefix checks. A later interval requires a new
 human attestation and OPEN confirmation for the exact approved digest.

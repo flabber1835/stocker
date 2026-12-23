@@ -13,6 +13,7 @@ from .v3_allocation import BILL
 
 
 def _check_clock(client, opening, opened, *, resize, handover_read=False, late_start=None):
+    requested = paper_orders.monotonic()
     clock = paper_orders.MarketClock.model_validate(client.request("/v2/clock"))
     now = paper_morning.utcnow()
     if isinstance(client, paper_orders.GuardedClient):
@@ -26,6 +27,7 @@ def _check_clock(client, opening, opened, *, resize, handover_read=False, late_s
             or abs(now - clock.timestamp) > timedelta(minutes=2)
             or clock.next_close != closing_calendar(opening).session_close(opening).to_pydatetime()):
         raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
+    return requested + (end - max(now, clock.timestamp)).total_seconds()
 
 
 def _observe(client, opening, opened, resize, *, handover_read=False):

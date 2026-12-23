@@ -5,7 +5,7 @@ from datetime import date
 from . import disputes, execution, paper_coordination as coord, postgres, rc1_paper_check as check, rc1_preview
 from . import rc1_admission, rc1_posted, rc1_reconcile, rc1_targets
 from .alpaca_paper import PaperReadBlocked
-from .paper_orders import BROKER_EVIDENCE, UNSENT_REASONS
+from .paper_orders import BROKER_EVIDENCE, UNSENT_REASONS, past_deadline
 
 
 # Compare the journal to the receipt proven against the approved leg. Match
@@ -280,7 +280,7 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
                 raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
             start = require_first(db, account, selected)
             opened = closing_calendar(day).session_open(day).to_pydatetime()
-            rc1_paper_inputs._check_clock(client, day, opened, resize=True, late_start=start)
+            deadline = rc1_paper_inputs._check_clock(client, day, opened, resize=True, late_start=start)
             confirm_release(account, digest, start)
         existing = coord.find_session_approval(db, client.account_id, day)
         if bound and not existing:
@@ -312,6 +312,8 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
                 raise PaperReadBlocked("PAPER_APPROVAL_CONFLICT")
             if account.migration:
                 confirm_release(account, digest, start)
+                if past_deadline(deadline):
+                    raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
     return dict(status="approved", opening=str(day), approval_id=approval_id,
                 **rc1_admission.summary(saved["proposal"]))
 

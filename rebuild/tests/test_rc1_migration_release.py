@@ -103,6 +103,27 @@ def test_exclusive_first_opening_under_real_lock_without_order_transport(
                 with pytest.raises(PaperReadBlocked, match="NOT_OPEN_FOR_SESSION"):
                     approve()
             assert not db.execute(f"SELECT FROM {execution.PAPER_ACCOUNT}").fetchall()
+            # The broker is 59 seconds ahead. The insert consumes its last second.
+            with monkeypatch.context() as slowed:
+                original = paper_coordination.approve
+                elapsed = 0
+
+                def slow_commit(*args):
+                    nonlocal elapsed
+                    result = original(*args)
+                    elapsed += 2
+                    return result
+
+                stamp += timedelta(minutes=14)
+                slowed.setattr(paper_orders, "monotonic", lambda: elapsed)
+                slowed.setattr(paper_coordination, "approve", slow_commit)
+                slowed.setitem(rows["/v2/clock"], "timestamp", (stamp + timedelta(seconds=59)).isoformat())
+                with pytest.raises(PaperReadBlocked, match="WINDOW_ELAPSED"):
+                    approve()
+                stamp -= timedelta(minutes=14)
+                assert elapsed == 2
+                assert not db.execute(f"SELECT FROM {execution.PAPER_ACCOUNT}").fetchall()
+                assert not db.execute(f"SELECT FROM {paper_coordination.APPROVALS}").fetchall()
         require_intact_panel(approve)
         if aligned:
             # A binding cannot exist on its own, even on a reserved journal.
