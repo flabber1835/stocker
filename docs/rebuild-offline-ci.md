@@ -1,9 +1,11 @@
 # Required offline checks and coverage
 
 The [trading-day contract](rebuild-trading-day.md) requires the
-`offline-planning` check for changes to `rebuild`. Keep its 20-minute
-budget, synthetic provider responses and full test selection. Local
-developers retain the existing pytest command and optional host tools.
+`offline-planning` check for changes to `rebuild`. Allow 35 minutes for
+setup, the full suite with synthetic provider responses and result checks.
+Hosted runners have exhausted 20 minutes with 79–90% of the suite complete.
+The limit bounds a stalled job. Successful jobs finish immediately.
+Local developers retain the existing pytest command and optional host tools.
 
 The PostgreSQL service supplies disposable databases. The runner also
 needs local PostgreSQL 16 tools for provisioning and restoring isolated
@@ -18,8 +20,8 @@ changes to those names alongside any test split or replacement.
 
 Run branch measurement separately so tracing cannot consume the required
 job's time budget. Allow 50 minutes for this measurement because the
-instrumented suite can exceed 30 minutes on a hosted runner. Keep the
-required planning job at 20 minutes. Use the same tests and isolated setup on a different
+instrumented suite can exceed 30 minutes on a hosted runner.
+Use the same tests and isolated setup on a different
 runner with a CI-only coverage dependency. Report executed lines and
 branches separately for the combined `stocker_batch` and `deploy` Python
 sources. These figures cover code executed in the pytest process. They
