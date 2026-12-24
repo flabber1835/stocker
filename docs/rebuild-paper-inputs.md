@@ -21,7 +21,9 @@ status, both blocking flags clear, matching last equity and posted cash.
 This includes the account recheck before each position and activity read.
 Require matching observations around the asset
 reads, including exact long share balances and asset IDs, no open orders
-and no activity for the opening day. Require active, tradable, fractionable
+and no activity for the opening day except independently reconciled
+[delayed regulatory fees](rebuild-automatic-paper.md#delayed-regulatory-charges).
+Require active, tradable, fractionable
 US equities. Match every Core ticker and broker UUID to the dated decision
 using the existing proposal checks, including reviewed changes of UUID.
 BIL has no strategy UUID. Include its current PAPER asset ID in the preview

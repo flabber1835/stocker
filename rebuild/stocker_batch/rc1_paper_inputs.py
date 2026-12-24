@@ -5,7 +5,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import alpaca_data, paper_morning, paper_orders
+from . import alpaca_data, paper_morning, paper_orders, rc1_fees, rc1_opening_cash
 from . import rc1_paper_check as check, rc1_supervised, rc1_targets, v3_broker, v3_cycle
 from .alpaca_paper import PaperClient, PaperReadBlocked
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar
@@ -30,11 +30,13 @@ def _check_clock(client, opening, opened, *, resize, handover_read=False, late_s
     return requested + (end - max(now, clock.timestamp)).total_seconds()
 
 
-def _observe(client, opening, opened, resize, *, handover_read=False):
+def _observe(client, opening, opened, resize, *, handover_read=False, cash_review=None):
     equity = v3_broker.opening_account(client)
     _check_clock(client, opening, opened, resize=resize, handover_read=handover_read)
     actual = v3_broker.observe(client, client.account_id, opening, expected=equity)
-    if actual.activity or actual.cash != equity.cash:
+    if cash_review is not None:
+        rc1_fees.confirm(cash_review.fees, opening, actual.activity)
+    if (actual.activity and cash_review is None) or actual.cash != equity.cash:
         raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
     return equity.last_equity, actual.cash, {p.symbol: (p.asset_id, p.shares) for p in actual.positions}
 
@@ -82,6 +84,7 @@ def _opening_prices(assets, opened):
 def build(planning_dsn: str, close: date, client: PaperClient, *,
           shadow_account: UUID | None = None,
           fractional_history: dict | None = None,
+          cash_review: rc1_opening_cash.Review | None = None,
           migration: rc1_targets.Inventory | None = None) -> tuple[rc1_targets.Account, str]:
     """Caller owns the dedicated PAPER lock and independently checks the BIL pin."""
     if not planning_dsn or not planning_dsn.strip():
@@ -99,7 +102,12 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
             key, digest, _, _ = original
             plan = v3_cycle.approved(db, opening, key, digest)
         priced = rc1_targets.needs_prices(plan, fractional_history)
-        prior, cash, positions = _observe(client, opening, opened, priced, handover_read=handover and priced)
+        options = dict(handover_read=handover and priced)
+        if cash_review is not None:
+            if migration or not cash_review.fees:
+                raise PaperReadBlocked("RC1_FEE_UNCONFIRMED")
+            options["cash_review"] = cash_review
+        prior, cash, positions = _observe(client, opening, opened, priced, **options)
         if migration:
             if migration.close != close or migration.paper != client.account_id or "formation" not in plan:
                 raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
@@ -111,9 +119,9 @@ def build(planning_dsn: str, close: date, client: PaperClient, *,
             account=client.account_id, session=str(opening), prior_equity=str(prior), cash=str(cash),
             assets=assets, balances={s: str(qty) for s, (_, qty) in positions.items()},
             quotes={}, price_session=str(close) if priced else None, fractional_history=fractional_history,
-            migration=migration,
+            migration=migration, cash_review=cash_review,
         )
-        if _observe(client, opening, opened, priced, handover_read=handover and priced) != (prior, cash, positions):
+        if _observe(client, opening, opened, priced, **options) != (prior, cash, positions):
             raise PaperReadBlocked("RC1_ACCOUNT_DISCREPANCY")
         with check.publication(*source, account=account) as (_, current, saved):
             if original != current:

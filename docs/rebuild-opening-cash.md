@@ -1,7 +1,7 @@
 # Supervised opening with confirmed cash activity
 
-An ordinary opening requires no activity. The unattended worker keeps
-that rule. For a supervised opening only, an operator can review cash
+An ordinary opening requires no activity except proven delayed regulatory
+fees. For a supervised opening only, an operator can review cash
 already posted to the dedicated account before any order. Include
 `cash_review` in the private Account input and confirm the exact preview
 digest as usual. Omit it entirely on ordinary days. Old approvals retain
@@ -37,11 +37,15 @@ following object and set the Account cash to $201.25.
 Require every link to match the complete authenticated activity list,
 including the exact date, asset symbol, executed USD amount and activity
 ID. Use the existing cash reconciliation for dividends, cash consideration
-and related same-day dividend tax. Refuse reversals, fees, unsupported
+and related same-day dividend tax. Refuse reversals, unsupported
 entries and duplicate entitlements. Require the preceding verified opening
 with identical positions and asset IDs. Recheck its
 closing cash and prior reviewed payments under the account lock. A
 missing receipt or a changed position requires separate resolution.
+
+The separate [regulatory fee proof](rebuild-automatic-paper.md#delayed-regulatory-charges)
+uses an empty links list and a nonempty fees list. It cannot be combined
+with entitlement links or used to release cash. All other fees still block.
 
 Bind the links to the approved proposal. Recheck the same activities
 alongside each full progress check and final verification. Never add the

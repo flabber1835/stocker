@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from decimal import localcontext
 from hashlib import sha256
 from uuid import UUID
 
 from . import disputes, paper_coordination as coord, paper_morning, paper_orders
-from . import rc1_fractional_history
+from . import rc1_fees, rc1_fractional_history, rc1_opening_cash
 from . import rc1_approval, rc1_paper_check as check, rc1_reconcile, rc1_supervised, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .rc1_budget import limited
@@ -70,13 +71,21 @@ def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
         raise PaperReadBlocked("RC1_OPENING_HELD")
 
     current = v3_broker.observe(client, mandate.paper, day)
-    if current.activity:
-        raise PaperReadBlocked("RC1_ACTIVITY_DISCREPANCY")
+    fees = rc1_fees.read(day, current.activity)
     for offset in range(1, (day - close).days):
-        if v3_broker.activity_history(client, close + timedelta(days=offset))[1]:
-            raise PaperReadBlocked("RC1_ACTIVITY_DISCREPANCY")
+        posted = close + timedelta(days=offset)
+        fees += rc1_fees.read(posted, v3_broker.activity_history(client, posted)[1])
+    rc1_opening_cash.prior_fee_pages(selected, client)
     _, history = v3_broker.activity_history(client, close)
     observed = replace(current, session=close, activity=history)
+    if fees:
+        if carry_out is None or {f.identifier for f in fees}.intersection(a.identifier for a in history):
+            raise PaperReadBlocked("RC1_FEE_UNCONFIRMED")
+        with localcontext() as ctx:
+            ctx.prec = 64
+            before = current.cash - rc1_fees.total(fees, close, day)
+        observed = replace(observed, cash=before)
+        carry_out["cash_review"] = rc1_opening_cash.Review(previous_cash=str(before), links=(), fees=fees)
     rc1_reconcile.complete(db, selected, key, observed)
     if carry_out is not None:
         if history := rc1_fractional_history.verified(db, selected, key):
@@ -91,6 +100,8 @@ def continuation(db, client, planning, mandate, day, close, build):
     if prior is False:
         return None
     account, digest = build(planning, close, client, shadow_account=mandate.shadow, **options)
+    if account.cash_review != options.get("cash_review"):
+        raise PaperReadBlocked("RC1_FEE_UNCONFIRMED")
     if account.reduce_only or account.recover_from is not None or account.migration is not None:
         raise PaperReadBlocked("RC1_SUPERVISED_START_REQUIRED")
     if (account.account != mandate.paper or account.session != day or account.assets.get("BIL") != mandate.bill

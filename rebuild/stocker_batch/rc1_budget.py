@@ -26,6 +26,7 @@ def limited(client):
 class OpeningBudget:
     def __init__(self):
         self.calls = 0
+        self.history_reads = 0
         self.started = monotonic()
 
     def require_available(self):
@@ -78,6 +79,7 @@ class OpeningBudget:
     def _reserve(self, now, deadline, remaining, waits):
         from .paper_orders import PENDING_NEW_WAITS
 
+        remaining += self.history_reads
         mean = max(READ_INTERVAL, (now - self.started) / max(self.calls, 1))
         if self.calls + remaining > LIMIT or now + mean * remaining + waits * PENDING_NEW_WAITS[0] + 10 >= deadline:
             raise PaperReadBlocked("RC1_OPENING_BUDGET_EXHAUSTED")

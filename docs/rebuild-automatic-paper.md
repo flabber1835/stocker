@@ -30,6 +30,25 @@ operator review. Generate the new signed-off proposal only from the published
 close and a fresh account read. Independently recheck the exact proposal and
 reuse the supervised execution, long-only, cash, claim and verification rules.
 
+### Delayed regulatory charges
+
+The only automatic exception for new non-trade activity is a broker-confirmed
+regulatory debit on the immediately preceding verified session. The broker
+can return a fee under its UTC creation date while reporting the execution
+date in the row. Read each calendar date through the new opening, including
+weekends. Require the exact posting date, trade date, executed USD FEE,
+recognized regulatory subtype, negative cents, unique ID and full row digest.
+Require prior reconciled fills, including a sale for REG and TAF. Never infer
+amounts from descriptions, estimated rates or a balance difference.
+
+Reprove the previous receipts, unchanged positions and pre-fee cash. The
+observed cash must equal that cash plus exactly the signed charges. Bind
+the proof in the new approval's cash review. Keep the prior receipt immutable.
+Verify all postings again at approval, execution, verification and subsequent
+continuation. A fee already in the opening balance has no further cash effect.
+Reject duplicate, changed, missing, mixed, future or otherwise unexplained
+evidence. Ordinary approvals without fees retain their original encoding.
+
 A duplicate invocation never resumes an existing approval. An already verified
 date is a no-op. After interruption, retain the durable intent and use supervised
 lookup and reconciliation for any uncertain result. Never infer failure from a

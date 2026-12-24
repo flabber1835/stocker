@@ -113,10 +113,10 @@ def _reviewed_links(db, account, session, key, review, digest):
         yield link
 
 
-def _cash_history(db, account, day, *, earlier_only=False):
+def _cash_history(db, account, day, *, earlier_only=False, fee_ids=None):
     """Recover only reviewed components. Never carry their cash forward again."""
     from . import rc1_opening_cash
-    history = list(rc1_opening_cash.history(db, account, day))
+    history = list(rc1_opening_cash.history(db, account, day, fee_ids=fee_ids))
     for session, key, review, verified, digest in db.execute(f"""
         SELECT target_session, approval_id, rc1_review, rc1_verified_at, rc1_cash_digest
         FROM {coord.APPROVALS} WHERE account_id=%s AND (rc1_review IS NOT NULL OR rc1_cash_digest IS NOT NULL)
@@ -150,7 +150,9 @@ def _proof(db, selected, key, statement, observed, *, unused=False):
     history = ()
     if statement.cash_links:
         _require(all(link.reverses is None for link in statement.cash_links))
-        history = _cash_history(db, observed.account, observed.session)
+        fee_ids = set()
+        history = _cash_history(db, observed.account, observed.session, fee_ids=fee_ids)
+        _require(fee_ids.isdisjoint(item.identifier for item in observed.activity))
     sequence = []
     count = rc1_reconcile.progress(db, selected, key, observed, unsent=unsent, terminal=terminal,
                                    cash_links=statement.cash_links, reviewed_cash=history, sequence_out=sequence)

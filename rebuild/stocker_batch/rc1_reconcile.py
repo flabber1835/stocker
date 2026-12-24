@@ -258,11 +258,14 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
             _require(set(completed) == receipts.keys())
             seen = frozenset(link.identifier for link in reviewed_cash)
             _require(len(seen) == len(reviewed_cash))
-            _, extra, trades = _activity(observed, seen)
+            ids, extra, trades = _activity(observed, seen)
             if account.cash_review is not None:
                 from . import rc1_opening_cash
                 rc1_opening_cash.basis(db, account)
+                _require(ids.isdisjoint(f.identifier for f in account.cash_review.fees
+                                        if f.posted != account.session))
                 identifiers = {link.identifier for link in account.cash_review.links}
+                identifiers.update(fee.identifier for fee in account.cash_review.fees)
                 postings = [item for item in extra if item.identifier in identifiers]
                 reviewed_cash += rc1_opening_cash.confirm(account, postings)
                 seen = seen.union(identifiers)
