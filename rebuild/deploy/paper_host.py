@@ -17,7 +17,7 @@ if __name__ == "__main__":
 
 from deploy import shadow_host
 from deploy.shadow_host import require
-from stocker_batch import paper_morning, paper_orders, postgres, rc1_auto_open, rc1_manual, rc1_paper_inputs
+from stocker_batch import paper_morning, paper_orders, postgres, rc1_auto_open, rc1_manual, rc1_paper_inputs, rc1_quiet
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import PlanningRefused, closing_calendar
 
@@ -61,7 +61,7 @@ def _settings(state, mandate):
     return journal, market
 
 
-def run(release, state, revision, pin):
+def run(release, state, revision, pin, *, command="run"):
     started = False
     try:
         shadow, actual = shadow_host.inspect(release, state, revision)
@@ -70,7 +70,13 @@ def run(release, state, revision, pin):
         if not closing_calendar(today).is_session(today):
             return dict(status="holiday")
         mandate = _policy(state, revision, pin, shadow)
-        rc1_auto_open.window(mandate)
+        if command == "run":
+            rc1_auto_open.window(mandate)
+            worker, argument = rc1_auto_open.opening, rc1_paper_inputs.build
+        else:
+            require(command in ("quiet-check", "quiet"))
+            rc1_quiet.window(mandate)
+            worker, argument = rc1_quiet.run, command
         journal, bindings = _settings(state, mandate)
 
         def authorize(db):
@@ -94,8 +100,10 @@ def run(release, state, revision, pin):
         try:
             started = True
             result = paper_orders.run_paper_session(
-                journal, rc1_auto_open.opening, shadow["STOCKER_PLANNING_DSN"], mandate, authorize,
-                rc1_paper_inputs.build, supervised=True, wait_for_lock=False)
+                journal, worker, shadow["STOCKER_PLANNING_DSN"], mandate, authorize,
+                argument, supervised=True, wait_for_lock=False)
+            if command == "quiet-check" and result == dict(status="quiet", filled=0):
+                return result
             return dict(status="existing") if result.get("status") == "existing" else rc1_manual._report(result)
         finally:
             os.environ.clear()
@@ -110,7 +118,7 @@ def run(release, state, revision, pin):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("stage", "stage-watch", "watch", "run"))
+    parser.add_argument("command", choices=("stage", "stage-watch", "watch", "run", "quiet-check", "quiet"))
     parser.add_argument("revision")
     parser.add_argument("state", type=Path)
     parser.add_argument("argument", help="new staging directory or pinned settings digest")
@@ -132,9 +140,10 @@ def main(argv=None):
             print(f"RC1 opening needs review for {missed}", file=sys.stderr)
             return 1
         return 0
-    require(args.command == "run")
-    result = run(RELEASE, args.state, args.revision, args.argument)
+    result = run(RELEASE, args.state, args.revision, args.argument, command=args.command)
     print(json.dumps(result, sort_keys=True))
+    if args.command != "run":
+        return int(result["status"] != ("quiet" if args.command == "quiet-check" else "verified"))
     return int(result["status"] not in ("verified", "existing", "holiday"))
 
 
