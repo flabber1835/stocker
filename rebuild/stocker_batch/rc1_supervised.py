@@ -127,7 +127,15 @@ def _open(db, client, account, selected, key, planning_dsn):
 
         account.migration.history(client, day)
         rc1_recovery_prices.verify(account, selected.saved["proposal"], client)
+    # Final verification repeats the dated account history for fee-bearing
+    # openings. Reserve at least the reads just measured, including pagination.
+    budget = client.opening_budget if isinstance(client, paper_orders.GuardedClient) else None
+    reserve = budget is not None and account.cash_review and account.cash_review.fees
+    if reserve:
+        first = budget.calls
     rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
+    if reserve:
+        budget.history_reads = budget.calls - first
     sequence = []
     completed, observed = _progress(db, client, account, selected, key, sequence_out=sequence)
     if paper_orders.past_deadline(deadline):

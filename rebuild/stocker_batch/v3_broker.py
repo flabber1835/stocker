@@ -62,6 +62,9 @@ def capture(session: date, rows: list[dict]) -> tuple[Activity, ...]:
         if kind == "FILL":
             stamp = datetime.fromisoformat(row["transaction_time"])
             _check(stamp.tzinfo and stamp.astimezone(MARKET_ZONE).date() == session)
+        elif kind == "FEE" and row.get("date") != str(session):
+            from . import rc1_fees
+            rc1_fees.parse(session, row)
         else:
             _check(session_input(row.get("date")) == session)
         content = canonical_json(row)

@@ -3,9 +3,9 @@
 from decimal import localcontext
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from . import execution, paper_coordination, postgres, v3_broker, v3_statement
+from . import execution, paper_coordination, postgres, rc1_fees, v3_broker, v3_statement
 from .alpaca_paper import PaperReadBlocked
 from .planning import Contract, Session, ShadowCash, adjacent_sessions, closing_calendar
 
@@ -24,7 +24,14 @@ class Link(v3_statement.Link):
 
 class Review(Contract):
     previous_cash: ShadowCash
-    links: tuple[Link, ...] = Field(min_length=1)
+    links: tuple[Link, ...]
+    fees: tuple[rc1_fees.Fee, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def single_source(self):
+        if bool(self.links) == bool(self.fees):
+            raise ValueError("expected either entitlement links or delayed fees")
+        return self
 
     def bound(self, account):
         rows = self.model_dump(mode="json")["links"]
@@ -87,6 +94,13 @@ def _check(account, groups, day, activities):
 def history_rows(account, client, day):
     """Return the original history only after proving every adjustment for this date."""
     rows, activities = v3_broker.activity_history(client, day)
+    if account.cash_review and account.cash_review.fees:
+        fees = account.cash_review.fees
+        if day > _anchor(account):
+            _require(client.account_id == account.account and v3_broker.capture(day, rows) == activities)
+            rc1_fees.confirm(fees, day, activities)
+            return [], ()
+        _require({f.identifier for f in fees}.isdisjoint(a.identifier for a in activities))
     if not account.cash_review or not any(link.posted == day for link in account.cash_review.links):
         return rows, activities
     groups = _groups(account)
@@ -96,8 +110,29 @@ def history_rows(account, client, day):
     return [r for r in rows if r["id"] not in ids], tuple(a for a in activities if a.identifier not in ids)
 
 
+def prior_fee_pages(selected, client):
+    """An intervening weekend page is not present in the session-day response."""
+    from .rc1_targets import Account
+
+    raw = selected.saved["proposal"]["account"]
+    if (raw.get("cash_review") or {}).get("fees"):
+        previous = Account.model_validate(raw)
+        _intervening(previous, client)
+
+
+def _intervening(account, client):
+    for day in sorted({fee.posted for fee in account.cash_review.fees if fee.posted != account.session}):
+        history_rows(account, client, day)
+
+
 def confirm(account, activities, *, client=None):
     """Reconcile reviewed postings without crediting the account a second time."""
+    if account.cash_review.fees:
+        fees = account.cash_review.fees
+        rc1_fees.confirm(fees, account.session, activities)
+        if client is not None:
+            _intervening(account, client)
+        return ()
     groups = _groups(account)
     if client is not None:
         for day in sorted(groups.keys() - {account.session}):
@@ -108,7 +143,7 @@ def confirm(account, activities, *, client=None):
 
 def recheck(db, account, client):
     """Verification and manual resolution also require the original verified history."""
-    if not account.cash_review or not any(link.posted for link in account.cash_review.links):
+    if not account.cash_review or not (account.cash_review.fees or any(link.posted for link in account.cash_review.links)):
         return
     from . import rc1_account_basis, rc1_approval
 
@@ -123,7 +158,7 @@ def recheck(db, account, client):
     rc1_account_basis.continuation(db, account, day, selected, key, review, client)
 
 
-def history(db, account, day):
+def history(db, account, day, *, fee_ids=None):
     """Only a wholly unused approval leaves the payment unconsumed."""
     from . import rc1_approval
 
@@ -140,6 +175,8 @@ def history(db, account, day):
     """, (account, day)):
         selected = rc1_approval.load(db, account, session, key)
         review = Review.model_validate(selected.saved["proposal"]["account"]["cash_review"])
+        if fee_ids is not None:
+            fee_ids.update(fee.identifier for fee in review.fees)
         yield from review.bound(account)
 
 
@@ -147,9 +184,16 @@ def basis(db, account):
     """Recheck the preceding closing inventory and prior links under the account lock."""
     from . import rc1_approval, rc1_resolution
 
-    groups = _groups(account)
-    _require(_amount(account, groups, account.session, through=True) == account.cash)
     previous = _anchor(account)
+    fees = account.cash_review.fees
+    if fees:
+        _require(not account.recover_from and not account.reduce_only and not account.migration)
+        with localcontext() as ctx:
+            ctx.prec = 64
+            debit = rc1_fees.total(fees, previous, account.session)
+            _require(account.cash_review.previous_cash + debit == account.cash)
+    else:
+        _require(_amount(account, _groups(account), account.session, through=True) == account.cash)
     _require(previous < account.session)
     approval = paper_coordination.find_session_approval(db, account.account, previous)
     _require(approval)
@@ -159,8 +203,16 @@ def basis(db, account):
     assets = prior.saved["proposal"]["account"]["assets"]
     _require(held == account.balances and cash == account.cash_review.previous_cash
              and all(assets.get(symbol) == str(account.assets.get(symbol)) for symbol in held))
-    history = rc1_resolution._cash_history(db, account.account, account.session, earlier_only=True)
-    used_ids = {link.identifier for link in history}
+    used_ids = set()
+    history = rc1_resolution._cash_history(db, account.account, account.session, earlier_only=True, fee_ids=used_ids)
+    used_ids.update(link.identifier for link in history)
+    if fees:
+        _require(all(f.identifier not in used_ids for f in fees))
+        kinds = {kind for kind, in db.execute(f"""
+            SELECT kind FROM {execution.INTENTS} WHERE plan_request_id=%s
+            AND result->>'status'='reconciled' AND (result->>'filled_shares')::numeric > 0
+        """, (prior.saved["request_id"],))}
+        _require(kinds and all(f.code == "CAT" or "paper_exit" in kinds for f in fees))
     used_claims = {link.claim.action for link in history}
     _require(all(link.identifier not in used_ids and link.claim.action not in used_claims
                  for link in account.cash_review.links))

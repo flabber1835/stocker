@@ -157,6 +157,7 @@ def _history(db, account, day, selected, key, review, client, deadline):
 
     _require(client.account_id == account.account)
     deadline()
+    rc1_opening_cash.prior_fee_pages(selected, client)
     rows, activity = rc1_opening_cash.history_rows(account, client, day)
     if review is not None:
         _require(sha256(postgres.canonical_json(rows)).hexdigest() == review["activities"])

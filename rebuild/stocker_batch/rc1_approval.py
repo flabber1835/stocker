@@ -256,11 +256,13 @@ def require_first(db, account, selected):
     return start
 
 
-def approve(db, client, planning_dsn, close: date, account, digest: str, *, before_save=None):
+def approve(db, client, planning_dsn, close: date, account, digest: str, *, before_save=None, finish_quiet=None):
     """Caller holds the account lock. Journal and coordinator share one transaction."""
     _journal(db, client.account_id)
     reviewed = check.review(planning_dsn, close, account, client, digest, verified_parent(db, account, close))
     selected = rc1_preview.supervised(reviewed, close)
+    if finish_quiet is not None and (account.migration or selected.plan.exits or selected.plan.buys):
+        raise PaperReadBlocked("RC1_QUIET_REQUIRED")
     saved, day = selected.saved, account.session
     key = saved["request_id"]
     with check.planning_guard(planning_dsn, day), disputes.approval_lock(db, db):
@@ -290,6 +292,8 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
             if db.execute(f"SELECT 1 FROM {coord.APPROVALS} LIMIT 1").fetchone() is None:
                 raise PaperReadBlocked("PAPER_JOURNAL_ALREADY_IN_USE")
         if existing:
+            if finish_quiet is not None:
+                raise PaperReadBlocked("RC1_OPENING_ALREADY_APPROVED")
             if existing.plan_request_id != key:
                 disputes.record(db, day, existing.plan_request_id, key, saved)
                 return dict(status="blocked", reason="PAPER_APPROVAL_CONFLICT")
@@ -314,6 +318,9 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
                 confirm_release(account, digest, start)
                 if past_deadline(deadline):
                     raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+            if finish_quiet is not None:
+                # The approval, quiet receipt and attestation share these locks and this commit.
+                return finish_quiet(approval_id)
     return dict(status="approved", opening=str(day), approval_id=approval_id,
                 **rc1_admission.summary(saved["proposal"]))
 

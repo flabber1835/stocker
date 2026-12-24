@@ -1,0 +1,71 @@
+"""Qualify delayed regulatory debits without treating them as new trades."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+from hashlib import sha256
+import json
+from typing import Literal
+
+from pydantic import Field
+
+from .alpaca_paper import PaperReadBlocked
+from .planning import Contract, Session
+from .postgres import canonical_json
+
+
+class Fee(Contract):
+    identifier: str = Field(min_length=1)
+    code: Literal["REG", "CAT", "TAF"]
+    trade: Session
+    posted: Session
+    amount: str = Field(pattern=r"^-(0|[1-9][0-9]{0,9})[.][0-9]{2}$")
+    reference: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def _require(ok):
+    if not ok:
+        raise PaperReadBlocked("RC1_FEE_UNCONFIRMED")
+
+
+def parse(posted, row):
+    """The activity date is the trade date. The query indexes the UTC posting."""
+    from . import paper_morning
+
+    try:
+        stamp = datetime.fromisoformat(row["created_at"])
+        _require(stamp.tzinfo and stamp <= paper_morning.utcnow() and stamp.astimezone(timezone.utc).date() == posted
+                 and row["activity_type"] == "FEE" and row["status"] == "executed"
+                 and row["currency"] == "USD")
+        fee = Fee(identifier=row["id"], code=row["activity_sub_type"], trade=row["date"],
+                  posted=str(posted), amount=row["net_amount"],
+                  reference=sha256(canonical_json(row)).hexdigest())
+        _require(fee.identifier.strip() and fee.trade < posted and Decimal(fee.amount) < 0)
+        return fee
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise PaperReadBlocked("RC1_FEE_UNCONFIRMED") from None
+
+
+def read(day, activities):
+    fees = []
+    for activity in activities:
+        try:
+            row = json.loads(activity.content)
+            if row.get("activity_type") != "FEE":
+                raise PaperReadBlocked("RC1_ACTIVITY_DISCREPANCY")
+            fee = parse(day, row)
+            _require(fee.identifier == activity.identifier and fee.reference == activity.fingerprint)
+            fees.append(fee)
+        except (AttributeError, TypeError, ValueError):
+            raise PaperReadBlocked("RC1_ACTIVITY_DISCREPANCY") from None
+    return tuple(sorted(fees, key=lambda f: f.identifier))
+
+
+def confirm(fees, day, activities):
+    expected = (fee for fee in fees if fee.posted == day)
+    _require(tuple(sorted(expected, key=lambda f: f.identifier)) == read(day, activities))
+
+
+def total(fees, close, opening):
+    _require(len({f.identifier for f in fees}) == len({f.code for f in fees}) == len(fees))
+    _require(all(f.trade == close < f.posted <= opening and Decimal(f.amount) < 0 for f in fees))
+    return sum(Decimal(f.amount) for f in fees)
