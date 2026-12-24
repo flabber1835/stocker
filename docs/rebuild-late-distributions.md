@@ -32,3 +32,21 @@ Only the parent's history through the ex-date may be discarded for the next
 roll. Keep the original decision, opening, positions, receipts and market
 data intact. A conflicting outcome still requires separate correction and
 reconciliation. This proof confers no account or order authority.
+
+## Apply once under the offline writer lock
+
+Only a manual `recovery.py replay REVISION STATE PIN --review-distribution
+FORMATION_DIRECTORY EVIDENCE_JSON SHA256` may request the proof. Supply the
+digest independently. The private JSON contains the reviewed terms, the
+issuer filing URL and both verified asset lookup records including each
+requested CUSIP. Scheduled work cannot select a review. Require one missing
+session, the existing prepared opening and the original reviewed inputs.
+Recheck the panel, daily receipt, inventory and input hashes while publishing.
+Repeat delivery with no pending work cannot apply another correction.
+
+Apply the boundary in memory before the ordinary continuity checks. Reject
+changes to any price after the boundary, to a required opening listing, or
+to another series. Save the exact evidence and digest with the rolling panel
+in the same transaction as the projected close. Carry this evidence in
+subsequent panels and local backups for audit only. It authorizes no future
+exception. A failed proof or projection leaves the published panel intact.

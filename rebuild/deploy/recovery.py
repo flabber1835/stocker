@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 from time import monotonic, sleep
 from uuid import UUID
@@ -122,9 +123,19 @@ def command(args, clock):
             if report["status"] == "verified":
                 report.update(status="attention", reason="RC1_SCRATCH_REVIEW", backup_verified=True)
         return report
+    options = {}
+    if getattr(args, "review_distribution", None):
+        shadow_host.require(action == "replay" and not args.scheduled)
+        directory, record, digest = args.review_distribution
+        shadow_host.private(Path(directory), rc1_files.DIRECTORY)
+        shadow_host.private(Path(record), stat.S_IFREG | 0o600)
+        with Path(record).open("rb") as stream:
+            data = stream.read(16385)
+        shadow_host.require(len(data) <= 16384)
+        options["distribution"] = (Path(directory), data, digest)
     report = rc1_restart.recover(env["STOCKER_PLANNING_DSN"], Path(env["STOCKER_RC1_DIRECTORY"]),
                                  UUID(env["STOCKER_RC1_SHADOW_ACCOUNT"]), session, apply=action == "replay",
-                                 now=clock, scheduled=True)
+                                 now=clock, scheduled=True, **options)
     if action != "replay" or report["status"] != "ready":
         return report
     if report["last_verified"] != str(session) or report["pending"] != 0:
@@ -171,7 +182,11 @@ def main(argv=None):
     for name in ("assess", "replay", "backup", "verify", "restore", "drill", "pending", "backup-due", "review-stage"):
         task = tasks.add_parser(name, allow_abbrev=name != "review-stage")
         task.add_argument("revision", help="installed release commit")
-        if name in {"backup", "replay"}:
+        if name == "replay":
+            mode = task.add_mutually_exclusive_group()
+            mode.add_argument("--scheduled", action="store_true")
+            mode.add_argument("--review-distribution", nargs=3, metavar=("FORMATION", "EVIDENCE", "SHA256"))
+        if name == "backup":
             task.add_argument("--scheduled", action="store_true")
         if name in {"verify", "restore", "drill"}:
             task.add_argument("source", type=Path)

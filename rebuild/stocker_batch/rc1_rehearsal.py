@@ -323,7 +323,9 @@ def rehearse(dsn, day, account, root, review, now, *, settlement=Settlement(), a
         return rehearse_locked(db, dsn, day, account, root, review, now, settlement, audit=audit)
 
 
-def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, offline=False, audit=None):
+def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, offline=False, audit=None, proof=None):
+    if proof is not None and not offline:
+        raise _invalid()
     pin = review_pin(root, review, settlement)
     stage = _stage(db, day, account, root, review, settlement, pin, now, offline=offline, audit=audit)
     if stage is _Stage.NEEDS_INVENTORY:
@@ -349,7 +351,9 @@ def rehearse_locked(db, dsn, day, account, root, review, now, settlement, *, off
         return rc1_project.project(db, day, account)
 
     if isinstance(stage, _Prepared):
-        result = rc1_collect.collect(dsn, root, day, now, captured=stage.captured, connection=db, publish=publish)
+        options = {} if proof is None else {"proof": proof}
+        result = rc1_collect.collect(dsn, root, day, now, captured=stage.captured, connection=db,
+                                     publish=publish, **options)
         if result["status"] != "projected":
             raise _invalid()
         return result

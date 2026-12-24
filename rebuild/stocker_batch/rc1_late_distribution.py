@@ -6,6 +6,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from typing import Literal
 from uuid import UUID
 
@@ -73,11 +74,21 @@ def _attest(review, evidence, catalog):
     require(sha256(evidence).hexdigest() == review.evidence)
     record = json.loads(evidence, object_pairs_hook=unique_keys)
     require(record["terms"] == review.model_dump(mode="json", exclude={"evidence"})
-            and record["issuer_filing"].startswith("https://www.sec.gov/Archives/edgar/data/"))
+            and record.keys() <= {"terms", "issuer_filing", "issuer_confirmation", "directory",
+                                 "original_discrepancy", "observed_at", "parent", "distributed"})
+    for url in (record["issuer_filing"], record.get("issuer_confirmation", record["issuer_filing"])):
+        require(re.fullmatch(r"https://www\.sec\.gov/Archives/edgar/data/[0-9]+/(?:[0-9]+/)?[\w.-]+\.html?", url))
+    if "directory" in record:
+        require(re.fullmatch(r"https://www\.sec\.gov/files/investment/[\w.-]+\.txt", record["directory"]))
+    if "original_discrepancy" in record:
+        require(re.fullmatch("[0-9a-f]{64}", record["original_discrepancy"]))
+    if "observed_at" in record:
+        require(re.fullmatch("[0-9T:+.-]{19,40}", record["observed_at"]))
     for role in ("parent", "distributed"):
         party = getattr(review, role)
         entry = catalog.entries.get(party.asset)
         require(entry and entry.asset.asset_id == party.asset and entry.asset.ticker == party.ticker
+                and record[role].keys() == {"id", "symbol", "exchange", "class", "status", "cusip"}
                 and record[role].get("cusip") == party.cusip
                 and rc1_evidence.matches(record[role], entry.asset, party.cusip))
 
@@ -136,6 +147,7 @@ class Proof:
     review: Review
     original: bytes
     daily: bytes
+    evidence: bytes
 
 
 def prove(directory: Path, review: Review, db, root: Path, day: date, *, evidence: bytes) -> Proof:
@@ -164,7 +176,9 @@ def prove(directory: Path, review: Review, db, root: Path, day: date, *, evidenc
     book = wealth_v3.Book.model_validate(report["book"])
     original = rc1_handover._capture(panel, book, row[2])[0]
     require(original == row[3])
-    prior = rc1_actions.capture(directory / "actions", None, panel.days[0], previous)
+    with rc1_cold_start._locked(directory):
+        prior = rc1_actions.capture(directory / "actions", None, panel.days[0], previous)
+        require(rc1_cold_start._receipt(directory) == report["inputs"])
     identifier, = (parse_nonzero_uuid(r["id"]) for r in captured[1].groups["spin_offs"]
                    if rc1_actions.fingerprint("spin_offs", r) == review.event)
     _absent(review, identifier, prior.groups)
@@ -174,4 +188,44 @@ def prove(directory: Path, review: Review, db, root: Path, day: date, *, evidenc
         require(entry and stock and entry.asset == stock.asset and entry.decision
                 and entry.decision == panel.classifications.get(party.asset))
     _compare(panel, cash, review, event, report)
-    return Proof(review, original, rc1_collect.input_digest(*captured))
+    return Proof(review, original, rc1_collect.input_digest(*captured), evidence)
+
+
+def reviewed_proof(db, root, day, directory, data, digest):
+    require(sha256(data).hexdigest() == digest)
+    terms = json.loads(data, object_pairs_hook=unique_keys)["terms"]
+    review = Review(**terms, evidence=digest)
+    return prove(directory, review, db, root, day, evidence=data)
+
+
+def correct(db, root, day, proof, row, previous, plan, opening, captured):
+    """Rebind the proof inside the publishing transaction, before ordinary continuity checks."""
+    from . import rc1_collect, rc1_daily
+
+    review = proof.review
+    formation = plan.get("formation") or {}
+    require(row[1] and row[2] == rc1_collect.FORMATION + review.formation and row[3] == proof.original
+            and formation.get("sha256") == review.formation and formation.get("capture") == proof.original.hex()
+            and rc1_collect.input_digest(*captured) == proof.daily)
+    _, seal = rc1_daily.verified_receipt(db, root, day, expected=proof.daily)
+    require(seal.hex() == review.receipt)
+    catalog, _ = rc1_collect.inventory(db, day)
+    _attest(review, proof.evidence, catalog)
+    for party in (review.parent, review.distributed):
+        entry = catalog.entries[party.asset]
+        require(entry.observed == entry.since == day and entry.decision.status == "eligible"
+                and previous.series[party.asset].asset == entry.asset)
+    key = review.parent.asset
+    sid = str(key)
+    require(sid not in plan["action_tickers"] and sid not in plan["measurement_state"]["prices"]
+            and sid not in opening["listings"])
+    groups = captured[1].groups
+    rc1_history.verify_split_versions(previous.series, groups)
+    event = boundary(review, groups)
+    old = previous.series.get(key)
+    require(old and old.asset == catalog.entries[key].asset and old.valid_from < event.session <= old.valid_through
+            and not old.permanent_id and old.signal_scale == 1 and not old.acquisitions
+            and any(b and b.session == event.session for b in old.bars))
+    fresh = rc1_history.screen(old, {old.asset.ticker: (event,)}, old.valid_through)
+    require(fresh.bars == tuple(b if b and b.session > event.session else None for b in old.bars))
+    return replace(previous, series=previous.series | {key: fresh})

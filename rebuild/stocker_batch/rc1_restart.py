@@ -231,7 +231,7 @@ def verify_backup(db, account, session, due, *, source_root=None, expected_publi
 
 
 def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, now=None, scheduled=False,
-            decision_clock=None) -> dict:
+            decision_clock=None, distribution=None) -> dict:
     """Ready with pending > 0 means evidence is present. It grants no trade authority."""
     target = str(through) if type(through) is date else None
     result = dict(status="blocked", reason="RC1_RESTART_INVALID", through=target,
@@ -250,6 +250,9 @@ def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, 
             rc1_rehearsal.lock_rehearsal(db)
             last, days, prefix = _verified(db, account, through, calendar)
             result.update(last_verified=str(last), pending=len(days))
+            if distribution is not None and (not apply or days != (through,) or len(prefix.publications) != 1
+                                             or not prefix.rehearsals or prefix.rehearsals[-1][0] != through):
+                raise _invalid()
             # Standalone manual rehearsals can use a review outside the dated collection.
             if scheduled or os.path.lexists(root / "daily") or os.path.lexists(root / "reviews"):
                 with db.transaction():
@@ -260,7 +263,7 @@ def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, 
                         rc1_daily.verify_day(db, root, day, expected=pin)
             for day in days:
                 result["session"] = str(day)
-                if apply and not os.path.lexists(root / "reviews" / f"{day}.json"):
+                if apply and distribution is None and not os.path.lexists(root / "reviews" / f"{day}.json"):
                     from . import rc1_auto_review, rc1_review_evidence
 
                     if os.path.lexists(rc1_review_evidence.path(root, day)):
@@ -270,9 +273,15 @@ def recover(dsn: str, root: Path, account: UUID, through: date, *, apply=False, 
                 if not apply:
                     _inspect(db, root, day, review, settlement, first=day == days[0])
                     continue
+                options = {}
+                if distribution is not None:
+                    from . import rc1_late_distribution
+
+                    _inspect(db, root, day, review, settlement, first=True)
+                    options["proof"] = rc1_late_distribution.reviewed_proof(db, root, day, *distribution)
                 saved = rc1_rehearsal.rehearse_locked(
                     db, dsn, day, account, root, review, clock, settlement,
-                    offline=True, audit=rc1_qualify.Observation())
+                    offline=True, audit=rc1_qualify.Observation(), **options)
                 if saved["status"] != "projected":
                     raise _invalid()
                 last, remaining, prefix = _verified(db, account, through, calendar, prefix=prefix, final=day == through)
