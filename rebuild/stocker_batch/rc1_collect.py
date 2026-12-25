@@ -383,8 +383,22 @@ def _stage(dsn, root, day, now, intervals, captured, import_panel, connection, *
                 raise _invalid()
             previous = rc1_late_distribution.correct(db, root, day, proof, row, previous, plan, opening, captured)
             distribution = (proof.review.evidence, proof.evidence.decode())
-        panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous, verified=verified,
-                                   opening=opening, leaders=leaders)
+
+        def assemble(history):
+            return rc1_panel.assemble(catalog, prices, actions.groups, previous=history, verified=verified,
+                                      opening=opening, leaders=leaders)
+
+        try:
+            panel = assemble(previous)
+        except PlanningRefused as error:
+            if (error.reason != "RC1_PRIOR_ACTION_CONFLICT" or not previous or row[1]
+                    or not publishing or proof is not None or captured is None
+                    or not actions.groups.get("stock_dividends")):
+                raise
+            from . import rc1_prior_distribution
+
+            screened = rc1_prior_distribution.rescreen(db, root, row, previous, catalog, captured, bound[1], plan)
+            panel = assemble(screened)
         if proof is not None:
             for party in (proof.review.parent, proof.review.distributed):
                 rolled = panel.series.get(party.asset)

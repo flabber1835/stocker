@@ -1,5 +1,23 @@
 # Corporate action interpretation and replay qualification
 
+## Late stock distribution on an unused listing
+
+At a continuing close, a newly reported stock dividend on the immediately
+preceding non-seed session can invalidate that listing's retained price history.
+Require both sealed inputs, a single unchanged listing and an unambiguous new
+distribution. Require a matching cash record in both receipts for independent
+symbol and CUSIP linkage. Its original record date must agree with the stock
+terms and may move only to the ex-date. Reject any identity overlap in either
+opening, including successor shares and pending claims.
+Exclude held, pending, ranked and measured names. Reconstruct the prior input
+with the same historical screen that timely delivery would have applied.
+The sole permitted input difference is removal of the unused closing quote.
+Reproduce both decisions from the same approved parent and require identical
+Wealth Core output, measurements, NAV, peak, controller observation and decision
+against the saved publication. Any discrepancy or incomplete proof blocks.
+Apply the screened series only to the continuing panel. Preserve immutable
+captures, published history, the ledger and trading authority.
+
 **Incremental implementation contract.** Preserve settings, trading authority, the installed book, existing receipts and research inputs. The audited baseline is `7e134551280557b9533010857bccb3239b931a4b`. The research reader and its contract are pinned separately at `47e94edefae6a36498e168a92300cefd6254e511`.
 
 ## Decision
