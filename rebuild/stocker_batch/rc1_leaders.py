@@ -7,7 +7,7 @@ from hashlib import sha256
 from urllib.parse import quote
 from uuid import UUID
 
-from . import rc1_actions, rc1_evidence
+from . import rc1_actions, rc1_evidence, rc1_leader_delivery
 from .alpaca_data import MARKET_ZONE
 from .alpaca_paper import PAPER_ORIGIN, parse_nonzero_uuid
 from .planning import Contract, PlanningRefused, session_input
@@ -61,7 +61,7 @@ def prepared_marks(db, day, account, key, digest, evidence):
     return record[2]
 
 
-def _index(groups, day):
+def _index(groups, day, delivered=()):
     rc1_actions.check_families(groups)
     by_source = defaultdict(list)
     related = []
@@ -73,7 +73,7 @@ def _index(groups, day):
                 # Processing and payment cannot rule out a conflict on either side of an exchange.
                 related.append((kind, row))
                 continue
-            if (when or row.get("process_date")) != day:
+            if (when or row.get("process_date")) != day and row.get("id") not in delivered:
                 continue
             related.append((kind, row))
             for key in ("symbol", "acquiree_symbol", "old_symbol", "source_symbol"):
@@ -82,13 +82,14 @@ def _index(groups, day):
     return by_source, related
 
 
-def _terms(review, candidates):
+def _terms(review, candidates, delivered=()):
     source, target = review.source, review.successor
     if len(candidates) != 1:
         raise _invalid()
     kind, row = candidates[0]
     rate = row.get("acquiree_rate")
-    if (kind != "stock_mergers" or row.get("effective_date") != str(target.session)
+    if (kind != "stock_mergers"
+            or (row.get("effective_date") != str(target.session) and row.get("id") not in delivered)
             or parse_nonzero_uuid(row.get("id")) != review.provider_id
             or row.get("acquiree_symbol") != source.ticker or row.get("acquirer_symbol") != target.ticker
             or row.get("acquiree_cusip") != source.cusip or row.get("acquirer_cusip") != target.cusip
@@ -143,14 +144,15 @@ def _check_scope(reviews, related):
     return assets
 
 
-def check_exchange_scope(groups, previous, day, reviews, *, related=None):
+def check_exchange_scope(groups, previous, day, reviews, *, related=None, delivery=None, root=None):
     """Use the same interval and exchange-day checks on a prepared opening."""
     if not reviews:
         return {}
     if related is None:
-        actions, related = _index(groups, str(day))
+        delivered = rc1_leader_delivery.recheck(groups, day, reviews, delivery, root)
+        actions, related = _index(groups, str(day), delivered)
         for review in reviews:
-            _terms(review, actions[review.source.ticker])
+            _terms(review, actions[review.source.ticker], delivered)
     assets = _check_scope(reviews, related)
     rc1_actions.check_interval(groups, session_input(previous), day,
                                {item.ticker for item, _ in assets.values()}, assets.keys())
@@ -164,7 +166,7 @@ def confirmation_time(day):
     return stamp
 
 
-def _confirm(reader, reviews, assets, day):
+def _confirm(reader, reviews, assets, day, venues):
     if reader is None:
         # An offline catch-up cannot confirm a past identity with a current lookup.
         raise _invalid()
@@ -174,6 +176,7 @@ def _confirm(reader, reviews, assets, day):
         stamp = confirmation_time(day)
         if (not rc1_evidence.asset_response(record) or record.get("class") != "us_equity"
                 or record.get("status") != status or record.get("symbol") != listing.ticker
+                or (listing.asset_id in venues and record.get("exchange") != venues[listing.asset_id])
                 or parse_nonzero_uuid(record.get("id")) != listing.asset_id
                 or record.get("cusip", cusip) != cusip):
             raise _invalid()
@@ -181,14 +184,18 @@ def _confirm(reader, reviews, assets, day):
                 exchanges=[r.model_dump(mode="json") for r in reviews])
 
 
-def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader):
+def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader, *, sealed=None):
     leaders = plan["measurement_state"]["prices"]
     prior = {str(row.permanent_id or k): row for k, row in previous.items()}
     needed = {sid for sid in leaders.keys() - plan["action_tickers"].keys()
               if prior[sid].asset.asset_id not in catalog.entries}
     if not needed and not reviews:
         return {}, None
-    actions, related = _index(groups, str(catalog.session))
+    delivered = {}
+    if not reviews and reader is not None and sealed is not None:
+        missing = {prior[sid].asset.ticker for sid in needed}
+        delivered = rc1_leader_delivery.events(groups, catalog.session, missing)
+    actions, related = _index(groups, str(catalog.session), delivered)
     symbols = {item.asset.ticker: key for key, item in catalog.entries.items()}
     if len(symbols) != len(catalog.entries):
         raise _invalid()
@@ -215,7 +222,7 @@ def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader):
                 or targets.setdefault(target.asset_id, target) != target):
             raise _invalid()
         needed.remove(sid)
-        _terms(review, actions[source.ticker])
+        _terms(review, actions[source.ticker], delivered)
         before = row.bars[-1]
         quote = prices.equities.get(target.ticker)
         after = quote.bars[-1] if quote and quote.bars else None
@@ -224,4 +231,15 @@ def terminal_marks(plan, previous, catalog, prices, groups, reviews, reader):
             raise _invalid()
         marks[sid] = float(after.raw_close * Decimal(str(before.signal_close)) / before.raw_close)
     assets = check_exchange_scope(groups, plan["close_session"], catalog.session, reviews, related=related)
-    return marks, _confirm(reader, reviews, assets, catalog.session) if automatic else None
+    venues = {}
+    if delivered:
+        for r in reviews:
+            if str(r.provider_id) in delivered:
+                venues[r.source.asset_id] = previous[r.source.asset_id].asset.exchange
+                venues[r.successor.asset_id] = catalog.entries[r.successor.asset_id].asset.exchange
+    confirmation = _confirm(reader, reviews, assets, catalog.session, venues) if automatic else None
+    if delivered:
+        confirmation["delivery"] = rc1_leader_delivery.prove(
+            *sealed, plan, previous, catalog.session, reviews, delivered, reader)
+        confirmation["confirmed_at"] = confirmation_time(catalog.session).isoformat()
+    return marks, confirmation
