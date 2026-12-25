@@ -63,7 +63,7 @@ def reviewed_actions(actions, day, review, settlement):
                             renames=settlement.renames, split_changes=settlement.split_changes)
 
 
-def verify_prepared(db, day, key, digest, plan, review, settlement, prices, actions, observations, *, offline=True):
+def verify_prepared(db, day, key, digest, plan, review, settlement, prices, actions, observations, *, root, offline=True):
     """Verify an unpublished opening without relying on its mutable simulator quotes."""
     saved = v3_posting._saved(db, key)
     request = v3_posting._request(plan["action_account"], digest, review.listings, settlement.postings,
@@ -89,7 +89,8 @@ def verify_prepared(db, day, key, digest, plan, review, settlement, prices, acti
     exchanges = settlement.leader_exchanges
     if confirmation is not None:
         exchanges = tuple(rc1_leaders.Exchange.model_validate(item) for item in confirmation["exchanges"])
-    rc1_leaders.check_exchange_scope(actions.groups, plan["close_session"], day, exchanges)
+    delivery = confirmation.get("delivery") if confirmation else None
+    rc1_leaders.check_exchange_scope(actions.groups, plan["close_session"], day, exchanges, delivery=delivery, root=root)
     symbols = rc1_collect.current_symbols(plan, saved[2])
     for deal in settlement.reviews:
         del symbols[deal.terms.security_id]
@@ -241,7 +242,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             if frozen is None:
                 frozen = prepared_inputs(db, root, day, now, previous[4])
             observations = reviewed_actions(frozen[1], day, review, settlement)
-            verify_prepared(db, day, *prior, plan, review, settlement, *frozen, observations, offline=offline)
+            verify_prepared(db, day, *prior, plan, review, settlement, *frozen, observations, root=root, offline=offline)
             return _Prepared(prior[1], frozen)
         if catalog is None:
             return _Stage.NEEDS_INVENTORY
@@ -269,6 +270,7 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
         if audit:
             audit.stamp("sip")
         marks, confirmation = {}, None
+        inputs = rc1_collect.input_digest(prices, actions)
         unheld = plan["measurement_state"]["prices"].keys() - plan["action_tickers"].keys()
         if settlement.leader_exchanges or any(UUID(k) not in catalog.entries for k in unheld):
             previous_series = prior_state().series
@@ -277,9 +279,9 @@ def _stage(db, day, account, root, review, settlement, pin, now, catalog=None, *
             elif sealed and not settlement.leader_exchanges:
                 source = MarketData()  # Only same-day leader confirmation, never historical recovery.
             marks, confirmation = rc1_leaders.terminal_marks(
-                plan, previous_series, catalog, prices, actions.groups, settlement.leader_exchanges, source)
+                plan, previous_series, catalog, prices, actions.groups, settlement.leader_exchanges, source,
+                sealed=(db, root, review, inputs) if sealed else None)
         marks.update(cash_marks)
-        inputs = rc1_collect.input_digest(prices, actions)
         v3_posting.prepare(db, actions, day, *prior, review.listings, settlement.postings,
                            movements=settlement.movements, split_changes=settlement.split_changes,
                            reviews=settlement.reviews, renames=settlement.renames,

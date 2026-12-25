@@ -2172,8 +2172,8 @@ may use it, once per predecessor. Use the successor close in the prior
 signal units. This review cannot authorize any trade, move holdings,
 substitute for a held conversion or choose tomorrow's leaders.
 
-When no exchange reviews are supplied, the offline rehearsal may resolve
-this specific case from the frozen action batch. Require unambiguous
+When no exchange reviews are supplied, the same-day rehearsal may resolve
+this specific case from the frozen action batch. Normally require unambiguous
 one-for-one terms, same-day processing, effective date and payment,
 and a newly observed successor. Reject additional terms, conflicting
 actions on either side and incomplete reviews. Use the read-only Alpaca
@@ -2191,6 +2191,32 @@ that decision. The confirmation time shows when Stocker had the evidence.
 Processing dates and retrospective lookups cannot prove that the terms
 were available at an earlier close. This rule cannot supply a distribution
 review, settle a holding, post cash or approve a broker order.
+
+#### Legal completion before first trading in the successor
+
+For unheld leaders only, recognize a pure one-for-one exchange on the
+first traded successor session when its processing and payment coincide
+there but legal completion came earlier. Preserve all three dates. Require
+the exact stock-only schema, distinct valid identifiers, a single legal
+date for the delayed legs, and no competing event from completion through
+delivery. Reject any overlap with holdings or queued purchases.
+
+Require sealed observations for the changeover and the prior close.
+Check every exchange session strictly after completion and before delivery
+against the retained published receipts, always including the prior close.
+The original eligible listings must have traded through that close, the
+successor must be absent, and the sealed prices must agree with the prior
+panel exactly, including signal scale and volume. Require the new listing to trade on delivery and the old assets
+to be absent. Confirm the actual action terms independently by a fresh
+scoped lookup and confirm the old and new identities as inactive and active
+respectively during that New York day. Bind the action fingerprints and
+receipt digests to the confirmation and terminal price evidence. A prepared
+restart must check the same transition without repeating the lookup.
+
+Leave manual terms and offline catch-up unable to infer a delayed
+transition. Keep each departing leader in its original denominator for its
+final return. Carry no predecessor history into the successor. Leave all
+ownership and trade rules unchanged.
 
 ### Rehearse the account orders for a native projection
 
