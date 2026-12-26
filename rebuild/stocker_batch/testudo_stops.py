@@ -124,7 +124,8 @@ def _widths(weights, sigma):
 
 
 def update(previous: tuple[Group, ...], day: Day, market: Market,
-           histories: dict[str, tuple[float | None, ...]]) -> tuple[tuple[Group, ...], frozenset[str]]:
+           histories: dict[str, tuple[float | None, ...]], *,
+           changed: tuple[Group, ...] = ()) -> tuple[tuple[Group, ...], frozenset[str]]:
     """Return the next stop state and IDs to flag for ordinary next-opening exits."""
     nav = float(day.nav)
     if day.book.session != market.session or not isfinite(nav) or nav <= 0:
@@ -144,6 +145,11 @@ def update(previous: tuple[Group, ...], day: Day, market: Market,
     if any(v <= 0 or not isfinite(v) for v in values.values()) or sum(values.values()) / nav > 1 + 1e-12:
         raise ValueError("invalid held values for Testudo NAV")
     retained, hits = _prior_floors(previous, prices)
+    # Two distinct prior groups may both deliver the same security. Test
+    # their floors independently, without granting either a new identity.
+    for basket in changed:
+        _, converted_hits = _prior_floors((basket,), prices)
+        hits |= converted_hits
     eligible = sorted(prices.keys() - queued - hits)
     if len(eligible) < 2:
         return (), hits
