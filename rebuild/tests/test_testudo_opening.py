@@ -131,6 +131,9 @@ def test_band_only_recycles_its_own_proceeds():
     result = run(prior, close, previous(prior))
     assert [f.security_id for f in result.fills] == ["C", "A", "B"]
     assert result.account.cash >= 100 and result.account.positions["BIL"] == 4
+    paid = sum(f.price * f.shares + f.fee for f in result.fills if f.shares > 0)
+    assert D("164.4799999") < paid <= D("164.48")
+    assert result.account.cash > D(102)
     with pytest.raises(ValueError, match="pending adjustment"):
         run(prior, close, opening.Account(cash=D(5000)))
 
