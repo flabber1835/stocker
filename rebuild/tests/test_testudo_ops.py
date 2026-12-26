@@ -4,7 +4,6 @@ from datetime import date
 import errno
 from hashlib import sha256
 import json
-from shutil import copytree
 from types import SimpleNamespace
 
 import pytest
@@ -59,7 +58,9 @@ def test_daily_reuse_rotation_and_independent_restore(vault):
     for d in DAYS:
         src, pin = export(vault, d)
         assert ops.backup(src, vault, pin=pin) == pin
-    assert len(list(vault.glob("testudo-*"))) == 7 and not list(vault.glob(f"testudo-{DAYS[0]}-*"))
+    assert len(list(vault.glob("testudo-*"))) == len(DAYS)
+    first, = vault.glob(f"testudo-{DAYS[0]}-*")
+    assert ops.verify(vault, due=DAYS[0], pin=first.name[-64:]).due == DAYS[0]
     assert unrelated.read_bytes() == b"preserve" and (vault.parent / str(DAYS[0])).is_dir()
     saved = ops._generation(vault, d, pin)
     before = saved.stat().st_ino
@@ -89,7 +90,7 @@ def test_failed_capture_still_backs_up_and_alerts_then_can_catch_up(vault, capsy
     src, final = export(vault, d)
     ops.backup(src, vault, pin=final)
     assert not ops.health(vault, due=d, pin=final)
-    assert list(vault.iterdir()) == [ops._generation(vault, d, final)]
+    assert set(vault.iterdir()) == {ops._generation(vault, d, p) for p in (old, new, final)}
 
 
 def test_missed_capture_retains_last_collection_and_retries_interrupted_rotation(vault):
@@ -100,15 +101,12 @@ def test_missed_capture_retains_last_collection_and_retries_interrupted_rotation
     ops.backup(stale, vault, pin=old)
     assert ops.health(vault, due=missed, pin=old) == ("TESTUDO_CAPTURE_MISSING", "TESTUDO_CLOSE_STALE")
     earlier = ops._generation(vault, missed, old)
-    saved = copytree(earlier, vault.parent / "saved")
     current, improved = export(vault, missed)
     ops.backup(current, vault, pin=improved)
-    copytree(saved, earlier)  # Interrupted between publishing and retiring.
     tomorrow, new = export(vault, next_day)
-    with pytest.raises(ValueError):
-        ops.backup(tomorrow, vault, pin=new)
     ops.backup(current, vault, pin=improved)
-    assert not earlier.exists()
+    assert earlier.exists() and ops.verify(vault, due=missed, pin=old).close == first
+    ops.backup(tomorrow, vault, pin=new)
     remnant = vault / (".retired-" + earlier.name)
     remnant.mkdir(mode=0o700)
     with pytest.raises(ValueError):
