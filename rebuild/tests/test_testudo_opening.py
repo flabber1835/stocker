@@ -98,12 +98,13 @@ def test_no_room_for_admission_survives_next_open_without_a_top_up_or_phantom_sa
     day = first.account.session
     book = prior.portfolio.book
     a, b, c = book.holdings
-    d = c.model_copy(update=dict(security_id="D", issuer_id="D", slot=3, shares=D(1), exit_reason=exit_reason))
+    # Keep this continuation inside the band so it tests ordinary carry alone.
+    d = c.model_copy(update=dict(security_id="D", issuer_id="D", slot=3, shares=D(5), exit_reason=exit_reason))
     history = (*book.history[1:], book.history[-1].model_copy(update={"session": str(day)}))
     new = book.model_copy(update=dict(session=day, holdings=(a, b, d), entries=(), history=history))
     portfolio = prior.portfolio.model_copy(update={"book": new})
     signals = prior.signals
-    state = signals.model_copy(update=dict(session=day, navs=(*signals.navs[1:], 630.),
+    state = signals.model_copy(update=dict(session=day, navs=(*signals.navs[1:], 750.),
                                             peers=signals.peers | {"D": ("D", str(day), "D")}))
     ck = replace(prior.decision.checkpoint, session=day, closes=portfolio.elapsed + 1)
     decision = replace(prior.decision, checkpoint=ck, next_open=date(2026, 11, 30))
@@ -136,6 +137,17 @@ def test_band_only_recycles_its_own_proceeds():
     assert result.account.cash > D(102)
     with pytest.raises(ValueError, match="pending adjustment"):
         run(prior, close, opening.Account(cash=D(5000)))
+
+
+def test_adjustment_must_match_the_prior_close_before_simulating():
+    prior, close = sample(band=True)
+    for wrong in (None, Band(order=("A", "B", "C"), weights=(4/7, 2/7, 1/7))):
+        changed = prior.model_copy(update={"portfolio": prior.portfolio.model_copy(update={"band": wrong})})
+        with pytest.raises(ValueError, match="adjustment evidence"):
+            run(changed, close, previous(prior))
+    prior, close = sample(band=True, target=D(0))
+    defensive = run(prior, close, opening.Account(cash=D(10000)))
+    assert [fill.security_id for fill in defensive.fills] == ["BIL"]
 
 
 def test_missing_evidence_blocks_without_partial_result():
