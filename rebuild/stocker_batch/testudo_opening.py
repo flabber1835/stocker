@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import ConfigDict, Field
 
-from . import rc1_fractional_funding as funding, rc1_fractional_sizing as sizing, v3_actions
+from . import rc1_fractional_funding as funding, rc1_fractional_sizing as sizing, testudo_funding, v3_actions
 from .planning import Contract, SHADOW_ENTRY_FACTOR, SHADOW_SALE_FACTOR
 from .ranking import Name
 from .testudo_daily import Snapshot
@@ -67,12 +67,15 @@ def _proposals(prior, account, prices, nav, opens, market):
     if portfolio.band and target:
         if resize or account.carry:
             raise ValueError("cannot combine pending adjustment with resize or deferred funding")
-        held = tuple(lot.model_copy(update={"shares": account.positions[lot.security_id]})
-                     for lot in book.holdings)
-        settled = v3_actions.settle(held, (), market.events)
-        adjusted, dust = portfolio.band.execute(held, market.quotes, settled)
-        changes = [(a.security_id, b.shares - a.shares) for a, b in zip(held, adjusted, strict=True)]
-        return sorted(changes, key=lambda pair: pair[1] > 0), {}, account.cash + dust
+        band = portfolio.band
+        if tuple(h.security_id for h in book.holdings) != band.order or any(h.exit_reason for h in book.holdings):
+            raise ValueError("inconsistent band holdings")
+        sales, deficits = testudo_funding.split(band, account.positions)
+        changes = [(sid, -q) for sid, q in sales.items()]
+        proceeds = sum((q * opens[sid] * SHADOW_SALE_FACTOR for sid, q in sales.items()), _ZERO)
+        budgets = testudo_funding.budgets(proceeds, deficits)
+        _purchase(changes, budgets, {}, proceeds, opens)
+        return changes, {}, account.cash
 
     continuing = {lot.security_id for lot in book.holdings if not lot.exit_reason} | {BILL}
     carry = {k: v for k, v in account.carry.items() if k in continuing}
@@ -83,7 +86,11 @@ def _proposals(prior, account, prices, nav, opens, market):
     changes = [(sid, keep - account.positions[sid]) for sid, keep in allocation.retain.items()]
     cash = account.cash - sum(q * opens[sid] * SHADOW_SALE_FACTOR for sid, q in changes)
     budgets = {_BILL_ID if k == BILL else k: v for k, v in allocation.budgets.items()}
-    purchases = funding.allocate(budgets, allocation.entry_slots, account_cash=cash,
+    return changes, _purchase(changes, budgets, allocation.entry_slots, cash, opens), None
+
+
+def _purchase(changes, budgets, slots, cash, opens):
+    purchases = funding.allocate(budgets, slots, account_cash=cash,
                                  buying_power=cash, pending_credit=_ZERO, reserved_debit=_ZERO)
     remaining = {}
     for item in purchases:
@@ -95,7 +102,7 @@ def _proposals(prior, account, prices, nav, opens, market):
             changes.append((sid, units))
         if item.obligation_if_filled or item.notional is None:
             remaining[sid] = item.obligation_if_filled or item.budget
-    return changes, remaining, None
+    return remaining
 
 
 def simulate(prior: Snapshot, close_market: Market, market: Market, account: Account, *,
@@ -159,7 +166,7 @@ def simulate(prior: Snapshot, close_market: Market, market: Market, account: Acc
                 del balances[sid]
             fills.append(Fill(security_id=sid, shares=qty, price=opens[sid], fee=fee))
         fees = sum((f.fee for f in fills), _ZERO)
-        if ((band_cash is not None and cash != band_cash)
+        if ((band_cash is not None and cash < band_cash)
                 or cash + sum(q * opens[k] for k, q in balances.items()) + fees != equity):
             raise ValueError("unreconciled simulated opening")
         # The allocator emits no leg at all for a sub-cent or exhausted admission.
