@@ -13,7 +13,9 @@ Stable archive IDs drive sizing and priority. Alpaca symbols and asset UUIDs
 identify account legs. Hash the exact decision, account and market evidence
 under a distinct Testudo version, including the previous exposure. Carry
 the new identity in the proposal. Never publish a Testudo snapshot to the
-ordinary RC1 journal or create a supervised approval from this preview.
+ordinary RC1 journal or authorize a saved rehearsal preview. The separate
+[opening adapter](testudo-engine.md) recomputes the proposal under lock
+using the current account and a verified, committed daily close.
 An independently current issuer admission check remains mandatory before
 any future dispatch. This module has no broker, database or order access.
 

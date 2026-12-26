@@ -137,6 +137,12 @@ def _opening(db, client, planning, mandate, authorize, build):
     if preview is None:
         return dict(status="existing")
     account, digest = preview
+    return execute(db, client, planning, close, account, digest, guard)
+
+
+def execute(db, client, planning, close, account, digest, guard):
+    """One guarded approval and execution path for a locked, verified opening."""
+    day = account.session
     guard()
     previous = db.info.parameter_status("application_name")
 

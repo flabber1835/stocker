@@ -81,7 +81,8 @@ def _assemble(source, saved, parent, market, record):
     with localcontext() as ctx:
         ctx.prec = 64
         nav = book.cash + sum(c.amount for c in book.claims)
-        nav += sum(lot.shares * marks[lot.security_id].raw_close for lot in book.holdings)
+        for lot in book.holdings:
+            nav += lot.shares * marks[lot.security_id].raw_close
     _require(nav > 0 and float(nav) == state.signals.navs[-1])
     return Close(source, parent, record.receipt_sha256, state, market, marks, instruments, nav)
 
