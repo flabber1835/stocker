@@ -1,5 +1,17 @@
 # Testudo shadow host
 
+Verify the collector application digest in the same pass as its local cluster
+inspection. Independently measure the active worker against its private
+installation manifest (REVISION and APP_SHA256). Check the worker directory
+name against the full revision. These checks detect accidental package drift.
+Provision both pins from a separately verified release at installation.
+
+Log only allowlisted failure codes, operation, date, elapsed milliseconds,
+peak resident memory and process I/O counts. Repeated failures keep a single
+local attention marker. Automatic work can retry normal inputs. Restore,
+replacement of historical records and resolution of a missing session are
+operator decisions. The scheduled worker must never perform a restore.
+
 Run only the isolated Linux research job as stocker-testudo (UID 1002)
 using the existing private Python environment with isolated imports and
 bytecode writes disabled. The installed script is under

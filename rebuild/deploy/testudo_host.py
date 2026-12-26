@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import pwd
 import re
+import resource
 import sys
+from time import monotonic
 
 import psycopg
 
@@ -21,7 +23,7 @@ from deploy.rc1_files import DIRECTORY, REGULAR, require
 from stocker_batch import rc1_daily
 from stocker_batch.alpaca_data import MARKET_ZONE
 from stocker_batch.json_fields import unique_keys
-from stocker_batch.planning import closing_calendar, session_input
+from stocker_batch.planning import PlanningRefused, closing_calendar, session_input
 
 _BASE = Path("/home/stocker-testudo/testudo")
 _RELEASE = "release-0a1c5525d"
@@ -46,7 +48,18 @@ def _runtime():
     require(sys.flags.isolated and sys.flags.dont_write_bytecode and runner.resolve(strict=True) == runner
             and package.parent == _BASE / "research" and re.fullmatch("weekend-[0-9a-f]{7,40}", package.name)
             and Path(sys.executable) == _BASE / _RELEASE / ".venv/bin/python")
+    _worker(package)
+
+
+def _worker(package):
     shadow_host.private(package, DIRECTORY)
+    revision, expected = (package / "REVISION", package / "APP_SHA256")
+    for path in (revision, expected):
+        shadow_host.private(path, REGULAR)
+        require(path.lstat().st_size <= 65 and path.lstat().st_nlink == 1)
+    label = revision.read_text().strip()
+    require(re.fullmatch("[0-9a-f]{40}", label) and package.name == "weekend-" + label)
+    require(release_digest.application(package) == expected.read_text().strip())
 
 
 def _json(path):
@@ -108,26 +121,35 @@ def _committed(saved, seed, captures):
     return None
 
 
-def run(action, clock):
-    require(action in ("close", "backup", "check") and not any(k.startswith("PG") for k in os.environ))
+def _environment():
+    require(not any(k.startswith("PG") for k in os.environ))
     _runtime()
     release, state = _BASE / _RELEASE, _BASE / "state"
     work = _BASE / "research/shadow-2016"
     for directory in (_BASE, work.parent, work, state):
         shadow_host.private(directory, DIRECTORY)
+    cfg = _disabled(state)
+    require(re.fullmatch("[0-9a-f]{64}", cfg["application_sha256"]))
+    shadow, _ = shadow_host.inspect(release, state, cfg["revision"], expected_application=cfg["application_sha256"])
+    collector = shadow["STOCKER_PLANNING_DSN"]
+    require(collector == f"postgresql://rc1_shadow@/planning?host={state}/socket")
+    journal = collector.replace("/planning?", "/testudo_shadow?")
+    identity = _json(work / "identity.json")
+    require(identity.keys() == {"origin", "candidate", "seed"})
+    seed = session_input(identity.pop("seed"))
+    require(all(re.fullmatch("[0-9a-f]{64}", key) for key in identity.values()))
+    return cfg, state, work, collector, journal, identity, seed
+
+
+def run(action, clock):
+    require(action in ("close", "backup", "check"))
+    cfg, state, work, collector, journal, identity, seed = _environment()
+    release = _BASE / _RELEASE
     with _locked(work):
-        cfg = _disabled(state)
-        shadow, _ = shadow_host.inspect(release, state, cfg["revision"])
-        require(release_digest.application(release) == cfg["application_sha256"])
-        collector = shadow["STOCKER_PLANNING_DSN"]
-        require(collector == f"postgresql://rc1_shadow@/planning?host={state}/socket")
-        journal = collector.replace("/planning?", "/testudo_shadow?")
-        identity = _json(work / "identity.json")
-        require(identity.keys() == {"origin", "candidate", "seed"})
-        seed, due = session_input(identity.pop("seed")), _due(clock)
+        require(_disabled(state) == cfg and _json(work / "identity.json") == dict(identity, seed=str(seed)))
+        due = _due(clock)
         calendar = closing_calendar(due)
-        require(seed <= due and calendar.is_session(seed)
-                and all(re.fullmatch("[0-9a-f]{64}", key) for key in identity.values()))
+        require(seed <= due and calendar.is_session(seed))
         roll, service = _dependencies()
         captures = state / "captures"
         shadow_host.private(captures, DIRECTORY)
@@ -177,11 +199,29 @@ def run(action, clock):
 
 def main():
     os.umask(0o077)
+    start = monotonic()
+    now = datetime.now(timezone.utc)
+    action = None
     try:
         action, = sys.argv[1:]
-        result = run(action, datetime.now(timezone.utc))
+        result = run(action, now)
+    except PlanningRefused as error:
+        safe = {"TESTUDO_IDENTITY_CONFLICT", "TESTUDO_ANNOUNCEMENT_CONFLICT", "TESTUDO_PRIOR_ACTION_CONFLICT",
+                "TESTUDO_COLLECTION_CONFLICT", "RC1_COLLECTION_INVENTORY_REQUIRED"}
+        result = dict(status="alert", alerts=[error.reason if error.reason in safe else "TESTUDO_INPUT_INVALID"])
+    except BlockingIOError:
+        result = dict(status="alert", alerts=["TESTUDO_WRITER_BUSY"])
+    except psycopg.Error:
+        result = dict(status="alert", alerts=["TESTUDO_DATABASE_FAILED"])
+    except ValueError:
+        result = dict(status="alert", alerts=["TESTUDO_EVIDENCE_INVALID"])
     except Exception:
         result = dict(status="alert", alerts=["TESTUDO_JOB_FAILED"])
+    if action in ("close", "check", "backup"):
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        result.update(operation=action, date=str(now.astimezone(MARKET_ZONE).date()),
+                      elapsed_ms=int(1000 * (monotonic() - start)), peak_kib=usage.ru_maxrss,
+                      input_blocks=usage.ru_inblock, output_blocks=usage.ru_oublock)
     print(json.dumps(result))
     return int(bool(result["alerts"]))
 
