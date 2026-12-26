@@ -81,7 +81,10 @@ def installed(monkeypatch, tmp_path):
     monkeypatch.setattr(host, "_BASE", base)
     monkeypatch.setattr(host, "_runtime", lambda: None)
     monkeypatch.setattr(host, "_dependencies", lambda: (ctx.roll, ctx))
-    monkeypatch.setattr(host.shadow_host, "inspect", lambda *args: (shadow, "unused"))
+    def inspect(*args, expected_application):
+        host.require(expected_application == "c"*64)
+        return shadow, "unused"
+    monkeypatch.setattr(host.shadow_host, "inspect", inspect)
     monkeypatch.setattr(host.release_digest, "application", lambda release: "c"*64)
     monkeypatch.setattr(host.psycopg, "connect", connect)
     return ctx
@@ -179,5 +182,28 @@ def test_competing_task_and_unsanitized_failures_cannot_publish(installed, capsy
     monkeypatch.setattr(host.sys, "argv", ["runner", "close"])
     monkeypatch.setattr(host, "run", Mock(side_effect=RuntimeError("private")))
     assert host.main() == 1
-    assert json.loads(capsys.readouterr().out) == {"status": "alert", "alerts": ["TESTUDO_JOB_FAILED"]}
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "alert" and report["alerts"] == ["TESTUDO_JOB_FAILED"]
+    assert report["operation"] == "close" and report["elapsed_ms"] >= 0 and report["peak_kib"] > 0
+    assert "private" not in str(report)
     host.os.umask.assert_called_once_with(0o077)
+
+
+def test_worker_pin_and_revision_both_checked(tmp_path):
+    label = "e" * 40
+    package = tmp_path / ("weekend-" + label)
+    package.mkdir(mode=0o700)
+    (package / "rebuild").mkdir()
+    revision, pin = package / "REVISION", package / "APP_SHA256"
+    revision.write_text(label)
+    pin.write_text(host.release_digest.application(package))
+    for f in (revision, pin):
+        f.chmod(0o600)
+    host._worker(package)
+    revision.write_text("a" * 40)
+    with pytest.raises(ValueError):
+        host._worker(package)
+    revision.write_text(label)
+    (package / "rebuild/extra.py").write_text("changed")
+    with pytest.raises(ValueError):
+        host._worker(package)
