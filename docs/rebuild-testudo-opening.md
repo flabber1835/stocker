@@ -1,5 +1,10 @@
 # Simulated Testudo opening
 
+At initial funding a zero equity target takes precedence even when the
+shadow has a pending band adjustment. Allow only the defensive bill
+allocation in this case. A positive initial allocation with a simultaneous
+band adjustment remains ineligible for the execution rehearsal.
+
 Run a separate cash account beside the [daily shadow](rebuild-testudo-daily.md).
 The caller pins the prior snapshot and decision market, the next exchange
 session's opening quotes and distribution evidence, and BIL's corresponding
@@ -21,9 +26,14 @@ dollars, floor units to nine places and retain dust. Reconcile raw opening
 value before and after fills including costs. No later close prices enter
 the fill calculation.
 
-At steady positive exposure, use the queued Testudo band directly on
-the account quantities. Respect its trim fractions and spend only its own
-sale proceeds. Reject a simultaneous band and resize or outstanding budget
+At steady positive exposure, use the queued Testudo band on account quantities.
+Both the account simulator and the execution preview use the same trim
+fractions and pro rata cent budgets. Fund only from net sale proceeds,
+respect per-buy headroom and leave residual amounts in cash. The independent
+shadow still follows its research assumptions. Before committing the cycle,
+rebuild the admitted changes and deferred budgets from the prior book, prior
+account and opening quotes. Require the exact quantities and obligations.
+Reject a simultaneous band and resize or outstanding budget
 until separately qualified. At zero exposure only the shadow rebalances.
 
 Accrue confirmed ordinary cash dividends separately on pre-opening shares.

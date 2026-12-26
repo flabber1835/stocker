@@ -14,6 +14,7 @@ from pydantic import TypeAdapter
 from . import ranking, rc1_actions, rc1_collect, rc1_daily, rc1_panel
 from . import testudo_batch as batch, testudo_collection as source, testudo_daily as daily
 from . import testudo_registry as registry
+from . import testudo_repair
 from .alpaca_data import action_window
 from .json_fields import unique_keys
 from .postgres import canonical_json
@@ -147,7 +148,8 @@ def _prior(saved, root):
 
 
 def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: date,
-            review: bytes | None = None, review_sha256: str | None = None) -> date:
+            review: bytes | None = None, review_sha256: str | None = None,
+            recovery_sha256: str | None = None) -> date:
     """Advance at most one session. Caller may retry until current, never jump over a gap."""
     _check(collector is not db and collector.read_only is True and collector.autocommit)
     with db.transaction():
@@ -159,6 +161,9 @@ def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: 
             return due
         _check(day <= due)
         proof = sha256(rc1_daily._receipt_bytes(captures, day)).digest()
+        testudo_repair.require_approval(collector, captures, close=prior.signals.session,
+                                       predecessor=saved.tip.key, day=day, receipt=proof,
+                                       approval_sha256=recovery_sha256)
         with collector.transaction():
             _, eligible = rc1_collect.inventory(collector, day)
         previous = _LINKS.validate_json(saved.links)

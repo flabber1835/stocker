@@ -5,6 +5,12 @@ research exports. It never traverses a deployment directory, accesses a broker,
 starts a service or enables trading. Keep the collector and the running
 installation independent of every backup and alert outcome.
 
+On the Dell's WSL installation every export, copy, restore and capacity
+check requires the independently provisioned C drive pin and a 10 GiB
+reserve on both filesystems. A missing, unexpected or unmounted drive
+is a failed check. Native Linux keeps its local filesystem reserve and
+does not require a Windows volume.
+
 The producer takes a consistent, data-only journal export under the writer
 lock, validates the last committed pair against the retained checkpoint,
 and includes only credential-free data. Exclude settings, service files,

@@ -57,6 +57,11 @@ def supervised(reviewed, close: date):
 
 def verified_legs(coordinator, account_id, session, selected, approval_id):
     approval = paper_coordination.find_approval(coordinator, approval_id)
+    return approved_legs(approval, account_id, session, selected)
+
+
+def approved_legs(approval, account_id, session, selected):
+    """Revalidate the exact stored approval, including its nonce and ordered legs."""
     if not approval or not paper_coordination.approval_matches(approval, selected.saved, account_id, session):
         return None
     proposal = selected.saved["proposal"]
