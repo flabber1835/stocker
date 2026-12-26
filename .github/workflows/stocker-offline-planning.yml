@@ -2,7 +2,7 @@ name: Stocker offline planning
 
 on:
   pull_request:
-    branches: [rebuild]
+    branches: [rebuild, testudo]
 
 permissions:
   contents: read
