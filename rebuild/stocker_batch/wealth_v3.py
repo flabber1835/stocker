@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, localcontext
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field, StrictBool, model_validator
 
@@ -15,6 +15,9 @@ from .v3_choice import Cooldown, Preference, choose
 from .v3_entries import Amount, Count, Entry, Holding, Quote, fill_entries
 from .v3_ownership import observe, sell, tick
 from .v3_pending import Notice, Release, Right
+
+if TYPE_CHECKING:
+    from .testudo_band import Band
 
 
 def _check_notices(notices, paid):
@@ -98,7 +101,7 @@ class Day:
     cancelled: tuple[Entry, ...]
 
 
-def advance(prior: Book, market: Market) -> Day:
+def advance(prior: Book, market: Market, *, band: "Band | None" = None) -> Day:
     calendar = closing_calendar(market.session)
     adjacent_sessions(calendar, market.session, prior.session)
     if prior.history:
@@ -107,7 +110,7 @@ def advance(prior: Book, market: Market) -> Day:
             raise ValueError("rank history must end with consecutive decisions through the prior close")
     with localcontext() as ctx:
         ctx.prec = 64
-        return _advance(prior, market)
+        return _advance(prior, market, band=band)
 
 
 def _rebind(prior: Book, market: Market, settled: Settlement):
@@ -173,7 +176,7 @@ def _distributions(prior: Book, market: Market) -> tuple[Settlement, tuple[Right
     return replace(settled, claims=(*settled.claims, *claims)), tuple(rights[k] for k in sorted(rights))
 
 
-def _advance(prior: Book, market: Market) -> Day:
+def _advance(prior: Book, market: Market, *, band: "Band | None" = None) -> Day:
     if set(market.unavailable).intersection(market.quotes):
         raise ValueError("an unavailable opening cannot provide an executable quote")
     settled, pending = _distributions(prior, market)
@@ -189,6 +192,9 @@ def _advance(prior: Book, market: Market) -> Day:
         preference = Preference(security_id=market.miss.security_id, reason="miss", wait=market.miss.skip_closes)
         entries = ()
     cash, bought = fill_entries(cash, entries, market.quotes)
+    if band is not None and not sold and not bought and not prior.entries:
+        held, dust = band.execute(held, market.quotes, settled)
+        cash += dust
     new_slots = {h.slot for h in bought}
     cancelled = tuple(e for e in prior.entries if e.slot not in new_slots)
     holdings = tuple(sorted((*held, *bought), key=lambda h: h.slot))

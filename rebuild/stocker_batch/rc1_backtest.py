@@ -77,11 +77,13 @@ def origin_reader(panel, rows, continued):
     return rank_at
 
 
-def _walk(panel, cash, calendar, market_reader, *, restart=False, legacy_origin=False):
+def _walk(panel, cash, calendar, market_reader, *, restart=False, legacy_origin=False, testudo_mode=False):
     """Only the verifier of existing formation reports supplies the previous market reader."""
     codec = TypeAdapter(sentinel_replay.Checkpoint) if restart else None
     peak = cash
     state = checkpoint = None
+    if testudo_mode:
+        from . import testudo
     for end in range(299, len(panel.days)):
         session = panel.days[end]
         rows = panel.histories(end)
@@ -91,6 +93,8 @@ def _walk(panel, cash, calendar, market_reader, *, restart=False, legacy_origin=
             reader = None if legacy_origin else origin_reader(panel, rows, continued)
             seed, _ = v3_warmup.warmup(session, spy, rows, cash, native=True, rank_at=reader)
             prior, market, measurements = seed.prior, seed.market, seed.signals
+            if testudo_mode:
+                portfolio = testudo.Portfolio.seed(prior)
         else:
             if restart:
                 restored = (wealth_v3.Book.model_validate_json(prior.model_dump_json()),
@@ -101,10 +105,22 @@ def _walk(panel, cash, calendar, market_reader, *, restart=False, legacy_origin=
                 prior, state, checkpoint, peak = restored
             market, measurements = market_reader(panel, end, rows, prior, state)
             measurements, continued = leaders.complete(panel, end, state, measurements, prior)
-        current = wealth_v3.advance(prior, market)
+        if testudo_mode:
+            if restart:
+                saved = testudo.Portfolio.model_validate_json(portfolio.model_dump_json())
+                if saved != portfolio:
+                    raise inputs.invalid()
+                portfolio = saved
+            if portfolio.book != prior:
+                raise inputs.invalid()
+            result = testudo.advance(portfolio, market, testudo.tracks(measurements))
+            current, portfolio = result.day, result.portfolio
+        else:
+            current = wealth_v3.advance(prior, market)
         signals, state = rc1_signals.measure(current, market, measurements, state)
         peak = max(peak, current.nav)
         observation = sentinel_replay.Observation.from_marks(signals, float(current.nav), float(peak))
         decision = sentinel_replay.advance(calendar, checkpoint, observation)
-        yield Close(end, prior, market, current, measurements, state, peak, observation, decision, continued)
+        close = Close(end, prior, market, current, measurements, state, peak, observation, decision, continued)
+        yield testudo.Frame(close, portfolio, result.hits) if testudo_mode else close
         checkpoint, prior = decision.checkpoint, current.book

@@ -72,9 +72,23 @@ never lower an existing floor, even when the arming condition expires.
 Reset membership after testing the old floor. Sales use the ordinary next
 opening, cooldown and Sentinel observation rules. No stop orders go to a broker.
 
+For a spin, rebase the old signal price using the same factor as the
+continuing lot's entry. For a conversion, first test each original basket
+separately in the delivered security's units. Where two legs collapse
+into one, combine their values and implied units. Two old baskets can
+temporarily share a delivered security. Union their hits, but never carry
+a floor from a changed member list into the next close.
+
 ## Validation
 
 Test exact thresholds, missing histories, group identity, opening-only
 pricing, turnover and cash conservation, restart and the untouched default.
 Compare daily results against the frozen January 2016 research trajectory.
 Keep divergence visible. An incomplete replay cannot certify a deployment.
+
+Use `stocker_batch.testudo.sessions(panel, restart=True)` on the same
+qualified historical panel type as `rc1_backtest.sessions`. Index 299 must
+be the first 2016 decision, with 299 earlier sessions for ranking and
+measurements. Each frame includes the standard close, Testudo portfolio
+and shared hits. Keep the portfolio with its own measurement state, peak,
+and controller checkpoint. A reconstructed curve alone cannot restart it.
