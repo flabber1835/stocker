@@ -27,6 +27,8 @@ def _compile(proposal, *, bind_account):
     if len(sizes.keys() | buys.keys()) != len(rows) or sizes.keys() & buys.keys():
         raise PlanningRefused("RC1_PREVIEW_AMBIGUOUS", "One account leg per symbol is required")
     plan = OpeningPlan(target_session=proposal["session"], exits=sizes, buys=buys)
+    if "testudo_band" in proposal and proposal.get("funding") != rc1_posted.POLICY:
+        raise PlanningRefused("RC1_PREVIEW_MISMATCH", "Testudo rebalances require posted proceeds")
     if proposal.get("funding") == rc1_posted.POLICY:
         try:
             rc1_posted.validate(proposal, plan.buys)

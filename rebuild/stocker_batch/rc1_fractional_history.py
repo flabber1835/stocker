@@ -66,6 +66,10 @@ def evidence(db, selected, approval_id: str) -> dict | None:
                 gross[name] = (Fraction(_FILL.validate_python(row["filled_shares"]))
                                * Fraction(_FILL.validate_python(row["fill_price"])))
         left = continuation.remaining(budgets, receipts, gross, skipped=budgets.keys() - receipts.keys())
+        if "testudo_band" in proposal:
+            from . import testudo_posted
+            testudo_posted.validate(proposal)
+            return None  # Contingent ceilings expire after this opening.
         if not left:
             return None
         return _History(approval_id=approval_id, exposure=proposal["exposure"], ownership=owners,

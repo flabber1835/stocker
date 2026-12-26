@@ -214,6 +214,13 @@ def _posted_buys(connection, client, coordinator, selected, approval_id, details
 
     def read_power(cash):
         authorize()
+        if "testudo_band" in proposal:
+            from . import rc1_supervised, rc1_targets
+
+            account = rc1_targets.Account.model_validate(proposal["account"])
+            completed, observed = rc1_supervised._progress(connection, client, account, selected, approval_id)
+            if completed != len(selected.plan.exits) or observed.cash != cash:
+                raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
         opened = closing_calendar(session).session_open(session).to_pydatetime()
         rc1_paper_inputs._check_clock(client, session, opened, resize="valuation" in proposal)
         power = rc1_fractional_power.read(client, Decimal(proposal["account"]["prior_equity"]), cash)
