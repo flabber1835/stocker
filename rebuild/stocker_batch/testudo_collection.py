@@ -1,5 +1,6 @@
 """Map a verified dated RC1 panel into the accepted research book's price and identity domains."""
 
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
 from hashlib import sha256
@@ -166,15 +167,38 @@ def _check_earlier(book, links, actions, previous):
     owners = [link for link in links.values() if link.security_id in held]
     names = {link.asset.ticker for link in owners}
     codes = {link.cusip for link in owners if link.cusip}
+    check_earlier(book.session, names, codes, actions, previous)
+
+
+def check_earlier(session, names, codes, actions, previous):
 
     def records(source):
         return {rc1_actions.fingerprint(kind, row) for kind, rows in source.groups.items() for row in rows
                 if str(actions.start) <= row["process_date"] <= str(actions.end)
-                and (row.get("ex_date") or row.get("effective_date") or row["process_date"]) <= str(book.session)
+                and (row.get("ex_date") or row.get("effective_date") or row["process_date"]) <= str(session)
                 and rc1_actions.overlaps(kind, row, names, codes)}
 
     if records(actions) != (records(previous) if previous else set()):
         raise PlanningRefused("TESTUDO_PRIOR_ACTION_CONFLICT", "Review earlier terms and the prior daily receipt")
+
+
+def check_announced(session, day, names, codes, actions, previous):
+    """Do not lose a previously observed event now due, even across a window boundary."""
+    def due(source):
+        return {rc1_actions.fingerprint(kind, row) for kind, rows in source.groups.items() for row in rows
+                if str(session) < (row.get("ex_date") or row.get("effective_date") or row["process_date"]) <= str(day)
+                and rc1_actions.overlaps(kind, row, names, codes)}
+
+    if previous and not due(previous) <= due(actions):
+        raise PlanningRefused("TESTUDO_ANNOUNCEMENT_CONFLICT", "Review changed or missing announced terms")
+
+
+@dataclass(frozen=True)
+class Retained:
+    panel: rc1_panel.Panel
+    tape: testudo_daily.Tape
+    actions: rc1_actions.Capture
+    earlier: rc1_actions.Capture | None
 
 
 def retained(db, root: Path, prior: testudo_daily.Snapshot, previous: rc1_panel.History,
@@ -200,6 +224,11 @@ def retained(db, root: Path, prior: testudo_daily.Snapshot, previous: rc1_panel.
             if digest != prior_receipt:
                 raise _invalid()
     _check_earlier(prior.portfolio.book, links, actions, old)
+    book = prior.portfolio.book
+    required = {lot.security_id for lot in (*book.holdings, *book.entries)}
+    scoped = [link for link in links.values() if link.security_id in required]
+    check_announced(book.session, day, {link.asset.ticker for link in scoped},
+                    {link.cusip for link in scoped if link.cusip}, actions, old)
     events = _events(prior, links, catalog, actions.groups)
     panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous)
-    return panel, capture(prior, panel, links, pinned=pinned, events=events)
+    return Retained(panel, capture(prior, panel, links, pinned=pinned, events=events), actions, old)
