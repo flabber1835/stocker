@@ -1,0 +1,121 @@
+"""Qualify a separately adopted reconstruction without minting a trading approval."""
+
+from datetime import date
+from decimal import Decimal, localcontext
+from hashlib import sha256
+import json
+from math import isclose, isfinite
+from uuid import UUID
+
+from . import rc1_panel, testudo, testudo_band, testudo_batch, testudo_collection as source, testudo_daily as daily
+from .json_fields import unique_keys
+from .v3_warmup import follow
+from .planning import closing_calendar
+from .postgres import canonical_json
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError("Testudo epoch evidence mismatch")
+
+
+def _same(left, right):
+    return isclose(float(left), float(right), rel_tol=1e-12)
+
+
+def _match(state, observation, history, links):
+    market, window = observation.market, observation.window
+    book = state.portfolio.book
+    day = book.session
+    axis = tuple(closing_calendar(day).sessions_window(day, -300).date)
+    _require(market.session == day and market.miss is None and history.catalog is None
+             and len(axis) == 300 and sorted(history.spy) == list(axis)
+             and all(isfinite(x) and x > 0 for x in history.spy.values())
+             and window.session == day and tuple(window.dates) == axis[-254:]
+             and all(_same(history.spy[d], level) for d, level in zip(window.dates, window.spy, strict=True))
+             and len({row.permanent_id or k for k, row in history.series.items()}) == len(history.series)
+             and links.keys() == history.series.keys() and not book.pending)
+    items = {}
+    for key, link in links.items():
+        row = history.series[key]
+        _require(key.int and key == link.asset.asset_id and row.asset == link.asset
+                 and row.valid_from <= day == row.valid_through and link.security_id not in items
+                 and len(row.bars) == 300 and all(not b or b.session == d for b, d in zip(row.bars, axis)))
+        items[link.security_id] = link
+
+    def mark(sid):
+        link = items[sid]
+        bar = history.series[link.asset.asset_id].bars[-1]
+        _require(bar and bar.session == day and bar.volume and bar.signal_close and link.previous_signal
+                 and _same(Decimal(str(bar.signal_close)) * link.signal_scale, link.previous_signal))
+        row = market.securities[sid]
+        _require(row.issuer_id == link.issuer_id and row.ticker == link.asset.ticker
+                 and bar.raw_close == row.raw_close and _same(window.prices[sid], link.previous_signal))
+        return link, bar
+
+    ranked = {k: v for k, v in market.securities.items() if v.signals}
+    _require(follow(None, ranked, window.prices).prices.keys() == state.signals.prices.keys())
+    for sid, value in state.signals.prices.items():
+        link, _ = mark(sid)
+        _require(_same(link.previous_signal, value) and _same(window.prices[sid], value))
+    with localcontext() as ctx:
+        ctx.prec = 64
+        nav = book.cash + sum(c.amount for c in book.claims)
+        for lot in (*book.holdings, *book.entries):
+            sid = lot.security_id
+            link, bar = mark(sid)
+            _require(lot.issuer_id == link.issuer_id)
+            if lot in book.holdings:
+                nav += lot.shares * bar.raw_close
+        _require(float(nav) == state.signals.navs[-1])
+        _require(testudo_band.propose(book, market.securities, nav, state.portfolio.elapsed) == state.portfolio.band)
+
+
+def qualify(baseline: bytes, comparison: bytes, checkpoint: bytes, tape: bytes,
+            history: rc1_panel.History, links: dict[UUID, source.Link], *,
+            adopted: str, compared: str, market_pin: str) -> bytes:
+    """Return a reproducible candidate record for an isolated shadow only."""
+    _require(sha256(baseline).hexdigest() == adopted and sha256(comparison).hexdigest() == compared
+             and sha256(tape).hexdigest() == market_pin)
+    for data in (checkpoint, tape):
+        json.loads(data, object_pairs_hook=unique_keys)
+    base = json.loads(baseline, object_pairs_hook=unique_keys)
+    review = json.loads(comparison, object_pairs_hook=unique_keys)
+    state = daily.Snapshot.model_validate_json(checkpoint)
+    book = state.portfolio.book
+    day, opening = book.session, state.decision.next_open
+    strategy, checks, result, past = (base[k] for k in ("strategy", "checks", "result", "history"))
+    _require(base["schema"] == "testudo-research-baseline/1" and base["scope"] == "offline research"
+             and all(base[k] is False for k in ("authorizes_trading", "certified_for_trading", "broker_state_imported"))
+             and past["provider_history_verified"] is False and past["classification"] == "reconstructed"
+             and past["originals_unchanged"] is True and past["scenario"] == "prior_wide")
+    _require(strategy["profile"] == state.portfolio.profile and strategy["origin"] == str(testudo.ORIGIN)
+             and strategy["initial_usd"] == str(testudo.CASH) and strategy["rebalance_drift"] == "0.075"
+             and strategy["controller"] == "original Sentinel" and strategy["shared_stops"] == "selective volatility-adjusted"
+             and book.initialized and state.portfolio.elapsed >= 126)
+    cal = closing_calendar(day)
+    last = date.fromisoformat(past["archive_eligibility_through"])
+    start = cal.next_session(last).date()
+    _require(testudo.ORIGIN <= last < day and str(start) == past["reconstruction_start"]
+             and checks["sessions"] == state.decision.checkpoint.closes
+             and checks["reconstructed_signals"] == len(cal.sessions_in_range(start, day))
+             and checks["target_differences_vs_adopted_scenario"] == 0)
+    digest = sha256(checkpoint).hexdigest()
+    _require(review["baseline"] == adopted and review["expected_sha256"] == digest
+             and review["trading"] is False and review["orders"] == 0
+             and review["history_sha256"] == testudo_batch.history_digest(history)
+             and review["links_sha256"] == source.link_digest(links)
+             and all(review[k] is True for k in ("equal_cash", "equal_positions", "equal_nav",
+                                                 "equal_decision", "same_leaders", "history_matches"))
+             and review["epoch"] == strategy["origin"] and review["session"] == result["close"] == str(day)
+             and review["next"] == str(opening) and result["stock_positions"] == review["held"] == len(book.holdings)
+             and Decimal(review["decision"]) == state.decision.target == Decimal(result["next_stock_target"]))
+    observation = daily.Tape.model_validate_json(tape)
+    _require(all(type(review[n]) is int and review[n] >= len(state.signals.prices)
+                 for n in ("original_ranking", "new_ranking"))
+             and review["original_ranking"] == len(observation.market.securities))
+    _match(state, observation, history, links)
+    return canonical_json(dict(schema="testudo-candidate/1", session=str(day), next_open=str(opening),
+                               reconstructed_since=str(start), baseline=adopted, comparison=compared,
+                               original_ranking=review["original_ranking"], retained_ranking=review["new_ranking"],
+                               market=market_pin, snapshot=digest, trading_authorized=False))
