@@ -74,11 +74,13 @@ def _manifest(folder, row):
     shadow_host.private(folder, files.DIRECTORY)
     path = folder / "manifest.json"
     require(path.lstat().st_size <= 4096 and files.fingerprint(path).sha256 == row.pin)
-    _check(ops.Manifest.model_validate_json(path.read_bytes()), row)
+    saved = ops.Manifest.model_validate_json(path.read_bytes())
+    _check(saved, row)
+    return saved
 
 
-def _receipts(captures):
-    return {k: v.sha256 for k, v in archive._index(captures).items() if k.startswith("daily/")}
+def _inventory(captures):
+    return {k: v.sha256 for k, v in archive._index(captures).items()}
 
 
 def _finish(work, rows, due, identity):
@@ -114,10 +116,14 @@ def backup(work: Path, *, due: date, close: date, identity: str, checkpoint: byt
             rows = _finish(work, rows, due, identity)
         _known(work, rows)
         require(not rows or rows[-1].due <= due and rows[-1].close <= close)
-        receipts = _receipts(captures)
-        captured = f"daily/{due}.json" in receipts
+        inventory = _inventory(captures)
+        if rows:
+            previous = ops._generation(work / "vault", rows[-1].due, rows[-1].pin)
+            retained = ops.evidence(previous, _manifest(previous, rows[-1]))
+            require(retained.items() <= inventory.items())
+        captured = f"daily/{due}.json" in inventory
         hashes = [sha256(b).hexdigest() for b in (checkpoint, history, links, boundary)]
-        inputs = sha256(canonical_json([hashes, receipts])).hexdigest()
+        inputs = sha256(canonical_json([hashes, inventory])).hexdigest()
         if rows and rows[-1].due == due:
             last = rows[-1]
             require(not last.captured or captured)
@@ -132,9 +138,10 @@ def backup(work: Path, *, due: date, close: date, identity: str, checkpoint: byt
             pin = archive.export(stage / "source", due=due, close=close, identity=identity, checkpoint=checkpoint,
                                  history=history, links=links, boundary=boundary, journal_dsn=journal_dsn,
                                  collector_dsn=collector_dsn, pg_dump=pg_dump, captures=captures)
-            require(_receipts(captures) == receipts)
+            require(_inventory(captures) == inventory)
             row = _Pin(identity=identity, due=str(due), close=str(close), pin=pin, inputs=inputs, captured=captured)
-            _manifest(stage / "source", row)
+            sealed = _manifest(stage / "source", row)
+            require(ops.evidence(stage / "source", sealed) == inventory)
             _write(stage / _PINS, [row])
             files.sync(stage)
             stage.rename(pending)

@@ -15,8 +15,9 @@ only the daily shadow schema with its table definitions. Refuse a simulator
 journal containing `cycles`. Export just the collector's
 two FIGI tables with their definitions. Each custom PostgreSQL dump uses a
 read-only transaction's exported snapshot and excludes permissions, comments
-and large objects. The caller must prevent independent writes across the
-two databases and the capture directory for the duration of the export.
+and large objects. The caller must exclude other shadow writers. The
+collector can add data independently. Reject a changed capture inventory
+during export and recheck it before sealing the handoff.
 
 Accept only private single-link provider batches and dated receipts, skipping
 runtime locks. Check the due receipt against the retained catalog and market
@@ -32,6 +33,14 @@ The action boundary carries its session and either the recorded action
 groups or a digest referring to the corresponding retained daily receipt.
 The producer validates the full history and links before export. The driver
 checks their serialized shape without constructing a second large history.
+
+Include a sealed `capture-index.json` mapping each receipt and provider
+batch filename to its SHA-256. Check that every previously retained entry
+still appears with the same content before staging a replacement and before
+rotating older generations. Every new native observation extends that index.
+Missing or revised observations need review. Never discard an earlier
+generation to make a failing replacement fit. The host also pins the
+independently verified Windows backing drive for storage checks on WSL.
 
 Publish only a complete, private export in an unused destination. Pass its
 manifest hash to the [local backup and health checks](rebuild-testudo-operations.md).

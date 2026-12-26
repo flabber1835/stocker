@@ -140,7 +140,9 @@ def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: b
     _inputs(close, history, links, boundary, index)
     captured = f"daily/{due}.json" in index
     size = sum(v.size for v in index.values()) * 2 + sum(map(len, (history, links, boundary, checkpoint)))
-    rc1_capacity.check(folder.parent, size, 12)
+    inventory = canonical_json({k: v.sha256 for k, v in index.items()})
+    size += len(inventory)
+    rc1_capacity.check(folder.parent, size, 13)
     with TemporaryDirectory(dir=folder.parent) as scratch:
         stage = Path(scratch) / "sealed"
         stage.mkdir(mode=0o700)
@@ -152,8 +154,8 @@ def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: b
                 rc1_daily.verified_receipt(db, captures, due, now=datetime.now(timezone.utc))
             _dump(pg_dump, db, collector, stage / "collector.dump", "--table=stocker_rebuild.figi_inventory",
                   "--table=stocker_rebuild.figi_answers")
-        rc1_capacity.check(stage, size, 10)
-        for name, payload in (("checkpoint.json", checkpoint), ("history.json.gz", history),
+        rc1_capacity.check(stage, size, 11)
+        for name, payload in ((ops.INDEX, inventory), ("checkpoint.json", checkpoint), ("history.json.gz", history),
                               ("links.json", links), ("boundary.json.gz", boundary)):
             require(payload.startswith(b"{") and payload.rstrip().endswith(b"}"))
             with _file(stage / name) as output:

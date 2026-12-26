@@ -24,7 +24,8 @@ from stocker_batch.json_fields import unique_keys
 from stocker_batch.planning import Contract, Session, closing_calendar, session_input
 
 _REQUIRED = {"research.dump", "history.json.gz", "links.json", "checkpoint.json"}
-_MARKET = {"collector.dump", "receipts.json.gz", "market.json.gz"}
+INDEX = "capture-index.json"
+_MARKET = {"collector.dump", "receipts.json.gz", "market.json.gz", INDEX}
 _ALLOWED = _REQUIRED | _MARKET | {"account.json", "boundary.json.gz"}
 _GENERATION = re.compile(rf"testudo-({files.DAY})-([0-9a-f]{{64}})")
 _INVALID = "TESTUDO_BACKUP_INVALID"
@@ -86,7 +87,23 @@ def _generation(vault, due, pin):
     return vault / name
 
 
-def _old(vault, current, newest):
+def evidence(folder, manifest):
+    if INDEX not in manifest.files:
+        require(not _MARKET.intersection(manifest.files))
+        return {}
+    path = folder / INDEX
+    require(files.fingerprint(path).sha256 == manifest.files[INDEX])
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest() == manifest.files[INDEX])
+    result = json.loads(raw, object_pairs_hook=unique_keys)
+    require(isinstance(result, dict))
+    for name, digest in result.items():
+        require(files.BATCH.fullmatch(name) or re.fullmatch(rf"daily/{files.DAY}\.json", name))
+        require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest))
+    return result
+
+
+def _old(vault, current, newest, captured):
     generations = {}
     prior_days = set()
     for path in vault.iterdir():
@@ -99,6 +116,7 @@ def _old(vault, current, newest):
         require(str(prior.due) == match[1] and prior.identity == current.identity)
         require(prior.due <= current.due and prior.close <= current.close)
         require(prior.files.keys() <= current.files.keys())
+        require(evidence(path, prior).items() <= captured.items())
         if prior.due == current.due:
             require(not prior.captured or current.captured)
             require(prior.close < current.close or (not prior.captured and current.captured))
@@ -119,7 +137,7 @@ def backup(source: Path, vault: Path, *, pin: str) -> str:
         reuse = os.path.lexists(newest)
         size = sum(item.size for item in index.values())
         rc1_capacity.check(vault, 0 if reuse else 2 * size, 2 * len(index) + 3)
-        expired = _old(vault, current, newest)
+        expired = _old(vault, current, newest, evidence(source, current))
         if not reuse:
             with TemporaryDirectory(dir=vault) as scratch:
                 stage = Path(scratch) / "stage"
