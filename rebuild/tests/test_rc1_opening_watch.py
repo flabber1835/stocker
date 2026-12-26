@@ -32,6 +32,12 @@ def test_verified_opening_needs_current_undisputed_evidence(journal, monkeypatch
     assert missing() == OPEN
     journal.execute(f"UPDATE {disputes.DISPUTES} SET decision='confirm-original', evidence='reviewed'")
     assert missing() is None
+    with journal.transaction(force_rollback=True):
+        journal.execute(f"UPDATE {paper_coordination.APPROVALS} SET nonce=%s", (UUID(int=55),))
+        with pytest.raises(opening_watch.rc1_approval.PaperReadBlocked):
+            missing()
+    disputes.record(journal, OPEN - timedelta(days=1), plan, "older", {})
+    assert missing() == OPEN
 
 
 def test_startup_rechecks_every_authorized_session_even_after_expiry():
@@ -82,17 +88,31 @@ def test_latest_verified_ordinary_opening_clears_restart_notice(monkeypatch):
     mode = Mock()
     mode.fetchone.return_value = (False,)
     now = datetime(2026, 12, 10, 15, tzinfo=timezone.utc)
-    prior = (OPEN, "sales", now - timedelta(days=1))
-    db.execute.side_effect = [mode, [prior], mode, [prior, (following, "ordinary", now)]]
-    monkeypatch.setattr(opening_watch.disputes, "held", lambda *_: False)
-    def load(db, owner, day, key):
-        account = SimpleNamespace(session=day, assets={"BIL": policy.bill}, reduce_only=key == "sales")
+    prior = (OPEN, now - timedelta(days=1), "sales", "first", UUID(int=4), "first", {}, {})
+    next_row = (following, now, "ordinary", "second", UUID(int=5), "second", {}, {})
+    db.execute.side_effect = [mode, [prior], [], [], [], mode, [prior, next_row], [], [], []]
+
+    def load(approval, owner, day, row):
+        account = SimpleNamespace(session=day, assets={"BIL": policy.bill}, reduce_only=approval.approval_id == "sales")
         return SimpleNamespace(saved={"proposal": {"account": account}})
 
-    monkeypatch.setattr(opening_watch.rc1_approval, "load", load)
+    monkeypatch.setattr(opening_watch.rc1_approval, "recheck", load)
     monkeypatch.setattr(opening_watch.rc1_targets.Account, "model_validate", staticmethod(lambda a: a))
     verify = Mock()
     monkeypatch.setattr(opening_watch.rc1_paper_state, "_opening", verify)
     assert opening_watch.missing(db, policy, [OPEN], now) == opening_watch.RestartRequired(OPEN)
     assert opening_watch.missing(db, policy, [OPEN, following], now) is None
     assert [c.args[3] for c in verify.call_args_list] == ["sales", "sales", "ordinary"]
+    assert db.execute.call_count == 10
+
+    # No per-day dispute, nonce or receipt queries. Posted-funding proofs are checked separately.
+    now = datetime(2027, 5, 1, tzinfo=timezone.utc)
+    days = list(opening_watch.closing_calendar(OPEN).sessions_window(OPEN, 65).date)
+    calls = [mode]
+    for start in range(0, len(days), 32):
+        calls.extend([[(d, now, str(d), str(d), UUID(int=5), str(d), {}, {}) for d in days[start:start+32]],
+                      [], [], []])
+    db.reset_mock()
+    db.execute.side_effect = calls
+    assert opening_watch.missing(db, policy, days, now) is None
+    assert db.execute.call_count == 13

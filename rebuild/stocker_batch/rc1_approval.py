@@ -336,12 +336,18 @@ def load(db, account_id, day: date, approval_id: str):
     """, (day, account_id)).fetchone()
     if not row:
         raise error
+    return recheck(coord.find_approval(db, approval_id), account_id, day, row)
+
+
+def recheck(approval, account_id, day, row):
+    """Apply identical plan and approval checks to single or batched reads."""
+    error = PaperReadBlocked("RC1_APPROVAL_MISMATCH")
     key, proposal, saved = row
     try:
         preview = rc1_preview._compile(proposal, bind_account=False).saved
         selected = rc1_preview.supervised(preview, date.fromisoformat(saved["reviewed_close"]))
         if (key != selected.saved["request_id"] or saved != selected.saved
-                or rc1_preview.verified_legs(db, account_id, day, selected, approval_id) is None):
+                or rc1_preview.approved_legs(approval, account_id, day, selected) is None):
             raise error
     except (ValueError, KeyError, TypeError, AttributeError):
         raise error from None
