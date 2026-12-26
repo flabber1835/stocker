@@ -31,11 +31,16 @@ _PENDING = "testudo-pending"
 
 
 def _read(path, identity):
-    require(path.lstat().st_size <= 4096)
+    require(path.lstat().st_size <= 32 * 1024**2)
     files.fingerprint(path)
     rows = TypeAdapter(list[_Pin]).validate_python(json.loads(path.read_bytes(), object_pairs_hook=unique_keys))
-    require(1 <= len(rows) <= 7 and all(r.identity == identity and r.close <= r.due for r in rows)
-            and [r.due for r in rows] == sorted({r.due for r in rows}))
+    require(rows and all(r.identity == identity and r.close <= r.due for r in rows)
+            and len({r.pin for r in rows}) == len(rows))
+    for prior, row in zip(rows, rows[1:]):
+        require(prior.due <= row.due and prior.close <= row.close)
+        if prior.due == row.due:
+            require((not prior.captured or row.captured) and
+                    (prior.close < row.close or (not prior.captured and row.captured)))
     return rows
 
 
@@ -91,8 +96,8 @@ def _finish(work, rows, due, identity):
     require(row.due <= due and (not rows or rows[-1].due <= row.due))
     saved, _ = ops._read(pending / "source", row.pin)
     _check(saved, row)
-    keep = [r for r in rows if r.due < row.due][-6:] + [row]
-    _known(work, rows, rows + [row], keep)
+    keep = rows if rows and rows[-1] == row else [*rows, row]
+    _known(work, rows, keep)
     ops.backup(pending / "source", work / "vault", pin=row.pin)
     _known(work, keep)
     with TemporaryDirectory(dir=work) as scratch:
@@ -137,7 +142,8 @@ def backup(work: Path, *, due: date, close: date, identity: str, checkpoint: byt
             stage.mkdir(mode=0o700)
             pin = archive.export(stage / "source", due=due, close=close, identity=identity, checkpoint=checkpoint,
                                  history=history, links=links, boundary=boundary, journal_dsn=journal_dsn,
-                                 collector_dsn=collector_dsn, pg_dump=pg_dump, captures=captures, work=work)
+                                 collector_dsn=collector_dsn, pg_dump=pg_dump, captures=captures, work=work,
+                                 previous=(previous, rows[-1].pin) if rows else None)
             require(_inventory(captures) == inventory)
             row = _Pin(identity=identity, due=str(due), close=str(close), pin=pin, inputs=inputs, captured=captured)
             sealed = _manifest(stage / "source", row)
