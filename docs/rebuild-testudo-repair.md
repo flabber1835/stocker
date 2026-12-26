@@ -28,6 +28,8 @@ through a retrospective receipt requires the owner's digest of the new
 report including the recovered receipt. The two approvals cannot substitute
 for one another. A native receipt still uses normal sequential replay.
 
+If the observation schema is installed, first import the reviewed receipt
+using [the database enrollment step](testudo-observation-replay.md).
 Pass the approved recovery digest to a single manual rolling advance
 through `recovery_sha256`. It cannot substitute for an identity review.
 The scheduled worker never supplies that value. It reports

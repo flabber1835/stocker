@@ -14,7 +14,8 @@ from pydantic import TypeAdapter
 from . import ranking, rc1_actions, rc1_collect, rc1_daily, rc1_panel
 from . import testudo_batch as batch, testudo_collection as source, testudo_daily as daily
 from . import testudo_registry as registry
-from . import testudo_repair
+from . import testudo_ingest, testudo_repair
+from .planning import PlanningRefused
 from .alpaca_data import action_window
 from .json_fields import unique_keys
 from .postgres import canonical_json
@@ -168,7 +169,21 @@ def identity_warnings(saved):
     return tuple(alerts)
 
 
-def _prior(saved, root):
+def _receipt(root, day, observation):
+    if observation is None:
+        return sha256(rc1_daily._receipt_bytes(root, day)).digest()
+    _check(observation.receipt.session == day)
+    path = rc1_daily.receipt_path(root, day)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        _check(not path.is_symlink() and rc1_daily._receipt_bytes(root, day) == observation.receipt_bytes)
+    return bytes.fromhex(observation.receipt_sha256)
+
+
+def _prior(saved, root, observation=None):
     session = saved.tip.state.signals.session
     info = json.loads(saved.boundary, object_hook=rc1_actions._decode)
     _check(info["session"] == str(session))
@@ -176,29 +191,48 @@ def _prior(saved, root):
         boundary = rc1_actions.Capture(*action_window(session, session), info["groups"])
         return dict(boundary=boundary, boundary_sha256=source.boundary_digest(session, boundary))
     proof = bytes.fromhex(info["receipt"])
-    _check(sha256(rc1_daily._receipt_bytes(root, session)).digest() == proof)
-    return dict(prior_receipt=proof)
+    _check(_receipt(root, session, observation) == proof)
+    return dict(prior_receipt=proof, prior_observation=observation)
+
+
+def _selection(collector, captures, saved, day, observation, approval):
+    proof = _receipt(captures, day, observation)
+    if observation is None:
+        _check(collector is not None)
+        testudo_repair.require_approval(collector, captures, close=saved.tip.state.signals.session,
+                                       predecessor=saved.tip.key, day=day, receipt=proof,
+                                       approval_sha256=approval)
+        with collector.transaction():
+            return proof, rc1_collect.inventory(collector, day)[1]
+    if observation.receipt.version == "rc1-daily-recovered-1":
+        if not approval or observation.approval_sha256 != approval or observation.predecessor != saved.tip.key:
+            raise PlanningRefused("TESTUDO_OWNER_REVIEW_REQUIRED", "Check the reviewed recovery predecessor")
+    elif approval is not None:
+        raise ValueError("unexpected Testudo review for a native receipt")
+    return proof, observation.eligible
 
 
 def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: date,
             review: bytes | None = None, review_sha256: str | None = None,
             recovery_sha256: str | None = None) -> date:
     """Advance at most one session. Caller may retry until current, never jump over a gap."""
-    _check(collector is not db and collector.read_only is True and collector.autocommit)
+    _check(collector is None or (collector is not db and collector.read_only is True and collector.autocommit))
     with daily.writer(db, origin=origin) as (tip, append_verified):
         saved = _read_tip(db, tip, origin, candidate)
         prior = saved.tip.state
         day = prior.decision.next_open
-        evidence = _prior(saved, captures)
+        earlier = None if tip.key == origin else testudo_ingest.lookup(db, prior.signals.session)
+        evidence = _prior(saved, captures, earlier)
         if prior.signals.session == due:
             return due
         _check(day <= due)
-        proof = sha256(rc1_daily._receipt_bytes(captures, day)).digest()
-        testudo_repair.require_approval(collector, captures, close=prior.signals.session,
-                                       predecessor=saved.tip.key, day=day, receipt=proof,
-                                       approval_sha256=recovery_sha256)
-        with collector.transaction():
-            _, eligible = rc1_collect.inventory(collector, day)
+        observation = testudo_ingest.lookup(db, day)
+        if observation is None and testudo_ingest._installed(db):
+            raw = rc1_daily._receipt_bytes(captures, day)
+            if rc1_daily.Receipt.model_validate_json(raw).version == "rc1-daily-recovered-1":
+                raise PlanningRefused("TESTUDO_OWNER_REVIEW_REQUIRED", "Enroll the reviewed recovery first")
+            raise PlanningRefused("TESTUDO_EVIDENCE_CONFLICT", "Import the complete observation before advancing")
+        proof, eligible = _selection(collector, captures, saved, day, observation, recovery_sha256)
         previous = _LINKS.validate_json(saved.links)
         links = _current(previous, eligible)
         if review is not None or review_sha256 is not None:
@@ -206,7 +240,7 @@ def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: 
             links = registry.supplement(links, previous, saved.tip.key, day, review, review_sha256)
         history = batch._HISTORY.validate_json(saved.history)
         data = source.retained(collector, captures, prior, history, links, pinned=source.link_digest(links),
-                               receipt=proof, rolling=True, **evidence)
+                               receipt=proof, rolling=True, observation=observation, **evidence)
         updated = _update(data, links, previous)
         tip = append_verified(data.tape.model_dump_json().encode(), predecessor=saved.tip.key)
         _check(tip.state.signals.session == day)
