@@ -20,7 +20,8 @@ def host(vault, monkeypatch):
     def seal(folder, *, due, close, identity, **kwargs):
         calls.append(due)
         source, pin = export(folder.parent / "fake", due, close=close, identity=identity,
-                             captured=f"daily/{due}.json" in receipts, extras=service.ops._MARKET)
+                             captured=f"daily/{due}.json" in receipts, extras=service.ops._MARKET,
+                             inventory={k: v.sha256 for k, v in receipts.items()})
         source.rename(folder)
         return pin
 
@@ -41,6 +42,25 @@ def host(vault, monkeypatch):
         receipts[f"daily/{day}.json"] = SimpleNamespace(sha256="d" * 64)
 
     return work, backup, health, capture, calls
+
+
+def test_lost_history_cannot_displace_the_last_recovery_copy(host, monkeypatch):
+    work, backup, health, capture, calls = host
+    seed, second, third = DAYS[:3]
+    capture(seed)
+    backup(seed)
+    capture(second)
+    backup(second)
+    capture(third)
+    observed = service.archive._index(None)
+    for previous in (None, SimpleNamespace(sha256="0"*64)):
+        observed.pop(f"daily/{seed}.json", None)
+        if previous:
+            observed[f"daily/{seed}.json"] = previous
+        with pytest.raises(ValueError):
+            backup(third)
+        assert not (work / service._PENDING).exists() and not health(second)
+    assert calls == [seed, second]
 
 
 def test_seed_only_exception_and_same_day_progress(host):

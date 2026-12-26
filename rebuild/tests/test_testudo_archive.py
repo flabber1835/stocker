@@ -61,6 +61,7 @@ def test_missed_capture_keeps_earlier_batches_private(offline):
     saved, _ = archive.ops._read(folder, pin)
     assert not saved.captured and not unpack(folder / "receipts.json.gz")
     assert unpack(folder / "market.json.gz") == {batch.name: batch.read_bytes()}
+    assert archive.ops.evidence(folder, saved) == {batch.name: archive.files.fingerprint(batch).sha256}
     assert gzip.decompress((folder / "history.json.gz").read_bytes()) == offline["history"]
     with pytest.raises(ValueError):
         archive.export(**offline)

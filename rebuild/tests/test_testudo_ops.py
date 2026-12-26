@@ -29,14 +29,27 @@ def put(path, data):
     return sha256(data).hexdigest()
 
 
-def export(vault, day, *, captured=True, close=None, identity="a" * 64, extras=()):
+def export(vault, day, *, captured=True, close=None, identity="a" * 64, extras=(), inventory=None):
     source = vault.parent / str(day)
     source.mkdir(mode=0o700, exist_ok=True)
     names = ops._REQUIRED | (ops._MARKET if captured else set()) | set(extras)
     index = {n: put(source / n, (n + str(day)).encode()) for n in sorted(names)}
+    if ops.INDEX in names:
+        index[ops.INDEX] = put(source / ops.INDEX, json.dumps(inventory or {}).encode())
     doc = dict(format="testudo-backup/1", due=str(day), close=str(close or day),
                captured=captured, identity=identity, files=index)
     return source, put(source / "manifest.json", json.dumps(doc).encode())
+
+
+def test_prior_batch_must_survive_every_rotation(vault):
+    name = "b"*64 + ".gz"
+    first, pin = export(vault, DAYS[0], inventory={name: "a"*64})
+    ops.backup(first, vault, pin=pin)
+    for bad in ({}, {name: "b"*64}):
+        src, digest = export(vault, DAYS[1], inventory=bad)
+        with pytest.raises(ValueError):
+            ops.backup(src, vault, pin=digest)
+    assert ops.verify(vault, due=DAYS[0], pin=pin).captured
 
 
 def test_daily_reuse_rotation_and_independent_restore(vault):

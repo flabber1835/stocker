@@ -21,7 +21,10 @@ of the exact bytes of `manifest.json`. The manifest fields are
   date. Never claim that an inferred historical observation is a receipt.
 * `files` mapping each allowed basename to its SHA-256. Require `research.dump`,
   `history.json.gz`, `links.json` and `checkpoint.json`. A captured session
-  also requires `collector.dump`, `receipts.json.gz` and `market.json.gz`.
+  also requires `collector.dump`, `receipts.json.gz`, `market.json.gz` and
+  `capture-index.json`. The index pins every archived receipt and batch across
+  rotations. Start with a new vault and keep unindexed experimental exports
+  separate.
   After a missed capture, retain the last available collector files, set
   `captured` to false and record the last committed close. A new generation
   must include every filename retained in earlier generations. The other
