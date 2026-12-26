@@ -34,3 +34,37 @@ returns a replacement pin. It never updates or deletes older evidence. Keep
 each new pin outside the database and verify periodically. The caller owns
 calendar completeness and provenance, including marking missing or estimated
 sessions. No automatic job or broker access is part of this import.
+
+## Adopted 2016 input set
+
+Import only the reviewed `prior_wide` baseline, its receipt-linked files,
+the inert research instrumentation and its indexed evidence. The approved
+archive manifest supplies the named ZIP members. Include raw observations
+from 2005 through 2026, metadata, action terms, adjusted arrays, ranking
+windows and benchmark inputs. Preserve both the original and revised datasets.
+The approved inventory contains 377 named objects totalling 5,509,401,823
+bytes. Budget at least 7 GB of free space on the physical host.
+
+The reference series has 2,761 dates from 2016-01-04 through 2026-12-24.
+Eligibility comes from the archive through 2026-07-31. The following 102
+sessions are a reconstruction. Never describe these as provider-verified.
+The fixed initial database digest was derived separately from the approved
+archive index, research evidence, baseline receipt and ordered session rows.
+A changed outcome or incomplete source set cannot publish under this profile.
+
+From `rebuild/`, choose a new file in a private directory outside the
+checkout and installed release. Use the source archive and research directory
+only during import. Then verify on a host with no original inputs.
+
+```text
+python3 -IB tools/testudo_history.py build DATABASE ARCHIVE RESEARCH
+python3 -IB tools/testudo_history.py verify DATABASE SAVED_SHA256
+```
+
+`History(database, saved_sha256)` is a context manager. Read named inputs
+using `history.read("scratch/...")`, `history.read("evidence-2016-v2/...")`
+or `history.read("baselines/...")`. The reader materializes one requested
+object in memory. Use `history.session("2016-01-04")` to inspect the
+indexed result with the original cash string, lots, model value and available
+diagnostics. The approved strategy revision and its dependencies remain
+separately installed software.

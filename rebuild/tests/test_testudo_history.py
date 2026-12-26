@@ -1,9 +1,11 @@
 """Portable offline history using invented bytes, never the private archive."""
 
 from contextlib import closing
+import gzip
 from hashlib import sha256
 from io import BytesIO
 import sqlite3
+from zipfile import ZipFile
 
 import pytest
 
@@ -106,3 +108,98 @@ def test_anchor_rejects_altered_catalog_and_outcomes(saved, change):
         history.verify(path, root)
     with pytest.raises(ValueError, match="pin mismatch"):
         history.verify(path, None)
+
+
+def _tiny(monkeypatch, destination):
+    root = destination.parent
+    archive = root / "source.zip"
+    base = root / history._BASE
+    base.mkdir(parents=True)
+
+    def put(path, value):
+        data = history._json(value).encode()
+        if path.name.endswith(".gz"):
+            data = gzip.compress(data, mtime=0)
+        path.write_bytes(data)
+        return sha256(data).hexdigest()
+
+    with ZipFile(archive, "w") as z:
+        z.writestr("scratch/head", b"head")
+        z.writestr("scratch/unrelated", b"skip")
+    members = [["scratch/head", 4, sha256(b"head").hexdigest()]]
+    index = put(root / "manifest.json.gz", {"parts": [{"file": archive.name, "members": members}]})
+    dates = [DAY, FOLLOWING]
+    series = dict(session_rows=[[d, 1.5] for d in dates], book_cash=[[d, "0.01"] for d in dates],
+                  lots=[[], []], usd=[1.5, 1.6], activity={}, measurements={})
+    source = put(base / "series.json", series)
+    receipt = dict(files_sha256={"series.json": source}, sources_sha256={},
+                   history=dict(archive_eligibility_through=DAY, archive_manifest_sha256=index))
+    monkeypatch.setattr(history, "_RECEIPT", put(base / "receipt.json", receipt))
+    monkeypatch.setattr(history, "_inputs", lambda: {"scratch/head"})
+    monkeypatch.setattr(history, "_research", lambda folder, r: {history._BASE + "/series.json": source})
+    # Derive the tiny expected pin independently of the importer.
+    contents = {"manifest.json.gz": (root / "manifest.json.gz").read_bytes(),
+                history._BASE + "/series.json": (base / "series.json").read_bytes(),
+                "scratch/head": b"head"}
+    objects = sorted((sha256(v).hexdigest(), len(v)) for v in contents.values())
+    assets = sorted((name, sha256(v).hexdigest()) for name, v in contents.items())
+    sessions = [(day, kind, history._json(dict(session_row=[day, 1.5], book_cash="0.01",
+                 lots=[], usd=usd, activity=None, measurements=None))) for day, kind, usd in (
+                     (DAY, "archive_eligibility", 1.5), (FOLLOWING, "reconstructed", 1.6))]
+    lines = ["testudo-offline-history/1", "SELECT sha,size FROM objects ORDER BY sha",
+             *map(history._json, objects), "SELECT name,sha FROM assets ORDER BY name",
+             *map(history._json, assets), "SELECT day,provenance,outcome FROM sessions ORDER BY day",
+             *map(history._json, sessions), ""]
+    return root, sha256("\n".join(lines).encode()).hexdigest()
+
+
+def test_build_only_allowed_members_and_check_independent_series_pin(destination, monkeypatch):
+    root, expected = _tiny(monkeypatch, destination)
+    with pytest.raises(ValueError, match="Wrong input inventory"):
+        history.build(destination, root, root)
+    assert not destination.exists()
+    monkeypatch.setattr(history, "ADOPTED", expected)
+    pin = history.build(destination, root, root)
+    history.verify(destination, pin)
+    with history.History(destination, pin) as reader:
+        assert reader.read("scratch/head") == b"head"
+        assert reader.session(DAY)["provenance"] == "archive_eligibility"
+        assert reader.session(FOLLOWING)["provenance"] == "reconstructed"
+        assert reader.session(FOLLOWING)["outcome"]["book_cash"] == "0.01"
+        with pytest.raises(KeyError):
+            reader.read("scratch/unrelated")
+
+
+def test_build_corrupt_sources_and_missing_inputs(destination, monkeypatch):
+    root, expected = _tiny(monkeypatch, destination)
+    monkeypatch.setattr(history, "_inputs", lambda: {"scratch/missing"})
+    with pytest.raises(ValueError, match="missing required"):
+        history.build(destination, root, root)
+    (root / "manifest.json.gz").write_bytes(b"other")
+    with pytest.raises(ValueError, match="Invalid descriptor"):
+        history.build(destination, root, root)
+    assert not destination.exists()
+
+
+def test_offline_input_and_reference_coverage(monkeypatch):
+    inputs = history._inputs()
+    assert len(inputs) == 129
+    assert sum("/observations-" in name for name in inputs) == 22
+    assert "scratch/stocker-v3-formation-20261214/private/window2006.npz" in inputs
+    receipt = "evidence-2016-v2/reconstruction-corrected/receipt.json"
+
+    def metadata(root, name, digest):
+        if name.endswith("as-of.json"):
+            return [[None, None, "directory", None, None, None, "exchange"]]
+        if name.endswith("receipts.json"):
+            return [["stamp", None, None, "issuer"]]
+        if name == receipt:
+            return {"files": {"lots.csv": "seed"}}
+        return {"chunk.gz": "chunk"}
+
+    monkeypatch.setattr(history, "_metadata", metadata)
+    refs = history._research(None, {"sources_sha256": {receipt: "input"}, "files_sha256": {}})
+    assert refs["evidence-2016-v2/evidence-nasdaq/directory.txt.gz"] == "exchange"
+    assert refs["evidence-2016-v2/wayback/stamp.json"] == "issuer"
+    assert refs["evidence-2016-v2/reconstruction-corrected/lots.csv"] == "seed"
+    assert refs["evidence-2016-v2/retrospective/chunk.gz"] == "chunk"
