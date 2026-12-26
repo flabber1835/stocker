@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal as D
+from types import SimpleNamespace
 from uuid import UUID
 
 import psycopg
@@ -102,6 +103,32 @@ def test_wrong_issuer_basis_identity_scope_or_prior_prices_fail(history):
     panel.catalog.entries[key] = replace(current, asset=current.asset.model_copy(update={"ticker": "OTHER"}))
     with pytest.raises(PlanningRefused, match="Verify the dated listing"):
         run(prior, links)
+
+
+def test_validated_daily_and_previous_observations_need_no_provider_files(history):
+    prior, expected, previous, panel, links = history
+    day, earlier = panel.catalog.session, prior.signals.session
+    action = rc1_actions.Capture(*action_window(day, day), {})
+    old = rc1_actions.Capture(*action_window(earlier, earlier), {})
+    today = SimpleNamespace(receipt=SimpleNamespace(session=day), receipt_sha256="ab"*32,
+                            actions=action, catalog=panel.catalog, prices=panel.prices)
+    before = SimpleNamespace(receipt=SimpleNamespace(session=earlier), receipt_sha256="cd"*32, actions=old)
+    params = dict(pinned=source.link_digest(links), receipt=bytes.fromhex(today.receipt_sha256),
+                  prior_receipt=bytes.fromhex(before.receipt_sha256), observation=today, prior_observation=before)
+
+    def run(**changes):
+        return source.retained(None, None, prior, previous, links, **(params | changes))
+
+    result = run()
+    assert result.earlier is old and result.actions is action
+    assert testudo_daily.advance(prior, result.tape) == expected
+    for change in (dict(receipt=bytes(32)), dict(prior_receipt=bytes(32)), dict(prior_receipt=None),
+                   dict(prior_observation=None), dict(observation=None)):
+        with pytest.raises(PlanningRefused):
+            run(**change)
+    before.receipt.session = day
+    with pytest.raises(PlanningRefused):
+        run()
 
 
 def test_verified_ordinary_dividend_only(history):

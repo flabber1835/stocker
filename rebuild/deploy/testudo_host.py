@@ -169,9 +169,17 @@ def run(action, clock):
                         following = calendar.next_session(close).date()
                         if _receipt(captures, following) is None:
                             alerts.add("TESTUDO_CAPTURE_MISSING")
+                            if following < clock.astimezone(MARKET_ZONE).date():
+                                alerts.add("TESTUDO_OWNER_REVIEW_REQUIRED")
                             break
                         require(_disabled(state) == cfg)
-                        require(roll.advance(db, source, captures, due=following, **identity) == following)
+                        try:
+                            require(roll.advance(db, source, captures, due=following, **identity) == following)
+                        except PlanningRefused as error:
+                            if error.reason != "TESTUDO_OWNER_REVIEW_REQUIRED":
+                                raise
+                            alerts.add(error.reason)
+                            break
                         close = following
                 saved = roll.read(db, **identity)
                 require(saved.tip.state.signals.session == close)
@@ -191,6 +199,9 @@ def run(action, clock):
             checks = service.health(work, due=due, identity=identity["origin"], seed=seed)
             require(set(checks) <= _ALERTS)
             alerts.update(checks)
+            warnings = roll.identity_warnings(saved)
+            require(set(warnings) <= {"TESTUDO_DIVIDEND_IDENTITY_MISSING", "TESTUDO_ISSUER_UNRESOLVED"})
+            alerts.update(warnings)
         if _receipt(captures, due) != before:
             alerts.add("TESTUDO_CAPTURE_CHANGED")
         return dict(status="alert" if alerts else "seed-only" if due == seed else "ok",
@@ -207,7 +218,7 @@ def main():
         result = run(action, now)
     except PlanningRefused as error:
         safe = {"TESTUDO_IDENTITY_CONFLICT", "TESTUDO_ANNOUNCEMENT_CONFLICT", "TESTUDO_PRIOR_ACTION_CONFLICT",
-                "TESTUDO_COLLECTION_CONFLICT", "RC1_COLLECTION_INVENTORY_REQUIRED"}
+                "TESTUDO_COLLECTION_CONFLICT", "RC1_COLLECTION_INVENTORY_REQUIRED", "TESTUDO_OWNER_REVIEW_REQUIRED"}
         result = dict(status="alert", alerts=[error.reason if error.reason in safe else "TESTUDO_INPUT_INVALID"])
     except BlockingIOError:
         result = dict(status="alert", alerts=["TESTUDO_WRITER_BUSY"])
