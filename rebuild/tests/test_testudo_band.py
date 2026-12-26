@@ -28,6 +28,9 @@ def test_first_permitted_close_and_strict_one_way_threshold():
     assert propose(prior, marks(8, 2), D(100), 125) is None
     for excess in ("0", ".000000009"):
         assert propose(prior, marks(D("5.75") + D(excess), D("4.25") - D(excess)), D(100), 126) is None
+    # Same binary subtraction as the study, just above the tolerated boundary.
+    assert 0.575000001 - 0.5 > 0.075 + 1e-9
+    assert propose(prior, marks("5.750000010", "4.249999990"), D(100), 126)
     plan = propose(prior, marks("5.750000011", "4.249999989"), D(100), 126)
     assert plan.order == ("A", "B") and plan.weights == (0.5750000011, 0.4249999989)
     claim = Claim(kind="deal", security_id="Z", amount=100, remaining=1)

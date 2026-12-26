@@ -34,6 +34,9 @@ entry, preference, unresolved right or queued exit. Let each weight be the
 raw closing value of a holding divided by total book NAV including claims
 and cash. Sum all excesses above the mean of these weights. Strictly above
 0.075 (with the study's 1e-9 tolerance), plan a full return to the mean.
+Use the study's binary64 arithmetic for weights, their sum in slot order,
+the mean and this strict comparison. At the tolerance boundary the binary
+excess can be slightly above the corresponding decimal number.
 This is a portfolio threshold, not a maximum weight per stock.
 
 At the next opening only, after ownership events and ordinary fills, cancel
