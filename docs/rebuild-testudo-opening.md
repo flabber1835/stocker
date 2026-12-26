@@ -21,9 +21,14 @@ dollars, floor units to nine places and retain dust. Reconcile raw opening
 value before and after fills including costs. No later close prices enter
 the fill calculation.
 
-At steady positive exposure, use the queued Testudo band directly on
-the account quantities. Respect its trim fractions and spend only its own
-sale proceeds. Reject a simultaneous band and resize or outstanding budget
+At steady positive exposure, use the queued Testudo band on account quantities.
+Both the account simulator and the execution preview use the same trim
+fractions and pro rata cent budgets. Fund only from net sale proceeds,
+respect per-buy headroom and leave residual amounts in cash. The independent
+shadow still follows its research assumptions. Before committing the cycle,
+rebuild the admitted changes and deferred budgets from the prior book, prior
+account and opening quotes. Require the exact quantities and obligations.
+Reject a simultaneous band and resize or outstanding budget
 until separately qualified. At zero exposure only the shadow rebalances.
 
 Accrue confirmed ordinary cash dividends separately on pre-opening shares.
