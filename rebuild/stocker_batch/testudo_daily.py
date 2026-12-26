@@ -1,6 +1,7 @@
 """Daily continuation of an accepted, isolated research snapshot. Never an execution plan."""
 
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -111,21 +112,32 @@ def initialize(conn, snapshot: bytes, *, approved_sha256: str) -> Saved:
         return _insert(conn, approved_sha256, b"", state)
 
 
-def _latest(conn, origin):
-    previous = None
-    tip = None
-    with conn.cursor(name="testudo_check") as cur:
-        cur.itersize = 4
-        cur.execute(f"SELECT session, key, parent, inputs, payload FROM {_TABLE} ORDER BY session")
-        for session, key, parent, inputs, payload in cur:
-            linked = (key == origin and not inputs) if previous is None else (parent == previous and bool(inputs))
-            if not linked or key != _digest(session, parent, inputs, payload):
-                raise ValueError("broken Testudo journal")
-            previous = key
-            tip = (session, key, parent, inputs, payload)
+def _latest(conn, origin, *, retry_input=True):
+    # Match _digest without sending historical bytea values through a client cursor.
+    tip = conn.execute(f"""
+        WITH chain AS (
+            SELECT session, key COLLATE "C" AS key, parent COLLATE "C" AS parent,
+                   lag(key) OVER (ORDER BY session) AS previous,
+                   octet_length(inputs) > 0 AS has_input,
+                   session BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'
+                   AND key COLLATE "C" = encode(sha256(%s::bytea ||
+                       convert_to(to_char(session, 'YYYY-MM-DD') || parent, 'UTF8') ||
+                       sha256(inputs) || payload), 'hex') AS intact
+            FROM {_TABLE}
+        ), proof AS (
+            SELECT max(session) AS latest, bool_and(intact AND CASE WHEN previous IS NULL
+                       THEN key IS NOT DISTINCT FROM %s AND NOT has_input
+                       ELSE parent = previous AND has_input END) AS valid
+            FROM chain
+        )
+        SELECT session, key, parent, CASE WHEN valid AND %s THEN inputs END, CASE WHEN valid THEN payload END
+        FROM proof JOIN {_TABLE} ON session=latest
+    """, (b"testudo-daily/1\0", origin, retry_input)).fetchone()
     if tip is None:
         raise ValueError("empty Testudo journal")
     session, key, parent, inputs, payload = tip
+    if payload is None:
+        raise ValueError("broken Testudo journal")
     state = Snapshot.model_validate_json(payload)
     if state.signals.session != session:
         raise ValueError("wrong Testudo journal session")
@@ -135,20 +147,41 @@ def _latest(conn, origin):
 def resume(conn, *, origin: str) -> Saved:
     with conn.transaction():
         _lock(conn)
-        return _latest(conn, origin)[0]
+        return _latest(conn, origin, retry_input=False)[0]
+
+
+@contextmanager
+def writer(conn, *, origin: str):
+    """Provide one verified predecessor and one chance to append under the same lock."""
+    with conn.transaction():
+        _lock(conn)
+        conn.execute(f"LOCK TABLE {_TABLE} IN SHARE ROW EXCLUSIVE MODE")
+        tip, parent, inputs = _latest(conn, origin)
+        available = True
+
+        def append_verified(tape: bytes, *, predecessor: str) -> Saved:
+            nonlocal available
+            if not available:
+                raise ValueError("expired Testudo writer")
+            available = False
+            json.loads(tape, object_pairs_hook=unique_keys)
+            item = Tape.model_validate_json(tape)
+            if item.market.session == tip.state.signals.session:
+                if predecessor != parent or tape != inputs:
+                    raise ValueError("conflicting Testudo retry")
+                return tip
+            if predecessor != tip.key:
+                raise ValueError("stale Testudo predecessor")
+            return _insert(conn, tip.key, tape, advance(tip.state, item))
+
+        try:
+            # Snapshots contain nested mappings. Keep the verified copy private.
+            yield Saved(tip.key, tip.state.model_copy(deep=True)), append_verified
+        finally:
+            available = False
 
 
 def append(conn, tape: bytes, *, origin: str, predecessor: str) -> Saved:
     """One transaction per close. Retries require the same input and predecessor."""
-    json.loads(tape, object_pairs_hook=unique_keys)
-    item = Tape.model_validate_json(tape)
-    with conn.transaction():
-        _lock(conn)
-        tip, parent, inputs = _latest(conn, origin)
-        if item.market.session == tip.state.signals.session:
-            if predecessor != parent or tape != inputs:
-                raise ValueError("conflicting Testudo retry")
-            return tip
-        if predecessor != tip.key:
-            raise ValueError("stale Testudo predecessor")
-        return _insert(conn, tip.key, tape, advance(tip.state, item))
+    with writer(conn, origin=origin) as (_, append_verified):
+        return append_verified(tape, predecessor=predecessor)

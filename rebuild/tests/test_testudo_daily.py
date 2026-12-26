@@ -1,6 +1,7 @@
 """Replay, crash recovery and refusal at the private PostgreSQL boundary."""
 
 from dataclasses import replace
+from datetime import timedelta
 from hashlib import sha256
 
 import psycopg
@@ -79,6 +80,81 @@ def test_blocks_deployment_database(frames, disposable_database):
         with pytest.raises(ValueError, match="separate"):
             initialize(db, frames[0])
         assert db.execute("SELECT to_regnamespace('testudo_research')").fetchone() == (None,)
+
+
+def test_sql_proof_rechecks_changed_rows_and_links(frames, disposable_database):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        seed = initialize(db, frames[0])
+        item = tape(frames[1])
+        one = daily.append(db, item, origin=seed.key, predecessor=seed.key)
+        last = daily.append(db, tape(frames[2]), origin=seed.key, predecessor=one.key)
+        with db.transaction(force_rollback=True):
+            db.execute("UPDATE testudo_research.closes SET payload=%s WHERE key=%s", (b"{}", one.key))
+            with pytest.raises(ValueError, match="broken"):
+                daily.resume(db, origin=seed.key)
+        # Even independently valid hashes must reject a broken link or an empty later input.
+        for parent, inputs in (("0" * 64, tape(frames[2])), (one.key, b"")):
+            with db.transaction(force_rollback=True):
+                key = daily._digest(last.state.signals.session, parent, inputs, last.state.model_dump_json().encode())
+                db.execute("UPDATE testudo_research.closes SET parent=%s, inputs=%s, key=%s WHERE key=%s",
+                           (parent, inputs, key, last.key))
+                with pytest.raises(ValueError, match="broken"):
+                    daily.resume(db, origin=seed.key)
+        db.execute("TRUNCATE testudo_research.closes")
+        with pytest.raises(ValueError, match="empty"):
+            daily.resume(db, origin=seed.key)
+
+
+def test_sql_proof_preserves_digest_format_and_checks_large_prefix(frames, disposable_database):
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        seed = initialize(db, frames[0])
+        db.execute("TRUNCATE testudo_research.closes")
+        last = seed.state.signals.session
+        values = []
+        parent = "origin-é"
+        for offset in reversed(range(2500)):
+            session = last - timedelta(days=offset)
+            inputs = b"" if not values else b"\x00\xff" + str(offset).encode()
+            payload = b"\xff" * 256 if offset else seed.state.model_dump_json().encode()
+            key = daily._digest(session, parent, inputs, payload)
+            values.append((session, key, parent, inputs, payload))
+            parent = key
+        with db.cursor().copy("COPY testudo_research.closes FROM STDIN") as copy:
+            for row in values:
+                copy.write_row(row)
+        db.execute("SET DateStyle='ISO, DMY'")
+        assert daily.resume(db, origin=values[0][1]) == daily.Saved(key, seed.state)
+        db.execute("UPDATE testudo_research.closes SET inputs=%s WHERE session=%s", (b"other", values[237][0]))
+        with pytest.raises(ValueError, match="broken"):
+            daily.resume(db, origin=values[0][1])
+
+
+def test_single_use_writer_shares_lock_and_rolls_back(frames, disposable_database, monkeypatch):
+    with psycopg.connect(disposable_database, autocommit=True) as db, psycopg.connect(disposable_database) as other:
+        seed = initialize(db, frames[0])
+        scans = []
+        verify = daily._latest
+
+        def counted(*args, **kwargs):
+            scans.append(1)
+            return verify(*args, **kwargs)
+
+        monkeypatch.setattr(daily, "_latest", counted)
+        raw = tape(frames[1])
+        with pytest.raises(RuntimeError, match="rollback"):
+            with daily.writer(db, origin=seed.key) as (prior, write):
+                assert not other.execute("SELECT pg_try_advisory_xact_lock(7833275104917)").fetchone()[0]
+                prior.state.signals.prices.clear()
+                assert write(raw, predecessor=prior.key).state == snapshot(frames[1])
+                with pytest.raises(ValueError, match="expired"):
+                    write(raw, predecessor=prior.key)
+                raise RuntimeError("rollback")
+        assert len(scans) == 1
+        with daily.writer(db, origin=seed.key) as (tip, late):
+            assert tip == seed
+        with pytest.raises(ValueError, match="expired"):
+            late(raw, predecessor=tip.key)
+        assert daily.resume(db, origin=seed.key) == seed
 
 
 def test_reject_mixed_measurements_and_missing_peers(frames):
