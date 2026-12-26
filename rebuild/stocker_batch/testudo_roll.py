@@ -107,7 +107,8 @@ def _update(data, links):
             _check(not link.issuer_id.startswith(_UNKNOWN) or link.security_id not in data.tape.market.securities)
             bar = data.panel.series[key].bars[-1]
             value = Decimal(str(bar.signal_close)) * link.signal_scale if bar and bar.signal_close else None
-            links[key] = link.model_copy(update={"previous_signal": value})
+            links[key] = link.model_copy(update={"previous_signal": value,
+                                                  "outstanding": (data.outstanding or {}).get(key, ())})
     return links
 
 
@@ -140,7 +141,7 @@ def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: 
         links = _current(_LINKS.validate_json(saved.links), eligible)
         history = batch._HISTORY.validate_json(saved.history)
         data = source.retained(collector, captures, prior, history, links, pinned=source.link_digest(links),
-                               receipt=proof, **evidence)
+                               receipt=proof, rolling=True, **evidence)
         updated = _update(data, links)
         tip = daily.append(db, data.tape.model_dump_json().encode(), origin=origin, predecessor=saved.tip.key)
         _check(tip.state.signals.session == day)
