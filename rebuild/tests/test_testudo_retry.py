@@ -59,3 +59,73 @@ def test_only_data_bindings_in_memory_on_a_retry(installed, monkeypatch):
     put(ctx.state / "paper-automation.json", {})
     with pytest.raises(ValueError):
         retry.run(lambda: DUE)
+
+
+def market_doubles(monkeypatch):
+    capture = Mock()
+    monkeypatch.setattr(retry.testudo_repair, "_guard", Mock())
+    monkeypatch.setattr(retry.rc1_daily, "require_repairable", Mock())
+    monkeypatch.setattr(retry.rc1_daily, "_inventory", Mock())
+    monkeypatch.setattr(retry.rc1_daily, "capture_day", capture)
+    monkeypatch.setattr(retry.shadow_host, "settings", lambda path: {k: "unused" for k in retry.PAPER_BINDINGS})
+    return capture
+
+
+def test_database_only_commit_allows_next_collection_but_never_replaces_recorded_days(installed, monkeypatch):
+    ctx = installed
+    index = prepare(monkeypatch, ctx, SEED)
+    index.clear()
+    captures = ctx.state / "captures"
+    ctx.closed = FRIDAY
+    digest = retry.host._receipt(captures, FRIDAY)
+    ctx.retained[FRIDAY] = digest
+    ctx.boundary = retry.json.dumps(dict(session=str(FRIDAY), receipt=digest)).encode()
+    for day in (FRIDAY, MONDAY):
+        (captures / "daily" / f"{day}.json").unlink()
+    capture = market_doubles(monkeypatch)
+    assert retry.run(lambda: DUE)["recovered"] == [str(MONDAY)]
+    assert ctx.operations == ["compact"]
+    assert capture.call_args.args[2] == MONDAY and capture.call_count == 1
+    assert index == {}
+    ctx.retained[MONDAY] = "e"*64
+    assert retry.run(lambda: DUE)["reason"] == "TESTUDO_RESTORE_REQUIRED"
+    assert capture.call_count == 1 and not ctx.advances
+    index[f"daily/{FRIDAY}.json"] = digest
+    with pytest.raises(ValueError):
+        retry.run(lambda: DUE)
+
+
+def test_no_request_with_disagreeing_or_disappeared_pins(installed, monkeypatch):
+    ctx = installed
+    index = prepare(monkeypatch, ctx, SEED)
+    capture = market_doubles(monkeypatch)
+    ctx.retained[MONDAY] = "f"*64
+    with pytest.raises(ValueError):
+        retry.run(lambda: DUE)
+    ctx.retained[MONDAY] = ""
+    index.clear()
+    with pytest.raises(ValueError):
+        retry.run(lambda: DUE)
+    ctx.retained.clear()
+    manifest = SimpleNamespace(files={retry.ops.INDEX, "recovery.json"})
+    monkeypatch.setattr(retry.service, "_manifest", lambda *_: manifest)
+    monkeypatch.setattr(retry.archive, "_recovery", Mock())
+    monkeypatch.setattr(retry.archive, "_previous", Mock(return_value={str(FRIDAY): "a"*64}))
+    with pytest.raises(ValueError):
+        retry.run(lambda: DUE)
+    assert ctx.collector not in ctx.connections
+    capture.assert_not_called()
+
+
+def test_later_session_is_collected_despite_an_older_retained_file_gap(installed, monkeypatch):
+    ctx = installed
+    index = prepare(monkeypatch, ctx, SEED)
+    index.clear()
+    index[f"daily/{FRIDAY}.json"] = ctx.retained[FRIDAY] = "a"*64
+    for day in (FRIDAY, MONDAY):
+        (ctx.state / "captures/daily" / f"{day}.json").unlink()
+    capture = market_doubles(monkeypatch)
+    result = retry.run(lambda: DUE)
+    assert result["reason"] == "TESTUDO_RESTORE_REQUIRED" and result["session"] == str(FRIDAY)
+    assert result["recovered"] == [str(MONDAY)] and capture.call_count == 1
+    assert capture.call_args.args[2] == MONDAY
