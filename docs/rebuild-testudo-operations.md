@@ -46,13 +46,13 @@ mode 0700. Retain pins independently of the vault.
   into private staging, restores to a second scratch directory and verifies
   file hashes before atomic publication. An identical retry reuses the
   generation. A changed same-day retry must advance the committed close
-  or gain a receipt and must preserve the prior coverage. Keep the latest
-  seven distinct exchange days. Before rotation check all generations,
-  including identity, dates and hashes. Damaged generations, missing coverage
-  and a regressed clock prevent rotation. Ignore unrelated entries.
-  If interrupted after publication of an improved copy, repeat that day's
-  backup with the improved pin before advancing to the next day. An
-  interrupted retirement leaves a private `.retired-testudo-...` directory.
+  or gain a receipt and must preserve the prior coverage. Accumulate all
+  verified generations, including same-day improvements. There is no
+  automatic removal by age, count or disk pressure. Check each manifest
+  against its pin, verify the preceding payload and preserve its entire
+  inventory. Check every payload on restore. A regressed clock or lost
+  coverage blocks publication. Ignore unrelated entries. A legacy
+  interrupted retirement can leave a private `.retired-testudo-...` directory.
   Review the retained generations and move the remnant outside the vault
   before resuming. Never infer permission to remove a partial directory.
 * `check VAULT DUE PIN` verifies the requested generation, space reserve
