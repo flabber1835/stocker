@@ -131,6 +131,7 @@ def _batch(cache, jobs, header=None):
                 _write(progress, encoded(), mutable=True)
                 break
             except HTTPError as exc:
+                exc.close()
                 if exc.code in (401, 403, 429):
                     raise
                 if exc.code < 500 or attempt == 2:

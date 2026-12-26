@@ -8,6 +8,7 @@ import tempfile
 from datetime import UTC, datetime
 from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 from uuid import uuid4
 
@@ -86,6 +87,8 @@ def collect(root: Path, *, nasdaq_only: bool = False) -> dict:
             _save(root / sha, raw)
             records[source] = dict(url=url, sha256=sha, retrieved_utc=retrieved.isoformat(), **details)
         except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, RecursionError) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
             errors[source] = dict(error=type(exc).__name__, status=getattr(exc, "code", None))
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     report = dict(scope="LEADS ONLY", records=records, errors=errors)
