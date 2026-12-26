@@ -44,6 +44,7 @@ class Link(Contract):
     outstanding: tuple[Announcement, ...] = Field(default=(), exclude_if=lambda value: not value)
     figi: tuple[Figi, Figi] | None = Field(default=None, exclude_if=lambda value: value is None)
     review: tuple[date, Name, str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    review_b64: str | None = Field(default=None, repr=False, exclude_if=lambda value: value is None)
     near_ranking: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
