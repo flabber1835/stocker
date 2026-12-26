@@ -15,11 +15,11 @@ the complete [export](rebuild-testudo-archive.md) and its digest together
 in `testudo-pending` under the work directory. An interrupted publication
 can therefore be retried using exactly those bytes. Finish the pending
 operation before another day. After success atomically replace the private
-`testudo-pins.json` file outside the vault. Retain the matching seven days
-of trusted pins. Only after that commit may the worker retire the pending
-copy. Before retrying, require the vault to match the trusted set before
-publication, that set plus the pending generation, or the already rotated
-set. Check each retained manifest against its independent pin, identity,
+`testudo-pins.json` file outside the vault. Retain all trusted pins and
+all published generations. Only after that commit may the worker discard
+its temporary pending copy. Before retrying, require the vault to match
+the trusted set before publication or that set plus the pending generation.
+An identical retry adds no new pin. Check each manifest against its pin, identity,
 dates and capture status before rotation. An unrecognized generation,
 conflicting manifest or missing trusted pin requires review.
 
