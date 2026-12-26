@@ -159,7 +159,7 @@ def test_low_storage_is_reported_even_without_a_backup(host, monkeypatch):
     def low(*args):
         raise OSError(errno.ENOSPC, "private")
 
-    monkeypatch.setattr(service.ops.rc1_capacity, "check", low)
+    monkeypatch.setattr(service.ops, "capacity", low)
     assert host[2](DAYS[0]) == ("TESTUDO_BACKUP_MISSING", "TESTUDO_STORAGE_LOW")
 
 

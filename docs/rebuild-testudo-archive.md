@@ -22,17 +22,33 @@ during export and recheck it before sealing the handoff.
 Accept only private single-link provider batches and dated receipts, skipping
 runtime locks. Check the due receipt against the retained catalog and market
 data offline. Permit an absent receipt, retaining all earlier files and
-flagging the missing collection. Reject an invalid receipt. Older files get
-byte preservation without requalifying their historical judgments. Verify
+flagging the missing collection. Reject an invalid receipt. Recompute the
+complete catalog digest of every older receipt in the same repeatable-read
+snapshot used by the collector dump. This covers exclusions as well as held
+names. A missing dated catalog or changed decision prevents publication
+and rotation even if today's receipt is intact. Preserve the original
+pricing decisions and recheck all receipts against the restored data. Verify
 the original gzip checksums, reserve space for both dumps and recheck the
 file inventory before publishing. The two gzip streams each contain a JSON object
-mapping a relative name to its base64 bytes. `receipts.json.gz` contains
+mapping a relative name to its base64 bytes. Stream large batches in
+bounded chunks and hash the bytes read instead of buffering a second
+complete copy in memory. `receipts.json.gz` contains
 `daily/YYYY-MM-DD.json` entries. `market.json.gz` contains the original
 price and action batch names. Preserve the original 32-byte batch prefixes.
 The action boundary carries its session and either the recorded action
 groups or a digest referring to the corresponding retained daily receipt.
 The producer validates the full history and links before export. The driver
 checks their serialized shape without constructing a second large history.
+
+Each new scheduled backup also seals `recovery.json`. It contains the
+approved journal origin, reconstructed candidate digest, import session,
+exact producing Testudo release revision and an explicit reconstruction
+label. Recheck the first journal session and the candidate-bound rolling
+digest against the same journal used for export. No caller-controlled
+extra fields or raw configuration are copied. Keep the manifest pin
+independently. A legacy export without recovery data can still be read and
+verified. It cannot qualify for blank-host continuation. Repeated backups
+of an already completed day continue to reuse that generation.
 
 Include a sealed `capture-index.json` mapping each receipt and provider
 batch filename to its SHA-256. Check that every previously retained entry
@@ -48,10 +64,12 @@ Keep that pin independently. Reuse the sealed export for retries because
 new PostgreSQL dumps include new timestamps. Publish a changed same-day
 export only after receipt or journal progress.
 
-For a drill, verify and restore the sealed files to scratch. Restore
-`research.dump` into an empty database. In another empty database create
-the `stocker_rebuild` schema before restoring `collector.dump`. Use
-`pg_restore --no-owner --no-acl --exit-on-error` for both. Recreate only
-the allowed names under a fresh private capture root. Recheck the restored
-journal, history and receipts before accepting the drill. No schedule,
-trading authority or account binding travels with this export.
+For a blank-host drill use the independently pinned generation and matching
+Testudo software with two new empty, isolated PostgreSQL 16 databases and
+a new private directory. Restore `research.dump`, initialize the offline
+planning schemas and load the two collector tables there. Refuse a
+nonempty database. Recreate only indexed capture files. Require the exact
+rolling state, pinned candidate, original seed session, journal chain and
+all dated receipts to verify before publishing the new identity and
+capture directories. Discard incomplete scratch databases after any error.
+No schedule, trading authority or account binding travels with this export.

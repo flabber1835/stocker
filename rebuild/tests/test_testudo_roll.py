@@ -25,7 +25,8 @@ def start(history, frames, tmp_path, monkeypatch):
     boundary = rc1_actions.Capture(*action_window(prev, prev), {})
     receipt = rc1_daily.receipt_path(tmp_path, day)
     receipt.parent.mkdir(mode=0o700)
-    current = b"verified receipt"
+    current = rc1_daily.Receipt(version="rc1-daily-1", session=str(day), captured_at=f"{day}T23:00:00Z",
+                                catalog_sha256="a"*64, input_sha256="b"*64).encode()
     received = sha256(current).digest()
 
     def read(conn, root, session, **kwargs):
@@ -98,6 +99,30 @@ def test_close_restart_and_gap(start, disposable_database, monkeypatch):
             roll.read(db, **pins)
 
 
+def test_status_proves_packed_history_and_rechecks_legacy(start, disposable_database, monkeypatch):
+    init, *_ = start
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        pins = init(db)
+        full = roll.read(db, **pins)
+        roll.verify_export(db, pins["candidate"], full)
+        with pytest.raises(ValueError):
+            roll.verify_export(db, pins["candidate"], replace(full, history=b"changed export"))
+        with monkeypatch.context() as m:
+            m.setattr(roll.gzip, "decompress", lambda data: pytest.fail("inflated during status"))
+            assert roll.read(db, compact=True, **pins) == replace(full, history=None)
+            for change in ("history=history||'x'::bytea", "links='{}'", "boundary='{}'",
+                           "digest=set_byte(digest,56,255-get_byte(digest,56))", "digest=digest||'x'::bytea"):
+                with db.transaction(force_rollback=True):
+                    db.execute("UPDATE testudo_research.daily_inputs SET " + change)
+                    with pytest.raises(ValueError):
+                        roll.read(db, compact=True, **pins)
+        db.execute("UPDATE testudo_research.daily_inputs SET digest=substring(digest FROM 1 FOR 32)")
+        assert roll.read(db, compact=True, **pins) == full
+        db.execute("UPDATE testudo_research.daily_inputs SET history=%s", (roll.gzip.compress(b"altered"),))
+        with pytest.raises(ValueError):
+            roll.read(db, compact=True, **pins)
+
+
 def test_start_checks_original_rank_and_pin(start, disposable_database):
     init, prior, *_ = start
     with psycopg.connect(disposable_database, autocommit=True) as db:
@@ -110,6 +135,26 @@ def test_start_checks_original_rank_and_pin(start, disposable_database):
         with pytest.raises(ValueError):
             init(db, snapshot=prior.model_copy(update={"portfolio": modified}))
         assert init(db)["origin"]
+
+
+def test_timer_cannot_advance_through_recovered_receipt(start, disposable_database):
+    init, _, expected, path, current, *_ = start
+    day = expected.signals.session
+    changed = json.loads(current)
+    changed.update(version="rc1-daily-recovered-1", captured_at=f"{expected.decision.next_open}T23:00:00Z")
+    path.write_bytes(rc1_daily.Receipt.model_validate(changed).encode())
+    with psycopg.connect(disposable_database, autocommit=True) as db, \
+            psycopg.connect(disposable_database, autocommit=True) as collector:
+        collector.read_only = True
+        pins = init(db)
+        with pytest.raises(PlanningRefused) as error:
+            roll.advance(db, collector, path.parents[1], due=day, **pins)
+        assert error.value.reason == "TESTUDO_OWNER_REVIEW_REQUIRED"
+        assert roll.read(db, **pins).tip.key == pins["origin"]
+        path.write_bytes(current)
+        with pytest.raises(ValueError, match="unexpected Testudo review"):
+            roll.advance(db, collector, path.parents[1], due=day, **pins, recovery_sha256="a"*64)
+        assert roll.advance(db, collector, path.parents[1], due=day, **pins) == day
 
 
 def test_unreviewed_issuer_cannot_enter_ranks(start, history):

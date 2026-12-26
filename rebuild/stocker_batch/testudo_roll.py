@@ -14,6 +14,8 @@ from pydantic import TypeAdapter
 from . import ranking, rc1_actions, rc1_collect, rc1_daily, rc1_panel
 from . import testudo_batch as batch, testudo_collection as source, testudo_daily as daily
 from . import testudo_registry as registry
+from . import testudo_ingest, testudo_repair
+from .planning import PlanningRefused
 from .alpaca_data import action_window
 from .json_fields import unique_keys
 from .postgres import canonical_json
@@ -30,7 +32,7 @@ def _check(condition):
 @dataclass(frozen=True, repr=False)
 class Saved:
     tip: daily.Saved
-    history: bytes
+    history: bytes | None
     links: bytes
     boundary: bytes
     origin: str
@@ -40,18 +42,27 @@ class Saved:
         return canonical_json(dict(identity=self.origin, tip=self.tip.key, close=str(self.tip.state.signals.session)))
 
 
-def _digest(candidate, saved):
-    return sha256(b"testudo-roll/1" + bytes.fromhex(candidate) + b"".join(
-        sha256(item).digest() for item in (saved.checkpoint, saved.history, saved.links, saved.boundary))).digest()
+def _digest(candidate, saved, raw_hash=None):
+    if raw_hash is None:
+        raw_hash = sha256(saved.history).digest()
+    return sha256(b"testudo-roll/1" + bytes.fromhex(candidate) + sha256(saved.checkpoint).digest()
+                  + raw_hash + sha256(saved.links).digest() + sha256(saved.boundary).digest()).digest()
+
+
+def _proof(candidate, saved, raw_hash, packed_hash):
+    original = _digest(candidate, saved, raw_hash)
+    return original + raw_hash + sha256(b"testudo-packed/1" + original + packed_hash).digest()
 
 
 def _save(db, origin, candidate, tip, panel, links, boundary):
     raw = batch._HISTORY.dump_json(rc1_panel.History(panel.catalog, panel.series, panel.spy), warnings="error")
     saved = Saved(tip, raw, _LINKS.dump_json(links, warnings="error"), boundary, origin)
+    packed = gzip.compress(raw, compresslevel=1, mtime=0)
+    proof = _proof(candidate, saved, sha256(raw).digest(), sha256(packed).digest())
     db.execute("""INSERT INTO testudo_research.daily_inputs VALUES (true,%s,%s,%s,%s,%s)
         ON CONFLICT (singleton) DO UPDATE SET tip=excluded.tip, history=excluded.history,
         links=excluded.links, boundary=excluded.boundary, digest=excluded.digest""",
-               (tip.key, gzip.compress(raw, compresslevel=1, mtime=0), saved.links, boundary, _digest(candidate, saved)))
+               (tip.key, packed, saved.links, boundary, proof))
     return saved
 
 
@@ -79,15 +90,39 @@ def initialize(db, checkpoint: bytes, tape: bytes, history: rc1_panel.History, l
         return _save(db, tip.key, candidate, tip, history, links, raw)
 
 
-def read(db, *, origin: str, candidate: str) -> Saved:
+def _read_tip(db, tip, origin, candidate, *, compact=False):
+    row = db.execute("""
+        SELECT CASE WHEN %s AND octet_length(digest)=96 THEN sha256(history) ELSE history END,
+               links, boundary, digest FROM testudo_research.daily_inputs WHERE tip=%s
+    """, (compact, tip.key)).fetchone()
+    _check(row is not None)
+    packed, links, boundary, digest = row
+    _check(len(digest) in (32, 96))
+    if compact and len(digest) == 96:
+        saved = Saved(tip, None, links, boundary, origin)
+        _check(_proof(candidate, saved, digest[32:64], packed) == digest)
+    else:
+        raw = gzip.decompress(packed)
+        saved = Saved(tip, raw, links, boundary, origin)
+        if len(digest) == 32:
+            _check(_digest(candidate, saved) == digest)
+        else:
+            _check(_proof(candidate, saved, sha256(raw).digest(), sha256(packed).digest()) == digest)
+    return saved
+
+
+def read(db, *, origin: str, candidate: str, compact=False) -> Saved:
     with db.transaction():
         tip = daily.resume(db, origin=origin)
-        row = db.execute("""SELECT history, links, boundary, digest FROM testudo_research.daily_inputs
-                            WHERE tip=%s""", (tip.key,)).fetchone()
-        _check(row is not None)
-        saved = Saved(tip, gzip.decompress(row[0]), row[1], row[2], origin)
-        _check(_digest(candidate, saved) == row[3])
-        return saved
+        return _read_tip(db, tip, origin, candidate, compact=compact)
+
+
+def verify_export(db, candidate, saved):
+    """Recheck the supplied uncompressed export against the same journal snapshot."""
+    checked = _read_tip(db, saved.tip, saved.origin, candidate, compact=True)
+    _check((checked.links, checked.boundary) == (saved.links, saved.boundary))
+    _check(db.execute("""SELECT substring(digest FROM 1 FOR 32) FROM testudo_research.daily_inputs
+                        WHERE tip=%s""", (saved.tip.key,)).fetchone() == (_digest(candidate, saved),))
 
 
 def _current(links, eligible):
@@ -134,7 +169,21 @@ def identity_warnings(saved):
     return tuple(alerts)
 
 
-def _prior(saved, root):
+def _receipt(root, day, observation):
+    if observation is None:
+        return sha256(rc1_daily._receipt_bytes(root, day)).digest()
+    _check(observation.receipt.session == day)
+    path = rc1_daily.receipt_path(root, day)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        _check(not path.is_symlink() and rc1_daily._receipt_bytes(root, day) == observation.receipt_bytes)
+    return bytes.fromhex(observation.receipt_sha256)
+
+
+def _prior(saved, root, observation=None):
     session = saved.tip.state.signals.session
     info = json.loads(saved.boundary, object_hook=rc1_actions._decode)
     _check(info["session"] == str(session))
@@ -142,25 +191,48 @@ def _prior(saved, root):
         boundary = rc1_actions.Capture(*action_window(session, session), info["groups"])
         return dict(boundary=boundary, boundary_sha256=source.boundary_digest(session, boundary))
     proof = bytes.fromhex(info["receipt"])
-    _check(sha256(rc1_daily._receipt_bytes(root, session)).digest() == proof)
-    return dict(prior_receipt=proof)
+    _check(_receipt(root, session, observation) == proof)
+    return dict(prior_receipt=proof, prior_observation=observation)
+
+
+def _selection(collector, captures, saved, day, observation, approval):
+    proof = _receipt(captures, day, observation)
+    if observation is None:
+        _check(collector is not None)
+        testudo_repair.require_approval(collector, captures, close=saved.tip.state.signals.session,
+                                       predecessor=saved.tip.key, day=day, receipt=proof,
+                                       approval_sha256=approval)
+        with collector.transaction():
+            return proof, rc1_collect.inventory(collector, day)[1]
+    if observation.receipt.version == "rc1-daily-recovered-1":
+        if not approval or observation.approval_sha256 != approval or observation.predecessor != saved.tip.key:
+            raise PlanningRefused("TESTUDO_OWNER_REVIEW_REQUIRED", "Check the reviewed recovery predecessor")
+    elif approval is not None:
+        raise ValueError("unexpected Testudo review for a native receipt")
+    return proof, observation.eligible
 
 
 def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: date,
-            review: bytes | None = None, review_sha256: str | None = None) -> date:
+            review: bytes | None = None, review_sha256: str | None = None,
+            recovery_sha256: str | None = None) -> date:
     """Advance at most one session. Caller may retry until current, never jump over a gap."""
-    _check(collector is not db and collector.read_only is True and collector.autocommit)
-    with db.transaction():
-        saved = read(db, origin=origin, candidate=candidate)
+    _check(collector is None or (collector is not db and collector.read_only is True and collector.autocommit))
+    with daily.writer(db, origin=origin) as (tip, append_verified):
+        saved = _read_tip(db, tip, origin, candidate)
         prior = saved.tip.state
         day = prior.decision.next_open
-        evidence = _prior(saved, captures)
+        earlier = None if tip.key == origin else testudo_ingest.lookup(db, prior.signals.session)
+        evidence = _prior(saved, captures, earlier)
         if prior.signals.session == due:
             return due
         _check(day <= due)
-        proof = sha256(rc1_daily._receipt_bytes(captures, day)).digest()
-        with collector.transaction():
-            _, eligible = rc1_collect.inventory(collector, day)
+        observation = testudo_ingest.lookup(db, day)
+        if observation is None and testudo_ingest._installed(db):
+            raw = rc1_daily._receipt_bytes(captures, day)
+            if rc1_daily.Receipt.model_validate_json(raw).version == "rc1-daily-recovered-1":
+                raise PlanningRefused("TESTUDO_OWNER_REVIEW_REQUIRED", "Enroll the reviewed recovery first")
+            raise PlanningRefused("TESTUDO_EVIDENCE_CONFLICT", "Import the complete observation before advancing")
+        proof, eligible = _selection(collector, captures, saved, day, observation, recovery_sha256)
         previous = _LINKS.validate_json(saved.links)
         links = _current(previous, eligible)
         if review is not None or review_sha256 is not None:
@@ -168,9 +240,9 @@ def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: 
             links = registry.supplement(links, previous, saved.tip.key, day, review, review_sha256)
         history = batch._HISTORY.validate_json(saved.history)
         data = source.retained(collector, captures, prior, history, links, pinned=source.link_digest(links),
-                               receipt=proof, rolling=True, **evidence)
+                               receipt=proof, rolling=True, observation=observation, **evidence)
         updated = _update(data, links, previous)
-        tip = daily.append(db, data.tape.model_dump_json().encode(), origin=origin, predecessor=saved.tip.key)
+        tip = append_verified(data.tape.model_dump_json().encode(), predecessor=saved.tip.key)
         _check(tip.state.signals.session == day)
         raw = canonical_json(dict(session=str(day), receipt=proof.hex()))
         _save(db, origin, candidate, tip, data.panel, updated, raw)
