@@ -178,9 +178,8 @@ def _journal(stage, binary, dsn, checkpoint, close, identity, recovery, history,
                     "SELECT session FROM testudo_research.closes WHERE key=%s", (identity,)
                 ).fetchone() == (recovery.seed,))
                 saved = testudo_roll.Saved(tip, history, links, boundary, identity)
-                require(saved.checkpoint == checkpoint and db.execute(
-                    "SELECT digest FROM testudo_research.daily_inputs WHERE tip=%s", (tip.key,)
-                ).fetchone() == (testudo_roll._digest(recovery.candidate, saved),))
+                require(saved.checkpoint == checkpoint)
+                testudo_roll.verify_export(db, recovery.candidate, saved)
                 with _file(stage / "recovery.json") as out:
                     out.write(canonical_json(recovery.model_dump(mode="json")))
             _dump(binary, db, dsn, stage / "research.dump", "--schema=testudo_research")
