@@ -41,8 +41,8 @@ class Scale:
 def _check_close(portfolio: Portfolio, decision: Decision) -> None:
     book, state = portfolio.book, decision.checkpoint
     elapsed = portfolio.elapsed
-    if not book.initialized or elapsed < 126 or portfolio.band is not None:
-        raise ValueError("require a mature Testudo book without a pending opening adjustment")
+    if not book.initialized or elapsed < 126:
+        raise ValueError("require a mature Testudo book")
     target = Decimal("0.55") if state.divergence or state.owned_cap else Decimal(1)
     if state.recovering:
         target = Decimal(0)
@@ -53,6 +53,8 @@ def _check_close(portfolio: Portfolio, decision: Decision) -> None:
             or not isinstance(decision.target, Decimal) or not decision.target.is_finite()
             or decision.target != target):
         raise ValueError("inconsistent Testudo decision")
+    if portfolio.band is not None and target != 0:
+        raise ValueError("positive exposure requires no pending opening adjustment")
 
 
 def scale(portfolio: Portfolio, decision: Decision, *, cash: Decimal, marks: dict[str, Mark]) -> Scale:

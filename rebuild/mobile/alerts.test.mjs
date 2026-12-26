@@ -37,7 +37,7 @@ async function fixture({existing=false,permission="granted",server=true,offline=
     requests.push(url)
     assert.equal(options.cache,"no-store")
     if (typeof offline === "function" ? offline() : offline) throw Error(device.endpoint)
-    if (url === "/alerts.json") return {ok:server,json:async () => ({key})}
+    if (url === "/alerts.json") return {ok:server,status:server ? 200 : 404,json:async () => ({key})}
     assert.equal(options.method,"POST")
     // WebKit can send a null Origin when a POST inherits no-referrer.
     assert.equal(options.mode,"same-origin")
@@ -52,6 +52,28 @@ async function fixture({existing=false,permission="granted",server=true,offline=
   const refresh = await alerts(ui,worker,notifications,request)
   return {ui,events,requests,refresh}
 }
+
+test("a new device recovers settings without prompting or registering",async t => {
+  let time = 0, offline = true
+  t.mock.method(Date,"now",() => time)
+  const {ui,events,requests,refresh} = await fixture({offline:()=>offline})
+  assert.equal(ui.on.hidden,false)
+  assert.equal(ui.on.textContent,"Retry alerts")
+  await refresh()
+  assert.equal(requests.length,1)
+  time += 60000
+  await Promise.all([refresh(),refresh()])
+  assert.equal(requests.length,2)
+  time += 60000
+  await refresh()
+  assert.equal(requests.length,2)
+  offline = false
+  await ui.on.onclick()
+  assert.equal(ui.on.textContent,"Enable alerts")
+  await refresh()
+  assert.equal(requests.length,3)
+  assert.deepEqual(events,[])
+})
 
 test("single enrollment after explicit consent, even on a double tap",async () => {
   assert.equal(html.split('src="/alerts.mjs"').length,2)

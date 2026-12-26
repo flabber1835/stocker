@@ -5,6 +5,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field
 
@@ -20,6 +21,7 @@ class Fee(Contract):
     posted: Session
     amount: str = Field(pattern=r"^-(0|[1-9][0-9]{0,9})[.][0-9]{2}$")
     reference: str = Field(pattern=r"^[a-f0-9]{64}$")
+    order: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _require(ok):
@@ -37,7 +39,7 @@ def parse(posted, row):
                  and row["activity_type"] == "FEE" and row["status"] == "executed"
                  and row["currency"] == "USD")
         fee = Fee(identifier=row["id"], code=row["activity_sub_type"], trade=row["date"],
-                  posted=str(posted), amount=row["net_amount"],
+                  posted=str(posted), amount=row["net_amount"], order=row.get("order_id"),
                   reference=sha256(canonical_json(row)).hexdigest())
         _require(fee.identifier.strip() and fee.trade < posted and Decimal(fee.amount) < 0)
         return fee
@@ -66,6 +68,10 @@ def confirm(fees, day, activities):
 
 
 def total(fees, close, opening):
-    _require(len({f.identifier for f in fees}) == len({f.code for f in fees}) == len(fees))
+    _require(len({f.identifier for f in fees}) == len(fees))
+    for code in {fee.code for fee in fees}:
+        orders = [fee.order for fee in fees if fee.code == code]
+        if len(orders) > 1:
+            _require(all(order and order.int for order in orders) and len(set(orders)) == len(orders))
     _require(all(f.trade == close < f.posted <= opening and Decimal(f.amount) < 0 for f in fees))
     return sum(Decimal(f.amount) for f in fees)

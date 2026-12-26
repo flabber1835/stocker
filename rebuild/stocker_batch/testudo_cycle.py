@@ -114,7 +114,7 @@ def resume(db, *, origin: str) -> Saved:
         return _latest(db, origin)[0]
 
 
-def _reconcile(tip, opened, shadow, market, source):
+def _reconcile(tip, opened, shadow, market, source, previous):
     with localcontext() as ctx:
         ctx.prec = 64
         before = tip.account
@@ -134,8 +134,23 @@ def _reconcile(tip, opened, shadow, market, source):
             if cash < 0 or positions[f.security_id] < 0:
                 raise ValueError("simulated funding does not reconcile")
         after = opened.account
+        state = tip.shadow.state
+        book = state.portfolio.book
+        prices = {lot.security_id: previous.securities[lot.security_id].raw_close
+                  for lot in (*book.holdings, *book.entries)} | {BILL: tip.bill_close}
+        nav = book.cash + sum(c.amount for c in book.claims)
+        nav += sum(lot.shares * prices[lot.security_id] for lot in book.holdings)
+        changes, carry, _ = fills._proposals(state, before, prices, nav, quotes, market)
+        required = {lot.security_id for lot in shadow.state.portfolio.book.holdings} if state.decision.target else set()
+        if state.decision.target < 1:
+            required.add(BILL)
+        for sid in required:
+            if not positions.get(sid):
+                carry.setdefault(sid, Decimal(0))
         fees = sum(f.fee for f in opened.fills)
         if (cash != after.cash or {k: v for k, v in positions.items() if v} != after.positions
+                or after.carry != carry or [(f.security_id, f.shares) for f in opened.fills] != [
+                    (sid, qty) for sid, qty in changes if qty]
                 or after.exposure != tip.shadow.state.decision.target or after.receivable != accrued
                 or opening - fees != opened.equity_open or fees != opened.fees):
             raise ValueError("simulated opening does not reconcile")
@@ -168,6 +183,6 @@ def append(db, tape: bytes, *, origin: str, predecessor: str, bill_open: Decimal
         opened = fills.simulate(tip.shadow.state, previous, market, tip.account,
                                 bill_close=tip.bill_close, bill_open=bill_open, bill_per_share=bill_per_share)
         current = daily.append(db, tape, origin=shadow_origin, predecessor=tip.shadow.key)
-        equity = _reconcile(tip, opened, current, market, source)
+        equity = _reconcile(tip, opened, current, market, source, previous)
         return _insert(db, tip.key, current, _Record(source=source, seed_market=None, opening=opened,
                                                     equity_close=equity))
