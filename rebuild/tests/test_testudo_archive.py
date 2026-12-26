@@ -15,6 +15,7 @@ from deploy import testudo_archive as archive
 from stocker_batch import testudo_daily
 from test_rc1_daily import DAY, START, daily, job, journal, provided
 from test_testudo_daily import frames, initialize
+from testudo_socket import disposable_databases
 
 
 @pytest.fixture
