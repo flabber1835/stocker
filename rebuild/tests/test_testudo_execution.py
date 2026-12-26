@@ -76,6 +76,13 @@ def test_sale_precedes_purchase_and_defensive_resize_reuses_bill_funding():
     assert fund(defensive, reduced).buys == dict(BIL=749)
 
 
+def test_zero_exposure_takes_precedence_at_initial_funding():
+    args = inputs(initial=True, band=True, target=D(0))
+    proposed = bridge.prepare(**args)
+    assert not proposed.plan.exits and proposed.plan.buys == dict(BIL=D(10000))
+    assert fund(proposed, args["account"]).buys == dict(BIL=D(9999))
+
+
 def test_quiet_session_and_recovery_scope():
     args = inputs(target=D(0))
     account = args["account"]

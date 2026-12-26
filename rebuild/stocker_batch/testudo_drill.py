@@ -142,6 +142,9 @@ def _admit(db, expected_digest, previous, pages, inputs):
         db.execute("INSERT INTO testudo_drill.openings VALUES (%s,%s,%s,%s,%s,%s)",
                    (account.session, expected_digest, proposal.payload, raw, account.cash, _seal(raw, account.cash)))
         if account.cash_review:
+            for fee in account.cash_review.fees:
+                if fee.posted < account.session:
+                    _record(db, expected_digest, "activity", fee.identifier)
             for action in {link.claim.action for link in account.cash_review.links}:
                 _record(db, expected_digest, "claim", str(action))
 

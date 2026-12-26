@@ -148,7 +148,8 @@ def test_foreign_schema_and_ambient_transaction_are_refused(disposable_database)
             drill.initialize(db)
 
 
-def test_mixed_weekend_cash_precedes_sizing_and_rechecks_original_pages(disposable_database):
+@pytest.mark.parametrize("repeat", [True, False])
+def test_mixed_weekend_cash_precedes_sizing_and_rechecks_original_pages(disposable_database, repeat):
     digest, broker = seed(disposable_database)
     friday = broker.account.session
     args = frame(friday, prior=broker, balanced=True)
@@ -156,6 +157,8 @@ def test_mixed_weekend_cash_precedes_sizing_and_rechecks_original_pages(disposab
     saturday = friday + timedelta(days=1)
     history = pages(broker, monday)
     history[saturday] = [fee("CAT", trade=friday, posted=saturday)]
+    if repeat:
+        history[saturday][0]["id"] = history[friday][0]["id"]
     history[monday] = postings(monday)
     links = tuple(cash.Link.model_validate(dict(row, claim=dict(row["claim"], payable=str(friday))))
                   for row in LINKS)
@@ -167,7 +170,14 @@ def test_mixed_weekend_cash_precedes_sizing_and_rechecks_original_pages(disposab
     with psycopg.connect(disposable_database, autocommit=True) as db:
         with pytest.raises(PaperReadBlocked):
             drill.preview(db, previous=digest, pages=history | {saturday: []}, **args)
+        if repeat:
+            with pytest.raises(ValueError):
+                reserve(db, args, history, digest)
+            assert db.execute("SELECT count(*) FROM testudo_drill.openings").fetchone() == (1,)
+            return
         next_id = reserve(db, args, history, digest)
+        assert db.execute("SELECT digest FROM testudo_drill.seen WHERE kind='activity' AND identifier=%s",
+                          (history[saturday][0]["id"],)).fetchone() == (next_id,)
     second = Broker(args["account"])
     second.rows = history[monday]
     assert run(disposable_database, next_id, second).complete
