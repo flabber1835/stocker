@@ -75,6 +75,7 @@ function slotRow(slot, plan) {
   let trade = "-"
   if (slot.exit) trade = "CLOSE"
   else if (slot.entry) trade = "OPEN"
+  else if (slot.intent) trade = slot.intent
   else if (plan.previous !== undefined) {
     const change = Number(plan.target) - Number(plan.previous)
     trade = change > 0 ? "ADD" : change < 0 ? "TRIM" : "HOLD"

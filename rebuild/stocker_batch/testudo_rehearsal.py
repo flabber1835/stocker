@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import AwareDatetime
 
 from . import paper_morning, paper_orders, rc1_fractional_power, rc1_paper_inputs, testudo_scaling
+from . import testudo_band
 from .alpaca_paper import ClosingEquity, PaperClient, PaperReadBlocked
 from .planning import closing_calendar
 from .rc1_fractional_funding import Purchase, allocate
@@ -99,6 +100,9 @@ def rehearse(client: PaperClient, portfolio: Portfolio, decision: Decision, *,
         scale = testudo_scaling.scale(portfolio, decision, cash=before.cash, marks=marks)
         if not isinstance(shadow_nav, Decimal) or not shadow_nav.is_finite() or scale.shadow_nav != shadow_nav:
             raise PaperReadBlocked("TESTUDO_NAV_MISMATCH")
+        band = testudo_band.propose(portfolio.book, close_market.securities, shadow_nav, portfolio.elapsed)
+        if band != portfolio.band:
+            raise PaperReadBlocked("TESTUDO_MARKET_MISMATCH")
         close = portfolio.book.session
         _clock(client, close, decision.next_open)
         tickers = {sid: mark.symbol for sid, mark in marks.items() if sid != BILL}
