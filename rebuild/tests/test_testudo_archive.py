@@ -13,10 +13,12 @@ import psycopg
 import pytest
 
 from deploy import testudo_archive as archive
-from stocker_batch import testudo_daily
+from stocker_batch import testudo_daily, testudo_roll
 from stocker_batch.planning import PlanningRefused
 from test_rc1_daily import DAY, START, daily, job, journal, provided
+from test_testudo_collection import history
 from test_testudo_daily import frames, initialize
+from test_testudo_roll import start
 from testudo_socket import disposable_databases
 
 
@@ -52,6 +54,50 @@ def offline(inputs, monkeypatch):
 
 def unpack(path):
     return {k: b64decode(v, validate=True) for k, v in json.loads(gzip.decompress(path.read_bytes())).items()}
+
+
+def release(monkeypatch, work, seed):
+    monkeypatch.setattr(archive, "__file__", str(work / "rebuild/deploy/testudo_archive.py"))
+    (work / "REVISION").write_text("9" * 40)
+    with archive._file(work / "identity.json") as out:
+        out.write(json.dumps(seed).encode())
+
+
+def test_recovery_metadata_is_strictly_scoped(tmp_path, monkeypatch):
+    seed = dict(origin="a" * 64, candidate="b" * 64, seed="2026-12-16")
+    release(monkeypatch, tmp_path, seed)
+    record = archive._recovery(tmp_path)
+    assert record.identity() == seed and record.revision == "9" * 40
+    for invalid in (seed | dict(extra="private"), seed | dict(candidate="bad")):
+        (tmp_path / "identity.json").write_text(json.dumps(invalid))
+        with pytest.raises(ValueError):
+            archive._recovery(tmp_path)
+
+
+@pytest.mark.skipif(not os.getenv("TESTUDO_PG_BIN"), reason="requires a local PostgreSQL 16 toolchain")
+def test_export_rejects_mismatched_recovery_identity(inputs, journal, start, disposable_databases, monkeypatch):
+    init, prior, *_ = start
+    shadow = disposable_databases()
+    with psycopg.connect(shadow) as db:
+        keys = init(db)
+        saved = testudo_roll.read(db, **keys)
+    day = prior.signals.session
+    folder = inputs["folder"]
+    seed = keys | dict(seed=str(day))
+    release(monkeypatch, folder.parent, seed)
+    inputs.update(journal_dsn=shadow, collector_dsn=journal, pg_dump=Path(os.environ["TESTUDO_PG_BIN"]) / "pg_dump",
+                  close=day, due=day, identity=keys["origin"], work=folder.parent, checkpoint=saved.checkpoint,
+                  boundary=saved.boundary, links=saved.links, history=saved.history)
+    path = folder.parent / "identity.json"
+    for changed in (dict(candidate="1" * 64), dict(seed="2016-01-04")):
+        path.write_text(json.dumps(seed | changed))
+        with pytest.raises(ValueError):
+            archive.export(**inputs)
+        assert not folder.exists()
+    path.write_text(json.dumps(seed))
+    pin = archive.export(**inputs)
+    assert "recovery.json" in archive.ops._read(folder, pin)[0].files
+    assert archive.Recovery.model_validate_json((folder / "recovery.json").read_bytes()).identity() == seed
 
 
 def test_missed_capture_keeps_earlier_batches_private(offline):

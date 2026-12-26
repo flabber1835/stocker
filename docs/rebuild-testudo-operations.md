@@ -34,7 +34,9 @@ of the exact bytes of `manifest.json`. The manifest fields are
   After a missed capture, retain the last available collector files, set
   `captured` to false and record the last committed close. A new generation
   must include every filename retained in earlier generations. The other
-  optional files are `boundary.json.gz` and `account.json`.
+  optional files are `boundary.json.gz`, `recovery.json` and `account.json`.
+  Only scheduled exports with the reconstruction metadata can qualify for
+  a blank-host drill.
 
 Use the installed Testudo environment to run `python -IB deploy/testudo_ops.py`
 with one of the following argument sets. The vault must already exist with
