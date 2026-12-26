@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 from uuid import UUID
 
-from . import rc1_posted, rc1_preview, rc1_targets, testudo_band
+from . import rc1_posted, rc1_preview, rc1_targets, testudo_band, testudo_funding
 from .execution import OpeningPlan
 from .planning import decimal_text
 from .postgres import canonical_json
@@ -71,18 +71,11 @@ def _validate(snapshot, market, marks, account, nav):
 def _trims(band, account, symbols, proposal):
     """Only the trim side is known before sales. Never authorize a top-up from old cash."""
     _require(not proposal["legs"] and not account.fractional_history)
-    mean = sum(band.weights) / len(band.weights)
-    orders, deficits = [], {}
-    for sid, weight in zip(band.order, band.weights, strict=True):
-        name = symbols[sid]
-        held = account.balances[name]
-        if weight > mean:
-            fraction = Decimal(str((weight - mean) / weight))
-            sale = ((held * fraction * 10**9) // 1).scaleb(-9)
-            if sale:
-                orders.append(dict(security_id=sid, shares=decimal_text(sale), retain=decimal_text(held - sale)))
-        elif weight < mean:
-            deficits[name] = decimal_text(Decimal(str(mean - weight)))
+    held = {sid: account.balances[symbols[sid]] for sid in band.order}
+    sales, weights = testudo_funding.split(band, held)
+    orders = [dict(security_id=sid, shares=decimal_text(sale), retain=decimal_text(held[sid] - sale))
+              for sid, sale in sales.items()]
+    deficits = {symbols[sid]: decimal_text(weight) for sid, weight in weights.items()}
     if orders:
         _require(deficits)
         proposal.update(legs=rc1_targets._legs(orders, symbols, account), deficits=deficits)
@@ -111,7 +104,7 @@ def prepare(snapshot: Snapshot, market: Market, marks: dict[str, Mark], account:
                       prior_exposure=prior_exposure or Decimal(0), target_core_exposure=decimal_text(target),
                       resize_snapshot=market.model_dump_json() if resize else None)
         if prior_exposure is None:
-            _require(not account.cash_review and not snapshot.portfolio.band)
+            _require(not account.cash_review and (not snapshot.portfolio.band or target == 0))
             inputs["formation"] = dict(cash=decimal_text(account.cash))
         missing = {}
         terms = rc1_targets._fractional(inputs, account, {k: str(m.asset_id) for k, m in marks.items()}, missing)
@@ -154,10 +147,10 @@ def funding(proposal: Proposal, *, expected_digest: str, account: rc1_targets.Ac
         with localcontext() as ctx:
             ctx.prec = 64
             cash = power = max(Decimal(0), min(cash, power) - before.cash)
-        deficits = {name: Fraction(v) for name, v in terms["deficits"].items()}
-        priority = sorted(deficits, key=lambda name: terms["ownership"][name]["security_id"])
-        total = sum(deficits.values())
-        buys = {name: Decimal(f"{Fraction(cash) * deficits[name] * 100 // total}e-2") for name in priority}
+        names = {terms["ownership"][name]["security_id"]: name for name in terms["deficits"]}
+        _require(len(names) == len(terms["deficits"]))
+        budgets = testudo_funding.budgets(cash, {sid: terms["deficits"][name] for sid, name in names.items()})
+        buys = {names[sid]: amount for sid, amount in budgets.items()}
     rows = rc1_posted._decisions(terms, buys, cash, power) if buys else []
     return OpeningPlan(target_session=str(account.session), exits={},
                        buys={row["symbol"]: row["notional"] for row in rows if row["notional"] != "0"})

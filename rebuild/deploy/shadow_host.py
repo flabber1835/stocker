@@ -65,7 +65,7 @@ def local_settings(release, state, revision):
     return shadow
 
 
-def inspect(release, state, revision):
+def inspect(release, state, revision, *, expected_application=None):
     from deploy.release_digest import application
 
     shadow = local_settings(release, state, revision)
@@ -80,7 +80,10 @@ def inspect(release, state, revision):
                                       env={"LC_ALL": "C"}, text=True, stderr=subprocess.DEVNULL, timeout=10)
     cluster = re.search(r"^Database system identifier: +([0-9]+)$", control, re.MULTILINE)
     require(cluster and re.search(r"^Data page checksum version: +1$", control, re.MULTILINE))
-    identity = (cluster[1], sorted(shadow.items()), application(release))
+    measured = application(release)
+    if expected_application is not None:
+        require(measured == expected_application)
+    identity = (cluster[1], sorted(shadow.items()), measured)
     return shadow, sha256(repr(identity).encode()).hexdigest()
 
 

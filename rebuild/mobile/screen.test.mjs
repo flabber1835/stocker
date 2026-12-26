@@ -94,6 +94,17 @@ test("shows 20 ordered slots and the next action, hides invalid or stale views",
   assert.deepEqual(row(1),["DEF","New Co","OPEN"])
   assert.deepEqual(row(2),["----","4 sessions","COOL"])
   assert.deepEqual(row(3),["HI","-","HOLD"])
+  for (const intent of ["TRIM","ADD","HOLD"]) {
+    slots[3].intent = intent
+    await listeners[0]()
+    assert.deepEqual(row(3),["HI","-",intent])
+  }
+  slots[1].intent = "TRIM"
+  await listeners[0]()
+  assert.equal(node("display").hidden,true)
+  delete slots[1].intent
+  delete slots[3].intent
+  await listeners[0]()
   assert.deepEqual(row(19),["----","Cash","-"])
   assert.match(node("clock").textContent,/^As of /)
   view.fills[0].shares = "36.123456789"

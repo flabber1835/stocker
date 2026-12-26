@@ -9,9 +9,10 @@ from uuid import UUID
 
 from . import rc1_panel, testudo, testudo_band, testudo_batch, testudo_collection as source, testudo_daily as daily
 from .json_fields import unique_keys
-from .v3_warmup import follow
+from . import v3_warmup
 from .planning import closing_calendar
 from .postgres import canonical_json
+from .ranking import durable_leadership
 
 
 def _require(ok):
@@ -23,7 +24,35 @@ def _same(left, right):
     return isclose(float(left), float(right), rel_tol=1e-12)
 
 
-def _match(state, observation, history, links):
+def _rankings(state, observation, history, items, count):
+    series = {}
+    for sid, link in items.items():
+        row = history.series[link.asset.asset_id]
+        series[sid] = v3_warmup.History(link.asset.ticker, link.issuer_id, "RC1 Common Stock Candidate",
+                                        row.valid_from, row.bars)
+    axis = v3_warmup.validate_panel(state.signals.session, series)
+    retained, prices = v3_warmup.ranking(series, len(axis) - 1)
+    _require(len(retained) == count)
+    original = {k: v for k, v in observation.market.securities.items() if v.signals}
+    for ranking, marks in ((original, observation.window.prices), (retained, prices)):
+        _require(ranking.keys() <= marks.keys()
+                 and durable_leadership(ranking) == state.portfolio.book.history[-1].order
+                 and v3_warmup.follow(None, ranking, marks).prices.keys() == state.signals.prices.keys())
+
+
+def _owned(window, row, link):
+    track = window.owned.get(link.security_id)
+    start = window.dates[0]
+    _require(track and track.issuer == link.issuer_id and track.ticker == link.asset.ticker
+             and max(track.first, start) == max(row.valid_from, start))
+    for d, value, bar in zip(window.dates, track.closes, row.bars[-len(window.dates):], strict=True):
+        if d >= track.first:
+            marked = bar.signal_close if bar else None
+            _require((marked is None and value is None) or (marked is not None and value is not None
+                     and _same(Decimal(str(marked)) * link.signal_scale, value)))
+
+
+def _match(state, observation, history, links, count):
     market, window = observation.market, observation.window
     book = state.portfolio.book
     day = book.session
@@ -39,8 +68,7 @@ def _match(state, observation, history, links):
     for key, link in links.items():
         row = history.series[key]
         _require(key.int and key == link.asset.asset_id and row.asset == link.asset
-                 and row.valid_from <= day == row.valid_through and link.security_id not in items
-                 and len(row.bars) == 300 and all(not b or b.session == d for b, d in zip(row.bars, axis)))
+                 and row.valid_from <= day == row.valid_through and link.security_id not in items)
         items[link.security_id] = link
 
     def mark(sid):
@@ -53,8 +81,7 @@ def _match(state, observation, history, links):
                  and bar.raw_close == row.raw_close and _same(window.prices[sid], link.previous_signal))
         return link, bar
 
-    ranked = {k: v for k, v in market.securities.items() if v.signals}
-    _require(follow(None, ranked, window.prices).prices.keys() == state.signals.prices.keys())
+    _rankings(state, observation, history, items, count)
     for sid, value in state.signals.prices.items():
         link, _ = mark(sid)
         _require(_same(link.previous_signal, value) and _same(window.prices[sid], value))
@@ -66,6 +93,7 @@ def _match(state, observation, history, links):
             link, bar = mark(sid)
             _require(lot.issuer_id == link.issuer_id)
             if lot in book.holdings:
+                _owned(window, history.series[link.asset.asset_id], link)
                 nav += lot.shares * bar.raw_close
         _require(float(nav) == state.signals.navs[-1])
         _require(testudo_band.propose(book, market.securities, nav, state.portfolio.elapsed) == state.portfolio.band)
@@ -114,7 +142,7 @@ def qualify(baseline: bytes, comparison: bytes, checkpoint: bytes, tape: bytes,
     _require(all(type(review[n]) is int and review[n] >= len(state.signals.prices)
                  for n in ("original_ranking", "new_ranking"))
              and review["original_ranking"] == len(observation.market.securities))
-    _match(state, observation, history, links)
+    _match(state, observation, history, links, review["new_ranking"])
     return canonical_json(dict(schema="testudo-candidate/1", session=str(day), next_open=str(opening),
                                reconstructed_since=str(start), baseline=adopted, comparison=compared,
                                original_ranking=review["original_ranking"], retained_ranking=review["new_ranking"],
