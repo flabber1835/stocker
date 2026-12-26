@@ -1,5 +1,6 @@
 """Supervised proof of cash already included in an opening account balance."""
 
+from datetime import timedelta
 from decimal import localcontext
 from typing import Annotated
 
@@ -28,9 +29,12 @@ class Review(Contract):
     fees: tuple[rc1_fees.Fee, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
-    def single_source(self):
-        if bool(self.links) == bool(self.fees):
-            raise ValueError("expected either entitlement links or delayed fees")
+    def distinct_postings(self):
+        rows = self.links + self.fees
+        if not rows or len({row.identifier for row in rows}) != len(rows):
+            raise ValueError("expected distinct cash activities")
+        if self.fees and any(link.claim.kind != "dividend" or link.posted for link in self.links):
+            raise ValueError("combined postings require opening-day dividends")
         return self
 
     def bound(self, account):
@@ -125,14 +129,54 @@ def _intervening(account, client):
         history_rows(account, client, day)
 
 
+def _before_fees(account):
+    """Remove verified debits only from the dividend comparison, never the spending basis."""
+    review = account.cash_review
+    if not review.fees:
+        return account
+    _require(not account.recover_from and not account.reduce_only and not account.migration)
+    with localcontext() as ctx:
+        ctx.prec = 64
+        debit = rc1_fees.total(review.fees, _anchor(account), account.session)
+        _require(_amount(account, _groups(account), account.session, through=True) + debit == account.cash)
+        return account.model_copy(update={"cash": account.cash - debit})
+
+
+def dated(account, previous_cash, pages, *, links=()):
+    """Build a review from complete native pages and independently reviewed opening links.
+
+    The journal must still establish ownership, the fill basis and non-reuse.
+    A page is a list of raw activity records, including empty intervening dates.
+    """
+    first = _anchor(account)
+    _require(first < account.session and account.cash_review is None and
+             set(pages) == {first + timedelta(days=i) for i in range(1, (account.session - first).days + 1)})
+    groups = {day: v3_broker.capture(day, rows) for day, rows in pages.items()}
+    ids = {link.identifier for link in links}
+    fees = tuple(fee for day in sorted(groups) for fee in rc1_fees.read(
+        day, (a for a in groups[day] if day != account.session or a.identifier not in ids)))
+    if not links and not fees:
+        _require(previous_cash == account.cash)
+        return None
+    _require(all(link.posted is None and link.claim.kind == "dividend" for link in links))
+    review = Review(previous_cash=str(previous_cash), links=links, fees=fees)
+    confirm(account.model_copy(update={"cash_review": review}), groups[account.session])
+    return review
+
+
 def confirm(account, activities, *, client=None):
     """Reconcile reviewed postings without crediting the account a second time."""
-    if account.cash_review.fees:
-        fees = account.cash_review.fees
-        rc1_fees.confirm(fees, account.session, activities)
+    fees = account.cash_review.fees
+    if fees:
+        activities = tuple(activities)
+        links = {link.identifier for link in account.cash_review.links}
+        rc1_fees.confirm(fees, account.session, (a for a in activities if a.identifier not in links))
+        activities = tuple(a for a in activities if a.identifier in links)
+        account = _before_fees(account)
         if client is not None:
             _intervening(account, client)
-        return ()
+        if not links:
+            return ()
     groups = _groups(account)
     if client is not None:
         for day in sorted(groups.keys() - {account.session}):
@@ -187,11 +231,7 @@ def basis(db, account):
     previous = _anchor(account)
     fees = account.cash_review.fees
     if fees:
-        _require(not account.recover_from and not account.reduce_only and not account.migration)
-        with localcontext() as ctx:
-            ctx.prec = 64
-            debit = rc1_fees.total(fees, previous, account.session)
-            _require(account.cash_review.previous_cash + debit == account.cash)
+        _before_fees(account)
     else:
         _require(_amount(account, _groups(account), account.session, through=True) == account.cash)
     _require(previous < account.session)
@@ -208,11 +248,12 @@ def basis(db, account):
     used_ids.update(link.identifier for link in history)
     if fees:
         _require(all(f.identifier not in used_ids for f in fees))
-        kinds = {kind for kind, in db.execute(f"""
-            SELECT kind FROM {execution.INTENTS} WHERE plan_request_id=%s
+        fills = list(db.execute(f"""
+            SELECT kind, result->>'broker_order_id' FROM {execution.INTENTS} WHERE plan_request_id=%s
             AND result->>'status'='reconciled' AND (result->>'filled_shares')::numeric > 0
-        """, (prior.saved["request_id"],))}
-        _require(kinds and all(f.code == "CAT" or "paper_exit" in kinds for f in fees))
+        """, (prior.saved["request_id"],)))
+        _require(all(any((f.order is None or order == str(f.order)) and (f.code == "CAT" or kind == "paper_exit")
+                         for kind, order in fills) for f in fees))
     used_claims = {link.claim.action for link in history}
     _require(all(link.identifier not in used_ids and link.claim.action not in used_claims
                  for link in account.cash_review.links))
