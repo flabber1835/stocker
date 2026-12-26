@@ -13,6 +13,7 @@ defaults:
 
 env:
   STOCKER_TEST_PG_BIN: /usr/lib/postgresql/16/bin
+  TESTUDO_PG_BIN: /usr/lib/postgresql/16/bin
 
 jobs:
   offline-planning:
@@ -36,6 +37,7 @@ jobs:
       - &source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.sha }}  # pull_request merge commit
           persist-credentials: false
           sparse-checkout: /rebuild/
           sparse-checkout-cone-mode: false
