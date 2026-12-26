@@ -1,0 +1,9 @@
+# Testudo collected session rehearsal
+
+The independent inventory and market capture timers keep their own planning database and dated receipts. They never depend on simulation success. The simulator uses a second research database. It has no order, trading approval, scheduler or broker interface. A day is simulated only after its close, using the preceding decision and budget at that day's recorded open. Intraday execution and actual fills are outside the experiment.
+
+Supply the approved cycle origin, previous cycle key, exact reviewed history digest, link digest and receipt digests. The first transition uses a separately pinned historical action boundary. Subsequent transitions require the previous native receipt and catalog. Scope the history digest to the ordered, serialized History projection including price scales and dated classifications. Treat reordering as a new input requiring review. Never manufacture a dated catalog from a current lookup.
+
+Use the identical verified price and action objects for both sleeves. Require the reviewed Treasury fund identifier, an active unadjusted price bar and unchanged prior terms. A cash distribution requires an independently confirmed matching announcement for the same ex-date. Missing, ambiguous, noncash or conflicting evidence blocks this simulation. Receivables stay separate. Commit the shadow and account together, then return the rolled panel for the next reviewed transition. A stale predecessor requires resuming the journal before processing anything else. Rebuild the prior panel from its pinned inputs if interrupted. The collection timers can continue independently during a refusal.
+
+Only the original account seed can use the historical boundary. Prior announcements due this session for the Treasury fund, held stocks or scheduled entries must still be present with the same terms, even if their processing dates have rolled out of the capture window.

@@ -56,7 +56,9 @@ def test_native_roll_matches_uninterrupted_with_different_ids_and_units(history,
             run(receipt, prior_receipt=bytes(32))
         with pytest.raises(PlanningRefused):
             run(receipt)
-        rolled, tape = run(receipt, prior_receipt=receipt)
+        result = run(receipt, prior_receipt=receipt)
+        rolled, tape = result.panel, result.tape
+        assert result.actions is result.earlier is data[1]
         boundary_day = prior.portfolio.book.session
         initial = rc1_actions.Capture(*action_window(boundary_day, boundary_day), {})
         digest = source.boundary_digest(boundary_day, initial)
@@ -66,8 +68,8 @@ def test_native_roll_matches_uninterrupted_with_different_ids_and_units(history,
             run(receipt, replace(previous, catalog=None), boundary=initial, boundary_sha256="wrong")
         fresh = {k: replace(v, since=day, observed=day) for k, v in panel.catalog.entries.items()}
         monkeypatch.setattr(rc1_collect, "inventory", lambda *_: (figi_cache.Catalog(day, fresh), fresh))
-        _, initial_tape = run(receipt, replace(previous, catalog=None), boundary=initial, boundary_sha256=digest)
-        assert initial_tape == tape
+        first = run(receipt, replace(previous, catalog=None), boundary=initial, boundary_sha256=digest)
+        assert first.tape == tape and first.earlier is initial
     assert rolled == panel
     assert testudo_daily.advance(prior, tape) == expected
     assert tape.market.quotes[prior.portfolio.book.holdings[0].security_id].raw_open == D(401)
