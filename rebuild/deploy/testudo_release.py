@@ -59,4 +59,28 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
+    retry = host.with_name("testudo_retry.py")
+    units["testudo-repair.service"] = f"""[Unit]
+Description=Recover missing Testudo market observations
+Wants=stocker-rc1-db.service
+After=stocker-rc1-db.service stocker-rc1-capture.service
+Before=testudo-close.service
+OnFailure=testudo-attention.service
+[Service]
+Type=oneshot
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+TimeoutStartSec=15min
+ExecStart=/usr/bin/env -i HOME=%h PATH=/usr/bin:/bin LANG=C.UTF-8 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 {_RUNTIME} -IB {retry}
+""".encode()
+    units["testudo-repair.timer"] = b"""[Unit]
+Description=Retry missing Testudo market observations
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17,18,20,22:25:00 America/New_York
+AccuracySec=1s
+Persistent=true
+[Install]
+WantedBy=timers.target
+"""
     return units
