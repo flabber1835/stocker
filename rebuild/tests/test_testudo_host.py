@@ -50,15 +50,22 @@ def installed(monkeypatch, tmp_path):
     shadow = dict(STOCKER_PLANNING_DSN=collector)
     ctx = SimpleNamespace(base=base, state=state, work=work, config=config, shadow=shadow, closed=SEED,
                           advances=[], journal=journal, collector=collector, backup=Mock(), health=Mock(return_value=()),
-                          boundary=b"{}")
+                          boundary=b"{}", retained={}, connections=[], operations=[])
 
     def connect(dsn, **options):
         assert options == dict(autocommit=True, passfile="/dev/null", connect_timeout=5)
         assert dsn in (collector, journal)
+        ctx.connections.append(dsn)
         return nullcontext(SimpleNamespace(dsn=dsn))
 
-    def read(db, **pins):
+    def sync(db, reader, captures, *, due, receipt):
+        assert db.dsn == journal and not db.read_only and captures == state / "captures"
+        ctx.operations.append("ingest")
+        return ctx.retained
+
+    def read(db, *, compact=False, **pins):
         assert db.dsn == journal and pins == dict(origin=IDENTITY["origin"], candidate=IDENTITY["candidate"])
+        ctx.operations.append("compact" if compact else "full")
         ctx.read_only = db.read_only
         key = IDENTITY["origin"] if ctx.closed == SEED else "d"*64
         tip = SimpleNamespace(state=SimpleNamespace(signals=SimpleNamespace(session=ctx.closed)), key=key)
@@ -66,11 +73,16 @@ def installed(monkeypatch, tmp_path):
                                boundary=ctx.boundary, origin=IDENTITY["origin"])
 
     def advance(db, source, captures, *, due, **pins):
-        assert not db.read_only and source.read_only and source.dsn == collector and captures == state / "captures"
-        assert read(db, **pins).tip.state.signals.session < due
+        assert not db.read_only and captures == state / "captures"
+        assert read(db, compact=True, **pins).tip.state.signals.session < due
+        if source is None:
+            assert ctx.closed == SEED or ctx.closed in ctx.retained
+            receipt = ctx.retained[due]
+        else:
+            assert source.read_only and source.dsn == collector
+            receipt = sha256((captures / "daily" / f"{due}.json").read_bytes()).hexdigest()
         ctx.advances.append(due)
         ctx.closed = due
-        receipt = sha256((captures / "daily" / f"{due}.json").read_bytes()).hexdigest()
         ctx.boundary = json.dumps(dict(session=str(due), receipt=receipt)).encode()
         return due
 
@@ -80,6 +92,8 @@ def installed(monkeypatch, tmp_path):
     ctx.roll = SimpleNamespace(read=read, advance=advance, identity_warnings=Mock(return_value=()))
     monkeypatch.setattr(host, "_BASE", base)
     monkeypatch.setattr(host, "_runtime", lambda: None)
+    monkeypatch.setattr(host.testudo_ingest, "sync", sync)
+    monkeypatch.setattr(host.testudo_ingest, "sessions", lambda db: ctx.retained)
     monkeypatch.setattr(host, "_dependencies", lambda: (ctx.roll, ctx))
     def inspect(*args, expected_application):
         host.require(expected_application == "c"*64)
@@ -116,6 +130,57 @@ def test_timer_reports_owner_hold_and_identity_warnings(installed):
     ctx.roll.identity_warnings.return_value = ("private",)
     with pytest.raises(ValueError):
         host.run("check", DUE)
+
+
+def test_retention_precedes_a_failed_strategy_read_and_is_independent_of_trading(installed):
+    ctx = installed
+    ctx.roll.read = Mock(side_effect=ValueError("bad strategy checkpoint"))
+    with pytest.raises(ValueError, match="bad strategy"):
+        host.run("close", DUE)
+    assert ctx.operations == ["ingest"] and ctx.connections == [ctx.journal]
+
+
+def test_database_only_replay_without_collector_files_and_compact_status(installed):
+    ctx = installed
+    captures = ctx.state / "captures"
+    for day in (FRIDAY, MONDAY):
+        ctx.retained[day] = host._receipt(captures, day)
+        (captures / "daily" / f"{day}.json").unlink()
+    (captures / "daily").rmdir()
+    captures.rmdir()
+    assert host.run("close", DUE)["status"] == "ok"
+    assert ctx.advances == [FRIDAY, MONDAY] and ctx.operations[:2] == ["ingest", "compact"]
+    assert host.run("check", DUE)["status"] == "ok"
+    assert "full" not in ctx.operations and ctx.operations.count("ingest") == 1
+    host.run("backup", DUE)
+    assert ctx.operations[-1] == "full" and ctx.collector not in ctx.connections
+
+
+def test_ingest_reader_released_before_replay(installed, monkeypatch):
+    marker = Mock()
+    original = installed.roll.read
+
+    def acquire(db, reader, captures, **kwargs):
+        reader().close = marker
+        return installed.retained
+
+    def checked(*args, **kwargs):
+        marker.assert_called_once_with()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(host.testudo_ingest, "sync", acquire)
+    installed.roll.read = checked
+    assert host.run("close", DUE)["status"] == "ok"
+
+
+def test_file_conflict_with_database_prevents_progress(installed):
+    ctx = installed
+    ctx.retained[FRIDAY] = "a"*64
+    assert host.run("close", DUE)["alerts"] == ["TESTUDO_CAPTURE_CHANGED", "TESTUDO_CLOSE_STALE"]
+    assert not ctx.advances and ctx.collector not in ctx.connections
+    ctx.retained[MONDAY] = "b"*64
+    assert host.run("backup", DUE)["alerts"] == ["TESTUDO_CAPTURE_CHANGED", "TESTUDO_CLOSE_STALE"]
+    ctx.backup.assert_not_called()
 
 
 def test_behind_journal_still_backs_up_and_check_reports_missing_data(installed):

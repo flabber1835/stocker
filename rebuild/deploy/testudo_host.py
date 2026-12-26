@@ -1,6 +1,6 @@
 """Run one isolated Testudo shadow operation. No PAPER or network client."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 from hashlib import sha256
@@ -20,7 +20,7 @@ if __name__ == "__main__":
 
 from deploy import release_digest, shadow_host
 from deploy.rc1_files import DIRECTORY, REGULAR, require
-from stocker_batch import rc1_daily
+from stocker_batch import rc1_daily, testudo_ingest
 from stocker_batch.alpaca_data import MARKET_ZONE
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.planning import PlanningRefused, closing_calendar, session_input
@@ -108,11 +108,16 @@ def _receipt(captures, day):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def _committed(saved, seed, captures):
+def _committed(saved, seed, captures, *, retained=None):
     close = saved.tip.state.signals.session
     require((close == seed) == (saved.tip.key == saved.origin))
     if close != seed:
         receipt = _receipt(captures, close)
+        stored = (retained or {}).get(close)
+        if stored is not None:
+            if receipt is not None and receipt != stored:
+                return "TESTUDO_CAPTURE_CHANGED"
+            receipt = stored
         if receipt is None:
             return "TESTUDO_CAPTURE_MISSING"
         boundary = json.loads(saved.boundary, object_pairs_hook=unique_keys)
@@ -152,45 +157,73 @@ def run(action, clock):
         require(seed <= due and calendar.is_session(seed))
         roll, service = _dependencies()
         captures = state / "captures"
-        shadow_host.private(captures, DIRECTORY)
-        before = _receipt(captures, due)
+        if os.path.lexists(captures):
+            shadow_host.private(captures, DIRECTORY)
         alerts = set()
-        with psycopg.connect(journal, autocommit=True, passfile=os.devnull, connect_timeout=5) as db:
+        with ExitStack() as stack:
+            def connect(dsn):
+                return stack.enter_context(psycopg.connect(dsn, autocommit=True, passfile=os.devnull, connect_timeout=5))
+
+            source = None
+
+            def reader():
+                nonlocal source
+                if source is None:
+                    source = connect(collector)
+                    source.read_only = True
+                return source
+
+            db = connect(journal)
             db.read_only = action != "close"
-            saved = roll.read(db, **identity)
+            if action == "close":
+                retained = testudo_ingest.sync(db, reader, captures, due=due, receipt=_receipt)
+                if source is not None:
+                    # The collector's session lock must end before any strategy replay.
+                    source.close()
+                    source = None
+            else:
+                retained = testudo_ingest.sessions(db)
+            before = _receipt(captures, due)
+            saved = roll.read(db, compact=action != "backup", **identity)
             close = saved.tip.state.signals.session
             require(seed <= close <= due and calendar.is_session(close))
-            conflict = _committed(saved, seed, captures)
+            conflict = _committed(saved, seed, captures, retained=retained)
             if action == "close" and close != due and not conflict:
                 del saved
-                with psycopg.connect(collector, autocommit=True, passfile=os.devnull, connect_timeout=5) as source:
-                    source.read_only = True
-                    while close < due:
-                        following = calendar.next_session(close).date()
-                        if _receipt(captures, following) is None:
-                            alerts.add("TESTUDO_CAPTURE_MISSING")
-                            if following < clock.astimezone(MARKET_ZONE).date():
-                                alerts.add("TESTUDO_OWNER_REVIEW_REQUIRED")
-                            break
-                        require(_disabled(state) == cfg)
-                        try:
-                            require(roll.advance(db, source, captures, due=following, **identity) == following)
-                        except PlanningRefused as error:
-                            if error.reason != "TESTUDO_OWNER_REVIEW_REQUIRED":
-                                raise
-                            alerts.add(error.reason)
-                            break
-                        close = following
-                saved = roll.read(db, **identity)
+                while close < due:
+                    following = calendar.next_session(close).date()
+                    file = _receipt(captures, following)
+                    if file is None and following not in retained:
+                        alerts.add("TESTUDO_CAPTURE_MISSING")
+                        if following < clock.astimezone(MARKET_ZONE).date():
+                            alerts.add("TESTUDO_OWNER_REVIEW_REQUIRED")
+                        break
+                    if file is not None and retained.get(following, file) != file:
+                        alerts.add("TESTUDO_CAPTURE_CHANGED")
+                        break
+                    require(_disabled(state) == cfg)
+                    legacy = following not in retained or (close != seed and close not in retained)
+                    try:
+                        require(roll.advance(db, reader() if legacy else None, captures,
+                                             due=following, **identity) == following)
+                    except PlanningRefused as error:
+                        if error.reason != "TESTUDO_OWNER_REVIEW_REQUIRED":
+                            raise
+                        alerts.add(error.reason)
+                        break
+                    close = following
+                saved = roll.read(db, compact=True, **identity)
                 require(saved.tip.state.signals.session == close)
-                conflict = _committed(saved, seed, captures)
+                conflict = _committed(saved, seed, captures, retained=retained)
         if conflict:
             alerts.add(conflict)
-        if due != seed and before is None:
+        if due != seed and before is None and due not in retained:
             alerts.add("TESTUDO_CAPTURE_MISSING")
+        if before is not None and retained.get(due, before) != before:
+            alerts.add("TESTUDO_CAPTURE_CHANGED")
         if close != due:
             alerts.add("TESTUDO_CLOSE_STALE")
-        if action == "backup" and not conflict:
+        if action == "backup" and not conflict and "TESTUDO_CAPTURE_CHANGED" not in alerts:
             service.backup(work, due=due, close=close, identity=identity["origin"],
                            checkpoint=saved.checkpoint, history=saved.history, links=saved.links,
                            boundary=saved.boundary, journal_dsn=journal, collector_dsn=collector,
@@ -218,7 +251,8 @@ def main():
         result = run(action, now)
     except PlanningRefused as error:
         safe = {"TESTUDO_IDENTITY_CONFLICT", "TESTUDO_ANNOUNCEMENT_CONFLICT", "TESTUDO_PRIOR_ACTION_CONFLICT",
-                "TESTUDO_COLLECTION_CONFLICT", "RC1_COLLECTION_INVENTORY_REQUIRED", "TESTUDO_OWNER_REVIEW_REQUIRED"}
+                "TESTUDO_COLLECTION_CONFLICT", "RC1_COLLECTION_INVENTORY_REQUIRED", "TESTUDO_OWNER_REVIEW_REQUIRED",
+                "TESTUDO_EVIDENCE_CONFLICT"}
         result = dict(status="alert", alerts=[error.reason if error.reason in safe else "TESTUDO_INPUT_INVALID"])
     except BlockingIOError:
         result = dict(status="alert", alerts=["TESTUDO_WRITER_BUSY"])
