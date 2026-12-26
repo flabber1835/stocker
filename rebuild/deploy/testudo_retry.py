@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 import psycopg
@@ -11,9 +12,10 @@ import psycopg
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from deploy import shadow_host, testudo_host as host, testudo_ops as ops, testudo_service as service
+from deploy import shadow_host, testudo_archive as archive, testudo_host as host, testudo_ops as ops
+from deploy import testudo_service as service
 from deploy.rc1_files import DIRECTORY, require
-from stocker_batch import rc1_daily, testudo_repair, testudo_roll
+from stocker_batch import rc1_daily, testudo_ingest, testudo_repair, testudo_roll
 from stocker_batch.alpaca_paper import PAPER_BINDINGS
 
 
@@ -26,17 +28,29 @@ def _origin(work, identity, seed, due, captures, journal):
     folder = ops._generation(work / "vault", last.due, last.pin)
     manifest = service._manifest(folder, last)
     require(ops.INDEX in manifest.files)
-    retained = ops.evidence(folder, manifest)
+    sealed = ops.evidence(folder, manifest)
     if last.close == due:
         if due != seed:
-            require(last.captured and host._receipt(captures, due) == retained[f"daily/{due}.json"])
-        return due, retained
+            require(last.captured and host._receipt(captures, due) == sealed[f"daily/{due}.json"])
+        return due, sealed
     with psycopg.connect(journal, autocommit=True, passfile=os.devnull, connect_timeout=5) as db:
         db.read_only = True
-        saved = testudo_roll.read(db, **identity)
+        saved = testudo_roll.read(db, compact=True, **identity)
+        days = testudo_ingest.sessions(db)
         close = saved.tip.state.signals.session
-        require(last.close <= close <= due and host._committed(saved, seed, captures) is None)
-        return close, retained
+        require(last.close <= close <= due and host._committed(saved, seed, captures, retained=days) is None)
+    if "recovery.json" in manifest.files:
+        previous = archive._previous((folder, last.pin), archive._recovery(work))
+        require(not previous or previous.keys() <= {str(day) for day in days})
+    boundary = f"daily/{close}.json"
+    if close != seed and boundary in sealed:
+        require(host._receipt(captures, close) == sealed[boundary])
+    retained = sealed.copy()
+    for day, digest in days.items():
+        name = f"daily/{day}.json"
+        require(re.fullmatch("[0-9a-f]{64}", digest) and sealed.get(name, digest) == digest)
+        retained[name] = digest
+    return close, retained
 
 
 def run(clock):
