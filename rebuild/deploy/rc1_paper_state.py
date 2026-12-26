@@ -1,5 +1,6 @@
 """Offline consistency checks for a populated, co-located RC1 PAPER journal."""
 
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
@@ -66,21 +67,37 @@ def _outcome(receipt, leg, day, owner):
         _require(units == Decimal(leg["shares"]) and receipt["remaining_shares"] == leg["retain"])
 
 
-def _opening(db, account, selected, approval, verified, review):
+def evidence(db, requests, approvals):
+    """Group complete histories by their original request and approval IDs."""
+    checks, intents, claims = defaultdict(list), defaultdict(dict), defaultdict(dict)
+    for key, day, result in db.execute(f"""
+        SELECT plan_request_id, target_session, result FROM {execution.PREFLIGHT}
+        WHERE plan_request_id=ANY(%s::text[])
+    """, (requests,)):
+        checks[key].append((day, result))
+    for key, oid, *row in db.execute(f"""
+        SELECT plan_request_id, client_order_id, security_id, kind, shares, notional, result
+        FROM {execution.INTENTS} WHERE plan_request_id=ANY(%s::text[])
+    """, (requests,)):
+        intents[key][oid] = row
+    for approval, oid, owner in db.execute(f"""
+        SELECT approval_id, client_order_id, owner FROM {coord.CLAIMS} WHERE approval_id=ANY(%s::text[])
+    """, (approvals,)):
+        claims[approval][oid] = owner
+    return checks, intents, claims
+
+
+def _opening(db, account, selected, approval, verified, review, *, batch=None):
     day = account.session
     key = selected.saved["request_id"]
     legs = {row["symbol"]: row for row in selected.saved["proposal"]["legs"]}
-    checks = db.execute(f"SELECT target_session, result FROM {execution.PREFLIGHT} WHERE plan_request_id=%s",
-                        (key,)).fetchall()
+    preflights, orders, owners = batch or evidence(db, [key], [approval])
+    checks, intents, claims = preflights[key], orders[key].copy(), owners[approval].copy()
     unused = bool(review and review.get("unused_handover") is True)
     posted = rc1_posted.active(selected)
     if not posted and (checks or verified and not legs and not unused):
         _require(not legs and checks == [(day, dict(status="no_trade", target_session=str(day), plan_request_id=key,
                                                    plan_approval_id=approval, paper_account_id=str(account.account)))])
-    intents = {oid: row for oid, *row in db.execute(f"""
-        SELECT client_order_id, security_id, kind, shares, notional, result
-        FROM {execution.INTENTS} WHERE plan_request_id=%s
-    """, (key,))}
     _require(distinct_orders(row[-1] for row in intents.values()))
     legs = rc1_funding.applied(db, selected, approval, legs, {row[0]: row[-1] for row in intents.values()},
                                opening=bool(posted and verified and review is None))
@@ -88,7 +105,6 @@ def _opening(db, account, selected, approval, verified, review):
     for symbol, leg in legs.items():
         _require(str(account.assets[symbol]) == leg["asset_id"]
                  and decimal_text(account.balances.get(symbol, Decimal(0))) == leg["starting_shares"])
-    claims = dict(db.execute(f"SELECT client_order_id, owner FROM {coord.CLAIMS} WHERE approval_id=%s", (approval,)))
     sequence = rc1_posted.sequence(selected, legs)
     excluded = {}
     last = None

@@ -13,12 +13,14 @@ from pydantic import TypeAdapter
 
 from . import ranking, rc1_actions, rc1_collect, rc1_daily, rc1_panel
 from . import testudo_batch as batch, testudo_collection as source, testudo_daily as daily
+from . import testudo_registry as registry
+from . import testudo_repair
 from .alpaca_data import action_window
 from .json_fields import unique_keys
 from .postgres import canonical_json
+from .ranking_window import LOOKBACK
 
 _LINKS = TypeAdapter(dict[UUID, source.Link])
-_UNKNOWN = "UNRESOLVED:"
 
 
 def _check(condition):
@@ -92,23 +94,45 @@ def read(db, *, origin: str, candidate: str) -> Saved:
 def _current(links, eligible):
     result = {}
     for key, entry in eligible.items():
+        pair = (entry.decision.composite, entry.decision.share_class)
         if key in links:
-            _check(links[key].asset == entry.asset)
-            result[key] = links[key]
+            _check(links[key].asset == entry.asset and links[key].figi in (None, pair))
+            result[key] = links[key].model_copy(update={"figi": pair})
         else:
-            result[key] = source.Link(asset=entry.asset, security_id=str(key), issuer_id=_UNKNOWN + str(key))
+            result[key] = source.Link(asset=entry.asset, security_id=str(key),
+                                      issuer_id=registry.UNKNOWN + str(key), figi=pair)
     return result
 
 
-def _update(data, links):
+def _update(data, links, previous=None):
     with localcontext() as ctx:
         ctx.prec = 64
         for key, link in links.items():
-            _check(not link.issuer_id.startswith(_UNKNOWN) or link.security_id not in data.tape.market.securities)
-            bar = data.panel.series[key].bars[-1]
+            unresolved = link.issuer_id.startswith(registry.UNKNOWN)
+            _check(not unresolved or link.security_id not in data.tape.market.securities)
+            decision = data.panel.catalog.entries[key].decision
+            _check(link.figi == (decision.composite, decision.share_class))
+            row = data.panel.series[key]
+            bar = row.bars[-1]
             value = Decimal(str(bar.signal_close)) * link.signal_scale if bar and bar.signal_close else None
-            links[key] = link.model_copy(update={"previous_signal": value})
+            threshold = row.bars[-(LOOKBACK + 1 - 20)]
+            near = unresolved and threshold is not None and row.valid_from <= threshold.session
+            links[key] = link.model_copy(update=dict(previous_signal=value, near_ranking=near,
+                                                     outstanding=(data.outstanding or {}).get(key, ())))
+    for key, link in (previous or {}).items():
+        if key not in links:
+            links[key] = link.model_copy(update=dict(previous_signal=None, outstanding=(), near_ranking=False))
     return links
+
+
+def identity_warnings(saved):
+    links = _LINKS.validate_json(saved.links).values()
+    alerts = []
+    if any(link.outstanding and not link.cusip for link in links):
+        alerts.append("TESTUDO_DIVIDEND_IDENTITY_MISSING")
+    if any(link.near_ranking for link in links):
+        alerts.append("TESTUDO_ISSUER_UNRESOLVED")
+    return tuple(alerts)
 
 
 def _prior(saved, root):
@@ -123,7 +147,9 @@ def _prior(saved, root):
     return dict(prior_receipt=proof)
 
 
-def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: date) -> date:
+def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: date,
+            review: bytes | None = None, review_sha256: str | None = None,
+            recovery_sha256: str | None = None) -> date:
     """Advance at most one session. Caller may retry until current, never jump over a gap."""
     _check(collector is not db and collector.read_only is True and collector.autocommit)
     with db.transaction():
@@ -135,13 +161,20 @@ def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: 
             return due
         _check(day <= due)
         proof = sha256(rc1_daily._receipt_bytes(captures, day)).digest()
+        testudo_repair.require_approval(collector, captures, close=prior.signals.session,
+                                       predecessor=saved.tip.key, day=day, receipt=proof,
+                                       approval_sha256=recovery_sha256)
         with collector.transaction():
             _, eligible = rc1_collect.inventory(collector, day)
-        links = _current(_LINKS.validate_json(saved.links), eligible)
+        previous = _LINKS.validate_json(saved.links)
+        links = _current(previous, eligible)
+        if review is not None or review_sha256 is not None:
+            _check(review is not None and review_sha256 is not None)
+            links = registry.supplement(links, previous, saved.tip.key, day, review, review_sha256)
         history = batch._HISTORY.validate_json(saved.history)
         data = source.retained(collector, captures, prior, history, links, pinned=source.link_digest(links),
-                               receipt=proof, **evidence)
-        updated = _update(data, links)
+                               receipt=proof, rolling=True, **evidence)
+        updated = _update(data, links, previous)
         tip = daily.append(db, data.tape.model_dump_json().encode(), origin=origin, predecessor=saved.tip.key)
         _check(tip.state.signals.session == day)
         raw = canonical_json(dict(session=str(day), receipt=proof.hex()))

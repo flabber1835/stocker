@@ -9,9 +9,11 @@ produces no executable or approvable plan. Reconstruction stays research only.
 
 Require an initialized book after the first 126 openings. Bind the decision
 to that book's close, epoch length and next exchange open. Check the target
-against the original Sentinel checkpoint. Refuse an outstanding band
-adjustment because the modeled opening prices needed to exercise it are
-unknown at this close. Never silently size the pre-adjustment portfolio.
+against the original Sentinel checkpoint. At any positive equity target
+refuse a pending band adjustment because opening prices are unknown.
+At zero exposure only BIL may receive a budget. Verify the recorded
+shadow adjustment against the closing market in the account rehearsal
+even though no equities can be allocated.
 
 Require a one-to-one mapping from each held or entering permanent security
 ID and BIL to a dated symbol, asset UUID and positive raw close. Refuse

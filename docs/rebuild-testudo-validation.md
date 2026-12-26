@@ -15,6 +15,12 @@ writer or conflicting account evidence. Check the existing account binding
 before attempting the lock and again after taking it. It never creates database objects,
 writes approvals, stores preflights, claims orders or submits to Alpaca.
 
+Use one two-minute elapsed budget for the read-only verification and the
+existing per-request timeout and pacing rules. Do not begin another request
+when less than a full timeout remains. Discard late results and release the
+transaction locks on failure. Keep the deadline and request count scoped to
+this invocation. A slow or incomplete history remains unverified.
+
 * A first allocation must prove an empty account. A continuation must pin
   both the prior approval and its exact Testudo proposal digest. In either
   case, use the verified inventory, prior exposure and unlevered buying power
