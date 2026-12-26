@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from decimal import localcontext
+import json
 from typing import Annotated
 
 from pydantic import Field, model_validator
@@ -92,7 +93,14 @@ def _check(account, groups, day, activities):
                                     cash=str(_amount(account, groups, day)))
     after = account.cash if day == account.session else _amount(account, groups, day, through=True)
     observed = v3_broker.Snapshot(account.account, day, after, (), tuple(activities))
-    v3_statement.reconcile(before, observed, tuple(groups.get(day, ())), {}, {})
+    links = tuple(groups.get(day, ()))
+    assets = {link.identifier: account.assets.get(link.claim.symbol) for link in links}
+    for item in observed.activity:
+        asset = json.loads(item.content).get("asset_id")
+        if asset is not None:
+            expected = assets.get(item.identifier)
+            _require(expected and expected.int and isinstance(asset, str) and asset.lower() == str(expected))
+    v3_statement.reconcile(before, observed, links, {}, {})
 
 
 def history_rows(account, client, day):

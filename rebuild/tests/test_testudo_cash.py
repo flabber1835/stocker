@@ -86,3 +86,21 @@ def test_same_page_mixed_requires_exact_asset_and_amount(client):
     pages[MONDAY][0]["symbol"] = "OTHER"
     with pytest.raises(PaperReadBlocked):
         cash.dated(account, Decimal(400), pages, links=links)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_credit_and_withholding_cannot_contradict_reviewed_asset(client, index):
+    account, pages, links = observation(client)
+    rows = pages[MONDAY]
+    asset = account.assets[rows[index]["symbol"]]
+    rows[index]["asset_id"] = str(asset)
+    review = cash.dated(account, Decimal(400), pages, links=links)
+    bound = account.model_copy(update={"cash_review": review})
+    rows[index]["asset_id"] = None
+    assert cash.dated(account, Decimal(400), pages, links=links) == review
+    for wrong in (str(UUID(int=999999)), "", 42):
+        rows[index]["asset_id"] = wrong
+        with pytest.raises(PaperReadBlocked):
+            cash.dated(account, Decimal(400), pages, links=links)
+        with pytest.raises(PaperReadBlocked):
+            cash.confirm(bound, v3_broker.capture(MONDAY, rows))
