@@ -106,3 +106,38 @@ def test_changed_day_mutations_and_cross_database_access_fail_closed(archive, tm
         with pytest.raises(psycopg.errors.RaiseException):
             db.execute(query)
     assert evidence.read(db, DAY, expected=digest).receipt_bytes == raw
+
+
+def test_import_requires_isolated_source_and_single_catalog_read(archive, tmp_path, journal, monkeypatch):
+    db, source, _ = archive
+    daily.capture_day(source, tmp_path, DAY, START, clock=lambda: START)
+    pin = sha256(daily.receipt_path(tmp_path, DAY).read_bytes()).hexdigest()
+    inventory = Mock(wraps=evidence.rc1_collect.inventory)
+    monkeypatch.setattr(evidence.rc1_collect, "inventory", inventory)
+    with psycopg.connect(journal, autocommit=True) as competing:
+        testudo_repair.rc1_rehearsal.lock_rehearsal(competing)
+        with pytest.raises(PlanningRefused, match="Another rehearsal"):
+            evidence.append(db, source, tmp_path, DAY, receipt_sha256=pin)
+        assert evidence.sessions(db) == {}
+        inventory.assert_not_called()
+    evidence.append(db, source, tmp_path, DAY, receipt_sha256=pin)
+    inventory.assert_called_once_with(source, DAY)
+
+
+def test_offline_quote_checks_reject_malformed_or_missing_marks(archive, tmp_path):
+    _, source, _ = archive
+    prices, _ = daily.capture_day(source, tmp_path, DAY, START, clock=lambda: START)
+    evidence._quotes(prices, DAY, {"A"})
+    symbol = prices.equities["A"]
+    bar, = symbol.bars
+    for ticker, change in (
+        ("A", dict(bars=())), ("A", dict(bars=(bar, bar))),
+        ("A", dict(bars=(bar.model_copy(update={"session": DAY - timedelta(days=1)}),))),
+        ("A", dict(raw_open=None)), ("A", dict(signal_open=100 * symbol.signal_open)),
+        ("BIL", dict(bars=(None,), raw_open=None, signal_open=None)),
+    ):
+        original = prices.equities[ticker]
+        prices.equities[ticker] = original.model_copy(update=change)
+        with pytest.raises(PlanningRefused):
+            evidence._quotes(prices, DAY, {"A"})
+        prices.equities[ticker] = original
