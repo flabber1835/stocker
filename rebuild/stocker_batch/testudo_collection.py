@@ -41,6 +41,7 @@ class Link(Contract):
     signal_scale: Amount = Decimal(1)
     previous_signal: Amount | None = None
     cusip: Cusip | None = None
+    watch: tuple[Announcement, ...] = Field(default=(), exclude_if=lambda value: not value)
     outstanding: tuple[Announcement, ...] = Field(default=(), exclude_if=lambda value: not value)
     figi: tuple[Figi, Figi] | None = Field(default=None, exclude_if=lambda value: value is None)
     review: tuple[date, Name, str] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -197,6 +198,44 @@ def check_earlier(session, names, codes, actions, previous):
         raise PlanningRefused("TESTUDO_PRIOR_ACTION_CONFLICT", "Review earlier terms and the prior daily receipt")
 
 
+def _announcement(kind, row, when):
+    return Announcement(event=row["id"], due=session_input(when), processed=session_input(row["process_date"]),
+                        fingerprint=rc1_actions.fingerprint(kind, row))
+
+
+def watch_unheld(data, links, previous):
+    """Carry future terms without evaluating unrelated stocks as holdings."""
+    day = data.panel.catalog.session
+    by_name, by_code = {}, {}
+    for capture in (data.earlier, data.actions):
+        if capture is None:
+            continue
+        for kind, rows in capture.groups.items():
+            for row in rows:
+                when = row.get("ex_date") or row.get("effective_date") or row["process_date"]
+                if when <= str(day):
+                    continue
+                names = rc1_actions._symbols(row)
+                codes = {v for k, v in row.items() if k.endswith("cusip") and v}
+                for name, code in rc1_actions.deliveries(kind, row):
+                    names.add(name)
+                    codes.add(code)
+                term = _announcement(kind, row, when)
+                for index, values in ((by_name, names), (by_code, codes)):
+                    for value in values:
+                        if value:
+                            index.setdefault(value, {})[term.fingerprint] = term
+    for key, link in links.items():
+        terms = {}
+        if key not in data.outstanding:
+            old = previous.get(key, link)
+            terms = {a.fingerprint: a for a in (*old.watch, *old.outstanding) if a.due > day}
+            terms.update(by_name.get(link.asset.ticker, {}))
+            terms.update(by_code.get(link.cusip, {}))
+        if terms or link.watch:
+            links[key] = link.model_copy(update={"watch": tuple(terms[f] for f in sorted(terms))})
+
+
 def check_announced(session, day, names, codes, actions, previous, *, carry=None):
     """The stateless rehearsal must stop if it cannot retain a future term."""
     def announced(source):
@@ -204,9 +243,7 @@ def check_announced(session, day, names, codes, actions, previous, *, carry=None
             for row in records:
                 when = row.get("ex_date") or row.get("effective_date") or row["process_date"]
                 if when > str(session) and rc1_actions.overlaps(kind, row, names, codes):
-                    yield Announcement(event=row["id"], due=session_input(when),
-                                       processed=session_input(row["process_date"]),
-                                       fingerprint=rc1_actions.fingerprint(kind, row))
+                    yield _announcement(kind, row, when)
 
     pending = {a.event: a for a in announced(actions)}
     prior = tuple(announced(previous)) if previous else ()
@@ -273,7 +310,7 @@ def retained(db, root: Path, prior: testudo_daily.Snapshot, previous: rc1_panel.
     scoped = [link for link in links.values() if link.security_id in required]
     outstanding = {link.asset.asset_id: check_announced(
         book.session, day, {link.asset.ticker}, {link.cusip} if link.cusip else set(),
-        actions, old, carry=link.outstanding if rolling else None) for link in scoped}
+        actions, old, carry=link.outstanding + link.watch if rolling else None) for link in scoped}
     events = _events(prior, links, catalog, actions.groups)
     panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous)
     return Retained(panel, capture(prior, panel, links, pinned=pinned, events=events), actions, old, outstanding)

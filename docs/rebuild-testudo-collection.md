@@ -66,3 +66,23 @@ scope. Neither the retained digest nor an announcement authorizes payment.
 The stateless two-sleeve rehearsal, including BIL, cannot carry a link
 update between calls and therefore stops at the first disappearance.
 An empty obligations list keeps the original serialized link unchanged.
+
+### Announcements before entry
+
+In the rolling simulation, remember future action fingerprints for every
+known security, including temporarily ineligible names. Index the previous
+and current observations by participant symbol and CUSIP once per close.
+These are review hints only. Keep distinct versions until their economic
+dates even if they disappear from recent observations. Unowned stocks
+cannot block a close on a missing announcement or trigger a payment.
+
+When a security enters the book or is scheduled for entry, check those
+fingerprints under the same rules as existing holdings. Conflicting
+versions or a missing record on its due date require review. If the
+position leaves, preserve its future terms for a later entry. Expire
+unowned hints at the close of the economic date. The historical seam
+and unchanged links without hints retain their original encoding.
+This check covers observed announcements for registered securities.
+It cannot establish announcements never captured by the collector.
+For older checkpoints, replay the earlier retained observations to
+recover notices that had already aged out before this check was added.
