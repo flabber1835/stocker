@@ -61,6 +61,9 @@ def _decisions(proposal, buys, cash, power):
 def validate(proposal, buys):
     """Check priority and cent amounts even before the proceeds are known."""
     try:
+        if "testudo_band" in proposal:
+            from . import testudo_posted
+            testudo_posted.validate(proposal)
         _decisions(proposal, buys, Decimal(0), Decimal(0))
     except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
         raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY") from None
@@ -70,11 +73,16 @@ def _proof(selected, approval, receipts, cash, power):
     plan, proposal = selected.plan, selected.saved["proposal"]
     _require(active(selected))
     sales = {name: receipts[name] for name in plan.exits}
+    if "testudo_band" in proposal:
+        from . import testudo_posted
+        group = testudo_posted.price(proposal, plan.buys, cash, power)
+    else:
+        group = dict(purchases=_decisions(proposal, plan.buys, cash, power))
     body = dict(status="funding", policy=POLICY, plan_request_id=selected.saved["request_id"],
                 plan_approval_id=approval, paper_account_id=proposal["account"]["account"],
                 target_session=str(plan.target_session), cash=decimal_text(cash),
                 buying_power=decimal_text(power), sales=sha256(postgres.canonical_json(sales)).hexdigest(),
-                purchases=_decisions(proposal, plan.buys, cash, power))
+                **group)
     return dict(body, digest=sha256(postgres.canonical_json(body)).hexdigest())
 
 
@@ -99,6 +107,8 @@ def _terms(legs, proof, receipts, lookup_symbol):
         ctx.prec = 64
         cash = Decimal(proof["cash"])
         limit = min(cash, Decimal(proof["buying_power"]))
+        if "band_limit" in proof:
+            limit = min(limit, Decimal(proof["band_limit"]))
         for row in proof["purchases"]:
             name, amount = row["symbol"], Decimal(row["notional"])
             terms = dict(approved_notional=row["approved_notional"], notional=row["notional"],
