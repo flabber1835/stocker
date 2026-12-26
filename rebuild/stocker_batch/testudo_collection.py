@@ -15,12 +15,21 @@ from . import rc1_actions, rc1_collect, rc1_daily, rc1_event_parser, rc1_panel, 
 from . import testudo_daily, v3_actions
 from .alpaca_data import action_window
 from .figi import Identity
-from .planning import Contract, PlanningRefused
+from .planning import Contract, PlanningRefused, session_input
 from .postgres import canonical_json
 from .ranking import Name
 from .rc1_event_terms import Listing
 
 Amount = Annotated[Decimal, Field(gt=0, strict=True, allow_inf_nan=False)]
+Figi = Annotated[str, Field(pattern=r"^[A-Z0-9]{12}$")]
+Cusip = Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")]
+
+
+class Announcement(Contract):
+    event: UUID
+    due: date
+    processed: date
+    fingerprint: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 class Link(Contract):
@@ -30,7 +39,11 @@ class Link(Contract):
     issuer_id: Name
     signal_scale: Amount = Decimal(1)
     previous_signal: Amount | None = None
-    cusip: Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")] | None = None
+    cusip: Cusip | None = None
+    outstanding: tuple[Announcement, ...] = Field(default=(), exclude_if=lambda value: not value)
+    figi: tuple[Figi, Figi] | None = Field(default=None, exclude_if=lambda value: value is None)
+    review: tuple[date, Name, str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    near_ranking: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def link_digest(links: dict[UUID, Link]) -> str:
@@ -182,15 +195,28 @@ def check_earlier(session, names, codes, actions, previous):
         raise PlanningRefused("TESTUDO_PRIOR_ACTION_CONFLICT", "Review earlier terms and the prior daily receipt")
 
 
-def check_announced(session, day, names, codes, actions, previous):
-    """Do not lose a previously observed event now due, even across a window boundary."""
-    def due(source):
-        return {rc1_actions.fingerprint(kind, row) for kind, rows in source.groups.items() for row in rows
-                if str(session) < (row.get("ex_date") or row.get("effective_date") or row["process_date"]) <= str(day)
-                and rc1_actions.overlaps(kind, row, names, codes)}
+def check_announced(session, day, names, codes, actions, previous, *, carry=None):
+    """The stateless rehearsal must stop if it cannot retain a future term."""
+    def announced(source):
+        for kind, records in source.groups.items():
+            for row in records:
+                when = row.get("ex_date") or row.get("effective_date") or row["process_date"]
+                if when > str(session) and rc1_actions.overlaps(kind, row, names, codes):
+                    yield Announcement(event=row["id"], due=session_input(when),
+                                       processed=session_input(row["process_date"]),
+                                       fingerprint=rc1_actions.fingerprint(kind, row))
 
-    if previous and not due(previous) <= due(actions):
+    pending = {a.event: a for a in announced(actions)}
+    prior = tuple(announced(previous)) if previous else ()
+    for item in (*prior, *(carry or ())):
+        if item.event in pending:
+            if pending[item.event] == item:
+                continue
+        elif carry is not None and item.processed < actions.start and item.due > day:
+            pending[item.event] = item
+            continue
         raise PlanningRefused("TESTUDO_ANNOUNCEMENT_CONFLICT", "Review changed or missing announced terms")
+    return tuple(a for a in pending.values() if a.due > day)
 
 
 @dataclass(frozen=True)
@@ -199,11 +225,13 @@ class Retained:
     tape: testudo_daily.Tape
     actions: rc1_actions.Capture
     earlier: rc1_actions.Capture | None
+    outstanding: dict[UUID, tuple[Announcement, ...]] | None = None
 
 
 def retained(db, root: Path, prior: testudo_daily.Snapshot, previous: rc1_panel.History,
              links: dict[UUID, Link], *, pinned: str, receipt: bytes, prior_receipt: bytes | None = None,
-             boundary: rc1_actions.Capture | None = None, boundary_sha256: str | None = None):
+             boundary: rc1_actions.Capture | None = None, boundary_sha256: str | None = None,
+             rolling: bool = False):
     """Read one retained collection in a fresh snapshot of the separate collector database."""
     day = prior.decision.next_open
     with db.transaction():
@@ -227,8 +255,9 @@ def retained(db, root: Path, prior: testudo_daily.Snapshot, previous: rc1_panel.
     book = prior.portfolio.book
     required = {lot.security_id for lot in (*book.holdings, *book.entries)}
     scoped = [link for link in links.values() if link.security_id in required]
-    check_announced(book.session, day, {link.asset.ticker for link in scoped},
-                    {link.cusip for link in scoped if link.cusip}, actions, old)
+    outstanding = {link.asset.asset_id: check_announced(
+        book.session, day, {link.asset.ticker}, {link.cusip} if link.cusip else set(),
+        actions, old, carry=link.outstanding if rolling else None) for link in scoped}
     events = _events(prior, links, catalog, actions.groups)
     panel = rc1_panel.assemble(catalog, prices, actions.groups, previous=previous)
-    return Retained(panel, capture(prior, panel, links, pinned=pinned, events=events), actions, old)
+    return Retained(panel, capture(prior, panel, links, pinned=pinned, events=events), actions, old, outstanding)

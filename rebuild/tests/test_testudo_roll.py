@@ -3,6 +3,7 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -119,8 +120,59 @@ def test_unreviewed_issuer_cannot_enter_ranks(start, history):
         roll._current(links | {key: changed}, fresh)
     new = roll._current({}, fresh)
     assert all(link.issuer_id.startswith("UNRESOLVED:") for link in new.values())
-    from types import SimpleNamespace
     market = SimpleNamespace(securities={str(key): object()})
     data = roll.source.Retained(history[3], SimpleNamespace(market=market), None, None)
     with pytest.raises(ValueError):
         roll._update(data, new)
+
+
+def test_dormant_identity_survives_but_prices_do_not(start):
+    _, _, _, _, _, fresh, links = start
+    key = next(iter(links))
+    active = roll._current(links, fresh)
+    prior = active[key]
+    dormant = roll._update(None, {}, active)
+    saved = roll._LINKS.validate_json(roll._LINKS.dump_json(dormant))
+    assert saved[key].previous_signal is None
+    assert roll._current(saved, fresh)[key] == prior.model_copy(update={"previous_signal": None})
+    decision = fresh[key].decision.model_copy(update={"share_class": "Z"*12})
+    with pytest.raises(ValueError):
+        roll._current(saved, {key: replace(fresh[key], decision=decision)})
+
+
+def test_pinned_dated_identity_only_fills_missing_facts(start, history):
+    _, _, _, _, _, fresh, _ = start
+    key = next(iter(fresh))
+    today = history[3].catalog.session
+    active = roll._current({}, {key: fresh[key]})
+    initial = active[key]
+    data = roll.source.Retained(history[3], SimpleNamespace(market=SimpleNamespace(securities={})), None, None)
+    changed = roll._update(data, active.copy(), {})
+    state = SimpleNamespace(links=roll._LINKS.dump_json(changed))
+    assert roll.identity_warnings(state) == ("TESTUDO_ISSUER_UNRESOLVED",)
+    entry = dict(asset=initial.asset.model_dump(mode="json"), security_id=initial.security_id,
+                 issuer_id="known", figi=initial.figi, cusip="000000002", reference="dated-reviewed-source")
+    check = dict(predecessor="a"*64, session=str(today), additions=[entry])
+
+    def supplement(links=active, rows=check, pin=None):
+        raw = canonical_json(rows)
+        return roll.registry.supplement(links, links, "a"*64, today, raw, pin or sha256(raw).hexdigest())
+
+    updated = supplement()
+    assert active[key].issuer_id.startswith("UNRESOLVED:")
+    assert updated[key].issuer_id == "known" and updated[key].review[:2] == (today, entry["reference"])
+    for invalid in (dict(predecessor="b"*64), dict(session="2001-01-02"), dict(additions=[entry, entry]),
+                    dict(additions=[dict(entry, figi=["Z"*12, "Y"*12])]),
+                    dict(additions=[dict(entry, security_id="other")])):
+        with pytest.raises(ValueError):
+            supplement(rows=check | invalid)
+    with pytest.raises(ValueError):
+        supplement(pin="0"*64)
+    with pytest.raises(ValueError):
+        supplement(updated, dict(check, additions=[dict(entry, issuer_id="changed")]))
+    partial = updated[key].model_copy(update=dict(cusip=None))
+    assert supplement({key: partial}) == updated
+    announcement = roll.source.Announcement(event=key, due=today, processed=today, fingerprint="a"*64)
+    incomplete = partial.model_copy(update=dict(outstanding=(announcement,)))
+    state = SimpleNamespace(links=roll._LINKS.dump_json({key: incomplete}))
+    assert roll.identity_warnings(state) == ("TESTUDO_DIVIDEND_IDENTITY_MISSING",)

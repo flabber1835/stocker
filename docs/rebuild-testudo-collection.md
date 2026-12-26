@@ -51,3 +51,18 @@ the current holdings and adjacent captures only. It cannot establish
 earlier revisions affecting past holdings or unseen source records.
 No broker configuration, order interface, scheduling or deployment change
 is part of this adapter.
+
+### Outstanding announcements
+
+For held stocks and scheduled entries, carry each observed future action's
+provider ID, economic date, processing date and exact terms fingerprint in
+the rolling security link. Include observations at the historical seam.
+Require an unchanged record throughout the overlapping processing window.
+When a processing date drops out of range, preserve its outstanding terms
+until the economic date. Require matching current evidence by that date.
+A missing, canceled or revised payment needs review and cannot advance
+the checkpoint. Release the link's obligations when the position leaves
+scope. Neither the retained digest nor an announcement authorizes payment.
+The stateless two-sleeve rehearsal, including BIL, cannot carry a link
+update between calls and therefore stops at the first disappearance.
+An empty obligations list keeps the original serialized link unchanged.
