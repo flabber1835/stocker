@@ -37,3 +37,9 @@ prices and action capture and recompute the receipt, catalog, price and
 action digests even if the files and original collector are unavailable.
 Keep the normal strategy guards and require that the stored predecessor
 matches the actual journal before using any recovered input.
+
+Require the collector's exclusive offline guard and refuse a source with
+any publication or opening rehearsal. Expand the complete dated catalog
+once on import and apply the same catalog and input verification on both
+paths. Each quote must contain one bar or a recorded absence for that day,
+with matching raw and adjusted opens. The bill bar is mandatory.

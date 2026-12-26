@@ -11,7 +11,7 @@ import re
 from psycopg.pq import TransactionStatus
 from pydantic import TypeAdapter
 
-from . import figi, figi_cache, rc1_actions, rc1_collect, rc1_daily, rc1_prices
+from . import figi, figi_cache, rc1_actions, rc1_collect, rc1_daily, rc1_prices, testudo_repair
 from .alpaca_data import action_window
 from .json_fields import unique_keys
 from .planning import PlanningRefused, closing_calendar
@@ -90,14 +90,8 @@ def _review(receipt, pin, predecessor, approval):
         raise PlanningRefused("TESTUDO_OWNER_REVIEW_REQUIRED", "Review the recovered market observation")
 
 
-def _decode(day, pin, digest, payload):
-    _require(sha256(b"testudo-evidence/1\0" + payload).hexdigest() == digest)
-    body = json.loads(payload, object_pairs_hook=lambda fields: rc1_actions._decode(unique_keys(fields)))
-    raw = body["receipt"].encode()
-    _require(sha256(raw).hexdigest() == pin)
-    receipt = rc1_daily._header(None, None, day, raw, None, datetime.now(timezone.utc))
-    _review(receipt, pin, body["predecessor"], body["approval"])
-    catalog = _CATALOG.validate_python(body["catalog"])
+def _symbols(catalog, receipt):
+    day = receipt.session
     _require(catalog.session == day and not catalog.missing)
     rows = []
     for key, entry in sorted(catalog.entries.items()):
@@ -107,14 +101,35 @@ def _decode(day, pin, digest, payload):
     fingerprint = sha256(canonical_json(dict(session=str(day), policy=figi.POLICY, rows=rows))).hexdigest()
     _require(fingerprint == receipt.catalog_sha256
              and len({e.asset.ticker for e in catalog.entries.values()}) == len(rows))
+    symbols = {e.asset.ticker for e in catalog.entries.values() if e.decision.status == "eligible"}
+    _require(symbols)
+    return symbols
+
+
+def _quotes(prices, day, symbols):
+    _require(prices.sessions == (day,) and prices.equities.keys() == symbols | {BILL}
+             and set(prices.spy) == {day, closing_calendar(day).previous_session(day).date()})
+    for ticker, quote in prices.equities.items():
+        _require(len(quote.bars) == 1)
+        bar, = quote.bars
+        _require((bar.session == day) if bar else ticker != BILL)
+        rc1_prices.check_opening(quote.raw_open, quote.signal_open, bar)
+
+
+def _decode(day, pin, digest, payload):
+    _require(sha256(b"testudo-evidence/1\0" + payload).hexdigest() == digest)
+    body = json.loads(payload, object_pairs_hook=lambda fields: rc1_actions._decode(unique_keys(fields)))
+    raw = body["receipt"].encode()
+    _require(sha256(raw).hexdigest() == pin)
+    receipt = rc1_daily._header(None, None, day, raw, None, datetime.now(timezone.utc))
+    _review(receipt, pin, body["predecessor"], body["approval"])
+    catalog = _CATALOG.validate_python(body["catalog"])
     prices = _PRICES.validate_python(body["prices"])
+    _quotes(prices, day, _symbols(catalog, receipt))
     actions = rc1_actions.Capture(*action_window(day, day), body["actions"])
     rc1_actions._validate(actions.groups, actions.start, actions.end, set(), frozen=True)
     inputs = rc1_collect.input_digest(prices, actions)
-    symbols = {e.asset.ticker for e in catalog.entries.values() if e.decision.status == "eligible"}
-    _require(inputs.hex() == receipt.input_sha256 and prices.sessions == (day,)
-             and symbols and prices.equities.keys() == symbols | {BILL}
-             and set(prices.spy) == {day, closing_calendar(day).previous_session(day).date()})
+    _require(inputs.hex() == receipt.input_sha256)
     if receipt.version == "rc1-daily-recovered-1":
         rc1_daily._basis(prices)
     return Record(receipt, raw, pin, inputs, catalog, prices, actions, body["predecessor"], body["approval"], digest)
@@ -138,12 +153,18 @@ def append(db, collector, captures: Path, day: date, *, receipt_sha256: str,
     _require(db is not collector and db.autocommit and db.info.transaction_status == TransactionStatus.IDLE
              and collector.read_only is True and collector.autocommit
              and collector.info.transaction_status == TransactionStatus.IDLE)
+    testudo_repair._guard(collector)
     with collector.transaction():
         collector.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        (prices, actions), proof = rc1_daily.verified_receipt(collector, captures, day, now=datetime.now(timezone.utc))
-        _require(proof.hex() == receipt_sha256)
         raw = rc1_daily._receipt_bytes(captures, day)
+        _require(sha256(raw).hexdigest() == receipt_sha256)
+        receipt = rc1_daily._header(collector, captures, day, raw, None, datetime.now(timezone.utc))
+        _review(receipt, receipt_sha256, predecessor, approval_sha256)
         catalog, _ = rc1_collect.inventory(collector, day)
+        prices, actions = rc1_daily._read(captures, day, receipt.captured_at, _symbols(catalog, receipt),
+                                          bytes.fromhex(receipt.input_sha256))
+        if receipt.version == "rc1-daily-recovered-1":
+            rc1_daily._basis(prices)
     body = dict(receipt=raw.decode(), catalog=_CATALOG.dump_python(catalog, mode="json", warnings="error"),
                 prices=_PRICES.dump_python(prices, mode="json", warnings="error"), actions=actions.groups,
                 predecessor=predecessor, approval=approval_sha256)
