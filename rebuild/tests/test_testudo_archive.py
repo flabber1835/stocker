@@ -15,13 +15,14 @@ from deploy import testudo_archive as archive
 from stocker_batch import testudo_daily
 from test_rc1_daily import DAY, START, daily, job, journal, provided
 from test_testudo_daily import frames, initialize
+from testudo_socket import disposable_databases
 
 
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
     for key in ("PGHOSTADDR", "PGSERVICE", "PGPASSWORD"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(archive.rc1_capacity, "check", lambda *args: None)
+    monkeypatch.setattr(archive.ops, "capacity", lambda *args: None)
     tmp_path.chmod(0o700)
     captures = tmp_path / "captures"
     captures.mkdir(mode=0o700)

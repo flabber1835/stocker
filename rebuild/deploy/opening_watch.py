@@ -7,8 +7,7 @@ import psycopg
 
 from deploy import rc1_paper_state
 from deploy.shadow_host import require
-from stocker_batch import disputes, paper_coordination, paper_orders, rc1_approval, rc1_targets
-from stocker_batch.execution import SIMULATOR_SQL
+from stocker_batch import disputes, execution, paper_coordination, paper_orders, postgres, rc1_approval, rc1_targets
 from stocker_batch.planning import closing_calendar
 
 
@@ -28,24 +27,39 @@ class RestartRequired:
     verified: date
 
 
+def _read(db, owner, days):
+    rows = db.execute(f"""
+        SELECT a.target_session, a.rc1_verified_at, a.approval_id, a.plan_request_id, a.nonce,
+               c.request_id, c.frozen_input, c.result
+        FROM {paper_coordination.APPROVALS} a
+        JOIN {postgres.TABLE} c ON c.target_session=a.target_session
+        WHERE a.account_id=%s AND a.target_session=ANY(%s::date[])
+          AND isfinite(a.rc1_verified_at) AND a.rc1_review IS NULL AND a.rc1_cash_digest IS NULL
+          AND EXISTS (SELECT FROM {execution.PAPER_ACCOUNT} WHERE account_id=a.account_id)
+          AND NOT EXISTS (SELECT FROM {disputes.DISPUTES} d WHERE d.target_session<=a.target_session
+                          AND d.decision IS DISTINCT FROM 'confirm-original')
+    """, (owner, days))
+    return {day: (verified, paper_coordination.Approval(key, plan, owner, day, nonce), row)
+            for day, verified, key, plan, nonce, *row in rows}
+
+
 def missing(db, mandate, days, now) -> date | RestartRequired | None:
-    require(not db.execute(f"SELECT {SIMULATOR_SQL}").fetchone()[0])
+    require(not db.execute(f"SELECT {execution.SIMULATOR_SQL}").fetchone()[0])
     calendar = closing_calendar(days[-1])
-    rows = {day: (key, verified) for day, key, verified in db.execute(f"""
-        SELECT target_session, approval_id, rc1_verified_at FROM {paper_coordination.APPROVALS}
-        WHERE account_id=%s AND target_session BETWEEN %s AND %s
-          AND isfinite(rc1_verified_at) AND rc1_review IS NULL AND rc1_cash_digest IS NULL
-    """, (mandate.paper, days[0], days[-1]))}
-    for day in days:
-        if day not in rows or disputes.held(db, day):
+    for i, day in enumerate(days):
+        if i % 32 == 0:
+            rows = _read(db, mandate.paper, list(days[i:i+32]))
+            batch = rc1_paper_state.evidence(db, [r[0] for _, _, r in rows.values()],
+                                            [a.approval_id for _, a, _ in rows.values()])
+        if day not in rows:
             return day
-        key, verified = rows[day]
+        verified, approval, row = rows[day]
         if not calendar.session_open(day).to_pydatetime() <= verified <= now:
             return day
-        selected = rc1_approval.load(db, mandate.paper, day, key)
+        selected = rc1_approval.recheck(approval, mandate.paper, day, row)
         account = rc1_targets.Account.model_validate(selected.saved["proposal"]["account"])
         require(account.session == day and account.assets["BIL"] == mandate.bill)
-        rc1_paper_state._opening(db, account, selected, key, verified, None)
+        rc1_paper_state._opening(db, account, selected, approval.approval_id, verified, None, batch=batch)
         if day == days[-1] and account.reduce_only:
             return RestartRequired(day)
     return None

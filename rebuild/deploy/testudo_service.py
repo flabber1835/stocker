@@ -164,7 +164,7 @@ def health(work: Path, *, due: date, identity: str, seed: date) -> tuple[str, ..
             if not rows or rows[-1].due < due:
                 alerts.append("TESTUDO_BACKUP_MISSING")
             if not rows:
-                ops.rc1_capacity.check(work / "vault", 0)
+                ops.capacity(work / "vault", 0)
             if rows:
                 latest = rows[-1]
                 require(seed <= latest.close <= latest.due <= due)
