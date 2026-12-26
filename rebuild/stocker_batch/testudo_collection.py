@@ -1,5 +1,6 @@
 """Map a verified dated RC1 panel into the accepted research book's price and identity domains."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
@@ -231,24 +232,38 @@ class Retained:
 def retained(db, root: Path, prior: testudo_daily.Snapshot, previous: rc1_panel.History,
              links: dict[UUID, Link], *, pinned: str, receipt: bytes, prior_receipt: bytes | None = None,
              boundary: rc1_actions.Capture | None = None, boundary_sha256: str | None = None,
-             rolling: bool = False):
-    """Read one retained collection in a fresh snapshot of the separate collector database."""
+             rolling: bool = False, observation=None, prior_observation=None):
+    """Assemble validated journal observations, falling back to a separate snapshot for legacy dates."""
     day = prior.decision.next_open
-    with db.transaction():
-        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        (prices, actions), digest = rc1_daily.verified_receipt(db, root, day, now=datetime.now(timezone.utc))
-        if digest != receipt:
+    before = prior.portfolio.book.session
+    old = boundary
+    if boundary is not None or boundary_sha256 is not None:
+        if (prior_receipt is not None or previous.catalog is not None or boundary is None
+                or boundary_digest(before, boundary) != boundary_sha256):
             raise _invalid()
-        catalog, _ = rc1_collect.inventory(db, day)
-        old = None
-        if boundary is not None or boundary_sha256 is not None:
-            if (prior_receipt is not None or previous.catalog is not None or boundary is None
-                    or boundary_digest(prior.portfolio.book.session, boundary) != boundary_sha256):
+    if prior_observation is not None:
+        if (prior_receipt is None or prior_observation.receipt.session != before
+                or prior_observation.receipt_sha256 != prior_receipt.hex()):
+            raise _invalid()
+        old = prior_observation.actions
+    legacy_prior = prior_receipt is not None and prior_observation is None
+    legacy = observation is None or legacy_prior
+    if legacy and db is None:
+        raise _invalid()
+    with db.transaction() if legacy else nullcontext():
+        if legacy:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        if observation is None:
+            (prices, actions), digest = rc1_daily.verified_receipt(db, root, day, now=datetime.now(timezone.utc))
+            if digest != receipt:
                 raise _invalid()
-            old = boundary
-        elif prior_receipt is not None:
-            (_, old), digest = rc1_daily.verified_receipt(db, root, prior.portfolio.book.session,
-                                                        now=datetime.now(timezone.utc))
+            catalog, _ = rc1_collect.inventory(db, day)
+        else:
+            if observation.receipt.session != day or observation.receipt_sha256 != receipt.hex():
+                raise _invalid()
+            prices, actions, catalog = observation.prices, observation.actions, observation.catalog
+        if legacy_prior:
+            (_, old), digest = rc1_daily.verified_receipt(db, root, before, now=datetime.now(timezone.utc))
             if digest != prior_receipt:
                 raise _invalid()
     _check_earlier(prior.portfolio.book, links, actions, old)
