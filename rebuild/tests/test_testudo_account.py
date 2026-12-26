@@ -59,12 +59,14 @@ def inventory(client):
                    cash=str(client.cash), assets=ASSETS, balances={s: str(q) for s, q in client.held.items()}, quotes={})
 
 
-def record(db, client, monkeypatch, *, account=None, band=False, mixed=False, testudo=True):
+def record(db, client, monkeypatch, *, account=None, band=False, mixed=False, testudo=True, source=None):
     account = account or inventory(client)
     day = account.session
     proposal = dict(account=account.model_dump(mode="json"), session=str(day), exposure="0.55", legs=[])
     if testudo:
         proposal.update(testudo="e" * 64)
+    if source:
+        proposal.update(source)
     if band or mixed:
         proposal.update(entry_slots={}, ownership={
             "BIL": dict(security_id="BIL", asset_id=str(ASSETS["BIL"]), episodes=[]),
