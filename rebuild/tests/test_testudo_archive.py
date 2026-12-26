@@ -21,7 +21,7 @@ from test_testudo_daily import frames, initialize
 def inputs(tmp_path, monkeypatch):
     for key in ("PGHOSTADDR", "PGSERVICE", "PGPASSWORD"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(archive.rc1_capacity, "check", lambda *args: None)
+    monkeypatch.setattr(archive.ops, "capacity", lambda *args: None)
     tmp_path.chmod(0o700)
     captures = tmp_path / "captures"
     captures.mkdir(mode=0o700)

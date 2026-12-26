@@ -5,6 +5,7 @@ import errno
 from hashlib import sha256
 import json
 from shutil import copytree
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,7 +17,7 @@ DAYS = tuple(date(2024, 6, n) for n in (3, 4, 5, 6, 7, 10, 11, 12))
 
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
-    monkeypatch.setattr(ops.rc1_capacity, "check", lambda *args: None)
+    monkeypatch.setattr(ops, "capacity", lambda *args: None)
     tmp_path.chmod(0o700)
     folder = tmp_path / "private"
     folder.mkdir(mode=0o700)
@@ -178,8 +179,30 @@ def test_bad_restore_drill_and_storage_warning(vault, monkeypatch):
     def low(*args):
         raise OSError(errno.ENOSPC, "private")
 
-    monkeypatch.setattr(ops.rc1_capacity, "check", low)
+    monkeypatch.setattr(ops, "capacity", low)
     assert ops.health(vault, due=DAYS[0], pin=pin) == ("TESTUDO_STORAGE_LOW",)
     with pytest.raises(OSError):
         ops.backup(newer, vault, pin=next_pin)
     assert set(vault.iterdir()) == prior
+
+
+def test_dell_backs_guest_storage_with_verified_windows_space(tmp_path, monkeypatch):
+    storage = ops.rc1_capacity
+    monkeypatch.setattr(storage.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda p: SimpleNamespace(free=100 * storage.WARNING))
+    monkeypatch.setattr(ops.os, "uname", lambda: SimpleNamespace(release="6.6.87.2-microsoft-standard-WSL2"))
+    with pytest.raises(FileNotFoundError):
+        ops.capacity(tmp_path, 0)
+    put(tmp_path / storage.PIN, b"d\n")
+    with pytest.raises(ValueError, match="mismatch"):
+        ops.capacity(tmp_path, 0)
+    put(tmp_path / storage.PIN, b"c\n")
+    monkeypatch.setattr(storage, "_mounted", lambda drive, lines: drive == "c")
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda p: SimpleNamespace(
+        free=100 * storage.WARNING if p == tmp_path else storage.WARNING - 1))
+    with pytest.raises(OSError) as failure:
+        ops.capacity(tmp_path, 0)
+    assert failure.value.errno == errno.ENOSPC
+    (tmp_path / storage.PIN).unlink()
+    monkeypatch.setattr(ops.os, "uname", lambda: SimpleNamespace(release="6.9-linux"))
+    assert ops.capacity(tmp_path, 0)[1] is None
