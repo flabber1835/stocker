@@ -32,6 +32,12 @@ _INVALID = "TESTUDO_BACKUP_INVALID"
 _ERRORS = (OSError, ValueError, RuntimeError, OverflowError)
 
 
+def capacity(folder, needed, files=0):
+    """The Dell VHDX shares space with Windows, independently of its guest capacity."""
+    wsl = "microsoft" in os.uname().release.lower()
+    return rc1_capacity.check(folder, needed, files, expected="c" if wsl else None)
+
+
 class Manifest(Contract):
     format: Literal["testudo-backup/1"]
     identity: Digest
@@ -136,7 +142,7 @@ def backup(source: Path, vault: Path, *, pin: str) -> str:
         newest = _generation(vault, current.due, pin)
         reuse = os.path.lexists(newest)
         size = sum(item.size for item in index.values())
-        rc1_capacity.check(vault, 0 if reuse else 2 * size, 2 * len(index) + 3)
+        capacity(vault, 0 if reuse else 2 * size, 2 * len(index) + 3)
         expired = _old(vault, current, newest, evidence(source, current))
         if not reuse:
             with TemporaryDirectory(dir=vault) as scratch:
@@ -169,7 +175,7 @@ def verify(vault: Path, *, due: date, pin: str, restore: Path | None = None) -> 
         if restore is not None:
             shadow_host.private(restore.parent, files.DIRECTORY)
             require(not restore.is_relative_to(vault) and not os.path.lexists(restore))
-            rc1_capacity.check(restore.parent, sum(item.size for item in index.values()), len(index) + 2)
+            capacity(restore.parent, sum(item.size for item in index.values()), len(index) + 2)
             with TemporaryDirectory(dir=restore.parent) as scratch:
                 stage = Path(scratch) / "restore"
                 _copy(source, stage, pin, index)
@@ -182,7 +188,7 @@ def verify(vault: Path, *, due: date, pin: str, restore: Path | None = None) -> 
 def health(vault: Path, *, due: date, pin: str) -> tuple[str, ...]:
     try:
         saved = verify(vault, due=due, pin=pin)
-        rc1_capacity.check(vault, 0)
+        capacity(vault, 0)
     except _ERRORS as error:
         if isinstance(error, OSError) and error.errno == errno.ENOSPC:
             return ("TESTUDO_STORAGE_LOW",)
