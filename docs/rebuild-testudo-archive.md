@@ -22,11 +22,17 @@ during export and recheck it before sealing the handoff.
 Accept only private single-link provider batches and dated receipts, skipping
 runtime locks. Check the due receipt against the retained catalog and market
 data offline. Permit an absent receipt, retaining all earlier files and
-flagging the missing collection. Reject an invalid receipt. Older files get
-byte preservation without requalifying their historical judgments. Verify
+flagging the missing collection. Reject an invalid receipt. Recompute the
+complete catalog digest of every older receipt in the same repeatable-read
+snapshot used by the collector dump. This covers exclusions as well as held
+names. A missing dated catalog or changed decision prevents publication
+and rotation even if today's receipt is intact. Preserve the original
+pricing decisions and recheck all receipts against the restored data. Verify
 the original gzip checksums, reserve space for both dumps and recheck the
 file inventory before publishing. The two gzip streams each contain a JSON object
-mapping a relative name to its base64 bytes. `receipts.json.gz` contains
+mapping a relative name to its base64 bytes. Stream large batches in
+bounded chunks and hash the bytes read instead of buffering a second
+complete copy in memory. `receipts.json.gz` contains
 `daily/YYYY-MM-DD.json` entries. `market.json.gz` contains the original
 price and action batch names. Preserve the original 32-byte batch prefixes.
 The action boundary carries its session and either the recorded action
