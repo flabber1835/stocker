@@ -71,6 +71,12 @@ def _previous(db, client, planning, mandate, day, close, *, carry_out=None):
         raise PaperReadBlocked("RC1_OPENING_HELD")
 
     current = v3_broker.observe(client, mandate.paper, day)
+    return reconcile_previous(db, client, current, close, selected, key, carry_out)
+
+
+def reconcile_previous(db, client, current, close, selected, key, carry_out):
+    """Prove the previous opening and carry only reconciled fees and fractional balances."""
+    day = current.session
     fees = rc1_fees.read(day, current.activity)
     for offset in range(1, (day - close).days):
         posted = close + timedelta(days=offset)
