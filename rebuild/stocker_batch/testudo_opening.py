@@ -6,7 +6,8 @@ from typing import Annotated
 
 from pydantic import ConfigDict, Field
 
-from . import rc1_fractional_funding as funding, rc1_fractional_sizing as sizing, testudo_funding, v3_actions
+from . import rc1_fractional_funding as funding, rc1_fractional_sizing as sizing
+from . import testudo_band, testudo_funding, v3_actions
 from .planning import Contract, SHADOW_ENTRY_FACTOR, SHADOW_SALE_FACTOR
 from .ranking import Name
 from .testudo_daily import Snapshot
@@ -144,6 +145,8 @@ def simulate(prior: Snapshot, close_market: Market, market: Market, account: Acc
         nav += sum(l.shares * prices[l.security_id] for l in book.holdings)
         if float(nav) != prior.signals.navs[-1]:
             raise ValueError("shadow close valuation mismatch")
+        if testudo_band.propose(book, close_market.securities, nav, prior.portfolio.elapsed) != prior.portfolio.band:
+            raise ValueError("inconsistent simulated adjustment evidence")
         held = tuple(lot.model_copy(update={"shares": account.positions[lot.security_id]})
                      for lot in book.holdings if lot.security_id in account.positions)
         dividends = v3_actions.settle(held, (), market.events).claims
