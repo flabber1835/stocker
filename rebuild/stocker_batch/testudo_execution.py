@@ -104,7 +104,7 @@ def prepare(snapshot: Snapshot, market: Market, marks: dict[str, Mark], account:
                       prior_exposure=prior_exposure or Decimal(0), target_core_exposure=decimal_text(target),
                       resize_snapshot=market.model_dump_json() if resize else None)
         if prior_exposure is None:
-            _require(not account.cash_review and not snapshot.portfolio.band)
+            _require(not account.cash_review and (not snapshot.portfolio.band or target == 0))
             inputs["formation"] = dict(cash=decimal_text(account.cash))
         missing = {}
         terms = rc1_targets._fractional(inputs, account, {k: str(m.asset_id) for k, m in marks.items()}, missing)

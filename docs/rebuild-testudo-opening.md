@@ -1,5 +1,10 @@
 # Simulated Testudo opening
 
+At initial funding a zero equity target takes precedence even when the
+shadow has a pending band adjustment. Allow only the defensive bill
+allocation in this case. A positive initial allocation with a simultaneous
+band adjustment remains ineligible for the execution rehearsal.
+
 Run a separate cash account beside the [daily shadow](rebuild-testudo-daily.md).
 The caller pins the prior snapshot and decision market, the next exchange
 session's opening quotes and distribution evidence, and BIL's corresponding

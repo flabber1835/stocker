@@ -14,7 +14,10 @@ must supply the latest completed proposal digest, original closing activity
 and every dated activity page through today. Reconcile the preceding opening
 again, including all fills and prior posted cash. Check bill and position IDs,
 expected carry, fees and reviewed entitlements. Retain the identity of
-each prior posting so a later opening cannot reuse it.
+each prior posting so a later opening cannot reuse it. Reserve the
+identities of fees already posted before the opening date at admission.
+Reserve opening-day activity exactly once at reconciliation. A conflict
+with a prior activity rejects the entire transaction.
 
 Across a missed session reject ordinary admission. An operator may separately
 review the observations, exact recovery anchor and current proposal digest
