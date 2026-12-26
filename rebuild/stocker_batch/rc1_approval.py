@@ -260,6 +260,8 @@ def approve(db, client, planning_dsn, close: date, account, digest: str, *, befo
     """Caller holds the account lock. Journal and coordinator share one transaction."""
     _journal(db, client.account_id)
     reviewed = check.review(planning_dsn, close, account, client, digest, verified_parent(db, account, close))
+    if "testudo_origin" in reviewed["proposal"] and before_save is None:
+        raise PaperReadBlocked("TESTUDO_EXECUTION_HELD")
     selected = rc1_preview.supervised(reviewed, close)
     if finish_quiet is not None and (account.migration or selected.plan.exits or selected.plan.buys):
         raise PaperReadBlocked("RC1_QUIET_REQUIRED")

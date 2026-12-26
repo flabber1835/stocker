@@ -245,6 +245,10 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     if selected.rc1:
         from .rc1_preview import verified_legs
 
+        if "testudo_origin" in selected.saved["proposal"] and not (recovery_symbol and submission_deadline == 0):
+            from .testudo_engine import require_guarded
+            require_guarded(planning_dsn, client)
+
         details = verified_legs(coordinator, client.account_id, session, selected, approval_id)
         if details is None:
             return {**day, "status": "blocked", "reason": "RC1_PREVIEW_MISMATCH"}

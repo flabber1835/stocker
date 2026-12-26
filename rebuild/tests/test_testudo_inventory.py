@@ -9,7 +9,7 @@ from stocker_batch import testudo_inventory as inventory
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.testudo_scaling import Mark
 from test_rc1_approval import OPEN, journal
-from test_rc1_opening_cash import NEXT, postings
+from test_rc1_opening_cash import postings
 from test_testudo_account import ASSETS, PIN, client, record
 
 PINS = dict(PIN, origin="a"*64, candidate="b"*64, parent="c"*64)
@@ -35,18 +35,11 @@ def test_empty_open_requires_bound_cash_and_correct_bill(journal, client):
     assert not client.accepted
 
 
-def test_only_same_chain_can_continue(journal, client, monkeypatch):
-    record(journal, client, monkeypatch, source=dict(testudo_origin=PINS["origin"],
-           testudo_candidate=PINS["candidate"], request_id=PINS["parent"]))
-    client.session, client.timestamp = NEXT, f"{NEXT}T09:31:00-05:00"
-    verified = observe(journal, client)
-    assert verified.prior_exposure == Decimal(".55") and verified.account.price_session == OPEN
-    for field in ("origin", "candidate", "parent"):
-        with pytest.raises(PaperReadBlocked):
-            observe(journal, client, **{field: "0"*64})
-    client.pages[NEXT] = postings(NEXT)
-    with pytest.raises(PaperReadBlocked):
-        observe(journal, client)
+def test_unscoped_approval_cannot_create_testudo_history(journal, client, monkeypatch):
+    with pytest.raises(PaperReadBlocked, match="TESTUDO_EXECUTION_HELD"):
+        record(journal, client, monkeypatch, source=dict(testudo_origin=PINS["origin"],
+               testudo_candidate=PINS["candidate"], request_id=PINS["parent"]))
+    assert inventory.coord.find_session_approval(journal, client.account_id, client.session) is None
     assert not client.accepted
 
 

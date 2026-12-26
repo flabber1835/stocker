@@ -46,6 +46,15 @@ def test_only_latest_collected_close_can_supply_execution(start, history, dispos
         assert close.marks["BIL"].asset_id == seed.bill
         assert close.instruments and float(close.nav) == expected.signals.navs[-1]
         name = next(iter(close.instruments))
+    # Change the strategy's mark only. The independent receipt and NAV still match.
+    with psycopg.connect(disposable_database) as db:
+        saved = roll._read_tip(db, tip, selected.origin, selected.candidate, compact=True)
+    sid = next(k for k, mark in close.marks.items() if mark.symbol == name)
+    row = close.market.securities[sid]
+    with monkeypatch.context() as patch:
+        patch.setitem(close.market.securities, sid, row.model_copy(update={"raw_close": row.raw_close + 1}))
+        with pytest.raises(PaperReadBlocked):
+            source._assemble(selected, saved, close.parent, close.market, record)
     duplicate = replace(selected, bill=close.instruments[name][0].asset_id)
     for bad, when in ((seed, opening), (selected, day), (duplicate, opening)):
         with pytest.raises(PaperReadBlocked):

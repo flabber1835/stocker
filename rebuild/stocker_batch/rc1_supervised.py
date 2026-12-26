@@ -86,6 +86,9 @@ def run(db, client, action, day: date, digest: str, planning_dsn=None):
         # Never erase the only evidence that even an all-skipped decision was final.
         rc1_reconcile._receipts(db, db, selected, key, account)
     if action == "open":
+        if "testudo_origin" in selected.saved["proposal"]:
+            from .testudo_engine import require_guarded
+            require_guarded(planning_dsn, client)
         if account.migration:
             from .rc1_budget import limited
 
@@ -147,6 +150,9 @@ def _open(db, client, account, selected, key, planning_dsn):
         if rc1_posted.active(selected):
             if rc1_posted._prior(db, selected) is None:
                 options["fractional"] = True
+                if "testudo_band" in selected.saved["proposal"]:
+                    from .rc1_budget import OBSERVATION_READS
+                    budget.history_reads += OBSERVATION_READS
             else:
                 options["funded_buys"] = len(sequence) - len(selected.plan.exits)
         client.opening_budget.check(selected.plan, deadline, completed=completed,
