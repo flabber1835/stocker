@@ -19,7 +19,7 @@ from pydantic import Field, TypeAdapter
 
 from deploy import rc1_files as files, shadow_host, testudo_ops as ops
 from deploy.rc1_files import require
-from stocker_batch import rc1_actions, rc1_daily, testudo_collection, testudo_daily, testudo_roll
+from stocker_batch import rc1_actions, rc1_daily, testudo_collection, testudo_daily, testudo_evidence, testudo_roll
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.planning import Contract, Session
 from stocker_batch.postgres import canonical_json
@@ -31,6 +31,7 @@ class Recovery(Contract):
     seed: Session
     revision: str = Field(pattern="^[0-9a-f]{40}$")
     source: Literal["research-reconstruction"]
+    evidence_sha256: dict[str, files.Digest] | None = None
 
     def identity(self):
         return self.model_dump(mode="json", include={"origin", "candidate", "seed"})
@@ -160,11 +161,70 @@ def _bundle(path, captures, index, *, daily):
         stream.write(b"}")
 
 
-def _journal(stage, binary, dsn, checkpoint, close, identity, recovery, history, links, boundary):
-    with psycopg.connect(dsn) as db:
-        db.read_only = True
-        with db.transaction():
-            tip = testudo_daily.resume(db, origin=identity)
+def _evidence_schema(db):
+    require(db.execute("""
+        SELECT relname,relkind,relispartition,relrowsecurity,relhasrules
+        FROM pg_class WHERE relnamespace='testudo_evidence'::regnamespace
+        AND relkind <> 'i'
+    """).fetchall() == [("days", "r", False, False, False)])
+    require(db.execute("""
+        SELECT contype,conkey FROM pg_constraint WHERE conrelid='testudo_evidence.days'::regclass
+        ORDER BY contype
+    """).fetchall() == [("p", [1]), ("u", [2])])
+    require(db.execute("""
+        SELECT attname,atttypid::regtype::text,attnotnull,atthasdef FROM pg_attribute
+        WHERE attrelid='testudo_evidence.days'::regclass AND attnum>0 ORDER BY attnum
+    """).fetchall() == [
+        ("session", "date", True, False), ("receipt_sha256", "text", True, False),
+        ("digest", "text", True, False), ("observation", "bytea", True, False)])
+    require(db.execute("""
+        SELECT proname,l.lanname,pronargs,prorettype::regtype::text,prosecdef,proconfig,btrim(prosrc)
+        FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
+        WHERE pronamespace='testudo_evidence'::regnamespace
+    """).fetchall() == [("immutable", "plpgsql", 0, "trigger", False, None,
+                         "BEGIN RAISE EXCEPTION 'Immutable Testudo observation'; END")])
+    # BEFORE, DELETE, UPDATE and TRUNCATE, once per statement.
+    require(db.execute("""
+        SELECT tgname,tgenabled,tgtype,tgfoid='testudo_evidence.immutable()'::regprocedure,
+               tgqual IS NULL FROM pg_trigger WHERE tgrelid='testudo_evidence.days'::regclass
+    """).fetchall() == [("immutable", "O", 2 | 8 | 16 | 32, True, True)])
+
+
+def evidence_pin(db, index, previous=None):
+    """Reuse only a prior sealed row with the same metadata and packed bytes."""
+    if not db.execute("SELECT to_regnamespace('testudo_evidence') IS NOT NULL").fetchone()[0]:
+        require(previous is None)
+        return None
+    _evidence_schema(db)
+    result = {}
+    for day, receipt, digest, packed in db.execute("""
+            SELECT session,receipt_sha256,digest,sha256(observation) FROM testudo_evidence.days
+            ORDER BY session"""):
+        stamp = str(day)
+        capture = index.get(f"daily/{stamp}.json")
+        require(stamp not in result and (capture is None or capture.sha256 == receipt))
+        pin = sha256(canonical_json(["testudo-observation/1", stamp, receipt, digest, packed.hex()])).hexdigest()
+        if previous is not None and stamp in previous:
+            require(previous[stamp] == pin)
+        else:
+            checked = testudo_evidence.read(db, day, expected=digest)
+            require(checked.receipt_sha256 == receipt)
+        result[stamp] = pin
+    require(previous is None or previous.keys() <= result.keys())
+    return result
+
+
+def _journal(stage, binary, dsn, checkpoint, close, identity, recovery, history, links, boundary,
+             index, previous):
+    # Acquire the journal's read-committed writer lock before taking a stable
+    # snapshot. Independent market observations can continue to arrive.
+    with psycopg.connect(dsn) as guard, psycopg.connect(dsn) as db:
+        guard.read_only = db.read_only = True
+        db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        with guard.transaction(), db.transaction():
+            tip = testudo_daily.resume(guard, origin=identity)
+            require(db.execute("SELECT key FROM testudo_research.closes ORDER BY session DESC LIMIT 1")
+                    .fetchone() == (tip.key,))
             require(tip.state.signals.session == close and json.loads(checkpoint, object_pairs_hook=unique_keys)
                     == dict(identity=identity, tip=tip.key, close=str(close)))
             rows = db.execute("""
@@ -173,6 +233,12 @@ def _journal(stage, binary, dsn, checkpoint, close, identity, recovery, history,
                 UNION ALL SELECT '' FROM pg_proc WHERE pronamespace='testudo_research'::regnamespace
             """)
             require({"closes"} <= {name for name, in rows} <= {"closes", "daily_inputs"})
+            evidence = evidence_pin(db, index, previous)
+            scope = ["--schema=testudo_research"]
+            if evidence is not None:
+                require(recovery is not None)
+                scope.append("--schema=testudo_evidence")
+                recovery = recovery.model_copy(update={"evidence_sha256": evidence})
             if recovery:
                 require(recovery.origin == identity and db.execute(
                     "SELECT session FROM testudo_research.closes WHERE key=%s", (identity,)
@@ -181,8 +247,8 @@ def _journal(stage, binary, dsn, checkpoint, close, identity, recovery, history,
                 require(saved.checkpoint == checkpoint)
                 testudo_roll.verify_export(db, recovery.candidate, saved)
                 with _file(stage / "recovery.json") as out:
-                    out.write(canonical_json(recovery.model_dump(mode="json")))
-            _dump(binary, db, dsn, stage / "research.dump", "--schema=testudo_research")
+                    out.write(canonical_json(recovery.model_dump(mode="json", exclude_none=True)))
+            _dump(binary, db, dsn, stage / "research.dump", *scope)
 
 
 def _inputs(close, history, links, boundary, index):
@@ -198,9 +264,25 @@ def _inputs(close, history, links, boundary, index):
         rc1_actions.check_families(saved["groups"])
 
 
+def _previous(previous, recovery):
+    if previous is None:
+        return None
+    folder, pin = previous
+    manifest, _ = ops._metadata(folder, pin)
+    if "recovery.json" not in manifest.files:
+        return None
+    path = folder / "recovery.json"
+    require(files.fingerprint(path).sha256 == manifest.files[path.name])
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest() == manifest.files[path.name])
+    older = Recovery.model_validate_json(raw)
+    require(recovery and older.identity() == recovery.identity() and manifest.identity == older.origin)
+    return older.evidence_sha256
+
+
 def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: bytes,
            history: bytes, links: bytes, boundary: bytes, journal_dsn: str, collector_dsn: str,
-           pg_dump: Path, captures: Path, work: Path | None = None) -> str:
+           pg_dump: Path, captures: Path, work: Path | None = None, previous: tuple[Path, str] | None = None) -> str:
     """Validate the daily tip and due receipt. Inputs are already qualified, data-only JSON."""
     shadow_host.private(folder.parent, files.DIRECTORY)
     require(not os.path.lexists(folder) and not folder.is_relative_to(captures)
@@ -218,7 +300,8 @@ def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: b
         stage = Path(scratch) / "sealed"
         stage.mkdir(mode=0o700)
         recovery = _recovery(work) if work is not None else None
-        _journal(stage, pg_dump, journal, checkpoint, close, identity, recovery, history, links, boundary)
+        _journal(stage, pg_dump, journal, checkpoint, close, identity, recovery, history, links, boundary,
+                 index, _previous(previous, recovery))
         with psycopg.connect(collector) as db:
             db.read_only = True
             db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ

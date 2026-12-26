@@ -142,7 +142,8 @@ def backup(work: Path, *, due: date, close: date, identity: str, checkpoint: byt
             stage.mkdir(mode=0o700)
             pin = archive.export(stage / "source", due=due, close=close, identity=identity, checkpoint=checkpoint,
                                  history=history, links=links, boundary=boundary, journal_dsn=journal_dsn,
-                                 collector_dsn=collector_dsn, pg_dump=pg_dump, captures=captures, work=work)
+                                 collector_dsn=collector_dsn, pg_dump=pg_dump, captures=captures, work=work,
+                                 previous=(previous, rows[-1].pin) if rows else None)
             require(_inventory(captures) == inventory)
             row = _Pin(identity=identity, due=str(due), close=str(close), pin=pin, inputs=inputs, captured=captured)
             sealed = _manifest(stage / "source", row)
