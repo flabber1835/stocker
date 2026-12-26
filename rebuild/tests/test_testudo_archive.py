@@ -1,6 +1,7 @@
 """Private Testudo exports with disposable databases and offline market fixtures."""
 
 from base64 import b64decode
+from datetime import timedelta
 import gzip
 import json
 import os
@@ -12,16 +13,20 @@ import psycopg
 import pytest
 
 from deploy import testudo_archive as archive
-from stocker_batch import testudo_daily
+from stocker_batch import testudo_daily, testudo_roll
+from stocker_batch.planning import PlanningRefused
 from test_rc1_daily import DAY, START, daily, job, journal, provided
+from test_testudo_collection import history
 from test_testudo_daily import frames, initialize
+from test_testudo_roll import start
+from testudo_socket import disposable_databases
 
 
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
     for key in ("PGHOSTADDR", "PGSERVICE", "PGPASSWORD"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(archive.rc1_capacity, "check", lambda *args: None)
+    monkeypatch.setattr(archive.ops, "capacity", lambda *args: None)
     tmp_path.chmod(0o700)
     captures = tmp_path / "captures"
     captures.mkdir(mode=0o700)
@@ -51,6 +56,50 @@ def unpack(path):
     return {k: b64decode(v, validate=True) for k, v in json.loads(gzip.decompress(path.read_bytes())).items()}
 
 
+def release(monkeypatch, work, seed):
+    monkeypatch.setattr(archive, "__file__", str(work / "rebuild/deploy/testudo_archive.py"))
+    (work / "REVISION").write_text("9" * 40)
+    with archive._file(work / "identity.json") as out:
+        out.write(json.dumps(seed).encode())
+
+
+def test_recovery_metadata_is_strictly_scoped(tmp_path, monkeypatch):
+    seed = dict(origin="a" * 64, candidate="b" * 64, seed="2026-12-16")
+    release(monkeypatch, tmp_path, seed)
+    record = archive._recovery(tmp_path)
+    assert record.identity() == seed and record.revision == "9" * 40
+    for invalid in (seed | dict(extra="private"), seed | dict(candidate="bad")):
+        (tmp_path / "identity.json").write_text(json.dumps(invalid))
+        with pytest.raises(ValueError):
+            archive._recovery(tmp_path)
+
+
+@pytest.mark.skipif(not os.getenv("TESTUDO_PG_BIN"), reason="requires a local PostgreSQL 16 toolchain")
+def test_export_rejects_mismatched_recovery_identity(inputs, journal, start, disposable_databases, monkeypatch):
+    init, prior, *_ = start
+    shadow = disposable_databases()
+    with psycopg.connect(shadow) as db:
+        keys = init(db)
+        saved = testudo_roll.read(db, **keys)
+    day = prior.signals.session
+    folder = inputs["folder"]
+    seed = keys | dict(seed=str(day))
+    release(monkeypatch, folder.parent, seed)
+    inputs.update(journal_dsn=shadow, collector_dsn=journal, pg_dump=Path(os.environ["TESTUDO_PG_BIN"]) / "pg_dump",
+                  close=day, due=day, identity=keys["origin"], work=folder.parent, checkpoint=saved.checkpoint,
+                  boundary=saved.boundary, links=saved.links, history=saved.history)
+    path = folder.parent / "identity.json"
+    for changed in (dict(candidate="1" * 64), dict(seed="2016-01-04")):
+        path.write_text(json.dumps(seed | changed))
+        with pytest.raises(ValueError):
+            archive.export(**inputs)
+        assert not folder.exists()
+    path.write_text(json.dumps(seed))
+    pin = archive.export(**inputs)
+    assert "recovery.json" in archive.ops._read(folder, pin)[0].files
+    assert archive.Recovery.model_validate_json((folder / "recovery.json").read_bytes()).identity() == seed
+
+
 def test_missed_capture_keeps_earlier_batches_private(offline):
     batch = offline["captures"] / ("b" * 64 + ".gz")
     with archive._file(batch) as stream:
@@ -65,6 +114,19 @@ def test_missed_capture_keeps_earlier_batches_private(offline):
     assert gzip.decompress((folder / "history.json.gz").read_bytes()) == offline["history"]
     with pytest.raises(ValueError):
         archive.export(**offline)
+
+
+def test_streamed_batches_preserve_gzip_members_and_base64_boundaries(offline):
+    batch = offline["captures"] / ("c" * 64 + ".gz")
+    data = bytes(32) + gzip.compress(os.urandom(180_003)) + gzip.compress(b"final")
+    with archive._file(batch) as stream:
+        stream.write(data)
+    archive.export(**offline)
+    assert unpack(offline["folder"] / "market.json.gz") == {batch.name: data}
+    index = archive._index(offline["captures"])
+    batch.write_bytes(bytes(32) + gzip.compress(b"changed"))
+    with pytest.raises(ValueError):
+        archive._bundle(offline["folder"].parent / "other.gz", offline["captures"], index, daily=False)
 
 
 @pytest.mark.parametrize("fault", ["local", "secret", "alias", "same", "extra", "review", "receipt", "dump",
@@ -141,3 +203,13 @@ def test_local_dump_and_logical_restore(inputs, journal, provided, frames, dispo
     with psycopg.connect(collector) as db:
         assert db.execute("SELECT to_regclass('stocker_rebuild.rc1_publication')").fetchone() == (None,)
         daily.verified_receipt(db, fresh, DAY)
+    with psycopg.connect(journal, autocommit=True) as db:
+        db.execute("UPDATE stocker_rebuild.figi_answers SET decision='{\"status\":\"unresolved\"}'"
+                   " WHERE decision->>'status'='excluded'")
+        for missing in (False, True):
+            if missing:
+                db.execute("DELETE FROM stocker_rebuild.figi_answers")
+            newer = folder.parent / "new"
+            with pytest.raises((ValueError, PlanningRefused)):
+                archive.export(**(inputs | {"due": DAY + timedelta(days=1), "folder": newer}))
+            assert not newer.exists()

@@ -5,6 +5,12 @@ research exports. It never traverses a deployment directory, accesses a broker,
 starts a service or enables trading. Keep the collector and the running
 installation independent of every backup and alert outcome.
 
+On the Dell's WSL installation every export, copy, restore and capacity
+check requires the independently provisioned C drive pin and a 10 GiB
+reserve on both filesystems. A missing, unexpected or unmounted drive
+is a failed check. Native Linux keeps its local filesystem reserve and
+does not require a Windows volume.
+
 The producer takes a consistent, data-only journal export under the writer
 lock, validates the last committed pair against the retained checkpoint,
 and includes only credential-free data. Exclude settings, service files,
@@ -28,7 +34,9 @@ of the exact bytes of `manifest.json`. The manifest fields are
   After a missed capture, retain the last available collector files, set
   `captured` to false and record the last committed close. A new generation
   must include every filename retained in earlier generations. The other
-  optional files are `boundary.json.gz` and `account.json`.
+  optional files are `boundary.json.gz`, `recovery.json` and `account.json`.
+  Only scheduled exports with the reconstruction metadata can qualify for
+  a blank-host drill.
 
 Use the installed Testudo environment to run `python -IB deploy/testudo_ops.py`
 with one of the following argument sets. The vault must already exist with

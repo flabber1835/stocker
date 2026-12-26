@@ -27,7 +27,7 @@ def test_preflight_requires_local_tools(monkeypatch, missing):
             offline_ci.preflight(Path("."))
     else:
         offline_ci.preflight(Path("."))
-        assert set(calls) == {"initdb", "pg_ctl", "pg_controldata", "postgres", "psql", "systemd-analyze",
+        assert set(calls) == {"initdb", "pg_ctl", "pg_controldata", "postgres", "psql", "pg_dump", "pg_restore", "systemd-analyze",
                              "/usr/bin/logger"}
 
 
@@ -41,7 +41,8 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 def test_required_deployment_evidence(tmp_path, fault):
     root = ElementTree.Element("testsuite")
     required = "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history"
-    assert required in offline_ci.REQUIRED and len(offline_ci.REQUIRED) == 15
+    assert required in offline_ci.REQUIRED and len(offline_ci.REQUIRED) == 16
+    assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
     for key in offline_ci.REQUIRED:
         module, name = key.split("::")

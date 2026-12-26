@@ -5,23 +5,45 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import gzip
 from hashlib import sha256
-from io import BytesIO
 import json
 import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from typing import Literal
 from uuid import UUID
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
-from deploy import rc1_capacity, rc1_files as files, shadow_host, testudo_ops as ops
+from deploy import rc1_files as files, shadow_host, testudo_ops as ops
 from deploy.rc1_files import require
-from stocker_batch import rc1_actions, rc1_daily, testudo_collection, testudo_daily
+from stocker_batch import rc1_actions, rc1_daily, testudo_collection, testudo_daily, testudo_roll
 from stocker_batch.json_fields import unique_keys
+from stocker_batch.planning import Contract, Session
 from stocker_batch.postgres import canonical_json
+
+
+class Recovery(Contract):
+    origin: files.Digest
+    candidate: files.Digest
+    seed: Session
+    revision: str = Field(pattern="^[0-9a-f]{40}$")
+    source: Literal["research-reconstruction"]
+
+    def identity(self):
+        return self.model_dump(mode="json", include={"origin", "candidate", "seed"})
+
+
+def _recovery(work):
+    identity = work / "identity.json"
+    require(identity.lstat().st_size <= 16384)
+    files.fingerprint(identity)
+    pins = json.loads(identity.read_bytes(), object_pairs_hook=unique_keys)
+    require(pins.keys() == {"origin", "candidate", "seed"})
+    revision = (Path(__file__).resolve().parents[2] / "REVISION").read_text().strip()
+    return Recovery(**pins, revision=revision, source="research-reconstruction")
 
 
 def _local(dsn):
@@ -45,7 +67,7 @@ def _dump(binary, db, dsn, path, *scope):
     size = ("SELECT pg_database_size(current_database())" if path.name == "research.dump" else
             "SELECT pg_total_relation_size('stocker_rebuild.figi_inventory')"
             " + pg_total_relation_size('stocker_rebuild.figi_answers')")
-    rc1_capacity.check(path.parent, db.execute(size).fetchone()[0])
+    ops.capacity(path.parent, db.execute(size).fetchone()[0])
     snapshot, = db.execute("SELECT pg_export_snapshot()").fetchone()
     with _file(path) as output:
         result = subprocess.run(
@@ -68,8 +90,10 @@ def _index(captures):
                 require(path.name == "daily")
                 evidence = files.fingerprint(item)
                 require(evidence.size <= 1024)
-                receipt = rc1_daily.Receipt.model_validate_json(item.read_bytes())
-                require(item.name == f"{receipt.session}.json" and receipt.encode() == item.read_bytes())
+                data = item.read_bytes()
+                receipt = rc1_daily.Receipt.model_validate_json(data)
+                require(item.name == f"{receipt.session}.json" and receipt.encode() == data
+                        and sha256(data).hexdigest() == evidence.sha256)
                 result[f"daily/{item.name}"] = evidence
         elif path.name in {".actions.lock", ".capture.lock", ".repair-cursor"}:
             require(not path.is_symlink() and path.is_file())
@@ -79,6 +103,40 @@ def _index(captures):
     return result
 
 
+def catalogs(db, captures, index, due, *, restore=False):
+    """Bind every archived receipt to the dated catalog in this collector snapshot."""
+    now = datetime.now(timezone.utc)
+    for name, expected in index.items():
+        if not name.startswith("daily/"):
+            continue
+        day = date.fromisoformat(Path(name).stem)
+        if restore or day == due:
+            _, digest = rc1_daily.verified_receipt(db, captures, day, now=now)
+            require(digest.hex() == expected.sha256)
+        else:
+            data = rc1_daily._receipt_bytes(captures, day)
+            require(sha256(data).hexdigest() == expected.sha256)
+            receipt = rc1_daily._header(db, captures, day, data, None, now)
+            require(rc1_daily._inventory(db, day)[1] == receipt.catalog_sha256)
+
+
+class _Encoded:
+    """Hash and encode compressed input as the gzip verifier consumes it."""
+
+    def __init__(self, source, output):
+        self.source, self.output = source, output
+        self.digest, self.tail = sha256(), b""
+
+    def read(self, size):
+        data = self.source.read(size)
+        self.digest.update(data)
+        chunk = self.tail + data
+        end = len(chunk) - len(chunk) % 3
+        self.output.write(b64encode(chunk[:end]))
+        self.tail = chunk[end:]
+        return data
+
+
 def _bundle(path, captures, index, *, daily):
     with _file(path) as output, gzip.GzipFile(fileobj=output, mode="wb", mtime=0, compresslevel=1) as stream:
         stream.write(b"{")
@@ -86,19 +144,23 @@ def _bundle(path, captures, index, *, daily):
         for name, fingerprint in sorted(index.items()):
             if name.startswith("daily/") != daily:
                 continue
-            data = (captures / name).read_bytes()
-            require(sha256(data).hexdigest() == fingerprint.sha256)
-            if not daily:
-                require(data[32:34] == b"\x1f\x8b")
-                with gzip.GzipFile(fileobj=BytesIO(data[32:])) as source:
-                    while source.read(1024 * 1024):
-                        pass
-            stream.write(delimiter + json.dumps(name).encode() + b':"' + b64encode(data) + b'"')
+            stream.write(delimiter + json.dumps(name).encode() + b':"')
+            with os.fdopen(os.open(captures / name, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+                encoded = _Encoded(source, stream)
+                if daily:
+                    require(len(encoded.read(1025)) <= 1024)
+                else:
+                    require(len(encoded.read(32)) == 32 and source.peek(2)[:2] == b"\x1f\x8b")
+                    with gzip.GzipFile(fileobj=encoded, mode="rb") as verified:
+                        while verified.read(1024 * 1024):
+                            pass
+                require(encoded.digest.hexdigest() == fingerprint.sha256)
+                stream.write(b64encode(encoded.tail) + b'"')
             delimiter = b","
         stream.write(b"}")
 
 
-def _journal(stage, binary, dsn, checkpoint, close, identity):
+def _journal(stage, binary, dsn, checkpoint, close, identity, recovery, history, links, boundary):
     with psycopg.connect(dsn) as db:
         db.read_only = True
         with db.transaction():
@@ -111,6 +173,16 @@ def _journal(stage, binary, dsn, checkpoint, close, identity):
                 UNION ALL SELECT '' FROM pg_proc WHERE pronamespace='testudo_research'::regnamespace
             """)
             require({"closes"} <= {name for name, in rows} <= {"closes", "daily_inputs"})
+            if recovery:
+                require(recovery.origin == identity and db.execute(
+                    "SELECT session FROM testudo_research.closes WHERE key=%s", (identity,)
+                ).fetchone() == (recovery.seed,))
+                saved = testudo_roll.Saved(tip, history, links, boundary, identity)
+                require(saved.checkpoint == checkpoint and db.execute(
+                    "SELECT digest FROM testudo_research.daily_inputs WHERE tip=%s", (tip.key,)
+                ).fetchone() == (testudo_roll._digest(recovery.candidate, saved),))
+                with _file(stage / "recovery.json") as out:
+                    out.write(canonical_json(recovery.model_dump(mode="json")))
             _dump(binary, db, dsn, stage / "research.dump", "--schema=testudo_research")
 
 
@@ -129,7 +201,7 @@ def _inputs(close, history, links, boundary, index):
 
 def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: bytes,
            history: bytes, links: bytes, boundary: bytes, journal_dsn: str, collector_dsn: str,
-           pg_dump: Path, captures: Path) -> str:
+           pg_dump: Path, captures: Path, work: Path | None = None) -> str:
     """Validate the daily tip and due receipt. Inputs are already qualified, data-only JSON."""
     shadow_host.private(folder.parent, files.DIRECTORY)
     require(not os.path.lexists(folder) and not folder.is_relative_to(captures)
@@ -142,19 +214,19 @@ def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: b
     size = sum(v.size for v in index.values()) * 2 + sum(map(len, (history, links, boundary, checkpoint)))
     inventory = canonical_json({k: v.sha256 for k, v in index.items()})
     size += len(inventory)
-    rc1_capacity.check(folder.parent, size, 13)
+    ops.capacity(folder.parent, size, 13)
     with TemporaryDirectory(dir=folder.parent) as scratch:
         stage = Path(scratch) / "sealed"
         stage.mkdir(mode=0o700)
-        _journal(stage, pg_dump, journal, checkpoint, close, identity)
+        recovery = _recovery(work) if work is not None else None
+        _journal(stage, pg_dump, journal, checkpoint, close, identity, recovery, history, links, boundary)
         with psycopg.connect(collector) as db:
             db.read_only = True
             db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-            if captured:
-                rc1_daily.verified_receipt(db, captures, due, now=datetime.now(timezone.utc))
+            catalogs(db, captures, index, due)
             _dump(pg_dump, db, collector, stage / "collector.dump", "--table=stocker_rebuild.figi_inventory",
                   "--table=stocker_rebuild.figi_answers")
-        rc1_capacity.check(stage, size, 11)
+        ops.capacity(stage, size, 11)
         for name, payload in ((ops.INDEX, inventory), ("checkpoint.json", checkpoint), ("history.json.gz", history),
                               ("links.json", links), ("boundary.json.gz", boundary)):
             require(payload.startswith(b"{") and payload.rstrip().endswith(b"}"))
