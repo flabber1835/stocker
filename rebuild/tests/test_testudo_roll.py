@@ -1,0 +1,126 @@
+"""The close, its receipt and the next day's rolling inputs commit together."""
+
+from dataclasses import replace
+from hashlib import sha256
+import json
+
+import psycopg
+import pytest
+
+from stocker_batch import figi_cache, rc1_actions, rc1_collect, rc1_daily, testudo_roll as roll
+from stocker_batch.alpaca_data import action_window
+from stocker_batch.planning import PlanningRefused
+from stocker_batch.postgres import canonical_json
+from test_testudo_collection import history
+from test_testudo_daily import frames, tape
+
+
+@pytest.fixture
+def start(history, frames, tmp_path, monkeypatch):
+    prior, expected, old, panel, links = history
+    previous = replace(old, catalog=None)
+    prev, day = prior.signals.session, panel.catalog.session
+    fresh = {k: replace(v, since=day, observed=day) for k, v in panel.catalog.entries.items()}
+    boundary = rc1_actions.Capture(*action_window(prev, prev), {})
+    receipt = rc1_daily.receipt_path(tmp_path, day)
+    receipt.parent.mkdir(mode=0o700)
+    current = b"verified receipt"
+    received = sha256(current).digest()
+
+    def read(conn, root, session, **kwargs):
+        assert conn.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        assert session == day
+        return (panel.prices, rc1_actions.Capture(*action_window(day, day), {})), received
+
+    monkeypatch.setattr(rc1_daily, "verified_receipt", read)
+    monkeypatch.setattr(rc1_collect, "inventory", lambda *_: (figi_cache.Catalog(day, fresh), fresh))
+    market = tape(frames[1])
+
+    def init(db, *, snapshot=prior, pin=None):
+        checkpoint = snapshot.model_dump_json().encode()
+        review = canonical_json(dict(session=str(prev), expected_sha256=sha256(checkpoint).hexdigest(),
+                                     history_sha256=roll.batch.history_digest(previous),
+                                     links_sha256=roll.source.link_digest(links),
+                                     boundary_sha256=roll.source.boundary_digest(prev, boundary)))
+        proof = canonical_json(dict(schema="testudo-candidate/1", snapshot=sha256(checkpoint).hexdigest(),
+                                    market=sha256(market).hexdigest(), trading_authorized=False,
+                                    comparison=sha256(review).hexdigest(), session=str(prev)))
+        digest = pin or sha256(proof).hexdigest()
+        saved = roll.initialize(db, checkpoint, market, previous, links, boundary, proof, review, candidate=digest)
+        return dict(origin=saved.tip.key, candidate=digest)
+
+    return init, prior, expected, receipt, current, fresh, links
+
+
+def test_close_restart_and_gap(start, disposable_database, monkeypatch):
+    init, prior, expected, path, current, _, _ = start
+    day = expected.signals.session
+    with psycopg.connect(disposable_database, autocommit=True) as db, \
+            psycopg.connect(disposable_database, autocommit=True) as collector:
+        pins = init(db)
+        old = roll.read(db, **pins)
+        assert old.tip.state == prior
+
+        def run(due=day):
+            return roll.advance(db, collector, path.parents[1], due=due, **pins)
+
+        with pytest.raises(ValueError):
+            run()
+        collector.read_only = True
+        with pytest.raises(PlanningRefused):
+            run(expected.decision.next_open)
+        path.write_bytes(b"X"*1025)
+        with pytest.raises(PlanningRefused):
+            run(expected.decision.next_open)
+        path.write_bytes(current)
+        with monkeypatch.context() as m:
+            m.setattr(roll, "_save", lambda *args: (_ for _ in ()).throw(RuntimeError("interrupted")))
+            with pytest.raises(RuntimeError):
+                run()
+        assert roll.read(db, **pins) == old
+        assert run(expected.decision.next_open) == day
+        assert run() == day
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        result = roll.read(db, **pins)
+        assert result.tip.state == expected
+        assert json.loads(result.checkpoint) == dict(identity=old.tip.key, tip=result.tip.key, close=str(day))
+        assert roll.batch._HISTORY.validate_json(result.history).catalog.session == day
+        assert roll._LINKS.validate_json(result.links)
+        assert db.execute("SELECT count(*) FROM testudo_research.closes").fetchone() == (2,)
+        path.write_bytes(b"changed")
+        with pytest.raises(ValueError):
+            roll._prior(result, path.parents[1])
+        with pytest.raises(ValueError):
+            roll.read(db, origin=old.tip.key, candidate="0"*64)
+        db.execute("UPDATE testudo_research.daily_inputs SET links='{}'")
+        with pytest.raises(ValueError):
+            roll.read(db, **pins)
+
+
+def test_start_checks_original_rank_and_pin(start, disposable_database):
+    init, prior, *_ = start
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        with pytest.raises(ValueError):
+            init(db, pin="a"*64)
+        book = prior.portfolio.book
+        reverse = book.history[-1].model_copy(update={"order": book.history[-1].order[::-1]})
+        altered = book.model_copy(update={"history": (*book.history[:-1], reverse)})
+        modified = prior.portfolio.model_copy(update={"book": altered})
+        with pytest.raises(ValueError):
+            init(db, snapshot=prior.model_copy(update={"portfolio": modified}))
+        assert init(db)["origin"]
+
+
+def test_unreviewed_issuer_cannot_enter_ranks(start, history):
+    _, _, _, _, _, fresh, links = start
+    key = next(iter(links))
+    changed = links[key].model_copy(update={"asset": links[key].asset.model_copy(update={"ticker": "CHANGED"})})
+    with pytest.raises(ValueError):
+        roll._current(links | {key: changed}, fresh)
+    new = roll._current({}, fresh)
+    assert all(link.issuer_id.startswith("UNRESOLVED:") for link in new.values())
+    from types import SimpleNamespace
+    market = SimpleNamespace(securities={str(key): object()})
+    data = roll.source.Retained(history[3], SimpleNamespace(market=market), None, None)
+    with pytest.raises(ValueError):
+        roll._update(data, new)

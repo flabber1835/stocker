@@ -1,0 +1,149 @@
+"""Atomic, consecutive closes for the isolated Testudo shadow."""
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, localcontext
+import gzip
+from hashlib import sha256
+import json
+from pathlib import Path
+from uuid import UUID
+
+from pydantic import TypeAdapter
+
+from . import ranking, rc1_actions, rc1_collect, rc1_daily, rc1_panel
+from . import testudo_batch as batch, testudo_collection as source, testudo_daily as daily
+from .alpaca_data import action_window
+from .json_fields import unique_keys
+from .postgres import canonical_json
+
+_LINKS = TypeAdapter(dict[UUID, source.Link])
+_UNKNOWN = "UNRESOLVED:"
+
+
+def _check(condition):
+    if not condition:
+        raise ValueError("Testudo rolling input mismatch")
+
+
+@dataclass(frozen=True, repr=False)
+class Saved:
+    tip: daily.Saved
+    history: bytes
+    links: bytes
+    boundary: bytes
+    origin: str
+
+    @property
+    def checkpoint(self):
+        return canonical_json(dict(identity=self.origin, tip=self.tip.key, close=str(self.tip.state.signals.session)))
+
+
+def _digest(candidate, saved):
+    return sha256(b"testudo-roll/1" + bytes.fromhex(candidate) + b"".join(
+        sha256(item).digest() for item in (saved.checkpoint, saved.history, saved.links, saved.boundary))).digest()
+
+
+def _save(db, origin, candidate, tip, panel, links, boundary):
+    raw = batch._HISTORY.dump_json(rc1_panel.History(panel.catalog, panel.series, panel.spy), warnings="error")
+    saved = Saved(tip, raw, _LINKS.dump_json(links, warnings="error"), boundary, origin)
+    db.execute("""INSERT INTO testudo_research.daily_inputs VALUES (true,%s,%s,%s,%s,%s)
+        ON CONFLICT (singleton) DO UPDATE SET tip=excluded.tip, history=excluded.history,
+        links=excluded.links, boundary=excluded.boundary, digest=excluded.digest""",
+               (tip.key, gzip.compress(raw, compresslevel=1, mtime=0), saved.links, boundary, _digest(candidate, saved)))
+    return saved
+
+
+def initialize(db, checkpoint: bytes, tape: bytes, history: rc1_panel.History, links: dict[UUID, source.Link],
+               boundary: rc1_actions.Capture, qualification: bytes, comparison: bytes, *, candidate: str) -> Saved:
+    """Import only the separately pinned qualification. Never invoked on restart."""
+    proof, review = (json.loads(raw, object_pairs_hook=unique_keys) for raw in (qualification, comparison))
+    day = date.fromisoformat(proof["session"])
+    _check(sha256(qualification).hexdigest() == candidate and proof["schema"] == "testudo-candidate/1"
+           and proof["trading_authorized"] is False and sha256(tape).hexdigest() == proof["market"]
+           and sha256(comparison).hexdigest() == proof["comparison"] and review["session"] == str(day)
+           and review["expected_sha256"] == proof["snapshot"] and history.catalog is None
+           and review["history_sha256"] == batch.history_digest(history)
+           and review["links_sha256"] == source.link_digest(links)
+           and review["boundary_sha256"] == source.boundary_digest(day, boundary))
+    raw = json.dumps(dict(session=str(day), groups=boundary.groups), default=rc1_actions._encode).encode()
+    with db.transaction():
+        tip = daily.initialize(db, checkpoint, approved_sha256=proof["snapshot"])
+        market = daily.Tape.model_validate_json(tape).market
+        _check(market.session == tip.state.signals.session == day
+               and ranking.durable_leadership(market.securities) == tip.state.portfolio.book.history[-1].order)
+        db.execute("""CREATE TABLE testudo_research.daily_inputs (
+            singleton boolean PRIMARY KEY CHECK(singleton), tip text NOT NULL REFERENCES testudo_research.closes(key),
+            history bytea NOT NULL, links bytea NOT NULL, boundary bytea NOT NULL, digest bytea NOT NULL)""")
+        return _save(db, tip.key, candidate, tip, history, links, raw)
+
+
+def read(db, *, origin: str, candidate: str) -> Saved:
+    with db.transaction():
+        tip = daily.resume(db, origin=origin)
+        row = db.execute("""SELECT history, links, boundary, digest FROM testudo_research.daily_inputs
+                            WHERE tip=%s""", (tip.key,)).fetchone()
+        _check(row is not None)
+        saved = Saved(tip, gzip.decompress(row[0]), row[1], row[2], origin)
+        _check(_digest(candidate, saved) == row[3])
+        return saved
+
+
+def _current(links, eligible):
+    result = {}
+    for key, entry in eligible.items():
+        if key in links:
+            _check(links[key].asset == entry.asset)
+            result[key] = links[key]
+        else:
+            result[key] = source.Link(asset=entry.asset, security_id=str(key), issuer_id=_UNKNOWN + str(key))
+    return result
+
+
+def _update(data, links):
+    with localcontext() as ctx:
+        ctx.prec = 64
+        for key, link in links.items():
+            _check(not link.issuer_id.startswith(_UNKNOWN) or link.security_id not in data.tape.market.securities)
+            bar = data.panel.series[key].bars[-1]
+            value = Decimal(str(bar.signal_close)) * link.signal_scale if bar and bar.signal_close else None
+            links[key] = link.model_copy(update={"previous_signal": value})
+    return links
+
+
+def _prior(saved, root):
+    session = saved.tip.state.signals.session
+    info = json.loads(saved.boundary, object_hook=rc1_actions._decode)
+    _check(info["session"] == str(session))
+    if saved.tip.key == saved.origin:
+        boundary = rc1_actions.Capture(*action_window(session, session), info["groups"])
+        return dict(boundary=boundary, boundary_sha256=source.boundary_digest(session, boundary))
+    proof = bytes.fromhex(info["receipt"])
+    _check(sha256(rc1_daily._receipt_bytes(root, session)).digest() == proof)
+    return dict(prior_receipt=proof)
+
+
+def advance(db, collector, captures: Path, *, origin: str, candidate: str, due: date) -> date:
+    """Advance at most one session. Caller may retry until current, never jump over a gap."""
+    _check(collector is not db and collector.read_only is True and collector.autocommit)
+    with db.transaction():
+        saved = read(db, origin=origin, candidate=candidate)
+        prior = saved.tip.state
+        day = prior.decision.next_open
+        evidence = _prior(saved, captures)
+        if prior.signals.session == due:
+            return due
+        _check(day <= due)
+        proof = sha256(rc1_daily._receipt_bytes(captures, day)).digest()
+        with collector.transaction():
+            _, eligible = rc1_collect.inventory(collector, day)
+        links = _current(_LINKS.validate_json(saved.links), eligible)
+        history = batch._HISTORY.validate_json(saved.history)
+        data = source.retained(collector, captures, prior, history, links, pinned=source.link_digest(links),
+                               receipt=proof, **evidence)
+        updated = _update(data, links)
+        tip = daily.append(db, data.tape.model_dump_json().encode(), origin=origin, predecessor=saved.tip.key)
+        _check(tip.state.signals.session == day)
+        raw = canonical_json(dict(session=str(day), receipt=proof.hex()))
+        _save(db, origin, candidate, tip, data.panel, updated, raw)
+        return day
