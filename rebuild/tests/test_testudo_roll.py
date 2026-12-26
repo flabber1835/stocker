@@ -25,7 +25,8 @@ def start(history, frames, tmp_path, monkeypatch):
     boundary = rc1_actions.Capture(*action_window(prev, prev), {})
     receipt = rc1_daily.receipt_path(tmp_path, day)
     receipt.parent.mkdir(mode=0o700)
-    current = b"verified receipt"
+    current = rc1_daily.Receipt(version="rc1-daily-1", session=str(day), captured_at=f"{day}T23:00:00Z",
+                                catalog_sha256="a"*64, input_sha256="b"*64).encode()
     received = sha256(current).digest()
 
     def read(conn, root, session, **kwargs):
@@ -110,6 +111,26 @@ def test_start_checks_original_rank_and_pin(start, disposable_database):
         with pytest.raises(ValueError):
             init(db, snapshot=prior.model_copy(update={"portfolio": modified}))
         assert init(db)["origin"]
+
+
+def test_timer_cannot_advance_through_recovered_receipt(start, disposable_database):
+    init, _, expected, path, current, *_ = start
+    day = expected.signals.session
+    changed = json.loads(current)
+    changed.update(version="rc1-daily-recovered-1", captured_at=f"{expected.decision.next_open}T23:00:00Z")
+    path.write_bytes(rc1_daily.Receipt.model_validate(changed).encode())
+    with psycopg.connect(disposable_database, autocommit=True) as db, \
+            psycopg.connect(disposable_database, autocommit=True) as collector:
+        collector.read_only = True
+        pins = init(db)
+        with pytest.raises(PlanningRefused) as error:
+            roll.advance(db, collector, path.parents[1], due=day, **pins)
+        assert error.value.reason == "TESTUDO_OWNER_REVIEW_REQUIRED"
+        assert roll.read(db, **pins).tip.key == pins["origin"]
+        path.write_bytes(current)
+        with pytest.raises(ValueError, match="unexpected Testudo review"):
+            roll.advance(db, collector, path.parents[1], due=day, **pins, recovery_sha256="a"*64)
+        assert roll.advance(db, collector, path.parents[1], due=day, **pins) == day
 
 
 def test_unreviewed_issuer_cannot_enter_ranks(start, history):
