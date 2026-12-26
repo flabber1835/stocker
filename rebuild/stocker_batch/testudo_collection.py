@@ -21,6 +21,8 @@ from .ranking import Name
 from .rc1_event_terms import Listing
 
 Amount = Annotated[Decimal, Field(gt=0, strict=True, allow_inf_nan=False)]
+Figi = Annotated[str, Field(pattern=r"^[A-Z0-9]{12}$")]
+Cusip = Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")]
 
 
 class Announcement(Contract):
@@ -37,8 +39,11 @@ class Link(Contract):
     issuer_id: Name
     signal_scale: Amount = Decimal(1)
     previous_signal: Amount | None = None
-    cusip: Annotated[str, Field(pattern=r"^[A-Z0-9@#*]{9}$")] | None = None
+    cusip: Cusip | None = None
     outstanding: tuple[Announcement, ...] = Field(default=(), exclude_if=lambda value: not value)
+    figi: tuple[Figi, Figi] | None = Field(default=None, exclude_if=lambda value: value is None)
+    review: tuple[date, Name, str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    near_ranking: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def link_digest(links: dict[UUID, Link]) -> str:
