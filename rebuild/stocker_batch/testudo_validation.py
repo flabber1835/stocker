@@ -6,6 +6,7 @@ from decimal import Decimal
 from time import monotonic
 from uuid import UUID
 
+from psycopg.errors import LockNotAvailable, QueryCanceled
 from psycopg.pq import TransactionStatus
 
 from . import disputes, execution, rc1_budget, testudo_account as inventory, testudo_execution as sizing
@@ -50,6 +51,8 @@ def _bounded(client):
     try:
         yield
         _require(monotonic() < budget.deadline)
+    except (LockNotAvailable, QueryCanceled):
+        raise PaperReadBlocked("TESTUDO_VALIDATION_UNAVAILABLE") from None
     finally:
         client.opening_budget = None
 
@@ -61,6 +64,14 @@ def _guard(db, client, expected_account, expected_bill):
              and db.info.transaction_status == TransactionStatus.IDLE)
     with _bounded(client), db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
+        # In pg_settings zero disables the timeout. Keep stricter session limits.
+        limits = db.execute("""
+            SELECT set_config(name, least(nullif(setting::bigint, 0), cap)::text, true)
+            FROM pg_settings JOIN (VALUES ('lock_timeout', 1000), ('statement_timeout', 10000))
+                AS limits(name, cap) USING (name)
+            WHERE unit = 'ms'
+        """).fetchall()
+        _require(len(limits) == 2)
         _require(db.execute(f"""
             SELECT {execution.PAPER_INITIALIZED_SQL} AND NOT ({execution.SIMULATOR_SQL})
                AND to_regnamespace('testudo_research') IS NULL

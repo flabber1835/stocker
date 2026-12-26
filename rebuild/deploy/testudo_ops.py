@@ -58,7 +58,7 @@ def _lock(vault, *, write):
         os.close(fd)
 
 
-def _read(folder, pin):
+def _metadata(folder, pin):
     shadow_host.private(folder, files.DIRECTORY)
     path = folder / "manifest.json"
     require(path.lstat().st_size <= 4096)
@@ -72,7 +72,12 @@ def _read(folder, pin):
     calendar = closing_calendar(saved.due)
     require(calendar.is_session(saved.due) and calendar.session_close(saved.due) <= datetime.now(timezone.utc))
     require({f.name for f in folder.iterdir()} == saved.files.keys() | {path.name})
-    index = {path.name: manifest}
+    return saved, manifest
+
+
+def _read(folder, pin):
+    saved, manifest = _metadata(folder, pin)
+    index = {"manifest.json": manifest}
     for name, digest in saved.files.items():
         index[name] = files.fingerprint(folder / name)
         require(index[name].sha256 == digest)
@@ -109,33 +114,35 @@ def evidence(folder, manifest):
     return result
 
 
-def _old(vault, current, newest, captured):
-    generations = {}
-    prior_days = set()
+def _history(vault, current, newest, captured):
+    latest = None
+    seen = set()
     for path in vault.iterdir():
         if path.name.startswith(".retired-"):
             require(not _GENERATION.fullmatch(path.name.removeprefix(".retired-")))
         match = _GENERATION.fullmatch(path.name)
         if not match or path == newest:
             continue
-        prior, _ = _read(path, match[2])
+        prior, _ = _metadata(path, match[2])
         require(str(prior.due) == match[1] and prior.identity == current.identity)
         require(prior.due <= current.due and prior.close <= current.close)
         require(prior.files.keys() <= current.files.keys())
-        require(evidence(path, prior).items() <= captured.items())
+        version = (prior.due, prior.close, prior.captured)
+        require(version not in seen)
+        seen.add(version)
+        if latest is None or version > latest[0]:
+            latest = version, path, match[2]
         if prior.due == current.due:
             require(not prior.captured or current.captured)
             require(prior.close < current.close or (not prior.captured and current.captured))
-        else:
-            require(prior.due not in prior_days)
-            prior_days.add(prior.due)
-        generations[path] = prior
-    keep = sorted({m.due for m in generations.values()} | {current.due})[-7:]
-    return [(p, m) for p, m in generations.items() if m.due not in keep or m.due == current.due]
+    if latest:
+        _, path, pin = latest
+        prior, _ = _read(path, pin)
+        require(evidence(path, prior).items() <= captured.items())
 
 
 def backup(source: Path, vault: Path, *, pin: str) -> str:
-    """Publish only after a byte-exact private restore. Rotate only our own verified generations."""
+    """Publish only after a byte-exact private restore. Never retire a generation."""
     require(not source.is_relative_to(vault) and not vault.is_relative_to(source))
     with _lock(vault, write=True):
         current, index = _read(source, pin)
@@ -143,7 +150,7 @@ def backup(source: Path, vault: Path, *, pin: str) -> str:
         reuse = os.path.lexists(newest)
         size = sum(item.size for item in index.values())
         capacity(vault, 0 if reuse else 2 * size, 2 * len(index) + 3)
-        expired = _old(vault, current, newest, evidence(source, current))
+        _history(vault, current, newest, evidence(source, current))
         if not reuse:
             with TemporaryDirectory(dir=vault) as scratch:
                 stage = Path(scratch) / "stage"
@@ -153,17 +160,6 @@ def backup(source: Path, vault: Path, *, pin: str) -> str:
                 stage.rename(newest)
                 files.sync(vault)
         require(_read(newest, pin)[1] == index)
-        for path, retired in expired:
-            require(_read(path, path.name[-64:])[0] == retired)
-            require(path.resolve(strict=True) == path and path.parent == vault)
-            retiring = vault / (".retired-" + path.name)
-            require(not os.path.lexists(retiring))
-            path.rename(retiring)
-            files.sync(vault)
-            for name in (*retired.files, "manifest.json"):
-                (retiring / name).unlink()
-            retiring.rmdir()
-        files.sync(vault)
     return pin
 
 

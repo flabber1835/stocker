@@ -78,7 +78,8 @@ def test_seed_only_exception_and_same_day_progress(host):
     assert backup(next_day, seed) != stale and health(next_day) == ("TESTUDO_CLOSE_STALE",)
     final = backup(next_day)
     assert not health(next_day) and backup(next_day) == final
-    assert len(calls) == 4 and len(list((work / "vault").iterdir())) == 2
+    assert len(calls) == 4 and len(list((work / "vault").iterdir())) == 4
+    assert not service.ops.verify(work / "vault", due=next_day, pin=stale).captured
     with pytest.raises(ValueError):
         backup(next_day, seed)
     with pytest.raises(ValueError):
@@ -112,15 +113,15 @@ def test_interrupted_publication_retries_exact_export(host, interrupted, monkeyp
     assert json.loads((work / service._PINS).read_bytes())[-1]["pin"] == pin
 
 
-def test_rotation_preserves_matching_private_pins_and_rejects_tampering(host):
+def test_accumulation_preserves_matching_private_pins_and_rejects_tampering(host):
     work, backup, health, capture, calls = host
     for day in DAYS:
         capture(day)
         pin = backup(day)
     path = work / service._PINS
     assert path.stat().st_mode == service.files.REGULAR
-    assert [r["due"] for r in json.loads(path.read_bytes())] == list(map(str, DAYS[1:]))
-    assert len(list((work / "vault").iterdir())) == 7 and not health(day)
+    assert [r["due"] for r in json.loads(path.read_bytes())] == list(map(str, DAYS))
+    assert len(list((work / "vault").iterdir())) == len(DAYS) and not health(day)
     with pytest.raises(ValueError):
         backup(DAYS[1])
     damaged = service.ops._generation(work / "vault", day, pin) / "research.dump"
@@ -132,6 +133,33 @@ def test_rotation_preserves_matching_private_pins_and_rejects_tampering(host):
     with pytest.raises(ValueError):
         backup(day)
     assert calls == list(DAYS) and damaged.exists()
+
+
+def test_growth_past_old_index_limit_and_interruption_after_pin_replace(host, monkeypatch):
+    from stocker_batch.planning import closing_calendar
+
+    work, backup, health, capture, calls = host
+    days = closing_calendar(DAYS[0]).sessions_window(DAYS[0], 22).date
+    for day in days[:-1]:
+        capture(day)
+        backup(day)
+    assert (work / service._PINS).stat().st_size > 4096
+    original = service.Path.rename
+
+    def interrupt(path, destination):
+        if path.name == service._PENDING:
+            raise OSError("power loss")
+        return original(path, destination)
+
+    capture(days[-1])
+    with monkeypatch.context() as patch:
+        patch.setattr(service.Path, "rename", interrupt)
+        with pytest.raises(OSError):
+            backup(days[-1])
+    backup(days[-1])
+    assert not health(days[-1])
+    assert len(list((work / "vault").iterdir())) == len(days) == len(calls)
+    assert len(json.loads((work / service._PINS).read_bytes())) == len(days)
 
 
 def test_pending_rotation_cannot_prune_or_adopt_unpinned_generations(host, monkeypatch):

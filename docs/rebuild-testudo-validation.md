@@ -15,11 +15,16 @@ writer or conflicting account evidence. Check the existing account binding
 before attempting the lock and again after taking it. It never creates database objects,
 writes approvals, stores preflights, claims orders or submits to Alpaca.
 
-Use one two-minute elapsed budget for the read-only verification and the
-existing per-request timeout and pacing rules. Do not begin another request
-when less than a full timeout remains. Discard late results and release the
-transaction locks on failure. Keep the deadline and request count scoped to
-this invocation. A slow or incomplete history remains unverified.
+Apply a one-second PostgreSQL lock timeout and a ten-second statement
+timeout inside this read-only transaction. Preserve stricter existing
+limits and restore the connection's original settings on exit. Either
+timeout aborts the check and releases its transaction locks.
+
+Use one two-minute acceptance budget for the complete result. In-flight
+work may finish later. Do not begin another request when less than a full
+request timeout remains. Keep the existing pacing and request limits.
+Discard late results and scope the deadline and request count to this
+invocation. A slow or incomplete history remains unverified.
 
 * A first allocation must prove an empty account. A continuation must pin
   both the prior approval and its exact Testudo proposal digest. In either
