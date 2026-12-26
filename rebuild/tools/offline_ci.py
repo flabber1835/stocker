@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 
 REQUIRED = frozenset({
     "tests.test_testudo_archive::test_local_dump_and_logical_restore",
+    "tests.test_testudo_restore::test_blank_host_continuation",
     "tests.test_provision::test_real_restart_and_journal_separation",
     "tests.test_shadow_host::test_private_database_start",
     "tests.test_rc1_paper_host::test_separate_staging_private_journal_and_revocation",
