@@ -29,3 +29,18 @@ After an outage, supply each missing exchange close in order. On an error
 keep the last committed prefix and retry from there. Compare the restored
 tip to any independently retained checkpoint before continuing. An external
 pin is necessary to detect loss of a complete suffix including its metadata.
+
+Verify the complete chain inside PostgreSQL in a single statement. Use the
+existing versioned digest byte for byte, including the zero byte after the
+version, the ISO date, the UTF-8 parent, the binary input hash and the
+unmodified output. Check the first key, every preceding link in session
+order and each input's presence. Transfer only the verified latest payload
+and the exact latest input required for retry comparison. Keep the original
+Python digest for inserts. No migration or change to existing pins is needed.
+
+The rolling writer may reuse that verification for a single append within
+the same locked transaction. The journal writer lock and a table write
+lock span verification, calculation and commit. Only the callback issued
+inside the transaction can append from the captured predecessor. Invalidate
+it on use or on scope exit. A rollback must discard the journal and the
+rolling inputs together. Do not reuse evidence between transactions.
