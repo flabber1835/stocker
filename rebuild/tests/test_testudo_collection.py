@@ -1,0 +1,140 @@
+"""Archive identities survive one independently classified native observation."""
+
+from dataclasses import replace
+from decimal import Decimal as D
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from stocker_batch import figi_cache, rc1_actions, rc1_collect, rc1_daily, rc1_panel, rc1_prices, rc1_universe
+from stocker_batch import testudo, testudo_collection as source, testudo_daily
+from stocker_batch.alpaca_data import action_window
+from stocker_batch.planning import PlanningRefused
+from test_figi_cache import UNKNOWN, YES
+from test_testudo import epoch_panel
+from test_testudo_daily import snapshot
+
+
+@pytest.fixture
+def history(monkeypatch):
+    data = epoch_panel(monkeypatch)
+    frames = testudo.sessions(data)
+    next(frames)
+    prior, expected = snapshot(next(frames)), snapshot(next(frames))
+    prev, day = data.days[300:302]
+    entries, links, rows, quotes = {}, {}, {}, {}
+    for sid, stock in data.stocks.items():
+        key = UUID(int=500 - stock.asset.asset_id.int)
+        asset = stock.asset.model_copy(update={"asset_id": key})
+        entries[key] = figi_cache.Entry(asset, prev, YES, data.days[0])
+        links[key] = source.Link(asset=asset, security_id=sid, issuer_id="SID:" + sid,
+                                signal_scale=D(2), cusip=f"{key.int:09d}")
+        bars = tuple(b.model_copy(update={"signal_close": b.signal_close / 2}) for b in stock.bars[1:302])
+        rows[key] = rc1_universe.Series(asset, data.days[0], prev, bars[:-1])
+        raw, signal = stock.opens[day]
+        quotes[asset.ticker] = rc1_prices.Quotes(bars=(bars[-1],), raw_open=str(raw), signal_open=str(signal / 2))
+    old = rc1_panel.History(figi_cache.Catalog(prev, entries), rows, {d: data.spy[d] for d in data.days[1:301]})
+    today = rc1_prices.Prices((day,), quotes, {d: data.spy[d] for d in (prev, day)})
+    return prior, expected, old, rc1_panel.assemble(figi_cache.Catalog(day, entries), today, {}, previous=old), links
+
+
+def test_native_roll_matches_uninterrupted_with_different_ids_and_units(history, disposable_database, monkeypatch):
+    prior, expected, previous, panel, links = history
+    day = panel.catalog.session
+    data = panel.prices, rc1_actions.Capture(day, day, {})
+    receipt = bytes(range(32))
+    monkeypatch.setattr(rc1_daily, "verified_receipt", lambda *_a, **_k: (data, receipt))
+    monkeypatch.setattr(rc1_collect, "inventory", lambda *_: (panel.catalog, panel.catalog.entries))
+    with psycopg.connect(disposable_database, autocommit=True) as db:
+        def run(pin, history=previous, **kwargs):
+            return source.retained(db, None, prior, history, links, pinned=source.link_digest(links),
+                                   receipt=pin, **kwargs)
+        with pytest.raises(PlanningRefused):
+            run(bytes(32), prior_receipt=receipt)
+        with pytest.raises(PlanningRefused):
+            run(receipt, prior_receipt=bytes(32))
+        with pytest.raises(PlanningRefused):
+            run(receipt)
+        rolled, tape = run(receipt, prior_receipt=receipt)
+        boundary_day = prior.portfolio.book.session
+        initial = rc1_actions.Capture(*action_window(boundary_day, boundary_day), {})
+        digest = source.boundary_digest(boundary_day, initial)
+        with pytest.raises(PlanningRefused):
+            run(receipt, boundary=initial, boundary_sha256=digest)
+        with pytest.raises(PlanningRefused):
+            run(receipt, replace(previous, catalog=None), boundary=initial, boundary_sha256="wrong")
+        fresh = {k: replace(v, since=day, observed=day) for k, v in panel.catalog.entries.items()}
+        monkeypatch.setattr(rc1_collect, "inventory", lambda *_: (figi_cache.Catalog(day, fresh), fresh))
+        _, initial_tape = run(receipt, replace(previous, catalog=None), boundary=initial, boundary_sha256=digest)
+        assert initial_tape == tape
+    assert rolled == panel
+    assert testudo_daily.advance(prior, tape) == expected
+    assert tape.market.quotes[prior.portfolio.book.holdings[0].security_id].raw_open == D(401)
+
+
+def test_wrong_issuer_basis_identity_scope_or_prior_prices_fail(history):
+    prior, _, _, panel, links = history
+    sid = prior.portfolio.book.holdings[0].security_id
+    key = next(k for k in links if links[k].security_id == sid)
+    pin = source.link_digest(links)
+
+    def run(current, values, digest=None):
+        return source.capture(current, panel, values, pinned=digest or source.link_digest(values), events=())
+
+    with pytest.raises(PlanningRefused):
+        run(prior, links, "stale")
+    for change in (dict(issuer_id="wrong"), dict(signal_scale=D(1)), dict(previous_signal=D(999)),
+                   dict(asset=links[key].asset.model_copy(update={"ticker": "OTHER"}))):
+        with pytest.raises(PlanningRefused):
+            run(prior, links | {key: links[key].model_copy(update=change)})
+    missing = links.copy()
+    missing.pop(key)
+    with pytest.raises(PlanningRefused):
+        run(prior, missing)
+    with pytest.raises(PlanningRefused):
+        run(prior.model_copy(update={"decision": replace(prior.decision, next_open=prior.signals.session)}), links)
+    assert pin == source.link_digest(links)
+    current = panel.catalog.entries[key]
+    panel.catalog.entries[key] = replace(current, asset=current.asset.model_copy(update={"ticker": "OTHER"}))
+    with pytest.raises(PlanningRefused, match="Verify the dated listing"):
+        run(prior, links)
+
+
+def test_verified_ordinary_dividend_only(history):
+    prior, _, _, panel, links = history
+    lot = prior.portfolio.book.holdings[0]
+    link = next(x for x in links.values() if x.security_id == lot.security_id)
+    day = str(panel.catalog.session)
+    row = dict(id=str(UUID(int=1)), symbol=link.asset.ticker, cusip=link.cusip, ex_date=day,
+               payable_date=day, rate=D(".5"), special=False, currency="USD", **{"foreign": False})
+    payment, = source._events(prior, links, panel.catalog, {"cash_dividends": [row]})
+    assert payment.security_id == lot.security_id and payment.per_share == D(".5")
+    for change in (dict(cusip="999999999"), dict(special=True), dict(symbol="OTHER")):
+        with pytest.raises(PlanningRefused):
+            source._events(prior, links, panel.catalog, {"cash_dividends": [row | change]})
+    with pytest.raises(PlanningRefused):
+        source._events(prior, links, panel.catalog, {"stock_dividends": [row]})
+    key = link.asset.asset_id
+    panel.catalog.entries[key] = replace(panel.catalog.entries[key], decision=UNKNOWN)
+    with pytest.raises(PlanningRefused, match="classification"):
+        source._events(prior, links, panel.catalog, {"cash_dividends": [row]})
+
+
+def test_late_corresponding_held_payment_requires_original_terms(history):
+    prior, _, _, current, links = history
+    book = prior.portfolio.book
+    link = next(x for x in links.values() if x.security_id == book.holdings[0].security_id)
+    row = dict(symbol=link.asset.ticker, process_date=str(book.session), ex_date=str(book.session), rate=D(1))
+
+    def capture(*items):
+        return rc1_actions.Capture(book.session, current.catalog.session, {"cash_dividends": list(items)})
+
+    before = capture(row)
+    source._check_earlier(book, links, capture(row), before)
+    source._check_earlier(book, links, capture(), capture(dict(row, process_date="2010-01-01")))
+    with pytest.raises(PlanningRefused):
+        source._check_earlier(book, links, capture(), None)
+    for new, old in [(capture(row), capture()), (capture(dict(row, rate=D(2))), before), (capture(), before)]:
+        with pytest.raises(PlanningRefused, match="earlier terms"):
+            source._check_earlier(book, links, new, old)
