@@ -26,7 +26,7 @@ from stocker_batch.planning import Contract, Session, closing_calendar, session_
 _REQUIRED = {"research.dump", "history.json.gz", "links.json", "checkpoint.json"}
 INDEX = "capture-index.json"
 _MARKET = {"collector.dump", "receipts.json.gz", "market.json.gz", INDEX}
-_ALLOWED = _REQUIRED | _MARKET | {"account.json", "boundary.json.gz"}
+_ALLOWED = _REQUIRED | _MARKET | {"account.json", "boundary.json.gz", "recovery.json"}
 _GENERATION = re.compile(rf"testudo-({files.DAY})-([0-9a-f]{{64}})")
 _INVALID = "TESTUDO_BACKUP_INVALID"
 _ERRORS = (OSError, ValueError, RuntimeError, OverflowError)

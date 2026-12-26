@@ -40,6 +40,16 @@ groups or a digest referring to the corresponding retained daily receipt.
 The producer validates the full history and links before export. The driver
 checks their serialized shape without constructing a second large history.
 
+Each new scheduled backup also seals `recovery.json`. It contains the
+approved journal origin, reconstructed candidate digest, import session,
+exact producing Testudo release revision and an explicit reconstruction
+label. Recheck the first journal session and the candidate-bound rolling
+digest against the same journal used for export. No caller-controlled
+extra fields or raw configuration are copied. Keep the manifest pin
+independently. A legacy export without recovery data can still be read and
+verified. It cannot qualify for blank-host continuation. Repeated backups
+of an already completed day continue to reuse that generation.
+
 Include a sealed `capture-index.json` mapping each receipt and provider
 batch filename to its SHA-256. Check that every previously retained entry
 still appears with the same content before staging a replacement and before
@@ -54,10 +64,12 @@ Keep that pin independently. Reuse the sealed export for retries because
 new PostgreSQL dumps include new timestamps. Publish a changed same-day
 export only after receipt or journal progress.
 
-For a drill, verify and restore the sealed files to scratch. Restore
-`research.dump` into an empty database. In another empty database create
-the `stocker_rebuild` schema before restoring `collector.dump`. Use
-`pg_restore --no-owner --no-acl --exit-on-error` for both. Recreate only
-the allowed names under a fresh private capture root. Recheck the restored
-journal, history and receipts before accepting the drill. No schedule,
-trading authority or account binding travels with this export.
+For a blank-host drill use the independently pinned generation and matching
+Testudo software with two new empty, isolated PostgreSQL 16 databases and
+a new private directory. Restore `research.dump`, initialize the offline
+planning schemas and load the two collector tables there. Refuse a
+nonempty database. Recreate only indexed capture files. Require the exact
+rolling state, pinned candidate, original seed session, journal chain and
+all dated receipts to verify before publishing the new identity and
+capture directories. Discard incomplete scratch databases after any error.
+No schedule, trading authority or account binding travels with this export.

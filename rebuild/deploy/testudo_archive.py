@@ -10,17 +10,40 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from typing import Literal
 from uuid import UUID
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from deploy import rc1_files as files, shadow_host, testudo_ops as ops
 from deploy.rc1_files import require
-from stocker_batch import rc1_actions, rc1_daily, testudo_collection, testudo_daily
+from stocker_batch import rc1_actions, rc1_daily, testudo_collection, testudo_daily, testudo_roll
 from stocker_batch.json_fields import unique_keys
+from stocker_batch.planning import Contract, Session
 from stocker_batch.postgres import canonical_json
+
+
+class Recovery(Contract):
+    origin: files.Digest
+    candidate: files.Digest
+    seed: Session
+    revision: str = Field(pattern="^[0-9a-f]{40}$")
+    source: Literal["research-reconstruction"]
+
+    def identity(self):
+        return self.model_dump(mode="json", include={"origin", "candidate", "seed"})
+
+
+def _recovery(work):
+    identity = work / "identity.json"
+    require(identity.lstat().st_size <= 16384)
+    files.fingerprint(identity)
+    pins = json.loads(identity.read_bytes(), object_pairs_hook=unique_keys)
+    require(pins.keys() == {"origin", "candidate", "seed"})
+    revision = (Path(__file__).resolve().parents[2] / "REVISION").read_text().strip()
+    return Recovery(**pins, revision=revision, source="research-reconstruction")
 
 
 def _local(dsn):
@@ -137,7 +160,7 @@ def _bundle(path, captures, index, *, daily):
         stream.write(b"}")
 
 
-def _journal(stage, binary, dsn, checkpoint, close, identity):
+def _journal(stage, binary, dsn, checkpoint, close, identity, recovery, history, links, boundary):
     with psycopg.connect(dsn) as db:
         db.read_only = True
         with db.transaction():
@@ -150,6 +173,16 @@ def _journal(stage, binary, dsn, checkpoint, close, identity):
                 UNION ALL SELECT '' FROM pg_proc WHERE pronamespace='testudo_research'::regnamespace
             """)
             require({"closes"} <= {name for name, in rows} <= {"closes", "daily_inputs"})
+            if recovery:
+                require(recovery.origin == identity and db.execute(
+                    "SELECT session FROM testudo_research.closes WHERE key=%s", (identity,)
+                ).fetchone() == (recovery.seed,))
+                saved = testudo_roll.Saved(tip, history, links, boundary, identity)
+                require(saved.checkpoint == checkpoint and db.execute(
+                    "SELECT digest FROM testudo_research.daily_inputs WHERE tip=%s", (tip.key,)
+                ).fetchone() == (testudo_roll._digest(recovery.candidate, saved),))
+                with _file(stage / "recovery.json") as out:
+                    out.write(canonical_json(recovery.model_dump(mode="json")))
             _dump(binary, db, dsn, stage / "research.dump", "--schema=testudo_research")
 
 
@@ -168,7 +201,7 @@ def _inputs(close, history, links, boundary, index):
 
 def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: bytes,
            history: bytes, links: bytes, boundary: bytes, journal_dsn: str, collector_dsn: str,
-           pg_dump: Path, captures: Path) -> str:
+           pg_dump: Path, captures: Path, work: Path | None = None) -> str:
     """Validate the daily tip and due receipt. Inputs are already qualified, data-only JSON."""
     shadow_host.private(folder.parent, files.DIRECTORY)
     require(not os.path.lexists(folder) and not folder.is_relative_to(captures)
@@ -185,7 +218,8 @@ def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: b
     with TemporaryDirectory(dir=folder.parent) as scratch:
         stage = Path(scratch) / "sealed"
         stage.mkdir(mode=0o700)
-        _journal(stage, pg_dump, journal, checkpoint, close, identity)
+        recovery = _recovery(work) if work is not None else None
+        _journal(stage, pg_dump, journal, checkpoint, close, identity, recovery, history, links, boundary)
         with psycopg.connect(collector) as db:
             db.read_only = True
             db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
