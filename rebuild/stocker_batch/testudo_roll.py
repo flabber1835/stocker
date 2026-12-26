@@ -122,6 +122,8 @@ def _update(data, links, previous=None):
     for key, link in (previous or {}).items():
         if key not in links:
             links[key] = link.model_copy(update=dict(previous_signal=None, outstanding=(), near_ranking=False))
+    if data is not None and data.outstanding is not None:
+        source.watch_unheld(data, links, previous or {})
     return links
 
 
