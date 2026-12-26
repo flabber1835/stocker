@@ -30,6 +30,10 @@ def evidence(mature, monkeypatch):
         rows[key] = rc1_panel.Series(item.asset, axis[0], day, item.bars[-300:])
         links[key] = testudo_collection.Link(asset=item.asset, security_id=sid, issuer_id="SID:" + sid,
                                              previous_signal=item.bars[-1].raw_close)
+    # Give the disclosed 30 vs 29 comparison a genuine nonleader eligibility difference.
+    last = max(rows)
+    bars = rows[last].bars
+    rows[last] = replace(rows[last], bars=(*bars[:-1], bars[-1].model_copy(update={"volume": 0.0})))
     history = rc1_panel.History(None, rows, {d: data.spy[d] for d in axis})
     checkpoint = state.model_dump_json().encode()
     held = len(state.portfolio.book.holdings)
@@ -70,7 +74,8 @@ def test_candidate_retains_discrepancy_and_rejects_replacement_pins(evidence):
 
 
 @pytest.mark.parametrize("fault", ["capital", "claims", "leadership", "market", "dates", "authority", "history",
-                                    "swap", "spy", "window", "band", "identity", "issuer"])
+                                    "swap", "spy", "window", "band", "identity", "issuer", "ranking_count",
+                                    "leader_order", "recent_basket", "owned_window"])
 def test_even_repinned_inconsistent_evidence_fails(evidence, fault, monkeypatch):
     base, review, _, _, history, links = evidence
     if fault == "capital":
@@ -79,6 +84,16 @@ def test_even_repinned_inconsistent_evidence_fails(evidence, fault, monkeypatch)
         base["history"]["provider_history_verified"] = True
     elif fault == "leadership":
         review["same_leaders"] = False
+    elif fault == "ranking_count":
+        review["new_ranking"] += 1
+    elif fault in ("leader_order", "recent_basket", "owned_window"):
+        key = sorted(history.series)[-2] if fault != "owned_window" else min(history.series)
+        row = history.series[key]
+        bars = list(row.bars)
+        index = -200 if fault == "owned_window" else -22
+        price = 1 if fault == "recent_basket" else 999
+        bars[index] = bars[index].model_copy(update={"raw_close": Decimal(price), "signal_close": float(price)})
+        history.series[key] = replace(row, bars=tuple(bars))
     elif fault == "market":
         for k, v in links.items():
             links[k] = v.model_copy(update={"previous_signal": Decimal(1)})

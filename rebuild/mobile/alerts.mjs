@@ -8,10 +8,12 @@ function applicationKey(key) {
 
 export async function alerts({panel,on,off,status},worker,notifications,request) {
   let registration, subscription, key, busy = false, enabled = false, checking = false, generation = 0
+  let retryAt = 0, delay = 60000
 
   function show(message) {
     panel.hidden = !key && !subscription && !message
-    on.hidden = !key || enabled
+    on.hidden = (!key && !retryAt) || enabled
+    on.textContent = retryAt ? "Retry alerts" : "Enable alerts"
     off.hidden = !subscription
     status.textContent = message
     on.disabled = off.disabled = busy
@@ -26,6 +28,7 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
                                          headers:{"Content-Type":"application/json"},
                                          body:JSON.stringify(body)})
       const response = await request(action ? "/alerts/"+action : "/alerts.json",options)
+      if (!action && response.status === 404 && !subscription) return null
       if (!response.ok) throw Error()
       const result = await response.json()
       if (!action) return applicationKey(result.key)
@@ -40,20 +43,32 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
     return result.deliveryUnconfirmed ? "Registered · Delivery unconfirmed" : "Alerts on"
   }
 
-  async function refresh() {
-    if (busy || checking || !subscription) return
+  async function refresh(manual=false) {
+    if (busy || checking || (!subscription && (key !== undefined || (!manual && Date.now() < retryAt)))) return
     const before = generation
     checking = true
     try {
       if (!key) {
+        if (!subscription) {
+          registration = await worker.getRegistration("/")
+          subscription = await registration?.pushManager.getSubscription()
+        }
         const recovered = await api()
         if (before !== generation) return
         key = recovered
+        retryAt = 0
+        if (!subscription) return show("")
       }
       const result = await api("status",subscription.toJSON())
       if (before === generation) show(registered(result))
     } catch {
-      if (before === generation) show("Alert status unavailable.")
+      if (before === generation) {
+        if (!subscription) {
+          retryAt = Date.now() + delay
+          delay = Math.min(300000,delay*2)
+        }
+        show("Alert status unavailable.")
+      }
     } finally { checking = false }
   }
 
@@ -94,15 +109,9 @@ export async function alerts({panel,on,off,status},worker,notifications,request)
     }
   }
 
-  on.onclick = () => change(enable)
+  on.onclick = () => retryAt ? refresh(true) : change(enable)
   off.onclick = () => change(disable)
-  try {
-    registration = await worker.getRegistration("/")
-    subscription = await registration?.pushManager.getSubscription()
-    key = await api()
-    if (subscription) await refresh()
-    else show("")
-  } catch { show(subscription ? "Alert status unavailable." : "") }
+  await refresh()
   return refresh
 }
 

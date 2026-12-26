@@ -52,10 +52,14 @@ def setup(monkeypatch):
         key: RankedSecurity(ticker=symbol, issuer_id=key, raw_close=price)
         for key, symbol, price in (("A", "AAA", 10), ("B", "BBB", 20), ("C", "CCC", 40), ("D", "DDD", 30))})
 
-    def run(pin=PAPER, *, swap=False, nav=D(1000), change=None):
+    def run(pin=PAPER, *, swap=False, nav=D(1000), change=None, shadow=None):
         inputs = marks | {"A": marks["B"], "B": marks["A"]} if swap else marks
         if change:
             market.securities["D"] = market.securities["D"].model_copy(update=change)
+        if shadow is not None:
+            inputs = {key: mark for key, mark in inputs.items() if key != "D"}
+            return check.rehearse(client, shadow.portfolio, shadow.decision, expected_account=pin,
+                                  marks=inputs, close_market=market, shadow_nav=shadow.peak)
         return check.rehearse(client, portfolio, decision, expected_account=pin, marks=inputs,
                               close_market=market, shadow_nav=nav)
 
@@ -72,6 +76,21 @@ def test_holiday_rehearsal_pins_assets_and_repeats_reads_with_no_post(setup):
         ("D", 274), ("A", 549), ("B", 1099), ("SENTINEL:BIL", 4499)]
     assert all(p.status == "funded" for p in result.purchases)
     assert str(PAPER) not in repr(result)
+
+
+def test_defensive_projection_does_not_need_stock_opening_weights(setup):
+    from test_testudo_opening import sample
+
+    run, *_ = setup
+    prior, _ = sample(target=D(0), band=True)
+    report = run(shadow=prior)
+    assert report.scale.budgets == {"BIL": D(10000)}
+    assert [(p.security_id, p.notional) for p in report.purchases] == [("SENTINEL:BIL", D(9999))]
+    with pytest.raises(PaperReadBlocked):
+        run(shadow=sample(band=True)[0])
+    altered = prior.portfolio.model_copy(update={"band": None})
+    with pytest.raises(PaperReadBlocked):
+        run(shadow=prior.model_copy(update={"portfolio": altered}))
 
 
 def test_margin_observation_can_only_illustrate_cash_and_fails_power_check(setup):

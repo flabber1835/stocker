@@ -70,6 +70,30 @@ def test_empty_verified_account_end_to_end_no_approval_or_order(first, journal):
         assert not journal.execute(f"SELECT FROM {table}").fetchall()
 
 
+def test_late_evidence_and_exhausted_budget_release_locks(first, journal, disposable_database, monkeypatch):
+    reader, args, _ = first
+    now = [0]
+    monkeypatch.setattr(checks, "monotonic", lambda: now[0])
+    get = reader.request
+
+    def slow(path):
+        now[0] = 121
+        return get(path)
+
+    monkeypatch.setattr(reader, "request", slow)
+    with pytest.raises(PaperReadBlocked, match="TESTUDO_VALIDATION_UNAVAILABLE"):
+        checks.validate(journal, reader, **args)
+    assert reader.opening_budget is None
+    with psycopg.connect(disposable_database) as other:
+        assert other.execute("SELECT pg_try_advisory_xact_lock(%s,%s)", execution.ACCOUNT_LOCK).fetchone()[0]
+    with checks._bounded(reader):
+        reader.opening_budget.charge()
+        now[0] += 111
+        with pytest.raises(PaperReadBlocked, match="TESTUDO_VALIDATION_UNAVAILABLE"):
+            reader.opening_budget.charge()
+    assert reader.opening_budget is None
+
+
 def test_unavailable_or_shared_journal_is_refused_before_reads(first, journal, disposable_database, monkeypatch):
     reader, args, _ = first
     monkeypatch.setattr(reader, "request", lambda *_: pytest.fail("unexpected broker read"))

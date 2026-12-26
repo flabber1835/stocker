@@ -65,7 +65,7 @@ def test_restart_reconcile_and_retry(mature, disposable_database):
             cycle.resume(db, origin=one.key)
 
 
-@pytest.mark.parametrize("field", ["fees", "exposure", "receivable", "equity_open"])
+@pytest.mark.parametrize("field", ["fees", "exposure", "receivable", "equity_open", "carry"])
 def test_account_failure_rolls_back_shadow_and_detects_unpaired_advance(mature, disposable_database, monkeypatch, field):
     initial, first, _ = mature
     with psycopg.connect(disposable_database, autocommit=True) as db:
@@ -74,6 +74,9 @@ def test_account_failure_rolls_back_shadow_and_detects_unpaired_advance(mature, 
 
         def corrupt(*args, **kwargs):
             result = simulate(*args, **kwargs)
+            if field == "carry":
+                carry = result.account.carry | {next(iter(result.account.positions)): D(120)}
+                return result.model_copy(update={"account": result.account.model_copy(update={"carry": carry})})
             if field in {"exposure", "receivable"}:
                 value = getattr(result.account, field)
                 changed = (D(1) if value != 1 else D(".55")) if field == "exposure" else value + 1
