@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import gzip
 from hashlib import sha256
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -68,8 +67,10 @@ def _index(captures):
                 require(path.name == "daily")
                 evidence = files.fingerprint(item)
                 require(evidence.size <= 1024)
-                receipt = rc1_daily.Receipt.model_validate_json(item.read_bytes())
-                require(item.name == f"{receipt.session}.json" and receipt.encode() == item.read_bytes())
+                data = item.read_bytes()
+                receipt = rc1_daily.Receipt.model_validate_json(data)
+                require(item.name == f"{receipt.session}.json" and receipt.encode() == data
+                        and sha256(data).hexdigest() == evidence.sha256)
                 result[f"daily/{item.name}"] = evidence
         elif path.name in {".actions.lock", ".capture.lock", ".repair-cursor"}:
             require(not path.is_symlink() and path.is_file())
@@ -79,6 +80,40 @@ def _index(captures):
     return result
 
 
+def catalogs(db, captures, index, due, *, restore=False):
+    """Bind every archived receipt to the dated catalog in this collector snapshot."""
+    now = datetime.now(timezone.utc)
+    for name, expected in index.items():
+        if not name.startswith("daily/"):
+            continue
+        day = date.fromisoformat(Path(name).stem)
+        if restore or day == due:
+            _, digest = rc1_daily.verified_receipt(db, captures, day, now=now)
+            require(digest.hex() == expected.sha256)
+        else:
+            data = rc1_daily._receipt_bytes(captures, day)
+            require(sha256(data).hexdigest() == expected.sha256)
+            receipt = rc1_daily._header(db, captures, day, data, None, now)
+            require(rc1_daily._inventory(db, day)[1] == receipt.catalog_sha256)
+
+
+class _Encoded:
+    """Hash and encode compressed input as the gzip verifier consumes it."""
+
+    def __init__(self, source, output):
+        self.source, self.output = source, output
+        self.digest, self.tail = sha256(), b""
+
+    def read(self, size):
+        data = self.source.read(size)
+        self.digest.update(data)
+        chunk = self.tail + data
+        end = len(chunk) - len(chunk) % 3
+        self.output.write(b64encode(chunk[:end]))
+        self.tail = chunk[end:]
+        return data
+
+
 def _bundle(path, captures, index, *, daily):
     with _file(path) as output, gzip.GzipFile(fileobj=output, mode="wb", mtime=0, compresslevel=1) as stream:
         stream.write(b"{")
@@ -86,14 +121,18 @@ def _bundle(path, captures, index, *, daily):
         for name, fingerprint in sorted(index.items()):
             if name.startswith("daily/") != daily:
                 continue
-            data = (captures / name).read_bytes()
-            require(sha256(data).hexdigest() == fingerprint.sha256)
-            if not daily:
-                require(data[32:34] == b"\x1f\x8b")
-                with gzip.GzipFile(fileobj=BytesIO(data[32:])) as source:
-                    while source.read(1024 * 1024):
-                        pass
-            stream.write(delimiter + json.dumps(name).encode() + b':"' + b64encode(data) + b'"')
+            stream.write(delimiter + json.dumps(name).encode() + b':"')
+            with os.fdopen(os.open(captures / name, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+                encoded = _Encoded(source, stream)
+                if daily:
+                    require(len(encoded.read(1025)) <= 1024)
+                else:
+                    require(len(encoded.read(32)) == 32 and source.peek(2)[:2] == b"\x1f\x8b")
+                    with gzip.GzipFile(fileobj=encoded, mode="rb") as verified:
+                        while verified.read(1024 * 1024):
+                            pass
+                require(encoded.digest.hexdigest() == fingerprint.sha256)
+                stream.write(b64encode(encoded.tail) + b'"')
             delimiter = b","
         stream.write(b"}")
 
@@ -150,8 +189,7 @@ def export(folder: Path, *, due: date, close: date, identity: str, checkpoint: b
         with psycopg.connect(collector) as db:
             db.read_only = True
             db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-            if captured:
-                rc1_daily.verified_receipt(db, captures, due, now=datetime.now(timezone.utc))
+            catalogs(db, captures, index, due)
             _dump(pg_dump, db, collector, stage / "collector.dump", "--table=stocker_rebuild.figi_inventory",
                   "--table=stocker_rebuild.figi_answers")
         ops.capacity(stage, size, 11)
