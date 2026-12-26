@@ -77,11 +77,14 @@ def installed(monkeypatch, tmp_path):
     for key in tuple(host.os.environ):
         if key.startswith("PG"):
             monkeypatch.delenv(key)
-    ctx.roll = SimpleNamespace(read=read, advance=advance)
+    ctx.roll = SimpleNamespace(read=read, advance=advance, identity_warnings=Mock(return_value=()))
     monkeypatch.setattr(host, "_BASE", base)
     monkeypatch.setattr(host, "_runtime", lambda: None)
     monkeypatch.setattr(host, "_dependencies", lambda: (ctx.roll, ctx))
-    monkeypatch.setattr(host.shadow_host, "inspect", lambda *args: (shadow, "unused"))
+    def inspect(*args, expected_application):
+        host.require(expected_application == "c"*64)
+        return shadow, "unused"
+    monkeypatch.setattr(host.shadow_host, "inspect", inspect)
     monkeypatch.setattr(host.release_digest, "application", lambda release: "c"*64)
     monkeypatch.setattr(host.psycopg, "connect", connect)
     return ctx
@@ -93,12 +96,26 @@ def test_replay_resumes_at_first_missing_receipt_then_retries_are_quiet(installe
     assert host.run("check", early)["status"] == "seed-only"
     missing = ctx.state / "captures/daily" / f"{FRIDAY}.json"
     missing.unlink()
-    assert host.run("close", DUE)["alerts"] == ["TESTUDO_CAPTURE_MISSING", "TESTUDO_CLOSE_STALE"]
+    assert host.run("close", DUE)["alerts"] == [
+        "TESTUDO_CAPTURE_MISSING", "TESTUDO_CLOSE_STALE", "TESTUDO_OWNER_REVIEW_REQUIRED"]
     assert not ctx.advances
     put(missing, {})
     assert host.run("close", DUE)["status"] == "ok"
     assert host.run("close", DUE)["close"] == str(MONDAY)
     assert ctx.advances == [FRIDAY, MONDAY]
+
+
+def test_timer_reports_owner_hold_and_identity_warnings(installed):
+    ctx = installed
+    ctx.roll.advance = Mock(side_effect=host.PlanningRefused("TESTUDO_OWNER_REVIEW_REQUIRED", "private"))
+    assert host.run("close", DUE)["alerts"] == ["TESTUDO_CLOSE_STALE", "TESTUDO_OWNER_REVIEW_REQUIRED"]
+    assert ctx.closed == SEED and "recovery_sha256" not in ctx.roll.advance.call_args.kwargs
+    ctx.roll.identity_warnings.return_value = ("TESTUDO_ISSUER_UNRESOLVED", "TESTUDO_DIVIDEND_IDENTITY_MISSING")
+    assert host.run("check", DUE)["alerts"] == [
+        "TESTUDO_CLOSE_STALE", "TESTUDO_DIVIDEND_IDENTITY_MISSING", "TESTUDO_ISSUER_UNRESOLVED"]
+    ctx.roll.identity_warnings.return_value = ("private",)
+    with pytest.raises(ValueError):
+        host.run("check", DUE)
 
 
 def test_behind_journal_still_backs_up_and_check_reports_missing_data(installed):
@@ -179,5 +196,28 @@ def test_competing_task_and_unsanitized_failures_cannot_publish(installed, capsy
     monkeypatch.setattr(host.sys, "argv", ["runner", "close"])
     monkeypatch.setattr(host, "run", Mock(side_effect=RuntimeError("private")))
     assert host.main() == 1
-    assert json.loads(capsys.readouterr().out) == {"status": "alert", "alerts": ["TESTUDO_JOB_FAILED"]}
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "alert" and report["alerts"] == ["TESTUDO_JOB_FAILED"]
+    assert report["operation"] == "close" and report["elapsed_ms"] >= 0 and report["peak_kib"] > 0
+    assert "private" not in str(report)
     host.os.umask.assert_called_once_with(0o077)
+
+
+def test_worker_pin_and_revision_both_checked(tmp_path):
+    label = "e" * 40
+    package = tmp_path / ("weekend-" + label)
+    package.mkdir(mode=0o700)
+    (package / "rebuild").mkdir()
+    revision, pin = package / "REVISION", package / "APP_SHA256"
+    revision.write_text(label)
+    pin.write_text(host.release_digest.application(package))
+    for f in (revision, pin):
+        f.chmod(0o600)
+    host._worker(package)
+    revision.write_text("a" * 40)
+    with pytest.raises(ValueError):
+        host._worker(package)
+    revision.write_text(label)
+    (package / "rebuild/extra.py").write_text("changed")
+    with pytest.raises(ValueError):
+        host._worker(package)

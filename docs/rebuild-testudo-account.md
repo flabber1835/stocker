@@ -26,7 +26,23 @@ creates an approval or submits an order.
   dividend requires the existing reviewed opening cash links with a unique
   entitlement and activity ID. Reconcile gross USD and withholding to native
   activities and the exact change from verified cash. Prior payments cannot
-  be claimed twice. Delayed fees use the existing separate fee proof.
+  be claimed twice. In a combined review, authenticate the delayed fees
+  independently, then reconcile gross entitlement and withholding against
+  the balance before those fees. Require distinct native IDs across the
+  entire review. Accept only links for independently identified dividends
+  on the opening date in a mixed review. Every fee still needs a qualifying
+  verified trade. Multiple debits for one fee type require distinct native
+  order IDs, each tied to a qualifying reconciled fill. Without that proof
+  the opening remains blocked.
+  Compare the prior posted cash plus the exact net activities with the
+  observed opening balance, including fees posted over a weekend. Unlinked
+  credits, partial payments and reversals stop the opening. A reviewed
+  payment is evidence for existing cash and never an additional budget.
+  This does not enable the ordinary automatic opener to infer entitlements.
+  For the off-network rehearsal assemble the review from the prior verified
+  balance, reviewed opening links and a complete dated set of activity pages.
+  Check the supplied balance against native observations before sizing. Require
+  continuous daily evidence even when there has been no activity.
 * Before funding a mixed opening, verify exactly the sale receipts against
   positions, activity and posted cash. Stop if any purchase or funding
   record already exists. For a 7.5% rebalance the initial approval contains

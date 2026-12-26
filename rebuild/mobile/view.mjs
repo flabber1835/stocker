@@ -9,7 +9,10 @@ const symbol = s => short(s) && /^[A-Z0-9./_-]{1,24}$/.test(s)
 const decimal = n => short(n) && /^\d{1,30}(\.\d+)?$/.test(n)
 const exposure = n => ["0","0.55","1"].includes(n)
 function slot(row,index,allowNames) {
-  const fields = "cooldown entry exit number shares symbol"
+  if (!row || typeof row !== "object") return false
+  const intent = Object.hasOwn(row,"intent")
+  if (intent && (!row.symbol || row.exit || !["TRIM","ADD","HOLD"].includes(row.intent))) return false
+  const fields = "cooldown entry exit number shares symbol" + (intent ? " intent" : "")
   return (shape(row,fields) || (allowNames && shape(row,fields+" company") && short(row.company) &&
       row.company.trim() === row.company && !/[\p{C}<>]/u.test(row.company) && (row.symbol || row.entry))) &&
     row.number === index+1 &&

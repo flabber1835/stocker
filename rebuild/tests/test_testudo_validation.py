@@ -70,6 +70,60 @@ def test_empty_verified_account_end_to_end_no_approval_or_order(first, journal):
         assert not journal.execute(f"SELECT FROM {table}").fetchall()
 
 
+def test_late_evidence_and_exhausted_budget_release_locks(first, journal, disposable_database, monkeypatch):
+    reader, args, _ = first
+    now = [0]
+    monkeypatch.setattr(checks, "monotonic", lambda: now[0])
+    get = reader.request
+
+    def slow(path):
+        now[0] = 121
+        return get(path)
+
+    monkeypatch.setattr(reader, "request", slow)
+    with pytest.raises(PaperReadBlocked, match="TESTUDO_VALIDATION_UNAVAILABLE"):
+        checks.validate(journal, reader, **args)
+    assert reader.opening_budget is None
+    with psycopg.connect(disposable_database) as other:
+        assert other.execute("SELECT pg_try_advisory_xact_lock(%s,%s)", execution.ACCOUNT_LOCK).fetchone()[0]
+    with checks._bounded(reader):
+        reader.opening_budget.charge()
+        now[0] += 111
+        with pytest.raises(PaperReadBlocked, match="TESTUDO_VALIDATION_UNAVAILABLE"):
+            reader.opening_budget.charge()
+    assert reader.opening_budget is None
+
+
+def test_exclusive_table_lock_refuses_validation_and_releases_account_lock(
+        first, journal, disposable_database, monkeypatch):
+    reader, args, _ = first
+    monkeypatch.setattr(reader, "request", lambda *_: pytest.fail("unexpected broker read"))
+    journal.execute("SET lock_timeout='0'")
+    journal.execute("SET statement_timeout='3s'")
+    with psycopg.connect(disposable_database) as other:
+        # The order table is read only AFTER the account and dispute locks.
+        other.execute(f"LOCK TABLE {execution.INTENTS} IN ACCESS EXCLUSIVE MODE")
+        with pytest.raises(PaperReadBlocked, match="TESTUDO_VALIDATION_UNAVAILABLE") as blocked:
+            checks.validate(journal, reader, **args)
+        assert isinstance(blocked.value.__context__, psycopg.errors.LockNotAvailable)
+        assert reader.opening_budget is None and journal.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        for key in (execution.ACCOUNT_LOCK, disputes.LOCAL_REPORT_LOCK, disputes.REVIEW_LOCK):
+            assert other.execute("SELECT pg_try_advisory_xact_lock(%s,%s)", key).fetchone()[0]
+        assert journal.execute("SHOW lock_timeout").fetchone() == ("0",)
+        assert journal.execute("SHOW statement_timeout").fetchone() == ("3s",)
+
+
+def test_validation_timeout_settings_are_local_and_preserve_stricter_limits(first, journal):
+    reader, args, _ = first
+    for setting, expected in (("0", ("1s", "10s")), ("250ms", ("250ms", "250ms"))):
+        journal.execute("SELECT set_config('lock_timeout', %s, false), set_config('statement_timeout', %s, false)",
+                        (setting, setting))
+        query = "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
+        with checks._guard(journal, reader, args["expected_account"], args["expected_bill"]):
+            assert journal.execute(query).fetchone() == expected
+        assert journal.execute(query).fetchone() == (setting, setting)
+
+
 def test_unavailable_or_shared_journal_is_refused_before_reads(first, journal, disposable_database, monkeypatch):
     reader, args, _ = first
     monkeypatch.setattr(reader, "request", lambda *_: pytest.fail("unexpected broker read"))

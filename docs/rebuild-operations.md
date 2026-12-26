@@ -35,6 +35,14 @@ was for sales only, report a supervised restart separately and alert the
 operator. Keep the verified sales intact. A later verified ordinary
 opening in the range clears that warning. Neither report authorizes a trade.
 
+On each read-only opening check, use one fresh repeatable-read snapshot
+and fetch approvals, source plans and receipt evidence in batches of up
+to 32 trading days. Verify each plan, nonce, account, quiet receipt,
+order and ownership claim as before. A pending or adverse dispute on any
+earlier day blocks that day and subsequent sessions. Do not persist a
+cache or trust a prior successful check. Posted funding keeps its independent
+per-plan evidence lookup so mismatched session and request IDs still fail.
+
 ## Per-job resource use
 
 Stage the existing inventory, capture, evening, recovery, opening and
