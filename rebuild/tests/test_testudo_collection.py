@@ -1,6 +1,7 @@
 """Archive identities survive one independently classified native observation."""
 
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal as D
 from uuid import UUID
 
@@ -140,3 +141,36 @@ def test_late_corresponding_held_payment_requires_original_terms(history):
     for new, old in [(capture(row), capture()), (capture(dict(row, rate=D(2))), before), (capture(), before)]:
         with pytest.raises(PlanningRefused, match="earlier terms"):
             source._check_earlier(book, links, new, old)
+
+
+def test_announcement_cannot_disappear_before_due_or_during_rolloff(history):
+    monday, tuesday, wednesday = (date(2026, 12, day) for day in (21, 22, 23))
+    link = next(iter(history[-1].values()))
+    assert "outstanding" not in link.model_dump()
+    names, codes = {link.asset.ticker}, {link.cusip}
+    terms = dict(id=str(UUID(int=77)), symbol=link.asset.ticker, cusip=link.cusip, rate=D(".5"),
+                 ex_date=str(wednesday), process_date=str(wednesday))
+
+    def capture(day, *records):
+        return rc1_actions.Capture(*action_window(day, day), {"cash_dividends": list(records)})
+
+    previous, empty = capture(monday, terms), capture(tuesday)
+    for current in [empty, capture(tuesday, dict(terms, rate=D(".1")))]:
+        with pytest.raises(PlanningRefused, match="announced terms"):
+            source.check_announced(monday, tuesday, names, codes, current, previous, carry=())
+    # The stateless account rehearsal must stop at the first omission too.
+    with pytest.raises(PlanningRefused, match="announced terms"):
+        source.check_announced(monday, tuesday, names, codes, empty, previous)
+    kept = source.check_announced(monday, tuesday, names, codes, capture(tuesday, terms), previous, carry=())
+    assert len(kept) == 1
+    assert not source.check_announced(tuesday, wednesday, names, codes, capture(wednesday, terms),
+                                      capture(tuesday, terms), carry=kept)
+    # An early processing date rolling out of range cannot erase an obligation.
+    expired = capture(monday, dict(terms, process_date="2026-12-14"))
+    carry = source.check_announced(monday, tuesday, names, codes, empty, expired, carry=())
+    saved = link.model_copy(update={"outstanding": carry})
+    loaded = source.Link.model_validate_json(saved.model_dump_json())
+    assert len(loaded.outstanding) == 1
+    with pytest.raises(PlanningRefused, match="announced terms"):
+        source.check_announced(tuesday, wednesday, names, codes, capture(wednesday), empty,
+                               carry=loaded.outstanding)
