@@ -23,8 +23,12 @@ def history(monkeypatch):
     data = epoch_panel(monkeypatch)
     frames = testudo.sessions(data)
     next(frames)
-    prior, expected = snapshot(next(frames)), snapshot(next(frames))
-    prev, day = data.days[300:302]
+    return history_for(data, snapshot(next(frames)), snapshot(next(frames)))
+
+
+def history_for(data, prior, expected):
+    prev, day = prior.signals.session, expected.signals.session
+    end = data.days.index(day) + 1
     entries, links, rows, quotes = {}, {}, {}, {}
     for sid, stock in data.stocks.items():
         key = UUID(int=500 - stock.asset.asset_id.int)
@@ -32,11 +36,11 @@ def history(monkeypatch):
         entries[key] = figi_cache.Entry(asset, prev, YES, data.days[0])
         links[key] = source.Link(asset=asset, security_id=sid, issuer_id="SID:" + sid,
                                 signal_scale=D(2), cusip=f"{key.int:09d}")
-        bars = tuple(b.model_copy(update={"signal_close": b.signal_close / 2}) for b in stock.bars[1:302])
+        bars = tuple(b.model_copy(update={"signal_close": b.signal_close / 2}) for b in stock.bars[end-301:end])
         rows[key] = rc1_universe.Series(asset, data.days[0], prev, bars[:-1])
         raw, signal = stock.opens[day]
         quotes[asset.ticker] = rc1_prices.Quotes(bars=(bars[-1],), raw_open=str(raw), signal_open=str(signal / 2))
-    old = rc1_panel.History(figi_cache.Catalog(prev, entries), rows, {d: data.spy[d] for d in data.days[1:301]})
+    old = rc1_panel.History(figi_cache.Catalog(prev, entries), rows, {d: data.spy[d] for d in data.days[end-301:end-1]})
     today = rc1_prices.Prices((day,), quotes, {d: data.spy[d] for d in (prev, day)})
     return prior, expected, old, rc1_panel.assemble(figi_cache.Catalog(day, entries), today, {}, previous=old), links
 
