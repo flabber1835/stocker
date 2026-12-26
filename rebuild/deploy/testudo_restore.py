@@ -79,9 +79,10 @@ def _unpack(folder, manifest, captures):
     return archive._index(captures)
 
 
-def _research(folder, journal, recovery, close):
+def _research(folder, journal, recovery, close, index):
     with psycopg.connect(journal) as db:
         db.read_only = True
+        require(archive.evidence_pin(db, index) == recovery.evidence_sha256)
         saved = testudo_roll.read(db, origin=recovery.origin, candidate=recovery.candidate)
         require(db.execute("SELECT session FROM testudo_research.closes WHERE key=%s",
                            (recovery.origin,)).fetchone() == (recovery.seed,))
@@ -115,7 +116,7 @@ def restore(folder: Path, dest: Path, *, pin: str, journal_dsn: str, collector_d
         index = _unpack(folder, manifest, captures)
         require(manifest.captured == (f"daily/{manifest.due}.json" in index))
         _load(pg_restore, journal, folder / "research.dump")
-        _research(folder, journal, recovery, manifest.close)
+        _research(folder, journal, recovery, manifest.close, index)
         with psycopg.connect(collector) as db:
             for module in (postgres, execution, simulator, sentinel_checkpoints, rc1_collect):
                 module.initialize(db)
