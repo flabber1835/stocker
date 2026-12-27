@@ -118,6 +118,86 @@ def _artifact(root: Path, *, status: str = "PASS") -> Path:
     return root
 
 
+class SECFilingDateTests(unittest.TestCase):
+    class Model:
+        cik_dates = {"ABC": ("2001-01-01",)}
+        cik_values = {"ABC": ("7",)}
+
+        @staticmethod
+        def _strict_prior(dates, values, session):
+            return values[0] if dates and dates[0] < session else None
+
+    def authority(self, rows, manual=()):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            positive = root / "positive.csv.gz"
+            admitted = root / "manual.csv"
+            pd.DataFrame(rows, columns=["ticker", "filed", "cik"]).to_csv(
+                positive, index=False, compression="gzip"
+            )
+            if manual:
+                pd.DataFrame(manual, columns=[
+                    "orion_ticker", "buy_date", "evidence_date", "admission", "resolved_as",
+                ]).to_csv(admitted, index=False)
+            return SecurityTypeAuthority(positive, admitted, self.Model())
+
+    def test_calendar_order_and_strict_cutoff_for_ticker_and_issuer(self):
+        rows = [
+            ("WP", "01-AUG-2018", 1533932), ("WP", "16-JAN-2018", 1533932),
+            ("ABC", "01-JAN-2024", 7), ("ABC", "2008-12-24", 7),
+            ("ABC", "31-DEC-2004", 6),
+        ]
+        for order in (rows, rows[::-1]):
+            authority = self.authority(order)
+            self.assertEqual(authority.classify("WP", "2016-01-04")[0], "unknown")
+            self.assertEqual(authority.classify("WP", "2018-01-16")[0], "unknown")
+            self.assertEqual(authority.classify("WP", "2018-01-17")[0], "common")
+            self.assertEqual(authority.classify("ABC", "2008-12-24")[0], "unknown")
+            self.assertEqual(authority.classify("ABC", "2008-12-26")[0], "common")
+            self.assertEqual(authority.audit()["sec_date_policy"], "calendar-day-strict-prior/1")
+
+    def test_invalid_dates_fail_before_classification(self):
+        for value in ("", "30-FEB-2016", "2016-02-30", "01-AUG-201", "2016-01-01T00:00:00"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid SEC"):
+                self.authority([("WP", value, 7)])
+        authority = self.authority([("WP", "29-feb-2016", 7)])
+        with self.assertRaisesRegex(ValueError, "invalid SEC"):
+            authority.classify("WP", "2016-02-29T14:30")
+        self.assertEqual(authority.classify("WP", "2016-03-01")[0], "common")
+
+    def test_literal_ticker_tokens_do_not_merge(self):
+        authority = self.authority([("NA", "01-JAN-2005", 1), ("NAN", "01-JAN-2018", 2)])
+        self.assertEqual(authority.classify("NA", "2016-01-04")[0], "common")
+        self.assertEqual(authority.classify("NAN", "2016-01-04")[0], "unknown")
+
+    def test_manual_evidence_must_precede_its_exact_session(self):
+        for value in ("2016-01-04", "05-JAN-2016", ""):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.authority([], [("ABC", "2016-01-04", value, "admitted", "common")])
+        authority = self.authority([], [
+            ("ABC", "2016-01-04", "31-DEC-2015", "admitted", "common"),
+            ("XYZ", "2016-01-04", "", "rejected", "common"),
+        ])
+        self.assertEqual(authority.classify("ABC", "2016-01-04")[0], "common")
+        self.assertEqual(authority.classify("ABC", "2016-01-05")[0], "unknown")
+        self.assertEqual(authority.classify("XYZ", "2016-01-04")[0], "unknown")
+
+    def test_stale_sec_dataset_refused_even_if_member_hashes_match(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = _artifact(Path(raw) / "pit")
+            path = root / "manifest.json"
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest["source_files"] = {"PIT input data/SEC_SECURITY_TYPE_POSITIVE_EVIDENCE.csv.gz": {}}
+            for value in (None, "text-prefix"):
+                manifest["security_type_audit"] = {"sec_date_policy": value}
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "SEC filing-date policy"):
+                    CanonicalPITDataset(root)
+            manifest["security_type_audit"] = self.authority([]).audit()
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            CanonicalPITDataset(root)
+
+
 class CanonicalPITDatasetTests(unittest.TestCase):
     def test_manifest_identity_authority_matches_corrected_builder(self) -> None:
         self.assertIn("terminal/relisting corroboration", IDENTITY_AUTHORITY)

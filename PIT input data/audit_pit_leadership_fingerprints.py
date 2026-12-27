@@ -24,6 +24,7 @@ import gzip
 import io
 import json
 import math
+import sys
 import zipfile
 from pathlib import Path
 
@@ -31,6 +32,9 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from backtester.strict_pit_metadata import sec_day  # noqa: E402
+
 PIT = ROOT / "PIT input data"
 TICKERS_ZIP = ROOT / "sharadar" / "SHARADAR_TICKERS.zip"
 SEC_EVIDENCE = PIT / "SEC_SECURITY_TYPE_POSITIVE_EVIDENCE.csv.gz"
@@ -77,7 +81,7 @@ def first_sec_common() -> dict[str, str]:
     with gzip.open(SEC_EVIDENCE, "rt", newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             t = (r.get("ticker") or "").strip().upper()
-            d = (r.get("filed") or "").strip()
+            d = sec_day(r.get("filed"))
             if t and d and (t not in out or d < out[t]):
                 out[t] = d
     return out
