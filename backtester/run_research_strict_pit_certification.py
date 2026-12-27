@@ -270,20 +270,17 @@ def strict_tid(ticker, ds):
 
     init_needle = "actions,split_dates=load_actions(); spy,bil=load_funds(); book=Book(); native=Native()"
     strict_authority = r'''actions,split_dates=load_actions(); spy,bil=load_funds(); book=Book(); native=Native()
-    _sec=pd.read_csv(Path('PIT input data/SEC_SECURITY_TYPE_POSITIVE_EVIDENCE.csv.gz'),compression='gzip',low_memory=False)
-    _sec['ticker']=_sec.ticker.astype(str).str.upper(); _sec['filed']=_sec.filed.astype(str).str[:10]
+    _sec=pd.read_csv(Path('PIT input data/SEC_SECURITY_TYPE_POSITIVE_EVIDENCE.csv.gz'),compression='gzip',low_memory=False,keep_default_na=False)
+    from backtester.strict_pit_metadata import manual_security_types, sec_day
+    _sec['ticker']=_sec.ticker.astype(str).str.strip().str.upper()
+    _sec['filed']=_sec.filed.map(sec_day)
+    _sec['cik']=_sec.cik.replace('',None)
     _sec=_sec.sort_values(['ticker','filed'],kind='mergesort')
     _sec_by={k:g.copy() for k,g in _sec.groupby('ticker',sort=False)}
-    _manual={}
-    _mp=Path('PIT input data/SEC_SECURITY_TYPE_MANUAL_ADMISSION_AUDIT.csv')
-    if _mp.exists():
-        _m=pd.read_csv(_mp,low_memory=False)
-        _m=_m[_m.admission.astype(str).eq('admitted')]
-        for _r in _m.itertuples(index=False):
-            _manual[(str(_r.orion_ticker).upper(),str(_r.buy_date)[:10])]=str(_r.resolved_as).lower()
+    _manual=manual_security_types(Path('PIT input data/SEC_SECURITY_TYPE_MANUAL_ADMISSION_AUDIT.csv'))
     _SEC_COUNTS={'auto_common':0,'manual_common':0,'manual_non_common':0,'unknown_ineligible':0}
     def common_key(tid, ds):
-        ticker=str(tick[int(tid)]).upper(); session=str(ds)[:10]
+        ticker=str(tick[int(tid)]).upper(); session=sec_day(str(ds))
         mv=_manual.get((ticker,session))
         if mv=='common': _SEC_COUNTS['manual_common']+=1; return True
         if mv=='non_common': _SEC_COUNTS['manual_non_common']+=1; return False

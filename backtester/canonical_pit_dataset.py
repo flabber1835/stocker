@@ -48,6 +48,7 @@ from backtester.causal_terminal_terms import (  # noqa: E402
 from backtester.strict_pit_metadata import (  # noqa: E402
     CausalIssuerAuthority,
     IDENTITY_AUTHORITY,
+    SEC_DATE_POLICY,
     SecurityTypeAuthority,
     build_causal_metadata,
 )
@@ -1062,6 +1063,15 @@ class CanonicalPITDataset:
                 "canonical PIT dataset is not certified: "
                 + json.dumps(self.manifest.get("blockers") or {}, sort_keys=True)
             )
+        # Archived SEC classifications can pass every byte-level check and
+        # still reflect truncated date strings. Require a fresh build.
+        uses_sec = any(
+            name.endswith("SEC_SECURITY_TYPE_POSITIVE_EVIDENCE.csv.gz")
+            for name in (self.manifest.get("source_files") or {})
+        )
+        policy = (self.manifest.get("security_type_audit") or {}).get("sec_date_policy")
+        if uses_sec and policy != SEC_DATE_POLICY:
+            raise RuntimeError("canonical PIT SEC filing-date policy missing or obsolete; rebuild inputs")
         window = self.manifest.get("window") or {}
         if set(window) != {"warmup_start", "measurement_start", "end"}:
             raise RuntimeError("canonical PIT window fields are incomplete or unexpected")

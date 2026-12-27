@@ -16,6 +16,8 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -466,45 +468,72 @@ def build_causal_metadata(
     return meta, sectors, resolver, canonical, audit
 
 
+SEC_DATE_POLICY = "calendar-day-strict-prior/1"
+_MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
+
+
+@lru_cache(maxsize=32768)
+def sec_day(value: str) -> str:
+    """Normalize SEC DD-MON-YYYY or ISO day fields before ordering or comparison."""
+    if isinstance(value, str):
+        value = value.strip()
+        try:
+            if len(value) == 10 and value[4] == value[7] == "-":
+                return date.fromisoformat(value).isoformat()
+            if (len(value) == 11 and value[2] == value[6] == "-"
+                    and value.isascii() and value[:2].isdigit() and value[7:].isdigit()):
+                month = _MONTHS.index(value[3:6].upper()) + 1
+                return date(int(value[7:]), month, int(value[:2])).isoformat()
+        except ValueError:
+            pass
+    raise ValueError(f"invalid SEC evidence or decision date: {value!r}")
+
+
+def manual_security_types(path: Path) -> dict[tuple[str, str], str]:
+    """Manual classifications apply only to the exact reviewed decision."""
+    result = {}
+    if path.exists():
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            for row in csv.DictReader(source):
+                if row.get("admission") != "admitted":
+                    continue
+                ticker = (row.get("orion_ticker") or "").strip().upper()
+                session = sec_day(row.get("buy_date"))
+                if sec_day(row.get("evidence_date")) >= session:
+                    raise ValueError(f"manual SEC evidence must predate {ticker} {session}")
+                value = (row.get("resolved_as") or "").strip().lower()
+                if not ticker or value not in {"common", "non_common"}:
+                    raise ValueError(f"invalid admitted manual classification for {ticker} {session}")
+                key = (ticker, session)
+                if result.setdefault(key, value) != value:
+                    raise RuntimeError(f"contradictory manual security-type evidence for {key}")
+    return result
+
+
 class SecurityTypeAuthority:
     """Strict-prior positive-only SEC/EDGAR common-equity authority."""
 
     def __init__(self, positive_path: Path, manual_audit_path: Path, pit_model):
-        positive = pd.read_csv(positive_path, compression="gzip", low_memory=False)
-        required = {"ticker", "filed", "cik"}
-        missing = required - set(positive.columns)
-        if missing:
-            raise RuntimeError(f"SEC security-type evidence missing columns: {sorted(missing)}")
-        self.by_ticker: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
-        positive = positive.sort_values(["ticker", "filed"], kind="mergesort")
-        for row in positive.itertuples(index=False):
-            ticker = str(row.ticker).strip().upper()
-            filed = str(row.filed)[:10]
-            cik = _norm_int(row.cik)
-            if ticker and filed:
-                self.by_ticker[ticker].append((filed, cik))
-        self.dates_by_ticker = {
-            ticker: tuple(filed for filed, _cik in rows)
-            for ticker, rows in self.by_ticker.items()
-        }
+        # Only the earliest positive filing per symbol and issuer matters.
+        # Parse calendar days first. Taking a lexical minimum of SEC text
+        # would admit future filings and suppress earlier ones.
+        self.first_any: dict[str, str] = {}
         self.first_positive_by_ticker_cik: dict[tuple[str, str | None], str] = {}
-        for ticker, rows in self.by_ticker.items():
-            for filed, cik in rows:
-                self.first_positive_by_ticker_cik.setdefault((ticker, cik), filed)
-        self.manual: dict[tuple[str, str], str] = {}
-        if manual_audit_path.exists():
-            manual = pd.read_csv(manual_audit_path, low_memory=False)
-            for row in manual.itertuples(index=False):
-                if str(getattr(row, "admission", "")) != "admitted":
+        with gzip.open(positive_path, "rt", encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            missing = {"ticker", "filed", "cik"} - set(reader.fieldnames or ())
+            if missing:
+                raise RuntimeError(f"SEC security-type evidence missing columns: {sorted(missing)}")
+            for row in reader:
+                filed = sec_day(row["filed"])
+                ticker = (row["ticker"] or "").strip().upper()
+                if not ticker:
                     continue
-                ticker = str(getattr(row, "orion_ticker", "")).strip().upper()
-                session = str(getattr(row, "buy_date", ""))[:10]
-                resolved = str(getattr(row, "resolved_as", "")).strip().lower()
-                if ticker and session and resolved in {"common", "non_common"}:
-                    prior = self.manual.get((ticker, session))
-                    if prior is not None and prior != resolved:
-                        raise RuntimeError(f"contradictory manual security-type evidence for {(ticker, session)}")
-                    self.manual[(ticker, session)] = resolved
+                key = (ticker, _norm_int(row["cik"]))
+                self.first_any[ticker] = min(filed, self.first_any.get(ticker, filed))
+                prior = self.first_positive_by_ticker_cik.get(key, filed)
+                self.first_positive_by_ticker_cik[key] = min(filed, prior)
+        self.manual = manual_security_types(manual_audit_path)
         self.pit_model = pit_model
         self.auto_common = 0
         self.manual_common = 0
@@ -519,7 +548,8 @@ class SecurityTypeAuthority:
 
     def classify(self, ticker: str, session: str) -> tuple[str, str]:
         ticker = str(ticker).upper()
-        manual = self.manual.get((ticker, str(session)))
+        session = sec_day(session)
+        manual = self.manual.get((ticker, session))
         if manual == "common":
             self.manual_common += 1
             return "common", "MANUAL_EXACT_SESSION_COMMON"
@@ -527,13 +557,11 @@ class SecurityTypeAuthority:
             self.manual_non_common += 1
             return "non_common", "MANUAL_EXACT_SESSION_NON_COMMON"
 
-        dates = self.dates_by_ticker.get(ticker, ())
-        if bisect.bisect_left(dates, str(session)):
-            cik = self._strict_prior_cik(ticker, str(session))
-            first = self.first_positive_by_ticker_cik.get((ticker, cik))
-            if cik is None:
-                first = dates[0]
-            if first is not None and first < str(session):
+        earliest = self.first_any.get(ticker)
+        if earliest is not None and earliest < session:
+            cik = self._strict_prior_cik(ticker, session)
+            first = earliest if cik is None else self.first_positive_by_ticker_cik.get((ticker, cik))
+            if first is not None and first < session:
                 self.auto_common += 1
                 return "common", "SEC_POSITIVE_STRICT_PRIOR_CIK_MATCH"
             self.unknown += 1
@@ -552,7 +580,8 @@ class SecurityTypeAuthority:
     def audit(self) -> dict:
         return {
             "authority": "SEC/EDGAR dated common/ordinary-equity evidence; filing/evidence date strictly prior to decision session",
-            "automatic_positive_evidence_tickers": len(self.by_ticker),
+            "sec_date_policy": SEC_DATE_POLICY,
+            "automatic_positive_evidence_tickers": len(self.first_any),
             "manual_exact_session_classifications": len(self.manual),
             "observations_auto_common": self.auto_common,
             "observations_manual_common": self.manual_common,
