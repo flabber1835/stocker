@@ -14,6 +14,9 @@ from .planning import closing_calendar
 from .postgres import canonical_json
 from .ranking import durable_leadership
 
+# The 2026-12-24 research receipt inherited SEC filing dates compared as text.
+_RETIRED_2016_RECEIPT = "89c32e17d0ad3f9599a523e2f20625ad25e6e106580d1fa6b7365fdd55d95b0d"
+
 
 def _require(ok):
     if not ok:
@@ -105,6 +108,8 @@ def qualify(baseline: bytes, comparison: bytes, checkpoint: bytes, tape: bytes,
     """Return a reproducible candidate record for an isolated shadow only."""
     _require(sha256(baseline).hexdigest() == adopted and sha256(comparison).hexdigest() == compared
              and sha256(tape).hexdigest() == market_pin)
+    if adopted == _RETIRED_2016_RECEIPT:
+        raise ValueError("Testudo baseline retired due to misordered SEC filing dates")
     for data in (checkpoint, tape):
         json.loads(data, object_pairs_hook=unique_keys)
     base = json.loads(baseline, object_pairs_hook=unique_keys)
