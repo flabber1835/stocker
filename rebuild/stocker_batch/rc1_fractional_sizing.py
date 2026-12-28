@@ -36,9 +36,20 @@ def allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
              resize: bool, carry: dict[str, Decimal], omitted: frozenset[str] = frozenset(),
              reviewed_outside: frozenset[str] = frozenset()) -> Allocation:
     """Use permanent IDs and prior verified obligations. Separate sale targets from gross buy budgets."""
+    if _amount(exposure, zero=True) not in (0, Fraction(55, 100), 1):
+        raise ValueError("invalid allocation")
+    return _allocate(book, shadow_nav, exposure, cash=cash, balances=balances, quotes=quotes,
+                     resize=resize, carry=carry, omitted=omitted, reviewed_outside=reviewed_outside)
+
+
+def _allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
+              cash: Decimal, balances: dict[str, Decimal], quotes: dict[str, Decimal],
+              resize: bool, carry: dict[str, Decimal], omitted: frozenset[str] = frozenset(),
+              reviewed_outside: frozenset[str] = frozenset()) -> Allocation:
+    """Long-only arithmetic after the caller verifies its policy-specific exposure."""
     nav = _amount(shadow_nav)
     fraction = _amount(exposure, zero=True)
-    if fraction not in (0, Fraction(55, 100), 1) or type(resize) is not bool:
+    if fraction > 1 or type(resize) is not bool:
         raise ValueError("invalid allocation")
     prices = {sid: _amount(price) for sid, price in quotes.items()}
     held = {sid: _amount(qty) for sid, qty in balances.items()}

@@ -1,0 +1,180 @@
+"""Append-only Aegis Max history. The compressed latest-state cache is replaceable."""
+
+from dataclasses import asdict, dataclass
+from datetime import date
+from decimal import Decimal
+import gzip
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+from uuid import UUID
+
+from . import aegis_books as books, aegis_market, aegis_max, aegis_panel
+from . import testudo, testudo_scaling
+from .aegis_books import require
+from .json_fields import unique_keys
+
+VERSION = "aegis-max-daily/1"
+
+
+def digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def encode(value):
+    # Preserve the order of the previous leader basket for float summation.
+    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+
+
+def read(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+            and not info.st_mode & 0o077)
+    return path.read_bytes()
+
+
+def write(path, data, *, cache=False):
+    """One locked writer. Publish only complete files and leave committed dates intact."""
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if not cache and os.path.lexists(path):
+            require(read(path) == data)
+        else:
+            os.replace(name, path)
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def unpack(data):
+    state = json.loads(gzip.decompress(data), object_pairs_hook=unique_keys)
+    state["books"] = {key: testudo.Portfolio.model_validate_json(encode(portfolio))
+                      for key, portfolio in state["books"].items()}
+    return state
+
+
+def serialize(state):
+    return encode(dict(state, books={k: v.model_dump(mode="json") for k, v in state["books"].items()}))
+
+
+def decision(reading):
+    return dict(asdict(reading), session=str(reading.session), next_open=str(reading.next_open))
+
+
+@dataclass(frozen=True)
+class Verified:
+    state: dict
+    reading: aegis_max.Reading
+    lineage: str
+
+    def preview(self, account, *, expected_account, prior_exposure, multiplier, buying_power, bill_id):
+        """Generate only an unapprovable execution preview from this exact research tip."""
+        from . import aegis_max_execution
+
+        portfolio = self.state["books"][books.MAIN]
+        lookup = {x["sid"]: (key, x) for key, x in self.state["assets"].items()}
+        marks, securities = {}, {}
+        for lot in books.lots(portfolio.book):
+            sid = lot.security_id
+            key, x = lookup[sid]
+            securities[sid] = books.row(x)
+            marks[sid] = testudo_scaling.Mark(session=self.reading.session, symbol=x["ticker"],
+                                               asset_id=UUID(key), raw_close=Decimal(str(x["raw"])))
+        marks["BIL"] = testudo_scaling.Mark(session=self.reading.session, symbol="BIL", asset_id=bill_id,
+                                             raw_close=Decimal(str(self.state["context"]["bil_close"])))
+        market = books.wc.Market(session=self.reading.session, securities=securities)
+        nav = books.value(portfolio.book, {k: value[1] for k, value in lookup.items()})
+        return aegis_max_execution.prepare(
+            self.reading, portfolio, market, marks, account, expected_account=expected_account,
+            shadow_nav=nav, prior_exposure=prior_exposure, multiplier=multiplier,
+            buying_power=buying_power, lineage=self.lineage)
+
+
+def _positions(state):
+    return {k: [[v.slot, v.security_id, str(v.shares)] for v in p.book.holdings]
+            for k, p in state["books"].items()}
+
+
+def _ballot(controller, reading):
+    votes = {str(h.start): sum(h.gaps) < -.02 for h in controller.helpers if h.prior > aegis_max.MATURITY}
+    require(len(votes) == reading.voters and sum(votes.values()) == reading.affected)
+    return votes
+
+
+def restore(root, seed, anchor, controller, reading, receipts, observations):
+    """Recompute the full controller path from accepted marks, including all elections."""
+    pin = anchor
+    expected = None
+    history = root / "history"
+    for path in sorted(history.glob("*.json")):
+        raw = read(path)
+        row = json.loads(raw, object_pairs_hook=unique_keys)
+        day = date.fromisoformat(path.stem)
+        require(path.name == f"{day}.json" and row["session"] == str(day) and row["previous"] == pin
+                and row["version"] == VERSION and row["receipt"] == receipts[day]
+                and row["observation"] == observations[day])
+        context = read(root / "context" / path.name)
+        require(digest(context) == row["supplement"])
+        close = aegis_max.Close.model_validate_json(encode(row["close"]))
+        require(close.session == day)
+        reading = controller.advance(close)
+        require(row["decision"] == decision(reading) and row["ballot"] == _ballot(controller, reading))
+        pin = digest(raw)
+        expected = row["checkpoint"]
+    cache = root / "latest.gz"
+    if expected is None:
+        require(not os.path.lexists(cache))
+        state = unpack(seed)
+    else:
+        data = read(cache) if os.path.lexists(cache) else b""
+        if data[:64] != pin.encode():
+            # A crash between publication of the entry and promotion of the new cache.
+            data = read(root / "pending.gz")
+            require(data[:64] == pin.encode() and digest(gzip.decompress(data[64:])) == expected)
+            write(cache, data, cache=True)
+        require(digest(gzip.decompress(data[64:])) == expected)
+        state = unpack(data[64:])
+        require(row["positions"] == _positions(state))
+    books.validate(state, controller)
+    require(state["context"]["session"] == state["session"] and state["spy"][-1] == controller.index[-1])
+    return Verified(state, reading, pin)
+
+
+def append(root, tip, controller, observation, previous, supplement, decode):
+    """Verify the entire close before publishing any decision or replacing the cache."""
+    day = observation.receipt.session
+    require(tip.reading.next_open == day and observation.receipt.version == "rc1-daily-1")
+    prices, yields = decode(supplement, day, observation)
+    prior_market = aegis_market.State.model_validate_json(encode(tip.state["context"]))
+    context = aegis_market.advance(prior_market, prices, yields)
+    require(context.state.session == day)
+    cross = aegis_panel.roll(tip.state, observation, previous)
+    state, close = books.advance(tip.state, controller, cross, context)
+    reading = controller.advance(close)
+    books.validate(state, controller)
+    raw = serialize(state)
+    positions = _positions(state)
+    ballot = _ballot(controller, reading)
+    entry = encode(dict(version=VERSION, session=str(day), previous=tip.lineage,
+                        receipt=observation.receipt_sha256, observation=observation.digest,
+                        supplement=digest(supplement), checkpoint=digest(raw), positions=positions,
+                        ballot=ballot, rate_asof=str(context.rate_asof), rise_bp=context.rise_bp,
+                        close=close.model_dump(mode="json"), decision=decision(reading)))
+    # New helper starts are part of the same transaction as the main close.
+    write(root / "context" / f"{day}.json", supplement)
+    packed = digest(entry).encode() + gzip.compress(raw, compresslevel=3, mtime=0)
+    write(root / "pending.gz", packed, cache=True)
+    write(root / "history" / f"{day}.json", entry)
+    write(root / "latest.gz", packed, cache=True)
+    return Verified(state, reading, digest(entry))
