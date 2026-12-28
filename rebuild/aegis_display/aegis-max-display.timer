@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the private Aegis Max display every ten minutes
+ConditionUser=stocker-testudo
+
+[Timer]
+OnStartupSec=60s
+OnCalendar=*-*-* *:02/10:00
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

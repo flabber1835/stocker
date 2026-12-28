@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#706deb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Aegis Max</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/app.webmanifest">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/mobile.css">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header>
+    <canvas role="img" aria-label="Aegis Max helper votes" width="760" height="480"></canvas>
+    <div class="rail"><h1>Aegis Max</h1><span id="votes"></span></div>
+  </header>
+  <main>
+    <p id="status" role="status">Loading model close</p>
+    <noscript>Enable JavaScript to view Aegis Max.</noscript>
+    <div id="display" hidden>
+      <div id="close"><time></time><i></i><span id="target"></span></div>
+      <section id="slots" aria-label="Model positions"></section>
+      <section id="fills" aria-label="Model activity"></section>
+      <footer>
+        <p id="plan"></p>
+        <p>Research model only. Share changes reflect the shadow portfolio. Trading is disabled.</p>
+      </footer>
+    </div>
+  </main>
+</body>
+</html>

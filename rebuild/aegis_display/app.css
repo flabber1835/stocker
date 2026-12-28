@@ -1,0 +1,64 @@
+/* Keep the Paper screen and tables. Only the disc and its readout stay pinned. */
+body {
+  border-top:0;
+  padding-top:0;
+}
+header {
+  position:sticky;
+  z-index:1;
+  top:0;
+  padding-top:min(3vw,15px);
+  background:var(--frame);
+  pointer-events:none;
+  user-select:none;
+  -webkit-user-select:none;
+}
+canvas {
+  display:block;
+  width:100%;
+  height:min(63cqw,35svh);
+  background:#01040a;
+}
+.rail {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:.15em 2.65cqw .85em;
+  background:linear-gradient(#01040a,#020817);
+  color:#99ebff;
+  border-bottom:2px solid var(--frame);
+}
+h1 { color:#e3fbff; letter-spacing:.12em }
+#votes { font-size:.88em; color:#71e8ff }
+#votes.warn { color:#ff8554 }
+#close {
+  display:flex;
+  gap:.62em;
+  padding-top:.8em;
+  align-items:center;
+  color:#c3c2ff;
+  white-space:nowrap;
+}
+#close i { flex:1; background:var(--frame); height:2px }
+#target { background:var(--accent); color:var(--panel); padding:.15em .5em }
+#slots td:nth-child(2) { color:#9896ff }
+#fills caption {
+  color:#c3c2ff;
+  text-align:left;
+  padding-top:.85em;
+}
+#fills td { height:2.34em }
+footer { padding:1em 0; font-size:.9em; color:#b6b5ff }
+footer p+p { margin-top:.85em }
+@media (max-height:480px) {
+  header { padding-top:0 }
+  canvas { height:32svh }
+  .rail { padding-bottom:.4em }
+}
+@media (max-width:365px) {
+  #close { gap:.3em; font-size:.92em }
+}
+@media (min-width:760px) {
+  html { background:#080b20 }
+  body { box-shadow:0 0 58px #0a439439 }
+}

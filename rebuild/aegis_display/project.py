@@ -1,0 +1,325 @@
+"""Publish a read-only, credential-free Aegis Max model projection."""
+
+import csv
+from datetime import date, datetime, timezone
+from decimal import Decimal
+import gzip
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import zipfile
+
+
+FROZEN = "dd88abd3daf62e0025ad9c7d33f8086e0c27269abcfd7e8dfa947dcecd414069"
+SEED = "ba946e60a4d9c8ae2a39a45f6cebc88ff7c511e6d38c5ece0e5647b65f8b28f8"
+ACTIONS = "26d45c5469079796d014e07c1a1830ec22a6988f740f0122be71c7612dfa9a3b"
+VERSION = "aegis-max-daily/1"
+MAIN = "2016-07-11"
+BOUNDARY = "2026-12-24"
+FIRST = "2026-12-28"
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Inconsistent display evidence")
+
+
+def encode(value):
+    return json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def publish(path, raw):
+    handle, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def rows(archive, name):
+    with archive.open(name) as f:
+        stream = gzip.GzipFile(fileobj=f) if name.endswith(".gz") else f
+        with io.TextIOWrapper(stream, encoding="utf-8-sig") as text:
+            yield from csv.DictReader(text)
+
+
+def paths(archive):
+    # The hash-pinned archive uses one flat array per book. Decode one at a time.
+    with archive.open("books/paths.json.gz") as f, gzip.GzipFile(fileobj=f) as gz:
+        require(gz.read(1) == b"{")
+        tail = b""
+        while block := gz.read(1 << 20):
+            *parts, tail = (tail + block).split(b"],")
+            for part in parts:
+                yield next(iter(json.loads(b"{" + part + b"]}").items()))
+        yield next(iter(json.loads(b"{" + tail).items()))
+
+
+def score(gaps):
+    value = sum(gaps)
+    scaled = round(value * 100000)
+    # The warning and amber boundaries are strict, even within rounding error.
+    if value < -.02:
+        return min(-2001, scaled)
+    if value < -.015:
+        return min(-1501, max(-2000, scaled))
+    return max(-1500, scaled)
+
+
+def frame(day, voters, affected):
+    ordered = sorted(voters)
+    require(len(ordered) == 60 and [n for n, _ in ordered] == list(range(ordered[0][0], ordered[0][0] + 60)))
+    scores = [v for _, v in ordered]
+    require(sum(v < -2000 for v in scores) == affected)
+    return dict(date=day, first=ordered[0][0], affected=affected, scores=scores)
+
+
+def boundary(archive, sessions):
+    starts = sorted(r["start"] for r in rows(archive, "books/roster.csv") if r["family"] == "monthly")
+    flags = {r["date"]: r for r in rows(archive, "results/flags.csv")
+             if r["case"] == "reviewed" and r["roster"] == "K60"}
+    frames = {s: [] for s in sessions[-16:]}
+    helpers = {}
+    for start, values in paths(archive):
+        if start not in starts:
+            continue
+        index = starts.index(start)
+        require(values[-1]["date"] == BOUNDARY)
+        gaps = []
+        for k in range(max(0, len(values) - 20), len(values)):
+            row = values[k]
+            gap = row["op"] / (values[k - 1]["nav"] if k else 50000) - 1
+            gaps = [*gaps[-4:], gap]
+            if k >= 60 and row["date"] in frames:
+                frames[row["date"]].append((index, score(gaps)))
+        helpers[start] = dict(index=index, count=len(values), nav=values[-1]["nav"], gaps=gaps)
+    require(set(helpers) == set(starts) and all(flags[d]["voters"] == "60" for d in frames))
+    days = [frame(d, sorted(v)[-60:], int(flags[d]["affected"])) for d, v in frames.items()]
+    return days, keep(helpers)
+
+
+def keep(helpers):
+    ready = sorted(k for k, h in helpers.items() if h["count"] >= 60)
+    return {k: h for k, h in helpers.items() if h["count"] < 60 or k in ready[-60:]}
+
+
+def advance(helpers, previous, row):
+    day = row["session"]
+    marks = row["close"]["helpers"]
+    if previous[:7] != day[:7]:
+        index = max(h["index"] for h in helpers.values()) + 1
+        helpers[day] = dict(index=index, count=0, nav=50000, gaps=[])
+        require(marks[day]["op"] == marks[day]["nav"] == 50000)
+    require(marks.keys() == helpers.keys())
+    votes = {}
+    for key, h in helpers.items():
+        mark = marks[key]
+        require(all(math.isfinite(mark[k]) and mark[k] > 0 for k in ("op", "nav")))
+        gaps = [*h["gaps"][-4:], mark["op"] / h["nav"] - 1]
+        if h["count"] >= 60:
+            votes[key] = (h["index"], score(gaps))
+        h.update(gaps=gaps, nav=mark["nav"], count=h["count"] + 1)
+    require(row["ballot"].keys() == votes.keys())
+    require(all(row["ballot"][k] is (v < -2000) for k, (_, v) in votes.items()))
+    return frame(day, votes.values(), row["decision"]["affected"]), keep(helpers)
+
+
+def symbol(value):
+    require(re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,14}", value))
+    return value
+
+
+def changes(day, previous, current, symbols, omit=()):
+    result = []
+    for sid in sorted(set(previous) | set(current)):
+        delta = Decimal(current.get(sid, "0")) - Decimal(previous.get(sid, "0"))
+        if not delta or sid in omit or sid not in symbols:
+            continue
+        require(delta.is_finite())
+        result.append(dict(day=day, symbol=symbol(symbols[sid]), side="BUY" if delta > 0 else "SELL",
+                           shares=format(abs(delta).normalize(), "f")))
+    return result
+
+
+def activity(archive, sessions):
+    import numpy as np
+
+    # Use only the final 30 closes, skipping any non-cash corporate-action day.
+    symbols = {r["sid"]: r["ticker"] for r in rows(archive, "inputs/symbols.csv")}
+    skip = {r["session"] for r in rows(archive, "books/events.csv.gz")
+            if r["start"] == MAIN and r["kind"] != "deferred_dividend"}
+    held, qty = [np.load(io.BytesIO(archive.read(f"books/{name}.npz")))[MAIN][-31:]
+                 for name in ("held", "qty")]
+    recent = []
+    previous = None
+    for d, ids, shares in zip(sessions[-31:], held, qty, strict=True):
+        current = {str(s): str(float(q)) for s, q in zip(ids, shares) if s}
+        if previous is not None and d not in skip:
+            recent = changes(d, previous, current, symbols) + recent
+        previous = current
+    return recent[:60], previous
+
+
+def frozen(root):
+    path = root / "aegis-max" / "Testudo-v7-reviewed-20261224.zip"
+    with path.open("rb") as raw:
+        require(hashlib.file_digest(raw, "sha256").hexdigest() == FROZEN)
+        with zipfile.ZipFile(raw) as archive:
+            sessions = archive.read("books/sessions.txt").decode().splitlines()
+            require(sessions[-1] == BOUNDARY)
+            days, helpers = boundary(archive, sessions)
+            recent, positions = activity(archive, sessions)
+            reading, = [r for r in rows(archive, "results/daily.csv.gz") if r["date"] == BOUNDARY
+                        and r["case"] == "reviewed" and r["book"] == "main" and r["model"] == "Aegis Plus K60"]
+    return dict(days=days, helpers=helpers, activity=recent, positions=positions,
+                target=float(reading["target"]), exposure=float(reading["exposure"]))
+
+
+def slots(book, assets, target, exposure):
+    result = [dict(symbol=None, action="-", cooldown=0) for _ in range(20)]
+
+    def set_slot(item, action, cooldown=0):
+        i = item["slot"]
+        require(type(i) is int and 0 <= i < 20 and result[i]["action"] == "-")
+        ticker = None if cooldown else symbol(assets[item["security_id"]]["ticker"])
+        result[i] = dict(symbol=ticker, action=action, cooldown=cooldown)
+
+    intent = "ADD" if target > exposure else "TRIM" if target < exposure else "HOLD"
+    for item in book["holdings"]:
+        set_slot(item, "CLOSE" if item["exit_reason"] is not None else intent)
+    for item in book["entries"]:
+        set_slot(item, "OPEN")
+    for item in book["cooling"]:
+        require(type(item["age"]) is int and 0 <= item["age"] < 21)
+        set_slot(item, "COOL", 21 - item["age"])
+    return result
+
+
+def checkpoint(root, revision, tip, lineage):
+    if tip is None:
+        packed = (root / ("max-" + revision) / "seed.json.gz").read_bytes()
+        require(digest(packed) == SEED)
+        return json.loads(gzip.decompress(packed))
+    data = (root / "max-state/latest.gz").read_bytes()
+    require(data[:64] == lineage.encode())
+    raw = gzip.decompress(data[64:])
+    require(digest(raw) == tip["checkpoint"])
+    return json.loads(raw)
+
+
+def positions(triples):
+    result = {}
+    for _, sid, qty in triples:
+        require(sid not in result and Decimal(qty).is_finite() and Decimal(qty) > 0)
+        result[sid] = qty
+    return result
+
+
+def projection(root, baseline, prior):
+    work = root / "max-state"
+    pins = json.loads((work / "identity.json").read_bytes())
+    require(pins["seed"] == SEED and pins["actions"] == ACTIONS and re.fullmatch("[a-f0-9]{40}", pins["revision"]))
+    status = json.loads((work / "status.json").read_bytes())
+    lineage = digest(encode([VERSION, FROZEN, SEED, ACTIONS]))
+    session, opening = BOUNDARY, FIRST
+    target, exposure = baseline["target"], baseline["exposure"]
+    days, helpers = baseline["days"], baseline["helpers"]
+    history = sorted((work / "history").glob("*.json"))
+    require(len(history) == status["days"] and status["profile"] == VERSION and status["voters"] == 60
+            and status["trading_enabled"] is False)
+    # Read and verify every link. Only keep post-cache changes until mapping to tickers.
+    tip = None
+    pending = []
+    previous = prior["positions"] if prior else baseline["positions"]
+    recent = prior["activity"] if prior else baseline["activity"]
+    since = prior["session"] if prior else BOUNDARY
+    if since == session and prior:
+        require(prior["lineage"] == lineage)
+    for path in history:
+        raw = path.read_bytes()
+        tip = json.loads(raw)
+        decision = tip["decision"]
+        require(tip["version"] == VERSION and tip["previous"] == lineage and path.name == opening + ".json"
+                and tip["session"] == tip["close"]["session"] == decision["session"] == opening
+                and decision["voters"] == 60 and decision["exposure"] == target)
+        frame_day, helpers = advance(helpers, session, tip)
+        days = [*days[-15:], frame_day]
+        session, opening = opening, decision["next_open"]
+        require(date.fromisoformat(opening).isoformat() == opening and opening > session)
+        target, exposure = decision["target"], decision["exposure"]
+        require(0 <= target <= 1)
+        lineage = digest(raw)
+        if session == since:
+            require(prior["lineage"] == lineage)
+        if session > since:
+            pending.append((session, positions(tip["positions"][MAIN])))
+    require(status["session"] == session and status["next_open"] == opening and status["lineage"] == lineage
+            and status["target"] == target and (since == BOUNDARY or since in [p.stem for p in history]))
+    state = checkpoint(root, pins["revision"], tip, lineage)
+    book = state["books"][MAIN]["book"]
+    require(state["session"] == book["session"] == session)
+    assets = {v["sid"]: v for v in state["assets"].values()}
+    require(len(assets) == len(state["assets"]))
+    triples = [[h["slot"], h["security_id"], h["shares"]] for h in book["holdings"]]
+    if tip:
+        require(tip["positions"][MAIN] == triples)
+    else:
+        require({k: float(q) for k, q in positions(triples).items()} ==
+                {k: float(q) for k, q in baseline["positions"].items()})
+    # Only confirmed continuous security IDs with unchanged split scale can
+    # produce a resize. Omit ambiguous exits and resizes during a cold catch-up.
+    previous_assets = prior["assets"] if prior else {}
+    symbols = {sid: x["ticker"] for sid, x in assets.items()}
+    for day, current in pending:
+        omit = {sid for sid in previous if sid not in previous_assets or sid not in assets
+                or previous_assets[sid] != [assets[sid]["ticker"], assets[sid]["scale"]]}
+        recent = (changes(day, previous, current, symbols, omit) + recent)[:60]
+        previous = current
+    require(json.loads((work / "status.json").read_bytes()) == status)
+    observed = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    display = dict(session=session, nextOpen=opening, target=target, attention=(work / "ATTENTION").exists(),
+                   observed=observed, days=days, slots=slots(book, assets, target, exposure), activity=recent)
+    cursor = dict(session=session, lineage=lineage, positions=positions(triples), activity=recent,
+                  assets={sid: [assets[sid]["ticker"], assets[sid]["scale"]] for _, sid, _ in triples})
+    return display, cursor
+
+
+def main(root, cache, output):
+    require(cache.resolve() != output.resolve() and not cache.is_symlink() and not output.is_symlink())
+    for p in (cache, output):
+        require(not any(p.resolve().is_relative_to((root / d).resolve())
+                        for d in ("max-state", "aegis-max")) and
+                not any(p.resolve().is_relative_to(d.resolve()) for d in root.glob("max-*")))
+    if cache.exists():
+        raw = cache.read_bytes()
+        require(raw[:64] == digest(raw[64:]).encode())
+        saved = json.loads(raw[64:])
+        require(saved["frozen"] == FROZEN)
+        baseline, prior = saved["baseline"], saved["cursor"]
+    else:
+        baseline, prior = frozen(root), None
+    # The rolling projection advances helper state. Preserve the frozen boundary.
+    display, cursor = projection(root, json.loads(encode(baseline)), prior)
+    if cursor != prior:
+        raw = encode(dict(frozen=FROZEN, baseline=baseline, cursor=cursor))
+        publish(cache, digest(raw).encode() + raw)
+    publish(output, encode(display))
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main(*(Path(arg) for arg in sys.argv[1:]))
