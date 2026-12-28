@@ -1,0 +1,16 @@
+[Unit]
+Description=Project the accepted Aegis Max close for the private display
+ConditionUser=stocker-testudo
+After=aegis-max-daily.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/testudo/display
+EnvironmentFile=%h/testudo/display/paths.env
+UMask=0077
+NoNewPrivileges=yes
+Nice=12
+MemoryMax=320M
+LimitCORE=0
+TimeoutStartSec=2min
+ExecStart=/usr/bin/env -i HOME=%h PATH=/usr/bin:/bin LANG=C.UTF-8 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 %h/testudo/release-0a1c5525d/.venv/bin/python -IB ${PROJECTOR} %h/testudo/research %h/testudo/display/projection.cache ${DESTINATION}
