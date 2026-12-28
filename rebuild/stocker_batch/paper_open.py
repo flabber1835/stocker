@@ -259,6 +259,13 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     count = len(exits) + len(buys)
     funded = selected.rc1 and "funding" in selected.saved["proposal"]
     fractional = funded and rc1_posted.active(selected)
+    positions = None
+    if selected.rc1 and selected.saved["proposal"].get("aegis_paper") == "formation/1":
+        # This route starts flat. Every later position must be explained by an
+        # earlier funded buy in this invocation, including before the BIL leg.
+        if exits or selected.saved["proposal"]["account"]["balances"] or not fractional:
+            raise PaperReadBlocked("AEGIS_PAPER_HELD")
+        positions = {}
     if recovery_symbol is not None and (recovery_symbol not in exits and recovery_symbol not in buys
                                         or fractional and submission_deadline != 0):
         return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
@@ -362,8 +369,13 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             outcome = execute_planned_buy(connection, client, session, intent, claims, bind_account=bind_account,
                                           submission_deadline=submission_deadline, cash_limit=cash_limit,
                                           expected_cash=expected, required_cash=required, prior_equity=prior_equity,
-                                          proposal=proposal, fractional=fractional,
+                                          proposal=proposal, fractional=fractional, expected_positions=positions,
                                           new_position=proposal is not None or symbol == selected.admission_candidate)
+        if positions is not None and outcome["status"] == "reconciled":
+            if (outcome.get("broker_status") != "filled" or outcome.get("asset_id") != details[symbol]["asset_id"]
+                    or outcome.get("security_id") != symbol or cash_after_buy(None, outcome, fractional=True) is None):
+                return {**day, **outcome, "status": "unknown", "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+            positions[symbol] = (details[symbol]["asset_id"], Decimal(outcome["filled_shares"]))
         if count == 1 or recovery_symbol is not None:
             return outcome
         results.append(outcome)

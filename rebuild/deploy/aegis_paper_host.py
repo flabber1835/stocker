@@ -51,11 +51,11 @@ def _read(path):
         return raw
 
 
-def _mandate(revision, pin):
+def _mandate(revision, pin, *, held=False):
     release = timer.release(revision, pin)
     for path in (timer.BASE, timer.WORK, release):
         private(path, stat.S_IFDIR | 0o700)
-    require(not os.path.lexists(timer.WORK / "HOLD"))
+    require(held or not os.path.lexists(timer.WORK / "HOLD"))
     raw = _read(timer.WORK / "mandate.json")
     require(sha256(raw).hexdigest() == pin)
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
@@ -71,8 +71,8 @@ def _mandate(revision, pin):
     return paper.Mandate(account, bill, DAY, DAY, Decimal(data["cash"])), collector
 
 
-def _settings(revision, pin):
-    mandate, cluster_pin = _mandate(revision, pin)
+def _settings(revision, pin, *, held=False):
+    mandate, cluster_pin = _mandate(revision, pin, held=held)
     cfg = testudo_host._disabled(STATE)
     require(cfg["certified_for_trading"] is False and cfg["revision"] == COLLECTOR)
     collector = timer.BASE / "release-0a1c5525d"
@@ -126,14 +126,15 @@ def _window(action):
         raise PaperReadBlocked("AEGIS_WINDOW_CLOSED")
 
 
-def _session(action, revision, pin, settings, close):
+def _session(action, revision, pin, settings, close, *, held=False):
+    require(not held or action == "recover")
     mandate, shadow, journal, market = settings[:4]
     collector = shadow["STOCKER_PLANNING_DSN"]
 
     def authorize(db):
         try:
             _database(db)
-            require(_settings(revision, pin) == settings)
+            require(_settings(revision, pin, held=held) == settings)
             if close is not None:
                 source.current(close)
             return mandate
@@ -152,7 +153,12 @@ def _session(action, revision, pin, settings, close):
         if action != "open":
             _lookup_only(client)
         worker = {"preflight": paper.preflight, "open": paper.opening, "recover": paper.recover}[action]
-        return worker(db, client, mandate, authorize, close, collector)
+        try:
+            return worker(db, client, mandate, authorize, close, collector, **({"held": True} if held else {}))
+        except PaperReadBlocked as exc:
+            if str(exc) != "AEGIS_OPENING_INCOMPLETE":
+                raise
+            return dict(status="blocked", reason=str(exc), **paper.aegis_observation.counts(db, mandate))
 
     env = dict(os.environ)
     try:
@@ -173,10 +179,18 @@ def _report(action, result):
     reason = result.get("reason")
     if isinstance(reason, str) and re.fullmatch("(?:RC1|PAPER|TESTUDO|AEGIS|PLAN)_[A-Z_0-9]{1,60}", reason):
         public["reason"] = reason
-    for key in ("purchases", "filled"):
+    for key in ("proposed", "purchases", "filled", "unknown_orders"):
         value = result.get(key)
         if type(value) is int and 0 <= value <= 100:
             public[key] = value
+    if status in ("blocked", "reconciled") and 0 < public.get("filled", 0) < public.get("purchases", 0):
+        public["status"] = "partial"
+        public.setdefault("reason", "AEGIS_OPENING_INCOMPLETE")
+    if action == "recover" and public.get("reason") == "AEGIS_HELD_ORDER_OBSERVED":
+        observed = result.get("broker_status")
+        if observed in ("accepted", "new", "pending_new", "partially_filled",
+                        "filled", "canceled", "expired", "rejected"):
+            public["broker_status"] = observed
     exposure = result.get("exposure")
     if status == "ready" and isinstance(exposure, str) and re.fullmatch(r"[01](?:\.\d{1,28})?", exposure):
         if Decimal(exposure) <= 1:
@@ -189,7 +203,8 @@ def run(action, revision, pin):
     try:
         require(action in SUCCESS)
         _runtime(timer.release(revision, pin))
-        settings = _settings(revision, pin)
+        held = action == "recover" and os.path.lexists(timer.WORK / "HOLD")
+        settings = _settings(revision, pin, held=held)
         mandate, shadow, _, _, cfg, cluster_pin, _ = settings
         # Verify the original collector application and checksum-enabled local cluster once.
         actual, identity = shadow_host.inspect(timer.BASE / "release-0a1c5525d", STATE, COLLECTOR,
@@ -199,7 +214,7 @@ def run(action, revision, pin):
         stage = "AEGIS_SOURCE_HELD"
         with nullcontext() if action == "check" else source.locked(DAY, mandate.bill) as close:
             stage = "AEGIS_SESSION_HELD"
-            result = _session(action, revision, pin, settings, close)
+            result = _session(action, revision, pin, settings, close, held=held)
             return _report(action, result)
     except (PlanningRefused, PaperReadBlocked) as exc:
         reason = exc.reason if isinstance(exc, PlanningRefused) else str(exc)

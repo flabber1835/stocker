@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
+import re
 
 from pydantic import ValidationError
 
@@ -58,7 +59,8 @@ def buy_cost_matches(notional, realized, broker, *, funded, approved=True, fract
 
 def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal,
                     *, new_position: bool = False, starting: str | None = None,
-                    asset_id: str | None = None, proposal: dict | None = None) -> float:
+                    asset_id: str | None = None, proposal: dict | None = None,
+                    expected_positions: dict[str, tuple[str, Decimal]] | None = None) -> float:
     require_trading_enabled(account)
     if account.cash < notional:
         raise PaperReadBlocked("INSUFFICIENT_CASH")
@@ -69,6 +71,10 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
     positions = client.positions()
     if any(position.side == "short" or position.shares < 0 for position in positions):
         raise PaperReadBlocked("PAPER_SHORT_POSITION")
+    if expected_positions is not None:
+        actual = {p.symbol: (str(p.asset_id), p.shares) for p in positions}
+        if len(actual) != len(positions) or actual != expected_positions:
+            raise PaperReadBlocked("RC1_POSITION_DISCREPANCY")
     if starting is not None:
         existing = [p.shares for p in positions if p.symbol == symbol]
         if len(existing) > 1 or (existing[0] if existing else Decimal(0)) != Decimal(starting):
@@ -85,7 +91,7 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
     return deadline
 
 
-def reconcile(connection, pending: dict, raw_order, *, fractional_client=None) -> dict:
+def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, formation=False) -> dict:
     if raw_order is None:
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = BuyOrder.model_validate(raw_order)
@@ -104,6 +110,11 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None) -
 
     result = order.evidence(pending)
     if order.status == "filled":
+        if fractional and formation:
+            # Retain explicit wire precision. Never infer it from a normalized price.
+            wire = raw_order.get("filled_avg_price")
+            if isinstance(wire, str) and re.fullmatch(r"[0-9]+\.[0-9]{6}", wire):
+                result["average_wire"] = wire
         if approved:
             if not fill_matches_session(order.filled_at, pending["target_session"]):
                 return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
@@ -122,7 +133,7 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None) -
 
 
 def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None, claim=None,
-           fractional=False) -> dict:
+           fractional=False, formation=False) -> dict:
     order_id = pending["client_order_id"]
     try:
         if deadline is not None:
@@ -135,21 +146,23 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
         else:
             client.account()
             raw_order = lookup_order(client, order_id)
-        result = reconcile(connection, pending, raw_order, fractional_client=client if fractional else None)
+        result = reconcile(connection, pending, raw_order, fractional_client=client if fractional else None,
+                           formation=formation)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**pending, "reason": reason}
     if deadline is None:
         return result
     return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(
-        connection, saved, raw, fractional_client=client if fractional else None))
+        connection, saved, raw, fractional_client=client if fractional else None, formation=formation))
 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
                         *, bind_account: bool, submission_deadline: float | None, cash_limit: Decimal | None = None,
                         expected_cash: Decimal | None = None, required_cash: Decimal | None = None,
                         prior_equity: Decimal | None = None, proposal: dict | None = None,
-                        new_position: bool = False, fractional: bool = False) -> dict:
+                        new_position: bool = False, fractional: bool = False,
+                        expected_positions: dict[str, tuple[str, Decimal]] | None = None) -> dict:
     plan_id, order_id, symbol = (intent[key] for key in ("plan_request_id", "client_order_id", "security_id"))
     notional = Decimal(intent["notional"])
     blocked = {**intent, "status": "blocked"}
@@ -163,7 +176,8 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                 or any(pending.get(key) != value for key, value in intent.items())):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         if pending["status"] == "unknown":
-            pending = settle(connection, client, pending, fractional=fractional)
+            pending = settle(connection, client, pending, fractional=fractional,
+                             formation=expected_positions is not None)
         if (expected_cash is not None and pending["status"] == "reconciled"
                 and pending.get("cash_before") != decimal_text(expected_cash)):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
@@ -197,7 +211,7 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             return {**blocked, "reason": "PAPER_BUY_ALREADY_AT_BROKER", "broker_order_id": str(previous.id)}
         deadline = check_new_order(client, account, session, symbol, notional, new_position=new_position,
                                    starting=intent.get("starting_shares"), asset_id=intent.get("asset_id"),
-                                   proposal=proposal)
+                                   proposal=proposal, expected_positions=expected_positions)
     except (PaperReadBlocked, ValidationError) as error:
         return {**blocked, "reason": str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"}
     if submission_deadline is not None:
@@ -224,7 +238,7 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
 
         pending, ready, claim = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
         return settle(connection, client, pending, deadline=deadline, claim=claim,
-                      fractional=fractional) if ready else pending
+                      fractional=fractional, formation=expected_positions is not None) if ready else pending
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:

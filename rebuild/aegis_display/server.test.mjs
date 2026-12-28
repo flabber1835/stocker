@@ -21,6 +21,9 @@ function projection() {
     session: "2024-04-22",
     nextOpen: "2024-04-23",
     target: 0.19762613109878113,
+    risk: { peer: false, rates: true, warned: true },
+    activityGap: null,
+    rebalance: "none",
     attention: false,
     observed: new Date().toISOString(),
     days: Array.from({ length: 16 }, (_, i) => ({
@@ -62,6 +65,8 @@ test("reject stale observations, inconsistent ballots and unexpected fields at e
   assert.equal(validView(good, stamp + 45 * 60000), false)
   assert.equal(validView(good, stamp - 30001), false)
   assert.equal(validView({ ...good, attention: true, activity: [] }), true)
+  assert.equal(validView({ ...good, attention: true, activityGap: good.session, rebalance: "resizeConflict" }), true)
+  assert.equal(validView({ ...good, rebalance: "band" }), true)
   for (const change of [
     (v) => (v.account = {}),
     (v) => (v.session = "2024-04-23"),
@@ -73,6 +78,15 @@ test("reject stale observations, inconsistent ballots and unexpected fields at e
     (v) => (v.target = NaN),
     (v) => (v.target = 1.01),
     (v) => (v.attention = 1),
+    (v) => delete v.risk,
+    (v) => (v.risk.warned = false),
+    (v) => (v.risk.peer = 0),
+    (v) => (v.risk.rates = "true"),
+    (v) => (v.risk.secret = "x"),
+    (v) => (v.activityGap = v.nextOpen),
+    (v) => delete v.activityGap,
+    (v) => (v.rebalance = "resizeConflict"),
+    (v) => (v.rebalance = "unexpected"),
     (v) => v.days.pop(),
     (v) => v.days.reverse(),
     (v) => (v.days[0].date = v.days[1].date),
@@ -164,6 +178,7 @@ test("serve only authorized, allowlisted GETs and fresh sanitized data on loopba
   assert.match(result.headers["content-security-policy"], /frame-ancestors 'none'/)
   assert.deepEqual(JSON.parse(result.data), good)
   assert.equal((await get("/theme.css")).status, 200)
+  assert.equal((await get("/readout.mjs")).status, 200)
   const name = "C64_Pro_Mono-STYLE.woff2"
   const font = await get("/" + name)
   if (existsSync(new URL("../mobile/" + name, import.meta.url))) {

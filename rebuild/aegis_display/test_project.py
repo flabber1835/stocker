@@ -1,5 +1,6 @@
 """Offline tests. No market data or credentials are required."""
 
+from copy import deepcopy
 import gzip
 import importlib.util
 import json
@@ -22,9 +23,14 @@ def helpers():
 def row(day, roster, first=0):
     marks = {k: dict(op=100, nav=100) for k in roster}
     marks[str(first)]["op"] = 97
-    return dict(session=day, decision=dict(session=day, affected=1),
-                close=dict(session=day, helpers=marks),
+    return dict(session=day, decision=dict(session=day, affected=1, gated=False, peer_active=False, warned=True),
+                close=dict(session=day, helpers=marks, rates=True), rise_bp=75,
                 ballot={str(k): k == first for k in range(first, first + 60)})
+
+
+def boundary():
+    return dict(days=[{}] * 16, helpers=helpers(), activity=[], positions={}, activityGap=None,
+                gates=[False] * 20, risk=dict(peer=False, rates=False, warned=False), target=.55, exposure=.55)
 
 
 class ProjectionTest(unittest.TestCase):
@@ -81,6 +87,59 @@ class ProjectionTest(unittest.TestCase):
                             {"a": "1.02", "c": "4"}, {"a": "AAA", "b": "BBB", "c": "CCC"}, {"c"})
         self.assertEqual([(r["side"], r["shares"]) for r in changes], [("BUY", "0.02"), ("SELL", "0.000000001")])
 
+    def test_warning_components_and_peer_window(self):
+        prior_gate = [True] + [False] * 19
+        quiet = [False] * 20
+        self.assertEqual(p.risk(True, False, True, prior_gate), dict(peer=True, rates=False, warned=True))
+        self.assertEqual(p.risk(False, True, True, quiet), dict(peer=False, rates=True, warned=True))
+        self.assertEqual(p.risk(False, False, False, quiet), dict(peer=False, rates=False, warned=False))
+        for args in [(True, False, True, quiet), (False, True, False, quiet), (False, False, False, prior_gate),
+                     (False, 1, True, quiet), (False, False, False, quiet[1:])]:
+            with self.assertRaises(ValueError):
+                p.risk(*args)
+
+    def test_cold_catch_up_reports_missing_exit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            work = root / "max-state"
+            (work / "history").mkdir(parents=True)
+            (work / "identity.json").write_bytes(p.encode(dict(seed=p.SEED, actions=p.ACTIONS, revision="a"*40)))
+            parent = p.digest(p.encode([p.VERSION, p.FROZEN, p.SEED, p.ACTIONS]))
+            assets = {"one": dict(sid="1", ticker="ABC", scale=1)}
+            prior = None
+            for i, (day, nxt) in enumerate([(p.FIRST, "2026-12-29"), ("2026-12-29", "2026-12-30")]):
+                holdings = [] if i else [dict(slot=0, security_id="1", shares="2", exit_reason=None)]
+                book = dict(session=day, holdings=holdings, entries=[], cooling=[])
+                state = p.encode(dict(session=day, assets=assets, books={p.MAIN: dict(book=book)}))
+                entry = row(day, helpers(), i)
+                if i:
+                    del entry["close"]["helpers"]["0"]
+                entry.update(version=p.VERSION, previous=parent, checkpoint=p.digest(state),
+                             positions={p.MAIN: [] if i else [[0, "1", "2"]]})
+                entry["decision"].update(voters=60, exposure=.55, target=.55, next_open=nxt)
+                (work / "history" / (day + ".json")).write_bytes(p.encode(entry))
+                parent = p.digest(p.encode(entry))
+                status = dict(profile=p.VERSION, session=day, next_open=nxt, days=i+1, target=.55, voters=60,
+                              trading_enabled=False, lineage=parent)
+                (work / "status.json").write_bytes(p.encode(status))
+                (work / "latest.gz").write_bytes(parent.encode() + gzip.compress(state))
+                warm, prior = p.projection(root, boundary(), prior)
+            cold, cursor = p.projection(root, boundary(), None)
+            for name in ("days", "slots", "risk", "session", "target"):
+                self.assertEqual(warm[name], cold[name])
+            self.assertEqual([r["side"] for r in warm["activity"]], ["SELL", "BUY"])
+            self.assertIsNone(warm["activityGap"])
+            self.assertEqual([r["side"] for r in cold["activity"]], ["BUY"])
+            self.assertEqual(cold["activityGap"], day)
+            self.assertEqual(p.projection(root, boundary(), cursor)[0]["activityGap"], day)
+
+    def test_unknown_symbols_and_ambiguous_scales(self):
+        for symbols, omit in [({}, ()), ({"1": "ABC"}, {"1"})]:
+            args = (p.FIRST, {"1": "2"}, {"1": "4"}, symbols, omit, [], None)
+            self.assertEqual(p.update_activity(*args), ([], p.FIRST))
+        rows = [dict(day="2026-12-29")] * 60
+        self.assertIsNone(p.update_activity("2026-12-30", {}, {}, {}, (), rows, p.FIRST)[1])
+
     def test_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -88,8 +147,7 @@ class ProjectionTest(unittest.TestCase):
             (work / "history").mkdir(parents=True)
             (work / "identity.json").write_bytes(p.encode(dict(seed=p.SEED, actions=p.ACTIONS, revision="a"*40)))
             cache, output = root / "private", root / "public"
-            baseline = dict(days=[{}] * 16, helpers=helpers(), activity=[], positions={"1": "1"},
-                            target=.55, exposure=.55)
+            baseline = dict(boundary(), positions={"1": "1"})
             book = dict(session=p.FIRST, holdings=[dict(slot=0, security_id="1", shares="2", exit_reason=None)],
                         cooling=[], entries=[])
             state = p.encode(dict(session=p.FIRST, books={p.MAIN: dict(book=book)},
@@ -106,18 +164,34 @@ class ProjectionTest(unittest.TestCase):
                           next_open="2026-12-29", target=.191, days=1)
             (work / "status.json").write_bytes(p.encode(status))
             (work / "latest.gz").write_bytes(lineage.encode() + gzip.compress(state))
-            with patch.object(p, "frozen", return_value=baseline):
+            # A v1 cursor cannot establish the date of a missing model change.
+            legacy = p.encode(dict(frozen=p.FROZEN, baseline={}, cursor={}))
+            cache.write_bytes(p.digest(legacy).encode() + legacy)
+            with patch.object(p, "frozen", return_value=baseline) as rebuild:
                 p.main(root, cache, output)
+                rebuild.assert_called_once_with(root)
             (work / "ATTENTION").touch()
             p.main(root, cache, output)
             published = output.read_bytes()
             self.assertNotIn(b"hidden", published)
             self.assertTrue(json.loads(published)["attention"])
+            self.assertEqual(json.loads(published)["risk"], dict(peer=False, rates=True, warned=True))
+            self.assertEqual(json.loads(published)["activityGap"], p.FIRST)
             self.assertEqual(json.loads(published)["slots"][0]["action"], "TRIM")
             for field, invalid in [("previous", "0"*64), ("session", "2026-12-29")]:
                 tip.write_bytes(p.encode(dict(entry, **{field: invalid})))
                 with self.assertRaises(ValueError):
                     p.main(root, cache, output)
+            for invalid in [dict(entry, rise_bp=74), dict(entry, decision=dict(entry["decision"], warned=False)),
+                            dict(entry, decision=dict(entry["decision"], gated=True, peer_active=True))]:
+                raw_invalid = p.encode(invalid)
+                tip.write_bytes(raw_invalid)
+                forged = p.digest(raw_invalid)
+                (work / "status.json").write_bytes(p.encode(dict(status, lineage=forged)))
+                (work / "latest.gz").write_bytes(forged.encode() + gzip.compress(state))
+                with self.assertRaises(ValueError):
+                    p.projection(root, deepcopy(baseline), None)
+            (work / "status.json").write_bytes(p.encode(status))
             tip.write_bytes(raw)
             (work / "latest.gz").write_bytes(lineage.encode() + gzip.compress(b"{}"))
             with self.assertRaises(ValueError):

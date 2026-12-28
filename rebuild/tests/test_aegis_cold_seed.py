@@ -118,7 +118,7 @@ def case(tmp_path, monkeypatch):
         z.writestr("inputs/benchmark-raw.csv", "spy_level\n" + "".join(f"{i}\n" for i in range(1, 255)))
     boundary = dict(profile="aegis-daily/1", session=str(seed.daily.FIRST), release=seed.aegis_max.FROZEN,
                     books=dict.fromkeys([seed.books.MAIN, *map(str, range(62))], {}))
-    assets = {str(i): dict(ticker=f"T{i}") for i in range(5888)}
+    assets = {str(i): dict(ticker=f"T{i}", raw=10., scale=2., closes=[20.]) for i in range(5888)}
     codes = log.encode({str(i): [f"T{i}", f"C{i}"] for i in range(862)})
     expected = {str(i): [0, 0, float(i)] for i in range(1972)}
     terms = b"terms"
@@ -154,7 +154,7 @@ def test_fresh_boundary_enrichment(case):
 
 
 @pytest.mark.parametrize("fault", ["release", "book", "price", "ticker", "cusip", "score", "rank",
-                                   "leader", "identifiers.json", "initial-actions.json"])
+                                   "leader", "identifiers.json", "initial-actions.json", "scale", "absent"])
 def test_unverified_inputs_never_reach_pack(case, fault, monkeypatch):
     monkeypatch.setattr(seed, "_pack", lambda state: pytest.fail("unverified data reached serialization"))
     if fault == "release":
@@ -163,6 +163,10 @@ def test_unverified_inputs_never_reach_pack(case, fault, monkeypatch):
         case.boundary["books"].pop("0")
     elif fault == "price":
         case.assets.pop("1000")
+    elif fault == "scale":
+        case.assets["5000"]["scale"] *= 2
+    elif fault == "absent":
+        case.assets["5000"]["raw"] = None
     elif fault == "ticker":
         case.assets["1"]["ticker"] = "different"
     elif fault == "cusip":

@@ -17,9 +17,10 @@ import zipfile
 
 
 FROZEN = "dd88abd3daf62e0025ad9c7d33f8086e0c27269abcfd7e8dfa947dcecd414069"
-SEED = "ba946e60a4d9c8ae2a39a45f6cebc88ff7c511e6d38c5ece0e5647b65f8b28f8"
+SEED = "1c5817910d41e8b297c8769bc11479df14d8ab7b5d9c531c3699fd9c6ab20656"
 ACTIONS = "26d45c5469079796d014e07c1a1830ec22a6988f740f0122be71c7612dfa9a3b"
 VERSION = "aegis-max-daily/1"
+CACHE = "aegis-max-display/2"
 MAIN = "2016-07-11"
 BOUNDARY = "2026-12-24"
 FIRST = "2026-12-28"
@@ -88,6 +89,13 @@ def frame(day, voters, affected):
     return dict(date=day, first=ordered[0][0], affected=affected, scores=scores)
 
 
+def risk(peer, rates, warned, gates):
+    # The peer latch can outlive the visible eight rings, including days with no votes.
+    require(len(gates) == 20 and all(type(x) is bool for x in (*gates, rates))
+            and peer is any(gates) and warned is (peer or rates))
+    return dict(peer=peer, rates=rates, warned=warned)
+
+
 def boundary(archive, sessions):
     starts = sorted(r["start"] for r in rows(archive, "books/roster.csv") if r["family"] == "monthly")
     flags = {r["date"]: r for r in rows(archive, "results/flags.csv")
@@ -109,7 +117,10 @@ def boundary(archive, sessions):
         helpers[start] = dict(index=index, count=len(values), nav=values[-1]["nav"], gaps=gaps)
     require(set(helpers) == set(starts) and all(flags[d]["voters"] == "60" for d in frames))
     days = [frame(d, sorted(v)[-60:], int(flags[d]["affected"])) for d, v in frames.items()]
-    return days, keep(helpers)
+    last = flags[BOUNDARY]
+    gates = [bool(int(flags[d]["gated"])) for d in sessions[-20:]]
+    signal = risk(*(bool(int(last[k])) for k in ("peer_active", "rates", "combined")), gates)
+    return days, keep(helpers), gates, signal
 
 
 def keep(helpers):
@@ -155,6 +166,18 @@ def changes(day, previous, current, symbols, omit=()):
     return result
 
 
+def update_activity(day, previous, current, symbols, omit, recent, gap):
+    rows = changes(day, previous, current, symbols, omit)
+    changed = sum(Decimal(previous.get(sid, "0")) != Decimal(current.get(sid, "0"))
+                  for sid in previous.keys() | current.keys())
+    if len(rows) < changed:
+        gap = day
+    recent = (rows + recent)[:60]
+    if gap and len(recent) == 60 and recent[-1]["day"] > gap:
+        gap = None
+    return recent, gap
+
+
 def activity(archive, sessions):
     import numpy as np
 
@@ -165,13 +188,15 @@ def activity(archive, sessions):
     held, qty = [np.load(io.BytesIO(archive.read(f"books/{name}.npz")))[MAIN][-31:]
                  for name in ("held", "qty")]
     recent = []
+    gap = None
     previous = None
     for d, ids, shares in zip(sessions[-31:], held, qty, strict=True):
         current = {str(s): str(float(q)) for s, q in zip(ids, shares) if s}
-        if previous is not None and d not in skip:
-            recent = changes(d, previous, current, symbols) + recent
+        if previous is not None:
+            omit = previous.keys() | current.keys() if d in skip else ()
+            recent, gap = update_activity(d, previous, current, symbols, omit, recent, gap)
         previous = current
-    return recent[:60], previous
+    return recent, previous, gap
 
 
 def frozen(root):
@@ -181,11 +206,12 @@ def frozen(root):
         with zipfile.ZipFile(raw) as archive:
             sessions = archive.read("books/sessions.txt").decode().splitlines()
             require(sessions[-1] == BOUNDARY)
-            days, helpers = boundary(archive, sessions)
-            recent, positions = activity(archive, sessions)
+            days, helpers, gates, signal = boundary(archive, sessions)
+            recent, positions, gap = activity(archive, sessions)
             reading, = [r for r in rows(archive, "results/daily.csv.gz") if r["date"] == BOUNDARY
                         and r["case"] == "reviewed" and r["book"] == "main" and r["model"] == "Aegis Plus K60"]
-    return dict(days=days, helpers=helpers, activity=recent, positions=positions,
+    return dict(days=days, helpers=helpers, activity=recent, positions=positions, activityGap=gap,
+                gates=gates, risk=signal,
                 target=float(reading["target"]), exposure=float(reading["exposure"]))
 
 
@@ -252,6 +278,7 @@ def projection(root, baseline, prior):
     session, opening = BOUNDARY, FIRST
     target, exposure = baseline["target"], baseline["exposure"]
     days, helpers = baseline["days"], baseline["helpers"]
+    gates, signal = baseline["gates"], baseline["risk"]
     history = sorted((work / "history").glob("*.json"))
     require(len(history) == status["days"] and status["profile"] == VERSION and status["voters"] == 60
             and status["trading_enabled"] is False)
@@ -260,6 +287,7 @@ def projection(root, baseline, prior):
     pending = []
     previous = prior["positions"] if prior else baseline["positions"]
     recent = prior["activity"] if prior else baseline["activity"]
+    gap = (prior or baseline)["activityGap"]
     since = prior["session"] if prior else BOUNDARY
     if since == session and prior:
         require(prior["lineage"] == lineage)
@@ -271,6 +299,11 @@ def projection(root, baseline, prior):
                 and tip["session"] == tip["close"]["session"] == decision["session"] == opening
                 and decision["voters"] == 60 and decision["exposure"] == target)
         frame_day, helpers = advance(helpers, session, tip)
+        gates = [*gates[-19:], decision["gated"]]
+        rates = tip["close"]["rates"]
+        require((not decision["gated"] or frame_day["affected"] >= 40)
+                and type(tip["rise_bp"]) is int and rates is (tip["rise_bp"] >= 75))
+        signal = risk(decision["peer_active"], rates, decision["warned"], gates)
         days = [*days[-15:], frame_day]
         session, opening = opening, decision["next_open"]
         require(date.fromisoformat(opening).isoformat() == opening and opening > session)
@@ -301,15 +334,19 @@ def projection(root, baseline, prior):
     for day, current in pending:
         omit = {sid for sid in previous if sid not in previous_assets or sid not in assets
                 or previous_assets[sid] != [assets[sid]["ticker"], assets[sid]["scale"]]}
-        recent = (changes(day, previous, current, symbols, omit) + recent)[:60]
+        recent, gap = update_activity(day, previous, current, symbols, omit, recent, gap)
         previous = current
     require(json.loads((work / "status.json").read_bytes()) == status)
     observed = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     band = state["books"][MAIN].get("band")
-    review = (work / "ATTENTION").exists() or bool(band and target and target != exposure)
+    rebalance = "none"
+    if band and target:
+        rebalance = "resizeConflict" if target != exposure else "band"
+    review = (work / "ATTENTION").exists() or rebalance == "resizeConflict"
     display = dict(session=session, nextOpen=opening, target=target, attention=review,
+                   risk=signal, activityGap=gap, rebalance=rebalance,
                    observed=observed, days=days, slots=slots(book, assets, target, exposure, band), activity=recent)
-    cursor = dict(session=session, lineage=lineage, positions=positions(triples), activity=recent,
+    cursor = dict(session=session, lineage=lineage, positions=positions(triples), activity=recent, activityGap=gap,
                   assets={sid: [assets[sid]["ticker"], assets[sid]["scale"]] for _, sid, _ in triples})
     return display, cursor
 
@@ -320,18 +357,21 @@ def main(root, cache, output):
         require(not any(p.resolve().is_relative_to((root / d).resolve())
                         for d in ("max-state", "aegis-max")) and
                 not any(p.resolve().is_relative_to(d.resolve()) for d in root.glob("max-*")))
+    baseline = prior = None
     if cache.exists():
         raw = cache.read_bytes()
         require(raw[:64] == digest(raw[64:]).encode())
         saved = json.loads(raw[64:])
         require(saved["frozen"] == FROZEN)
-        baseline, prior = saved["baseline"], saved["cursor"]
-    else:
+        if (saved.get("schema"), saved.get("seed"), saved.get("actions")) == (CACHE, SEED, ACTIONS):
+            baseline, prior = saved["baseline"], saved["cursor"]
+    if baseline is None:
         baseline, prior = frozen(root), None
     # The rolling projection advances helper state. Preserve the frozen boundary.
     display, cursor = projection(root, json.loads(encode(baseline)), prior)
     if cursor != prior:
-        raw = encode(dict(frozen=FROZEN, baseline=baseline, cursor=cursor))
+        raw = encode(dict(schema=CACHE, seed=SEED, actions=ACTIONS, frozen=FROZEN,
+                          baseline=baseline, cursor=cursor))
         publish(cache, digest(raw).encode() + raw)
     publish(output, encode(display))
 

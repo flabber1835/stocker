@@ -101,6 +101,44 @@ def test_complete_close_matches_normal_writer_and_restart(case, tmp_path):
     assert json.loads(ledger.read(case.root / "status.json"))["days"] == 1
 
 
+@pytest.mark.parametrize("fault", ["none", "wrong-pin", "history", "missing", "conflict"])
+def test_detached_recovery_requires_matching_native_archive(case, tmp_path, monkeypatch, fault):
+    from deploy import aegis_detached
+
+    stage(case)
+    tip, _ = rebuild(case, sample.DAY)
+    archive = tmp_path / "retained"
+    monkeypatch.setattr(daily, "RECOVERY", archive)
+    daily._archive(case.root, tip)
+    name = f"{sample.DAY}.json"
+    history = archive / "history" / name
+    assert history.stat().st_ino != (case.root / "history" / name).stat().st_ino
+    target = tmp_path / "independent"
+    expected = tip.lineage
+    if fault == "wrong-pin":
+        expected = "f" * 64
+    if fault == "history":
+        history.write_bytes(b"wrong")
+        with pytest.raises(ValueError):
+            daily._archive(case.root, tip)
+    if fault == "missing":
+        (archive / "context" / name).unlink()
+    if fault == "conflict":
+        (case.root / "history" / name).write_bytes(b"conflict")
+    before = (case.root / "history" / name).read_bytes()
+    args = case.db, target, case.seed, case.actions, sample.DAY, expected, archive, case.root
+    if fault == "none":
+        assert aegis_detached.recover(*args)["dates"] == 1
+        assert ledger.read(target / "latest.gz") == ledger.read(case.root / "latest.gz")
+        with pytest.raises(ValueError):
+            aegis_detached.recover(*args)
+    else:
+        with pytest.raises(ValueError):
+            aegis_detached.recover(*args)
+        assert not target.exists()
+    assert (case.root / "history" / name).read_bytes() == before
+
+
 @pytest.mark.parametrize("fault", ["seed", "actions", "server", "readonly", "autocommit", "future", "extra",
                                    "unsigned", "symlink", "missing", "gap", "receipt", "recovered", "restart"])
 def test_inputs_refused_without_publishing_or_repair(case, fault, monkeypatch):

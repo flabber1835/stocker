@@ -149,6 +149,11 @@ def paused(pin, *, replace=True):
     """Stop timers only. Never stop an executing worker or launch an order service."""
     schedule(pin, running=replace)
     before = identities() if replace else None
+    marker = timer.BASE / "max-switch.pending"
+    require(not os.path.lexists(marker))
+    # The user manager can start enabled timers after a power cycle. All financial
+    # and daily units check this durable fence independently of timer state.
+    log.write(marker, pin.encode("ascii"))
     completed = False
     try:
         if replace:
@@ -164,5 +169,8 @@ def paused(pin, *, replace=True):
                 require(all(a != b for a, b in zip(before, after)) if completed else after == before)
             require(log.digest(log.read(timer.WORK / "mandate.json")) == pin)
             require(not os.path.lexists(timer.WORK / "HOLD"))
+            require(log.read(marker) == pin.encode("ascii"))
+            marker.unlink()
+            _sync(timer.BASE)
             control("start", *TIMERS)
             schedule(pin, running=True)

@@ -1,11 +1,11 @@
 """Advance v7 Testudo holdings from verified native closes. No broker feedback."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal, localcontext
 from math import isfinite
 
-from . import aegis_max as am, rc1_breadth, ranking, ranking_window
+from . import aegis_max as am, aegis_notices, rc1_breadth, ranking, ranking_window
 from . import testudo, v3_actions, v3_warmup, wealth_v3 as wc
 from .planning import adjacent_sessions, closing_calendar
 
@@ -116,6 +116,9 @@ class CrossSection:
     quotes: dict
     events: dict
     payments: dict
+    identities: dict = field(default_factory=dict)
+    announcements: dict = field(default_factory=dict)
+    unsupported: dict = field(default_factory=dict)
 
 
 def advance(snapshot, controller, cross, context):
@@ -176,4 +179,6 @@ def advance(snapshot, controller, cross, context):
     next_state = dict(books=books, session=str(day), levels=levels, prices=leaders.prices, stops=stops[-19:],
                       assets=cross.assets, spy=[*spy[1:], context.spy_index], context=context.state.model_dump(mode="json"),
                       delayed={c.source: pending[c.source] for p in books.values() for c in p.book.claims})
+    next_state.update(identities=cross.identities, announcements=cross.announcements,
+                      input_warnings=aegis_notices.warnings(next_state, cross.unsupported))
     return next_state, close

@@ -94,6 +94,9 @@ def test_crash_first_publication_restores_only_matching_cache(tmp_path, launch, 
         first(tmp_path, launch)
     assert not (tmp_path / "latest.gz").exists()
     monkeypatch.setattr(log, "write", write)
+    with pytest.raises(ValueError):
+        log.restore(tmp_path, launch[0], ANCHOR, *controller(), {DAY: RECEIPT}, {DAY: OBS}, repair=False)
+    assert not (tmp_path / "latest.gz").exists()
     tip = restart(tmp_path, launch[0])
     assert tip.reading.session == DAY and len(tip.state["books"][books.MAIN].book.entries) == 20
     assert restart(tmp_path, launch[0]).lineage == tip.lineage

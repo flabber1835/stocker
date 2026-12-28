@@ -20,27 +20,28 @@ canvas {
   background:#01040a;
 }
 .rail {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  padding:.15em 2.65cqw .85em;
+  padding:.15em 2.65cqw .68em;
   background:linear-gradient(#01040a,#020817);
   color:#99ebff;
   border-bottom:2px solid var(--frame);
 }
 h1 { color:#e3fbff; letter-spacing:.12em }
-#votes { font-size:.88em; color:#71e8ff }
-#votes.warn { color:#ff8554 }
-#close {
+.line {
   display:flex;
-  gap:.62em;
-  padding-top:.8em;
+  justify-content:space-between;
   align-items:center;
-  color:#c3c2ff;
   white-space:nowrap;
 }
-#close i { flex:1; background:var(--frame); height:2px }
+#paper { font-size:.85em; color:#c3c2ff }
+#close { padding-top:.6em; gap:.62em; color:#e3fbff }
+#close i { flex:1; background:#256181; height:1px }
 #target { background:var(--accent); color:var(--panel); padding:.15em .5em }
+#risk { padding-top:.7em; font-size:.8em; color:#71e8ff }
+#freshness { padding-top:.5em; font-size:.85em; color:#b5c1df }
+.warn { color:#ff995a }
+#status { margin:0; font-size:.86em }
+#omission { margin:.8em 0; color:var(--accent) }
+#omission:empty { display:none }
 #slots td:nth-child(2) { color:#9896ff }
 #fills caption {
   color:#c3c2ff;
@@ -54,9 +55,12 @@ footer p+p { margin-top:.85em }
   header { padding-top:0 }
   canvas { height:36svh }
   .rail { padding-bottom:.4em }
+  #risk,#close,#freshness { padding-top:.3em }
 }
 @media (max-width:365px) {
   #close { gap:.3em; font-size:.92em }
+  #risk { font-size:.74em }
+  #freshness { font-size:.8em }
 }
 @media (min-width:760px) {
   html { background:#080b20 }

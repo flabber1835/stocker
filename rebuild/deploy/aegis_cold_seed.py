@@ -2,6 +2,7 @@
 
 import gzip
 import json
+from math import isclose, isfinite
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,8 +14,8 @@ from stocker_batch import testudo, testudo_roll
 from stocker_batch.aegis_books import require
 from stocker_batch.json_fields import unique_keys
 
-SEED = "ba946e60a4d9c8ae2a39a45f6cebc88ff7c511e6d38c5ece0e5647b65f8b28f8"
-RAW = "d8e3b014e49c00ec1acc35fba56bd3880c8b120a628472cd499c604165fd9bb7"
+SEED = "1c5817910d41e8b297c8769bc11479df14d8ab7b5d9c531c3699fd9c6ab20656"
+RAW = "889d3fa7567cde5bb90dca69524eba467a2a404a29264ae713147b4fa129b37e"
 ACTIONS = "26d45c5469079796d014e07c1a1830ec22a6988f740f0122be71c7612dfa9a3b"
 IDENTIFIERS = "dbd80a7ab7f935a0b3e91a842d1b056ce49a4e9a61f625a930bed2f144e8652f"
 
@@ -98,6 +99,10 @@ def build(epoch: Path, snapshot: Path, evidence: Path):
     require(log.digest(actions) == ACTIONS and log.digest(raw_codes) == IDENTIFIERS)
     codes = json.loads(raw_codes, object_pairs_hook=unique_keys)
     for key, row in state["assets"].items():
+        # Independent of the historical adapter and the candidate seed hash.
+        price, scale, last = row["raw"], row["scale"], row["closes"][-1]
+        require(all(type(v) in (int, float) and isfinite(v) and v > 0 for v in (price, scale, last))
+                and isclose(price * scale, last, rel_tol=1e-12))
         require("cusip" not in row)
         if key in codes:
             ticker, code = codes[key]

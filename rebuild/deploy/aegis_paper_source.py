@@ -12,7 +12,7 @@ from threading import local
 from uuid import UUID
 
 from deploy import aegis_context, aegis_max, release_digest, testudo_host
-from stocker_batch import aegis_books as books, aegis_journal as ledger, aegis_market, aegis_panel
+from stocker_batch import aegis_books as books, aegis_journal as ledger
 from stocker_batch import aegis_paper, testudo_source, wealth_v3
 from stocker_batch.aegis_books import require
 from stocker_batch.planning import closing_calendar
@@ -23,7 +23,7 @@ from stocker_batch.v3_allocation import BILL
 _REVISION = "9e72e949ab219a64008f9da9a485a31a688f08ff"
 _ROOT = Path("/home/stocker-testudo/testudo/research") / ("max-" + _REVISION)
 _APP = "152e6c2feb888db7aa5e24e0a2fd4b59e81edd98e613f8889db3dc06160ca44c"
-_ANCHOR = "d056f3c98ad2f1746c3de33881b1e05e0b21ec984d8b535da46a613655f92994"
+_ANCHOR = "8855cd6c4e1ec4bf41f98b7d78d670a0480e01eaf38f7d2b2a556ba8b4427829"
 _active = local()
 
 
@@ -99,21 +99,10 @@ def _replay(daily, db, opening, bill, installed):
         require(day in receipts)
         record = daily._observation(db, day, receipts[day])
         payload = ledger.read(root / "context" / path.name)
-        quotes, yields = aegis_context.decode(payload, day, record)
-        previous = aegis_market.State.model_validate_json(ledger.encode(state["context"]))
-        context = aegis_market.advance(previous, quotes, yields)
-        cross = aegis_panel.roll(state, record, prior)
-        state, close = books.advance(state, controller, cross, context)
-        reading = controller.advance(close)
-        books.validate(state, controller)
-        checkpoint = ledger.serialize(state)
-        expected = dict(version=ledger.VERSION, session=str(day), previous=pin,
-                        receipt=record.receipt_sha256, observation=record.digest,
-                        supplement=ledger.digest(payload), checkpoint=ledger.digest(checkpoint),
-                        positions=ledger._positions(state), ballot=ledger._ballot(controller, reading),
-                        rate_asof=str(context.rate_asof), rise_bp=context.rise_bp,
-                        close=close.model_dump(mode="json"), decision=ledger.decision(reading))
-        require(raw == ledger.encode(expected))
+        rebuilt, expected, checkpoint = ledger.transition(
+            ledger.Verified(state, reading, pin), controller, record, prior, payload, aegis_context.decode)
+        require(raw == expected)
+        state, reading = rebuilt.state, rebuilt.reading
         parent, pin, prior = pin, ledger.digest(raw), record.actions
     require(reading.next_open == opening and reading.voters == 60
             and reading.session == closing_calendar(opening).previous_session(opening).date())

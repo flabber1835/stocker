@@ -1,5 +1,24 @@
 # Aegis Max
 
+## Interpreting the controller
+
+The warning state combines a persistent peer trigger and the separate rates
+test. The affected count alone cannot indicate their combined state. The
+controller can choose intermediate weights. Its five-percentage-point
+deadband applies after calculation of the desired risk target. A prior 58%
+weight can therefore persist when the desired value is 55%, provided the
+underlying strategy permits it. An outstanding band rebalance at the first
+positive allocation requires review. Never force the trade by ignoring it.
+
+The historical reference assumes a constant sleeve weight between target
+changes, with 10 basis points per unit of capital switched at target changes.
+Broker quantities drift. Compare observed weights and actual costs separately
+from the frozen reference without feeding realized outcomes to the strategy.
+For the reviewed 2016–2026 K60 books, an offline sensitivity carrying the two
+sleeves between switches and recalculating the original risk rule changed
+11 daily targets. CAGR moved from 18.4646% to 18.4126% and maximum drawdown
+from −18.5499% to −18.4784%. This is a model sensitivity only.
+
 Aegis Max is the research name for Aegis Plus K60. Historical Aegis Plus
 (qg) remains separate. This is a non-trading controller on the isolated
 Testudo installation. It has no broker interface, no account input, no

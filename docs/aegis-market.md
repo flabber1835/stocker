@@ -8,6 +8,24 @@ and `bil_close`. On December 24, 2026 these end at 8.439487757524365,
 Replay new observations in XNYS order. A retry starts from the same preceding
 state and the retained data. Corrections require an explicit new replay.
 
+## First-time listing identity
+
+Keep a new UUID unresolved until a reviewed release carries dated issuer
+evidence. The initial release has no additions. For a later addition retain
+the canonical review bytes and independently pin their SHA-256 in the reviewed
+release. Bind the effective session to the exact native observation digest,
+listing UUID, ticker, venue, OpenFIGI classification and both FIGIs. Use the
+retained SEC snapshot and the shared issuer resolver at the native capture
+timestamp. The snapshot must fall within the listing's continuous eligibility
+period, be current at capture and corroborate the stated CIK. Preserve the
+unpadded v7 CIK representation for issuer grouping.
+
+Only an unresolved UUID-based identity can receive this evidence. Persist the
+review digest with the issuer through replay and eligibility gaps. Never load
+the current SEC directory to resolve an earlier day, overwrite a known issuer,
+derive a CUSIP or edit a committed checkpoint. Preserve uninterrupted prices
+for a still-eligible listing. Restart its price window after any eligibility gap.
+
 ## Fund observations
 
 The Testudo collector stores raw BIL open and close in `prices.equities["BIL"]`

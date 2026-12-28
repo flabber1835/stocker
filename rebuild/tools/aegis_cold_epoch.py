@@ -118,6 +118,16 @@ def positive(value, np):
     return float(value) if value > 0 and np.isfinite(value) else None
 
 
+def forward_scale(row, last, np):
+    """The historical signal already includes all effective split adjustments."""
+    price, signal = positive(row["c"], np), positive(row["signal"], np)
+    require(price and signal and positive(last, np) and np.isclose(signal, last, atol=0, rtol=1e-12),
+            "missing or inconsistent boundary price")
+    scale = positive(signal / price, np)
+    require(scale is not None, "invalid forward price units")
+    return scale
+
+
 def panel(model, history, np):
     """Retain 254 closes and raw liquidity across documented listing transitions."""
     path = history.I.parent / "long/enrich/pass4/audit/snapshot-records.csv.gz"
@@ -153,7 +163,7 @@ def panel(model, history, np):
         require(asset not in registry, "duplicate current listing")
         registry[asset] = dict(sid=sid, ticker=ticker, issuer=model.issuer[sid],
                                closes=[positive(v, np) for v in closes], dollars=([0.] * 20 + liquidity)[-20:],
-                               scale=positive(row["signal"] * model.adjust[int(sid)] / row["c"], np) or 1.,
+                               scale=forward_scale(row, closes[-1], np),
                                raw=positive(row["c"], np), figi=[identity["composite"], identity["share_class"]])
     ranks = {str(z["sid"]): [float(z[s]) for s in ("mom", "recent", "score")] for z in model.day_rank(k)}
     require(len(registry) == 5888 and len(ranks) == 1972, "unexpected panel shape")

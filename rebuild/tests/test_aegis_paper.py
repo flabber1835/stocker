@@ -94,7 +94,10 @@ def test_first_formation_keeps_continuous_target_and_rechecks_source(journal, mo
     assert proposal["request_id"] == close.lineage and proposal["valuation"]["capture"] == close.receipt
     assert "aegis_max" not in proposal and "testudo" not in proposal and not rc1_approval.pending(journal)
     for action in (engine.opening, engine.recover):
-        assert action(*args, close, "planning") == dict(status="verified", opening=str(day))
+        report = dict(status="verified", opening=str(day))
+        if action is engine.recover:
+            report["filled"] = 4
+        assert action(*args, close, "planning") == report
         with pytest.raises(PaperReadBlocked, match="AEGIS_PAPER_HELD"):
             action(*args, replace(close, receipt="9" * 64), "planning")
     route, = seen
@@ -130,6 +133,14 @@ def test_preflight_no_binding_or_trading(journal, monkeypatch):
         engine.preflight(*args)
     now = opening - timedelta(minutes=50)
     assert engine.preflight(*args) == dict(status="ready", opening=str(day), exposure="0.375", purchases=4)
+    tiny = replace(close, reading=replace(close.reading, target=0.0001))
+    assert engine.preflight(*args[:4], tiny, "planning") == dict(
+        status="ready", opening=str(day), exposure="0.0001", proposed=4, purchases=1)
+    with monkeypatch.context() as changed:
+        current = broker.snapshot()
+        changed.setattr(engine.v3_broker, "observe", lambda *a: replace(current, activity=(object(),)))
+        with pytest.raises(PaperReadBlocked, match="AEGIS_PAPER_HELD"):
+            engine.preflight(*args)
     with pytest.raises(PaperReadBlocked, match="PAPER_MARKET_WINDOW_ELAPSED"):
         engine.opening(*args)
     broker.multiplier = "2"
@@ -187,6 +198,7 @@ def test_unknown_never_retransmitted(journal, monkeypatch):
         engine.opening(*args)
     result = engine.recover(*args)
     assert result["status"] == "reconciled" and result["client_order_id"] == order_id
+    assert (result["filled"], result["purchases"], result["unknown_orders"]) == (1, 4, 0)
     assert broker.lookups == [order_id]
     with pytest.raises(PaperReadBlocked):
         engine.recover(*args)

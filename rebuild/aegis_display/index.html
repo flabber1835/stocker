@@ -16,18 +16,28 @@
 <body>
   <header>
     <canvas role="img" aria-label="Aegis Max helper votes" width="760" height="480"></canvas>
-    <div class="rail"><h1>Aegis Max</h1><span id="votes"></span></div>
+    <div class="rail">
+      <div class="line"><h1>Aegis Max</h1><span id="paper">PAPER unverified</span></div>
+      <div id="reading" hidden>
+        <div class="line" id="close"><time></time><i></i><span id="target"></span></div>
+        <div class="line" id="risk" aria-label="Combined risk warning and components">
+          <span id="votes"></span><span id="peer"></span><span id="rates"></span><span id="warning"></span>
+        </div>
+        <div class="line" id="freshness"><span id="checked"></span><span id="opening"></span></div>
+      </div>
+    </div>
+    <p id="status" role="status">Loading model close</p>
   </header>
   <main>
-    <p id="status" role="status">Loading model close</p>
     <noscript>Enable JavaScript to view Aegis Max.</noscript>
     <div id="display" hidden>
-      <div id="close"><time></time><i></i><span id="target"></span></div>
       <section id="slots" aria-label="Model positions"></section>
+      <p id="omission"></p>
       <section id="fills" aria-label="Model activity"></section>
       <footer>
         <p id="plan"></p>
-        <p>Holdings and share changes show the model portfolio. See Alpaca PAPER for orders and fills.</p>
+        <p>The disc counts helper warnings. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
+        <p>Holdings and share changes show the model portfolio. Check Alpaca PAPER for positions, orders and fills.</p>
       </footer>
     </div>
   </main>

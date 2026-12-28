@@ -29,6 +29,7 @@ def units(revision: str, pin: str) -> dict[str, bytes]:
         service = f"""[Unit]
 Description=Aegis Max PAPER {action} for December 29
 ConditionUser=stocker-testudo
+ConditionPathExists=!{BASE.as_posix()}/max-switch.pending
 Requires=stocker-rc1-db.service
 After=stocker-rc1-db.service
 

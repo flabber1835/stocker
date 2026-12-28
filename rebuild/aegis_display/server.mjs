@@ -10,6 +10,7 @@ const assets = new Map([
   ["/C64_Pro_Mono-STYLE.woff2", ["../mobile/C64_Pro_Mono-STYLE.woff2", "font/woff2"]],
   ["/app.css", ["app.css", "text/css"]],
   ["/app.mjs", ["app.mjs", "text/javascript"]],
+  ["/readout.mjs", ["readout.mjs", "text/javascript"]],
   ["/disc.mjs", ["disc.mjs", "text/javascript"]],
   ["/motion.mjs", ["motion.mjs", "text/javascript"]],
   ["/icon.svg", ["icon.svg", "image/svg+xml"]],
@@ -81,8 +82,9 @@ function slot(row) {
 }
 
 export function validView(view, now = Date.now()) {
-  if (!shape(view, "session nextOpen target attention observed days slots activity")) return false
-  const { session, nextOpen, target, attention, observed, days, slots, activity } = view
+  if (!shape(view, "session nextOpen target attention observed days slots activity risk activityGap rebalance"))
+    return false
+  const { session, nextOpen, target, attention, observed, days, slots, activity, risk, activityGap, rebalance } = view
   return (
     date(session) &&
     date(nextOpen) &&
@@ -90,6 +92,13 @@ export function validView(view, now = Date.now()) {
     fresh(observed, now) &&
     session <= observed.slice(0, 10) &&
     typeof attention === "boolean" &&
+    shape(risk, "peer rates warned") &&
+    typeof risk.peer === "boolean" &&
+    typeof risk.rates === "boolean" &&
+    risk.warned === (risk.peer || risk.rates) &&
+    (activityGap === null || (date(activityGap) && activityGap <= session)) &&
+    (rebalance === "none" ||
+      (target > 0 && (rebalance === "band" || (rebalance === "resizeConflict" && attention)))) &&
     Number.isFinite(target) &&
     target >= 0 &&
     target <= 1 &&

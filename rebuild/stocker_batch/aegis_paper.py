@@ -10,7 +10,7 @@ from uuid import UUID
 from . import aegis_max, aegis_max_execution, disputes, execution, paper_coordination, rc1_admission, rc1_approval
 from . import rc1_auto_open, rc1_budget, rc1_fractional_power, rc1_paper_check, rc1_posted, rc1_preview
 from . import rc1_reconcile, rc1_supervised, rc1_targets, testudo, testudo_account, testudo_engine, testudo_execution
-from . import testudo_inventory, testudo_rehearsal
+from . import aegis_observation, paper_morning, paper_orders, testudo_inventory, testudo_rehearsal, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import closing_calendar, decimal_text
 from .postgres import canonical_json
@@ -167,14 +167,21 @@ def preflight(db, client, mandate, authorize, close, collector):
         rc1_paper_check.verify_assets(client, account)
         verified = testudo_account.Verified(account, actual.multiplier, actual.buying_power, None)
         saved = _formation(mandate, close, verified, seal)
+        if paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date() == day:
+            observed = v3_broker.observe(client, mandate.paper, day)
+            _require(not observed.activity and not observed.positions and observed.cash == actual.cash)
         _require(actual == testudo_rehearsal._account(client, mandate.paper))
         testudo_rehearsal._clock(client, prior, day)
         guard()
+    proposal = saved["proposal"]
+    buys = {leg["symbol"]: Decimal(leg["notional"]) for leg in proposal["legs"]}
+    decisions = rc1_posted._decisions(proposal, buys, actual.cash, actual.buying_power)
+    purchases = sum(row["notional"] != "0" for row in decisions)
     return dict(status="ready", opening=str(day), exposure=saved["proposal"]["exposure"],
-                purchases=len(saved["plan"]["buys"]))
+                purchases=purchases, **({"proposed": len(buys)} if purchases != len(buys) else {}))
 
 
-def _existing(db, client, mandate, close, seal, approval, *, lookup=False):
+def _existing(db, client, mandate, close, seal, approval, *, lookup=False, held=False):
     day, key = mandate.first, approval.approval_id
     selected = rc1_approval.load(db, mandate.paper, day, key)
     terms = selected.saved["proposal"]
@@ -188,14 +195,28 @@ def _existing(db, client, mandate, close, seal, approval, *, lookup=False):
         WHERE approval_id=%s AND rc1_review IS NULL AND rc1_cash_digest IS NULL
     """, (key,)).fetchone()
     account = rc1_targets.Account.model_validate(terms["account"])
+    if held:
+        _require(lookup and row == (None,))
+        return aegis_observation.inspect_claim(db, client, selected, key)
     if row == (True,):
-        _require(rc1_approval._journal(db, mandate.paper))
-        rc1_reconcile._receipts(db, db, selected, key, account)
+        _require(rc1_approval._journal(db, mandate.paper) and not disputes.paper_held(db, db, day))
+        if lookup:
+            # Verify against fresh activity without erasing the prior attestation.
+            count, _ = rc1_supervised._progress(db, client, account, selected, key, final=True)
+            return dict(status="verified", opening=str(day), filled=count)
+        legs, receipts = rc1_reconcile._receipts(db, db, selected, key, account)
+        with localcontext() as ctx:
+            ctx.prec = 64
+            holdings = account.balances.copy()
+            for name in rc1_posted.sequence(selected, legs):
+                rc1_reconcile.apply_receipt(legs[name], receipts[name], holdings)
         return dict(status="verified", opening=str(day))
     _require(lookup and row == (None,))
     digest = selected.saved["preview_digest"]
     found = None
-    if execution.outstanding_order_id(db, "") is not None:
+    oid = execution.outstanding_order_id(db, "")
+    if oid is not None:
+        _require(paper_coordination.has_claims(db, (oid,), key))
         found = rc1_supervised.run(db, client, "recover", day, digest)
         if found["status"] != "reconciled":
             return found
@@ -204,17 +225,27 @@ def _existing(db, client, mandate, close, seal, approval, *, lookup=False):
     _require(bound and pending == [day] and not disputes.paper_held(db, db, day))
     legs, receipts = rc1_reconcile._receipts(db, db, selected, key, account, progress=True)
     if len(receipts) != len(rc1_posted.sequence(selected, legs)):
-        _require(found is not None)
+        if found is None:
+            raise PaperReadBlocked("AEGIS_OPENING_INCOMPLETE")
         return found
     return rc1_supervised.run(db, client, "verify", day, digest)
 
 
-def recover(db, client, mandate, authorize, close, collector):
+def recover(db, client, mandate, authorize, close, collector, *, held=False):
     """An unresolved intent may be looked up only by its original broker order identity."""
     seal, _ = _authority(db, client, mandate, authorize, close, collector)
     approval = paper_coordination.find_session_approval(db, mandate.paper, mandate.first)
     _require(approval)
-    return _existing(db, client, mandate, close, seal, approval, lookup=True)
+    with rc1_budget.limited(client):
+        if held:
+            with db.transaction():
+                db.execute("SET TRANSACTION READ ONLY")
+                result = _existing(db, client, mandate, close, seal, approval, lookup=True, held=True)
+        else:
+            result = _existing(db, client, mandate, close, seal, approval, lookup=True)
+    if result["status"] != "verified":
+        result.update(aegis_observation.counts(db, mandate))
+    return result
 
 
 def opening(db, client, mandate, authorize, close, collector):
@@ -241,6 +272,9 @@ def opening(db, client, mandate, authorize, close, collector):
         token = testudo_engine._active.set(route)
         try:
             digest = route.read(prior, verified.account, None)["request_id"]
-            return rc1_auto_open.execute(db, client, route, prior, verified.account, digest, guard)
+            result = rc1_auto_open.execute(db, client, route, prior, verified.account, digest, guard)
+            if result["status"] != "verified":
+                result.update(aegis_observation.counts(db, mandate))
+            return result
         finally:
             testudo_engine._active.reset(token)
