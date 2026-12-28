@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import stat
 import sys
 
 import psycopg
@@ -33,7 +34,7 @@ def _guard():
     require(not any(k.startswith(("PG", "APCA_", "STOCKER_")) for k in os.environ))
     require(sys.flags.isolated and sys.flags.dont_write_bytecode and Path(sys.executable) == RUNTIME
             and os.getuid() == os.geteuid() == 1002 and pwd.getpwuid(1002).pw_name == "stocker-testudo")
-    for path in (WORK, WORK / "history", WORK / "context"):
+    for path in (WORK, WORK / "history", WORK / "context", WORK / "reviews"):
         s = path.lstat()
         require(path.resolve() == path and s.st_uid == 1002 and s.st_mode == 0o40700)
     require(testudo_host._disabled(BASE / "state")["certified_for_trading"] is False)
@@ -65,6 +66,16 @@ def _observation(db, day, receipt):
     return obs
 
 
+def _reader():
+    folder = BASE / "state/socket"
+    require(folder.resolve(strict=True) == folder and folder.lstat().st_uid == 1002
+            and folder.lstat().st_mode == 0o40700)
+    endpoint = (folder / ".s.PGSQL.5432").lstat()
+    require(endpoint.st_uid == 1002 and stat.S_ISSOCK(endpoint.st_mode))
+    return psycopg.connect(DSN, autocommit=True, connect_timeout=8, passfile=os.devnull,
+                           options="-c default_transaction_read_only=on -c statement_timeout=60000")
+
+
 def _supplement(root, observation, acquire):
     day = observation.receipt.session
     path = root / "context" / f"{day}.json"
@@ -79,6 +90,7 @@ def _supplement(root, observation, acquire):
 def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, check_only):
     """Keep the latest native supplement even when an earlier close requires review."""
     require(db.read_only is True and db.autocommit and due >= FIRST)
+    require(db.execute("SHOW transaction_read_only").fetchone() == ("on",))
     receipts = testudo_ingest.sessions(db)
     if due > FIRST and not check_only and due in receipts:
         current = _observation(db, due, receipts[due])
@@ -112,9 +124,8 @@ def run(action, now):
     seed, earlier, anchor = _installed()
     with testudo_host._locked(WORK):
         due = testudo_host._due(now)
-        with psycopg.connect(DSN, autocommit=True, connect_timeout=8) as db:
+        with _reader() as db:
             db.read_only = True
-            db.execute("SET statement_timeout = '60s'")
             tip = process(db, WORK, due=due, seed=seed, prior_actions=earlier, anchor=anchor,
                           snapshot=SNAPSHOT, acquire=aegis_context.acquire, check_only=action == "check")
         _guard()
@@ -128,12 +139,21 @@ def run(action, now):
 
 
 def main(action):
+    now = datetime.now(timezone.utc)
     try:
-        result = run(action, datetime.now(timezone.utc))
-    except Exception:
+        result = run(action, now)
+    except Exception as error:
         print("AEGIS_DAILY_REVIEW_REQUIRED")
         if action == "close" and WORK.is_dir() and WORK.resolve() == WORK:
             ledger.write(WORK / "ATTENTION", b"AEGIS_DAILY_REVIEW_REQUIRED\n", cache=True)
+            folder = WORK / "reviews"
+            if folder.is_dir() and folder.resolve() == folder:
+                day = testudo_host._due(now)
+                path = folder / f"{day}.json"
+                if not os.path.lexists(path):
+                    status = dict(due=str(day), attempted_at=now.isoformat(), failure=type(error).__name__,
+                                  supplement=(WORK / "context" / path.name).is_file())
+                    ledger.write(path, ledger.encode(status))
         return 1
     print(json.dumps(result, sort_keys=True))
     return 0

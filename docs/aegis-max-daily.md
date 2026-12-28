@@ -57,6 +57,9 @@ The local digests detect inconsistency. They assume a trusted host owner.
 Use the [research timer](aegis-timer.md) for `close`. Run the same executable
 with `check` to verify currency without collecting or appending a close.
 An unsuccessful close exits nonzero and writes `ATTENTION` in max-state.
+Keep a dated first-failure receipt under `reviews` for each affected close,
+including the expected date and presence of its supplemental file. A later
+successful retry clears the alert and leaves the failure receipt for audit.
 Treat a stale status or missing service run as incomplete even when no marker
 was written. Investigate the first uncommitted session and use only retained
 dated evidence. A same-day outage can require manual review. Never roll a

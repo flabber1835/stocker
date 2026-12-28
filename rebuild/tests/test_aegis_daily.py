@@ -124,7 +124,7 @@ def test_immutable_date_and_supplement(tmp_path, launch):
 
 
 def test_no_gap_filling_failed_run_marks_attention(tmp_path, monkeypatch):
-    db = NS(read_only=True, autocommit=True)
+    db = NS(read_only=True, autocommit=True, execute=lambda q: NS(fetchone=lambda: ("on",)))
     monkeypatch.setattr(daily.testudo_ingest, "sessions", lambda db: {})
     monkeypatch.setattr(daily.aegis_max, "checked", lambda snapshot: (None, None))
     monkeypatch.setattr(daily.ledger, "restore", lambda *a: NS(reading=NS(
@@ -146,3 +146,62 @@ def test_runtime_refuses_broker_environment(monkeypatch):
     monkeypatch.setenv("APCA_API_KEY_ID", "forbidden")
     with pytest.raises(ValueError):
         daily._guard()
+
+
+def test_autocommit_client_flag_never_suffices(monkeypatch, tmp_path):
+    db = NS(read_only=True, autocommit=True, execute=lambda q: NS(fetchone=lambda: ("off",)))
+    monkeypatch.setattr(daily.testudo_ingest, "sessions", lambda db: pytest.fail("server permits writes"))
+    with pytest.raises(ValueError):
+        daily.process(db, tmp_path, due=daily.FIRST, seed=b"", prior_actions=None,
+                      anchor=ANCHOR, snapshot=None, acquire=pytest.fail, check_only=True)
+
+
+def test_process_retries_are_exact_and_missing_predecessor_preserves_current_data(monkeypatch, tmp_path, launch):
+    seed, obs = launch
+    receipts = {DAY: RECEIPT}
+    db = NS(read_only=True, autocommit=True, execute=lambda q: NS(fetchone=lambda: ("on",))
+            if q.startswith("SHOW") else [(day, OBS) for day in receipts])
+    monkeypatch.setattr(daily, "_guard", lambda: None)
+    monkeypatch.setattr(daily, "FIRST", am.START)
+    monkeypatch.setattr(daily.testudo_ingest, "sessions", lambda db: receipts)
+    observations = {DAY: obs}
+    monkeypatch.setattr(daily.testudo_ingest, "lookup", lambda db, day: observations[day])
+    monkeypatch.setattr(daily.aegis_max, "checked", lambda snapshot: controller())
+    monkeypatch.setattr(daily.aegis_context, "decode", decode)
+    calls = []
+
+    def acquire(state, day, observation):
+        calls.append(day)
+        return b"market"
+
+    def run(due, check=False):
+        return daily.process(db, tmp_path, due=due, seed=seed, prior_actions=actions(am.START),
+                             anchor=ANCHOR, snapshot=None, acquire=acquire, check_only=check)
+
+    tip = run(DAY)
+    assert tip.lineage == run(DAY).lineage == run(DAY, True).lineage
+    assert calls == [DAY] and len(list((tmp_path / "history").iterdir())) == 1
+    later = CAL.next_session(tip.reading.next_open).date()
+    receipts[later] = RECEIPT
+    observations[later] = NS(receipt=NS(session=later, version="rc1-daily-1"), receipt_sha256=RECEIPT)
+    with pytest.raises(ValueError):
+        run(later)
+    assert calls == [DAY, later] and (tmp_path / "context" / f"{later}.json").read_bytes() == b"market"
+    assert not (tmp_path / "history" / f"{later}.json").exists()
+
+
+def test_failure_receipt_preserves_first_attempt_and_omits_error_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(daily, "WORK", tmp_path)
+    monkeypatch.setattr(daily.testudo_host, "_due", lambda now: DAY)
+    folder = tmp_path / "reviews"
+    folder.mkdir()
+
+    def fail(*args):
+        raise ValueError("private details")
+
+    monkeypatch.setattr(daily, "run", fail)
+    assert daily.main("close") == 1
+    path = folder / f"{DAY}.json"
+    raw = path.read_bytes()
+    assert json.loads(raw)["due"] == str(DAY) and b"private details" not in raw
+    assert daily.main("close") == 1 and path.read_bytes() == raw
