@@ -145,10 +145,16 @@ def advance(snapshot, controller, cross, context):
             portfolio = current[key]
         ids = {lot.security_id for lot in lots(portfolio.book)}
         held = {lot.security_id for lot in portfolio.book.holdings}
+        events = tuple(e for sid in sorted(held) for e in cross.events.get(sid, ()))
+        for event in events:
+            if isinstance(event, v3_actions.CashDeal):
+                sid = event.security_id
+                require(key != MAIN and sid in held and sid not in assets and sid not in cross.quotes
+                        and cross.events[sid] == (event,) and event.delay == 0)
+                ids.remove(sid)
         securities = dict(ranked_today)
         for sid in ids - securities.keys():
             securities[sid] = row(assets[sid])
-        events = tuple(e for sid in sorted(held) for e in cross.events.get(sid, ()))
         market = wc.Market(session=day, securities=securities, events=events,
                            signals={k: Decimal(str(prices[k])) for k in ids},
                            quotes={k: cross.quotes[k] for k in ids})

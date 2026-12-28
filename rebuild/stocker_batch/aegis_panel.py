@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal, localcontext
 from math import isfinite
 
-from . import aegis_issuer, aegis_notices, rc1_actions, rc1_event_parser, rc1_history, rc1_prices
+from . import aegis_cash, aegis_issuer, aegis_notices, rc1_actions, rc1_event_parser, rc1_history, rc1_prices
 from . import ranking_window, testudo_collection, v3_actions, wealth_v3
 from .aegis_books import CrossSection, lots, require
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar, session_input
@@ -159,6 +159,7 @@ def roll(snapshot, observation, previous):
     required.update(snapshot["prices"])
     actions = _actions(snapshot, day, observation.actions, previous, assets, required,
                        aegis_notices.carried(snapshot, required))
+    deals = aegis_cash.resolve(snapshot, observation, previous, eligible, actions)
     # A sale does not extinguish an accrued dividend. Check the remaining claim until payment.
     claims = {c.security_id for p in snapshot["books"].values() for c in p.book.claims} - required
     if claims:
@@ -170,6 +171,10 @@ def roll(snapshot, observation, previous):
     for key, item in eligible.items():
         old = assets[key]
         symbol, sid = old["ticker"], old["sid"]
+        if sid in deals:
+            require(sid not in events and key in snapshot["assets"])
+            events[sid] = (deals[sid],)
+            continue
         news, releases, ratio, reset = _events(old, day, actions.get(symbol, ()), sid in owned,
                                                sid in required, item.decision)
         value, opening = _update(old, observation.prices.equities[symbol], day, ratio, reset, sid in required)
@@ -179,7 +184,7 @@ def roll(snapshot, observation, previous):
         if news:
             events[sid] = tuple(news)
             payments.update(releases)
-    require(quotes.keys() == required)
+    require(deals.keys() <= owned and quotes.keys() == required - deals.keys() and deals.keys() <= events.keys())
     identities = aegis_notices.dormant(snapshot, updated)
     notices, future = aegis_notices.track(snapshot, day, {**identities, **updated}, previous, observation.actions)
     unsupported = defaultdict(list)
