@@ -7,7 +7,7 @@ header {
   position:sticky;
   z-index:1;
   top:0;
-  padding-top:min(3vw,15px);
+  padding-top:min(2vw,10px);
   background:var(--frame);
   pointer-events:none;
   user-select:none;
@@ -16,7 +16,7 @@ header {
 canvas {
   display:block;
   width:100%;
-  height:min(63cqw,35svh);
+  height:min(72cqw,40svh);
   background:#01040a;
 }
 .rail {
@@ -52,7 +52,7 @@ footer { padding:1em 0; font-size:.9em; color:#b6b5ff }
 footer p+p { margin-top:.85em }
 @media (max-height:480px) {
   header { padding-top:0 }
-  canvas { height:32svh }
+  canvas { height:36svh }
   .rail { padding-bottom:.4em }
 }
 @media (max-width:365px) {

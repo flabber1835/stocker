@@ -29,16 +29,20 @@ change coincides with a band, flag review and withhold conflicting actions
 because the preview cannot combine them.
 Recent activity describes modeled changes in held quantities. Keep these
 separate from broker fills. Prefer an unavailable label to inventing a
-security name or a trade. The tables always represent the latest accepted
-session while the disc moves through history.
+security name or a trade. The tables and hub always represent the latest
+accepted close.
 
 ## Presentation and serving
 
-Keep the passive 60 by 8 disc pinned above the Paper tables. Rotate about
-its vertical axis, replay eight prior trading sessions in single steps and
-reverse to the latest in a five-second loop with a rest at the latest.
-Indicate the replay date in the hub. No touch, mouse, or keyboard controls
-on the disc. Pause when hidden and respect reduced motion.
+Keep the passive 60 by 8 disc pinned above the Paper tables. Use the last
+eight closes in chronological order from hub to rim. The outermost ring
+is the latest accepted close. Show its date and warning count in the hub.
+Rotate once a minute at constant speed. Time only changes the viewing
+angle. A newly accepted close moves every earlier session one ring inward.
+Frame the rim close to the screen edges. Allow for the highest block
+through a full revolution so the camera stays still as warnings rotate.
+No history playback or touch, mouse, or keyboard controls on the disc.
+Pause when hidden and respect reduced motion.
 
 Use the [private display](rebuild-private-display.md) trust boundary, a
 separate least-privilege Windows Node process on 127.0.0.1 port 8186 and
@@ -79,8 +83,7 @@ the phone over the private network and verify Paper's route still works.
 
 The initial activity covers the last 30 sessions. Retain up to 60 changes
 thereafter. Omit changes on ambiguous corporate-action days and uncertain
-resizes or exits when no previous security mapping is available. Data
-observed during the five-second animation never replaces the tables.
+resizes or exits when no previous security mapping is available.
 
 To retire only this display, remove the Serve handler on 8444, stop its
 Windows process and disable its startup entry. Disable the

@@ -1,4 +1,4 @@
-import { phase, scoreAt } from "./motion.mjs"
+import { rings, yawAt, scoreAt } from "./motion.mjs"
 
 // Project the physical annuli, dark caps and lit bevels. A separate, lower
 // resolution light pass adds the bloom without softening the main surface.
@@ -52,8 +52,7 @@ export function createDisc(canvas) {
   ]
   const reduce = matchMedia("(prefers-reduced-motion: reduce)")
   const pitch = 34
-  let day,
-    days = [],
+  let sessions = [],
     yaw,
     startTime,
     frame,
@@ -101,10 +100,10 @@ export function createDisc(canvas) {
         b = max(y, b)
       }
     }
-    S = min((W * (W < 470 ? 0.951 : 0.914)) / (r - l), (H * 0.897) / (b - t))
+    S = min((W * 0.985) / (r - l), (H * 0.924) / (b - t))
     u = S / 385
     ox = W * 0.5
-    oy = H * 0.483 - (b + t) * 0.5 * S
+    oy = H * 0.484 - (b + t) * 0.5 * S
   }
   function prep(c, w, h, ratio) {
     const x = max(1, round(w * ratio)),
@@ -476,23 +475,20 @@ export function createDisc(canvas) {
     solid(arc(1.004, 0.012), "#a2ffff", rgb(CYAN, 1, under))
   }
 
-  function tiles(offset) {
+  function tiles() {
     const dr = 0.0875,
       r0 = 0.302,
       out = [],
       R = []
-    for (let age = -1; age <= 8; age++) {
-      const d = age - offset
-      if (d <= -1 || d >= 8) continue
-      const start = r0 + max(0, d) * dr,
-        end = r0 + min(8, d + 1) * dr
+    // Radius increases with the session date. Rotation never selects a date.
+    for (const [ring, session] of sessions.entries()) {
+      const start = r0 + ring * dr,
+        end = start + dr
       const r = (end + start) * 0.5,
-        appear = min(1, 8 - d, 1 + d),
-        g = min(0.0041 * style.seam, (end - start) * 0.26)
-      const prior = days[day - age]
+        g = min(0.0041 * style.seam, dr * 0.26)
       const row = []
       for (let i = 0; i < 60; i++) {
-        const v = scoreAt(prior, i),
+        const v = scoreAt(session, i),
           k = mode(v)
         const a = yaw + (i + 0.5) * step,
           ca = cos(a),
@@ -500,16 +496,15 @@ export function createDisc(canvas) {
         const z = -r * ca
         const height =
           0.078 + style.height * (v > 0 ? -0.062 * Math.tanh(v / 1750) : 0.0605 * min(-v / 1000, 4.65))
-        const y = 0.016 + max(0.009, height - 0.016) * min(1, appear * 1.38)
+        const y = max(0.025, height)
         const item = {
           i,
           k,
-          age,
+          ring,
           a,
           sa,
           ca,
           r,
-          appear,
           start: start + g,
           end: end - g,
           gap: min(0.0037 * style.seam, 0.018 * r),
@@ -519,7 +514,7 @@ export function createDisc(canvas) {
           m: materials[k]
         }
         row.push(item)
-        if (appear > 0.018) out.push(item)
+        out.push(item)
       }
       R.push(row)
     }
@@ -530,7 +525,7 @@ export function createDisc(canvas) {
     return out
   }
   function paintTile(t, fast) {
-    const { i, k, age, a, r, start, end, y, ca, sa, m, gap, appear } = t
+    const { i, k, ring, a, r, start, end, y, ca, sa, m, gap } = t
     const { core, fluor, dark, mid, edge } = m
     const s0 = step * 0.5 - gap / start,
       s1 = step * 0.5 - gap / end
@@ -542,7 +537,7 @@ export function createDisc(canvas) {
       ss = u * p[2],
       L = 0.53 * sa - 0.85 * ca
     const toFront = [-sin(a - s0), -ca - end / max(camZ, 0.0001), sin(a + s0), ca + start / max(camZ, 0.0001)]
-    const energy = style.spill * appear
+    const energy = style.spill
     const sideWidth = max(0.34, 0.92 * ss)
     const corners = seq(4).map((i) => V(i, 0.012))
     for (let j = 0; j < 4; j++) {
@@ -636,7 +631,7 @@ export function createDisc(canvas) {
         )
       }
     }
-    const theta = (i + age * 3) * 27.67,
+    const theta = (i + ring * 3) * 27.67,
       varied = sin(theta) * 0.035 + cos(i * 8.92) * 0.028
     const spec = pow(max(0, -sa * 0.82 + ca * 0.57), 14) * 0.25 + pow(max(0, sa * 0.92 + ca * 0.4), 18) * 0.48
     const shade = clamp(0.21 + varied + 0.1 * ca - 0.12 * sa + 0.07 * (1 - r))
@@ -686,7 +681,7 @@ export function createDisc(canvas) {
       const hot = raised ? blend(fluor, n.m.fluor, n.k !== k ? 0.75 : 0.3) : fluor
       const cold = blend(hot, core, clamp(0.12 + 0.46 * lightDir + 0.28 * spec))
       if (!fast) {
-        const g = clamp((0.17 + max(0, lightDir) * 0.065 + (raised ? 0.13 : 0)) / max(0.38, appear))
+        const g = clamp(0.17 + max(0, lightDir) * 0.065 + (raised ? 0.13 : 0))
         const n1 = mixVec2(b, p, g),
           n2 = mixVec2(c, p, g)
         const shine = grad(ctx, b, n1, [
@@ -709,7 +704,7 @@ export function createDisc(canvas) {
   function mixVec2(a, b, t) {
     return [mix(a[0], b[0], t), mix(a[1], b[1], t)]
   }
-  function hub(tiles, offset) {
+  function hub(tiles) {
     let h = 0.164
     for (const t of tiles) {
       if (t.r > 0.86) continue
@@ -745,11 +740,10 @@ export function createDisc(canvas) {
       trace(arc(0.237, h, a + 0.02, a + TAU / 3 - 0.02, 58), "#0c687c", 1.24 * u, "#004c6e", 1.25 * u)
       trace(arc(0.237, h, a + 0.03, a + 0.47, 19), "#c5ffff", 1.5 * u, "#00d0fc", 3.5 * u)
     }
-    const { affected, date } = days[day]
-    const pulse = abs(offset) * 2
+    const { affected, date } = sessions.at(-1)
     const f = 0.81,
       size = S * 0.134
-    halo(ctx, cp, r * 0.97, r * 0.83 * cameraSin, [21, 154, 203], 0.19 + 0.12 * pulse)
+    halo(ctx, cp, r * 0.97, r * 0.83 * cameraSin, [21, 154, 203], 0.19)
     const title = date.slice(5).replace("-", "/")
     for (const c of [ctx, glow]) {
       c.save()
@@ -757,7 +751,7 @@ export function createDisc(canvas) {
       c.scale(1, f)
       c.textAlign = "center"
       c.textBaseline = "middle"
-      c.fillStyle = c === ctx ? "#e0ffff" : rgb(CYAN, 0.55 + 0.31 * pulse)
+      c.fillStyle = c === ctx ? "#e0ffff" : rgb(CYAN, 0.55)
       c.font = "600 " + size + 'px "Segoe UI",Arial,sans-serif'
       c.fillText(String(affected), 0, -size * 0.19)
       c.font = "600 " + S * 0.062 + 'px "Segoe UI",Arial,sans-serif'
@@ -790,9 +784,9 @@ export function createDisc(canvas) {
     }
     ctx.save()
     ctx.globalCompositeOperation = "lighter"
-    bloom(blur1, fast ? 0.55 : 0.87, 2.6, 0.48)
-    bloom(blur2, 0.32, 10, 0.4)
-    if (!fast) bloom(blur2, 0.155, 36, 0.32)
+    bloom(blur1, fast ? 0.7 : 0.87, 2.6, 0.49)
+    bloom(blur2, 0.32, 10, 0.38)
+    bloom(blur2, 0.155, 36, 0.24)
     ctx.globalAlpha = 1
     const arcTan = Math.acos(clamp(-1.042 / max(0.00001, camZ), -1, 1))
     if (camZ > 1.05) {
@@ -802,7 +796,7 @@ export function createDisc(canvas) {
     }
     ctx.restore()
   }
-  function draw(offset = 0, fast = false) {
+  function draw(fast) {
     W = canvas.clientWidth
     H = canvas.clientHeight
     if (!W || !H) return
@@ -810,20 +804,15 @@ export function createDisc(canvas) {
     prep(ctx, W, H, SS)
     prep(glow, W, H, fast ? 1 : 1.35)
     setView()
-    const out = tiles(offset)
+    const out = tiles()
+    // Frame for the tallest block at the far edge, independent of angle.
     let top = H
-    for (const t of out)
-      top = min(
-        top,
-        at(t.a, t.end, t.y)[1],
-        at(t.a - step * 0.5, t.end, t.y)[1],
-        at(t.a + step * 0.5, t.end, t.y)[1]
-      )
+    for (const t of out) top = min(top, at(0, t.end, t.y)[1])
     const lower = at(PI, 1.035, -0.113)[1],
-      extra = max(0, H * 0.053 - top)
+      extra = max(0, H * 0.034 - top)
     if (extra > 0) {
-      const ratio = min(1, (0.862 * H) / (lower - top))
-      oy = (oy - top) * ratio + H * 0.053
+      const ratio = min(1, (0.905 * H) / (lower - top))
+      oy = (oy - top) * ratio + H * 0.034
       S *= ratio
       u = S / 385
     }
@@ -832,24 +821,21 @@ export function createDisc(canvas) {
     let core = false
     for (const t of out) {
       if (!core && t.dist >= 0) {
-        hub(out, offset)
+        hub(out)
         core = true
       }
       paintTile(t, fast)
     }
-    if (!core) hub(out, offset)
+    if (!core) hub(out)
     optics(fast)
-    canvas.dataset.session = days[day].date
   }
 
   function animate(now) {
     frame = undefined
-    if (document.hidden || !days.length) return
+    if (document.hidden || !sessions.length) return
     if (!lastFrame || now - lastFrame >= 38 || reduce.matches) {
-      const view = phase(now - startTime, reduce.matches)
-      yaw = view.yaw
-      day = days.length - 1 - view.back
-      draw(view.offset, !reduce.matches)
+      yaw = yawAt(now - startTime, reduce.matches)
+      draw(!reduce.matches)
       lastFrame = now
     }
     if (!reduce.matches) frame = requestAnimationFrame(animate)
@@ -869,8 +855,9 @@ export function createDisc(canvas) {
 
   return (rows) => {
     if (previousSession === rows.at(-1)?.date) return
-    days = rows
-    const latest = days.at(-1)
+    sessions = rings(rows)
+    const latest = sessions.at(-1)
+    canvas.dataset.session = latest?.date ?? ""
     previousSession = latest?.date
     canvas.setAttribute(
       "aria-label",
@@ -878,7 +865,7 @@ export function createDisc(canvas) {
         ? latest.date +
             " close. " +
             latest.affected +
-            " of 60 helpers warn. Each ring outward is one earlier session. Cyan is clear, amber is near threshold and orange-red is a warning."
+            " of 60 helpers warn. The outer ring shows this close. Each ring inward is one earlier session. Cyan is clear, amber is near threshold and orange-red is a warning."
         : "Waiting for the latest model close."
     )
     restart()
