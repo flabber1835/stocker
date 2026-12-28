@@ -64,6 +64,18 @@ class ProjectionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.slots(book, assets, .55, .55)
 
+    def test_rebalance(self):
+        assets = {"1": dict(ticker="AAA"), "2": dict(ticker="BBB")}
+        book = dict(holdings=[dict(slot=8, security_id="1", exit_reason=None),
+                              dict(slot=3, security_id="2", exit_reason=None)], entries=[], cooling=[])
+        band = dict(order=["1", "2"], weights=[.65, .35])
+        for target, actions in [(.55, ["TRIM", "ADD"]), (1, ["-", "-"]), (0, ["TRIM", "TRIM"])]:
+            slots = p.slots(book, assets, target, .55, band)
+            self.assertEqual([slots[i]["action"] for i in [8, 3]], actions)
+        band["order"].reverse()
+        with self.assertRaises(ValueError):
+            p.slots(book, assets, .55, .55, band)
+
     def test_changes(self):
         changes = p.changes(p.FIRST, {"a": "1", "b": "0.000000001", "c": "2"},
                             {"a": "1.02", "c": "4"}, {"a": "AAA", "b": "BBB", "c": "CCC"}, {"c"})

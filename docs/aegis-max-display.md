@@ -22,6 +22,11 @@ complete, sanitized JSON projection by atomic rename.
 
 Use the main shadow book's twenty slots and show open, close, cooldown and
 exposure change indications like Paper. Show variable next-open targets.
+If the model has queued a band rebalance at unchanged positive exposure,
+show its above-mean trims and below-mean additions. These are model
+directions only. Additions depend on sale proceeds. If a positive target
+change coincides with a band, flag review and withhold conflicting actions
+because the preview cannot combine them.
 Recent activity describes modeled changes in held quantities. Keep these
 separate from broker fills. Prefer an unavailable label to inventing a
 security name or a trade. The tables always represent the latest accepted

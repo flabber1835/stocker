@@ -189,7 +189,7 @@ def frozen(root):
                 target=float(reading["target"]), exposure=float(reading["exposure"]))
 
 
-def slots(book, assets, target, exposure):
+def slots(book, assets, target, exposure, band=None):
     result = [dict(symbol=None, action="-", cooldown=0) for _ in range(20)]
 
     def set_slot(item, action, cooldown=0):
@@ -199,8 +199,22 @@ def slots(book, assets, target, exposure):
         result[i] = dict(symbol=ticker, action=action, cooldown=cooldown)
 
     intent = "ADD" if target > exposure else "TRIM" if target < exposure else "HOLD"
+    rebalance = {}
+    if band and target:
+        # Match the shadow band's closing comparison. Only the subsequent
+        # opening can establish the proceeds available to fund the additions.
+        weights = band["weights"]
+        require(band["order"] == [item["security_id"] for item in book["holdings"]]
+                and len(weights) == len(band["order"]) >= 2 and all(0 < w <= 1 for w in weights))
+        mean = sum(weights) / len(weights)
+        for sid, weight in zip(band["order"], weights):
+            if target != exposure:
+                rebalance[sid] = "-"
+            else:
+                rebalance[sid] = "TRIM" if weight > mean else "ADD" if weight < mean else "HOLD"
     for item in book["holdings"]:
-        set_slot(item, "CLOSE" if item["exit_reason"] is not None else intent)
+        action = rebalance.get(item["security_id"], intent)
+        set_slot(item, "CLOSE" if item["exit_reason"] is not None else action)
     for item in book["entries"]:
         set_slot(item, "OPEN")
     for item in book["cooling"]:
@@ -291,8 +305,10 @@ def projection(root, baseline, prior):
         previous = current
     require(json.loads((work / "status.json").read_bytes()) == status)
     observed = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    display = dict(session=session, nextOpen=opening, target=target, attention=(work / "ATTENTION").exists(),
-                   observed=observed, days=days, slots=slots(book, assets, target, exposure), activity=recent)
+    band = state["books"][MAIN].get("band")
+    review = (work / "ATTENTION").exists() or bool(band and target and target != exposure)
+    display = dict(session=session, nextOpen=opening, target=target, attention=review,
+                   observed=observed, days=days, slots=slots(book, assets, target, exposure, band), activity=recent)
     cursor = dict(session=session, lineage=lineage, positions=positions(triples), activity=recent,
                   assets={sid: [assets[sid]["ticker"], assets[sid]["scale"]] for _, sid, _ in triples})
     return display, cursor
