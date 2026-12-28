@@ -14,6 +14,25 @@ opening must be the reading's next session. Use the continuous controller and
 the strategy's sizing with actual 1x PAPER buying power and verified identity.
 A dedicated guarded projection enters the same admission, dispute, funding,
 approval, claim, submission and reconciliation checks as supervised Testudo.
+For every proposed equity purchase, resolve the issuer using the current SEC
+reference and reject a changed CIK when the model has a historical CIK.
+Ignore leading zeros. One documented succession below binds the exact older
+model identity to its current listing for this formation. Historical SID labels provide
+no CIK evidence and still require a unique current issuer. A pending strategy
+band adjustment cannot be combined with initial sizing at positive exposure.
+
+### FTI issuer evidence
+
+The reviewed v7 book carries the earlier FMC Technologies CIK 1135152 for
+security 13303. [The former issuer](https://www.sec.gov/Archives/edgar/data/1135152/000119312516793130/d312502d8k.htm)
+reported the business combination. [TechnipFMC confirmed the completed merger](https://www.sec.gov/Archives/edgar/data/1681459/000168145919000084/technipfmc-20181231x11xk.htm)
+on January 16, 2017 and trading under FTI. The [September 2026 Form 10-Q](https://www.sec.gov/Archives/edgar/data/1681459/000168145926000053/R1.htm)
+identifies the NYSE ordinary shares as CIK 1681459. For December 29 only,
+require the precise listing UUID and composite and share class FIGIs from the
+reviewed book, fresh native confirmation and this current SEC identity.
+Record the link in the approved proposal. The research issuer is unchanged.
+
+### Dispatch
 Leave the original rehearsal refusal in force. Recheck authority and source at
 dispatch. Never replay an uncertain submission. Recovery may look up only the
 previously claimed client order ID. A complete sequence of receipts may be

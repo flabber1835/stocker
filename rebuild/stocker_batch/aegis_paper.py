@@ -80,6 +80,32 @@ def _authority(db, client, mandate, authorize, close, collector):
     return seal, guard
 
 
+def _issuers(terms, market):
+    """Verify current issuer admission against any earlier CIK in the shadow book."""
+    resolved = rc1_admission.validate(terms)
+    purchases = rc1_admission._new(terms["account"], terms["legs"])
+    _require(set(purchases) == resolved.keys())
+    previous = {row.ticker: (sid, row.issuer_id) for sid, row in market.securities.items()}
+    for ticker, current in resolved.items():
+        sid, historical = previous[ticker]
+        if historical.startswith("SEC_CIK:"):
+            raw = historical.removeprefix("SEC_CIK:")
+            _require(re.fullmatch("[0-9]{1,10}", raw) and int(raw) > 0)
+            if historical == "SEC_CIK:1135152":
+                # Documented 2017 succession. Reject a stale predecessor even if the ticker matches.
+                _require(sid == "13303" and ticker == "FTI" and terms["session"] == "2026-12-29"
+                         and current == "SEC_CIK:0001681459")
+                record = terms["issuer_admission"]["bindings"][ticker]
+                listing, decision = record["asset"], record["decision"]
+                _require(listing["exchange"] == "NYSE" and listing["ticker"] == ticker
+                         and listing["asset_id"] == "3da39dd1-747d-4b23-99ab-e59c22a69ab7"
+                         and decision["composite"] == "BBG00DL8NMV2" and decision["share_class"] == "BBG00DL8NMT5")
+                terms["issuer_succession"] = dict(ticker=ticker, historical=historical, current=current,
+                                                  effective="2017-01-16", filing="0001681459-26-000053")
+            else:
+                _require(current == "SEC_CIK:" + raw.zfill(10))
+
+
 def _formation(mandate, close, verified, seal):
     account = verified.account
     _require(account.account == mandate.paper and account.cash == account.prior_equity == mandate.cash
@@ -103,7 +129,7 @@ def _formation(mandate, close, verified, seal):
                  valuation=dict(source="prior-close-v1", session=str(close.reading.session), capture=close.receipt))
     rc1_admission.admit(terms, close.instruments, {}, set())
     _require(not terms.get("issuer_admission", {}).get("withheld"))
-    rc1_admission.validate(terms)
+    _issuers(terms, market)
     selected = rc1_preview._compile(terms, bind_account=False)
     _require(not selected.plan.exits and selected.plan.buys)
     return selected.saved

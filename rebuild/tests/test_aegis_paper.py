@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -13,6 +14,51 @@ from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.planning import closing_calendar
 from test_rc1_approval import journal
 from test_testudo_engine import setup
+
+
+def test_issuer_comparison_keeps_the_native_admission_mandatory(monkeypatch):
+    terms = dict(account=dict(balances={}), legs=[dict(symbol="ABC", notional="100")])
+    row = SimpleNamespace(ticker="ABC", issuer_id="SEC_CIK:12345")
+    market = SimpleNamespace(securities={"sid": row})
+    resolved = {"ABC": "SEC_CIK:0000012345"}
+    monkeypatch.setattr(engine.rc1_admission, "validate", lambda proposal: resolved)
+    engine._issuers(terms, market)
+    for mismatch in ("SEC_CIK:12346", "SEC_CIK:", "SEC_CIK:0", "SEC_CIK:12345 "):
+        row.issuer_id = mismatch
+        with pytest.raises(PaperReadBlocked):
+            engine._issuers(terms, market)
+    row.issuer_id = "SID:abc"
+    engine._issuers(terms, market)
+    resolved.clear()
+    with pytest.raises(PaperReadBlocked):
+        engine._issuers(terms, market)
+
+
+@pytest.mark.parametrize("field", ["asset_id", "exchange", "composite", "share_class", "session", "issuer", "sid"])
+def test_successor_is_specific_to_one_native_listing_and_opening(monkeypatch, field):
+    listing = dict(exchange="NYSE", ticker="FTI", asset_id="3da39dd1-747d-4b23-99ab-e59c22a69ab7")
+    decision = dict(composite="BBG00DL8NMV2", share_class="BBG00DL8NMT5")
+    proof = dict(bindings={"FTI": dict(asset=listing, decision=decision)})
+    terms = dict(session="2026-12-29", account=dict(balances={}), issuer_admission=proof,
+                 legs=[dict(symbol="FTI", notional="100")])
+    row = SimpleNamespace(ticker="FTI", issuer_id="SEC_CIK:1135152")
+    market = SimpleNamespace(securities={"13303": row})
+    resolved = {"FTI": "SEC_CIK:0001681459"}
+    monkeypatch.setattr(engine.rc1_admission, "validate", lambda proposal: resolved)
+    engine._issuers(terms, market)
+    assert terms.pop("issuer_succession")["current"] == resolved["FTI"]
+    if field in listing:
+        listing[field] = "different"
+    elif field in decision:
+        decision[field] = "different"
+    elif field == "issuer":
+        resolved["FTI"] = "SEC_CIK:0001135152"
+    elif field == "sid":
+        market.securities = {"123": row}
+    else:
+        terms["session"] = "2026-12-30"
+    with pytest.raises(PaperReadBlocked):
+        engine._issuers(terms, market)
 
 
 def case(monkeypatch, *, collision=False, target=.375):
