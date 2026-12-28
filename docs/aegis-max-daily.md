@@ -1,0 +1,64 @@
+# Aegis Max daily research
+
+Keep the existing Testudo collector, journal, approved evidence and disabled PAPER
+configuration intact. Run a separate unprivileged research process after the
+collection deadline. Start only from an independently pinned reconstruction of
+the reviewed v7 Testudo portfolios. Recreate all necessary active and warming
+books, verify against their recorded histories, and retain their own entries,
+lots, group stops, drift orders and payables. Never seed a new helper from
+another helper or reconstruct the votes from the account.
+
+For each consecutive XNYS session require the original daily capture, dated
+market observations and complete helper roster. Recompute the 20-slot books
+in their own price units. Form the monthly book at the first trading close
+using four prior rankings. Respect the 126-session band warm-up separately
+for each launch. Pass the resulting contemporaneous marks through the same
+Aegis Max controller. Detect missing and conflicting evidence and retain a
+retryable alert instead of fabricating inputs or skipping dates.
+
+Keep new research state and integrity checks separate from the original
+collector. Execution proposals must preserve the exact exposure, including
+nonstandard fractions. Neither data collection nor a scheduled close can
+approve an order. No trading permission, automatic broker opening, or change
+to the account journal is part of this release.
+
+## Continuation and restart
+
+The fixed research archive begins January 4, 2016. Its measured decisions
+start July 11 after warm-up and end December 24, 2026. Keep this archive
+unchanged. The seed contains the core book, 60 next eligible voters and two
+warming portfolios, 254 closing marks per listing, the 20-day raw dollar
+volumes, prior rankings, delayed cash terms and SPY history. Validate each
+book against its independent frozen NAV and the common ranked history.
+Keep the seed, reviewed boundary actions and installed code hashes pinned
+outside the mutable cache. The archive hash is pinned in the replay code.
+
+Read the native observation from the separate immutable Testudo evidence
+database in read-only mode. Keep each same-day [supplement](aegis-context.md)
+even when an earlier decision is blocked. Refuse a missing session or late
+recapture. Advance only one adjacent exchange session at a time. Check raw
+opening and close units, listing UUID, ticker and FIGIs. Carry the reviewed
+issuer and any verified CUSIP. Warm new listings and require issuer review
+before ranking. Require matching codes for held dividends and required splits.
+Stop on a conflict affecting a required position or prior leader. Reset an
+unheld rolling price history across an unexplained structural action.
+Accrue ordinary USD distributions on the ex-date and release the cash on
+or after its payment date. Exceptional events need explicit review.
+
+One locked writer publishes a dated JSON record containing votes, marks,
+holdings, [market inputs](aegis-market.md), next target and hashes linking
+the prior record, observation, context and new checkpoint. Write the
+pending checkpoint first, publish the dated entry, then refresh the cache.
+A retry accepts only a matching entry and checkpoint. On restart replay the
+archive and every appended controller input, verify the evidence links,
+recompute ballots and decisions and check the latest holdings and NAV.
+The local digests detect inconsistency. They assume a trusted host owner.
+
+Use the [research timer](aegis-timer.md) for `close`. Run the same executable
+with `check` to verify currency without collecting or appending a close.
+An unsuccessful close exits nonzero and writes `ATTENTION` in max-state.
+Treat a stale status or missing service run as incomplete even when no marker
+was written. Investigate the first uncommitted session and use only retained
+dated evidence. A same-day outage can require manual review. Never roll a
+prior signal forward as a substitute. The [opening adapter](aegis-max-execution.md)
+consumes only a verified tip and separately reconciled opening inputs.

@@ -180,6 +180,11 @@ def _advance(prior: Book, market: Market, *, band: "Band | None" = None) -> Day:
     if set(market.unavailable).intersection(market.quotes):
         raise ValueError("an unavailable opening cannot provide an executable quote")
     settled, pending = _distributions(prior, market)
+    return _from_settlement(prior, market, settled, pending, band)
+
+
+def _from_settlement(prior, market, settled, pending, band):
+    """Keep the same purchases, exits, ranking and sizing after a dated settlement."""
     positions, entries = _rebind(prior, market, settled)
     held, sold, proceeds = sell(positions, market.quotes, market.unavailable)
     released = (*settled.released, *((h.slot, h.security_id) for h in sold))

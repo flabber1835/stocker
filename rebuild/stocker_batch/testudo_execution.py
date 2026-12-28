@@ -42,12 +42,17 @@ def _power(account, multiplier, buying_power):
 
 
 def _validate(snapshot, market, marks, account, nav):
-    book = snapshot.portfolio.book
+    _validate_book(snapshot.portfolio, snapshot.decision.next_open, market, marks, account, nav)
+    _require(float(nav) == snapshot.signals.navs[-1])
+
+
+def _validate_book(portfolio, next_open, market, marks, account, nav):
+    book = portfolio.book
     lots = (*book.holdings, *book.entries)
     ids = {lot.security_id for lot in lots}
-    _require(book.initialized and snapshot.portfolio.elapsed >= 126 and not book.pending
+    _require(book.initialized and portfolio.elapsed >= 126 and not book.pending
              and market.session == book.session == account.price_session and not market.miss
-             and snapshot.decision.next_open == account.session and not account.reduce_only
+             and next_open == account.session and not account.reduce_only
              and not account.migration and not account.recover_from
              and ids.isdisjoint({BILL, "SENTINEL:BIL"}) and marks.keys() == ids | {BILL}
              and marks[BILL].symbol == BILL and len(ids) == len(lots) == len({h.issuer_id for h in lots})
@@ -62,10 +67,9 @@ def _validate(snapshot, market, marks, account, nav):
     value = book.cash + sum(c.amount for c in book.claims)
     for lot in book.holdings:
         value += lot.shares * marks[lot.security_id].raw_close
-    _require(isinstance(nav, Decimal) and nav.is_finite() and value == nav
-             and float(nav) == snapshot.signals.navs[-1])
-    _require(testudo_band.propose(book, market.securities, nav, snapshot.portfolio.elapsed)
-             == snapshot.portfolio.band)
+    _require(isinstance(nav, Decimal) and nav.is_finite() and value == nav)
+    _require(testudo_band.propose(book, market.securities, nav, portfolio.elapsed)
+             == portfolio.band)
 
 
 def _trims(band, account, symbols, proposal):

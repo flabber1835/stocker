@@ -67,11 +67,17 @@ def certified_signals(listing: Listing) -> CertifiedSignals | None:
     if any(bar.volume is None for bar in liquidity_bars):
         return None
     dollars = [float(bar.raw_close) * bar.volume for bar in liquidity_bars]
+    return _signals_from_prices([bar.signal_close for bar in listing.bars], dollars)
+
+
+def _signals_from_prices(closes, dollars):
+    """Pure arithmetic after listing qualification and raw liquidity measurement."""
+    if len(closes) != LOOKBACK + 1 or len(dollars) != LIQUIDITY_SESSIONS:
+        raise ValueError("incomplete ranking inputs")
     if (not all(isfinite(value) for value in dollars) or dollars[-1] < 5_000_000
             or sum(dollars) / LIQUIDITY_SESSIONS < 20_000_000):
         return None
 
-    closes = [bar.signal_close for bar in listing.bars]
     if None in closes:
         return None
     formation = closes[:-RECENT]

@@ -21,6 +21,8 @@ def _current(db, closing_day, account: rc1_targets.Account):
 
 
 def _compile(proposal, *, bind_account):
+    if bind_account and "aegis_max" in proposal:
+        raise PlanningRefused("AEGIS_MAX_PREVIEW_ONLY", "Aegis Max cannot bind an account")
     rows = proposal["legs"]
     sizes = {r["symbol"]: r["shares"] for r in rows if "shares" in r}
     buys = {r["symbol"]: r["notional"] for r in rows if "notional" in r}
@@ -44,6 +46,8 @@ def _compile(proposal, *, bind_account):
 
 def supervised(reviewed, close: date):
     """Give a reviewed opening a distinct identity from its rehearsal."""
+    if "aegis_max" in reviewed["proposal"]:
+        raise PlanningRefused("AEGIS_MAX_PREVIEW_ONLY", "Aegis Max cannot enter a supervised session")
     migration = reviewed["proposal"]["account"].get("migration")
     if migration is not None and migration.get("mode") != "handover":
         raise PlanningRefused("RC1_MIGRATION_REHEARSAL", "A rehearsal cannot authorize trading")
@@ -67,6 +71,8 @@ def approved_legs(approval, account_id, session, selected):
     if not approval or not paper_coordination.approval_matches(approval, selected.saved, account_id, session):
         return None
     proposal = selected.saved["proposal"]
+    if "aegis_max" in proposal:
+        return None
     rebuilt = _compile(proposal, bind_account=selected.bind_account)
     if selected.saved.get("status") == "rc1_supervised":
         rebuilt = supervised(rebuilt.saved, date.fromisoformat(selected.saved["reviewed_close"]))

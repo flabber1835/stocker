@@ -104,15 +104,20 @@ def advance(prior: Portfolio, market: wealth_v3.Market,
     with localcontext() as ctx:
         ctx.prec = 64
         day = wealth_v3.advance(prior.book, market, band=prior.band)
-        groups, changed = _rebase(prior.groups, prior.book, day.book, market.events)
-        groups, hits = testudo_stops.update(groups, day, market, histories, changed=changed)
-        if hits:
-            lots = tuple(h.model_copy(update={"exit_reason": "stop"})
-                         if h.security_id in hits and not h.exit_reason else h for h in day.book.holdings)
-            day = replace(day, book=day.book.model_copy(update={"holdings": lots}))
-        band = testudo_band.propose(day.book, market.securities, day.nav, prior.elapsed + 1)
-        current = Portfolio(profile="testudo/1", book=day.book, groups=groups, band=band)
-        return Result(day, current, hits)
+        return _finish(prior, market, histories, day, prior.elapsed + 1)
+
+
+def _finish(prior, market, histories, day, elapsed):
+    """Apply shared stops and the band at the actual age of this book."""
+    groups, changed = _rebase(prior.groups, prior.book, day.book, market.events)
+    groups, hits = testudo_stops.update(groups, day, market, histories, changed=changed)
+    if hits:
+        lots = tuple(h.model_copy(update={"exit_reason": "stop"})
+                     if h.security_id in hits and not h.exit_reason else h for h in day.book.holdings)
+        day = replace(day, book=day.book.model_copy(update={"holdings": lots}))
+    band = testudo_band.propose(day.book, market.securities, day.nav, elapsed)
+    current = Portfolio(profile="testudo/1", book=day.book, groups=groups, band=band)
+    return Result(day, current, hits)
 
 
 @dataclass(frozen=True)
