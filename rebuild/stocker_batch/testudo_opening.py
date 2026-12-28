@@ -45,6 +45,12 @@ class Result(Contract):
 
 
 def _scope(book, account):
+    if account.session is not None and account.exposure not in (0, Decimal(".55"), 1):
+        raise ValueError("inconsistent prior simulated opening")
+    _inventory(book, account)
+
+
+def _inventory(book, account):
     owned = {lot.security_id for lot in book.holdings}
     if account.session is None:
         if (account.exposure is not None or account.cash <= 0 or account.positions
@@ -60,7 +66,15 @@ def _scope(book, account):
         raise ValueError("unreconciled prior holdings")
 
 
-def _proposals(portfolio, account, prices, nav, opens, target):
+def _proposals(prior, account, prices, nav, opens, market):
+    """Reconcile a native Testudo cycle from its original sealed snapshot."""
+    target = prior.decision.target
+    if target not in (0, Decimal(".55"), 1):
+        raise ValueError("inconsistent Testudo target")
+    return _target_proposals(prior.portfolio, account, prices, nav, opens, target)
+
+
+def _target_proposals(portfolio, account, prices, nav, opens, target):
     book = portfolio.book
     resize = target != account.exposure
     if portfolio.band and target:
@@ -120,7 +134,7 @@ def _simulate(portfolio, close_market, market, account, *, target: Decimal, next
               expected_nav: float | Decimal | None, bill_close, bill_open, bill_per_share) -> Result:
     """Shared simulation after validating the policy's close and target."""
     book = portfolio.book
-    _scope(book, account)
+    _inventory(book, account)
     if (close_market.session != book.session or market.session != next_open
             or portfolio.elapsed < 126 or not book.initialized or market.miss):
         raise ValueError("require a mature close and its consecutive opening")
@@ -160,7 +174,7 @@ def _simulate(portfolio, close_market, market, account, *, target: Decimal, next
         dividends = v3_actions.settle(held, (), market.events).claims
         accrued = account.receivable + bill_per_share * account.positions.get(BILL, _ZERO)
         accrued += sum(c.amount for c in dividends)
-        changes, carry, band_cash = _proposals(portfolio, account, prices, nav, opens, target)
+        changes, carry, band_cash = _target_proposals(portfolio, account, prices, nav, opens, target)
         cash, balances, fills = account.cash, account.positions.copy(), []
         equity = cash + sum(q * opens[k] for k, q in balances.items())
         for sid, qty in changes:

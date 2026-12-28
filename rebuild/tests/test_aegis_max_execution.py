@@ -34,6 +34,20 @@ def funded(proposal, after):
                           multiplier=D(1), buying_power=after.cash)
 
 
+def test_original_cycle_reconciles_snapshot_and_discrete_target():
+    prior, _ = sample()
+    before = previous(prior)
+    prices = {k: D(v) for k, v in PRICES.items()} | {"BIL": D(100)}
+    args = before, prices, D(1000), prices, quotes(PRICES)
+    changes, carry, _ = testudo_opening._proposals(prior, *args)
+    assert [(k, n < 0) for k, n in changes if n] == [("C", True), ("D", False)] and not carry
+    invalid = prior.model_copy(update={"decision": replace(prior.decision, target=D(".375"))})
+    with pytest.raises(ValueError):
+        testudo_opening._proposals(invalid, *args)
+    with pytest.raises(ValueError):
+        testudo_opening._scope(prior.portfolio.book, previous(prior, exposure=".375"))
+
+
 def test_continuous_target_reaches_fractional_proposal_and_simulated_fill():
     args = setup(initial=True, exposure=1.0)
     plan = bridge.prepare(**args)
