@@ -100,8 +100,8 @@ def _planning_connection(dsn):
 @contextmanager
 def planning_guard(dsn, session):
     if not isinstance(dsn, str):
-        from .testudo_engine import Projection
-        if type(dsn) is Projection:
+        from .testudo_engine import is_projection
+        if is_projection(dsn):
             dsn = dsn.collector
     if not dsn:
         raise PaperReadBlocked("RC1_PLANNING_DSN_REQUIRED")
@@ -176,8 +176,8 @@ def _read(dsn, day, account, parent=None):
             or account.price_session is not None and account.quotes.keys() != account.assets.keys()):
         raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
     if not isinstance(dsn, str):
-        from .testudo_engine import Projection
-        if type(dsn) is Projection:
+        from .testudo_engine import is_projection
+        if is_projection(dsn):
             return dsn.read(day, account, parent)
     with publication(dsn, previous, day, opening, account.account, None, account=account) as (db, source, saved):
         if parent is not None:
