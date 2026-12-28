@@ -16,7 +16,30 @@ pair and symbol. Keep first-time issuers unresolved until supported by dated
 evidence. Replay the same decisions without looking up current information.
 Diagnostics do not change strategy selections or authorize execution.
 
-The inspection command must refuse a missing cache without publishing one.
+Inspection must take the existing exclusive lock without creating a file.
+Require a current published status, no attention marker, a complete committed
+context set and byte agreement with the retained contexts and history. Refuse
+a missing cache without publishing one. A competing process reports contention
+without changing the active writer's evidence or approvals. Only the lock
+holder may record or clear a review. If a matching retained supplement already
+exists, validate and reuse its original bytes. Never ask a provider for a
+replacement for a committed or retained date.
+
+The active writer can restore a missing current supplement from its verified
+retained original. A missing older committed supplement blocks normal restart.
+Keep the writer stopped, run a separate detached verification through the
+last accepted date and compare the affected original against the committed
+supplement digest. Restore only the missing file from those verified bytes
+under the writer lock. Preserve all conflicting evidence for review. Rerun
+the guarded close and independent inspection before resuming.
+
+PAPER preflight and opening compare every retained context and dated decision
+with the primary copy under the same writer lock. Pin both sets of files for
+each authorization check. Lookup-only recovery can tolerate absent mirror
+files when all primary evidence is intact and surviving copies agree. A
+recovery lock never satisfies an opening authorization. Existing attention,
+hold and journal protections still apply.
+
 Only a writer may promote the matching staged checkpoint. Store an independent
 dated copy of native context and accepted history in the private recovery
 directory. Record the failing stage without logging vendor payloads. An input
@@ -82,7 +105,8 @@ The local digests detect inconsistency. They assume a trusted host owner.
 
 Use the [research timer](aegis-timer.md) for `close`. Run the same executable
 with `check` to verify currency without collecting or appending a close.
-An unsuccessful close exits nonzero and writes `ATTENTION` in max-state.
+A failed close exits nonzero. After successful lock acquisition it also writes
+`ATTENTION` in max-state. Lock and runtime errors go to the service journal.
 Keep a dated first-failure receipt under `reviews` for each affected close,
 including the expected date and presence of its supplemental file. A later
 successful retry clears the alert and leaves the failure receipt for audit.

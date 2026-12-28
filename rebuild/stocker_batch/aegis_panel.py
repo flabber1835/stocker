@@ -6,9 +6,9 @@ from decimal import Decimal, localcontext
 from math import isfinite
 
 from . import aegis_issuer, aegis_notices, rc1_actions, rc1_event_parser, rc1_history, rc1_prices
-from . import testudo_collection, v3_actions, wealth_v3
+from . import ranking_window, testudo_collection, v3_actions, wealth_v3
 from .aegis_books import CrossSection, lots, require
-from .planning import adjacent_sessions, closing_calendar, session_input
+from .planning import PlanningRefused, adjacent_sessions, closing_calendar, session_input
 
 
 def _dividend(asset, day, record, decision):
@@ -53,23 +53,38 @@ def _events(asset, day, terms, owned, required, decision):
     return events, releases, float(ratio), reset
 
 
-def _actions(prior, day, observation, previous, names, by_code, carry=()):
-    actions = observation.actions
-    groups = actions.groups
+def _actions(snapshot, day, actions, previous, assets, required, carry):
+    prior = date.fromisoformat(snapshot["session"])
+    names = {x["ticker"] for x in assets.values() if x["sid"] in required}
+    by_code = {x["cusip"]: x["ticker"] for x in assets.values() if x.get("cusip")}
+    require(len(by_code) == sum(bool(x.get("cusip")) for x in assets.values()))
     codes = {k for k, v in by_code.items() if v in names}
-    rc1_actions.check_interval(groups, prior, day, names, codes)
-    testudo_collection.check_earlier(prior, names, codes, actions, previous)
-    testudo_collection.check_announced(prior, day, names, codes, actions, previous, carry=carry)
+    tracked = {row["ticker"] for row in assets.values()}
+    rc1_actions.check_families(previous.groups)
+    rc1_actions.check_interval(actions.groups, prior, day, names, codes)
     index = defaultdict(list)
 
     def terms(capture):
         for kind, rows in capture.groups.items():
+            field, _ = rc1_actions.ACTION_FAMILIES[kind]
             for record in rows:
+                if field:
+                    try:
+                        session_input(record.get(field))
+                    except ValueError:
+                        if not tracked.isdisjoint(aegis_notices.affected(kind, record, by_code)):
+                            raise PlanningRefused("AEGIS_ACTION_DATE", "Verify the tracked economic date") from None
+                        continue
                 when = record.get("ex_date") or record.get("effective_date") or record["process_date"]
                 if when <= str(day) and (when > str(prior) or record["process_date"] >= str(actions.start)):
                     yield rc1_actions.fingerprint(kind, record), (when, kind, record)
 
     before, now = dict(terms(previous)), dict(terms(actions))
+    testudo_collection.check_earlier(prior, names, codes, actions, previous)
+    testudo_collection.check_announced(prior, day, names, codes, actions, previous, carry=carry)
+    for symbol in aegis_notices.missing_due(snapshot.get("announcements", {}), assets, day, now):
+        require(symbol not in names)
+        index[symbol].append(("reset", {}))
     for key, (when, kind, record) in {**before, **now}.items():
         if when <= str(prior) and (key in now and key in before or kind == "cash_dividends"):
             continue
@@ -101,6 +116,9 @@ def _update(old, quote, day, ratio, reset, required):
     rc1_prices.check_opening(quote.raw_open, quote.signal_open, bar)
     valid = bar is not None and bar.session == day and bar.volume and bar.volume > 0 and bar.signal_close
     require(valid or not required)
+    if (not valid and old["raw"] and old["raw"] >= 1 and old["dollars"][-1] >= 5e6
+            and sum(old["dollars"]) >= 4e8 and None not in old["closes"][-ranking_window.LOOKBACK:]):
+        raise PlanningRefused("AEGIS_EQUITY_COVERAGE", f"Verify the liquid listing mark for {old['ticker']}")
     scale = old["scale"] * ratio
     current = float(bar.raw_close) if valid else None
     volume = current * bar.volume if valid else 0.
@@ -139,10 +157,8 @@ def roll(snapshot, observation, previous):
     required = {l.security_id for p in snapshot["books"].values() for l in lots(p.book)}
     owned = {l.security_id for p in snapshot["books"].values() for l in p.book.holdings}
     required.update(snapshot["prices"])
-    names = {x["ticker"] for x in assets.values() if x["sid"] in required}
-    codes = {x["cusip"]: x["ticker"] for x in assets.values() if x.get("cusip")}
-    require(len(codes) == sum(bool(x.get("cusip")) for x in assets.values()))
-    actions = _actions(prior, day, observation, previous, names, codes, aegis_notices.carried(snapshot, required))
+    actions = _actions(snapshot, day, observation.actions, previous, assets, required,
+                       aegis_notices.carried(snapshot, required))
     # A sale does not extinguish an accrued dividend. Check the remaining claim until payment.
     claims = {c.security_id for p in snapshot["books"].values() for c in p.book.claims} - required
     if claims:

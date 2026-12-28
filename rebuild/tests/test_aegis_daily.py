@@ -33,7 +33,9 @@ def actions(day):
 
 
 def decode(payload, day, obs):
-    assert payload == b"market" and day == DAY and obs.digest == OBS
+    if payload != b"market":
+        raise ValueError("unexpected synthetic context")
+    assert day == DAY and obs.digest == OBS
     o = market.Observation(session=day, prior_spy_close=100., prior_bil_close=90., spy_close=101.,
                            spy_cash=0., bil_open=90., bil_close=90., bil_cash=0., bil_ratio=1.)
     return o, {CAL.session_offset(day, -n).date(): 410 for n in (2, 128)}
@@ -138,11 +140,13 @@ def test_no_gap_filling_failed_run_marks_attention(tmp_path, monkeypatch):
                       anchor=ANCHOR, snapshot=None, acquire=pytest.fail, check_only=False)
 
     monkeypatch.setattr(daily, "WORK", tmp_path)
-    monkeypatch.setattr(daily, "run", fail)
+    log.write(tmp_path / ".writer.lock", b"")
+    monkeypatch.setattr(daily, "_guard", lambda: None)
+    monkeypatch.setattr(daily, "_installed", fail)
     with pytest.raises(ValueError):
         fail()
     assert daily.main("close") == 1
-    assert [p.name for p in tmp_path.iterdir()] == ["ATTENTION"]
+    assert {p.name for p in tmp_path.iterdir()} == {"ATTENTION", ".writer.lock"}
 
 
 def test_runtime_refuses_broker_environment(monkeypatch):
@@ -202,7 +206,9 @@ def test_failure_receipt_preserves_first_attempt_and_omits_error_text(monkeypatc
     def fail(*args):
         raise ValueError("private details")
 
-    monkeypatch.setattr(daily, "run", fail)
+    log.write(tmp_path / ".writer.lock", b"")
+    monkeypatch.setattr(daily, "_guard", lambda: None)
+    monkeypatch.setattr(daily, "_installed", fail)
     assert daily.main("close") == 1
     path = folder / f"{DAY}.json"
     raw = path.read_bytes()

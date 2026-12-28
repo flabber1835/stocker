@@ -41,6 +41,14 @@ def carried(snapshot, required):
                  for term in terms)
 
 
+def missing_due(watches, assets, day, current):
+    """Match even a due notice that already vanished before the previous capture."""
+    for key, terms in watches.items():
+        if key in assets and any(term["due"] <= str(day) and term["fingerprint"] not in current
+                                 for term in terms):
+            yield assets[key]["ticker"]
+
+
 def track(snapshot, day, listings, previous, current):
     """Index notices even before a listing becomes required. Keep both sides of a revision."""
     by_name = defaultdict(set)

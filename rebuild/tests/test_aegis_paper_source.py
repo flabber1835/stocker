@@ -71,6 +71,8 @@ def accepted(tmp_path, monkeypatch, launch):
     monkeypatch.setattr(source, "_collector", lambda: daily)
     monkeypatch.setattr(source.testudo_host, "_disabled", lambda state: {"certified_for_trading": False})
     monkeypatch.setattr(daily, "WORK", tmp_path)
+    monkeypatch.setattr(daily, "RECOVERY", tmp_path / "retained")
+    daily._archive(tmp_path, tip)
     monkeypatch.setattr(daily, "FIRST", am.START)
     monkeypatch.setattr(daily, "SNAPSHOT", tmp_path / "snapshot")
     monkeypatch.setattr(daily, "_guard", lambda: None)
@@ -137,3 +139,31 @@ def test_dispatch_checks_source_and_nested_data_again(accepted, tmp_path):
         (tmp_path / "status.json").write_bytes(b"{}")
         with pytest.raises(ValueError):
             source.current(close)
+
+
+@pytest.mark.parametrize("folder", ["history", "context"])
+def test_recovery_can_observe_missing_mirror_only(accepted, folder):
+    retained = daily.RECOVERY / folder / f"{sample.DAY}.json"
+    retained.unlink()
+    with pytest.raises(ValueError), source.locked(OPENING, BILL):
+        pytest.fail("opening without full second copy")
+    with source.locked(OPENING, BILL, recovery=True) as close:
+        source.current(close, recovery=True)
+        with pytest.raises(ValueError):
+            source.current(close)
+    assert not retained.exists()
+    (daily.WORK / folder / retained.name).write_bytes(b"changed")
+    with pytest.raises(ValueError), source.locked(OPENING, BILL, recovery=True):
+        pytest.fail("primary conflict permitted during recovery")
+
+
+@pytest.mark.parametrize("folder", ["history", "context"])
+def test_retained_conflict_stops_opening_and_recovery(accepted, folder):
+    retained = daily.RECOVERY / folder / f"{sample.DAY}.json"
+    with source.locked(OPENING, BILL) as close:
+        retained.write_bytes(b"changed")
+        with pytest.raises(ValueError):
+            source.current(close)
+    for recovery in (False, True):
+        with pytest.raises(ValueError), source.locked(OPENING, BILL, recovery=recovery):
+            pytest.fail("conflicting evidence accepted")

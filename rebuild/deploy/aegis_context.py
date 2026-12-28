@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from deploy import shadow_host
-from stocker_batch import aegis_market, rc1_actions
+from stocker_batch import aegis_market, rc1_actions, rc1_event_parser
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.planning import closing_calendar, session_input
 
@@ -152,11 +152,8 @@ def _terms(actions, prior, day):
             _require(all(row.get(k, code) == code for k in ("old_cusip", "new_cusip", "cusip"))
                      and row.get("new_symbol", symbol) == symbol)
             if kind == "cash_dividends":
-                _require(row.get("cusip") == code and row.get("currency") in (None, "USD")
-                         and row.get("foreign") is False and row.get("special") is False
-                         and session_input(row["payable_date"]) >= day and not row.get("sub_type")
-                         and not any(row.get(k) for k in ("due_bill_on_date", "due_bill_off_date",
-                                                         "due_bill_redemption_date")))
+                rc1_event_parser._payment(row, day)
+                _require(row.get("cusip") == code and not row["foreign"] and not row["special"])
                 cash[symbol] = _positive(row["rate"])
             else:
                 reverse = kind == "reverse_splits"

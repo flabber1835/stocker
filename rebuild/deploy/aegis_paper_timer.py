@@ -28,6 +28,7 @@ def units(revision: str, pin: str) -> dict[str, bytes]:
         calendar = "\n".join(f"OnCalendar={when} America/New_York" for when in times)
         service = f"""[Unit]
 Description=Aegis Max PAPER {action} for December 29
+OnFailure=testudo-attention.service
 ConditionUser=stocker-testudo
 ConditionPathExists=!{BASE.as_posix()}/max-switch.pending
 Requires=stocker-rc1-db.service

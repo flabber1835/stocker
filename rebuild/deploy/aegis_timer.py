@@ -15,6 +15,7 @@ def units(revision: str) -> dict[str, bytes]:
     runner = f"{_ROOT}/research/max-{revision}/rebuild/deploy/aegis_daily.py"
     service = f"""[Unit]
 Description=Aegis Max daily research close
+OnFailure=testudo-attention.service
 ConditionUser=stocker-testudo
 ConditionPathExists=!{_ROOT}/max-switch.pending
 After=stocker-rc1-db.service stocker-rc1-capture.service testudo-repair.service testudo-close.service

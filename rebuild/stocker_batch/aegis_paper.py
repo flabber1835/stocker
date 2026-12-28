@@ -200,17 +200,9 @@ def _existing(db, client, mandate, close, seal, approval, *, lookup=False, held=
         return aegis_observation.inspect_claim(db, client, selected, key)
     if row == (True,):
         _require(rc1_approval._journal(db, mandate.paper) and not disputes.paper_held(db, db, day))
-        if lookup:
-            # Verify against fresh activity without erasing the prior attestation.
-            count, _ = rc1_supervised._progress(db, client, account, selected, key, final=True)
-            return dict(status="verified", opening=str(day), filled=count)
-        legs, receipts = rc1_reconcile._receipts(db, db, selected, key, account)
-        with localcontext() as ctx:
-            ctx.prec = 64
-            holdings = account.balances.copy()
-            for name in rc1_posted.sequence(selected, legs):
-                rc1_reconcile.apply_receipt(legs[name], receipts[name], holdings)
-        return dict(status="verified", opening=str(day))
+        # Re-entry is verification only. Preserve the attestation even on a fresh discrepancy.
+        count, _ = rc1_supervised._progress(db, client, account, selected, key, final=True)
+        return dict(status="verified", opening=str(day), **({"filled": count} if lookup else {}))
     _require(lookup and row == (None,))
     digest = selected.saved["preview_digest"]
     found = None

@@ -190,3 +190,51 @@ def test_non_session_private_target_and_external_folder(case, tmp_path):
     case.root.symlink_to(case.contexts, target_is_directory=True)
     with pytest.raises(ValueError):
         rebuild(case)
+
+
+@pytest.mark.parametrize("fault", ["none", "later_history", "changed", "wrong_pin", "conflict",
+                                   "unidentified", "unbound", "unsafe_temp"])
+def test_forensic_replay_holds_valid_prefix_and_rejects_conflicts(case, tmp_path, monkeypatch, fault):
+    from deploy import aegis_detached
+
+    stage(case)
+    tip, _ = rebuild(case, sample.DAY)
+    archive = tmp_path / "retained"
+    monkeypatch.setattr(daily, "RECOVERY", archive)
+    daily._archive(case.root, tip)
+    later = tip.reading.next_open
+    later_name = f"{later}.json"
+    pending = archive / "context" / later_name
+    scratch = archive / "context" / "tmpz3hj8ble"
+    ledger.write(pending, b"later")
+    ledger.write(scratch, b"interrupted")
+    case.control.receipts[later] = "d" * 64
+    if fault == "later_history":
+        # Same bytes as context to isolate the committed-history guard.
+        ledger.write(archive / "history" / later_name, pending.read_bytes())
+    if fault == "changed":
+        ledger.write(archive / "history" / f"{sample.DAY}.json", b"changed", cache=True)
+    if fault == "conflict":
+        ledger.write(case.root / "context" / later_name, b"different")
+    if fault == "unidentified":
+        ledger.write(archive / "context" / "other", b"other")
+    if fault == "unbound":
+        case.control.receipts.pop(later)
+    if fault == "unsafe_temp":
+        scratch.chmod(0o644)
+    target = tmp_path / "independent"
+    expected = "f" * 64 if fault == "wrong_pin" else tip.lineage
+    args = case.db, target, case.seed, case.actions, sample.DAY, expected, archive, case.root
+    with pytest.raises(ValueError):
+        aegis_detached.recover(*args)
+    if fault == "none":
+        report = aegis_detached.recover(*args, forensic=True)
+        assert report["lineage"] == tip.lineage and not report["trading_enabled"]
+        assert report["forensic"] == dict(temporary_files=1, later_receipts=1,
+                                          uncommitted={later_name: ledger.digest(b"later")})
+        assert (target / "ATTENTION").is_file() and not (target / "context" / later_name).exists()
+    else:
+        with pytest.raises(ValueError):
+            aegis_detached.recover(*args, forensic=True)
+        assert not target.exists()
+    assert pending.read_bytes() == b"later" and scratch.read_bytes() == b"interrupted"

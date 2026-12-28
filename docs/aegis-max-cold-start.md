@@ -52,7 +52,13 @@ Permit only the reviewed nine forward scales to differ at the boundary.
 Do not relax the time or exposure limits. During publication keep a durable
 interruption file outside the directories being replaced. The service manager
 must refuse trading and scheduled publication while it exists, even after a
-restart. Remove it only after full verification or checked rollback.
+restart. Keep the interruption file through timer startup and verification
+after either publication or rollback. Require loaded units, successful workers
+and a waiting timer with a next occurrence or a currently running job. Check
+identities, mandate and the operator hold again before clearing the file.
+The PAPER runner checks the interruption file at launch and on every
+authorization for preflight, opening and recovery. Read-only installation
+verification can still check the published package and policy during a switch.
 
 For later recovery, build a detached daily journal from the verified seed,
 native observations and a complete set of original dated supplements. Compare
@@ -71,6 +77,15 @@ accepted date and `--lineage` for the independently retained status digest.
 The output is a new private `detached-YYYY-MM-DD` directory. The command
 fails if a date is unavailable, a retained record conflicts, or its output
 already exists. It cannot resume or authorize an invested account.
+
+The default replay requires an exact evidence inventory. An explicit
+`--forensic` run may inspect the last accepted date after newer observations or
+uncommitted supplements arrived. Its separate `forensic-YYYY-MM-DD` output
+carries a mandatory `ATTENTION` marker. It must still verify the complete
+prefix, original context bytes, independent lineage and every committed
+record. A later committed date always blocks an earlier replay. Leave later
+inputs and any private interrupted temporary files untouched, report them
+separately and never promote the forensic output as current.
 
 The historical adapter runs in the original research environment with the
 archived software and data. Its output is a new book boundary, asset panel and

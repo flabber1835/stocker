@@ -92,6 +92,62 @@ def test_conflict_observed_while_unheld_is_not_lost_when_security_becomes_requir
         panel.roll(state, obs, observed(DAY))
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_unheld_missing_or_revised_due_split_breaks_price_continuity(changed):
+    state, obs = frame(owned=False)
+    row = terms(old_rate=10, new_rate=1, ex_date=str(EX), process_date=str(EX))
+    cross = panel.roll(state, obs, capture(reverse_splits=[row]))
+    assert str(KEY) in cross.announcements
+    state = following(state, obs, cross)
+    previous = obs.actions
+    if changed:
+        obs.actions = capture(reverse_splits=[dict(row, old_rate=5)])
+    result = panel.roll(state, obs, previous)
+    item = result.assets[str(KEY)]
+    assert item["closes"][:-1] == [None] * 253 and item["dollars"][:-1] == [0.] * 19
+    assert not result.announcements and not result.events
+    obs.actions = capture(reverse_splits=[row])
+    intact = panel.roll(state, obs, previous).assets[str(KEY)]
+    assert intact["closes"][-2:] == [50., 5.] and intact["dollars"][-2:] == [20e6, 20e6]
+
+
+@pytest.mark.parametrize("kind,row", [
+    ("spin_offs", dict(source_symbol="T0")),
+    ("cash_mergers", dict(acquiree_symbol="OTHER", acquiree_cusip=CODE)),
+    ("rights_distributions", dict(source_symbol="T0", ex_date="2027-02-30")),
+])
+def test_tracked_economic_date_cannot_default_to_future_processing_date(kind, row):
+    state, obs = frame()
+    event = dict(row, id=str(UUID(int=401)), process_date=str(EX))
+    obs.actions = capture(**{kind: [event]})
+    with pytest.raises(PlanningRefused, match="economic date"):
+        panel.roll(state, obs, capture())
+    obs.actions = capture(**{kind: [dict(symbol="UNRELATED", id=event["id"], process_date=str(EX))]})
+    assert not panel.roll(state, obs, capture()).announcements
+
+
+@pytest.mark.parametrize("volume", [None, 0.])
+def test_missing_liquid_challenger_stops_close_without_blocking_sparse_history(volume):
+    state, obs = frame(owned=False)
+    item = state["assets"][str(KEY)]
+    item.update(raw=1., closes=[None] * 128 + [1.] * 126, dollars=[25e6] * 15 + [5e6] * 5)
+    q = obs.prices.equities["T0"]
+    missing = dict(bars=(None,), raw_open=None, signal_open=None)
+    if volume is not None:
+        missing = dict(bars=(q.bars[0].model_copy(update=dict(volume=volume)),))
+    obs.prices.equities["T0"] = q.model_copy(update=missing)
+    with pytest.raises(PlanningRefused, match="liquid listing mark"):
+        panel.roll(state, obs, capture())
+    for change in (dict(raw=.99), dict(closes=[None] * 129 + [1.] * 125),
+                   dict(dollars=[20e6] * 19 + [19_999_999.]), dict(dollars=[30e6] * 19 + [4_999_999.])):
+        state["assets"][str(KEY)] = dict(item, **change)
+        row = panel.roll(state, obs, capture()).assets[str(KEY)]
+        assert row["closes"][-1] is None and row["dollars"][-1] == 0.
+    state["prices"] = {"S0": 1.}
+    with pytest.raises(ValueError):
+        panel.roll(state, obs, capture())
+
+
 def test_sold_security_still_has_an_unpaid_claim():
     state, obs = frame(owned=False)
     claim = v3_actions.Claim(security_id="S0", kind="dividend", source="retained", remaining=1,

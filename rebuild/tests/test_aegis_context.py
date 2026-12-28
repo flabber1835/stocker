@@ -115,6 +115,23 @@ class Context(TestCase):
         self.groups["cash_dividends"].pop()
         self.assertRaises(ValueError, self._acquire)
 
+    def test_cash_chronology_even_when_adjusted_prices_confirm_the_amount(self):
+        self.adjusted["bars"]["BIL"][0]["c"] = 91.68
+        self.adjusted["bars"]["SPY"][0]["c"] = self.obs.prices.spy[PRIOR] = 599.68
+        for symbol in ("BIL", "SPY"):
+            good = {s: _event(s, declaration_date=str(PRIOR), record_date=str(DAY), payable_date=str(DAY))
+                    for s in ("BIL", "SPY")}
+            good["SPY"]["id"] = "bbbadf4f-b139-4a79-aa89-3dd60f9b9604"
+            self.groups["cash_dividends"] = list(good.values())
+            market, _ = self._decode()
+            self.assertEqual((market.bil_cash, market.spy_cash), (.32, .32))
+            for changes in (dict(declaration_date="2026-12-29"), dict(record_date=str(PRIOR)),
+                            dict(record_date="2026-12-29"), dict(record_date="invalid")):
+                with self.subTest(symbol=symbol, changes=changes):
+                    self.groups["cash_dividends"] = [dict(row, **changes) if s == symbol else row
+                                                     for s, row in good.items()]
+                    self.assertRaises(ValueError, self._acquire)
+
     def test_split_requires_positive_confirmation_and_consistent_ratio(self):
         self.groups["forward_splits"] = [dict(symbol="BIL", cusip="78468R663", ex_date=str(DAY),
                                               new_rate=Decimal(2), old_rate=Decimal(1))]

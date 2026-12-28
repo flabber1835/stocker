@@ -67,7 +67,10 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
     if proposal is not None and (not parse_nonzero_uuid(asset_id)
                                  or proposal["account"]["assets"].get(symbol) != asset_id):
         raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
-    deadline = check_market_and_asset(client, session, symbol, asset_id)
+    if expected_positions is None:
+        deadline = check_market_and_asset(client, session, symbol, asset_id)
+    else:
+        deadline = check_market_and_asset(client, session, symbol, asset_id, formation=True)
     positions = client.positions()
     if any(position.side == "short" or position.shares < 0 for position in positions):
         raise PaperReadBlocked("PAPER_SHORT_POSITION")
@@ -100,6 +103,14 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, f
     approved = "plan_approval_id" in pending
     if not order.matches(pending, "buy") or order.notional != notional:
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+    if formation:
+        from . import aegis_evidence
+
+        if not aegis_evidence.unique_ack(connection, pending, order.id):
+            return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+        if order.status == "filled" and not aegis_evidence.times(
+                pending["target_session"], order.filled_at, intent=pending.get("intent_at"), wire=raw_order):
+            return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
     fractional = fractional_client is not None and approved and "approved_notional" in pending
     realized = None
     if order.filled_qty and price is not None:
@@ -109,12 +120,12 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, f
             return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
 
     result = order.evidence(pending)
+    if fractional and formation and (order.status == "filled" or result.get("status") == "partial"):
+        # Retain explicit wire precision. Never infer it from a normalized price.
+        wire = raw_order.get("filled_avg_price")
+        if isinstance(wire, str) and re.fullmatch(r"[0-9]+\.[0-9]{6}", wire):
+            result["average_wire"] = wire
     if order.status == "filled":
-        if fractional and formation:
-            # Retain explicit wire precision. Never infer it from a normalized price.
-            wire = raw_order.get("filled_avg_price")
-            if isinstance(wire, str) and re.fullmatch(r"[0-9]+\.[0-9]{6}", wire):
-                result["average_wire"] = wire
         if approved:
             if not fill_matches_session(order.filled_at, pending["target_session"]):
                 return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
@@ -233,8 +244,12 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             with connection.transaction() if bind_account else nullcontext():
                 if bind_account:
                     connection.execute(f"INSERT INTO {PAPER_ACCOUNT} (account_id) VALUES (%s)", (client.account_id,))
-                return save_intent(connection, {**intent, "cash_before": decimal_text(account.cash)},
-                                   shares=None, notional=notional, kind="paper_entry")
+                record = {**intent, "cash_before": decimal_text(account.cash)}
+                if expected_positions is not None:
+                    from . import aegis_evidence
+
+                    record["intent_at"] = aegis_evidence.intent_time()
+                return save_intent(connection, record, shares=None, notional=notional, kind="paper_entry")
 
         pending, ready, claim = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
         return settle(connection, client, pending, deadline=deadline, claim=claim,

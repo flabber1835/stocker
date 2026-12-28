@@ -128,6 +128,15 @@ def _match(leg, receipt, rows, holdings, *, formation=False):
         _require(rows is None)
         return apply_receipt(leg, receipt, holdings)
     _require(rows)
+    if formation:
+        from . import aegis_evidence
+
+        if receipt["status"] == "partial":
+            _require(all(aegis_evidence.times(receipt["target_session"], t["transaction_time"],
+                                              intent=receipt.get("intent_at")) for t in rows))
+        else:
+            _require(aegis_evidence.times(receipt["target_session"], receipt["filled_at"], rows,
+                                          intent=receipt.get("intent_at")))
     units = cost = Fraction()
     for trade in rows:
         _require(trade.get("asset_id", leg["asset_id"]) == leg["asset_id"])
@@ -143,8 +152,9 @@ def _match(leg, receipt, rows, holdings, *, formation=False):
     if formation and "average_wire" in receipt:
         # Only a verified Max purchase with independently identified native fills.
         # The caller also requires exact account cash, holdings and no extra activity.
-        _require(not sell and "group_limit" in leg and receipt["status"] == "reconciled"
-                 and receipt["broker_status"] == "filled")
+        _require(not sell and "group_limit" in leg and (
+            (receipt["status"] == "reconciled" and receipt["broker_status"] == "filled")
+            or (receipt["status"] == "partial" and receipt["broker_status"] in ("canceled", "expired"))))
         supported = _formation_average(units, cost, average, receipt["average_wire"])
         matches = matches or (len(rows) > 1 and supported)
     _require(matches)
@@ -230,6 +240,10 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
                      and fill_matches_session(receipt["filled_at"], str(day))))
                  and UUID(receipt["broker_order_id"]).int)
         if selected.saved["proposal"].get("aegis_paper") == "formation/1":
+            from . import aegis_evidence
+
+            if receipt["status"] == "reconciled":
+                _require(aegis_evidence.times(str(day), receipt["filled_at"], intent=receipt.get("intent_at")))
             _require(receipt.get("asset_id") == legs[symbol]["asset_id"]
                      and receipt.get("starting_shares") == legs[symbol]["starting_shares"])
         results[symbol] = receipt
