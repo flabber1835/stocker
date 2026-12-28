@@ -1,5 +1,31 @@
 # Aegis Max daily research
 
+## Forward continuity and notice review
+
+Derive the forward multiplier from the final adjusted signal and its raw price
+exactly once. Reject unknown units and require continuity for every listing
+at the boundary. Keep the original frozen history and the earlier seed as
+evidence. A corrected release binds a distinct seed and lineage.
+
+Carry forward announcements in the checkpoint through overlapping observation
+windows. Require review for a conflicting change or disappearance and validate
+dividend chronology with the shared parser. Keep unavailable terms unknown.
+Surface upcoming unsupported events and missing identities before they become
+blocking. Reuse an already confirmed issuer only with matching UUID, FIGI
+pair and symbol. Keep first-time issuers unresolved until supported by dated
+evidence. Replay the same decisions without looking up current information.
+Diagnostics do not change strategy selections or authorize execution.
+
+The inspection command must refuse a missing cache without publishing one.
+Only a writer may promote the matching staged checkpoint. Store an independent
+dated copy of native context and accepted history in the private recovery
+directory. Record the failing stage without logging vendor payloads. An input
+that conflicts with a saved observation is a review event. If the native
+session was never captured, halt rather than backdating a later observation.
+Writer and PAPER replay use one deterministic transition and compare canonical
+bytes. Neither projected wealth nor observed fills feed back into the stock
+selection process.
+
 Keep the existing Testudo collector, journal, approved evidence and disabled PAPER
 configuration intact. Run a separate unprivileged research process after the
 collection deadline. Start only from an independently pinned reconstruction of

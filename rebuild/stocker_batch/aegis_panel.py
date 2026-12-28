@@ -5,34 +5,31 @@ from datetime import date
 from decimal import Decimal, localcontext
 from math import isfinite
 
-from . import rc1_actions, rc1_history, rc1_prices, testudo_collection, v3_actions, wealth_v3
+from . import aegis_issuer, aegis_notices, rc1_actions, rc1_event_parser, rc1_history, rc1_prices
+from . import testudo_collection, v3_actions, wealth_v3
 from .aegis_books import CrossSection, lots, require
 from .planning import adjacent_sessions, closing_calendar, session_input
 
 
-def _dividend(asset, day, record):
+def _dividend(asset, day, record, decision):
+    rc1_event_parser._payment(record, day)
     payable = session_input(record["payable_date"])
-    rate = Decimal(str(record["rate"]))
     require(record.get("symbol") == asset["ticker"] and record["ex_date"] == str(day)
-            and record.get("currency") in (None, "USD") and asset.get("cusip")
-            and record.get("cusip") == asset["cusip"]
-            and record.get("foreign") is False and record.get("special") is False
-            and not record.get("sub_type") and not record.get("stock_movements")
-            and not any(record.get(k) for k in ("due_bill_on_date", "due_bill_off_date",
-                                                "due_bill_redemption_date"))
-            and rate.is_finite() and rate > 0 and payable > day)
+            and asset.get("cusip") and record.get("cusip") == asset["cusip"]
+            and not record["foreign"] and not record["special"] and not record.get("stock_movements")
+            and payable > day and not rc1_event_parser.depositary(decision))
     source = "cash-" + str(day) + "-" + asset["sid"]
-    return v3_actions.Dividend(security_id=asset["sid"], source=source, per_share=rate), str(payable)
+    return v3_actions.Dividend(security_id=asset["sid"], source=source, per_share=record["rate"]), str(payable)
 
 
-def _events(asset, day, terms, owned, required):
+def _events(asset, day, terms, owned, required, decision):
     events, releases = [], {}
     ratio = Decimal(1)
     reset = False
     for kind, record in terms:
         if kind == "cash_dividends":
             if owned:
-                dividend, payable = _dividend(asset, day, record)
+                dividend, payable = _dividend(asset, day, record, decision)
                 require(not releases)
                 events.append(dividend)
                 releases[dividend.source] = payable
@@ -56,12 +53,13 @@ def _events(asset, day, terms, owned, required):
     return events, releases, float(ratio), reset
 
 
-def _actions(prior, day, observation, previous, names, by_code):
+def _actions(prior, day, observation, previous, names, by_code, carry=()):
     actions = observation.actions
     groups = actions.groups
     codes = {k for k, v in by_code.items() if v in names}
     rc1_actions.check_interval(groups, prior, day, names, codes)
     testudo_collection.check_earlier(prior, names, codes, actions, previous)
+    testudo_collection.check_announced(prior, day, names, codes, actions, previous, carry=carry)
     index = defaultdict(list)
 
     def terms(capture):
@@ -75,11 +73,7 @@ def _actions(prior, day, observation, previous, names, by_code):
     for key, (when, kind, record) in {**before, **now}.items():
         if when <= str(prior) and (key in now and key in before or kind == "cash_dividends"):
             continue
-        affected = rc1_actions._symbols(record)
-        moves = rc1_actions.deliveries(kind, record)
-        affected.update(k for k, _ in moves if k)
-        affected.update(by_code[v] for k, v in record.items() if k.endswith("cusip") and v in by_code)
-        affected.update(by_code[v] for _, v in moves if v in by_code)
+        affected = aegis_notices.affected(kind, record, by_code)
         if key not in now or when != str(day):
             # Changed history or missing due terms. Never rank across the break.
             require(affected.isdisjoint(names))
@@ -89,10 +83,17 @@ def _actions(prior, day, observation, previous, names, by_code):
     return index
 
 
-def _new(key, item):
-    return dict(ticker=item.asset.ticker, issuer="UNRESOLVED:" + key, sid=key,
-                figi=[item.decision.composite, item.decision.share_class],
-                scale=1., closes=[None] * 254, dollars=[0.] * 20, raw=None)
+def _new(key, item, prior=None):
+    row = dict(ticker=item.asset.ticker, issuer="UNRESOLVED:" + key, sid=key,
+               figi=[item.decision.composite, item.decision.share_class],
+               scale=1., closes=[None] * 254, dollars=[0.] * 20, raw=None)
+    if prior is not None:
+        require(prior["ticker"] == row["ticker"] and prior["figi"] == row["figi"]
+                and all(row["figi"]) and not prior["issuer"].startswith("UNRESOLVED:"))
+        row.update(sid=prior["sid"], issuer=prior["issuer"], cusip=prior.get("cusip"))
+        if "issuer_evidence" in prior:
+            row["issuer_evidence"] = prior["issuer_evidence"]
+    return row
 
 
 def _update(old, quote, day, ratio, reset, required):
@@ -124,22 +125,37 @@ def roll(snapshot, observation, previous):
     adjacent_sessions(closing_calendar(day), day, prior)
     require(observation.receipt.version == "rc1-daily-1" and observation.catalog.session == day
             and not observation.catalog.missing and tuple(observation.prices.sessions) == (day,))
-    assets = snapshot["assets"]
+    eligible = {}
+    retired = snapshot.get("identities", {})
+    assets = snapshot["assets"].copy()
+    for asset_id, item in observation.eligible.items():
+        key = str(asset_id)
+        eligible[key] = item
+        if key not in assets:
+            assets[key] = _new(key, item, retired.get(key))
+        require(item.asset.asset_id == asset_id and item.asset.ticker == assets[key]["ticker"]
+                and assets[key]["figi"] == [item.decision.composite, item.decision.share_class])
+    assets = aegis_issuer.supplement(observation, eligible, assets)
     required = {l.security_id for p in snapshot["books"].values() for l in lots(p.book)}
     owned = {l.security_id for p in snapshot["books"].values() for l in p.book.holdings}
     required.update(snapshot["prices"])
     names = {x["ticker"] for x in assets.values() if x["sid"] in required}
     codes = {x["cusip"]: x["ticker"] for x in assets.values() if x.get("cusip")}
     require(len(codes) == sum(bool(x.get("cusip")) for x in assets.values()))
-    actions = _actions(prior, day, observation, previous, names, codes)
+    actions = _actions(prior, day, observation, previous, names, codes, aegis_notices.carried(snapshot, required))
+    # A sale does not extinguish an accrued dividend. Check the remaining claim until payment.
+    claims = {c.security_id for p in snapshot["books"].values() for c in p.book.claims} - required
+    if claims:
+        issuers = [v for v in (*assets.values(), *retired.values()) if v["sid"] in claims]
+        testudo_collection.check_earlier(prior, {v["ticker"] for v in issuers},
+                                        {v["cusip"] for v in issuers if v.get("cusip")},
+                                        observation.actions, previous)
     updated, quotes, events, payments = {}, {}, {}, {}
-    for asset_id, item in observation.eligible.items():
-        key = str(asset_id)
-        old = assets.get(key) or _new(key, item)
+    for key, item in eligible.items():
+        old = assets[key]
         symbol, sid = old["ticker"], old["sid"]
-        require(item.asset.asset_id == asset_id and item.asset.ticker == symbol
-                and old["figi"] == [item.decision.composite, item.decision.share_class])
-        news, releases, ratio, reset = _events(old, day, actions.get(symbol, ()), sid in owned, sid in required)
+        news, releases, ratio, reset = _events(old, day, actions.get(symbol, ()), sid in owned,
+                                               sid in required, item.decision)
         value, opening = _update(old, observation.prices.equities[symbol], day, ratio, reset, sid in required)
         updated[key] = value
         if opening:
@@ -148,4 +164,13 @@ def roll(snapshot, observation, previous):
             events[sid] = tuple(news)
             payments.update(releases)
     require(quotes.keys() == required)
-    return CrossSection(updated, quotes, events, payments)
+    identities = aegis_notices.dormant(snapshot, updated)
+    notices, future = aegis_notices.track(snapshot, day, {**identities, **updated}, previous, observation.actions)
+    unsupported = defaultdict(list)
+    for (key, due), terms in future.items():
+        if key in updated:
+            try:
+                _events(updated[key], due, terms, True, True, eligible[key].decision)
+            except (ValueError, KeyError, ArithmeticError, TypeError):
+                unsupported[key].append((str(due), all(k == "cash_dividends" for k, _ in terms)))
+    return CrossSection(updated, quotes, events, payments, identities, notices, unsupported)

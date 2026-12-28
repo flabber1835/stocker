@@ -1,4 +1,5 @@
 import { createDisc } from "./disc.mjs"
+import { readout } from "./readout.mjs"
 
 // Keep the table and exact-share behavior of the Paper display.
 const el = (id) => document.getElementById(id)
@@ -39,7 +40,7 @@ function shares(value, line, ticker) {
 const lastRows = new WeakMap()
 function table(id, columns, rows, empty, label) {
   const host = el(id)
-  const currentRows = JSON.stringify([rows, empty, label])
+  const currentRows = JSON.stringify([columns, rows, empty, label])
   if (lastRows.get(host) === currentRows) return
   if (!rows.length) {
     lastRows.delete(host)
@@ -60,7 +61,7 @@ function table(id, columns, rows, empty, label) {
     for (const [i, value] of values.entries()) {
       const column = columns[i]
       const cell = column === "Shares" ? shares(value, line, values[1]) : text("td", value)
-      if (column === "Action" || column === "Trade") {
+      if (column === "Action" || (id === "slots" && i === 2)) {
         line.className = value.toLowerCase()
         cell.replaceChildren(text("span", value))
       }
@@ -74,20 +75,6 @@ function table(id, columns, rows, empty, label) {
 const disc = createDisc(document.querySelector("canvas"))
 const time = document.querySelector("time")
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 })
-const marketClock = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/New_York",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hourCycle: "h23",
-  hour: "2-digit",
-  minute: "2-digit"
-})
-
-function due(nextOpen) {
-  const now = Object.fromEntries(marketClock.formatToParts().map((p) => [p.type, p.value]))
-  return [now.year, now.month, now.day].join("-") + "T" + now.hour + ":" + now.minute >= nextOpen + "T17:20"
-}
 
 function slotRow({ symbol, action, cooldown, company }) {
   if (cooldown) return ["----", cooldown + (cooldown === 1 ? " session" : " sessions"), "COOL"]
@@ -96,45 +83,61 @@ function slotRow({ symbol, action, cooldown, company }) {
 }
 
 function show(view) {
-  const { days, session, nextOpen, target, attention, slots, activity } = view
-  const n = days.at(-1).affected
-  el("votes").textContent = n + "/60 warnings"
-  el("votes").classList.toggle("warn", n > 0)
+  const { days, session, target, risk, slots, activity } = view
+  const info = readout(view)
+  for (const key of ["votes", "peer", "rates", "warning", "checked", "opening", "plan", "status", "omission"])
+    el(key).textContent = info[key]
+  el("votes").classList.toggle("warn", days.at(-1).affected > 0)
+  el("peer").classList.toggle("warn", risk.peer)
+  el("rates").classList.toggle("warn", risk.rates)
+  el("warning").classList.toggle("warn", risk.warned)
+  el("opening").classList.toggle("warn", info.late)
   time.dateTime = session
   time.textContent = "Model " + session
   el("target").textContent = percent.format(target) + " target"
-  el("plan").textContent = "Next open " + nextOpen
-  el("status").textContent = attention
-    ? "Close needs review"
-    : due(nextOpen)
-      ? "Waiting for the " + nextOpen + " close"
-      : ""
-  table("slots", ["Ticker", "", "Trade"], slots.map(slotRow), "", "Model positions for " + nextOpen)
+  table("slots", ["Ticker", "", info.passed ? "Prior" : "Plan"], slots.map(slotRow), "", info.plan)
   table(
     "fills",
     ["Date", "Ticker", "Action", "Shares"],
     activity.map((row) => [row.day, row.symbol, row.side, row.shares]),
-    "No recent model activity",
-    "Model share changes"
+    info.omission ? "No confirmed changes to show" : "No recent model activity",
+    info.activityLabel
   )
   el("display").hidden = false
+  el("reading").hidden = false
   disc(days)
 }
 
 let pending = false,
-  observed = 0
+  observed = 0,
+  latest,
+  timer
+
+// Update labels at the exchange minute boundary, independently of network polls.
+function tick() {
+  clearTimeout(timer)
+  if (!latest || document.hidden) return
+  try {
+    show(latest)
+    timer = setTimeout(tick, Math.min(60000 - (Date.now() % 60000), observed + 45 * 60000 - Date.now()))
+  } catch {
+    unavailable()
+  }
+}
 function unavailable() {
+  clearTimeout(timer)
+  latest = undefined
   disc([])
   el("display").hidden = true
-  el("votes").textContent = ""
+  el("reading").hidden = true
   el("status").textContent = "No current model data"
   const canvas = document.querySelector("canvas")
   canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height)
 }
 
 async function refresh() {
+  if (latest) tick()
   if (document.hidden || pending) return
-  if (observed && Date.now() - observed >= 45 * 60000) unavailable()
   pending = true
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 10000)
@@ -144,8 +147,9 @@ async function refresh() {
     const view = await response.json()
     const stamp = Date.parse(view.observed)
     if (!Number.isFinite(stamp) || stamp < observed) throw Error()
-    show(view)
     observed = stamp
+    latest = view
+    tick()
   } catch {
     unavailable()
   } finally {

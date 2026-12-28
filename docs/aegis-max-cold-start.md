@@ -42,6 +42,36 @@ and the supervised account checks determine what can trade.
 
 ## Inputs and publication
 
+For migration to the corrected forward-price release, keep the previous
+generation offline as evidence. Build daily and PAPER from reviewed Git
+objects and check the complete package hashes. Rebind only the code revision
+and application digest in the existing single-session mandate. Require an
+empty account and journal, unchanged authority, zero prior post-boundary
+sessions and complete agreement on controller, portfolios and funding.
+Permit only the reviewed nine forward scales to differ at the boundary.
+Do not relax the time or exposure limits. During publication keep a durable
+interruption file outside the directories being replaced. The service manager
+must refuse trading and scheduled publication while it exists, even after a
+restart. Remove it only after full verification or checked rollback.
+
+For later recovery, build a detached daily journal from the verified seed,
+native observations and a complete set of original dated supplements. Compare
+the replay against a separately retained tip digest and every available
+original. Never replace the current application, broker authority or order
+journal during this procedure. Missing inputs require review. A reconstruction
+or a newer vendor response cannot stand in for the original.
+
+The daily worker retains original inputs and linked entries in private
+`max-evidence/context` and `max-evidence/history` folders. Preserve these
+alongside the Testudo archive, the original broker journal and the separately
+approved authority. The local copy alone cannot survive disk loss.
+Run the reviewed `deploy/aegis_detached.py` with isolated Python, using
+`--epoch` for the newly regenerated directory, `--due` for the last
+accepted date and `--lineage` for the independently retained status digest.
+The output is a new private `detached-YYYY-MM-DD` directory. The command
+fails if a date is unavailable, a retained record conflicts, or its output
+already exists. It cannot resume or authorize an invested account.
+
 The historical adapter runs in the original research environment with the
 archived software and data. Its output is a new book boundary, asset panel and
 rank table. Assemble the seed on Linux from these outputs, the original reviewed

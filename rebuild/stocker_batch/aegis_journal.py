@@ -112,7 +112,7 @@ def _ballot(controller, reading):
     return votes
 
 
-def restore(root, seed, anchor, controller, reading, receipts, observations):
+def restore(root, seed, anchor, controller, reading, receipts, observations, repair=True):
     """Recompute the full controller path from accepted marks, including all elections."""
     pin = anchor
     expected = None
@@ -140,6 +140,7 @@ def restore(root, seed, anchor, controller, reading, receipts, observations):
         data = read(cache) if os.path.lexists(cache) else b""
         if data[:64] != pin.encode():
             # A crash between publication of the entry and promotion of the new cache.
+            require(repair is True)
             data = read(root / "pending.gz")
             require(data[:64] == pin.encode() and digest(gzip.decompress(data[64:])) == expected)
             write(cache, data, cache=True)
@@ -151,8 +152,8 @@ def restore(root, seed, anchor, controller, reading, receipts, observations):
     return Verified(state, reading, pin)
 
 
-def append(root, tip, controller, observation, previous, supplement, decode):
-    """Verify the entire close before publishing any decision or replacing the cache."""
+def transition(tip, controller, observation, previous, supplement, decode):
+    """Rebuild a canonical close from inputs only. Only the caller's controller advances."""
     day = observation.receipt.session
     require(tip.reading.next_open == day and observation.receipt.version == "rc1-daily-1")
     prices, yields = decode(supplement, day, observation)
@@ -171,10 +172,16 @@ def append(root, tip, controller, observation, previous, supplement, decode):
                         supplement=digest(supplement), checkpoint=digest(raw), positions=positions,
                         ballot=ballot, rate_asof=str(context.rate_asof), rise_bp=context.rise_bp,
                         close=close.model_dump(mode="json"), decision=decision(reading)))
-    # New helper starts are part of the same transaction as the main close.
+    return Verified(state, reading, digest(entry)), entry, raw
+
+
+def append(root, tip, controller, observation, previous, supplement, decode):
+    """Verify the entire close before publishing any decision or replacing the cache."""
+    updated, entry, raw = transition(tip, controller, observation, previous, supplement, decode)
+    day = updated.reading.session
     write(root / "context" / f"{day}.json", supplement)
-    packed = digest(entry).encode() + gzip.compress(raw, compresslevel=3, mtime=0)
+    packed = updated.lineage.encode() + gzip.compress(raw, compresslevel=3, mtime=0)
     write(root / "pending.gz", packed, cache=True)
     write(root / "history" / f"{day}.json", entry)
     write(root / "latest.gz", packed, cache=True)
-    return Verified(state, reading, digest(entry))
+    return updated

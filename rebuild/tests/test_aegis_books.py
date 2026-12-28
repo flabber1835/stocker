@@ -78,7 +78,8 @@ def frame(owned=True):
     book = wealth_v3.Book(session=PRIOR, cash=10, initialized=True, formation_started=True,
                           holdings=(lot,) if owned else ())
     seed = dict(session=str(PRIOR), books={books.MAIN: NS(book=book)}, prices={}, assets={str(KEY): asset()})
-    row = NS(asset=NS(asset_id=KEY, ticker="T0"), decision=NS(composite="composite", share_class="class"))
+    row = NS(asset=NS(asset_id=KEY, ticker="T0"), decision=NS(composite="composite", share_class="class",
+             status="eligible", kind="Common Stock", broad="Common Stock"))
     bar = ranking_window.Observation(session=str(DAY), raw_close="50", signal_close=50., volume=400000.)
     quote = rc1_prices.Quotes(bars=(bar,), raw_open="49", signal_open="49")
     obs = NS(receipt=NS(session=DAY, version="rc1-daily-1"), catalog=NS(session=DAY, missing=()),
@@ -87,7 +88,9 @@ def frame(owned=True):
 
 
 def terms(**updates):
-    base = dict(symbol="T0", cusip=CODE, ex_date=str(DAY), process_date=str(DAY))
+    base = dict(id=str(UUID(int=151)), symbol="T0", cusip=CODE, ex_date=str(DAY), process_date=str(DAY))
+    if "rate" in updates:  # The shared Alpaca reader parses JSON numbers as Decimal.
+        updates["rate"] = Decimal(str(updates["rate"]))
     return {**base, **updates}
 
 

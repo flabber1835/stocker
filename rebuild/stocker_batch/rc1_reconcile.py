@@ -6,6 +6,7 @@ from fractions import Fraction
 from hashlib import sha256
 import json
 from math import ceil
+import re
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -110,7 +111,17 @@ def _mean_matches(units, cost, average, fills):
     return denominator != 1 and round(mean, places) == average
 
 
-def _match(leg, receipt, rows, holdings):
+def _formation_average(units, cost, average, wire):
+    """A six-place Alpaca PAPER average may truncate. Both cent checks must agree."""
+    _require(isinstance(wire, str) and re.fullmatch(r"[0-9]+\.[0-9]{6}", wire)
+             and _FILL.validate_python(wire) == average)
+    gross = units * Fraction(average)
+    mean = cost / units
+    return (round(gross, 2) == round(cost, 2) and ceil(100 * gross) == ceil(100 * cost)
+            and (round(mean, 6) == average or 0 <= mean - Fraction(average) < Fraction(1, 10**6)))
+
+
+def _match(leg, receipt, rows, holdings, *, formation=False):
     symbol = leg["symbol"]
     sell = "shares" in leg
     if "filled_shares" not in receipt:
@@ -127,8 +138,16 @@ def _match(leg, receipt, rows, holdings):
         units += Fraction(quantity)
         cost += Fraction(quantity) * Fraction(price)
     average = _FILL.validate_python(receipt["fill_price"])
-    _require(units == Decimal(receipt["filled_shares"]) and average.is_finite() and average > 0
-             and _mean_matches(units, cost, average, len(rows)))
+    _require(units == Decimal(receipt["filled_shares"]) and average.is_finite() and average > 0)
+    matches = _mean_matches(units, cost, average, len(rows))
+    if formation and "average_wire" in receipt:
+        # Only a verified Max purchase with independently identified native fills.
+        # The caller also requires exact account cash, holdings and no extra activity.
+        _require(not sell and "group_limit" in leg and receipt["status"] == "reconciled"
+                 and receipt["broker_status"] == "filled")
+        supported = _formation_average(units, cost, average, receipt["average_wire"])
+        matches = matches or (len(rows) > 1 and supported)
+    _require(matches)
     if "group_limit" in leg:
         _require(ceil(100 * cost) == ceil(100 * units * Fraction(average)))
     return apply_receipt(leg, receipt, holdings)
@@ -210,6 +229,9 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
                  and (receipt == terminal or (receipt["status"] == "reconciled" and receipt["broker_status"] == "filled"
                      and fill_matches_session(receipt["filled_at"], str(day))))
                  and UUID(receipt["broker_order_id"]).int)
+        if selected.saved["proposal"].get("aegis_paper") == "formation/1":
+            _require(receipt.get("asset_id") == legs[symbol]["asset_id"]
+                     and receipt.get("starting_shares") == legs[symbol]["starting_shares"])
         results[symbol] = receipt
     _require(distinct_orders(results.values()))
     return legs, results
@@ -230,7 +252,8 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
                 leg = legs[symbol]
                 receipt = receipts[symbol]
                 _require(account.assets[symbol] == UUID(leg["asset_id"]))
-                change += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings)
+                change += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings,
+                                 formation=selected.saved["proposal"].get("aegis_paper") == "formation/1")
             _require(not trades and all(listings[s].asset_id == account.assets[s] and listings[s].ticker == s
                                         for s in holdings))
             nontrade = replace(observed, cash=observed.cash - change, activity=tuple(cash))
@@ -274,7 +297,8 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
             for symbol in completed:
                 leg, receipt = legs[symbol], receipts[symbol]
                 _require(account.assets[symbol] == UUID(leg["asset_id"]))
-                cash += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings)
+                cash += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings,
+                               formation=selected.saved["proposal"].get("aegis_paper") == "formation/1")
                 _require(cash >= 0)
             _require(not trades)
             expected = {s: (account.assets[s], q) for s, q in holdings.items()}

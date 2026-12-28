@@ -263,3 +263,27 @@ def test_review_required_no_exception_leak_and_no_success_after_partial_recovery
     assert json.loads(capsys.readouterr().out) == dict(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
     assert host.main(["private"]) == 1
     assert "private" not in capsys.readouterr().out
+
+
+def test_hold_allows_claim_observation_only(install, monkeypatch):
+    x = install
+    (x.work / "HOLD").touch()
+
+    def inspect(db, client, mandate, authorize, close, collector, *, held):
+        assert held is True and authorize(db) == MANDATE
+        with pytest.raises(host.PaperReadBlocked, match="AEGIS_LOOKUP_ONLY"):
+            client.request("/v2/orders", order={})
+        return dict(status="unknown", reason="AEGIS_HELD_ORDER_OBSERVED", broker_status="filled",
+                    proposed=3, purchases=2, filled=1, unknown_orders=1, private="private")
+
+    monkeypatch.setattr(host.paper, "recover", inspect)
+    for action in ("open", "check", "preflight"):
+        assert host.run(action, REV, x.pin)["status"] == "blocked"
+    assert not x.observed
+    assert host.run("recover", REV, x.pin) == dict(
+        status="unknown", opening=START, reason="AEGIS_HELD_ORDER_OBSERVED", broker_status="filled",
+        proposed=3, purchases=2, filled=1, unknown_orders=1)
+    assert x.observed == ["lock", "session", "unlock"]
+    held = host._settings(REV, x.pin, held=True)
+    with pytest.raises(ValueError):
+        host._session("open", REV, x.pin, held, x.close, held=True)

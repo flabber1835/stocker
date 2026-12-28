@@ -1,5 +1,22 @@
 # Aegis Max isolated PAPER opening
 
+## Post-audit verification rules
+
+Immediately before each Max submission, including BIL, compare the complete
+observed position set, asset identities and quantities to starting positions
+and the ordered prefix of confirmed executions. Hold on disagreement.
+Keep claims durable and never repeat an uncertain submission. A replay of an
+already verified opening checks the local receipt chain without sending orders.
+Scheduled observation rechecks the account without clearing its earlier
+attestation. Report batch progress separately from an individual order lookup.
+A held installation may only inspect an existing claim under its recorded
+authority through a read-only path. A hold must never enable dispatch.
+
+Require corroborated execution identities, quantities, principal, rounded and
+ceiling cents and posted cash for any provider-specific precision treatment.
+If that proof is unavailable or ambiguous retain the strict refusal. Preserve
+other execution contracts, the original single-session scope and account.
+
 The $125k Testudo PAPER account has independent opening authority. Production
 credentials, Rebuild, the research collector and the offline rehearsals are
 outside that authority. The collector remains disabled for trading. An owner

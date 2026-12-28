@@ -41,6 +41,7 @@ def test_only_verified_candidate_is_activated(layout, replace):
     sentinel.write_bytes(b"unrelated")
 
     def verify():
+        assert switch.log.read(base / "max-switch.pending") == PIN.encode()
         assert all((base / name / "file").read_bytes() == b"cold" for name in switch.PATHS)
         assert events[-1] == ("active", False)
         events.append(("verified",))
@@ -57,6 +58,24 @@ def test_only_verified_candidate_is_activated(layout, replace):
         else:
             assert not (recovery / name).exists()
     assert sentinel.read_bytes() == b"unrelated"
+    assert not (base / "max-switch.pending").exists()
+
+
+def test_reboot_fence_survives_incomplete_cutover(layout):
+    base, stage, recovery, events = layout
+    make(base, b"prior")
+    with pytest.raises(ValueError):
+        with switch.paused(PIN):
+            (base / switch.PAPER_DIR).rename(recovery)
+            (stage / switch.PAPER_DIR).rename(base / switch.PAPER_DIR)
+            raise RuntimeError("interrupted")
+    assert (base / "max-switch.pending").exists()
+    with pytest.raises(ValueError):
+        with switch.paused(PIN):
+            pytest.fail("refuse pending intervention")
+    for name, data in (switch.aegis_timer.units(switch.pins._REVISION) | switch.timer.units(switch.PAPER, PIN)).items():
+        if name.endswith(".service"):
+            assert b"ConditionPathExists=!" in data and b"/max-switch.pending\n" in data
 
 
 @pytest.mark.parametrize("fault", ["verify", "partial", "new-hold", "old-hold", "damaged"])

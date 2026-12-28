@@ -13,6 +13,20 @@ import pytest
 from tools import aegis_cold_epoch as epoch
 
 
+@pytest.mark.parametrize("ratio", [1, 2, 4, 1 / 15, 1 / 9600])
+def test_pre_adjusted_signal_crosses_boundary_once(ratio):
+    row = dict(c=64.78, signal=64.78 * ratio)
+    scale = epoch.forward_scale(row, row["signal"], np)
+    assert scale == pytest.approx(ratio)
+    assert scale * row["c"] == pytest.approx(row["signal"])
+
+
+@pytest.mark.parametrize("price,signal,last", [(0, 1, 1), (1, np.nan, 1), (1, 1, 0), (1, 2, 4)])
+def test_boundary_requires_consistent_price_units(price, signal, last):
+    with pytest.raises(ValueError):
+        epoch.forward_scale(dict(c=price, signal=signal), last, np)
+
+
 @pytest.mark.parametrize("fault", ["archive", "source", "override", "missing"])
 def test_relocated_sources_are_pinned_before_import(tmp_path, monkeypatch, fault):
     directory = tmp_path / "v5"

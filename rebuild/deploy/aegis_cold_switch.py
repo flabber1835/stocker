@@ -11,8 +11,8 @@ from deploy import aegis_paper_source as pins, aegis_paper_timer as timer, aegis
 from stocker_batch import aegis_journal as log
 from stocker_batch.aegis_books import require
 
-PAPER = "373198ef05891a21484ff6a2eb341176e105a382"
-PAPER_APP = "1b0230114183aa436419888bf06961844dde3fad6f9c6aafec3191b5ff3e407b"
+PAPER = "d2cd20e6304327e581d575bb52fa47bde2ea1ae8"
+PAPER_APP = "2e657d527dbb00fd4fde52fe6deaabc2d909aa16a733909719fa834bd938a5e6"
 DAILY_DIR = "research/max-" + pins._REVISION
 PAPER_DIR = "paper-" + PAPER
 PATHS = (DAILY_DIR, "research/max-state", PAPER_DIR, "paper-state")
@@ -149,6 +149,11 @@ def paused(pin, *, replace=True):
     """Stop timers only. Never stop an executing worker or launch an order service."""
     schedule(pin, running=replace)
     before = identities() if replace else None
+    marker = timer.BASE / "max-switch.pending"
+    require(not os.path.lexists(marker))
+    # The user manager can start enabled timers after a power cycle. All financial
+    # and daily units check this durable fence independently of timer state.
+    log.write(marker, pin.encode("ascii"))
     completed = False
     try:
         if replace:
@@ -164,5 +169,8 @@ def paused(pin, *, replace=True):
                 require(all(a != b for a, b in zip(before, after)) if completed else after == before)
             require(log.digest(log.read(timer.WORK / "mandate.json")) == pin)
             require(not os.path.lexists(timer.WORK / "HOLD"))
+            require(log.read(marker) == pin.encode("ascii"))
+            marker.unlink()
+            _sync(timer.BASE)
             control("start", *TIMERS)
             schedule(pin, running=True)

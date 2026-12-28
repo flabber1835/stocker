@@ -16,6 +16,7 @@ def units(revision: str) -> dict[str, bytes]:
     service = f"""[Unit]
 Description=Aegis Max daily research close
 ConditionUser=stocker-testudo
+ConditionPathExists=!{_ROOT}/max-switch.pending
 After=stocker-rc1-db.service stocker-rc1-capture.service testudo-repair.service testudo-close.service
 StartLimitIntervalSec=45min
 StartLimitBurst=2
