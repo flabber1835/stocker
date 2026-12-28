@@ -122,38 +122,43 @@ def _stamp(daily):
             and testudo_host._disabled(daily.BASE / "state")["certified_for_trading"] is False)
     paths = [root, root / ".writer.lock", root / "identity.json", root / "status.json",
              root / "latest.gz", daily.SNAPSHOT, _ROOT / "seed.json.gz", _ROOT / "initial-actions.json"]
-    for folder in ("history", "context"):
-        paths.append(root / folder)
-        paths.extend(sorted((root / folder).glob("*.json")))
+    if os.path.lexists(daily.RECOVERY):
+        paths.append(daily.RECOVERY)
+    for base in (root, daily.RECOVERY):
+        for folder in ("history", "context"):
+            if base == root or os.path.lexists(base / folder):
+                paths.append(base / folder)
+                paths.extend(sorted((base / folder).glob("*.json")))
     return [(p, s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
             for p in paths for s in (p.lstat(),)]
 
 
-def current(close):
+def current(close, *, recovery=False):
     """Recheck at dispatch, including while the isolated PAPER environment is active."""
     active = getattr(_active, "source", None)
     require(active is not None)
-    held, expected, daily, stamp = active
-    require(close is held and close == expected and _stamp(daily) == stamp)
+    held, expected, daily, stamp, lookup_only = active
+    require(recovery is lookup_only and close is held and close == expected and _stamp(daily) == stamp)
 
 
 @contextmanager
-def locked(opening: date, bill: UUID):
-    require(type(opening) is date and type(bill) is UUID and bill.int
+def locked(opening: date, bill: UUID, *, recovery=False):
+    require(type(recovery) is bool and type(opening) is date and type(bill) is UUID and bill.int
             and closing_calendar(opening).is_session(opening) and not hasattr(_active, "source"))
     daily = _collector()
     daily._guard()
     require(opening > daily.FIRST and (daily.WORK / ".writer.lock").is_file())
-    with testudo_host._locked(daily.WORK):
+    with daily._exclusive():
         stamp = _stamp(daily)
+        daily._inventory(allow_missing=recovery)
         installed = daily._installed()
         with daily._reader() as db:
             db.read_only = True
             close = _replay(daily, db, opening, bill, installed)
         daily._guard()
-        _active.source = close, deepcopy(close), daily, stamp
+        _active.source = close, deepcopy(close), daily, stamp, recovery
         try:
-            current(close)
+            current(close, recovery=recovery)
             yield close
         finally:
             del _active.source

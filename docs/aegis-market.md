@@ -8,6 +8,28 @@ and `bil_close`. On December 24, 2026 these end at 8.439487757524365,
 Replay new observations in XNYS order. A retry starts from the same preceding
 state and the retained data. Corrections require an explicit new replay.
 
+## Equity coverage and action continuity
+
+Before advancing any book, require a current positive-volume mark for every
+still-eligible stock with 126 consecutive prior signal closes, a prior raw
+close of at least $1, at least $5 million of turnover on the prior session
+and at least $400 million across the prior 20 sessions. These are the
+existing ranking thresholds applied to known data before today's marks.
+The rule also protects challengers outside the prior leader and portfolio
+sets. Missing marks in sparse or incomplete histories continue to break
+the window. An eligibility gap starts a fresh window. Holdings, queued
+entries and prior leaders retain their stricter mandatory quote checks.
+Review a halted liquid stock or incomplete feed before accepting the close.
+
+For a tracked listing, require the action family's economic date whenever
+the family specifies one. A processing date cannot replace a missing
+ex-date or effective date. Check every maturing watch against the current
+capture, including notices already missing at the previous close. An
+unmatched term blocks a required name and breaks price and turnover
+continuity for an unrequired one. The retained fingerprints do not encode
+a separately readable action class, so a missing term cannot be assumed
+to be cash only. Preserve the existing watch format and frozen boundary.
+
 ## First-time listing identity
 
 Keep a new UUID unresolved until a reviewed release carries dated issuer

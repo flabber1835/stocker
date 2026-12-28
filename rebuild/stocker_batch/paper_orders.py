@@ -411,7 +411,8 @@ def confirm_acknowledged(client, deadline, result, reconcile):
     return result
 
 
-def check_market_and_asset(client: PaperClient, session: date, symbol: str, asset_id: str | None = None) -> float:
+def check_market_and_asset(client: PaperClient, session: date, symbol: str, asset_id: str | None = None,
+                           *, formation=False) -> float:
     clock_request_started = monotonic()
     clock = MarketClock.model_validate(client.request("/v2/clock"))
     if not clock.is_open or clock.timestamp.astimezone(MARKET_ZONE).date() != session:
@@ -420,11 +421,14 @@ def check_market_and_asset(client: PaperClient, session: date, symbol: str, asse
     if asset_id is not None:
         late = client.start if isinstance(client, LateHandoverClient) else None
         start, end = session_window(session, late_start=late)
-        if late is not None:
+        if late is not None or formation:
             from . import paper_morning
 
             now = paper_morning.utcnow()
-            if (not start <= now < end or abs(clock.timestamp - now) > timedelta(minutes=2)
+            tolerance = timedelta(seconds=2) if formation else timedelta(minutes=2)
+            if formation:
+                start += timedelta(minutes=2)
+            if (not start <= now < end or abs(clock.timestamp - now) > tolerance
                     or clock.next_close != closing_calendar(session).session_close(session).to_pydatetime()):
                 raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION")
         if not start <= clock.timestamp < end:

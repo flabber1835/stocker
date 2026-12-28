@@ -24,13 +24,19 @@ def _empty(path):
         require(not any(path.iterdir()))
 
 
-def _evidence(db, contexts, dates):
+def _evidence(db, contexts, dates, *, forensic=False):
     require(db.read_only is True and db.autocommit is True
             and db.execute("SHOW transaction_read_only").fetchone() == ("on",))
     receipts = daily.testudo_ingest.sessions(db)
-    require(sorted(day for day in receipts if day > daily.FIRST) == dates)
     _directory(contexts)
-    require(sorted(p.name for p in contexts.iterdir()) == [f"{day}.json" for day in dates])
+    days = sorted(day for day in receipts if day > daily.FIRST)
+    if forensic:
+        # Detached inspection alone may leave newer uncommitted inputs aside.
+        # Its caller separately inventories every extra file before publication.
+        require(dates and [d for d in days if d <= dates[-1]] == dates)
+    else:
+        require(days == dates)
+        require(sorted(p.name for p in contexts.iterdir()) == [f"{day}.json" for day in dates])
     return receipts
 
 
@@ -45,7 +51,7 @@ def _boundary(seed, actions):
     return identity, prior, anchor
 
 
-def _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due):
+def _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due, *, forensic=False):
     identity, earlier, anchor = _boundary(seed, actions)
     controller, reading = daily.aegis_max.checked(snapshot)
     require(reading.session == daily.FIRST)
@@ -69,7 +75,7 @@ def _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due):
                              snapshot=snapshot, acquire=None, check_only=True)
     require(restored.lineage == tip.lineage and restored.reading == tip.reading
             and ledger.serialize(restored.state) == ledger.serialize(tip.state))
-    require(receipts == _evidence(db, contexts, dates))
+    require(receipts == _evidence(db, contexts, dates, forensic=forensic))
     for day in dates:
         name = f"{day}.json"
         require(ledger.read(work / "context" / name) == ledger.read(contexts / name))
@@ -78,11 +84,13 @@ def _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due):
                   target=tip.reading.target, days=len(dates))
     ledger.write(work / "identity.json", ledger.encode(identity))
     ledger.write(work / "status.json", ledger.encode(status))
+    if forensic:
+        ledger.write(work / "ATTENTION", b"FORENSIC REPLAY ONLY\n")
     return tip, controller
 
 
 def build(root: Path, db, snapshot: Path, seed: bytes, actions: bytes, contexts: Path,
-          due: date) -> tuple[ledger.Verified, aegis_max.Controller]:
+          due: date, *, forensic=False) -> tuple[ledger.Verified, aegis_max.Controller]:
     """Publish only a verified cold journal at a separate, empty staging path."""
     _directory(root.parent)
     _empty(root)
@@ -91,14 +99,14 @@ def build(root: Path, db, snapshot: Path, seed: bytes, actions: bytes, contexts:
     calendar = closing_calendar(due)
     require(calendar.is_session(due))
     dates = [day.date() for day in calendar.sessions_in_range(daily.FIRST, due)][1:]
-    receipts = _evidence(db, contexts, dates)
+    receipts = _evidence(db, contexts, dates, forensic=forensic)
     with TemporaryDirectory(prefix=".cold-journal-", dir=root.parent) as temp:
         work = Path(temp) / "max-state"
         work.mkdir(mode=0o700)
         for name in ("history", "context", "reviews"):
             (work / name).mkdir(mode=0o700)
         with testudo_host._locked(work):
-            result = _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due)
+            result = _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due, forensic=forensic)
             _empty(root)
             work.rename(root)
         fd = os.open(root.parent, os.O_DIRECTORY | os.O_RDONLY)

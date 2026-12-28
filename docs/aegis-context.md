@@ -26,7 +26,10 @@ Use the collector's BIL raw open and close and the supplemental raw SPY
 close. Take economic terms only from matching ex-date records in the
 verified market-wide action capture. Support a single regular USD cash
 distribution per fund or one unambiguous BIL split. Reject conflicts,
-unsupported events, date gaps and unexplained adjustments. A neutral
+unsupported events, date gaps and unexplained adjustments. Apply the
+shared cash chronology check to both funds. A declared date must be on or
+before the ex-date, and a supplied record date must be between the ex-date
+and the payment date inclusive. A same-day fund payment is permitted. A neutral
 factor requires agreement of the raw and adjusted marks across both
 dates as well as action coverage. These are observations as of capture.
 Provider omissions or later corrections can still require review.

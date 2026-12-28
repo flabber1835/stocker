@@ -4,6 +4,7 @@ from copy import deepcopy
 import gzip
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -110,7 +111,9 @@ class ProjectionTest(unittest.TestCase):
             for i, (day, nxt) in enumerate([(p.FIRST, "2026-12-29"), ("2026-12-29", "2026-12-30")]):
                 holdings = [] if i else [dict(slot=0, security_id="1", shares="2", exit_reason=None)]
                 book = dict(session=day, holdings=holdings, entries=[], cooling=[])
-                state = p.encode(dict(session=day, assets=assets, books={p.MAIN: dict(book=book)}))
+                warnings = {"AEGIS_ACTION_REVIEW": ["2027-01-04 PRIVATE"]} if i else {}
+                state = p.encode(dict(session=day, assets=assets, books={p.MAIN: dict(book=book)},
+                                      input_warnings=warnings))
                 entry = row(day, helpers(), i)
                 if i:
                     del entry["close"]["helpers"]["0"]
@@ -124,6 +127,9 @@ class ProjectionTest(unittest.TestCase):
                 (work / "status.json").write_bytes(p.encode(status))
                 (work / "latest.gz").write_bytes(parent.encode() + gzip.compress(state))
                 warm, prior = p.projection(root, boundary(), prior)
+                self.assertIs(warm["attention"], bool(warnings))
+                self.assertNotIn(b"PRIVATE", p.encode(warm))
+                self.assertNotIn(b"AEGIS_ACTION_REVIEW", p.encode(warm))
             cold, cursor = p.projection(root, boundary(), None)
             for name in ("days", "slots", "risk", "session", "target"):
                 self.assertEqual(warm[name], cold[name])
@@ -139,6 +145,44 @@ class ProjectionTest(unittest.TestCase):
             self.assertEqual(p.update_activity(*args), ([], p.FIRST))
         rows = [dict(day="2026-12-29")] * 60
         self.assertIsNone(p.update_activity("2026-12-30", {}, {}, {}, (), rows, p.FIRST)[1])
+
+    def test_switch_fence_before_or_during_projection_preserves_last_publication(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            root, cache, output = base / "research", base / "cache", base / "view"
+            root.mkdir()
+            fence = base / "max-switch.pending"
+            fence.touch()
+            output.write_bytes(b"previous")
+            with patch.object(p, "frozen", return_value={}) as read:
+                p.main(root, cache, output)
+                read.assert_not_called()
+                fence.unlink()
+
+                def switching(*args):
+                    fence.touch()
+                    return {"attention": False}, {}
+
+                with patch.object(p, "projection", side_effect=switching):
+                    p.main(root, cache, output)
+                read.assert_called_once_with(root)
+            self.assertEqual(output.read_bytes(), b"previous")
+            self.assertFalse(cache.exists())
+
+    @unittest.skipUnless(os.name == "posix", "Linux installation lock")
+    def test_busy_cold_switch_skips_read_even_before_marker(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with patch.object(p, "frozen") as read:
+                    p.main(base / "research", base / "cache", base / "view")
+                    read.assert_not_called()
+                self.assertEqual(list(base.iterdir()), [])
+            finally:
+                os.close(fd)
 
     def test_publication(self):
         with tempfile.TemporaryDirectory() as folder:

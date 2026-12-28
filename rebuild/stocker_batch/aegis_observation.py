@@ -63,4 +63,9 @@ def inspect_claim(db, client, selected, key):
         return dict(status="unknown", reason="PAPER_ORDER_NOT_FOUND")
     order = BuyOrder.model_validate(raw)
     _require(order.matches(pending, "buy") and order.notional == amount)
+    from . import aegis_evidence
+
+    _require(aegis_evidence.unique_ack(db, pending, order.id))
+    if order.status == "filled":
+        _require(aegis_evidence.times(str(day), order.filled_at, intent=pending.get("intent_at"), wire=raw))
     return dict(status="unknown", reason="AEGIS_HELD_ORDER_OBSERVED", broker_status=order.status)

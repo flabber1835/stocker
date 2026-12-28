@@ -133,10 +133,11 @@ def _session(action, revision, pin, settings, close, *, held=False):
 
     def authorize(db):
         try:
+            require(action == "check" or not os.path.lexists(timer.BASE / "max-switch.pending"))
             _database(db)
             require(_settings(revision, pin, held=held) == settings)
             if close is not None:
-                source.current(close)
+                source.current(close, recovery=action == "recover")
             return mandate
         except Exception:
             raise PaperReadBlocked("RC1_AUTOMATION_HELD") from None
@@ -203,6 +204,7 @@ def run(action, revision, pin):
     try:
         require(action in SUCCESS)
         _runtime(timer.release(revision, pin))
+        require(action == "check" or not os.path.lexists(timer.BASE / "max-switch.pending"))
         held = action == "recover" and os.path.lexists(timer.WORK / "HOLD")
         settings = _settings(revision, pin, held=held)
         mandate, shadow, _, _, cfg, cluster_pin, _ = settings
@@ -212,7 +214,8 @@ def run(action, revision, pin):
         require(actual == shadow and identity == cluster_pin)
         _window(action)
         stage = "AEGIS_SOURCE_HELD"
-        with nullcontext() if action == "check" else source.locked(DAY, mandate.bill) as close:
+        gate = nullcontext() if action == "check" else source.locked(DAY, mandate.bill, recovery=action == "recover")
+        with gate as close:
             stage = "AEGIS_SESSION_HELD"
             result = _session(action, revision, pin, settings, close, held=held)
             return _report(action, result)

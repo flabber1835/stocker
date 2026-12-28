@@ -39,14 +39,15 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def publish(path, raw):
+def publish(path, raw, fence):
     handle, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        if not os.path.lexists(fence):
+            os.replace(tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)
 
@@ -342,7 +343,7 @@ def projection(root, baseline, prior):
     rebalance = "none"
     if band and target:
         rebalance = "resizeConflict" if target != exposure else "band"
-    review = (work / "ATTENTION").exists() or rebalance == "resizeConflict"
+    review = bool(state.get("input_warnings")) or (work / "ATTENTION").exists() or rebalance == "resizeConflict"
     display = dict(session=session, nextOpen=opening, target=target, attention=review,
                    risk=signal, activityGap=gap, rebalance=rebalance,
                    observed=observed, days=days, slots=slots(book, assets, target, exposure, band), activity=recent)
@@ -352,6 +353,24 @@ def projection(root, baseline, prior):
 
 
 def main(root, cache, output):
+    fence = root.parent / "max-switch.pending"
+    if os.name != "posix":
+        return _refresh(root, cache, output, fence)
+    import fcntl
+    fd = os.open(root.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        _refresh(root, cache, output, fence)
+    finally:
+        os.close(fd)
+
+
+def _refresh(root, cache, output, fence):
+    if os.path.lexists(fence):
+        return
     require(cache.resolve() != output.resolve() and not cache.is_symlink() and not output.is_symlink())
     for p in (cache, output):
         require(not any(p.resolve().is_relative_to((root / d).resolve())
@@ -372,8 +391,8 @@ def main(root, cache, output):
     if cursor != prior:
         raw = encode(dict(schema=CACHE, seed=SEED, actions=ACTIONS, frozen=FROZEN,
                           baseline=baseline, cursor=cursor))
-        publish(cache, digest(raw).encode() + raw)
-    publish(output, encode(display))
+        publish(cache, digest(raw).encode() + raw, fence)
+    publish(output, encode(display), fence)
 
 
 if __name__ == "__main__":

@@ -174,3 +174,67 @@ def test_verify_all_units_and_idle_workers(tmp_path, monkeypatch, fault):
         switch.log.write(tmp_path / name, b"other", cache=True)
     with pytest.raises(ValueError):
         switch.schedule(PIN, running=False)
+
+
+@pytest.mark.parametrize("fault", ["start", "recheck", "hold"])
+def test_fence_stays_until_rearmed(layout, monkeypatch, fault):
+    base, stage, recovery, _ = layout
+    marker = base / "max-switch.pending"
+    calls = []
+
+    def control(action, *timers):
+        assert action == "start" and list(timers) == switch.TIMERS
+        assert switch.log.read(marker) == PIN.encode()
+        calls.append("start")
+        if fault == "start":
+            raise RuntimeError
+
+    def schedule(pin, *, running):
+        if running:
+            assert switch.log.read(marker) == pin.encode()
+            if fault == "recheck":
+                raise RuntimeError
+            switch.log.write(base / "paper-state/HOLD", b"operator")
+
+    monkeypatch.setattr(switch, "control", control)
+    monkeypatch.setattr(switch, "schedule", schedule)
+    with pytest.raises((RuntimeError, ValueError)), switch.paused(PIN, replace=False):
+        switch.publish(base, stage, recovery, lambda: None, replace=False)
+    assert calls == ["start"] and switch.log.read(marker) == PIN.encode()
+
+
+@pytest.mark.parametrize("fault", ["worker", "elapsed", "empty", "past", "inactive", "failed", "trigger", "load"])
+def test_running_schedule_requires_usable_timers(tmp_path, monkeypatch, fault):
+    monkeypatch.setattr(switch, "UNITS", tmp_path)
+    for name, data in (switch.aegis_timer.units(switch.pins._REVISION) | switch.timer.units(switch.PAPER, PIN)).items():
+        switch.log.write(tmp_path / name, data)
+    for suffix in switch.DISPLAY:
+        monkeypatch.setitem(switch.DISPLAY, suffix, PIN)
+        switch.log.write(tmp_path / ("aegis-max-display." + suffix), b"policy")
+    timer = dict(UnitFileState="enabled", LoadState="loaded", ActiveState="active", SubState="waiting",
+                 Result="success", NextElapseUSecRealtime="Thu 2099-01-01 14:32:00 UTC")
+    service = dict(LoadState="loaded", ActiveState="inactive", Result="success")
+
+    def show(name):
+        return {"Triggers": name[:-6] + ".service", **timer} if name.endswith(".timer") else service
+
+    monkeypatch.setattr(switch, "_show", show)
+    switch.schedule(PIN, running=True)
+    if fault == "worker":
+        service["ActiveState"] = "failed"
+    if fault == "elapsed":
+        timer["SubState"] = "elapsed"
+    if fault == "empty":
+        timer["NextElapseUSecRealtime"] = ""
+    if fault == "past":
+        timer["NextElapseUSecRealtime"] = "Mon 2001-01-01 12:00:00 UTC"
+    if fault == "inactive":
+        timer["SubState"] = "running"
+    if fault == "failed":
+        service["Result"] = "exit-code"
+    if fault == "trigger":
+        timer["Triggers"] = "other.service"
+    if fault == "load":
+        service["LoadState"] = "not-found"
+    with pytest.raises(ValueError):
+        switch.schedule(PIN, running=True)

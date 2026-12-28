@@ -46,7 +46,8 @@ def test_dated_timers_have_one_open_no_restart_and_no_catchup():
         assert "ConditionUser=stocker-testudo" in service and "Restart=no" in service
         assert "After=stocker-rc1-db.service" in service and "Requires=stocker-rc1-db.service" in service
         assert "UMask=0077" in service and "NoNewPrivileges=yes" in service and "LimitCORE=0" in service
-        assert not [s for s in service if s.startswith(("Environment", "PassEnvironment", "OnFailure"))]
+        assert not [s for s in service if s.startswith(("Environment", "PassEnvironment"))]
+        assert [s for s in service if s.startswith("OnFailure")] == ["OnFailure=testudo-attention.service"]
         command, = [s for s in service if s.startswith("Exec")]
         assert command.startswith("ExecStart=/usr/bin/env -i ")
         assert command.split()[-6:] == [str(timer.RUNTIME), "-IB",
@@ -125,9 +126,9 @@ def install(monkeypatch):
         close = object()
 
         @contextmanager
-        def locked(day, bill):
+        def locked(day, bill, *, recovery):
             assert (day, bill) == (host.DAY, BILL) and "STOCKER_ALPACA_PAPER_SECRET_KEY" not in os.environ
-            observed.append("lock")
+            observed.append("recovery" if recovery else "lock")
             yield close
             assert "STOCKER_ALPACA_PAPER_SECRET_KEY" not in os.environ
             observed.append("unlock")
@@ -167,6 +168,16 @@ def test_premature_activation_or_bound_journal_held(install, monkeypatch):
     monkeypatch.setattr(host.disputes, "paper_held", lambda *a: True)
     assert host.run("check", REV, x.pin)["status"] == "blocked"
     host.source.current.assert_not_called()
+
+
+def test_fenced_worker_refuses_before_session_but_qualification_can_check(install):
+    x = install
+    (timer.BASE / "max-switch.pending").touch()
+    for action in ("open", "preflight", "recover"):
+        assert host.run(action, REV, x.pin) == dict(status="blocked", reason="AEGIS_INSTALL_HELD")
+    assert not x.observed
+    assert host._settings(REV, x.pin)[0] == MANDATE
+    assert host.run("check", REV, x.pin) == dict(status="checked", opening=START)
 
 
 @pytest.mark.parametrize("fault", ["duplicate", "mode", "last", "cash", "extra", "bill", "pin", "permissions", "cluster",
@@ -227,11 +238,13 @@ def test_lock_binding_lookup_only_and_redaction(install, monkeypatch, action, wo
     result = host.run(action, REV, x.pin)
     expected = dict(status=host.SUCCESS[action], opening=START)
     assert result == (expected | dict(exposure="0.625") if action == "preflight" else expected)
-    assert x.observed == ["lock", "session", action, "unlock"] and dict(os.environ) == env
+    assert x.observed == ["recovery" if action == "recover" else "lock", "session", action, "unlock"]
+    assert dict(os.environ) == env
     assert host.source.current.call_count == 2
+    host.source.current.assert_called_with(x.close, recovery=action == "recover")
 
 
-@pytest.mark.parametrize("fault", ["revoked", "credentials", "journal", "source"])
+@pytest.mark.parametrize("fault", ["revoked", "credentials", "journal", "source", "fence"])
 def test_dispatch_rechecks_authority(install, monkeypatch, fault):
     x = install
 
@@ -239,6 +252,8 @@ def test_dispatch_rechecks_authority(install, monkeypatch, fault):
         assert authorize(db) == mandate
         if fault == "revoked":
             (x.work / "HOLD").touch()
+        if fault == "fence":
+            (timer.BASE / "max-switch.pending").symlink_to("missing")
         if fault == "credentials":
             market = x.state / "market.env"
             write(market, market.read_text().replace("private", "changed"))
@@ -283,7 +298,7 @@ def test_hold_allows_claim_observation_only(install, monkeypatch):
     assert host.run("recover", REV, x.pin) == dict(
         status="unknown", opening=START, reason="AEGIS_HELD_ORDER_OBSERVED", broker_status="filled",
         proposed=3, purchases=2, filled=1, unknown_orders=1)
-    assert x.observed == ["lock", "session", "unlock"]
+    assert x.observed == ["recovery", "session", "unlock"]
     held = host._settings(REV, x.pin, held=True)
     with pytest.raises(ValueError):
         host._session("open", REV, x.pin, held, x.close, held=True)

@@ -1,5 +1,36 @@
 # Aegis Max isolated PAPER opening
 
+## Formation evidence
+
+For each new purchase compare the broker clock to the host within two seconds,
+require both clocks to have reached the scheduled start and require the
+exchange calendar close. Under the existing account lock a
+broker order ID may identify only one intent. Reject conflicting acknowledgments
+before a further claim. Preserve an uncertain submission for lookup only.
+
+Formation receipts and fill activity must occur within regular hours from the
+scheduled opening attempt onward. Allow two seconds for clock differences
+at dispatch and observation. The latest component execution must agree with
+the completed order within two seconds, in either order of arrival. This is
+an evidence tolerance, not an extension of the dispatch window. A late fill
+can be confirmed during read-only recovery. Recheck the same conditions when
+reading receipts. Re-entering an already verified opening requires fresh
+account, positions and activities just like verification in recovery. Neither
+entry point may submit a replacement. For a canceled or expired partial order
+check the times of the individual executions without requiring a completion
+timestamp. It remains a partial outcome under review.
+
+Record the local time of each durable Max intent before dispatch. Forbid
+execution evidence earlier than that intent beyond the two-second tolerance.
+When provided, broker creation and submission times must also fit between
+the intent and the observed completion. Preserve the same checks on lookup.
+The isolated formation starts with an empty journal. Existing non-Max
+receipts do not acquire new requirements.
+
+Keep the explicitly reported six-place price on a canceled or expired
+partial buy. Apply the same independent component and cent checks used for
+a full execution during manual reconciliation. Never promote it to filled.
+
 ## Post-audit verification rules
 
 Immediately before each Max submission, including BIL, compare the complete

@@ -41,7 +41,8 @@ def test_one_pinned_close_command_with_clean_environment_and_bounded_retries():
     unit, service = config["Unit"], config["Service"]
     assert unit["After"].split() == ["stocker-rc1-db.service", "stocker-rc1-capture.service",
                                      "testudo-repair.service", "testudo-close.service"]
-    assert not {"Requires", "Wants", "OnFailure", "Before"}.intersection(unit)
+    assert not {"Requires", "Wants", "Before"}.intersection(unit)
+    assert unit["OnFailure"] == "testudo-attention.service"
     assert unit["StartLimitIntervalSec"] == "45min" and unit["StartLimitBurst"] == "2"
     assert service["Type"] == "oneshot" and service["Restart"] == "on-failure"
     assert service["RestartSec"] == "90s" and service["KillMode"] == "control-group"

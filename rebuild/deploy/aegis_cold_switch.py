@@ -1,6 +1,7 @@
 """Replace only the isolated Max directories, with a bounded rollback generation."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -113,7 +114,9 @@ def control(*args):
 
 
 def _show(name):
-    raw = control("show", name, "--all", "-p", "ActiveState,UnitFileState,FragmentPath,DropInPaths,NeedDaemonReload")
+    raw = control("show", name, "--all", "--timestamp=utc", "-p",
+                  "ActiveState,UnitFileState,FragmentPath,DropInPaths,NeedDaemonReload,"
+                  "LoadState,Result,SubState,Triggers,NextElapseUSecRealtime")
     fields = dict(row.split("=", 1) for row in raw.splitlines())
     require(fields["FragmentPath"] == str(UNITS / name) and fields["DropInPaths"] == ""
             and fields["NeedDaemonReload"] == "no")
@@ -130,7 +133,18 @@ def schedule(pin, *, running):
         spec = _show(job + ".timer")
         require(spec["UnitFileState"] == "enabled" and spec["ActiveState"] == ("active" if running else "inactive"))
         worker = _show(job + ".service")
-        if not running:
+        if running:
+            require(all(unit["LoadState"] == "loaded" and unit["Result"] == "success"
+                        for unit in (spec, worker)))
+            require(worker["ActiveState"] in ("active", "activating", "inactive")
+                    and spec["Triggers"] == job + ".service")
+            if spec["SubState"] == "running":
+                require(worker["ActiveState"] in ("active", "activating"))
+            else:
+                stamp = datetime.strptime(spec["NextElapseUSecRealtime"], "%a %Y-%m-%d %H:%M:%S UTC")
+                require(spec["SubState"] == "waiting"
+                        and stamp.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc))
+        else:
             require(worker["ActiveState"] == "inactive")
 
 
@@ -170,7 +184,9 @@ def paused(pin, *, replace=True):
             require(log.digest(log.read(timer.WORK / "mandate.json")) == pin)
             require(not os.path.lexists(timer.WORK / "HOLD"))
             require(log.read(marker) == pin.encode("ascii"))
-            marker.unlink()
-            _sync(timer.BASE)
             control("start", *TIMERS)
             schedule(pin, running=True)
+            require(identities() == after and log.digest(log.read(timer.WORK / "mandate.json")) == pin
+                    and not os.path.lexists(timer.WORK / "HOLD") and log.read(marker) == pin.encode("ascii"))
+            marker.unlink()
+            _sync(timer.BASE)

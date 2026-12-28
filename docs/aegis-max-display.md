@@ -20,6 +20,14 @@ the ledger. Show the actual close date, mark delayed updates, and refuse
 invalid data. Refresh independently of phone requests and publish only a
 complete, sanitized JSON projection by atomic rename.
 
+Skip the refresh during a cold switch. On Linux take a nonblocking shared
+lock on the same installation directory that the switch locks exclusively.
+Check for `max-switch.pending` before reading the model and again before
+each publication. A pending switch leaves the previous check time unchanged.
+Use the existing attention flag when the accepted checkpoint contains
+input warnings, including announced actions needing review. Keep warning
+details private and preserve the helper votes, risk indicators and target.
+
 Source the initial risk indicators from the reviewed K60 flags and retain
 the last 20 gated observations. For each accepted close verify that the
 peer warning is active exactly when this window includes a gate. Verify

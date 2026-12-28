@@ -1,6 +1,8 @@
 """One locked daily research pass. No brokerage operations or trade authorization."""
 
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -77,13 +79,18 @@ def _reader():
                            options="-c default_transaction_read_only=on -c statement_timeout=60000")
 
 
-def _retain(folder, name, data):
-    """A second, write-once evidentiary copy outside replaceable state."""
+def _retained(folder, *, create=False):
     for directory in (RECOVERY, RECOVERY / folder):
-        directory.mkdir(mode=0o700, exist_ok=True)
+        if create:
+            directory.mkdir(mode=0o700, exist_ok=True)
         s = directory.lstat()
         require(directory.resolve(strict=True) == directory and s.st_uid == os.getuid() and s.st_mode == 0o40700)
-    ledger.write(directory / name, data)
+    return directory
+
+
+def _retain(folder, name, data):
+    """A second, write-once evidentiary copy outside replaceable state."""
+    ledger.write(_retained(folder, create=True) / name, data)
 
 
 def _supplement(root, observation, acquire):
@@ -91,7 +98,17 @@ def _supplement(root, observation, acquire):
     path = root / "context" / f"{day}.json"
     if not os.path.lexists(path):
         _guard()
-        payload = acquire(BASE / "state", day, observation)
+        history = root / "history" / path.name
+        if root == WORK and os.path.lexists(RECOVERY / "context" / path.name):
+            payload = ledger.read(_retained("context") / path.name)
+            aegis_context.decode(payload, day, observation)
+            if os.path.lexists(history):
+                row = json.loads(ledger.read(history), object_pairs_hook=unique_keys)
+                require(row["supplement"] == ledger.digest(payload))
+        else:
+            require(not os.path.lexists(history)
+                    and (root != WORK or not os.path.lexists(RECOVERY / "history" / path.name)))
+            payload = acquire(BASE / "state", day, observation)
         _guard()
         ledger.write(path, payload)
     payload = ledger.read(path)
@@ -145,50 +162,99 @@ def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, ch
     return tip
 
 
+def _inventory(*, allow_missing=False):
+    """Only lookup-only recovery can inspect a valid primary after losing a second copy."""
+    names = {p.name for p in (WORK / "history").glob("*.json")}
+    for folder in ("context", "history"):
+        active = WORK / folder
+        require({p.name for p in active.glob("*.json")} == names)
+        if (names and not allow_missing) or os.path.lexists(RECOVERY / folder):
+            retained = _retained(folder)
+            saved = {p.name for p in retained.glob("*.json")}
+            require(saved <= names if allow_missing else saved == names)
+            for name in saved:
+                require(ledger.read(active / name) == ledger.read(retained / name))
+    return len(names)
+
+
+@contextmanager
+def _exclusive():
+    """Both commands use the existing writer inode, including on a read-only inspection."""
+    path = WORK / ".writer.lock"
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as lock:
+        info = os.fstat(lock.fileno())
+        require(info.st_mode == 0o100600 and info.st_nlink == 1 and info.st_uid == os.getuid())
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(os.path.samestat(info, path.lstat()))
+        yield
+
+
+def _active(action, now):
+    seed, earlier, anchor = _installed()
+    due = testudo_host._due(now)
+    with _reader() as db:
+        db.read_only = True
+        tip = process(db, WORK, due=due, seed=seed, prior_actions=earlier, anchor=anchor,
+                      snapshot=SNAPSHOT, acquire=aegis_context.acquire, check_only=action == "check")
+    _guard()
+    status = dict(profile=ledger.VERSION, session=str(tip.reading.session), next_open=str(tip.reading.next_open),
+                  lineage=tip.lineage, voters=tip.reading.voters, trading_enabled=False,
+                  target=tip.reading.target, days=_inventory())
+    if action == "close":
+        ledger.write(WORK / "status.json", ledger.encode(status), cache=True)
+        (WORK / "ATTENTION").unlink(missing_ok=True)
+    else:
+        require(not os.path.lexists(WORK / "ATTENTION")
+                and ledger.read(WORK / "status.json") == ledger.encode(status))
+    return dict(status, input_warnings=tip.state.get("input_warnings", {}))
+
+
+def _stage(error):
+    stages = {"_observation", "_installed", "_guard", "_reader", "_supplement", "_archive", "_inventory",
+              "restore", "append", "decode", "acquire", "roll", "advance", "ranked", "process", "_retain"}
+    stage = "run"
+    tb = error.__traceback__
+    while tb:
+        if tb.tb_frame.f_code.co_name in stages:
+            stage = tb.tb_frame.f_code.co_name
+        tb = tb.tb_next
+    return stage
+
+
+def _review(now, error):
+    ledger.write(WORK / "ATTENTION", b"AEGIS_DAILY_REVIEW_REQUIRED\n", cache=True)
+    folder = WORK / "reviews"
+    if folder.is_dir() and folder.resolve() == folder:
+        day = testudo_host._due(now)
+        path = folder / f"{day}.json"
+        if not os.path.lexists(path):
+            status = dict(due=str(day), stage=_stage(error), attempted_at=now.isoformat(), failure=type(error).__name__,
+                          supplement=(WORK / "context" / path.name).is_file())
+            ledger.write(path, ledger.encode(status))
+
+
 def run(action, now):
     require(action in ("close", "check") and now.utcoffset() is not None)
     os.umask(0o077)
-    seed, earlier, anchor = _installed()
-    with testudo_host._locked(WORK):
-        due = testudo_host._due(now)
-        with _reader() as db:
-            db.read_only = True
-            tip = process(db, WORK, due=due, seed=seed, prior_actions=earlier, anchor=anchor,
-                          snapshot=SNAPSHOT, acquire=aegis_context.acquire, check_only=action == "check")
-        _guard()
-        status = dict(profile=ledger.VERSION, session=str(tip.reading.session), next_open=str(tip.reading.next_open),
-                      lineage=tip.lineage, voters=tip.reading.voters, trading_enabled=False,
-                      target=tip.reading.target, days=len(list((WORK / "history").glob("*.json"))))
-        if action == "close":
-            ledger.write(WORK / "status.json", ledger.encode(status), cache=True)
-            (WORK / "ATTENTION").unlink(missing_ok=True)
-        return dict(status, input_warnings=tip.state.get("input_warnings", {}))
+    _guard()
+    with _exclusive():
+        try:
+            return _active(action, now)
+        except Exception as error:
+            if action == "close":
+                _review(now, error)
+            raise
 
 
 def main(action):
     now = datetime.now(timezone.utc)
     try:
         result = run(action, now)
+    except BlockingIOError:
+        print("AEGIS_DAILY_BUSY")
+        return 1
     except Exception as error:
-        stages = {"_observation", "_installed", "_guard", "_reader", "_supplement", "_archive",
-                  "restore", "append", "decode", "acquire", "roll", "advance", "ranked", "process", "_retain"}
-        stage = "run"
-        tb = error.__traceback__
-        while tb:
-            if tb.tb_frame.f_code.co_name in stages:
-                stage = tb.tb_frame.f_code.co_name
-            tb = tb.tb_next
-        print("AEGIS_DAILY_REVIEW_REQUIRED", stage)
-        if action == "close" and WORK.is_dir() and WORK.resolve() == WORK:
-            ledger.write(WORK / "ATTENTION", b"AEGIS_DAILY_REVIEW_REQUIRED\n", cache=True)
-            folder = WORK / "reviews"
-            if folder.is_dir() and folder.resolve() == folder:
-                day = testudo_host._due(now)
-                path = folder / f"{day}.json"
-                if not os.path.lexists(path):
-                    status = dict(due=str(day), stage=stage, attempted_at=now.isoformat(), failure=type(error).__name__,
-                                  supplement=(WORK / "context" / path.name).is_file())
-                    ledger.write(path, ledger.encode(status))
+        print("AEGIS_DAILY_REVIEW_REQUIRED", _stage(error))
         return 1
     print(json.dumps(result, sort_keys=True))
     return 0
