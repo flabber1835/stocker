@@ -94,6 +94,36 @@ unheld rolling price history across an unexplained structural action.
 Accrue ordinary USD distributions on the ex-date and release the cash on
 or after its payment date. Exceptional events need explicit review.
 
+### Reviewed cash-only exits in helper portfolios
+
+An original session can include an eligible common stock with no bar because
+a cash acquisition closed before the open. A missing price alone never
+establishes this. A release can carry reviewed, dated evidence for that
+exact observation. Check the receipt, immutable payload, prior identity,
+FIGIs, issuer, last session, absence of all opening and closing marks and
+both action windows. Require exclusive helper ownership. A main position,
+entry, previous leader, existing claim or contradictory term requires a
+separate review. Preserve the archived vendor bytes. Bind the accepted
+terms into the journal and replay them through the same settlement code.
+
+Use the frozen research convention for a completed all-cash deal without
+a separate later payment date. Convert the holding before opening trades.
+Include the proceeds once in opening value, with no sale fee. Release the
+slot into ordinary cooldown. Credit modeled cash at the decision close.
+It cannot fund that opening. This timing assumption applies only to shadow
+capital. It says nothing about a broker's posting time. Never manufacture
+a quote, include the terminated listing in the rank or carry its price
+history over the gap. Keep ordinary missing-price checks for every other
+listing. A new event requires a new review.
+
+The first record uses [Nasdaq ECA 2026-985, updated to closed](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-985)
+and [the buyer's closing announcement](https://www.proofpoint.com/us/newsroom/press-releases/proofpoint-completes-acquisition-varonis).
+Varonis common stock last traded December 24, 2026. The deal closed before
+the December 28 open for USD 49.75 a share. The CUSIP comes from Nasdaq.
+The seed had no CUSIP for this listing. Match the prior listing UUID,
+symbol, SEC issuer and both FIGIs independently. The original observation
+had no applicable vendor terms and no executable price.
+
 One locked writer publishes a dated JSON record containing votes, marks,
 holdings, [market inputs](aegis-market.md), next target and hashes linking
 the prior record, observation, context and new checkpoint. Write the

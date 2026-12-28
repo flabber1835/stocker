@@ -12,7 +12,7 @@ import stat
 import tempfile
 from uuid import UUID
 
-from . import aegis_books as books, aegis_market, aegis_max, aegis_panel
+from . import aegis_books as books, aegis_cash, aegis_market, aegis_max, aegis_panel
 from . import testudo, testudo_scaling
 from .aegis_books import require
 from .json_fields import unique_keys
@@ -124,6 +124,8 @@ def restore(root, seed, anchor, controller, reading, receipts, observations, rep
         require(path.name == f"{day}.json" and row["session"] == str(day) and row["previous"] == pin
                 and row["version"] == VERSION and row["receipt"] == receipts[day]
                 and row["observation"] == observations[day])
+        require({k: row[k] for k in ("cash_reviews",) if k in row}
+                == aegis_cash.evidence(day, row["receipt"], row["observation"]))
         context = read(root / "context" / path.name)
         require(digest(context) == row["supplement"])
         close = aegis_max.Close.model_validate_json(encode(row["close"]))
@@ -171,7 +173,8 @@ def transition(tip, controller, observation, previous, supplement, decode):
                         receipt=observation.receipt_sha256, observation=observation.digest,
                         supplement=digest(supplement), checkpoint=digest(raw), positions=positions,
                         ballot=ballot, rate_asof=str(context.rate_asof), rise_bp=context.rise_bp,
-                        close=close.model_dump(mode="json"), decision=decision(reading)))
+                        close=close.model_dump(mode="json"), decision=decision(reading),
+                        **aegis_cash.evidence(day, observation.receipt_sha256, observation.digest)))
     return Verified(state, reading, digest(entry)), entry, raw
 
 

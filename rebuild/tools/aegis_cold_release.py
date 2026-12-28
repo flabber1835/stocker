@@ -15,10 +15,10 @@ import zipfile
 
 
 RELEASES = {
-    "daily": ("7ed153cdb09746e250c0b7a40153ec647842b4a9",
-              "46f2a45e5012b7c7fb76d41d06754ea1fed56591d6fe01182517f39e1fa15c0f"),
-    "paper": ("607a9026bcf0cc9217165e5b09ebd65d71a022ba",
-              "9ddefc3dece3a35a9edeefde519d5699dffc25c08d76d145564d60ee799cc9ea"),
+    "daily": ("6d927248a707319608d23b644a2054beaf6052e0",
+              "436133dcd4c2fd747f70f1c1634b44d142cef7eb13a5c783bcbbd0dac6e7ef09"),
+    "paper": ("baa6648f8c8a487dda48a1b2aaffc5da5562ed61",
+              "9bfc2dbf3b62bb7a082361b0375224d58a8d21e7b2547b9f60866230fa5c2f0a"),
 }
 FOLDERS = ("rebuild/deploy", "rebuild/stocker_batch")
 MODULE = re.compile(r"rebuild/(?:deploy|stocker_batch)/[A-Za-z0-9_]+\.py")
