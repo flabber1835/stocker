@@ -1,0 +1,50 @@
+# Aegis Max isolated PAPER opening
+
+The $125k Testudo PAPER account has independent opening authority. Production
+credentials, Rebuild, the research collector and the offline rehearsals are
+outside that authority. The collector remains disabled for trading. An owner
+mandate binds the PAPER UUID, BIL UUID, starting cash and allowed opening dates.
+There is no authority from a preview, telemetry, the display or a saved order file.
+
+The opener locks the installed daily chain and reads the immediate predecessor
+close from the reviewed epoch, the full 60 helper set and the native collector.
+Reject stale or missing closes, divergent lineage, ambiguous identities, review
+flags, a mismatch in valuations, or an unexpected account or journal. Today's
+opening must be the reading's next session. Use the continuous controller and
+the strategy's sizing with actual 1x PAPER buying power and verified identity.
+A dedicated guarded projection enters the same admission, dispute, funding,
+approval, claim, submission and reconciliation checks as supervised Testudo.
+Leave the original rehearsal refusal in force. Recheck authority and source at
+dispatch. Never replay an uncertain submission. Recovery may look up only the
+previously claimed client order ID. A complete sequence of receipts may be
+verified against the broker and attested locally. A partial sequence cannot
+trigger another order or count as a completed opening. Recheck the receipts
+even for a previously verified session.
+
+Run checks after collection and before the next open. Begin at 09:32 New York
+time within the existing opening window. Fail closed on a missed session, stale
+data, an unverified predecessor, unexpected cash or positions, a disputed issuer,
+an expired mandate or loss of authority. A timer is never approval by itself.
+The public status must distinguish a model projection from broker executions.
+
+## December 29, 2026 formation
+
+This release covers the initial allocation from exactly $124,999.68 of USD
+cash in one unlevered simulated account. It expires after this opening.
+It cannot import positions or carry fractional obligations across sessions.
+Continue daily research as usual. Before automating a later rebalance, verify
+the first approval and its receipts, the continuous exposure of the previous
+session, the surviving lot identities, fees and any unspent budgets. The older
+three-setting continuation is ineligible for this purpose.
+
+The owner file lives at `~/testudo/paper-state/mandate.json` and is pinned by
+digest in the user units. Creating `~/testudo/paper-state/HOLD` as the Testudo
+user prevents new dispatches. It does not cancel an order already sent.
+Consult the private PAPER journal and the broker before any recovery action.
+Use `journalctl --user -u 'aegis-max-paper-*'` for redacted outcomes.
+The preflight runs at 17:45, 19:45, 21:45 and 23:45 Eastern after Monday's
+collection and at 08:45 and 09:20 Tuesday. Each is read-only at the broker.
+The 09:32 opener independently repeats the checks, even if a preflight failed
+or the machine missed it. No late replay is scheduled. At 09:47 and 10:05
+the lookup worker checks receipts. An unresolved outcome requires review.
+The display continues to show the strategy book. Use Alpaca PAPER for fills.

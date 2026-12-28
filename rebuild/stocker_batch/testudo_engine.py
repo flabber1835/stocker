@@ -64,8 +64,13 @@ class Projection:
         return rc1_preview._compile(terms, bind_account=False).saved
 
 
+def is_projection(route):
+    from . import aegis_paper
+    return type(route) is Projection or type(route) is aegis_paper.Projection
+
+
 def require_guarded(route, client):
-    _require(type(route) is Projection and _active.get() is route and type(client) is GuardedClient)
+    _require(is_projection(route) and _active.get() is route and type(client) is GuardedClient)
     client.guard()
 
 
