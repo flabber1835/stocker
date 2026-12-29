@@ -1,0 +1,95 @@
+"""Recognize a narrow completed USD cash exit in public Nasdaq evidence."""
+
+from decimal import Decimal
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+import re
+from xml.etree import ElementTree
+
+from .aegis_books import require
+from .rc1_evidence import valid_cusip
+
+HOST = "www.nasdaqtrader.com"
+FEED = "/rss.aspx?feed=currentheadlines&categorylist=105"
+ALERT = "/TraderNews.aspx?id="
+LINK = r"https?://www\.nasdaqtrader\.com/TraderNews\.aspx\?id=(ECA[0-9]{4}-[0-9]{1,5})"
+
+
+def candidates(raw, stamp):
+    """A headline is a discovery hint only. Never follow links from a document."""
+    require(len(raw) <= 256 * 1024 and b"<!DOCTYPE" not in raw.upper() and b"<!ENTITY" not in raw.upper())
+    feed = ElementTree.fromstring(raw.decode("utf-8-sig"))
+    require(feed.tag == "rss" and feed.findtext("channel/title") == "NASDAQTrader.com")
+    results = {}
+    for item in feed.findall("channel/item"):
+        link = re.fullmatch(LINK, item.findtext("link", ""))
+        title = item.findtext("title", "")
+        if link and re.search(r"\bclosed\b", title, re.I) and re.search(r"\bmerger\b", title, re.I):
+            key = link[1]
+            require(key not in results and title.startswith(key + " - ")
+                    and parsedate_to_datetime(item.findtext("pubDate")) <= stamp)
+            results[key] = title.split(" - ", 1)[1]
+    require(len(results) <= 12)
+    return results
+
+
+class _Table(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.title = ""
+        self.text = []
+        self.tag = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("title", "td", "th", "p"):
+            self.tag, self.parts = tag, []
+
+    def handle_data(self, data):
+        if self.tag:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if self.tag != tag:
+            return
+        value = " ".join("".join(self.parts).split())
+        if tag in ("td", "th"):
+            self.rows.append(value)
+        elif tag == "title":
+            require(not self.title)
+            self.title = value
+        else:
+            self.text.append(value)
+        self.tag = None
+
+
+def completed(key, headline, page, prior, day):
+    """Return no evidence unless every term is explicit. No date or price inference."""
+    table = _Table()
+    table.feed(page.decode("utf-8-sig"))
+    table.close()
+    number = key.removeprefix("ECA").replace("-", " - ")
+    if table.title != f"Equity Corporate Actions Alert #{number} {headline}":
+        return None
+    rows = table.rows
+    terms = {}
+    for label in ("CUSIP#:", "Symbol:", "Last Trading Date:", "Merger Consideration:"):
+        if rows.count(label) != 1 or rows.index(label) + 1 == len(rows):
+            return None
+        terms[label] = rows[rows.index(label) + 1]
+    last = terms["Last Trading Date:"]
+    ticker = terms["Symbol:"]
+    cusip = terms["CUSIP#:"]
+    price = re.fullmatch(r"\$([0-9]{1,7}(?:\.[0-9]{1,6})?) (?:for each share held|per share)(?: in cash)?\.?",
+                         terms["Merger Consideration:"])
+    if not (valid_cusip(cusip) and re.fullmatch("[A-Z][A-Z0-9.]{0,9}", ticker)
+            and f"({ticker})" in headline and price and Decimal(price[1]) > 0
+            and last == f"{prior:%B} {prior.day}, {prior.year}"):
+        return None
+    body = " ".join(table.text)
+    phrases = re.findall(r"\bthe merger closed (?:prior to (?:the )?market open|before (?:the )?market open) on "
+                         r"([A-Z][a-z]+ [0-9]{1,2}, [0-9]{4})\.", body, re.I)
+    if (phrases != [f"{day:%B} {day.day}, {day.year}"]
+            or re.search(r"\b(contingent|CVR|election|rescinded|canceled|cancelled|amended)\b", body, re.I)):
+        return None
+    return ticker, cusip, Decimal(price[1])

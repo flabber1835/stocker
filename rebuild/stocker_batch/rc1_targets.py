@@ -10,6 +10,7 @@ from pydantic import Field, StrictBool
 
 from . import rc1_admission, rc1_funding, v3_allocation, v3_batch, v3_cycle, v3_history
 from .alpaca_paper import ClosingEquity
+from .aegis_delivery import Delivery
 from .paper_orders import valid_paper_symbol
 from .planning import Contract, PlanningRefused, Positive, Session, ShadowCash, decimal_text
 from .ranking import Name
@@ -33,6 +34,7 @@ class Account(Contract):
     quotes: dict[Name, Positive]
     price_session: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     fractional_history: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_delivery: Delivery | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def needs_prices(plan, history):

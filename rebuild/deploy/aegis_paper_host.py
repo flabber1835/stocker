@@ -1,4 +1,4 @@
-"""One explicitly mandated Aegis Max PAPER opening in the isolated Testudo user."""
+"""Dated and recurring Aegis Max PAPER authority for the isolated Testudo user."""
 
 from contextlib import nullcontext
 from datetime import date, timedelta
@@ -23,11 +23,12 @@ from deploy.shadow_host import private, require
 from stocker_batch import aegis_paper as paper, disputes, paper_morning, paper_orders, rc1_approval, rc1_paper_check
 from stocker_batch.alpaca_paper import PaperReadBlocked
 from stocker_batch.json_fields import unique_keys
-from stocker_batch.planning import PlanningRefused, closing_calendar
+from stocker_batch.planning import CALENDAR_END, PlanningRefused, closing_calendar
 
 STATE = timer.BASE / "state"
 COLLECTOR = "0a1c5525d8064d311d4073591555d73a1a1dcf32"
 DAY = date(2026, 12, 29)
+RECURRING = "AEGIS_MAX_PAPER_DAILY_V1"
 SUCCESS = {"check": "checked", "preflight": "ready", "open": "verified", "recover": "verified"}
 
 
@@ -66,9 +67,12 @@ def _mandate(revision, pin, *, held=False):
             and release_digest.application(release) == app)
     collector = data["collector"]
     require(re.fullmatch("[0-9a-f]{64}", collector))
-    require(data == dict(mode="AEGIS_MAX_PAPER_FIRST_V1", revision=revision, app=app, collector=collector,
-                         paper=str(account), bill=str(bill), first=str(DAY), last=str(DAY), cash="124999.68"))
-    return paper.Mandate(account, bill, DAY, DAY, Decimal(data["cash"])), collector
+    daily = data["mode"] == RECURRING
+    require(data == dict(mode=RECURRING if daily else "AEGIS_MAX_PAPER_FIRST_V1", revision=revision,
+                         app=app, collector=collector, paper=str(account), bill=str(bill),
+                         first=str(DAY), last=None if daily else str(DAY), cash="124999.68"))
+    end = CALENDAR_END - timedelta(days=1) if daily else DAY
+    return paper.Mandate(account, bill, DAY, end, Decimal(data["cash"]), recurring=daily), collector
 
 
 def _settings(revision, pin, *, held=False):
@@ -110,16 +114,31 @@ def _lookup_only(client):
     client.request = lookup
 
 
-def _window(action):
+def _opening(action, mandate):
+    if not mandate.recurring or action == "check":
+        return DAY
+    now = paper_morning.utcnow()
+    today = now.astimezone(paper_orders.MARKET_ZONE).date()
+    cal = closing_calendar(today)
+    if not cal.is_session(today):
+        return None
+    day = today
+    if action == "preflight" and now >= cal.session_close(today).to_pydatetime():
+        day = cal.next_session(today).date()
+    require(mandate.first <= day <= mandate.last)
+    return day
+
+
+def _window(action, day=DAY):
     if action == "check":
         return
     now = paper_morning.utcnow()
-    cal = closing_calendar(DAY)
-    start = cal.session_open(DAY).to_pydatetime()
+    cal = closing_calendar(day)
+    start = cal.session_open(day).to_pydatetime()
     if action == "preflight":
-        allowed = cal.session_close(cal.previous_session(DAY)).to_pydatetime() <= now < start
+        allowed = cal.session_close(cal.previous_session(day)).to_pydatetime() <= now < start
     elif action == "recover":
-        allowed = start + paper_orders.OPENING_WINDOW <= now < cal.session_close(DAY).to_pydatetime()
+        allowed = start + paper_orders.OPENING_WINDOW <= now < cal.session_close(day).to_pydatetime()
     else:
         allowed = action == "open" and start + timedelta(minutes=2) <= now < start + paper_orders.OPENING_WINDOW
     if not allowed:
@@ -145,7 +164,13 @@ def _session(action, revision, pin, settings, close, *, held=False):
     def execute(db, client):
         require(client.account_id == mandate.paper)
         authorize(db)
-        _window(action)
+        if mandate.recurring and action != "check":
+            day = _opening(action, mandate)
+            require(day and close.reading.next_open == day)
+            _window(action, day)
+        else:
+            day = DAY
+            _window(action)
         if action == "check":
             with rc1_paper_check.planning_guard(collector, DAY), disputes.approval_lock(db, db):
                 require(not rc1_approval._journal(db, mandate.paper) and not disputes.paper_held(db, db, DAY))
@@ -159,7 +184,7 @@ def _session(action, revision, pin, settings, close, *, held=False):
         except PaperReadBlocked as exc:
             if str(exc) != "AEGIS_OPENING_INCOMPLETE":
                 raise
-            return dict(status="blocked", reason=str(exc), **paper.aegis_observation.counts(db, mandate))
+            return dict(status="blocked", reason=str(exc), **paper.aegis_observation.counts(db, mandate, day))
 
     env = dict(os.environ)
     try:
@@ -172,19 +197,20 @@ def _session(action, revision, pin, settings, close, *, held=False):
         os.environ.update(env)
 
 
-def _report(action, result):
+def _report(action, result, day=DAY):
     status = result.get("status")
     if status not in {SUCCESS[action], "blocked", "unknown", "partial", "reconciled"}:
         return dict(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
-    public = dict(status=status, opening=str(DAY))
+    public = dict(status=status, opening=str(day))
     reason = result.get("reason")
     if isinstance(reason, str) and re.fullmatch("(?:RC1|PAPER|TESTUDO|AEGIS|PLAN)_[A-Z_0-9]{1,60}", reason):
         public["reason"] = reason
-    for key in ("proposed", "purchases", "filled", "unknown_orders"):
+    for key in ("proposed", "purchases", "sales", "filled", "unknown_orders"):
         value = result.get(key)
         if type(value) is int and 0 <= value <= 100:
             public[key] = value
-    if status in ("blocked", "reconciled") and 0 < public.get("filled", 0) < public.get("purchases", 0):
+    orders = public.get("sales", 0) + public.get("purchases", 0)
+    if status in ("blocked", "reconciled") and 0 < public.get("filled", 0) < orders:
         public["status"] = "partial"
         public.setdefault("reason", "AEGIS_OPENING_INCOMPLETE")
     if action == "recover" and public.get("reason") == "AEGIS_HELD_ORDER_OBSERVED":
@@ -201,6 +227,7 @@ def _report(action, result):
 
 def run(action, revision, pin):
     stage = "AEGIS_INSTALL_HELD"
+    day = DAY
     try:
         require(action in SUCCESS)
         _runtime(timer.release(revision, pin))
@@ -212,16 +239,24 @@ def run(action, revision, pin):
         actual, identity = shadow_host.inspect(timer.BASE / "release-0a1c5525d", STATE, COLLECTOR,
                                                expected_application=cfg["application_sha256"])
         require(actual == shadow and identity == cluster_pin)
-        _window(action)
+        day = _opening(action, mandate)
+        if day is None:
+            return dict(status="holiday")
+        if mandate.recurring:
+            _window(action, day)
+        else:
+            _window(action)
         stage = "AEGIS_SOURCE_HELD"
-        gate = nullcontext() if action == "check" else source.locked(DAY, mandate.bill, recovery=action == "recover")
+        options = {"continuation": True} if mandate.recurring and day > mandate.first else {}
+        gate = nullcontext() if action == "check" else source.locked(
+            day, mandate.bill, recovery=action == "recover", **options)
         with gate as close:
             stage = "AEGIS_SESSION_HELD"
             result = _session(action, revision, pin, settings, close, held=held)
-            return _report(action, result)
+            return _report(action, result, day)
     except (PlanningRefused, PaperReadBlocked) as exc:
         reason = exc.reason if isinstance(exc, PlanningRefused) else str(exc)
-        return _report(action, dict(status="blocked", reason=reason))
+        return _report(action, dict(status="blocked", reason=reason), day)
     except (Exception, KeyboardInterrupt):
         if stage == "AEGIS_SESSION_HELD" and action in ("open", "recover"):
             return dict(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
@@ -234,7 +269,7 @@ def main(args):
         return 1
     result = run(*args)
     print(json.dumps(result, sort_keys=True))
-    return int(result["status"] != SUCCESS[args[0]])
+    return int(result["status"] not in (SUCCESS[args[0]], "holiday"))
 
 
 if __name__ == "__main__":

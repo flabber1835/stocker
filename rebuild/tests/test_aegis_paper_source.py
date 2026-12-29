@@ -86,6 +86,59 @@ def accepted(tmp_path, monkeypatch, launch):
     return tip, record
 
 
+def test_continuation_rebuilds_the_latest_transition_and_proves_prior_cache(tmp_path, monkeypatch, accepted):
+    # The fixture refuses all disk writes during dispatch. Prepare a second close before entering it.
+    from stocker_batch import aegis_market
+
+    first, record = accepted
+    db = daily._reader().enter_result
+    ctrl, reading = _controller()
+    seed, prior, anchor = daily._installed()
+    receipts = {sample.DAY: sample.RECEIPT, OPENING: "d" * 64}
+    digests = {sample.DAY: sample.OBS, OPENING: "e" * 64}
+    tip = ledger.restore(tmp_path, seed, anchor, ctrl, reading, receipts, digests, repair=False)
+    second = deepcopy(record)
+    second.receipt.session = second.catalog.session = OPENING
+    second.receipt_sha256, second.digest = receipts[OPENING], digests[OPENING]
+    second.prices.sessions = (OPENING,)
+    second.actions = sample.actions(OPENING)
+    for quote in second.prices.equities.values():
+        quote.bars[0].session = OPENING
+
+    def decode(payload, day, rec):
+        if day == sample.DAY:
+            return sample.decode(payload, day, rec)
+        assert payload == b"second"
+        o = aegis_market.Observation(session=day, prior_spy_close=101., prior_bil_close=90., spy_close=102.,
+                                     spy_cash=0., bil_open=90., bil_close=90., bil_cash=0., bil_ratio=1.)
+        return o, {sample.CAL.session_offset(day, -n).date(): 410 for n in (2, 128)}
+
+    def write(path, data, **kw):
+        path.write_bytes(data)
+        path.chmod(0o600)
+
+    with monkeypatch.context() as m:
+        m.setattr(ledger, "write", write)
+        latest = ledger.append(tmp_path, tip, ctrl, second, record.actions, b"second", decode)
+        daily._archive(tmp_path, latest)
+        tomorrow = latest.reading.next_open
+        status = dict(profile=ledger.VERSION, session=str(OPENING), next_open=str(tomorrow),
+                      lineage=latest.lineage, voters=60, trading_enabled=False, target=latest.reading.target, days=2)
+        write(tmp_path / "status.json", ledger.encode(status))
+    monkeypatch.setattr(daily.aegis_context, "decode", decode)
+    monkeypatch.setattr(daily.testudo_ingest, "sessions", lambda _: receipts)
+    monkeypatch.setattr(daily.testudo_ingest, "lookup", lambda _, day: record if day == sample.DAY else second)
+    db.execute = lambda q: NS(fetchone=lambda: ("on",)) if q.startswith("SHOW") else digests.items()
+    with source.locked(tomorrow, BILL) as full:
+        assert full.parent == first.lineage
+    with source.locked(tomorrow, BILL, continuation=True) as incremental:
+        assert full == incremental
+    previous = tmp_path / "previous.gz"
+    previous.write_bytes(b"x" * 64 + previous.read_bytes()[64:])
+    with pytest.raises(ValueError), source.locked(tomorrow, BILL, continuation=True):
+        pytest.fail("accepted unrelated predecessor")
+
+
 def test_verified_native_close_rechecked_while_locked(tmp_path, monkeypatch, accepted):
     tip, record = accepted
     with source.locked(OPENING, BILL) as close:

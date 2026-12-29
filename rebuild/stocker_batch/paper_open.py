@@ -214,7 +214,7 @@ def _posted_buys(connection, client, coordinator, selected, approval_id, details
 
     def read_power(cash):
         authorize()
-        if "testudo_band" in proposal:
+        if "testudo_band" in proposal or proposal.get("aegis_paper") == "continuation/1" and selected.plan.exits:
             from . import rc1_supervised, rc1_targets
 
             account = rc1_targets.Account.model_validate(proposal["account"])
@@ -266,6 +266,11 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
         if exits or selected.saved["proposal"]["account"]["balances"] or not fractional:
             raise PaperReadBlocked("AEGIS_PAPER_HELD")
         positions = {}
+    elif selected.rc1 and selected.saved["proposal"].get("aegis_paper") == "continuation/1":
+        account = selected.saved["proposal"]["account"]
+        if buys and not fractional:
+            raise PaperReadBlocked("AEGIS_PAPER_HELD")
+        positions = {name: (account["assets"][name], Decimal(qty)) for name, qty in account["balances"].items()}
     if recovery_symbol is not None and (recovery_symbol not in exits and recovery_symbol not in buys
                                         or fractional and submission_deadline != 0):
         return {**day, "status": "blocked", "reason": "PAPER_RECOVERY_INTENT_MISMATCH"}
@@ -300,6 +305,8 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
     first_sale, funding_cash = -1, None
     if fractional and exits and recovery_symbol is None:
         first_sale, funding_cash = verified_prefix or (0, Decimal(selected.saved["proposal"]["account"]["cash"]))
+    if positions is not None and exits and recovery_symbol is None:
+        funding_cash = Decimal(selected.saved["proposal"]["account"]["cash"])
     for index, (symbol, shares) in enumerate(sorted(exits.items())):
         if recovery_symbol is not None and symbol != recovery_symbol:
             continue
@@ -308,11 +315,21 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
                               bind_account=bind_account, claims=claims, submission_deadline=submission_deadline,
                               retain=Decimal(details.get(symbol, {}).get("retain", "0")),
                               asset_id=details.get(symbol, {}).get("asset_id"), prior_equity=prior_equity,
-                              funding_cash=funding_cash if index == first_sale else None,
-                              recheck_power=0 <= first_sale < index)
+                              funding_cash=funding_cash if positions is not None or index == first_sale else None,
+                              recheck_power=0 <= first_sale < index, expected_positions=positions)
         with guard():
             outcome = execute_exit(connection, client, session, exit_plan,
                                    resume_after=resume_after if resume_symbol == symbol else None)
+        if positions is not None and outcome["status"] == "reconciled" and recovery_symbol is None:
+            from . import rc1_reconcile
+
+            balances = {name: qty for name, (_, qty) in positions.items()}
+            if outcome.get("broker_status") != "filled" or outcome.get("security_id") != symbol:
+                return {**day, **outcome, "status": "unknown", "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+            with localcontext() as ctx:
+                ctx.prec = 64
+                funding_cash += rc1_reconcile.apply_receipt(details[symbol], outcome, balances)
+            positions = {name: (positions[name][0], qty) for name, qty in balances.items()}
         if count == 1 or recovery_symbol is not None:
             return {**day, **outcome}
         results.append(outcome)
@@ -375,7 +392,10 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             if (outcome.get("broker_status") != "filled" or outcome.get("asset_id") != details[symbol]["asset_id"]
                     or outcome.get("security_id") != symbol or cash_after_buy(None, outcome, fractional=True) is None):
                 return {**day, **outcome, "status": "unknown", "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
-            positions[symbol] = (details[symbol]["asset_id"], Decimal(outcome["filled_shares"]))
+            with localcontext() as ctx:
+                ctx.prec = 64
+                total = Decimal(details[symbol]["starting_shares"]) + Decimal(outcome["filled_shares"])
+            positions[symbol] = (details[symbol]["asset_id"], total)
         if count == 1 or recovery_symbol is not None:
             return outcome
         results.append(outcome)

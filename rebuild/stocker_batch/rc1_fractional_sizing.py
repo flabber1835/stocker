@@ -45,7 +45,7 @@ def allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
 def _allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
               cash: Decimal, balances: dict[str, Decimal], quotes: dict[str, Decimal],
               resize: bool, carry: dict[str, Decimal], omitted: frozenset[str] = frozenset(),
-              reviewed_outside: frozenset[str] = frozenset()) -> Allocation:
+              reviewed_outside: frozenset[str] = frozenset(), max_episodes: bool = False) -> Allocation:
     """Long-only arithmetic after the caller verifies its policy-specific exposure."""
     nav = _amount(shadow_nav)
     fraction = _amount(exposure, zero=True)
@@ -58,14 +58,13 @@ def _allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
             or any((value * 100).denominator != 1 for value in pending.values())):
         raise ValueError("invalid share increment or gross budget")
 
-    exiting, continuing = set(), {}
+    exiting, continuing = {}, {}
     for lot in book.holdings:
         sid = lot.security_id
-        if lot.exit_reason:
-            exiting.add(sid)
-        else:
-            continuing[sid] = continuing.get(sid, 0) + _amount(lot.shares)
-    owned = exiting | continuing.keys()
+        group = exiting if lot.exit_reason else continuing
+        group[sid] = group.get(sid, 0) + _amount(lot.shares)
+    owned = exiting.keys() | continuing.keys()
+    partial = exiting.keys() & continuing.keys()
     entrants = {item.security_id for item in book.entries}
     outside = held.keys() - owned - {BILL}
     if (BILL in owned | entrants or "SENTINEL:BIL" in prices
@@ -78,7 +77,7 @@ def _allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
     else:
         sleeve = {BILL} if fraction < 1 else set()
         required = (owned if fraction else set()) | sleeve
-        if (outside or exiting & continuing.keys() or held.keys() - required
+        if (outside or partial and max_episodes is not True or held.keys() - required
                 or omitted - owned or omitted & (held.keys() | pending.keys())
                 or pending.keys() - ((continuing.keys() if fraction else set()) | sleeve)
                 or required - held.keys() - omitted - pending.keys()):
@@ -94,6 +93,11 @@ def _allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
         targets[BILL] = _floor((equity - core) / prices[BILL], SHARE_DECIMAL_PLACES)
     else:
         targets = {sid: qty for sid, qty in balances.items() if sid not in exiting}
+        for sid in partial & held.keys():
+            # The account has one position even when a merger delivered another shadow lot.
+            proportion = exiting[sid] / (exiting[sid] + continuing[sid])
+            sold = _floor(held[sid] * proportion, SHARE_DECIMAL_PLACES)
+            targets[sid] = _floor(held[sid] - Fraction(sold), SHARE_DECIMAL_PLACES)
 
     retain, budgets = {}, dict(carry)
     available = core - sum(pending.values())

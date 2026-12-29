@@ -20,6 +20,12 @@ class _History(Contract):
     remaining: dict[str, ShadowCash] = Field(min_length=1)
 
 
+class MaxHistory(_History):
+    """Kept separate so a continuous exposure cannot enter an RC1 continuation."""
+    exposure: str = Field(pattern=r"^(?:1|0(?:\.[0-9]{1,28})?)$")
+    policy: Literal["max-recurring/1"]
+
+
 def _require(ok):
     if not ok:
         raise ValueError("unproven fractional purchase history")
@@ -49,7 +55,13 @@ def evidence(db, selected, approval_id: str) -> dict | None:
                  and all(owner["asset_id"] == assets[name] for name, owner in owners.items()))
         # Check every original budget, even when no dollars survive a full fill.
         prior = Decimal(proposal["exposure"])
-        continuation.continued(budgets, owners, owners, prior_exposure=prior, exposure=prior)
+        recurring = (proposal.get("aegis_paper") in ("formation/1", "continuation/1")
+                     and "aegis_series" in proposal)
+        if recurring:
+            _require(decimal_text(prior) == proposal["exposure"])
+            continuation._continued(budgets, owners, owners, prior, prior)
+        else:
+            continuation.continued(budgets, owners, owners, prior_exposure=prior, exposure=prior)
         receipts, gross = {}, {}
         key = selected.saved["request_id"]
         for name, row in db.execute(f"""
@@ -69,11 +81,14 @@ def evidence(db, selected, approval_id: str) -> dict | None:
         if "testudo_band" in proposal:
             from . import testudo_posted
             testudo_posted.validate(proposal)
-            return None  # Contingent ceilings expire after this opening.
+            # Contingent ceilings expire. Only a previous verified obligation may survive.
+            left = testudo_posted.deferred(proposal)
         if not left:
             return None
-        return _History(approval_id=approval_id, exposure=proposal["exposure"], ownership=owners,
-                        remaining={name: decimal_text(value) for name, value in left.items()}).model_dump(mode="json")
+        fields = dict(approval_id=approval_id, exposure=proposal["exposure"], ownership=owners,
+                      remaining={name: decimal_text(value) for name, value in left.items()})
+        history = MaxHistory(**fields, policy="max-recurring/1") if recurring else _History(**fields)
+        return history.model_dump(mode="json")
     except (AttributeError, KeyError, TypeError, ArithmeticError, ValueError):
         raise ValueError("unproven fractional purchase history") from None
 

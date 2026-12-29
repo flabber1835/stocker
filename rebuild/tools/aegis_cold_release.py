@@ -15,12 +15,15 @@ import zipfile
 
 
 RELEASES = {
-    "daily": ("6d927248a707319608d23b644a2054beaf6052e0",
-              "436133dcd4c2fd747f70f1c1634b44d142cef7eb13a5c783bcbbd0dac6e7ef09"),
-    "paper": ("baa6648f8c8a487dda48a1b2aaffc5da5562ed61",
-              "9bfc2dbf3b62bb7a082361b0375224d58a8d21e7b2547b9f60866230fa5c2f0a"),
+    "daily": ("15b464c015d632ba706836853ab52a1b0a998547",
+              "0cbbaae80b78b92eec788387fdbc354c1a07df92951fe948ca953bd16526b344"),
+    "paper": ("8d469aa9187d1180e62c2ad8d9aa611e12ce70b2",
+              "017265688721c164656ff548b6aa79604b46566761ad526205179ebd77b4bfab"),
 }
 FOLDERS = ("rebuild/deploy", "rebuild/stocker_batch")
+HISTORY = "rebuild/stocker_batch/aegis_history.json"
+INSTRUMENTS = "rebuild/stocker_batch/aegis_instruments.json"
+EVIDENCE = {HISTORY, INSTRUMENTS, "rebuild/stocker_batch/aegis_successions.json"}
 MODULE = re.compile(r"rebuild/(?:deploy|stocker_batch)/[A-Za-z0-9_]+\.py")
 ROOTS = ("rebuild/deploy/aegis_daily.py", "rebuild/deploy/aegis_timer.py",
          "rebuild/stocker_batch/__init__.py", "rebuild/stocker_batch/aegis_max_execution.py",
@@ -34,9 +37,9 @@ def _sources(repo, revision):
     files = {}
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         for item in archive:
-            if not item.name.endswith(".py"):
+            if not item.name.endswith(".py") and item.name not in EVIDENCE:
                 continue
-            if not item.isfile() or not MODULE.fullmatch(item.name) or item.name in files:
+            if not item.isfile() or not (MODULE.fullmatch(item.name) or item.name in EVIDENCE) or item.name in files:
                 raise ValueError("Invalid source member")
             files[item.name] = archive.extractfile(item).read()
     return files
@@ -65,13 +68,16 @@ def _daily(files):
                 module = "rebuild/" + name.replace(".", "/") + ".py"
                 if module in files:
                     todo.append(module)
+    for evidence in (HISTORY, INSTRUMENTS):
+        if evidence in files:
+            members[evidence] = files[evidence]
     return members
 
 
 def _application(files):
     """Mirror deploy.release_digest.application for private Linux files and directories."""
-    if not files or not all(MODULE.fullmatch(name) for name in files):
-        raise ValueError("Expected Python sources only")
+    if not files or not all(MODULE.fullmatch(name) or name in EVIDENCE for name in files):
+        raise ValueError("Expected reviewed Python sources and evidence only")
     digest = sha256()
     paths = ["rebuild"]
     for folder in FOLDERS:

@@ -16,6 +16,7 @@ from . import aegis_books as books, aegis_cash, aegis_market, aegis_max, aegis_p
 from . import testudo, testudo_scaling
 from .aegis_books import require
 from .json_fields import unique_keys
+from .v3_allocation import BILL
 
 VERSION = "aegis-max-daily/1"
 
@@ -91,7 +92,7 @@ class Verified:
             securities[sid] = books.row(x)
             marks[sid] = testudo_scaling.Mark(session=self.reading.session, symbol=x["ticker"],
                                                asset_id=UUID(key), raw_close=Decimal(str(x["raw"])))
-        marks["BIL"] = testudo_scaling.Mark(session=self.reading.session, symbol="BIL", asset_id=bill_id,
+        marks[BILL] = testudo_scaling.Mark(session=self.reading.session, symbol=BILL, asset_id=bill_id,
                                              raw_close=Decimal(str(self.state["context"]["bil_close"])))
         market = books.wc.Market(session=self.reading.session, securities=securities)
         nav = books.value(portfolio.book, {k: value[1] for k, value in lookup.items()})
@@ -112,12 +113,16 @@ def _ballot(controller, reading):
     return votes
 
 
-def restore(root, seed, anchor, controller, reading, receipts, observations, repair=True):
+def restore(root, seed, anchor, controller, reading, receipts, observations, repair=True, *, predecessor=False):
     """Recompute the full controller path from accepted marks, including all elections."""
     pin = anchor
     expected = None
     history = root / "history"
-    for path in sorted(history.glob("*.json")):
+    paths = sorted(history.glob("*.json"))
+    if predecessor:
+        require(not repair and len(paths) >= 2)
+        paths = paths[:-1]
+    for path in paths:
         raw = read(path)
         row = json.loads(raw, object_pairs_hook=unique_keys)
         day = date.fromisoformat(path.stem)
@@ -134,7 +139,7 @@ def restore(root, seed, anchor, controller, reading, receipts, observations, rep
         require(row["decision"] == decision(reading) and row["ballot"] == _ballot(controller, reading))
         pin = digest(raw)
         expected = row["checkpoint"]
-    cache = root / "latest.gz"
+    cache = root / ("previous.gz" if predecessor else "latest.gz")
     if expected is None:
         require(not os.path.lexists(cache))
         state = unpack(seed)
@@ -158,11 +163,12 @@ def transition(tip, controller, observation, previous, supplement, decode):
     """Rebuild a canonical close from inputs only. Only the caller's controller advances."""
     day = observation.receipt.session
     require(tip.reading.next_open == day and observation.receipt.version == "rc1-daily-1")
-    prices, yields = decode(supplement, day, observation)
+    prices, yields, *extra = decode(supplement, day, observation)
+    require(len(extra) <= 1)
     prior_market = aegis_market.State.model_validate_json(encode(tip.state["context"]))
     context = aegis_market.advance(prior_market, prices, yields)
     require(context.state.session == day)
-    cross = aegis_panel.roll(tip.state, observation, previous)
+    cross = aegis_panel.roll(tip.state, observation, previous, **(extra[0] if extra else {}))
     state, close = books.advance(tip.state, controller, cross, context)
     reading = controller.advance(close)
     books.validate(state, controller)
@@ -182,6 +188,10 @@ def append(root, tip, controller, observation, previous, supplement, decode):
     """Verify the entire close before publishing any decision or replacing the cache."""
     updated, entry, raw = transition(tip, controller, observation, previous, supplement, decode)
     day = updated.reading.session
+    if os.path.lexists(root / "latest.gz"):
+        prior = read(root / "latest.gz")
+        require(prior[:64] == tip.lineage.encode() and gzip.decompress(prior[64:]) == serialize(tip.state))
+        write(root / "previous.gz", prior, cache=True)
     write(root / "context" / f"{day}.json", supplement)
     packed = updated.lineage.encode() + gzip.compress(raw, compresslevel=3, mtime=0)
     write(root / "pending.gz", packed, cache=True)

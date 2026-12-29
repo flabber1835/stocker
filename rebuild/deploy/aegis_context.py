@@ -9,13 +9,14 @@ from http.client import HTTPException, HTTPSConnection
 import json
 from math import isfinite
 from pathlib import Path
+import re
 import stat
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from deploy import shadow_host
-from stocker_batch import aegis_market, rc1_actions, rc1_event_parser
+from deploy import aegis_supplement as extra, shadow_host
+from stocker_batch import aegis_exchange as exchange, aegis_market, rc1_actions, rc1_event_parser
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.planning import closing_calendar, session_input
 
@@ -26,7 +27,24 @@ _NY = ZoneInfo("America/New_York")
 _DATA = "data.alpaca.markets"
 _UST = "home.treasury.gov"
 _LIMIT = 256 * 1024
-_CUSIPS = {"SPY": "78462F103", "BIL": "78468R663"}
+
+
+def _roles():
+    from stocker_batch import rc1_evidence
+    from stocker_batch.v3_allocation import BILL
+
+    raw = Path(aegis_market.__file__).with_name("aegis_instruments.json").read_bytes()
+    roles = json.loads(raw, object_pairs_hook=unique_keys)
+    benchmark = roles["benchmark"]["symbol"]
+    codes = {v["symbol"]: v["cusip"] for v in roles.values()}
+    if (set(roles) != {"benchmark", "defensive"} or len(codes) != 2 or roles["defensive"]["symbol"] != BILL
+            or not re.fullmatch("[A-Z]{1,5}", benchmark) or len(set(codes.values())) != 2
+            or not all(rc1_evidence.valid_cusip(code) for code in codes.values())):
+        raise ValueError("Invalid Aegis instrument roles")
+    return benchmark, BILL, codes
+
+
+BENCHMARK, SLEEVE, _CUSIPS = _roles()
 
 
 def _require(valid):
@@ -54,7 +72,7 @@ def _scope(day, observation, stamp):
 
 def _targets(prior, lag, close):
     start = datetime.combine(prior, time.min, _NY)
-    bars = dict(symbols="BIL,SPY", timeframe="1Day", start=start.isoformat(),
+    bars = dict(symbols=",".join((SLEEVE, BENCHMARK)), timeframe="1Day", start=start.isoformat(),
                 end=close.isoformat(), feed="sip", asof="-", limit=10000)
     for adjustment in ("raw", "all"):
         yield _DATA, "/v2/stocks/bars?" + urlencode(dict(bars, adjustment=adjustment))
@@ -79,6 +97,9 @@ def _headers(state_dir):
 
 def _get(host, path, headers):
     _require((host == _DATA and path.startswith("/v2/stocks/bars?"))
+             or (host == extra.PAPER and re.fullmatch(r"/v2/assets/[A-Z0-9]{8}[0-9]", path))
+             or (host == exchange.HOST and not headers and (
+                 path == exchange.FEED or re.fullmatch(r"/TraderNews\.aspx\?id=ECA[0-9]{4}-[0-9]{1,5}", path)))
              or (host == _UST and not headers and path.startswith("/resource-center/data-chart-center/")))
     connection = HTTPSConnection(host, timeout=12)
     try:
@@ -94,17 +115,24 @@ def _get(host, path, headers):
         connection.close()
 
 
-def acquire(state_dir: Path, day: date, observation: testudo_evidence.Record) -> bytes:
+def acquire(state_dir: Path, day: date, observation: testudo_evidence.Record, *, tracked=None) -> bytes:
     """Only the installed worker calls this. The caller pins and persists the bytes."""
     scope = _scope(day, observation, _clock())
     headers = _headers(state_dir)
     bodies = {}
-    for host, path in _targets(*scope):
-        raw = _get(host, path, headers if host == _DATA else {})
+
+    def fetch(host, path):
+        raw = _get(host, path, headers if host in (_DATA, extra.PAPER) else {})
         _require(all(value.encode() not in raw for value in headers.values()))
-        bodies[f"https://{host}{path}"] = b64encode(raw).decode("ascii")
+        return b64encode(raw).decode("ascii")
+
+    for host, path in _targets(*scope):
+        bodies[f"https://{host}{path}"] = fetch(host, path)
     envelope = dict(schema="aegis-context/1", session=str(day), captured_at=_clock().isoformat(),
                     observation=observation.digest, receipt=observation.receipt_sha256, sources=bodies)
+    if tracked is not None:
+        additional = extra.acquire(state_dir, observation, scope[0], scope[2], _clock(), fetch, tracked)
+        envelope.update(schema="aegis-context/2", equity=additional, captured_at=_clock().isoformat())
     payload = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
     decode(payload, day, observation)
     return payload
@@ -157,7 +185,7 @@ def _terms(actions, prior, day):
                 cash[symbol] = _positive(row["rate"])
             else:
                 reverse = kind == "reverse_splits"
-                _require(symbol == "BIL" and (reverse or kind == "forward_splits")
+                _require(symbol == SLEEVE and (reverse or kind == "forward_splits")
                          and row.get("old_cusip" if reverse else "cusip") == code)
                 ratio = _positive(row["new_rate"]) / _positive(row["old_rate"])
                 _require(ratio != 1 and (ratio < 1) == reverse)
@@ -166,38 +194,41 @@ def _terms(actions, prior, day):
 
 def _market(day, obs, prior, raw, adjusted):
     cash, ratio = _terms(obs.actions, prior, day)
-    quote = obs.prices.equities["BIL"]
+    quote = obs.prices.equities[SLEEVE]
     bar, = quote.bars
     _require(bar and bar.session == day and bar.volume > 0 and isfinite(bar.volume)
-             and (quote.raw_open, bar.raw_close) == raw["BIL", day])
+             and (quote.raw_open, bar.raw_close) == raw[SLEEVE, day])
     for session in (prior, day):
-        _require(float(adjusted["SPY", session][1]) == obs.prices.spy[session])
+        _require(float(adjusted[BENCHMARK, session][1]) == obs.prices.spy[session])
     for symbol in _CUSIPS:
         _require(raw[symbol, day] == adjusted[symbol, day])
         old = raw[symbol, prior][1]
         comparable = adjusted[symbol, prior][1]
-        units = ratio if symbol == "BIL" else Decimal(1)
+        units = ratio if symbol == SLEEVE else Decimal(1)
         if symbol in cash or units != 1:
             expected = (old - cash.get(symbol, 0)) / units
             _require(comparable != old and abs(comparable - expected) <= Decimal("0.005"))
         else:
             _require(raw[symbol, prior] == adjusted[symbol, prior])
-    return aegis_market.Observation(session=day, spy_close=float(raw["SPY", day][1]),
-                                    prior_spy_close=float(raw["SPY", prior][1]),
-                                    prior_bil_close=float(raw["BIL", prior][1]),
-                                    spy_cash=float(cash.get("SPY", 0)), bil_open=float(quote.raw_open),
-                                    bil_close=float(bar.raw_close), bil_cash=float(cash.get("BIL", 0)),
+    return aegis_market.Observation(session=day, spy_close=float(raw[BENCHMARK, day][1]),
+                                    prior_spy_close=float(raw[BENCHMARK, prior][1]),
+                                    prior_bil_close=float(raw[SLEEVE, prior][1]),
+                                    spy_cash=float(cash.get(BENCHMARK, 0)), bil_open=float(quote.raw_open),
+                                    bil_close=float(bar.raw_close), bil_cash=float(cash.get(SLEEVE, 0)),
                                     bil_ratio=float(ratio))
 
 
-def decode(payload: bytes, day: date, observation: testudo_evidence.Record
-           ) -> tuple[aegis_market.Observation, dict[date, int]]:
+def decode(payload: bytes, day: date, observation: testudo_evidence.Record) -> tuple:
     """Rebuild from independently pinned bytes and a verified Testudo observation."""
     try:
-        _require(0 < len(payload) <= 6 * _LIMIT)
+        _require(0 < len(payload) <= 64 * _LIMIT)
         envelope = json.loads(payload, object_pairs_hook=unique_keys)
-        _require(set(envelope) == {"schema", "session", "captured_at", "observation", "receipt", "sources"}
-                 and envelope["schema"] == "aegis-context/1" and envelope["session"] == str(day)
+        extended = envelope["schema"] == "aegis-context/2"
+        keys = {"schema", "session", "captured_at", "observation", "receipt", "sources"}
+        if extended:
+            keys.add("equity")
+        _require(set(envelope) == keys and (extended or envelope["schema"] == "aegis-context/1")
+                 and envelope["session"] == str(day)
                  and envelope["observation"] == observation.digest
                  and envelope["receipt"] == observation.receipt_sha256)
         stamp = datetime.fromisoformat(envelope["captured_at"])
@@ -217,6 +248,8 @@ def decode(payload: bytes, day: date, observation: testudo_evidence.Record
         aegis_market.asof(lag, rates)
         aegis_market.asof(closing_calendar(day).session_offset(day, -128).date(), rates)
         market = _market(day, observation, prior, _bars(raw, prior, day), _bars(adjusted, prior, day))
+        if extended:
+            return market, rates, extra.verify(envelope["equity"], observation, prior, close, stamp)
         return market, rates
     except (ArithmeticError, AttributeError, KeyError, RecursionError, TypeError, ValueError):
         raise ValueError("Aegis Max market supplement failed verification") from None

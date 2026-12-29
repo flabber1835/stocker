@@ -9,7 +9,7 @@ from uuid import UUID
 
 from . import rc1_posted, rc1_preview, rc1_targets, testudo_band, testudo_funding
 from .execution import OpeningPlan
-from .planning import decimal_text
+from .planning import closing_calendar, decimal_text
 from .postgres import canonical_json
 from .testudo_daily import Snapshot
 from .testudo_scaling import Mark
@@ -46,7 +46,7 @@ def _validate(snapshot, market, marks, account, nav):
     _require(float(nav) == snapshot.signals.navs[-1])
 
 
-def _validate_book(portfolio, next_open, market, marks, account, nav):
+def _validate_book(portfolio, next_open, market, marks, account, nav, *, max_episodes=False):
     book = portfolio.book
     lots = (*book.holdings, *book.entries)
     ids = {lot.security_id for lot in lots}
@@ -55,7 +55,9 @@ def _validate_book(portfolio, next_open, market, marks, account, nav):
              and next_open == account.session and not account.reduce_only
              and not account.migration and not account.recover_from
              and ids.isdisjoint({BILL, "SENTINEL:BIL"}) and marks.keys() == ids | {BILL}
-             and marks[BILL].symbol == BILL and len(ids) == len(lots) == len({h.issuer_id for h in lots})
+             and marks[BILL].symbol == BILL and len(ids) == len({h.issuer_id for h in lots})
+             and (len(ids) == len(lots) or max_episodes is True and len(ids) == len({
+                 (lot.security_id, lot.issuer_id) for lot in lots}))
              and len(account.assets) == len(marks)
              and all(v.session == book.session for v in marks.values())
              and account.assets == {m.symbol: m.asset_id for m in marks.values()}
@@ -68,18 +70,26 @@ def _validate_book(portfolio, next_open, market, marks, account, nav):
     for lot in book.holdings:
         value += lot.shares * marks[lot.security_id].raw_close
     _require(isinstance(nav, Decimal) and nav.is_finite() and value == nav)
-    _require(testudo_band.propose(book, market.securities, nav, portfolio.elapsed)
-             == portfolio.band)
+    age = portfolio.elapsed
+    if max_episodes:
+        # The epoch includes a warm-up. Match aegis_books.one's main book age.
+        from .aegis_max import START
+
+        _require(book.session >= START)
+        age = len(closing_calendar(book.session).sessions_in_range(START, book.session)) - 1
+    _require(testudo_band.propose(book, market.securities, nav, age) == portfolio.band)
 
 
-def _trims(band, account, symbols, proposal):
+def _trims(band, account, symbols, proposal, *, deferred=frozenset()):
     """Only the trim side is known before sales. Never authorize a top-up from old cash."""
-    _require(not proposal["legs"] and not account.fractional_history)
-    held = {sid: account.balances[symbols[sid]] for sid in band.order}
+    _require(not proposal["legs"] and bool(account.fractional_history) == bool(deferred))
+    held = {sid: (account.balances.get(symbols[sid], Decimal(0)) if sid in deferred
+                  else account.balances[symbols[sid]]) for sid in band.order}
     sales, weights = testudo_funding.split(band, held)
     orders = [dict(security_id=sid, shares=decimal_text(sale), retain=decimal_text(held[sid] - sale))
               for sid, sale in sales.items()]
     deficits = {symbols[sid]: decimal_text(weight) for sid, weight in weights.items()}
+    _require(orders or not deferred)
     if orders:
         _require(deficits)
         proposal.update(legs=rc1_targets._legs(orders, symbols, account), deficits=deficits)

@@ -1,4 +1,4 @@
-"""Render a single dated Aegis Max PAPER opening and its read-only checks."""
+"""Render independently pinned dated or recurring Max PAPER workers."""
 
 from pathlib import Path
 import re
@@ -11,6 +11,11 @@ SCHEDULE = {
     "open": ("2026-12-29 09:32:00",),
     "recover": ("2026-12-29 09:47:00", "2026-12-29 10:05:00"),
 }
+DAILY = {
+    "preflight": ("Mon..Fri *-*-* 17,19,21,23:45:00", "Mon..Fri *-*-* 08:45:00", "Mon..Fri *-*-* 09:20:00"),
+    "open": ("Mon..Fri *-*-* 09:32:00",),
+    "recover": ("Mon..Fri *-*-* 09:47:00", "Mon..Fri *-*-* 10:05:00"),
+}
 
 
 def release(revision: str, pin: str) -> Path:
@@ -20,14 +25,17 @@ def release(revision: str, pin: str) -> Path:
     return BASE / f"paper-{revision}"
 
 
-def units(revision: str, pin: str) -> dict[str, bytes]:
+def units(revision: str, pin: str, *, recurring=False) -> dict[str, bytes]:
+    if type(recurring) is not bool:
+        raise ValueError("Invalid Aegis schedule")
+    label = "on exchange sessions" if recurring else "for December 29"
     runner = release(revision, pin) / "rebuild/deploy/aegis_paper_host.py"
     result = {}
-    for action, times in SCHEDULE.items():
+    for action, times in (DAILY if recurring else SCHEDULE).items():
         name = f"aegis-max-paper-{action}"
         calendar = "\n".join(f"OnCalendar={when} America/New_York" for when in times)
         service = f"""[Unit]
-Description=Aegis Max PAPER {action} for December 29
+Description=Aegis Max PAPER {action} {label}
 OnFailure=testudo-attention.service
 ConditionUser=stocker-testudo
 ConditionPathExists=!{BASE.as_posix()}/max-switch.pending
@@ -47,7 +55,7 @@ Restart=no
 ExecStart=/usr/bin/env -i HOME={BASE.parent.as_posix()} PATH=/usr/bin:/bin LANG=C.UTF-8 TMPDIR={WORK.as_posix()} OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 {RUNTIME.as_posix()} -IB {runner.as_posix()} {action} {revision} {pin}
 """
         timer = f"""[Unit]
-Description=Schedule Aegis Max PAPER {action} for December 29
+Description=Schedule Aegis Max PAPER {action} {label}
 ConditionUser=stocker-testudo
 
 [Timer]

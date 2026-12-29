@@ -150,9 +150,9 @@ def _match(leg, receipt, rows, holdings, *, formation=False):
     _require(units == Decimal(receipt["filled_shares"]) and average.is_finite() and average > 0)
     matches = _mean_matches(units, cost, average, len(rows))
     if formation and "average_wire" in receipt:
-        # Only a verified Max purchase with independently identified native fills.
+        # Only a verified Max order with independently identified native fills.
         # The caller also requires exact account cash, holdings and no extra activity.
-        _require(not sell and "group_limit" in leg and (
+        _require((sell or "group_limit" in leg) and (
             (receipt["status"] == "reconciled" and receipt["broker_status"] == "filled")
             or (receipt["status"] == "partial" and receipt["broker_status"] in ("canceled", "expired"))))
         supported = _formation_average(units, cost, average, receipt["average_wire"])
@@ -239,7 +239,7 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
                  and (receipt == terminal or (receipt["status"] == "reconciled" and receipt["broker_status"] == "filled"
                      and fill_matches_session(receipt["filled_at"], str(day))))
                  and UUID(receipt["broker_order_id"]).int)
-        if selected.saved["proposal"].get("aegis_paper") == "formation/1":
+        if selected.saved["proposal"].get("aegis_paper") in ("formation/1", "continuation/1"):
             from . import aegis_evidence
 
             if receipt["status"] == "reconciled":
@@ -267,7 +267,7 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
                 receipt = receipts[symbol]
                 _require(account.assets[symbol] == UUID(leg["asset_id"]))
                 change += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings,
-                                 formation=selected.saved["proposal"].get("aegis_paper") == "formation/1")
+                                 formation=selected.saved["proposal"].get("aegis_paper") in ("formation/1", "continuation/1"))
             _require(not trades and all(listings[s].asset_id == account.assets[s] and listings[s].ticker == s
                                         for s in holdings))
             nontrade = replace(observed, cash=observed.cash - change, activity=tuple(cash))
@@ -296,6 +296,12 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
             seen = frozenset(link.identifier for link in reviewed_cash)
             _require(len(seen) == len(reviewed_cash))
             ids, extra, trades = _activity(observed, seen)
+            if account.max_delivery is not None:
+                from . import aegis_delivery
+                _require(not legs and not receipts and not reviewed_cash and not cash_links and not trades
+                         and selected.saved["proposal"].get("aegis_paper") == "continuation/1")
+                aegis_delivery.confirm(account, extra)
+                extra = []
             if account.cash_review is not None:
                 from . import rc1_opening_cash
                 rc1_opening_cash.basis(db, account)
@@ -312,7 +318,7 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
                 leg, receipt = legs[symbol], receipts[symbol]
                 _require(account.assets[symbol] == UUID(leg["asset_id"]))
                 cash += _match(leg, receipt, trades.pop(receipt["broker_order_id"], None), holdings,
-                               formation=selected.saved["proposal"].get("aegis_paper") == "formation/1")
+                               formation=selected.saved["proposal"].get("aegis_paper") in ("formation/1", "continuation/1"))
                 _require(cash >= 0)
             _require(not trades)
             expected = {s: (account.assets[s], q) for s, q in holdings.items()}

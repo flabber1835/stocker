@@ -160,6 +160,12 @@ def require_first_inventory(account):
 
 def admission(db, account, close, proposal, *, client=None):
     """Only the last verified opening can explain a missing shadow position."""
+    if getattr(account, "max_delivery", None) is not None:
+        if (account.recover_from or account.reduce_only or account.migration or account.cash_review
+                or proposal.get("aegis_paper") != "continuation/1" or not proposal.get("aegis_series")
+                or not proposal.get("testudo_origin") or proposal["legs"] or not proposal.get("aegis_parent")
+                or account.model_dump(mode="json") != proposal["account"]):
+            raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN")
     rc1_admission.validate(proposal)
     if client is not None and not account.migration and (
             account.price_session is not None or account.recover_from or account.reduce_only):
@@ -187,6 +193,8 @@ def admission(db, account, close, proposal, *, client=None):
         require_first_inventory(account)
     missing = proposal.get("issuer_admission", {}).get("previous", {})
     prior = coord.find_session_approval(db, account.account, close)
+    if getattr(account, "max_delivery", None) is not None and (not prior_state or not prior):
+        raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN")
     if not prior:
         if account.fractional_history is not None:
             raise PaperReadBlocked("RC1_FUNDING_DISCREPANCY")
@@ -196,6 +204,10 @@ def admission(db, account, close, proposal, *, client=None):
             raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")
         return
     previous = load(db, account.account, close, prior.approval_id)
+    if getattr(account, "max_delivery", None) is not None and (
+            not prior_state or previous.saved["request_id"] != proposal["aegis_parent"]
+            or previous.saved["proposal"].get("aegis_series") != proposal["aegis_series"]):
+        raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN")
     allowed = previous.saved["proposal"].get("issuer_admission", {}).get("omitted", {})
     if missing != allowed:
         raise PaperReadBlocked("RC1_ISSUER_HISTORY_REQUIRED")

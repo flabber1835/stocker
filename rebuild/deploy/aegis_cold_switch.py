@@ -12,8 +12,8 @@ from deploy import aegis_paper_source as pins, aegis_paper_timer as timer, aegis
 from stocker_batch import aegis_journal as log
 from stocker_batch.aegis_books import require
 
-PAPER = "baa6648f8c8a487dda48a1b2aaffc5da5562ed61"
-PAPER_APP = "9bfc2dbf3b62bb7a082361b0375224d58a8d21e7b2547b9f60866230fa5c2f0a"
+PAPER = "8d469aa9187d1180e62c2ad8d9aa611e12ce70b2"
+PAPER_APP = "017265688721c164656ff548b6aa79604b46566761ad526205179ebd77b4bfab"
 DAILY_DIR = "research/max-" + pins._REVISION
 PAPER_DIR = "paper-" + PAPER
 PATHS = (DAILY_DIR, "research/max-state", PAPER_DIR, "paper-state")
@@ -39,7 +39,9 @@ def materialize(archive, target, revision, expected):
         require(0 < len(names) <= 512 and len(names) == len(set(names))
                 and sum(e.file_size for e in z.infolist()) <= 8 << 20)
         for name in names:
-            require(name in ("APP_SHA256", "REVISION") or
+            require(name in ("APP_SHA256", "REVISION", "rebuild/stocker_batch/aegis_history.json",
+                             "rebuild/stocker_batch/aegis_successions.json",
+                             "rebuild/stocker_batch/aegis_instruments.json") or
                     re.fullmatch(r"rebuild/(deploy|stocker_batch)/[A-Za-z0-9_]+\.py", name))
             out = target / name
             out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -123,8 +125,8 @@ def _show(name):
     return fields
 
 
-def schedule(pin, *, running):
-    expected = aegis_timer.units(pins._REVISION) | timer.units(PAPER, pin)
+def schedule(pin, *, running, recurring=False):
+    expected = aegis_timer.units(pins._REVISION) | timer.units(PAPER, pin, recurring=recurring)
     for name, data in expected.items():
         require(log.read(UNITS / name) == data)
     for suffix, digest in DISPLAY.items():

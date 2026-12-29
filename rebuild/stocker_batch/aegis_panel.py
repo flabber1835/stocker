@@ -5,7 +5,8 @@ from datetime import date
 from decimal import Decimal, localcontext
 from math import isfinite
 
-from . import aegis_cash, aegis_issuer, aegis_notices, rc1_actions, rc1_event_parser, rc1_history, rc1_prices
+from . import aegis_actions, aegis_cash, aegis_issuer, aegis_links, aegis_notices, aegis_transforms
+from . import rc1_actions, rc1_event_parser, rc1_evidence, rc1_history, rc1_prices
 from . import ranking_window, testudo_collection, v3_actions, wealth_v3
 from .aegis_books import CrossSection, lots, require
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar, session_input
@@ -53,13 +54,18 @@ def _events(asset, day, terms, owned, required, decision):
     return events, releases, float(ratio), reset
 
 
-def _actions(snapshot, day, actions, previous, assets, required, carry):
+def _actions(snapshot, day, actions, previous, assets, required, carry, changes=None):
     prior = date.fromisoformat(snapshot["session"])
     names = {x["ticker"] for x in assets.values() if x["sid"] in required}
     by_code = {x["cusip"]: x["ticker"] for x in assets.values() if x.get("cusip")}
     require(len(by_code) == sum(bool(x.get("cusip")) for x in assets.values()))
     codes = {k for k, v in by_code.items() if v in names}
     tracked = {row["ticker"] for row in assets.values()}
+    for name, target, _, record, _ in (changes or {}).values():
+        tracked.add(name)
+        if target in names:
+            names.add(name)
+            codes.add(record["old_cusip"])
     rc1_actions.check_families(previous.groups)
     rc1_actions.check_interval(actions.groups, prior, day, names, codes)
     index = defaultdict(list)
@@ -137,28 +143,61 @@ def _update(old, quote, day, ratio, reset, required):
     return asset, opening
 
 
-def roll(snapshot, observation, previous):
+def _restart_unowned(snapshot, obs, key, item, required, completed):
+    """A same-UUID untracked rename can warm from zero without inheriting economic history."""
+    old = snapshot["assets"][key]
+    sid, code, ticker = old["sid"], old.get("cusip"), item.asset.ticker
+    names = {old["ticker"], ticker}
+    require(sid not in required and names.isdisjoint(completed) and rc1_evidence.valid_cusip(code)
+            and item.decision.status == "eligible" and all(old["figi"])
+            and old["figi"] == [item.decision.composite, item.decision.share_class])
+    for portfolio in snapshot["books"].values():
+        book = portfolio.book
+        require(not any(v.security_id == sid for v in (*book.claims, *book.cooling))
+                and (not book.preference or book.preference.security_id != sid))
+    day = obs.receipt.session
+    related = [(kind, row) for kind, rows in obs.actions.groups.items() for row in rows
+               if (row.get("ex_date") or row.get("effective_date") or row["process_date"]) == str(day)
+               and rc1_actions.overlaps(kind, row, names, {code})]
+    require(len(related) == 1)
+    kind, row = related[0]
+    require(kind == "name_changes" and row.get("old_symbol") == old["ticker"] and row.get("new_symbol") == ticker
+            and row.get("old_cusip") == row.get("new_cusip") == code and aegis_links._change(day, kind, row) == 1)
+    return _new(key, item)
+
+
+def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, completed=None, reference=None):
     prior = date.fromisoformat(snapshot["session"])
     day = observation.receipt.session
     adjacent_sessions(closing_calendar(day), day, prior)
     require(observation.receipt.version == "rc1-daily-1" and observation.catalog.session == day
             and not observation.catalog.missing and tuple(observation.prices.sessions) == (day,))
-    eligible = {}
+    native = any(v is not None for v in (adjustments, cusips, completed, reference))
+    eligible = {str(k): v for k, v in observation.eligible.items()}
+    required = {l.security_id for p in snapshot["books"].values() for l in lots(p.book)}
+    owned = {l.security_id for p in snapshot["books"].values() for l in p.book.holdings}
+    required.update(snapshot["prices"])
+    changes = {}
+    if native:
+        snapshot, changes = aegis_links.prepare(snapshot, observation, eligible, required, cusips or {}, reference)
     retired = snapshot.get("identities", {})
     assets = snapshot["assets"].copy()
     for asset_id, item in observation.eligible.items():
         key = str(asset_id)
-        eligible[key] = item
         if key not in assets:
             assets[key] = _new(key, item, retired.get(key))
+        elif native and item.asset.ticker != assets[key]["ticker"]:
+            assets[key] = _restart_unowned(snapshot, observation, key, item, required, completed or {})
         require(item.asset.asset_id == asset_id and item.asset.ticker == assets[key]["ticker"]
                 and assets[key]["figi"] == [item.decision.composite, item.decision.share_class])
-    assets = aegis_issuer.supplement(observation, eligible, assets)
-    required = {l.security_id for p in snapshot["books"].values() for l in lots(p.book)}
-    owned = {l.security_id for p in snapshot["books"].values() for l in p.book.holdings}
-    required.update(snapshot["prices"])
+    if reference is None:
+        assets = aegis_issuer.supplement(observation, eligible, assets)
+    else:
+        assets = aegis_issuer.supplement(observation, eligible, assets, reference=reference)
+    aegis_transforms.bind(assets, cusips)
     actions = _actions(snapshot, day, observation.actions, previous, assets, required,
-                       aegis_notices.carried(snapshot, required))
+                       aegis_notices.carried(snapshot, required), changes)
+    aegis_links.check(changes, actions)
     deals = aegis_cash.resolve(snapshot, observation, previous, eligible, actions)
     # A sale does not extinguish an accrued dividend. Check the remaining claim until payment.
     claims = {c.security_id for p in snapshot["books"].values() for c in p.book.claims} - required
@@ -168,23 +207,49 @@ def roll(snapshot, observation, previous):
                                         {v["cusip"] for v in issuers if v.get("cusip")},
                                         observation.actions, previous)
     updated, quotes, events, payments = {}, {}, {}, {}
+    consumed = set()
+    if native:
+        events, consumed = aegis_transforms.resolve(
+            snapshot, observation, previous, assets, eligible, required, owned, actions, completed or {})
+        require(events.keys().isdisjoint(deals))
+    events.update((sid, (deal,)) for sid, deal in deals.items())
+    terminals = {sid for sid, rows in events.items()
+                 if isinstance(rows[0], (v3_actions.CashDeal, v3_actions.Conversion))}
     for key, item in eligible.items():
         old = assets[key]
         symbol, sid = old["ticker"], old["sid"]
-        if sid in deals:
-            require(sid not in events and key in snapshot["assets"])
-            events[sid] = (deals[sid],)
+        if sid in terminals:
+            require(key in snapshot["assets"])
             continue
-        news, releases, ratio, reset = _events(old, day, actions.get(symbol, ()), sid in owned,
-                                               sid in required, item.decision)
-        value, opening = _update(old, observation.prices.equities[symbol], day, ratio, reset, sid in required)
+        terms = () if symbol in consumed else actions.get(symbol, ())
+        quote = observation.prices.equities[symbol]
+        if key in changes:
+            factor = changes[key][-1]
+            news = [v3_actions.Split(security_id=sid, ratio=factor)] if sid in owned and factor != 1 else []
+            releases, ratio, reset = {}, float(factor), False
+        elif native and sid in owned and terms and all(kind == "cash_dividends" for kind, _ in terms):
+            require(quote.bars[0] is not None)
+            news, releases = aegis_actions.dividends(old, day, [row for _, row in terms], item.decision,
+                                                    (adjustments or {}).get(symbol), quote.bars[0].raw_close)
+            ratio, reset = 1., False
+        else:
+            if native:
+                try:
+                    for kind, record in terms:
+                        aegis_actions.split(day, kind, record)
+                except (ValueError, ArithmeticError):
+                    require(sid not in required)
+                    terms = (("reset", {}),)
+            news, releases, ratio, reset = _events(old, day, terms, sid in owned, sid in required, item.decision)
+        value, opening = _update(old, quote, day, ratio, reset, sid in required)
         updated[key] = value
         if opening:
             quotes[sid] = opening
         if news:
+            require(sid not in events and payments.keys().isdisjoint(releases))
             events[sid] = tuple(news)
             payments.update(releases)
-    require(deals.keys() <= owned and quotes.keys() == required - deals.keys() and deals.keys() <= events.keys())
+    require(deals.keys() <= owned and quotes.keys() == required - terminals)
     identities = aegis_notices.dormant(snapshot, updated)
     notices, future = aegis_notices.track(snapshot, day, {**identities, **updated}, previous, observation.actions)
     unsupported = defaultdict(list)

@@ -147,6 +147,10 @@ def confirm(db, account, proposal, client=None):
 def continuation(db, account, day, selected, key, review, client):
     """Reprove the starting inventory even if some of today's legs have already filled."""
     _require(not disputes.paper_held(db, db, day))
+    if getattr(account, "max_delivery", None) is not None:
+        from . import aegis_delivery
+        _require(review is None and selected.saved["proposal"].get("aegis_series"))
+        account = aegis_delivery.before(account)
     _inventory(db, account, selected, key)
     if client is not None:
         _history(db, account, day, selected, key, review, client, lambda: None)

@@ -95,8 +95,8 @@ def _account(client, mandate):
                 and datetime.fromisoformat(clock["next_open"]) == cal.session_open(mandate.first).to_pydatetime())
         today = cal.previous_session(mandate.first).date()
         require(client.request(f"/v2/account/activities?date={today}&page_size=100") == [])
-        bill = client.request("/v2/assets/BIL")
-        require(bill["id"] == str(mandate.bill) and bill["symbol"] == "BIL" and bill["class"] == "us_equity"
+        bill = client.request(f"/v2/assets/{pins.BILL}")
+        require(bill["id"] == str(mandate.bill) and bill["symbol"] == pins.BILL and bill["class"] == "us_equity"
                 and bill["status"] == "active" and bill["tradable"] is True and bill["fractionable"] is True)
 
 

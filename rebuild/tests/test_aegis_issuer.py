@@ -29,6 +29,21 @@ def sample():
     return state, obs
 
 
+def test_native_resolution_requires_unambiguous_current_evidence():
+    state, obs = sample()
+    ref = Snapshot(observed=CLOSE, source_sha256="b" * 64, adr_sha256=None,
+                   rows=(("T0", "NYSE", CIK),), anchors=(("T0", CIK),))
+    evidence = aegis_panel.roll(state, obs, capture(), reference=ref).assets[str(KEY)]
+    assert evidence["issuer"] == "SEC_CIK:18" and evidence["issuer_evidence"] == ref.digest
+    changed = ref.model_copy(update=dict(observed=CLOSE + timedelta(seconds=1)))
+    with pytest.raises(issuer.PlanningRefused):
+        aegis_panel.roll(state, obs, capture(), reference=changed)
+    ref = Snapshot(observed=CLOSE, source_sha256="b" * 64, adr_sha256=None,
+                   rows=(("T0", "NYSE", CIK),), anchors=(("T0", None),))
+    unknown = aegis_panel.roll(state, obs, capture(), reference=ref).assets[str(KEY)]
+    assert unknown["issuer"].startswith("UNRESOLVED:")
+
+
 def pin(monkeypatch, obs, *, when=CLOSE, observation=OBS, day=DAY, effective=DAY, cik=CIK,
         digest=None, duplicate=False, ambiguous=False):
     item = obs.eligible[KEY]

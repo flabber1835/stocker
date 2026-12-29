@@ -197,6 +197,32 @@ def test_process_retries_are_exact_and_missing_predecessor_preserves_current_dat
     assert not (tmp_path / "history" / f"{later}.json").exists()
 
 
+def test_incomplete_capture_is_retained_but_can_retry(monkeypatch, tmp_path):
+    monkeypatch.setattr(daily, "WORK", tmp_path)
+    monkeypatch.setattr(daily, "RECOVERY", tmp_path / "secondary")
+    monkeypatch.setattr(daily, "_guard", lambda: None)
+    for name in ("reviews", "context"):
+        (tmp_path / name).mkdir()
+    day = date(2026, 12, 28)
+    obs = NS(receipt=NS(session=day))
+    state = {"session": str(daily.FIRST)}
+    monkeypatch.setattr(daily.aegis_context, "decode", lambda data, *a: (None, None, dict(completed=data)))
+
+    def screen(snapshot, observation, previous, *, completed):
+        assert (snapshot, observation, previous) == (state, obs, "before")
+        if completed != b"complete":
+            raise ValueError("waiting for corroboration")
+
+    monkeypatch.setattr(log.aegis_panel, "roll", screen)
+    for data in (b"missing", b"missing"):
+        with pytest.raises(ValueError, match="waiting"):
+            daily._screen(None, state, "before", obs, data)
+    assert not list((tmp_path / "context").iterdir())
+    saved, = (tmp_path / "reviews").iterdir()
+    assert log.read(saved) == b"missing"
+    daily._screen(None, state, "before", obs, b"complete")
+
+
 def test_failure_receipt_preserves_first_attempt_and_omits_error_text(monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "WORK", tmp_path)
     monkeypatch.setattr(daily.testudo_host, "_due", lambda now: DAY)
