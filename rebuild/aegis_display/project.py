@@ -15,6 +15,12 @@ import sys
 import tempfile
 import zipfile
 
+if __package__:
+    from . import paper_view
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import paper_view
+
 
 FROZEN = "dd88abd3daf62e0025ad9c7d33f8086e0c27269abcfd7e8dfa947dcecd414069"
 SEED = "1c5817910d41e8b297c8769bc11479df14d8ab7b5d9c531c3699fd9c6ab20656"
@@ -359,9 +365,16 @@ def projection(root, baseline, prior):
     rebalance = "none"
     if band and target:
         rebalance = "resizeConflict" if target != exposure else "band"
-    review = bool(state.get("input_warnings")) or (work / "ATTENTION").exists() or rebalance == "resizeConflict"
+    warnings = state.get("input_warnings", {})
+    names = {"AEGIS_ACTION_REVIEW": "actions", "AEGIS_ISSUER_UNRESOLVED": "issuers",
+             "AEGIS_CUSIP_MISSING": "cusips"}
+    reviews = dict(actions=0, issuers=0, cusips=0, other=0)
+    for kind, values in warnings.items():
+        require(type(values) is list)
+        reviews[names.get(kind, "other")] += len(values)
+    review = os.path.lexists(work / "ATTENTION") or rebalance == "resizeConflict"
     display = dict(session=session, nextOpen=opening, target=target, attention=review,
-                   risk=signal, activityGap=gap, rebalance=rebalance,
+                   risk=signal, activityGap=gap, rebalance=rebalance, reviews=reviews,
                    observed=observed, days=days, slots=slots(book, assets, target, exposure, band), activity=recent)
     cursor = dict(session=session, lineage=lineage, positions=positions(triples)[0], activity=recent, activityGap=gap,
                   assets={sid: [assets[sid]["ticker"], assets[sid]["scale"]] for _, sid, _ in triples})
@@ -404,10 +417,15 @@ def _refresh(root, cache, output, fence):
         baseline, prior = frozen(root), None
     # The rolling projection advances helper state. Preserve the frozen boundary.
     display, cursor = projection(root, json.loads(encode(baseline)), prior)
+    if os.path.lexists(fence):
+        return
     if cursor != prior:
         raw = encode(dict(schema=CACHE, seed=SEED, actions=ACTIONS, frozen=FROZEN,
                           baseline=baseline, cursor=cursor))
         publish(cache, digest(raw).encode() + raw, fence)
+    # Model changes belong to replay only. They are never evidence that the account traded.
+    del display["activity"], display["activityGap"]
+    display["paper"] = paper_view.merge(root.parent, display, cursor["lineage"], datetime.now(timezone.utc))
     publish(output, encode(display), fence)
 
 

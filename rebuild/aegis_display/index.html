@@ -17,7 +17,7 @@
   <header>
     <canvas role="img" aria-label="Aegis Max helper votes" width="760" height="480"></canvas>
     <div class="rail">
-      <div class="line"><h1>Aegis Max</h1><span id="paper">PAPER unverified</span></div>
+      <div class="line"><h1>Aegis Max</h1><span id="paper">PAPER pending</span></div>
       <div id="reading" hidden>
         <div class="line" id="close"><time></time><i></i><span id="target"></span></div>
         <div class="line" id="risk" aria-label="Combined risk warning and components">
@@ -31,13 +31,24 @@
   <main>
     <noscript>Enable JavaScript to view Aegis Max.</noscript>
     <div id="display" hidden>
-      <section id="slots" aria-label="Model positions"></section>
-      <p id="omission"></p>
-      <section id="fills" aria-label="Model activity"></section>
+      <section aria-labelledby="plan">
+        <h2 class="line"><span id="plan">PAPER plan</span><span id="date"></span></h2>
+        <div class="line sub"><span id="count"></span><span id="kind"></span></div>
+        <div id="orders"></div>
+        <p id="terms"></p>
+      </section>
+      <section aria-labelledby="held">
+        <h2 class="line"><span id="held">PAPER holdings</span><span id="asof"></span></h2>
+        <div id="slots"></div>
+      </section>
+      <section aria-labelledby="executed">
+        <h2 class="line"><span id="executed">PAPER fills</span><span id="since"></span></h2>
+        <div id="fills"></div>
+      </section>
       <footer>
-        <p id="plan"></p>
+        <p id="checks"></p>
+        <p>Plans are proposals. Holdings and up to 60 recent fills come from Alpaca PAPER since the cold start.</p>
         <p>The disc counts helper warnings. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
-        <p>Holdings and share changes show the model portfolio. Check Alpaca PAPER for positions, orders and fills.</p>
       </footer>
     </div>
   </main>

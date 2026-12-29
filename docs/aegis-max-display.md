@@ -1,10 +1,30 @@
 # Aegis Max private display
 
-Publish a separate, read-only research display for the installed Aegis Max
-daily continuation. Keep the current Paper display, its hostname and port
-mapping, and all trading and collection tasks untouched. The display never
-writes into a model directory. No account data, database access, order
-interface or trading credentials are needed.
+## PAPER account and next opening
+
+This revision replaces the model-only trade table. The disc and risk signal
+still describe the model. The first table lists the verified PAPER preview for
+the next trading session, including the defensive sleeve. Show proposed buys
+in dollars and sells in shares. Conditional purchases depend on proceeds.
+The separate holdings and transaction tables are sourced only from the
+dedicated PAPER account. Never publish research activity as account history.
+Use the mandate's first session as the lower bound for fills. A successful
+read of an empty journal and empty account is different from unavailable data.
+Only a hard close gate should label a close blocked. Show counts of pending
+events separately. A warning from the Treasury signal does not block a close.
+
+Keep the server and model projector credential-free. Use a separately scheduled,
+read-only observer under the isolated Testudo user. It may use verified planning
+code, read the PAPER journal and request data by GET only. It cannot submit an
+order or write an approval. Keep it away from the opening and recovery windows.
+Pass only an atomic, bounded, sanitized snapshot to the model projector. Bind
+it to the mandate, reviewed close, lineage and next opening. On a mismatch or
+an old reading show the account data as unavailable. Never revive a stale plan.
+Do not modify either trading or model history, the timers that order and
+recover, the benchmark, or Rebuild. The account is dedicated to this strategy.
+Positions come from Alpaca PAPER. The fill list represents up to 60 recent
+executions since the first mandated session in New York, including partial
+fills separately. Never infer missing broker history from a change in shares.
 
 ## Projection
 
@@ -12,7 +32,7 @@ After a conversion, two strategy lots can share a security. Keep both
 slots and each slot's own proposed action. Aggregate quantities only for
 the activity cursor. Suppress ambiguous activity when either side has
 multiple lots in that security or a replaced listing has disappeared.
-Report any omitted changes with the existing activity gap. Verify the
+Keep that activity cursor and any gaps strictly in the private cache. Verify the
 cached quantities against that session's journal before extending it.
 Leave the voting geometry, timing and execution records untouched.
 
@@ -32,9 +52,9 @@ Skip the refresh during a cold switch. On Linux take a nonblocking shared
 lock on the same installation directory that the switch locks exclusively.
 Check for `max-switch.pending` before reading the model and again before
 each publication. A pending switch leaves the previous check time unchanged.
-Use the existing attention flag when the accepted checkpoint contains
-input warnings, including announced actions needing review. Keep warning
-details private and preserve the helper votes, risk indicators and target.
+Use the daily ATTENTION marker or a conflicting resize for close review.
+Count advisory input warnings separately. Keep warning details private
+and preserve the helper votes, risk indicators and target.
 
 Source the initial risk indicators from the reviewed K60 flags and retain
 the last 20 gated observations. For each accepted close verify that the
@@ -44,19 +64,13 @@ points, and require the combined warning to agree with either signal.
 A visible count of zero can coincide with a peer latch or a rate alert.
 Treat missing fields and inconsistency as unavailable data.
 
-Use the main shadow book's twenty slots and show open, close, cooldown and
-exposure change indications like Paper. Show variable next-open targets.
-If the model has queued a band rebalance at unchanged positive exposure,
-show its above-mean trims and below-mean additions. These are model
-directions only. Additions depend on sale proceeds. If a positive target
-change coincides with a band, flag review and withhold conflicting actions
-because the preview cannot combine them.
-For a band at unchanged positive exposure also flag the need to check a
-first allocation, which has no previous broker exposure to compare.
-Recent activity describes modeled changes in held quantities. Keep these
-separate from broker fills. Prefer an unavailable label to inventing a
-security name or a trade. The tables and hub always represent the latest
-accepted close.
+Validate the main shadow book's twenty slots separately from the account.
+The preview uses the installed PAPER formation and continuation calculations
+and rechecks authority, inventory and the market clock. A purchase dependent
+on sales can show a cap. A band allocation depending on actual proceeds stays
+unsized until those proceeds are known. A simultaneous positive target
+change and band require review. The preview cannot approve, submit or
+reconcile an order. The scheduled opening still performs its own checks.
 
 ## Presentation and serving
 
@@ -71,14 +85,10 @@ No history playback or touch, mouse, or keyboard controls on the disc.
 Pause when hidden and respect reduced motion.
 
 Keep the model date, target, helper warning count, peer flag, rate flag,
-combined alert, projection check time and PAPER unverified label pinned
-with the disc. The check time indicates when the projector verified the
-ledger. It says nothing about broker activity. Show the dated model plan
-as prior from 09:30 New York time on its scheduled opening day. Flag a
-delayed close from 17:20 that day even if the projector continues to run.
-The dashboard has no visibility into actual PAPER inventory, fills,
-execution mandates or holds. Check those independently in the account
-and execution records.
+combined alert, projection check time and separate PAPER observation time
+pinned with the disc. Expire proposals and pre-open balances at 09:30 New
+York time on the scheduled opening day. Wait for a post-open broker reading.
+Flag a delayed close from 17:20 even if the projector continues to run.
 
 Use the [private display](rebuild-private-display.md) trust boundary, a
 separate least-privilege Windows Node process on 127.0.0.1 port 8186 and
@@ -91,18 +101,32 @@ Losing this display must have no effect on research, Paper, or execution.
 
 ## Host setup and checks
 
-Run `python -IB rebuild/aegis_display/test_project.py` and
+Run `python -IB -m unittest discover -s rebuild/aegis_display` on Linux and
 `node --test rebuild/aegis_display/*.test.mjs` from the release root.
 The optional font test checks the same digest as Paper. Keep the private
 font beside `rebuild/mobile/theme.css` with its original filename.
 
-On the isolated research host stage the reviewed projector under
-`~/testudo/display/<revision>/`. In the private `~/testudo/display/paths.env`
+On the isolated research host stage project.py, paper_view.py, broker_report.py,
+opening_report.py and paper_snapshot.py under `~/testudo/display/<revision>/`.
+Render the observer units with `paper_timer.units(display, revision, pin, app)`
+using the display commit, installed PAPER revision, mandate SHA256 and PAPER
+application SHA256. Verify both releases and the rendered bytes before
+enabling the observer. Repin when upgrading or replacing the PAPER release.
+Use the dedicated Testudo user and a private Linux display directory.
+The observer writes only the replaceable paper.json there. It runs at
+minutes 07 and 37 New York time, except for 09:07, 09:57, 10:17 and 10:37
+in the two opening hours. It skips protected windows, including delayed
+starts. The next projector cycle picks up the result. The preview can be
+pending on non-session days. A stale or mismatched observation suppresses
+account data independently of the model. Keep credentials out of all units.
+
+In the private `~/testudo/display/paths.env`
 set PROJECTOR to the absolute project.py path and DESTINATION to the
 absolute WSL path of a separate Windows view.json. Use a directory
-restricted to the owner and system administrators. Install only the two
-aegis-max-display units in the Testudo user's systemd directory, reload,
-start the service once and enable the timer. It checks the accepted tip
+restricted to the owner and system administrators. Install the two observer
+units and two projection units in the Testudo user's systemd directory.
+Reload and run the observer then projector before enabling their timers.
+The projector checks the accepted tip
 every ten minutes. After 45 minutes without a refresh the display service
 rejects the file. A late close or research alert is flagged separately.
 The private projection cache must stay on Linux. It contains the
@@ -118,20 +142,13 @@ release, its environment file and view only. Verify a request without the
 forwarded identity fails before adding the dedicated Serve proxy. Check
 the phone over the private network and verify Paper's route still works.
 
-The initial activity covers the last 30 sessions. Retain up to 60 changes
-thereafter. Omit changes on ambiguous corporate-action days and uncertain
-resizes or exits when no previous security mapping is available. Mark the
-history partial and show the latest omission date, including after a
-restart. Clear the warning once all 60 retained rows are newer than the
-last gap. A missing change is never evidence of a missing broker order.
-
 ## Updating an existing private display
 
 1. Stage the matching projector and web release separately. Retain the
    current private files, task settings and prior release for rollback.
    Keep credential material, the existing owner-only settings and the
    local font outside the source tree.
-2. Pause only the display timer and wait for any running projection to
+2. Pause only the display timers and wait for any running observation or projection to
    finish. With the matching accepted model revision installed, run the
    staged projector with the same read-only model root and **separate**
    private cache and candidate view paths. It rebuilds the display cache
@@ -152,5 +169,5 @@ last gap. A missing change is never evidence of a missing broker order.
 
 To retire only this display, remove the Serve handler on 8444, stop its
 Windows process and disable its startup entry. Disable the
-`aegis-max-display.timer` user unit. Leave the daily research timer, the
+`aegis-max-display.timer` and `aegis-max-display-paper.timer` user units. Leave the daily research timer, the
 research ledger, the Paper service and all other Serve routes in place.

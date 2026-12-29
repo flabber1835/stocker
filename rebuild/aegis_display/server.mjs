@@ -1,6 +1,7 @@
 import { open, readFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { isAbsolute } from "node:path"
+import { account, current, eastern, shelfLife } from "./readout.mjs"
 import { companyLabels } from "../mobile/names.mjs"
 
 const assets = new Map([
@@ -50,8 +51,7 @@ function fresh(value, now) {
     !date(value.slice(0, 10))
   )
     return false
-  const age = now - Date.parse(value)
-  return age >= -30000 && age < 45 * 60000
+  return current(Date.parse(value), now)
 }
 
 function ballot(row, i, days) {
@@ -81,10 +81,52 @@ function slot(row) {
   )
 }
 
+const quantity = (value) =>
+  typeof value === "string" && /^\d{1,30}(\.\d{1,30})?$/.test(value) && Number(value) > 0
+const paperSymbol = (value) => typeof value === "string" && /^[A-Z][A-Z0-9.-]{0,14}$/.test(value)
+const bounded = (rows, limit) => Array.isArray(rows) && rows.length <= limit && list(rows, rows.length)
+
+function order(row) {
+  if (!shape(row, "symbol side amount unit conditional") || !paperSymbol(row.symbol)) return false
+  if (row.side === "SELL")
+    return row.unit === "SHARES" && row.conditional === false && quantity(row.amount)
+  return (
+    row.side === "BUY" &&
+    row.unit === "USD" &&
+    typeof row.conditional === "boolean" &&
+    (quantity(row.amount) || (row.conditional && row.amount === null))
+  )
+}
+
+function broker(paper, opening, now) {
+  if (paper === null) return true
+  if (!shape(paper, "observed first positions fills plan")) return false
+  const { observed, first, positions, fills, plan } = paper
+  if (!fresh(observed, now) || !/T\d\d:\d\d:\d\dZ$/.test(observed)) return false
+  const last = eastern(Math.min(Date.parse(observed), now)).slice(0, 10)
+  return (
+    date(first) && first <= opening &&
+    bounded(positions, 32) &&
+    (last >= first || !positions.length) &&
+    positions.every(row => shape(row, "symbol shares") && paperSymbol(row.symbol) && quantity(row.shares)) &&
+    new Set(positions.map(row => row.symbol)).size === positions.length &&
+    bounded(fills, 60) &&
+    fills.every((row, i) =>
+      shape(row, "day symbol side shares") &&
+      date(row.day) && row.day >= first && row.day <= (i ? fills[i - 1].day : last) &&
+      paperSymbol(row.symbol) && ["BUY", "SELL"].includes(row.side) && quantity(row.shares)
+    ) &&
+    shape(plan, "status opening orders") && plan.opening === opening &&
+    ["ready", "pending", "blocked", "past", "unavailable"].includes(plan.status) &&
+    bounded(plan.orders, plan.status === "ready" ? 64 : 0) && plan.orders.every(order) &&
+    new Set(plan.orders.map(row => row.side + "/" + row.symbol)).size === plan.orders.length
+  )
+}
+
 export function validView(view, now = Date.now()) {
-  if (!shape(view, "session nextOpen target attention observed days slots activity risk activityGap rebalance"))
+  if (!shape(view, "session nextOpen target attention observed days slots risk rebalance reviews paper"))
     return false
-  const { session, nextOpen, target, attention, observed, days, slots, activity, risk, activityGap, rebalance } = view
+  const { session, nextOpen, target, attention, observed, days, slots, risk, rebalance, reviews, paper } = view
   return (
     date(session) &&
     date(nextOpen) &&
@@ -96,7 +138,8 @@ export function validView(view, now = Date.now()) {
     typeof risk.peer === "boolean" &&
     typeof risk.rates === "boolean" &&
     risk.warned === (risk.peer || risk.rates) &&
-    (activityGap === null || (date(activityGap) && activityGap <= session)) &&
+    shape(reviews, "actions issuers cusips other") &&
+    Object.values(reviews).every(count => Number.isSafeInteger(count) && count >= 0 && count <= 100000) &&
     (rebalance === "none" ||
       (target > 0 && (rebalance === "band" || (rebalance === "resizeConflict" && attention)))) &&
     Number.isFinite(target) &&
@@ -107,20 +150,7 @@ export function validView(view, now = Date.now()) {
     days.at(-1).date === session &&
     list(slots, 20) &&
     slots.every(slot) &&
-    Array.isArray(activity) &&
-    activity.length <= 60 &&
-    list(activity, activity.length) &&
-    activity.every(
-      (row, i) =>
-        shape(row, "day symbol side shares") &&
-        date(row.day) &&
-        row.day <= (i ? activity[i - 1].day : session) &&
-        ticker(row.symbol) &&
-        ["BUY", "SELL"].includes(row.side) &&
-        typeof row.shares === "string" &&
-        /^\d{1,30}(\.\d{1,30})?$/.test(row.shares) &&
-        Number(row.shares) > 0
-    )
+    broker(paper, nextOpen, now)
   )
 }
 
@@ -130,7 +160,13 @@ async function snapshot(path) {
     const info = await file.stat()
     if (!info.isFile() || info.size > 128 * 1024) return null
     const data = JSON.parse(await file.readFile("utf8"))
-    return validView(data) ? data : null
+    const now = Date.now()
+    // Expiring broker evidence must not blank a separately fresh disc.
+    const observed = data?.paper?.observed
+    if (typeof observed === "string" && now - Date.parse(observed) >= shelfLife) data.paper = null
+    if (!validView(data, now)) return null
+    data.paper = account(data, now)
+    return data
   } finally {
     await file.close()
   }
@@ -174,6 +210,7 @@ export function displayServer(config) {
         const view = await snapshot(config.path)
         if (!view) return reply(503)
         label(view)
+        if (view.paper) label({ slots: [...view.paper.positions, ...view.paper.plan.orders] })
         return reply(200, JSON.stringify(view), "application/json")
       }
       const asset = assets.get(req.url)
