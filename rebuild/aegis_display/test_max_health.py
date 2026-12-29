@@ -274,6 +274,18 @@ class Workers(unittest.TestCase):
         with patch.dict(f["states"]["aegis-max-display-paper.service"], Result="exit-code"):
             check(f, "paper")
 
+    def test_independent_stop_if_scheduled_checks_fail(self):
+        now = clock("2026-12-29T17:22")
+        with (patch.object(m, "_checks", side_effect=ValueError("private details")),
+              patch.object(m.os.path, "lexists") as exists):
+            for marker in (m.BASE / "max-incident.json", m.BASE / "paper-state/HOLD"):
+                exists.side_effect = lambda path, stop=marker: path == stop
+                self.assertEqual(m.observe(now), dict(issues=["hold", "schedule"], filled=None))
+            exists.side_effect = None
+            exists.return_value = False
+            with self.assertRaises(ValueError):
+                m.observe(now)
+
     def test_only_explicit_fills(self):
         f = setup("2026-12-29T09:26")
         f["events"][-1][2].update(status="blocked", filled=20)

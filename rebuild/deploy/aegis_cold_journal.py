@@ -1,6 +1,7 @@
 """Rebuild a private Aegis Max journal without loading existing positions or votes."""
 
 from datetime import date
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -61,7 +62,8 @@ def _rebuild(work, db, snapshot, seed, actions, contexts, dates, receipts, due, 
         require(day == tip.reading.next_open)
         obs = daily._observation(db, day, receipts[day])
         payload = ledger.read(contexts / f"{day}.json")
-        tip = ledger.append(work, tip, controller, obs, prior, payload, daily.aegis_context.decode)
+        proof = partial(daily.aegis_ownership.proof, snapshot, work, tip.state, lineage=tip.lineage)
+        tip = ledger.append(work, tip, controller, obs, prior, payload, daily.aegis_context.decode, unheld=proof)
         prior = obs.actions
     require(tip.reading.session == due and tip.reading.voters == aegis_max.SEATS)
     ledger._ballot(controller, tip.reading)

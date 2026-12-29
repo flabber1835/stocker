@@ -292,6 +292,10 @@ class GuardedClient:
         return self.client.request(path, **kwargs)
 
 
+def max_opening(client) -> bool:
+    return type(client) is GuardedClient and vars(client).get("max_confirmation") is True
+
+
 class LateHandoverClient(GuardedClient):
     """Only the supervised first-opening path can install the reviewed interval."""
 
@@ -331,9 +335,19 @@ def submit_order(client, deadline, order, *, claim: LocalClaim | None = None):
     try:
         if isinstance(client, GuardedClient):
             client.guard()
-            client = client.client
         if past_deadline(deadline):
             raise PaperReadBlocked("PAPER_MARKET_WINDOW_ELAPSED")
+        if max_opening(client):
+            # The intent commit or final authority check may have used up the reserve.
+            try:
+                if order["side"] == "sell":
+                    client.opening_budget.before_max_sale(deadline)
+                else:
+                    client.opening_budget.before_fractional_buy(deadline, posting=True)
+            except PaperReadBlocked:
+                raise PaperReadBlocked("RC1_AUTOMATION_HELD") from None
+        if isinstance(client, GuardedClient):
+            client = client.client
     except PaperReadBlocked as error:
         if claim is None or str(error) not in UNSENT_REASONS:
             raise

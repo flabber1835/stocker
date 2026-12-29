@@ -43,7 +43,8 @@ class OpeningBudget:
         if wait > 0:
             sleep(wait)
 
-    def check(self, plan, deadline, *, completed=0, reserve_confirmation=False, fractional=False, funded_buys=None):
+    def check(self, plan, deadline, *, completed=0, reserve_confirmation=False, fractional=False, funded_buys=None,
+              posting=False):
         sales, buys = len(plan.exits), len(plan.buys)
         quiet = not sales and not buys
         if funded_buys is not None:
@@ -60,6 +61,8 @@ class OpeningBudget:
         exits = max(0, sales - completed)
         entries = buys - max(0, completed - sales)
         remaining = 8 * exits + 7 * entries + OBSERVATION_READS
+        if posting:
+            remaining += exits + entries
         if fractional or funded_buys is not None:
             remaining += entries * OBSERVATION_READS
         if fractional:
@@ -72,9 +75,13 @@ class OpeningBudget:
         remaining += 2 * waits
         self._reserve(now, deadline, remaining, waits)
 
-    def before_fractional_buy(self, deadline):
+    def before_fractional_buy(self, deadline, *, posting=False):
         # One submission and one lookup pair, then a possible cent check and final observation.
-        self._reserve(monotonic(), deadline, 3 + 2 * OBSERVATION_READS, 1)
+        self._reserve(monotonic(), deadline, 3 + int(posting) + 2 * OBSERVATION_READS, 1)
+
+    def before_max_sale(self, deadline):
+        # Submission, one lookup pair, remaining shares, posted funds and final observation.
+        self._reserve(monotonic(), deadline, 5 + OBSERVATION_READS, 1)
 
     def _reserve(self, now, deadline, remaining, waits):
         from .paper_orders import PENDING_NEW_WAITS

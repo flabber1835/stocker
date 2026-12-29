@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
+from functools import partial
 import gzip
 from importlib import util
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 from threading import local
 from uuid import UUID
 
-from deploy import aegis_context, aegis_max, release_digest, testudo_host
+from deploy import aegis_context, aegis_max, aegis_ownership, release_digest, testudo_host
 from stocker_batch import aegis_books as books, aegis_journal as ledger
 from stocker_batch import aegis_delivery, aegis_paper, testudo_source, wealth_v3
 from stocker_batch import aegis_issuer, aegis_payments
@@ -21,9 +22,9 @@ from stocker_batch.v3_allocation import BILL
 
 
 # The reviewed daily installation, independent of the PAPER release and mutable status.
-_REVISION = "f55dc5a9dab23725caa94dee7e6b9d55d3d854c6"
+_REVISION = "f104a8998cbd5aa614f3bb8e4f2cfdc52ef5ec33"
 _ROOT = Path("/home/stocker-testudo/testudo/research") / ("max-" + _REVISION)
-_APP = "63f4c0d06a779534a38fdc4cb877afb6b27af6a212c7943b30e573995db5b2ae"
+_APP = "d229c18edf73eaf80f0af60fa6943dd50a22ce1e57f498ad0af944aa1c04faf8"
 _ANCHOR = "8855cd6c4e1ec4bf41f98b7d78d670a0480e01eaf38f7d2b2a556ba8b4427829"
 _active = local()
 
@@ -119,7 +120,8 @@ def _replay(daily, db, opening, bill, installed, *, continuation=False):
         record = daily._observation(db, day, receipts[day])
         payload = ledger.read(root / "context" / path.name)
         rebuilt, expected, checkpoint = ledger.transition(
-            ledger.Verified(state, reading, pin), controller, record, prior, payload, aegis_context.decode)
+            ledger.Verified(state, reading, pin), controller, record, prior, payload, aegis_context.decode,
+            unheld=partial(aegis_ownership.proof, daily.SNAPSHOT, root, state, lineage=pin))
         require(raw == expected)
         state, reading = rebuilt.state, rebuilt.reading
         parent, pin, prior = pin, ledger.digest(raw), record.actions

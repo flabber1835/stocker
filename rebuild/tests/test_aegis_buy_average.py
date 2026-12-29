@@ -109,7 +109,7 @@ def test_explicit_trailing_zero_and_equal_ceilings(evidence):
             rc1_reconcile._match(leg, dict(receipt, average_wire=wire), rows, {}, formation=True)
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize("interrupt", [None, "submit", "posting"])
 def test_verified_debit_in_journal_preserves_principal_and_posted_cash(journal, monkeypatch, interrupt):
     broker, mandate, close = case(monkeypatch, target=.5)
     broker.cash = initial = D("177801.20")
@@ -126,7 +126,7 @@ def test_verified_debit_in_journal_preserves_principal_and_posted_cash(journal, 
             result.update(filled_qty=UNITS, filled_avg_price=WIRE)
             broker.held[result["symbol"]] = D(UNITS)
             broker.cash += D(".01")
-            if interrupt:
+            if interrupt == "submit":
                 raise InterruptedError
         return result
 
@@ -143,8 +143,27 @@ def test_verified_debit_in_journal_preserves_principal_and_posted_cash(journal, 
     monkeypatch.setattr(broker, "request", request)
     monkeypatch.setattr(broker, "snapshot", observe)
     if interrupt:
-        with pytest.raises(InterruptedError):
-            aegis_paper.opening(*args)
+        if interrupt == "posting":
+            from stocker_batch import rc1_fractional_power
+
+            def stop(*_):
+                raise InterruptedError
+
+            with monkeypatch.context() as during:
+                during.setattr(rc1_fractional_power, "wait_for_posting", stop)
+                with pytest.raises(InterruptedError):
+                    aegis_paper.opening(*args)
+            (saved,), = journal.execute(f"SELECT result FROM {execution.INTENTS}").fetchall()
+            wire, = broker.accepted.values()
+            assert saved["status"] == "unknown" and saved["broker_status"] == "filled"
+            assert saved["broker_order_id"] == wire["id"] and saved["filled_shares"] == UNITS
+            wire["id"] = str(UUID(int=123456))
+            changed = aegis_paper.recover(*args)
+            assert changed["status"] == "unknown" and changed["reason"] == "PAPER_ORDER_EVIDENCE_MISMATCH"
+            wire["id"] = saved["broker_order_id"]
+        else:
+            with pytest.raises(InterruptedError):
+                aegis_paper.opening(*args)
         result = aegis_paper.recover(*args)
         assert result["status"] == "reconciled" and len(broker.accepted) == 1
     else:

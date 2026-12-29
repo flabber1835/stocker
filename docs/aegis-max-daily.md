@@ -1,5 +1,51 @@
 # Aegis Max daily research
 
+## Late dividend evidence
+
+Keep the original prior-action check. Only a prior-action conflict on a
+native close can request the two comparisons below. Apply them to the
+overlapping-history check for required securities and for sold securities
+with outstanding claims. Preserve both observations, their hashes, earlier
+approvals, payment evidence and all broker checks.
+
+* A single foreign cash distribution with an earlier ex-date may change
+  its boolean special flag. Require identical typed terms, ID, symbol and
+  valid CUSIP, a single component on that date in both captures and an
+  existing ordinary dividend claim on that date with the same future
+  payment date. Foreign distributions already require independent adjustment
+  evidence regardless of that flag. Never extend this to grouped, terminal,
+  domestic or newly earned payments or infer an absent listing CUSIP.
+* An additional cash distribution can enter at the far edge of the
+  90-day processing window after its ex-date. Require the same verified
+  listing and CUSIP, unchanged previously visible terms for that date,
+  no required holding, entry or prior leader, only strictly older
+  dividend claims, and [independent proof of no ownership](aegis-ownership.md)
+  on the preceding close and ex-date. A current flat position alone cannot
+  prove this. Missing history, an in-window addition or a change to an
+  existing payment stops the close.
+
+Both comparisons require valid foreign cash rows in USD or with no
+declared currency, identical record and ex-dates, and future pay dates.
+Validate every component. For dates after the frozen archive, use
+the accepted position history linked to the current checkpoint as
+specified in the ownership proof. A gap or unverified date blocks
+automatic resolution.
+
+Screen the actual capture with only the prior comparison adjusted. In a
+second in-memory pass restore the earlier flags and omit only the newly
+visible rows. Require the same full market panel. From the same accepted
+checkpoint and controller evaluate both paths through all books and
+compare the serialized checkpoint (including every claim and cash
+balance), marks, ballot and decision before publishing. Record the
+specific rule and event fingerprints in the new daily entry. Unrelated
+conflicts still stop both paths. Replay the same proof on cold rebuild
+and PAPER verification. No fresh vendor requests during replay.
+
+When a previously untracked rename without a stored CUSIP qualifies for
+a new price window, record the symbol pair and listing ID in the new
+entry. Preserve the committed history and the independent incident hold.
+These checks confer no permission to clear an incident or submit an order.
+
 ## Forward continuity and notice review
 
 Derive the forward multiplier from the final adjusted signal and its raw price

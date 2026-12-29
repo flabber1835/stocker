@@ -51,10 +51,14 @@ def test_stop_before_any_further_dispatch(journal, monkeypatch, after, fault):
     assert len(broker.accepted) == after
 
 
-def test_lagging_balance_holds_without_hiding_the_prefix(journal, monkeypatch):
+@pytest.mark.parametrize("observations", [1, 4])
+def test_lagging_balance_holds_without_hiding_the_prefix(journal, monkeypatch, observations):
+    from stocker_batch import paper_orders
+
+    monkeypatch.setattr(paper_orders, "sleep", lambda _: None)
     broker, args = scenario(monkeypatch, journal)
     original = broker.account
-    lag = [True]
+    lag = [True] * observations
 
     def account(*a, **kw):
         result = original(*a, **kw)
@@ -65,6 +69,10 @@ def test_lagging_balance_holds_without_hiding_the_prefix(journal, monkeypatch):
 
     monkeypatch.setattr(broker, "account", account)
     report = host._report("open", engine.opening(*args))
+    assert not lag
+    if observations == 1:
+        assert report["status"] == "verified" and report["filled"] == len(broker.accepted) == 4
+        return
     assert report["status"] == "partial" and report["filled"] == 1 and report["purchases"] == 4
     assert len(broker.accepted) == 1 and broker.cash == Decimal("9813.50")
 

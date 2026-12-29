@@ -15,7 +15,28 @@
   <script type="module" src="/push_ui.mjs"></script>
 </head>
 <body>
+  <dialog id="suspension" role="alertdialog" aria-labelledby="stop-title" aria-describedby="stop-contact stop-note">
+    <div class="stop-face">
+      <p class="stop-brand">Aegis Max <span>PAPER</span></p>
+      <div class="stop-content">
+        <svg class="stop-mark" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+          <path d="M40 5H80L115 40V80L80 115H40L5 80V40Z" stroke="currentColor" stroke-width="2"/>
+          <path d="M43 14H77L106 43V77L77 106H43L14 77V43Z" fill="currentColor"/>
+          <path d="M60 36V64" stroke="#240609" stroke-width="10" stroke-linecap="round"/>
+          <circle cx="60" cy="82" r="5.5" fill="#240609"/>
+        </svg>
+        <h1 id="stop-title">Trading suspended</h1>
+        <p id="stop-contact">Contact Mipsu</p>
+        <p id="stop-note" role="status"></p>
+      </div>
+      <button id="stop-details" type="button">View dashboard <span aria-hidden="true">→</span></button>
+    </div>
+  </dialog>
   <div class="notices">
+    <button id="stop-banner" type="button" aria-haspopup="dialog" hidden>
+      <span>Trading suspended <span>Contact Mipsu</span></span>
+      <span id="stop-return">View alert</span>
+    </button>
     <p id="operations" role="status" hidden></p>
     <p id="status" role="status">Loading model close</p>
   </div>
@@ -67,7 +88,7 @@
       </div>
     </div>
     <div id="display" hidden>
-      <section aria-labelledby="plan">
+      <section id="plan-panel" aria-labelledby="plan">
         <h2 class="line"><span id="plan">PAPER plan</span><span id="date"></span></h2>
         <div class="line sub"><span id="count"></span><span id="kind"></span></div>
         <div id="orders"></div>

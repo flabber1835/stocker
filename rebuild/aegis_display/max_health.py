@@ -279,7 +279,7 @@ def _main(accepted):
         return set()
 
 
-def observe(now):
+def _checks(now):
     from exchange_calendars import get_calendar
 
     require(now.utcoffset() is not None)
@@ -297,6 +297,17 @@ def observe(now):
     main = _main(status) if any(r.get("reason") == "AEGIS_PAPER_HELD" for _, _, r in events) else frozenset()
     held = os.path.lexists(BASE / "paper-state/HOLD") or os.path.lexists(BASE / "max-incident.json")
     return assess(now, slots, states, events, status, os.path.lexists(MODEL / "ATTENTION"), held, main)
+
+
+def observe(now):
+    try:
+        return _checks(now)
+    except Exception:
+        # Loss of the model, journal or calendar cannot hide a direct stop.
+        # Never publish an all-clear from an incomplete assessment.
+        if not (os.path.lexists(BASE / "paper-state/HOLD") or os.path.lexists(BASE / "max-incident.json")):
+            raise
+        return dict(issues=["hold", "schedule"], filled=None)
 
 
 def _destination(path):
