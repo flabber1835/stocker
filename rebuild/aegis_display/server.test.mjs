@@ -17,15 +17,16 @@ const env = {
 }
 
 function projection() {
+  const observed = new Date().toISOString().slice(0, 19) + "Z"
   return {
     session: "2024-04-22",
     nextOpen: "2024-04-23",
     target: 0.19762613109878113,
     risk: { peer: false, rates: true, warned: true },
-    activityGap: null,
+    reviews: { actions: 4, issuers: 0, cusips: 0, other: 0 },
     rebalance: "none",
     attention: false,
-    observed: new Date().toISOString(),
+    observed,
     days: Array.from({ length: 16 }, (_, i) => ({
       date: "2024-04-" + String(i + 1 + 2 * Math.floor(i / 5)).padStart(2, "0"),
       first: 62,
@@ -37,10 +38,16 @@ function projection() {
       { symbol: null, action: "-", cooldown: 0 },
       ...Array.from({ length: 18 }, (_, i) => ({ symbol: "SYM" + i, action: "HOLD", cooldown: 0 }))
     ],
-    activity: [
-      { day: "2024-04-22", symbol: "ABC", side: "SELL", shares: "0.045" },
-      { day: "2024-04-19", symbol: "XYZ", side: "BUY", shares: "32" }
-    ]
+    paper: {
+      observed,
+      first: "2024-04-19",
+      positions: [{ symbol: "XYZ", shares: "32" }],
+      plan: { opening: "2024-04-23", status: "past", orders: [] },
+      fills: [
+        { day: "2024-04-22", symbol: "ABC", side: "SELL", shares: "0.045" },
+        { day: "2024-04-19", symbol: "XYZ", side: "BUY", shares: "32" }
+      ]
+    }
   }
 }
 
@@ -64,8 +71,8 @@ test("reject stale observations, inconsistent ballots and unexpected fields at e
   assert.equal(validView(good, stamp + 45 * 60000 - 1), true)
   assert.equal(validView(good, stamp + 45 * 60000), false)
   assert.equal(validView(good, stamp - 30001), false)
-  assert.equal(validView({ ...good, attention: true, activity: [] }), true)
-  assert.equal(validView({ ...good, attention: true, activityGap: good.session, rebalance: "resizeConflict" }), true)
+  assert.equal(validView({ ...good, attention: true, paper: null }), true)
+  assert.equal(validView({ ...good, attention: true, rebalance: "resizeConflict" }), true)
   assert.equal(validView({ ...good, rebalance: "band" }), true)
   for (const change of [
     (v) => (v.account = {}),
@@ -84,7 +91,27 @@ test("reject stale observations, inconsistent ballots and unexpected fields at e
     (v) => (v.risk.rates = "true"),
     (v) => (v.risk.secret = "x"),
     (v) => (v.activityGap = v.nextOpen),
-    (v) => delete v.activityGap,
+    (v) => (v.activity = []),
+    (v) => delete v.reviews,
+    (v) => (v.reviews.actions = 100001),
+    (v) => (v.reviews.issuers = true),
+    (v) => (v.reviews.cusips = -1),
+    (v) => (v.reviews.other = 1.5),
+    (v) => (v.reviews.secret = ""),
+    (v) => delete v.paper,
+    (v) => (v.paper.secret = "x"),
+    (v) => (v.paper.first = "2024-04-20"),
+    (v) => (v.paper.observed = "2021-01-01T00:00:00Z"),
+    (v) => (v.paper.observed = "broken"),
+    (v) => (v.paper.observed = "2099-01-01T00:00:00Z"),
+    (v) => (v.paper.positions[0].shares = 0.1),
+    (v) => (v.paper.positions[0].symbol = "*"),
+    (v) => (v.paper.positions[0].symbol = "7"),
+    (v) => (v.paper.fills[0].symbol = "A/A"),
+    (v) => (v.paper.positions[0].cost = "200"),
+    (v) => v.paper.positions.push(v.paper.positions[0]),
+    (v) => (v.paper.positions = v.slots),
+    (v) => (v.paper.positions = Array.from({ length: 33 }, (_, i) => ({ symbol: "X" + i, shares: "1" }))),
     (v) => (v.rebalance = "resizeConflict"),
     (v) => (v.rebalance = "unexpected"),
     (v) => v.days.pop(),
@@ -102,18 +129,82 @@ test("reject stale observations, inconsistent ballots and unexpected fields at e
     (v) => (v.slots[0].action = "OPEN"),
     (v) => (v.slots[2].symbol = "<x>"),
     (v) => (v.slots[2].action = "BUY"),
-    (v) => (v.activity[0].id = 1),
-    (v) => v.activity.reverse(),
-    (v) => (v.activity[0].day = v.nextOpen),
-    (v) => (v.activity[0].side = "HOLD"),
-    (v) => (v.activity[0].shares = "0"),
-    (v) => (v.activity[0].shares = "2e5"),
-    (v) => (v.activity = Array(61).fill(v.activity[0]))
+    (v) => (v.paper.fills[0].id = 1),
+    (v) => v.paper.fills.reverse(),
+    (v) => (v.paper.fills[0].day = "2099-12-23"),
+    (v) => (v.paper.fills[0].side = "HOLD"),
+    (v) => (v.paper.fills[0].shares = "0"),
+    (v) => (v.paper.fills[0].shares = "2e5"),
+    (v) => (v.paper.fills = Array(61).fill(v.paper.fills[0]))
   ]) {
     const input = projection()
     change(input)
     assert.equal(validView(input), false, String(change))
   }
+})
+
+test("fills start with the mandate, independent of the model close, bounded by New York observation", () => {
+  const v = projection()
+  v.observed = v.paper.observed = "2024-04-24T03:59:58Z"
+  const now = Date.parse(v.observed)
+  v.paper.fills[0].day = v.nextOpen
+  assert.equal(validView(v, now), true)
+  v.paper.fills[0].day = "2024-04-24"
+  assert.equal(validView(v, now), false)
+  assert.equal(validView(v, now + 3000), false)
+  v.observed = v.paper.observed = "2024-04-24T04:00:01Z"
+  assert.equal(validView(v, now), false)
+  assert.equal(validView(v, now + 3000), true)
+  v.paper.fills[1].day = "2024-04-18"
+  assert.equal(validView(v, now + 3000), false)
+})
+
+test("only a ready, aligned plan carries proposals, with proceeds-dependent USD buys explicitly flagged", () => {
+  const v = projection()
+  v.observed = v.paper.observed = "2024-04-22T22:25:00Z"
+  const now = Date.parse(v.observed)
+  const plan = v.paper.plan
+  const buy = { symbol: "AAA", side: "BUY", unit: "USD", amount: "5000.01", conditional: false }
+  const sell = { symbol: "BBB", side: "SELL", unit: "SHARES", amount: "5.001", conditional: false }
+  const contingent = { ...buy, symbol: "CCC", conditional: true }
+  for (const status of ["pending", "blocked", "past", "unavailable", "ready"]) {
+    plan.status = status
+    assert.equal(validView(v, now), true)
+    plan.orders = [buy]
+    assert.equal(validView(v, now), status === "ready")
+    plan.orders = []
+  }
+  plan.orders = [buy, sell, contingent, { ...contingent, symbol: "DDD", amount: null }]
+  assert.equal(validView(v, now), true)
+  for (const patch of [
+    { status: "in_progress" }, { opening: v.session }, { secret: 0 }, { orders: new Array(1) },
+    { orders: Array.from({ length: 65 }, (_, i) => ({ ...buy, symbol: "T" + i })) },
+    { orders: [buy, buy] }, { orders: null }
+  ]) {
+    const input = structuredClone(v)
+    Object.assign(input.paper.plan, patch)
+    assert.equal(validView(input, now), false, JSON.stringify(patch))
+  }
+  for (const invalid of [
+    { ...buy, unit: "SHARES" }, { ...sell, unit: "USD" }, { ...buy, account: "x" },
+    { ...buy, side: "OPEN" }, { ...buy, amount: null }, { ...sell, conditional: true },
+    { ...buy, amount: "0" }, { ...buy, amount: 100 }, { ...buy, amount: "-2.4" },
+    { ...buy, conditional: 1 }, { ...contingent, amount: "TBD" }, { ...buy, symbol: "Z_4" }
+  ]) {
+    plan.orders = [invalid]
+    assert.equal(validView(v, now), false, JSON.stringify(invalid))
+  }
+})
+
+test("prior to the mandate only an observed flat account can accompany a preview", () => {
+  const v = projection()
+  v.observed = v.paper.observed = "2024-04-23T03:30:00Z"
+  const now = Date.parse(v.observed)
+  v.paper.first = v.nextOpen
+  v.paper.fills = []
+  assert.equal(validView(v, now), false)
+  v.paper.positions = []
+  assert.equal(validView(v, now), true)
 })
 
 test("serve only authorized, allowlisted GETs and fresh sanitized data on loopback", async (t) => {
@@ -177,6 +268,17 @@ test("serve only authorized, allowlisted GETs and fresh sanitized data on loopba
   assert.equal(result.headers["cache-control"], "no-store")
   assert.match(result.headers["content-security-policy"], /frame-ancestors 'none'/)
   assert.deepEqual(JSON.parse(result.data), good)
+  good.paper.plan = {
+    status: "ready", opening: good.nextOpen,
+    orders: [{ symbol: "XYZ", side: "SELL", unit: "SHARES", amount: "1", conditional: false }]
+  }
+  await writeFile(path, JSON.stringify(good))
+  const past = JSON.parse((await get("/view.json")).data)
+  assert.deepEqual(past.paper.plan, { status: "past", opening: good.nextOpen, orders: [] })
+  assert.deepEqual(past.paper.fills, good.paper.fills)
+  good.paper.observed = "2021-01-01T00:00:00Z"
+  await writeFile(path, JSON.stringify(good))
+  assert.deepEqual(JSON.parse((await get("/view.json")).data), { ...good, paper: null })
   assert.equal((await get("/theme.css")).status, 200)
   assert.equal((await get("/readout.mjs")).status, 200)
   const name = "C64_Pro_Mono-STYLE.woff2"
