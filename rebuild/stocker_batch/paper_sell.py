@@ -76,6 +76,8 @@ def sale_fill_matches(shares: Decimal, units: Decimal, broker: str) -> bool:
 
 
 def reconcile(connection, client: PaperClient, pending: dict, raw_order, *, max_sale=False) -> dict:
+    if "max_completion" in pending:
+        return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
     if raw_order is None:
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = SellOrder.model_validate(raw_order)

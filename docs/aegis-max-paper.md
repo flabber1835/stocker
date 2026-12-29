@@ -147,3 +147,25 @@ The 09:32 opener independently repeats the checks, even if a preflight failed
 or the machine missed it. No late replay is scheduled. At 09:47 and 10:05
 the lookup worker checks receipts. An unresolved outcome requires review.
 The display continues to show the strategy book. Use Alpaca PAPER for fills.
+
+### One-time completion evidence
+
+The operator separately authorized completion of the 18 remaining purchases
+from the December 29 formation. The regular opener and lookup worker retain
+their existing hours and permissions. This exception only verifies receipts.
+It grants no dispatch authority and creates no new approval or order IDs.
+
+Retain the original two receipts, approval, funded amounts and claim history.
+Each additional intent must preserve its real timestamp and a
+`max_completion` record in the journal before submission. A reviewed digest
+binds the session, UTC limits and 18 ordered-by-hash purchase identities to
+one plan and approval. The separate single-use authorization chooses one UTC
+start at launch. Retain that consumed authorization for audit. Every new
+receipt must name the same start. The 15-minute interval must fit entirely
+between 15:15 and 20:30 UTC on December 29, 2026. The first two minutes are
+reserved for checks and the end is exclusive.
+
+Replay checks the journal evidence independently of any running recovery
+process. Existing account, broker, fill, cash, position, clock skew and
+regular-session close checks still apply. A fill can arrive later than its
+submission window. Keep the receipt validator in future releases.
