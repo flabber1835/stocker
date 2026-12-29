@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from math import isfinite
 
 from . import aegis_actions, aegis_cash, aegis_issuer, aegis_links, aegis_notices, aegis_transforms
-from . import rc1_actions, rc1_event_parser, rc1_evidence, rc1_history, rc1_prices
+from . import aegis_receivables, rc1_actions, rc1_event_parser, rc1_evidence, rc1_history, rc1_prices
 from . import ranking_window, testudo_collection, v3_actions, wealth_v3
 from .aegis_books import CrossSection, lots, require
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar, session_input
@@ -166,13 +166,15 @@ def _restart_unowned(snapshot, obs, key, item, required, completed):
     return _new(key, item)
 
 
-def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, completed=None, reference=None):
+def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, completed=None, reference=None,
+         entitlements=None):
     prior = date.fromisoformat(snapshot["session"])
     day = observation.receipt.session
     adjacent_sessions(closing_calendar(day), day, prior)
     require(observation.receipt.version == "rc1-daily-1" and observation.catalog.session == day
             and not observation.catalog.missing and tuple(observation.prices.sessions) == (day,))
-    native = any(v is not None for v in (adjustments, cusips, completed, reference))
+    native = any(v is not None for v in (adjustments, cusips, completed, reference, entitlements))
+    require(entitlements is not None or not snapshot.get("receivables"))
     eligible = {str(k): v for k, v in observation.eligible.items()}
     required = {l.security_id for p in snapshot["books"].values() for l in lots(p.book)}
     owned = {l.security_id for p in snapshot["books"].values() for l in p.book.holdings}
@@ -195,7 +197,8 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
     else:
         assets = aegis_issuer.supplement(observation, eligible, assets, reference=reference)
     aegis_transforms.bind(assets, cusips)
-    actions = _actions(snapshot, day, observation.actions, previous, assets, required,
+    ledger, payments, earlier, current = aegis_receivables.update(snapshot, previous, observation.actions)
+    actions = _actions(snapshot, day, current, earlier, assets, required,
                        aegis_notices.carried(snapshot, required), changes)
     aegis_links.check(changes, actions)
     deals = aegis_cash.resolve(snapshot, observation, previous, eligible, actions)
@@ -205,13 +208,17 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
         issuers = [v for v in (*assets.values(), *retired.values()) if v["sid"] in claims]
         testudo_collection.check_earlier(prior, {v["ticker"] for v in issuers},
                                         {v["cusip"] for v in issuers if v.get("cusip")},
-                                        observation.actions, previous)
-    updated, quotes, events, payments = {}, {}, {}, {}
+                                        current, earlier)
+    updated, quotes, events = {}, {}, {}
     consumed = set()
     if native:
-        events, consumed = aegis_transforms.resolve(
-            snapshot, observation, previous, assets, eligible, required, owned, actions, completed or {})
-        require(events.keys().isdisjoint(deals))
+        events, consumed, new, dates = aegis_transforms.resolve(
+            snapshot, observation, previous, assets, eligible, required, owned, actions, completed or {},
+            entitlements=entitlements)
+        require(events.keys().isdisjoint(deals) and ledger.keys().isdisjoint(new)
+                and payments.keys().isdisjoint(dates))
+        ledger.update(new)
+        payments.update(dates)
     events.update((sid, (deal,)) for sid, deal in deals.items())
     terminals = {sid for sid, rows in events.items()
                  if isinstance(rows[0], (v3_actions.CashDeal, v3_actions.Conversion))}
@@ -259,4 +266,10 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
                 _events(updated[key], due, terms, True, True, eligible[key].decision)
             except (ValueError, KeyError, ArithmeticError, TypeError):
                 unsupported[key].append((str(due), all(k == "cash_dividends" for k, _ in terms)))
-    return CrossSection(updated, quotes, events, payments, identities, notices, unsupported)
+    unverified = ()
+    if entitlements is not None:
+        unverified = tuple(sorted(x["ticker"] for x in snapshot["assets"].values()
+                                  if x["ticker"] not in entitlements and x["sid"] in snapshot["prices"]
+                                  and any(isinstance(e, v3_actions.CashDeal) for e in events.get(x["sid"], ()))))
+    return CrossSection(updated, quotes, events, payments, identities, notices, unsupported,
+                        ledger if entitlements is not None else None, unverified)

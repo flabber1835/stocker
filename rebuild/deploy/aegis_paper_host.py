@@ -205,7 +205,7 @@ def _report(action, result, day=DAY):
     reason = result.get("reason")
     if isinstance(reason, str) and re.fullmatch("(?:RC1|PAPER|TESTUDO|AEGIS|PLAN)_[A-Z_0-9]{1,60}", reason):
         public["reason"] = reason
-    for key in ("proposed", "purchases", "sales", "filled", "unknown_orders"):
+    for key in ("proposed", "purchases", "sales", "filled", "unknown_orders", "pending_payments"):
         value = result.get(key)
         if type(value) is int and 0 <= value <= 100:
             public[key] = value

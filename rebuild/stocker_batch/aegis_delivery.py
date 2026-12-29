@@ -1,22 +1,34 @@
-"""An isolated, no-order Max opening can recognize a fully posted corporate action."""
+"""Bind structural deliveries and separate cash rights on isolated Max PAPER openings."""
 
+from datetime import datetime
 from decimal import Decimal, localcontext
 from hashlib import sha256
 import json
 import re
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import Field
 
 from . import rc1_actions, rc1_evidence, rc1_history
 from .alpaca_paper import PaperReadBlocked
-from .planning import Contract, Positive, Session, ShadowCash, decimal_text
+from .planning import Contract, Positive, Session, ShadowCash, closing_calendar, decimal_text
 
 
 def _require(ok):
     if not ok:
         raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN")
+
+
+class Proof(Contract):
+    """Independent, effective-day exchange terms. The digest covers both source documents."""
+    symbol: str
+    asset: UUID
+    session: Session
+    cusip: str
+    principal: Positive
+    additional: ShadowCash
+    digest: str = Field(pattern="^[0-9a-f]{64}$")
 
 
 class Notice(Contract):
@@ -26,6 +38,10 @@ class Notice(Contract):
     kind: Literal["cash", "split", "hold"]
     rate: Positive
     fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
+    cusip: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    action: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    payable: Session | None = Field(default=None, exclude_if=lambda value: value is None)
+    distribution: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Delivery(Contract):
@@ -33,6 +49,27 @@ class Delivery(Contract):
     before_cash: ShadowCash
     before_shares: Positive
     reference: str = Field(pattern="^[0-9a-f]{64}$")
+    proof: Proof | None = Field(default=None, exclude_if=lambda value: value is None)
+    second: str | None = Field(default=None, pattern="^[0-9a-f]{64}$", exclude_if=lambda value: value is None)
+    outstanding: tuple[Literal["merger", "dividend"], ...] = Field(default=(), exclude_if=lambda v: not v)
+
+
+def _cash_notice(capture, symbol, code, opening, row):
+    from . import aegis_receivables
+
+    details = dict(cusip=code, payable=row.get("payable_date"), action=UUID(row["id"]))
+    items = [r for r in capture.groups.get("cash_dividends", ())
+             if (r.get("ex_date") or r.get("effective_date")) == str(opening)
+             and rc1_actions.overlaps("cash_dividends", r, {symbol}, {code})]
+    if items:
+        _require(len(items) == 1)
+        item, = items
+        _require(item["id"] != row["id"])
+        aegis_receivables._match(dict(cusip=code, ticker=symbol), opening, "cash_dividends", item, item["rate"])
+        details["distribution"] = dict(action=str(UUID(item["id"])), rate=decimal_text(item["rate"]),
+                                       payable=item.get("payable_date"),
+                                       fingerprint=rc1_actions.fingerprint("cash_dividends", item))
+    return details
 
 
 def notices(capture, opening, marks, assets, watches=None):
@@ -60,13 +97,15 @@ def notices(capture, opening, marks, assets, watches=None):
                 when = row.get("ex_date") or row.get("effective_date") or row.get("process_date")
                 if when != str(opening) or not rc1_actions.overlaps(family, row, {symbol}, {code} if code else set()):
                     continue
-                kind, rate = "hold", Decimal(1)
+                kind, rate, details = "hold", Decimal(1), {}
                 if sid != BILL and rc1_evidence.valid_cusip(code):
                     if (family == "cash_mergers" and row.get("acquiree_symbol") == symbol
                             and row.get("acquiree_cusip") == code and row.get("effective_date") == when
-                            and row.get("payable_date") in (None, when)):
+                            and (not row.get("payable_date") or row["payable_date"] >= when)):
                         aegis_actions.merger(opening, family, row)
+                        aegis_actions._delay(opening, row, True)
                         kind, rate = "cash", row["rate"]
+                        details = _cash_notice(capture, symbol, code, opening, row)
                     if (family in ("forward_splits", "reverse_splits") and row.get("symbol") == symbol
                             and row.get("ex_date") == when and row.get("old_cusip", row.get("cusip")) == code
                             and row.get("new_cusip", code) == code and not rc1_actions.extra_split_party(row)
@@ -79,7 +118,8 @@ def notices(capture, opening, marks, assets, watches=None):
                         if ratio and ratio != 1 and (ratio < 1) == (family == "reverse_splits"):
                             kind, rate = "split", ratio
                 result.append(Notice(session=when, symbol=symbol, asset=mark.asset_id, kind=kind,
-                                     rate=decimal_text(rate), fingerprint=rc1_actions.fingerprint(family, row)))
+                                     rate=decimal_text(rate), fingerprint=rc1_actions.fingerprint(family, row),
+                                     **details))
     return tuple(sorted(result, key=lambda v: (v.symbol, v.fingerprint)))
 
 
@@ -99,31 +139,145 @@ def before(account):
     return account.model_copy(update=dict(balances=balances, cash=proof.before_cash, max_delivery=None))
 
 
+def corroborate(term):
+    """Read public exchange evidence only for a closing cash transaction, before approval."""
+    from . import aegis_exchange as exchange, paper_morning, paper_orders
+    from deploy import aegis_context
+
+    stamp = paper_morning.utcnow()
+    _require(stamp.astimezone(paper_orders.MARKET_ZONE).date() == term.session)
+    prior = closing_calendar(term.session).previous_session(term.session).date()
+    try:
+        feed = aegis_context._get(exchange.HOST, exchange.FEED, {})
+        results = []
+        for key, title in exchange.candidates(feed, stamp).items():
+            if f"({term.symbol})" not in title:
+                continue
+            page = aegis_context._get(exchange.HOST, exchange.ALERT + key, {})
+            info = exchange.components(key, title, page, prior, term.session)
+            _require(info is not None)
+            symbol, code, principal, additional = info
+            results.append(Proof(symbol=symbol, asset=term.asset, session=str(term.session), cusip=code,
+                                 principal=decimal_text(principal), additional=decimal_text(additional),
+                                 digest=sha256(feed + b"\0" + page).hexdigest()))
+        _require(len(results) == 1)
+        return results[0]
+    except (ValueError, TypeError, KeyError, ArithmeticError, OSError, SyntaxError):
+        raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN") from None
+
+
+def _rights(term, shares, proof):
+    from .aegis_payments import Right
+
+    _require(proof is not None and proof.symbol == term.symbol and proof.asset == term.asset
+             and term.cusip == proof.cusip and rc1_evidence.valid_cusip(term.cusip)
+             and proof.session == term.session and proof.principal == term.rate)
+    if term.distribution:
+        _require(proof.additional > 0 and Decimal(term.distribution["rate"]) == proof.additional)
+    rights = {}
+    for kind, rate in (("merger", proof.principal), ("dividend", proof.additional)):
+        if rate:
+            raw = term.distribution if kind == "dividend" else None
+            source = sha256(f"{term.fingerprint}/{kind}/{proof.digest}".encode()).hexdigest()
+            earliest = (term.payable if kind == "merger" else None) or term.session
+            action = term.action if kind == "merger" else None
+            rights[kind] = Right(kind=kind, session=str(term.session), symbol=term.symbol, asset=term.asset,
+                                 shares=decimal_text(shares), rate=decimal_text(rate),
+                                 payable=(raw and raw["payable"]) or str(earliest),
+                                 action=UUID(raw["action"]) if raw else action or uuid5(term.asset, term.fingerprint + kind),
+                                 fingerprint=raw["fingerprint"] if raw else source)
+            _require(rights[kind].payable >= term.session and rights[kind].gross > 0)
+    return rights
+
+
+def _match(term, shares, proof, activity):
+    """Accept only a proven removal and identified postings. Never add a credit to observed cash."""
+    try:
+        return _posted(term, shares, proof, activity)
+    except (KeyError, ValueError, ArithmeticError, TypeError):
+        raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN") from None
+
+
+def _posted(term, shares, proof, activity):
+    from . import paper_morning
+
+    _require(1 <= len(activity) <= 2 and len({a.identifier for a in activity}) == len(activity))
+    items = {}
+    for item in activity:
+        _require(item.fingerprint == sha256(item.content).hexdigest())
+        row = json.loads(item.content)
+        code = row["activity_type"]
+        _require(row["id"] == item.identifier and row["symbol"] == term.symbol and row["status"] == "executed"
+                 and row["date"] == str(term.session) and row["asset_id"] == str(term.asset)
+                 and row["currency"] == "USD" and not row.get("order_id") and code not in items)
+        if row.get("created_at") is not None:
+            stamp = datetime.fromisoformat(row["created_at"])
+            _require(stamp.tzinfo and stamp <= paper_morning.utcnow())
+        items[code] = row, item.fingerprint
+    if term.kind == "split":
+        _require(set(items) == {"SPLIT"} and proof is None)
+        row, ref = items["SPLIT"]
+        qty = _number(row["qty"])
+        _require(_number(row["net_amount"]) == 0 and qty != 0 and shares + qty == shares * term.rate
+                 and row["activity_sub_type"] == ("FSPLIT" if term.rate > 1 else "RSPLIT"))
+        return ref, None, (), shares + qty, Decimal(0)
+    _require(term.kind == "cash" and "MA" in items and set(items) <= {"MA", "DIV"})
+    right = _rights(term, shares, proof)
+    row, ref = items["MA"]
+    _require(row["activity_sub_type"] == "CMA" and _number(row["qty"]) == -shares
+             and (not row.get("corporate_action_id") or row["corporate_action_id"] == str(right["merger"].action)))
+    amount = _number(row["net_amount"])
+    paid = set()
+    second = None
+    if amount:
+        if amount == right["merger"].gross:
+            paid.add("merger")
+        else:
+            _require("dividend" in right and amount == right["merger"].gross + right["dividend"].gross)
+            paid.update(right)
+    if "DIV" in items:
+        _require("dividend" in right and "dividend" not in paid)
+        row, second = items["DIV"]
+        _require((row.get("qty") is None or _number(row["qty"]) in (Decimal(0), shares))
+                 and (not row.get("corporate_action_id") or row["corporate_action_id"] == str(right["dividend"].action)))
+        _require(_number(row["net_amount"]) == right["dividend"].gross)
+        paid.add("dividend")
+        amount += right["dividend"].gross
+    _require(all(right[k].payable <= term.session for k in paid))
+    return ref, second, tuple(sorted(right.keys() - paid)), Decimal(0), amount
+
+
+def pending(delivery, close, selected, balances):
+    from . import aegis_payments
+
+    original = {**balances, delivery.notice.symbol: delivery.before_shares}
+    rights = list(aegis_payments.earn(close, selected, original))
+    if delivery.notice.kind == "cash":
+        active = _rights(delivery.notice, delivery.before_shares, delivery.proof)
+        _require(all(r.action != v.action for r in rights for v in active.values()))
+        rights.extend(active[k] for k in delivery.outstanding)
+    _require(len({r.action for r in rights}) == len(rights))
+    return tuple(rights)
+
+
+def verify_rights(account, close, selected):
+    proof = account.max_delivery
+    _require(proof is not None and close.notices == (proof.notice,)
+             and account.max_rights == pending(proof, close, selected, account.balances))
+
+
 def confirm(account, activity):
     original = before(account)
     proof = account.max_delivery
-    terms = proof.notice
-    _require(len(activity) == 1)
-    item, = activity
-    _require(proof.reference == item.fingerprint == sha256(item.content).hexdigest())
-    row = json.loads(item.content)
-    _require(row["id"] == item.identifier and row["symbol"] == terms.symbol and row["status"] == "executed"
-             and row["date"] == str(terms.session) and row["asset_id"] == str(terms.asset)
-             and row["currency"] == "USD" and not row.get("order_id"))
-    old = proof.before_shares
-    qty, amount = _number(row["qty"]), _number(row["net_amount"])
     with localcontext() as ctx:
         ctx.prec = 64
-        _require(account.cash == original.cash + amount)
-        held = account.balances.get(terms.symbol, Decimal(0))
-        _require(old + qty == held)
-        if terms.kind == "cash":
-            _require(row["activity_type"] == "MA" and row["activity_sub_type"] == "CMA" and held == 0
-                     and amount == round(old * terms.rate, 2) and amount > 0)
-        else:
-            _require(terms.kind == "split" and row["activity_type"] == "SPLIT" and amount == 0 and qty != 0
-                     and row["activity_sub_type"] == ("FSPLIT" if terms.rate > 1 else "RSPLIT")
-                     and old * terms.rate == held)
+        ref, second, due, held, amount = _match(proof.notice, proof.before_shares, proof.proof, activity)
+        _require((ref, second, due) == (proof.reference, proof.second, proof.outstanding)
+                 and account.cash == original.cash + amount
+                 and account.balances.get(proof.notice.symbol, Decimal(0)) == held)
+        if proof.notice.kind == "cash":
+            rights = _rights(proof.notice, proof.before_shares, proof.proof)
+            _require(all((right in account.max_rights) == (kind in due) for kind, right in rights.items()))
     return original
 
 
@@ -131,13 +285,18 @@ def prove(db, client, current, close, selected, key):
     from . import rc1_auto_open, rc1_resolution, v3_broker
     from dataclasses import replace
 
-    _require(len(close.notices) == 1 and len(current.activity) == 1 and current.session == close.reading.next_open)
+    _require(len(close.notices) == 1 and current.session == close.reading.next_open and current.activity)
     term, = close.notices
     cash, held = rc1_resolution.closing(db, selected, key)
     prior_assets = selected.saved["proposal"]["account"]["assets"]
     _require(term.kind != "hold" and term.symbol in held and prior_assets[term.symbol] == str(term.asset))
+    evidence = corroborate(term) if term.kind == "cash" else None
+    with localcontext() as ctx:
+        ctx.prec = 64
+        ref, second, outstanding, _, amount = _match(term, held[term.symbol], evidence, current.activity)
+        _require(cash + amount == current.cash)
     proof = Delivery(notice=term, before_cash=str(cash), before_shares=str(held[term.symbol]),
-                     reference=current.activity[0].fingerprint)
+                     reference=ref, second=second, outstanding=outstanding, proof=evidence)
     original = replace(current, cash=cash, positions=tuple(
         v3_broker.Position(symbol=s, asset_id=UUID(prior_assets[s]), qty=str(q), side="long")
         for s, q in held.items()), activity=())

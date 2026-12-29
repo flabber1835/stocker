@@ -1,5 +1,25 @@
 # Aegis Max daily corporate actions
 
+## Component accounting for new captures
+
+The new daily protocol distinguishes cash consideration and any extra USD
+distribution. Compute rights from the preceding ownership, before the shares
+are removed. Carry earned rights in shadow value. Keep an undated right locked
+and visible until dated evidence arrives. A scheduled payment can first
+fund a decision on the payable close. Changes or ambiguous terms stop the
+affected path. The old sealed context keeps its original interpretation.
+Actual broker postings never flow back into the shadow portfolios.
+
+PAPER uses the prior verified account quantities and a separately observed
+cash balance. Verify the full merger consideration against independent,
+dated exchange evidence. Match a combined credit once or match the merger
+and dividend separately. Persist outstanding rights in the approved account
+record across restarts and symbol removal. Match posted cash to a unique
+entitlement, including its instrument, amount and activity identity. Never
+increase buying power on the strength of a notice, expected date, pending
+claim or shadow cash. Block conflicts, unverified rights and duplicate
+credits. Preserve the existing quiet opening constraint on structural days.
+
 Apply the new resolver only to newly sealed observations. Preserve the
 earlier journal, its exact dated cash review and its original checkpoint.
 Both applications read the same released history data. The broker never
@@ -33,8 +53,9 @@ recipient opening price as the modeled fractional value, and rebase the
 lot and stop units. Flag a non-integral delivery as `AEGIS_FRACTION_ESTIMATE`.
 The V7 approximation cannot prove a broker's actual rounding rule or
 cash-in-lieu proceeds. A second scheduled merger on the same disappearing
-security blocks settlement. Cash and mixed legs become spendable after a decision
-close and no earlier than the first payable opening. A terminal leader
+security blocks settlement. New dated cash and mixed legs can fund the
+decision at the payable close or later. Undated cash stays locked.
+Legacy captures retain their original timing. A terminal leader
 uses the gross cash plus the contractual shares at the recipient close for
 the one final return. No price is inserted into the ranking panel.
 

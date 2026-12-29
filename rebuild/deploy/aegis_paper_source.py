@@ -14,6 +14,7 @@ from uuid import UUID
 from deploy import aegis_context, aegis_max, release_digest, testudo_host
 from stocker_batch import aegis_books as books, aegis_journal as ledger
 from stocker_batch import aegis_delivery, aegis_paper, testudo_source, wealth_v3
+from stocker_batch import aegis_payments
 from stocker_batch.aegis_books import require
 from stocker_batch.planning import closing_calendar
 from stocker_batch.v3_allocation import BILL
@@ -78,8 +79,9 @@ def _assemble(tip, record, bill, parent):
     require(nav > 0 and len({m.asset_id for m in marks.values()}) == len(marks))
     market = wealth_v3.Market(session=day, securities=securities)
     notices = aegis_delivery.notices(record.actions, reading.next_open, marks, assets, state.get("announcements"))
+    dividends = aegis_payments.dividends(record.actions, reading.next_open, marks, assets)
     return aegis_paper.Close(reading, portfolio, market, marks, instruments, nav,
-                             tip.lineage, parent, record.receipt_sha256, notices)
+                             tip.lineage, parent, record.receipt_sha256, notices, dividends)
 
 
 def _replay(daily, db, opening, bill, installed, *, continuation=False):

@@ -5,8 +5,9 @@ from hashlib import sha256
 import re
 
 from . import disputes, paper_coordination, paper_morning, paper_orders, rc1_account_basis, rc1_approval
-from . import rc1_auto_open, rc1_fractional_history, rc1_opening_cash, rc1_paper_check, rc1_paper_inputs
-from . import rc1_reconcile, rc1_targets, testudo_account, v3_broker
+from . import aegis_payments
+from . import rc1_opening_cash, rc1_paper_check, rc1_paper_inputs
+from . import rc1_targets, testudo_account, v3_broker
 from .alpaca_paper import PaperReadBlocked
 from .planning import closing_calendar, decimal_text
 from .postgres import canonical_json
@@ -78,19 +79,21 @@ def observe(db, client, mandate, close, *, preflight=False):
              and all(assets.get(p.symbol) == p.asset_id for p in current.positions))
     carry = {}
     if now == prior:
-        rc1_reconcile.complete(db, selected, key, current)
-        carry["fractional_history"] = rc1_fractional_history.verified(db, selected, key)
+        aegis_payments.ahead(db, client, current, close, selected, key, carry)
     elif close.notices:
         from . import aegis_delivery
         carry["max_delivery"] = aegis_delivery.prove(db, client, current, close, selected, key)
+        carry["max_rights"] = aegis_delivery.pending(
+            carry["max_delivery"], close, selected, {p.symbol: p.shares for p in current.positions})
     else:
-        rc1_auto_open.reconcile_previous(db, client, current, prior, selected, key, carry)
+        aegis_payments.collect(db, client, current, close, selected, key, carry)
     account = rc1_targets.Account(
         account=mandate.paper, session=str(day), price_session=str(prior), assets=assets,
         balances={p.symbol: str(p.shares) for p in current.positions},
         quotes={m.symbol: str(m.raw_close) for m in close.marks.values()},
         cash=str(actual.cash), prior_equity=str(actual.last_equity), **carry)
-    account = testudo_account._inventory(client, account, mandate.paper, mandate.bill)
+    account = testudo_account._inventory(client, account, mandate.paper, mandate.bill,
+                                        **({"max_payments": True} if account.cash_review else {}))
     if account.max_delivery:
         aegis_delivery.confirm(account, current.activity)
     if account.cash_review:

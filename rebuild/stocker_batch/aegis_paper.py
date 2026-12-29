@@ -12,6 +12,7 @@ from . import rc1_auto_open, rc1_budget, rc1_fractional_power, rc1_paper_check, 
 from . import rc1_reconcile, rc1_supervised, rc1_targets, testudo, testudo_account, testudo_engine, testudo_execution
 from . import aegis_observation, paper_morning, paper_orders, testudo_inventory, testudo_rehearsal, v3_broker
 from . import aegis_continuation as continuation, aegis_delivery, testudo_posted
+from . import aegis_payments
 from .alpaca_paper import PaperReadBlocked
 from .planning import closing_calendar, decimal_text
 from .postgres import canonical_json
@@ -32,6 +33,7 @@ class Close:
     parent: str
     receipt: str
     notices: tuple[aegis_delivery.Notice, ...] = ()
+    dividends: tuple[aegis_payments.Dividend, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -62,6 +64,8 @@ def _seal(mandate, close):
     if mandate.recurring:
         material.update(aegis_series=continuation.series(mandate),
                         notices=[n.model_dump(mode="json") for n in close.notices])
+        if close.dividends:
+            material["distributions"] = [d.model_dump(mode="json") for d in close.dividends]
     return sha256(b"aegis-max-paper-formation/1\0" + canonical_json(material)).hexdigest()
 
 
@@ -119,10 +123,14 @@ def _proposal(mandate, close, verified, seal, parent):
     if first:
         _require(parent is None and account.cash == account.prior_equity == mandate.cash
                  and not account.balances and prior is None
-                 and account.fractional_history is None and account.cash_review is None)
+                 and account.fractional_history is None and account.cash_review is None and not account.max_rights)
     else:
         _require(mandate.recurring and prior is not None)
         previous = continuation.parent(mandate, close, parent)
+        if close.notices:
+            aegis_delivery.verify_rights(account, close, parent)
+        else:
+            aegis_payments.verify_rights(account, close, parent)
     testudo_execution._power(account, verified.multiplier, verified.buying_power)
     portfolio = testudo.Portfolio.model_validate_json(close.portfolio.model_dump_json())
     market = Market.model_validate_json(close.market.model_dump_json())
@@ -219,6 +227,13 @@ def preflight(db, client, mandate, authorize, close, collector):
                 purchases=purchases, **({"proposed": len(buys)} if purchases != len(buys) else {}))
 
 
+def _payments(result, account):
+    """A verified opening can still have explicitly outstanding payments."""
+    if account.max_rights:
+        result["pending_payments"] = len(account.max_rights)
+    return result
+
+
 def _existing(db, client, mandate, close, seal, approval, *, lookup=False, held=False):
     day, key = close.reading.next_open, approval.approval_id
     selected = rc1_approval.load(db, mandate.paper, day, key)
@@ -242,7 +257,8 @@ def _existing(db, client, mandate, close, seal, approval, *, lookup=False, held=
         _require(rc1_approval._journal(db, mandate.paper) and not disputes.paper_held(db, db, day))
         # Re-entry is verification only. Preserve the attestation even on a fresh discrepancy.
         count, _ = rc1_supervised._progress(db, client, account, selected, key, final=True)
-        return dict(status="verified", opening=str(day), **({"filled": count} if lookup else {}))
+        result = dict(status="verified", opening=str(day), **({"filled": count} if lookup else {}))
+        return _payments(result, account)
     _require(lookup and row == (None,))
     digest = selected.saved["preview_digest"]
     found = None
@@ -260,7 +276,7 @@ def _existing(db, client, mandate, close, seal, approval, *, lookup=False, held=
         if found is None:
             raise PaperReadBlocked("AEGIS_OPENING_INCOMPLETE")
         return found
-    return rc1_supervised.run(db, client, "verify", day, digest)
+    return _payments(rc1_supervised.run(db, client, "verify", day, digest), account)
 
 
 def recover(db, client, mandate, authorize, close, collector, *, held=False):
@@ -313,6 +329,6 @@ def opening(db, client, mandate, authorize, close, collector):
             result = rc1_auto_open.execute(db, client, route, prior, verified.account, digest, guard)
             if result["status"] != "verified":
                 result.update(aegis_observation.counts(db, mandate, day))
-            return result
+            return _payments(result, verified.account)
         finally:
             testudo_engine._active.reset(token)

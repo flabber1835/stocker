@@ -39,6 +39,7 @@ class _Table(HTMLParser):
         self.rows = []
         self.title = ""
         self.text = []
+        self.outside = []
         self.tag = None
 
     def handle_starttag(self, tag, attrs):
@@ -48,6 +49,8 @@ class _Table(HTMLParser):
     def handle_data(self, data):
         if self.tag:
             self.parts.append(data)
+        else:
+            self.outside.append(data)
 
     def handle_endtag(self, tag):
         if self.tag != tag:
@@ -93,3 +96,38 @@ def completed(key, headline, page, prior, day):
             or re.search(r"\b(contingent|CVR|election|rescinded|canceled|cancelled|amended)\b", body, re.I)):
         return None
     return ticker, cusip, Decimal(price[1])
+
+
+def components(key, headline, page, prior, day):
+    """Strict completion with either one cash price or one separately quantified extra right."""
+    terms = completed(key, headline, page, prior, day)
+    if not terms:
+        return None
+    table = _Table()
+    table.feed(page.decode("utf-8-sig"))
+    table.close()
+    price = r"\$([0-9]{1,7}(?:\.[0-9]{1,6})?)"
+    # Do not infer entitlement from a record date for a different population of holders.
+    pattern = (r"(?:In addition(?: to (?:the )?merger consideration)?,? )?"
+               r"(?:each (?:shareholder|holder)|(?:shareholders|holders)) (?:at|immediately prior to) "
+               r"(?:the )?(?:effective time|closing)(?: of the merger)? (?:will receive|is entitled to) "
+               r"(?:an? )?(?:additional )?special cash dividend of " + price + r" (?:per share|for each share held)\.")
+    extras, rest = [], [headline, *table.rows, *table.outside]
+    for line in table.text:
+        # An exchange footer quotes the total value of its listings. Exempt
+        # only that aggregate, never any additional text in the paragraph.
+        if re.match(r"^Nasdaq \(Nasdaq: [A-Z]{1,5}\) is a leading global provider\b", line):
+            line = re.sub(r"total listings with a market value of approximately \$[0-9.]+ trillion\.",
+                          "", line, count=1)
+        match = re.fullmatch(pattern, line, re.I)
+        if match:
+            extras.append(Decimal(match[1]))
+        else:
+            rest.append(line)
+    residual = " ".join(rest)
+    if (len(extras) > 1 or any(value <= 0 for value in extras)
+            or len(re.findall(r"\$\s*\d", residual)) != 1
+            or re.search(r"\b(dividends?|distributions?|additional|plus|contingent|CVR|election|amended|"
+                         r"rescind\w*|cancel\w*|withholding|escrow|proration|warrants?)\b", residual, re.I)):
+        raise ValueError("Unresolved additional merger consideration")
+    return (*terms, extras[0] if extras else Decimal(0))
