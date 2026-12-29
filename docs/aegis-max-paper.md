@@ -6,6 +6,9 @@ for the separately authorized recurring PAPER mode.
 
 ## Max opening reliability
 
+See [opening qualification](aegis-execution-stress.md) for the timed
+rehearsals and handling of delayed balance updates.
+
 The recurring worker can repeat a transient broker read once while the original
 opening is still authorized. The retry requires a clean journal, no session
 approval, claim or intent and enough time for a fresh observation. Keep the

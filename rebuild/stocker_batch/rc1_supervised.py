@@ -159,6 +159,8 @@ def _open(db, client, account, selected, key, planning_dsn):
         client.guard()
     if isinstance(client, paper_orders.GuardedClient):
         options = {}
+        if paper_orders.max_opening(client):
+            options["posting"] = True
         if rc1_posted.active(selected):
             if rc1_posted._prior(db, selected) is None:
                 options["fractional"] = True

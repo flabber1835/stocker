@@ -16,7 +16,7 @@ from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     GuardedClient, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     check_position_identity, confirm_acknowledged, order_account, fill_matches_session, intent_block, lookup_order,
-    past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
+    max_opening, past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
 from .planning import decimal_text
 from .postgres import TABLE as PLANS
@@ -71,7 +71,7 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
     return deadline
 
 
-def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, formation=False) -> dict:
+def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, formation=False, posting=None) -> dict:
     if "max_completion" in pending:
         from . import aegis_evidence
         if not formation or fractional_client is None or not aegis_evidence.valid_intent(pending):
@@ -118,6 +118,13 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, f
         if fractional and realized != notional:
             from . import rc1_posted
 
+            if posting is not None:
+                # Pin this acknowledgement even if the account lags or the proof rolls back.
+                saved = finish(connection, dict(result, status="unknown", reason="RECONCILIATION_REQUIRED"))
+                try:
+                    posting(realized)
+                except PaperReadBlocked as error:
+                    return dict(saved, reason=str(error))
             with connection.transaction():
                 connection.execute("SET LOCAL synchronous_commit = on")
                 saved = finish(connection, result)
@@ -127,7 +134,7 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, f
 
 
 def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None, claim=None,
-           fractional=False, formation=False) -> dict:
+           fractional=False, formation=False, posting=None) -> dict:
     order_id = pending["client_order_id"]
     try:
         if deadline is not None:
@@ -141,14 +148,14 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
             client.account()
             raw_order = lookup_order(client, order_id)
         result = reconcile(connection, pending, raw_order, fractional_client=client if fractional else None,
-                           formation=formation)
+                           formation=formation, posting=posting)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**pending, "reason": reason}
     if deadline is None:
         return result
     return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(
-        connection, saved, raw, fractional_client=client if fractional else None, formation=formation))
+        connection, saved, raw, fractional_client=client if fractional else None, formation=formation, posting=posting))
 
 
 def execute_planned_buy(connection, client: PaperClient, session: date, intent: dict, claims: SubmissionClaims,
@@ -217,9 +224,15 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
             return {**blocked, "reason": reason}
         if past_deadline(deadline):
             return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        posting = None
+        if fractional and expected_positions is not None and max_opening(client):
+            def posting(realized):
+                remaining = Fraction(account.cash) - realized
+                rc1_fractional_power.wait_for_posting(client, prior_equity, account.cash, remaining, deadline)
+
         if fractional and isinstance(client, GuardedClient):
             try:
-                client.opening_budget.before_fractional_buy(deadline)
+                client.opening_budget.before_fractional_buy(deadline, posting=posting is not None)
             except PaperReadBlocked as error:
                 return {**blocked, "reason": str(error)}
 
@@ -235,8 +248,19 @@ def execute_planned_buy(connection, client: PaperClient, session: date, intent: 
                 return save_intent(connection, record, shares=None, notional=notional, kind="paper_entry")
 
         pending, ready, claim = prepare_submission(connection, claims, prepare, lambda: past_deadline(deadline))
-        return settle(connection, client, pending, deadline=deadline, claim=claim,
-                      fractional=fractional, formation=expected_positions is not None) if ready else pending
+        if not ready:
+            return pending
+        result = settle(connection, client, pending, deadline=deadline, claim=claim, fractional=fractional,
+                        formation=expected_positions is not None, posting=posting)
+        if posting is not None and result["status"] == "reconciled":
+            # An ordinary receipt is already durable. The cent exception waited before its proof.
+            cost = realized_buy_cost(Decimal(result["filled_shares"]), Decimal(result["fill_price"]))
+            if cost == notional:
+                try:
+                    posting(cost)
+                except PaperReadBlocked as error:
+                    return {**blocked, "reason": str(error)}
+        return result
 
 
 def buy_once(connection, client: PaperClient, session: date, symbol: str) -> dict:

@@ -309,14 +309,20 @@ def execute_approved(connection, client: PaperClient, coordinator, session: date
             outcome = execute_exit(connection, client, session, exit_plan,
                                    resume_after=resume_after if resume_symbol == symbol else None)
         if positions is not None and outcome["status"] == "reconciled" and recovery_symbol is None:
-            from . import rc1_reconcile
+            from . import rc1_fractional_power, rc1_reconcile
 
             balances = {name: qty for name, (_, qty) in positions.items()}
             if outcome.get("broker_status") != "filled" or outcome.get("security_id") != symbol:
                 return {**day, **outcome, "status": "unknown", "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+            before = funding_cash
             with localcontext() as ctx:
                 ctx.prec = 64
                 funding_cash += rc1_reconcile.apply_receipt(details[symbol], outcome, balances)
+            if verified_prefix is None or index >= verified_prefix[0]:
+                try:
+                    rc1_fractional_power.wait_for_posting(client, prior_equity, before, funding_cash, submission_deadline)
+                except PaperReadBlocked as error:
+                    return {**day, "status": "blocked", "reason": str(error)}
             positions = {name: (positions[name][0], qty) for name, qty in balances.items()}
         if count == 1 or recovery_symbol is not None:
             return {**day, **outcome}

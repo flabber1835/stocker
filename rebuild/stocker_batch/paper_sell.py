@@ -19,7 +19,7 @@ from .paper_coordination import SubmissionClaims
 from .paper_orders import (
     TERMINAL_WITHOUT_FULL_FILL, FillDecimal, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     fill_matches_session, lookup_order, past_deadline, prepare_submission, require_trading_enabled, run_paper_order,
-    check_position_identity, confirm_acknowledged, intent_block, order_account, submit_order,
+    check_position_identity, confirm_acknowledged, intent_block, max_opening, order_account, submit_order,
 )
 from .planning import decimal_text
 
@@ -207,6 +207,11 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
             return {**blocked, "reason": reason}
         if past_deadline(deadline):
             return {**blocked, "reason": "PAPER_MARKET_WINDOW_ELAPSED"}
+        if plan.expected_positions is not None and max_opening(client):
+            try:
+                client.opening_budget.before_max_sale(deadline)
+            except PaperReadBlocked as error:
+                return {**blocked, "reason": str(error)}
 
         def prepare():
             if unsent is None:
