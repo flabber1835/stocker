@@ -127,21 +127,39 @@ def _archive(root, tip):
     _retain("history", name, row)
 
 
+def _restore_contexts(db, due, receipts, observations):
+    """Restore only already-published supplements. Never acquire a replacement for missing evidence."""
+    present = {p.name for p in (WORK / "context").glob("*.json")}
+    for path in sorted((WORK / "history").glob("*.json")):
+        if path.name in present:
+            continue
+        day = date.fromisoformat(path.stem)
+        require(path.name == f"{day}.json" and FIRST < day <= due and day in receipts)
+        raw = ledger.read(path)
+        row = json.loads(raw, object_pairs_hook=unique_keys)
+        obs = _observation(db, day, receipts[day])
+        require(row["session"] == str(day) and row["version"] == ledger.VERSION
+                and row["receipt"] == obs.receipt_sha256 and row["observation"] == observations[day] == obs.digest)
+        if os.path.lexists(RECOVERY / "history" / path.name):
+            require(ledger.read(_retained("history") / path.name) == raw)
+        # _supplement validates the retained bytes against this observation and
+        # history digest before writing. Full chain and checkpoint checks follow.
+        _supplement(WORK, obs, None)
+
+
 def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, check_only):
     """Keep the latest native supplement even when an earlier close requires review."""
     require(db.read_only is True and db.autocommit and due >= FIRST)
     require(db.execute("SHOW transaction_read_only").fetchone() == ("on",))
     receipts = testudo_ingest.sessions(db)
-    current = None
-    if due > FIRST and not check_only and due in receipts:
-        current = _observation(db, due, receipts[due])
-        captured = _supplement(root, current, acquire)
     controller, reading = aegis_max.checked(snapshot)
     observations = dict(db.execute("SELECT session, digest FROM testudo_evidence.days")) if receipts else {}
+    if root == WORK and not check_only:
+        _restore_contexts(db, due, receipts, observations)
     tip = ledger.restore(root, seed, anchor, controller, reading, receipts, observations, not check_only)
     require(tip.reading.session <= due)
     if tip.reading.session != FIRST:
-        old = current if current is not None and tip.reading.session == due else _observation(
+        old = _observation(
             db, tip.reading.session, receipts[tip.reading.session])
         row = json.loads(ledger.read(root / "history" / f"{tip.reading.session}.json"),
                          object_pairs_hook=unique_keys)
@@ -150,15 +168,33 @@ def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, ch
     if not check_only:
         if root == WORK and tip.reading.session > FIRST:
             _archive(root, tip)
+        if due in receipts and tip.reading.next_open < due:
+            # The current vendor window may expire before an older gap is resolved.
+            # This evidence has no standing until screened against the true predecessor.
+            provisional = root / "reviews" / f"capture-{due}.json"
+            if not os.path.lexists(provisional) and not os.path.lexists(root / "context" / f"{due}.json"):
+                captured = acquire(BASE / "state", due, _observation(db, due, receipts[due]), tip.state)
+                _guard()
+                ledger.write(provisional, captured)
         while tip.reading.session < due:
             day = tip.reading.next_open
             require(day <= due and day in receipts)
-            if day == due:
-                require(current is not None and current.digest == observations[day])
-                obs, payload = current, captured
-            else:
-                obs = _observation(db, day, receipts[day])
-                payload = _supplement(root, obs, acquire)
+            obs = _observation(db, day, receipts[day])
+            require(obs.digest == observations[day])
+
+            def acquire_current(directory, session, record):
+                provisional = root / "reviews" / f"capture-{session}.json"
+                if os.path.lexists(provisional):
+                    candidate = ledger.read(provisional)
+                    try:
+                        _screen(db, tip.state, prior_actions, record, candidate)
+                    except (ValueError, ArithmeticError, TypeError, KeyError):
+                        pass  # Preserve the rejected capture and attempt a fresh acquisition.
+                    else:
+                        return candidate
+                return acquire(directory, session, record, tip.state)
+
+            payload = _supplement(root, obs, acquire_current)
             _guard()
             tip = ledger.append(root, tip, controller, obs, prior_actions, payload, aegis_context.decode)
             if root == WORK:
@@ -221,9 +257,7 @@ def _active(action, now):
     seed, earlier, anchor = _installed()
     due = testudo_host._due(now)
 
-    def acquire(directory, day, record):
-        latest = WORK / "latest.gz"
-        state = ledger.unpack(ledger.read(latest)[64:] if os.path.lexists(latest) else seed)
+    def acquire(directory, day, record, state):
         ids = {lot.security_id for p in state["books"].values() for lot in ledger.books.lots(p.book)}
         ids.update(state["prices"])
         tracked = {x["ticker"]: x.get("cusip") for x in state["assets"].values() if x["sid"] in ids}

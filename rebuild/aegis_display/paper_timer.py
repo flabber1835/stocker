@@ -35,7 +35,7 @@ ConditionUser=stocker-testudo
 [Timer]
 Unit={NAME}.service
 OnCalendar=*-*-* 00..08,11..23:07,37:00 America/New_York
-OnCalendar=*-*-* 09:07,57:00 America/New_York
+OnCalendar=*-*-* 09:07,37,57:00 America/New_York
 OnCalendar=*-*-* 10:17,37:00 America/New_York
 AccuracySec=5s
 Persistent=false

@@ -8,7 +8,7 @@ from math import isfinite
 from . import aegis_actions, aegis_cash, aegis_issuer, aegis_links, aegis_notices, aegis_transforms
 from . import aegis_receivables, rc1_actions, rc1_event_parser, rc1_evidence, rc1_history, rc1_prices
 from . import ranking_window, testudo_collection, v3_actions, wealth_v3
-from .aegis_books import CrossSection, lots, require
+from .aegis_books import CrossSection, lots, require, split_event
 from .planning import PlanningRefused, adjacent_sessions, closing_calendar, session_input
 
 
@@ -23,7 +23,7 @@ def _dividend(asset, day, record, decision):
     return v3_actions.Dividend(security_id=asset["sid"], source=source, per_share=record["rate"]), str(payable)
 
 
-def _events(asset, day, terms, owned, required, decision):
+def _events(asset, day, terms, owned, required, decision, *, exact=None):
     events, releases = [], {}
     ratio = Decimal(1)
     reset = False
@@ -45,7 +45,7 @@ def _events(asset, day, terms, owned, required, decision):
             ratio = rc1_history.split_ratio(record)
             require(ratio and ratio != 1 and (ratio < 1) == (kind == "reverse_splits"))
             if owned:
-                events.append(v3_actions.Split(security_id=asset["sid"], ratio=ratio))
+                events.append(split_event(asset["sid"], ratio, exact))
         else:
             # Do not invent a conversion rate, payment, forced sale or a successor.
             require(not required)
@@ -112,8 +112,9 @@ def _new(key, item, prior=None):
         require(prior["ticker"] == row["ticker"] and prior["figi"] == row["figi"]
                 and all(row["figi"]) and not prior["issuer"].startswith("UNRESOLVED:"))
         row.update(sid=prior["sid"], issuer=prior["issuer"], cusip=prior.get("cusip"))
-        if "issuer_evidence" in prior:
-            row["issuer_evidence"] = prior["issuer_evidence"]
+        for field in ("issuer_evidence", "issuer_conflict", "issuer_successor"):
+            if field in prior:
+                row[field] = prior[field]
     return row
 
 
@@ -167,7 +168,7 @@ def _restart_unowned(snapshot, obs, key, item, required, completed):
 
 
 def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, completed=None, reference=None,
-         entitlements=None, legacy_schedule=False):
+         entitlements=None, legacy_schedule=False, legacy_model=False):
     prior = date.fromisoformat(snapshot["session"])
     day = observation.receipt.session
     adjacent_sessions(closing_calendar(day), day, prior)
@@ -195,7 +196,7 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
     if reference is None:
         assets = aegis_issuer.supplement(observation, eligible, assets)
     else:
-        assets = aegis_issuer.supplement(observation, eligible, assets, reference=reference)
+        assets = aegis_issuer.supplement(observation, eligible, assets, reference=reference, legacy_model=legacy_model)
     aegis_transforms.bind(assets, cusips)
     ledger, payments, earlier, current = aegis_receivables.update(snapshot, previous, observation.actions)
     comparison = snapshot
@@ -220,7 +221,7 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
     if native:
         events, consumed, new, dates = aegis_transforms.resolve(
             snapshot, observation, previous, assets, eligible, required, owned, actions, completed or {},
-            entitlements=entitlements)
+            entitlements=entitlements, legacy_model=legacy_model)
         require(events.keys().isdisjoint(deals) and ledger.keys().isdisjoint(new)
                 and payments.keys().isdisjoint(dates))
         ledger.update(new)
@@ -236,9 +237,12 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
             continue
         terms = () if symbol in consumed else actions.get(symbol, ())
         quote = observation.prices.equities[symbol]
+        exact = None
         if key in changes:
-            factor = changes[key][-1]
-            news = [v3_actions.Split(security_id=sid, ratio=factor)] if sid in owned and factor != 1 else []
+            _, _, kind, record, factor = changes[key]
+            if factor != 1 and not legacy_model:
+                exact = aegis_actions.split_terms(day, kind, record)
+            news = [split_event(sid, factor, exact)] if sid in owned and factor != 1 else []
             releases, ratio, reset = {}, float(factor), False
         elif native and sid in owned and terms and all(kind == "cash_dividends" for kind, _ in terms):
             require(quote.bars[0] is not None)
@@ -249,11 +253,15 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
             if native:
                 try:
                     for kind, record in terms:
-                        aegis_actions.split(day, kind, record)
+                        if legacy_model:
+                            aegis_actions.split(day, kind, record)
+                        elif kind in ("forward_splits", "reverse_splits"):
+                            exact = aegis_actions.split_terms(day, kind, record)
                 except (ValueError, ArithmeticError):
                     require(sid not in required)
                     terms = (("reset", {}),)
-            news, releases, ratio, reset = _events(old, day, terms, sid in owned, sid in required, item.decision)
+            news, releases, ratio, reset = _events(old, day, terms, sid in owned, sid in required, item.decision,
+                                                   exact=exact)
         value, opening = _update(old, quote, day, ratio, reset, sid in required)
         updated[key] = value
         if opening:

@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from math import isfinite
 
-from . import aegis_max as am, aegis_notices, rc1_breadth, ranking, ranking_window
+from . import aegis_issuer, aegis_max as am, aegis_notices, rc1_breadth, ranking, ranking_window
 from . import testudo, v3_actions, v3_warmup, wealth_v3 as wc
 from .planning import adjacent_sessions, closing_calendar
 
@@ -19,13 +19,14 @@ def require(ok):
         raise ValueError("Inconsistent Aegis Max portfolio evidence")
 
 
-def ranked(assets, session):
+def ranked(assets, session, identities=None):
     """Use the original rank math after dated eligibility and the raw price gate."""
     out = {}
+    blocked = aegis_issuer.quarantined(assets, identities)
     for x in assets.values():
         closes, dollars, price = x["closes"], x["dollars"], x["raw"]
         require(len(closes) == 254 and len(dollars) == 20)
-        if (not price or price < 1 or dollars[-1] < 5e6 or sum(dollars) < 4e8
+        if (x["issuer"] in blocked or not price or price < 1 or dollars[-1] < 5e6 or sum(dollars) < 4e8
                 or None in closes[-127:]):
             continue
         signals = ranking_window._signals_from_prices(closes[-127:], dollars)
@@ -80,6 +81,42 @@ def _key(claim):
     return "deal:" + claim.security_id if claim.kind == "deal" else claim.source
 
 
+class ExactSplit(v3_actions.Split):
+    """A rounded price factor must not determine a whole-share entitlement."""
+    units: Fraction
+
+
+def split_event(sid, ratio, exact):
+    if exact is None or Fraction(ratio) == exact:
+        return v3_actions.Split(security_id=sid, ratio=ratio)
+    return ExactSplit(security_id=sid, ratio=ratio, units=exact)
+
+
+def _apply_splits(holdings, events):
+    # Only Max events with a repeating ratio need separate unit conversion.
+    ratios = {}
+    for event in events:
+        if isinstance(event, ExactSplit):
+            sid = event.security_id
+            require(sum(e.security_id == sid for e in events) == 1)
+            ratios[sid] = event.units
+    if not ratios:
+        return holdings, events
+
+    def adjusted(lot):
+        if lot.security_id not in ratios:
+            return lot
+        quantity = Fraction(lot.shares) * ratios[lot.security_id]
+        with localcontext() as ctx:
+            ctx.prec = 64
+            shares = Decimal(quantity.numerator) / quantity.denominator
+        # The book stores decimals. Never silently invent a rounding or cash-in-lieu policy.
+        require(shares > 0 and Fraction(shares) == quantity)
+        return lot.model_copy(update={"shares": shares})
+
+    return tuple(map(adjusted, holdings)), tuple(e for e in events if not isinstance(e, ExactSplit))
+
+
 def delayed_settlement(book, market, payments, *, receivables=None):
     # Accrued dividends remain in NAV, including during sizing, until payable.
     day = str(market.session)
@@ -96,7 +133,8 @@ def delayed_settlement(book, market, payments, *, receivables=None):
     else:
         keep = tuple(c for c in book.claims if c.kind == "dividend" and payments[c.source] > day)
     released = tuple(c for c in book.claims if c not in keep)
-    settled = v3_actions.settle(book.holdings, released, market.events, market.quotes)
+    holdings, events = _apply_splits(book.holdings, market.events)
+    settled = v3_actions.settle(holdings, released, events, market.quotes)
     claims = (*keep, *settled.claims)
     if receivables is None:
         return replace(settled, claims=claims)
@@ -217,7 +255,7 @@ def advance(snapshot, controller, cross, context):
     expected = controller.expected(day)
     current = snapshot["books"]
     prior = current[MAIN].book
-    ranked_today = ranked(cross.assets, day)
+    ranked_today = ranked(cross.assets, day, cross.identities)
     assets = {a["sid"]: a for a in cross.assets.values()}
     require(len(assets) == len(cross.assets))
     prices = {k: v["closes"][-1] for k, v in assets.items() if v["closes"][-1]}

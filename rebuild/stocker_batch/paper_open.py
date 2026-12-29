@@ -1,7 +1,6 @@
 """Approve and execute one full exit from a committed plan on PAPER."""
 
 from contextlib import nullcontext
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, DecimalException, localcontext
 import re
@@ -17,21 +16,10 @@ from .paper_orders import GuardedClient, intent_block, past_deadline, run_paper_
 from .paper_sell import PaperExit, execute_exit, exit_order_id, planned_order_key
 from .planning import ALPACA_CLOSE_SOURCE, CloseInput, closing_calendar, decimal_text
 from .postgres import TABLE as PLANS, alpaca_capture_id, captured_plan_matches
+from .qualification_plan import QualificationPlan
 from .v3_allocation import BILL
 
 PAPER_PLAN_VERSION = "held-close-v2"
-
-
-@dataclass(frozen=True)
-class QualificationPlan:
-    saved: dict
-    plan: OpeningPlan
-    bind_account: bool
-    admission_candidate: str | None
-
-    @property
-    def rc1(self):
-        return self.saved.get("status") in ("preview", "rc1_supervised")
 
 
 def load_plan(connection, client: PaperClient, session: date, plan_id: str, *,

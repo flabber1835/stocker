@@ -84,11 +84,12 @@ def inspect_claim(db, client, selected, key):
     if raw is None:
         return dict(status="unknown", reason="PAPER_ORDER_NOT_FOUND")
     order = (SellOrder if sell else BuyOrder).model_validate(raw)
-    _require(order.matches(pending, side))
+    _require(order.matches(pending, side, max_wire=raw))
     if sell:
         _require(order.qty == amount and sale_fill_matches(amount, order.filled_qty, order.status))
     else:
-        _require(order.notional == amount)
+        _require(order.notional == amount
+                 and (order.status != "partially_filled" or order.partial_below_principal()))
     from . import aegis_evidence
 
     if "max_completion" in pending:

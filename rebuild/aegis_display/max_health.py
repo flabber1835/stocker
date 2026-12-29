@@ -228,7 +228,7 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
                 # right. Never infer a missed payment from a holiday rollover.
                 due = report.get("earliest_payment")
                 pending = report.get("pending_payments")
-                overdue = (type(pending) is int and 0 < pending <= 100 and isinstance(due, str)
+                overdue = (type(pending) is int and 0 < pending and isinstance(due, str)
                            and re.fullmatch(r"\d{4}-\d\d-\d\d", due) is not None and due < target)
             count = report.get("filled")
             if (job in ("open", "recover") and report.get("opening") == target == str(now.date())
@@ -271,7 +271,7 @@ def _main(accepted):
         require(sha256(raw[64:]).hexdigest().encode() == raw[:64])
         cache = json.loads(raw[64:])
         cursor = cache["cursor"]
-        require(cache["schema"] == "aegis-max-display/2" and cursor["session"] == accepted["session"]
+        require(cache["schema"] == "aegis-max-display/3" and cursor["session"] == accepted["session"]
                 and cursor["lineage"] == accepted["lineage"] and len(cursor["positions"]) <= 20
                 and cursor["assets"].keys() == cursor["positions"].keys())
         return {ticker for ticker, _ in cursor["assets"].values()}

@@ -78,6 +78,15 @@ class PaperReadBlocked(Exception):
     pass
 
 
+def check_equity(row, account_id):
+    """Bind optional broker fields before the wire model can discard them."""
+    if isinstance(row, dict):
+        if "account_id" in row and parse_nonzero_uuid(row["account_id"]) != account_id:
+            raise PaperReadBlocked("PAPER_ACCOUNT_MISMATCH")
+        if row.get("asset_class", "us_equity") != "us_equity":
+            raise PaperReadBlocked("PAPER_ASSET_ID_MISMATCH")
+
+
 class RefuseRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -131,12 +140,19 @@ class PaperClient:
         return account
 
     def positions(self) -> list[PaperPosition]:
-        return POSITIONS.validate_python(self.request("/v2/positions"))
+        rows = self.request("/v2/positions")
+        if isinstance(rows, list):
+            for row in rows:
+                check_equity(row, self.account_id)
+        return POSITIONS.validate_python(rows)
 
     def open_orders(self) -> list[PaperOrder]:
         open_orders = self.request(f"/v2/orders?status=open&limit={OPEN_ORDER_LIMIT}")
         if isinstance(open_orders, list) and len(open_orders) >= OPEN_ORDER_LIMIT:
             raise PaperReadBlocked("PAPER_OPEN_ORDERS_INCOMPLETE")
+        if isinstance(open_orders, list):
+            for row in open_orders:
+                check_equity(row, self.account_id)
         return ORDERS.validate_python(open_orders)
 
 

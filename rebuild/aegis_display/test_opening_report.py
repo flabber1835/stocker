@@ -16,6 +16,12 @@ report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
 
 
+checks = Path(__file__).resolve().parents[1] / "stocker_batch/aegis_inspection.py"
+spec = importlib.util.spec_from_file_location("aegis_inspection", checks)
+inspection = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(inspection)
+
+
 def require(ok):
     if not ok:
         raise ValueError("held")
@@ -61,7 +67,7 @@ class OpeningReport(unittest.TestCase):
             decimal_text=lambda value: format(value, "f"))
 
     def preview(self):
-        with patch.dict(sys.modules, stocker_batch=NS(aegis_paper=self.paper)):
+        with patch.dict(sys.modules, stocker_batch=NS(aegis_paper=self.paper, aegis_inspection=inspection)):
             return report.preview(self.db, self.client, self.mandate, lambda _: self.mandate, self.close, "source")
 
     def test_formation_uses_posted_principal_omits_unfunded_and_hides_private_terms(self):

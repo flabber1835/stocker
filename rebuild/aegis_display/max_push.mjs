@@ -71,15 +71,19 @@ export async function readHealth(path) {
 }
 
 export function monitor(push, readView, readStatus = () => readHealth(push.health)) {
-  let reading, sending = false
+  let reading, sending = false, latest, missedHold = false
   let status = { issues: ["monitor"], updated: null }
   async function observe() {
+    latest = null
     try {
       const [view, health] = await Promise.all([readView, readStatus].map(async read => {
         try { return await read() } catch { return null }
       }))
       const now = Date.now()
-      const result = push.queue.observe({ view, health, now }, reduce)
+      if (health?.issues?.includes?.("hold")) missedHold = true
+      const result = push.queue.observe({ view, health, now, missedHold }, reduce)
+      latest = result.state
+      missedHold = false
       status = { issues: result.state.issues, updated: new Date(now).toISOString().slice(0, 19) + "Z" }
     } catch {
       status = { issues: ["monitor"], updated: null }
@@ -94,12 +98,20 @@ export function monitor(push, readView, readStatus = () => readHealth(push.healt
     if (sending) return
     sending = true
     try {
-      await push.queue.deliver(push.send)
+      await push.queue.deliver(push.send, () => Boolean(latest?.planUntil))
     } catch {
       status = { issues: ["monitor"], updated: null }
     } finally { sending = false }
   }
-  return { tick, baseline, status: () => status }
+  async function applyStatus(view) {
+    if (view.paper?.plan.status !== "ready") return
+    await baseline()
+    if (!latest?.planUntil || latest.planUntil !== view.nextOpen || latest.paperAt !== Date.parse(view.paper.observed)
+        || latest.viewAt !== Date.parse(view.observed)) {
+      view.paper.plan = { status: "blocked", opening: view.nextOpen, orders: [] }
+    }
+  }
+  return { tick, baseline, applyStatus, status: () => status }
 }
 
 const actions = new Set(["/alerts/subscribe", "/alerts/unsubscribe", "/alerts/status", "/alerts/test"])

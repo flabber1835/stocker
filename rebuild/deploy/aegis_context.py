@@ -132,7 +132,7 @@ def acquire(state_dir: Path, day: date, observation: testudo_evidence.Record, *,
                     observation=observation.digest, receipt=observation.receipt_sha256, sources=bodies)
     if tracked is not None:
         additional = extra.acquire(state_dir, observation, scope[0], scope[2], _clock(), fetch, tracked)
-        envelope.update(schema="aegis-context/4", equity=additional, captured_at=_clock().isoformat())
+        envelope.update(schema="aegis-context/5", equity=additional, captured_at=_clock().isoformat())
     payload = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
     decoded = decode(payload, day, observation)
     if screen is not None:
@@ -225,7 +225,7 @@ def decode(payload: bytes, day: date, observation: testudo_evidence.Record) -> t
     try:
         _require(0 < len(payload) <= 64 * _LIMIT)
         envelope = json.loads(payload, object_pairs_hook=unique_keys)
-        extended = envelope["schema"] in ("aegis-context/2", "aegis-context/3", "aegis-context/4")
+        extended = envelope["schema"] in ("aegis-context/2", "aegis-context/3", "aegis-context/4", "aegis-context/5")
         keys = {"schema", "session", "captured_at", "observation", "receipt", "sources"}
         if extended:
             keys.add("equity")
@@ -253,7 +253,8 @@ def decode(payload: bytes, day: date, observation: testudo_evidence.Record) -> t
         if extended:
             return market, rates, extra.verify(envelope["equity"], observation, prior, close, stamp,
                                                components=envelope["schema"] != "aegis-context/2",
-                                               legacy=envelope["schema"] != "aegis-context/4")
+                                               legacy=envelope["schema"] in ("aegis-context/2", "aegis-context/3"),
+                                               legacy_model=envelope["schema"] != "aegis-context/5")
         return market, rates
     except (ArithmeticError, AttributeError, KeyError, RecursionError, TypeError, ValueError):
         raise ValueError("Aegis Max market supplement failed verification") from None

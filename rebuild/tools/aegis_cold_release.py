@@ -68,7 +68,7 @@ def _daily(files):
                 module = "rebuild/" + name.replace(".", "/") + ".py"
                 if module in files:
                     todo.append(module)
-    for evidence in (HISTORY, INSTRUMENTS):
+    for evidence in sorted(EVIDENCE):
         if evidence in files:
             members[evidence] = files[evidence]
     return members

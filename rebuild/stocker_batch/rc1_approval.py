@@ -363,10 +363,11 @@ def recheck(approval, account_id, day, row):
     error = PaperReadBlocked("RC1_APPROVAL_MISMATCH")
     key, proposal, saved = row
     try:
-        preview = rc1_preview._compile(proposal, bind_account=False).saved
-        selected = rc1_preview.supervised(preview, date.fromisoformat(saved["reviewed_close"]))
-        if (key != selected.saved["request_id"] or saved != selected.saved
-                or rc1_preview.approved_legs(approval, account_id, day, selected) is None):
+        preview = rc1_preview._compile(proposal, bind_account=False)
+        selected = rc1_preview._supervised(preview.saved, date.fromisoformat(saved["reviewed_close"]), original=preview)
+        if (key != selected.saved["request_id"] or saved != selected.saved or not approval
+                or not coord.approval_matches(approval, saved, account_id, day)
+                or proposal["account"]["account"] != str(account_id) or selected.plan.target_session != day):
             raise error
     except (ValueError, KeyError, TypeError, AttributeError):
         raise error from None

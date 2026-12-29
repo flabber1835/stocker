@@ -30,7 +30,7 @@ def row(day, roster, first=0):
 
 
 def boundary():
-    return dict(days=[{}] * 16, helpers=helpers(), activity=[], positions={}, activityGap=None,
+    return dict(days=[{}] * 16, helpers=helpers(), positions={},
                 gates=[False] * 20, risk=dict(peer=False, rates=False, warned=False), target=.55, exposure=.55)
 
 
@@ -124,20 +124,16 @@ class ProjectionTest(unittest.TestCase):
                 self.assertEqual(cursor, prior)
                 self.assertEqual(warm["slots"], cold["slots"])
                 self.assertEqual(prior["positions"]["1"], "3" if i else "5")
-                self.assertEqual(warm["activity"], [])
-                self.assertEqual(warm["activityGap"], day)
-                if not i:
-                    incoming, _ = p.projection(root, boundary(), None)
-                    self.assertEqual([r["symbol"] for r in incoming["activity"]], ["XYZ"])
-                    self.assertEqual(incoming["activityGap"], day)
+                for result in (warm, cold, prior):
+                    self.assertNotIn("activity", result)
+                    self.assertNotIn("activityGap", result)
                 bad = dict(prior, positions={"1": "7"})
                 with self.assertRaises(ValueError):
                     p.projection(root, deepcopy(baseline), bad)
 
-    def test_changes(self):
-        changes = p.changes(p.FIRST, {"a": "1", "b": "0.000000001", "c": "2"},
-                            {"a": "1.02", "c": "4"}, {"a": "AAA", "b": "BBB", "c": "CCC"}, {"c"})
-        self.assertEqual([(r["side"], r["shares"]) for r in changes], [("BUY", "0.02"), ("SELL", "0.000000001")])
+    def test_exact_warning_does_not_depend_on_binary_rounding(self):
+        self.assertEqual(p.score([p.gap_ratio(49000., 50000.)]), -2000)
+        self.assertEqual(p.score([p.gap_ratio(48999.99, 50000.)]), -2001)
 
     def test_warning_components_and_peer_window(self):
         prior_gate = [True] + [False] * 19
@@ -150,7 +146,7 @@ class ProjectionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.risk(*args)
 
-    def test_cold_catch_up_reports_missing_exit(self):
+    def test_cold_catch_up_preserves_positions_and_omits_model_orders(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             work = root / "max-state"
@@ -185,18 +181,10 @@ class ProjectionTest(unittest.TestCase):
             cold, cursor = p.projection(root, boundary(), None)
             for name in ("days", "slots", "risk", "session", "target"):
                 self.assertEqual(warm[name], cold[name])
-            self.assertEqual([r["side"] for r in warm["activity"]], ["SELL", "BUY"])
-            self.assertIsNone(warm["activityGap"])
-            self.assertEqual([r["side"] for r in cold["activity"]], ["BUY"])
-            self.assertEqual(cold["activityGap"], day)
-            self.assertEqual(p.projection(root, boundary(), cursor)[0]["activityGap"], day)
-
-    def test_unknown_symbols_and_ambiguous_scales(self):
-        for symbols, omit in [({}, ()), ({"1": "ABC"}, {"1"})]:
-            args = (p.FIRST, {"1": "2"}, {"1": "4"}, symbols, omit, [], None)
-            self.assertEqual(p.update_activity(*args), ([], p.FIRST))
-        rows = [dict(day="2026-12-29")] * 60
-        self.assertIsNone(p.update_activity("2026-12-30", {}, {}, {}, (), rows, p.FIRST)[1])
+            for result in (warm, cold, cursor):
+                self.assertNotIn("activity", result)
+                self.assertNotIn("activityGap", result)
+            self.assertEqual(p.projection(root, boundary(), cursor)[1], cursor)
 
     def test_switch_fence_before_or_during_projection_preserves_last_publication(self):
         with tempfile.TemporaryDirectory() as folder:

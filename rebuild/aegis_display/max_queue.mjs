@@ -76,8 +76,12 @@ export function openQueue(path) {
   function has(endpoint) {
     return !!sql("SELECT 1 FROM devices WHERE endpoint=?").get(endpoint)
   }
+  function cursor() {
+    return JSON.parse(sql("SELECT data FROM cursor WHERE id=1").get().data)
+  }
   function opening() {
-    return JSON.parse(sql("SELECT data FROM cursor WHERE id=1").get().data)?.planUntil
+    const state = cursor()
+    return state?.pausedPlan ?? state?.planUntil
   }
   function discardPlan() {
     sql("DELETE FROM pending WHERE kind='plan'").run()
@@ -131,7 +135,7 @@ export function openQueue(path) {
     return write(() => {
       const previous = sql("SELECT data,active FROM cursor WHERE id=1").get()
       const prior = JSON.parse(previous.data)
-      const oldOpening = prior?.planUntil
+      const oldOpening = prior?.pausedPlan ?? prior?.planUntil
       const result = reduce(prior, snapshot)
       const { state, active, events } = result
       const data = JSON.stringify(state)
@@ -141,7 +145,8 @@ export function openQueue(path) {
         throw Error("Invalid notification state")
       const saved = JSON.stringify(active)
       const ready = beforeOpen(state.planUntil, Date.now())
-      if (!ready || state.planUntil !== oldOpening) discardPlan()
+      const retained = state.pausedPlan ?? state.planUntil
+      if (!beforeOpen(retained, Date.now()) || retained !== oldOpening) discardPlan()
       if (previous.data === data && previous.active === saved) return result
       sql("UPDATE cursor SET data=?,active=? WHERE id=1").run(data, saved)
       // The initial reading establishes a baseline. Late subscribers only see active conditions.
@@ -164,6 +169,7 @@ export function openQueue(path) {
   function claim({ id, device, kind, tries }) {
     return write(() => {
       const now = Date.now()
+      if (kind === "plan" && cursor()?.pausedPlan) return false
       const planUntil = kind === "plan" ? opening() : undefined
       if (!beforeOpen(planUntil, now)) {
         discardPlan()
@@ -189,7 +195,7 @@ export function openQueue(path) {
     })
   }
 
-  async function deliver(send) {
+  async function deliver(send, allowPlan = () => true) {
     const result = { sent: 0, failed: 0, expired: 0 }
     const due = write(() => {
       const now = Date.now()
@@ -201,7 +207,7 @@ export function openQueue(path) {
     })
     for (const item of due) {
       const { device, kind, subscription } = item
-      if (!kinds.includes(kind)) continue
+      if (!kinds.includes(kind) || (kind === "plan" && !allowPlan())) continue
       const claimed = claim(item)
       if (!claimed) continue
       let status

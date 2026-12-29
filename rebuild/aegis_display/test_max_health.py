@@ -110,6 +110,8 @@ class Workers(unittest.TestCase):
         f = setup("2026-12-29T09:41")
         f["events"][-1][2].update(pending_payments=1, earliest_payment="2026-12-28")
         check(f, "corporate")
+        f["events"][-1][2].update(pending_payments=101)
+        check(f, "corporate")
         f = setup("2026-12-29T09:55")
         f["events"][-2][2].update(pending_payments=1, earliest_payment="2026-12-28")
         check(f)
@@ -213,7 +215,7 @@ class Workers(unittest.TestCase):
     def test_supplemental_cache_integrity(self):
         target = dict(session="2026-12-28", lineage="a"*64)
         cursor = dict(**target, positions={"s": "1"}, assets={"s": ["XYZ", 1]})
-        raw = json.dumps(dict(schema="aegis-max-display/2", cursor=cursor)).encode()
+        raw = json.dumps(dict(schema="aegis-max-display/3", cursor=cursor)).encode()
         valid = m.sha256(raw).hexdigest().encode() + raw
         with patch.object(m, "_private", return_value=valid):
             self.assertEqual(m._main(target), {"XYZ"})

@@ -62,7 +62,11 @@ def write(path, data, *, cache=False):
 
 
 def unpack(data):
-    state = json.loads(gzip.decompress(data), object_pairs_hook=unique_keys)
+    return _decode(gzip.decompress(data))
+
+
+def _decode(raw):
+    state = json.loads(raw, object_pairs_hook=unique_keys)
     state["books"] = {key: testudo.Portfolio.model_validate_json(encode(portfolio))
                       for key, portfolio in state["books"].items()}
     return state
@@ -111,7 +115,7 @@ def _positions(state):
 
 
 def _ballot(controller, reading):
-    votes = {str(h.start): sum(h.gaps) < -.02 for h in controller.helpers if h.prior > aegis_max.MATURITY}
+    votes = {str(h.start): h.affected for h in controller.helpers if h.prior > aegis_max.MATURITY}
     require(len(votes) == reading.voters and sum(votes.values()) == reading.affected)
     return votes
 
@@ -148,17 +152,20 @@ def restore(root, seed, anchor, controller, reading, receipts, observations, rep
         state = unpack(seed)
     else:
         data = read(cache) if os.path.lexists(cache) else b""
-        if data[:64] != pin.encode():
+        promote = data[:64] != pin.encode()
+        if promote:
             # A crash between publication of the entry and promotion of the new cache.
             require(repair is True)
             data = read(root / "pending.gz")
-            require(data[:64] == pin.encode() and digest(gzip.decompress(data[64:])) == expected)
-            write(cache, data, cache=True)
-        require(digest(gzip.decompress(data[64:])) == expected)
-        state = unpack(data[64:])
+            require(data[:64] == pin.encode())
+        raw = gzip.decompress(data[64:])
+        require(digest(raw) == expected)
+        state = _decode(raw)
         require(row["positions"] == _positions(state))
     books.validate(state, controller)
     require(state["context"]["session"] == state["session"] and state["spy"][-1] == controller.index[-1])
+    if expected is not None and promote:
+        write(cache, data, cache=True)
     return Verified(state, reading, pin)
 
 

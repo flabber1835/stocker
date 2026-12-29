@@ -28,6 +28,7 @@ class GrossReceipt(Contract):
 class Link(v3_statement.Link):
     claim: Claim
     max_asset: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_provider: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     max_gross: GrossReceipt | None = Field(default=None, exclude_if=lambda value: value is None)
     posted: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     reference: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -42,6 +43,9 @@ class Review(Contract):
     @model_validator(mode="after")
     def distinct_postings(self):
         rows = self.links + self.fees
+        if any(v.max_provider and (not v.max_provider.int or not v.max_asset or v.claim.kind != "dividend")
+               for v in self.links):
+            raise ValueError("Invalid provider identity")
         if any(link.max_gross and (not link.max_asset or not link.max_asset.int
                                    or link.code not in ("DIVFT", "DIVNRA") or link.claim.kind != "dividend"
                                    or link.max_gross.identifier == link.identifier) for link in self.links):
@@ -58,6 +62,7 @@ class Review(Contract):
         for entry in rows:
             entry.pop("posted", None)
             entry.pop("max_asset", None)
+            entry.pop("max_provider", None)
             entry.pop("max_gross", None)
             entry["claim"]["account"] = account
         return tuple(v3_statement.Link.model_validate(entry) for entry in rows)
@@ -91,7 +96,8 @@ def _groups(account):
             _require(_anchor(account) <= day < account.session and closing_calendar(day).is_session(day)
                      and (link.claim.kind == "dividend" or source.max_asset is not None))
         gross_day = source.max_gross.posted if source.max_gross else day
-        _require(not source.max_gross or link.claim.payable <= gross_day < day)
+        _require(not source.max_gross or link.claim.payable <= gross_day <= day
+                 and (gross_day < day or day == _anchor(account)))
         _require(claims.setdefault(link.claim.action, gross_day) == gross_day)
         component = link.claim.action, link.code in ("DIVFT", "DIVNRA")
         _require(component not in components)
@@ -122,11 +128,15 @@ def _check(account, groups, day, activities):
         before = before.model_copy(update=dict(outstanding=gross, seen=frozenset(v.identifier for v in gross),
                                                 claims=tuple(v.claim for v in gross)))
     assets = {link.identifier: account.assets.get(link.claim.symbol) for link in links}
-    refs = {item.identifier: item.fingerprint for item in observed.activity}
+    refs = {item.identifier: item for item in observed.activity}
     for source in account.cash_review.links:
         if source.max_asset is not None and source.identifier in assets:
+            item = refs.get(source.identifier)
             _require(assets[source.identifier] in (None, source.max_asset)
-                     and source.reference == refs.get(source.identifier))
+                     and item and source.reference == item.fingerprint)
+            if source.max_provider or source.max_gross:
+                _require(json.loads(item.content).get("corporate_action_id")
+                         == str(source.max_provider or source.claim.action))
             assets[source.identifier] = source.max_asset
     for item in observed.activity:
         asset = json.loads(item.content).get("asset_id")
@@ -138,6 +148,18 @@ def _check(account, groups, day, activities):
 
 def history_rows(account, client, day):
     """Return the original history only after proving every adjustment for this date."""
+    if account.cash_review and day == _anchor(account):
+        # The normal interval replays the anchor and everything after it. A delayed
+        # withholding may cite an older dividend. Verify only its referenced pages.
+        dates = {}
+        for link in account.cash_review.links:
+            gross = link.max_gross
+            if gross and gross.posted < day:
+                dates.setdefault(gross.posted, {})[gross.identifier] = gross.reference
+        for posted, expected in sorted(dates.items()):
+            raw, received = v3_broker.activity_history(client, posted)
+            _require(client.account_id == account.account and v3_broker.capture(posted, raw) == received
+                     and {v.identifier: v.fingerprint for v in received if v.identifier in expected} == expected)
     rows, activities = v3_broker.activity_history(client, day)
     if account.cash_review and account.cash_review.fees:
         fees = account.cash_review.fees
@@ -228,7 +250,8 @@ def confirm(account, activities, *, client=None):
 
 def recheck(db, account, client):
     """Verification and manual resolution also require the original verified history."""
-    if not account.cash_review or not (account.cash_review.fees or any(link.posted for link in account.cash_review.links)):
+    if not account.cash_review or not (account.cash_review.fees or any(
+            link.posted or link.max_gross for link in account.cash_review.links)):
         return
     from . import rc1_account_basis, rc1_approval
 
@@ -251,7 +274,9 @@ def history(db, account, day, *, fee_ids=None, max_rows=None):
         SELECT a.target_session, a.approval_id FROM {paper_coordination.APPROVALS} a
         JOIN {postgres.TABLE} p ON p.request_id=a.plan_request_id
         WHERE a.account_id=%s AND a.target_session < %s
-          AND (p.frozen_input->'account' ? 'cash_review' OR p.result->'proposal'->'account' ? 'cash_review')
+          AND (p.frozen_input->'account' ? 'cash_review' OR p.result->'proposal'->'account' ? 'cash_review'
+            OR p.frozen_input->'account'->'max_delivery' ? 'dividend_id'
+            OR p.result->'proposal'->'account'->'max_delivery' ? 'dividend_id')
           AND (a.rc1_verified_at IS NOT NULL OR a.rc1_review IS NOT NULL OR a.rc1_cash_digest IS NOT NULL
             OR EXISTS (SELECT FROM {execution.INTENTS} WHERE plan_request_id=a.plan_request_id)
             OR EXISTS (SELECT FROM {execution.PREFLIGHT} WHERE plan_request_id=a.plan_request_id)
@@ -259,7 +284,19 @@ def history(db, account, day, *, fee_ids=None, max_rows=None):
         ORDER BY a.target_session
     """, (account, day)):
         selected = rc1_approval.load(db, account, session, key)
-        review = Review.model_validate(selected.saved["proposal"]["account"]["cash_review"])
+        raw = selected.saved["proposal"]["account"]
+        if (raw.get("max_delivery") or {}).get("dividend_id"):
+            from . import aegis_delivery
+
+            delivery = aegis_delivery.Delivery.model_validate(raw["max_delivery"])
+            _require(selected.saved["proposal"].get("aegis_series") and session == delivery.notice.session)
+            link = aegis_delivery.dividend_link(delivery)
+            if max_rows is not None:
+                max_rows.append((session, link))
+            yield from Review(previous_cash=str(delivery.before_cash), links=(link,)).bound(account)
+        if "cash_review" not in raw:
+            continue
+        review = Review.model_validate(raw["cash_review"])
         if max_rows is not None and selected.saved["proposal"].get("aegis_series"):
             max_rows.extend((v.posted or session, v) for v in review.links if v.max_asset)
         if fee_ids is not None:
@@ -303,11 +340,13 @@ def basis(db, account):
     if fees:
         _require(all(f.identifier not in used_ids for f in fees))
         fills = list(db.execute(f"""
-            SELECT kind, result->>'broker_order_id' FROM {execution.INTENTS} WHERE plan_request_id=%s
+            SELECT kind, result->>'broker_order_id', security_id FROM {execution.INTENTS} WHERE plan_request_id=%s
             AND result->>'status'='reconciled' AND (result->>'filled_shares')::numeric > 0
         """, (prior.saved["request_id"],)))
         _require(all(any((f.order is None or order == str(f.order)) and (f.code == "CAT" or kind == "paper_exit")
-                         for kind, order in fills) for f in fees))
+                         and (f.max_symbol is None or symbol == f.max_symbol)
+                         and (f.max_asset is None or assets.get(symbol) == str(f.max_asset))
+                         for kind, order, symbol in fills) for f in fees))
     used_claims = {link.claim.action for link in history}
     _require(all(link.identifier not in used_ids and (link.max_gross or link.claim.action not in used_claims)
                  for link in account.cash_review.links))

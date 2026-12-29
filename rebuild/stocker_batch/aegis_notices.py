@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from . import ranking_window, rc1_actions, testudo_collection
+from . import aegis_issuer, ranking_window, rc1_actions, testudo_collection
 from .planning import PlanningRefused
 
 
@@ -14,7 +14,8 @@ def dormant(snapshot, active):
     saved = {key: row for key, row in old.items() if key not in active}
     for key, row in snapshot["assets"].items():
         if key not in active and not row["issuer"].startswith("UNRESOLVED:"):
-            saved[key] = {k: row[k] for k in ("ticker", "sid", "issuer", "cusip", "figi", "issuer_evidence")
+            saved[key] = {k: row[k] for k in ("ticker", "sid", "issuer", "cusip", "figi", "issuer_evidence",
+                                                        "issuer_conflict", "issuer_successor")
                           if k in row}
     return saved
 
@@ -88,8 +89,11 @@ def warnings(state, unsupported):
                  for lot in (*p.book.holdings, *p.book.entries)}
     required = positions | state["prices"].keys()
     alerts = defaultdict(set)
+    blocked = aegis_issuer.quarantined(state["assets"], state.get("identities"))
     for key, row in state["assets"].items():
         symbol, sid = row["ticker"], row["sid"]
+        if row["issuer"] in blocked:
+            alerts["AEGIS_ISSUER_CONFLICT"].add(symbol)
         if row["issuer"].startswith("UNRESOLVED:"):
             alerts["AEGIS_ISSUER_UNRESOLVED"].add(symbol)
             # Match the shared Testudo twenty-session review lead time.

@@ -14,7 +14,7 @@ from uuid import UUID
 from deploy import aegis_context, aegis_max, release_digest, testudo_host
 from stocker_batch import aegis_books as books, aegis_journal as ledger
 from stocker_batch import aegis_delivery, aegis_paper, testudo_source, wealth_v3
-from stocker_batch import aegis_payments
+from stocker_batch import aegis_issuer, aegis_payments
 from stocker_batch.aegis_books import require
 from stocker_batch.planning import closing_calendar
 from stocker_batch.v3_allocation import BILL
@@ -83,8 +83,10 @@ def _assemble(tip, record, bill, parent):
     dividends = aegis_payments.dividends(record.actions, reading.next_open, marks, assets)
     supplements = tuple(r for r in record.actions.groups.get("cash_dividends", ())
                         if r.get("special") and r.get("ex_date") and r["ex_date"] <= str(day))
+    blocked = aegis_issuer.quarantined(state["assets"], state.get("identities"))
+    quarantined = tuple(sorted(row.ticker for row in securities.values() if row.issuer_id in blocked))
     return aegis_paper.Close(reading, portfolio, market, marks, instruments, nav,
-                             tip.lineage, parent, record.receipt_sha256, notices, dividends, supplements)
+                             tip.lineage, parent, record.receipt_sha256, notices, dividends, supplements, quarantined)
 
 
 def _replay(daily, db, opening, bill, installed, *, continuation=False):

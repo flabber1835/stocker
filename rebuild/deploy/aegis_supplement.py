@@ -144,7 +144,7 @@ def _adjusted(data, dividends, obs, prior, day, close):
     return result
 
 
-def verify(data, obs, prior, close, stamp, *, components=False, legacy=False):
+def verify(data, obs, prior, close, stamp, *, components=False, legacy=False, legacy_model=False):
     day = obs.receipt.session
     require(set(data) == {"exchange", "reference", "listings", "prices"})
     reference = data["reference"]
@@ -179,6 +179,7 @@ def verify(data, obs, prior, close, stamp, *, components=False, legacy=False):
     return dict(adjustments=_adjusted(data["prices"], dividends, obs, prior, day, close),
                 cusips=bindings, completed=completed, reference=reference,
                 **({"entitlements": details} if components else {}),
+                **({"legacy_model": True} if legacy_model else {}),
                 **({"legacy_schedule": True} if components and legacy else {}))
 
 

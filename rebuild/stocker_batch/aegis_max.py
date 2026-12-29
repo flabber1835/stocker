@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import date
+from fractions import Fraction
 from math import isfinite, sqrt
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -105,14 +106,20 @@ class Helper:
     start: date
     prior: int = 0
     nav: float = SEED
-    gaps: tuple[float, ...] = ()
+    gaps: tuple[Fraction, ...] = ()
+
+    @property
+    def affected(self):
+        return sum(self.gaps) < Fraction(-1, 50)
 
     def mark(self, marks: Marks):
         if self.prior == 0 and (marks.op != SEED or marks.nav != SEED):
             raise ValueError("Helper must launch from the research cash seed")
-        gaps = (*self.gaps[-4:], marks.op / self.nav - 1.)
-        if not all(map(isfinite, gaps)):
+        if not isfinite(marks.op / self.nav):
             raise ValueError("Invalid gap")
+        # Compare the published decimal marks. 49000 / 50000 - 1 in binary
+        # floats would turn exactly -2% into a warning.
+        gaps = (*self.gaps[-4:], Fraction(str(marks.op)) / Fraction(str(self.nav)) - 1)
         return Helper(self.start, self.prior + 1, marks.nav, gaps)
 
 
@@ -167,9 +174,9 @@ class Controller:
             raise ValueError("Missing or unexpected helper marks")
         marked = tuple(h.mark(close.helpers[h.start]) for h in requested)
         voting = [h for h in marked if h.prior > MATURITY]
-        count = sum(sum(h.gaps) < -.02 for h in voting)
+        count = sum(h.affected for h in voting)
         index = (*self.index, close.spy_index)
-        gated = quorum(count, len(voting)) and 1. - close.spy_index / max(index) < .10
+        gated = quorum(count, len(voting)) and 10 * Fraction(str(close.spy_index)) > 9 * Fraction(str(max(index)))
         remaining = 20 if gated else max(0, self.remaining - 1)
         warned = bool(remaining or close.rates)
 

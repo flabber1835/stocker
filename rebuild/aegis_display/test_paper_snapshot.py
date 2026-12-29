@@ -64,6 +64,12 @@ class Observer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.verify_db(db, state)
 
+    @unittest.skipUnless(importlib.util.find_spec("exchange_calendars"), "needs XNYS calendar")
+    def test_extra_refresh_only_on_exchange_closures(self):
+        for day, blocked in (("2026-12-29", True), ("2027-01-01", False), ("2027-01-02", False)):
+            self.assertEqual(s.reserved(datetime.fromisoformat(day + "T14:37:00Z")), blocked)
+            self.assertTrue(s.reserved(datetime.fromisoformat(day + "T14:42:00Z")))
+
     def test_schedule(self):
         for clock, blocked in (("14:07", False), ("14:15", True), ("14:32", True), ("14:47", True),
                                ("14:57", False), ("15:05", True), ("15:17", False), ("13:43", True),
@@ -75,6 +81,7 @@ class Observer(unittest.TestCase):
         self.assertIn("python -IB %h/testudo/display/" + args[0] + "/paper_snapshot.py " + " ".join(args[1:]), service)
         self.assertIn("ConditionUser=stocker-testudo", service)
         self.assertNotIn("EnvironmentFile", service)
+        self.assertIn(b"09:07,37,57:00", units[timer.NAME + ".timer"])
         self.assertIn(b"Persistent=false", units[timer.NAME + ".timer"])
         for i in range(4):
             with self.assertRaises(ValueError):

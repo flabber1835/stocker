@@ -302,3 +302,10 @@ def test_hold_allows_claim_observation_only(install, monkeypatch):
     held = host._settings(REV, x.pin, held=True)
     with pytest.raises(ValueError):
         host._session("open", REV, x.pin, held, x.close, held=True)
+
+
+def test_report_preserves_overdue_count_above_order_bound():
+    report = host._report("recover", dict(status="blocked", pending_payments=101,
+                                         earliest_payment="2026-12-28", purchases=101))
+    assert report["pending_payments"] == 101 and report["earliest_payment"] == "2026-12-28"
+    assert "purchases" not in report

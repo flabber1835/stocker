@@ -140,7 +140,7 @@ def _opening(db, client, planning, mandate, authorize, build):
     return execute(db, client, planning, close, account, digest, guard)
 
 
-def execute(db, client, planning, close, account, digest, guard):
+def execute(db, client, planning, close, account, digest, guard, *, quiet=False):
     """One guarded approval and execution path for a locked, verified opening."""
     day = account.session
     guard()
@@ -154,10 +154,7 @@ def execute(db, client, planning, close, account, digest, guard):
         # Visible with the new approval. The monitor also requires our account lock.
         db.execute("SELECT set_config('application_name',%s,false)", (worker_label(digest),))
 
-    try:
-        approved = rc1_approval.approve(db, client, planning, close, account, digest, before_save=before_save)
-        if approved["status"] != "approved":
-            return approved
+    def run(approval_id):
         guard()
         guarded = paper_orders.GuardedClient(client, guard)
         from . import aegis_paper
@@ -165,8 +162,24 @@ def execute(db, client, planning, close, account, digest, guard):
             guarded.max_confirmation = True
             if fresh:
                 # The approval sweep just verified this exact account and plan.
-                guarded.max_checked_approval = approved["approval_id"]
+                guarded.max_checked_approval = approval_id
         return rc1_supervised.run(db, guarded, "open", day, digest, planning)
+
+    def finish(key):
+        # approve() independently requires an empty, newly approved plan.
+        result = run(key)
+        if result.get("status") != "verified" or result.get("filled") != 0:
+            raise PaperReadBlocked("AEGIS_QUIET_INCOMPLETE")
+        guard()
+        return result
+
+    try:
+        options = {"finish_quiet": finish} if quiet else {}
+        approved = rc1_approval.approve(db, client, planning, close, account, digest,
+                                        before_save=before_save, **options)
+        if approved["status"] != "approved":
+            return approved
+        return run(approved["approval_id"])
     finally:
         if not db.closed and db.info.parameter_status("application_name") != previous:
             db.execute("SELECT set_config('application_name',%s,false)", (previous,))
