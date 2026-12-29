@@ -8,6 +8,14 @@ interface or trading credentials are needed.
 
 ## Projection
 
+After a conversion, two strategy lots can share a security. Keep both
+slots and each slot's own proposed action. Aggregate quantities only for
+the activity cursor. Suppress ambiguous activity when either side has
+multiple lots in that security or a replaced listing has disappeared.
+Report any omitted changes with the existing activity gap. Verify the
+cached quantities against that session's journal before extending it.
+Leave the voting geometry, timing and execution records untouched.
+
 The isolated Testudo user reads the reviewed v7 archive once to seed a
 private display cache. Take the 60 voting helpers in launch order for each
 of the last 16 closes. Carry their opening gaps and the warming helpers
