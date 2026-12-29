@@ -162,3 +162,51 @@ def test_later_withholding_uses_prior_gross_exactly_once(journal, monkeypatch, o
     with pytest.raises(PaperReadBlocked):
         _opening(journal, broker, mandate, close)
     assert len(broker.accepted) == 4
+
+
+@pytest.mark.parametrize("code", ["DIVFT", "DIVNRA"])
+def test_tax_after_quiet_approval_on_prior_page_only(journal, monkeypatch, code):
+    broker, mandate, close, right = _earned(journal, monkeypatch)
+    close = _following(broker, close, .375)
+    _advance(broker, monkeypatch)
+    gross_day = broker.session
+    gross = _credit(right, gross_day)
+    rows = [gross]
+    _observe(broker, monkeypatch, rows)
+    broker.cash += right.gross
+    assert _opening(journal, broker, mandate, close)["status"] == "verified"
+
+    # A quiet approval separates the original credit and the later debit.
+    close = _following(broker, close, .375)
+    _advance(broker, monkeypatch)
+    broker.history[gross_day] += v3_broker.capture(gross_day, [gross])
+    rows.clear()
+    assert _opening(journal, broker, mandate, close)["status"] == "verified"
+    selected, key = _latest(journal, broker)
+    assert not pay.outstanding(selected) and not selected.saved["proposal"]["account"].get("cash_review")
+
+    tax_day = broker.session
+    tax = _credit(right, tax_day, activity_type=code, net_amount="-0.14", id="later")
+    broker.cash -= D(".14")
+    expected = broker.cash, len(broker.accepted)
+    close = _following(broker, close, .375)
+    rows.append(tax)
+    evening = {}
+    pay.ahead(journal, broker, v3_broker.observe(broker), close, selected, key, evening)
+    _advance(broker, monkeypatch)
+    rows.clear()
+    for page in ([], [dict(tax, corporate_action_id=None)], [dict(tax, asset_id=None)],
+                 [dict(tax, net_amount="-0.13")], [tax, dict(tax, id="another")]):
+        broker.history[tax_day] = v3_broker.capture(tax_day, page)
+        with pytest.raises(PaperReadBlocked):
+            _opening(journal, broker, mandate, close)
+
+    broker.history[tax_day] = v3_broker.capture(tax_day, [tax])
+    assert _opening(journal, broker, mandate, close)["status"] == "verified"
+    account = _latest(journal, broker)[0].saved["proposal"]["account"]
+    assert account["cash_review"] == evening["cash_review"].model_dump(mode="json")
+    link, = account["cash_review"]["links"]
+    assert link["posted"] == str(tax_day) and link["max_gross"]["posted"] == str(gross_day)
+    assert link["amount"] == "-0.14" and link["code"] == code
+    assert aegis_paper.recover(*_args(journal, broker, mandate, close))["status"] == "verified"
+    assert expected == (broker.cash, len(broker.accepted))

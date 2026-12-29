@@ -72,5 +72,8 @@ with no credit to available cash. Hold unexpected postings. Require a
 unique, verified gross dividend and explicit matching broker asset and
 action IDs before accepting a later withholding debit. Bind the original
 gross receipt into the tax evidence. Never reuse a receipt, pay a gross
-claim twice or accept a second withholding component. Preserve the format
-of earlier approvals and ordinary execution outside Max.
+claim twice or accept a second withholding component. Check the prior
+session's activity even when the last approval has no open rights and
+the new morning has no activity. A tax posted after that approval must
+still match its original verified gross receipt. Preserve the format of
+earlier approvals and ordinary execution outside Max.

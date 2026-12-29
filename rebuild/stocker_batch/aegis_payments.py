@@ -200,7 +200,8 @@ def _matched(rights, day, activity, opening, marks, supplements, earlier):
         amount=row["net_amount"], posted=str(day) if day != opening else None)
 
 
-def _reconcile(db, client, current, close, selected, key, carry):
+def collect(db, client, current, close, selected, key, carry):
+    """Scan the full interval once. A prior afternoon's tax can be the only new entry."""
     from . import rc1_fees, rc1_fractional_history, rc1_opening_cash, rc1_reconcile, rc1_resolution, v3_broker
 
     prior, opening = close.reading.session, close.reading.next_open
@@ -247,13 +248,15 @@ def _reconcile(db, client, current, close, selected, key, carry):
     if fees or links:
         carry["cash_review"] = rc1_opening_cash.Review(previous_cash=decimal_text(cash), links=links, fees=fees)
     carry["max_rights"] = _remaining(rights, links, opening)
+    return current
 
 
 def ahead(db, client, current, close, selected, key, carry):
     from . import rc1_fractional_history, rc1_reconcile
 
+    # Only on the same evening does the current page cover the entire interval.
     if current.session != close.reading.session or _payment_scope(current, close, selected):
-        _reconcile(db, client, current, close, selected, key, carry)
+        collect(db, client, current, close, selected, key, carry)
     else:
         rc1_reconcile.complete(db, selected, key, current)
         carry["fractional_history"] = rc1_fractional_history.verified(db, selected, key)
@@ -263,12 +266,3 @@ def _payment_scope(current, close, selected):
     paid = (selected.saved["proposal"]["account"].get("cash_review") or {}).get("links", ())
     return (close.dividends or outstanding(selected) or any(v["code"] == "DIV" for v in paid)
             or any(json.loads(a.content).get("activity_type") in ("DIVFT", "DIVNRA") for a in current.activity))
-
-
-def collect(db, client, current, close, selected, key, carry):
-    from . import rc1_auto_open
-
-    if not _payment_scope(current, close, selected):
-        return rc1_auto_open.reconcile_previous(db, client, current, close.reading.session, selected, key, carry)
-    _reconcile(db, client, current, close, selected, key, carry)
-    return current
