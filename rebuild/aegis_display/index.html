@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/mobile.css">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.mjs"></script>
+  <script type="module" src="/push_ui.mjs"></script>
 </head>
 <body>
   <header>
@@ -30,6 +31,7 @@
   </header>
   <main>
     <noscript>Enable JavaScript to view Aegis Max.</noscript>
+    <p id="operations" role="status" hidden></p>
     <div id="display" hidden>
       <section aria-labelledby="plan">
         <h2 class="line"><span id="plan">PAPER plan</span><span id="date"></span></h2>
@@ -51,6 +53,16 @@
         <p>The disc counts helper warnings. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
       </footer>
     </div>
+    <section id="alerts" aria-labelledby="alerts-title">
+      <h2 class="line"><span id="alerts-title">Push alerts</span><span>This device</span></h2>
+      <p id="alerts-status" role="status">Checking alerts…</p>
+      <div class="actions">
+        <button id="alerts-on" type="button" hidden>Enable alerts</button>
+        <button id="alerts-test" type="button" hidden>Test alert</button>
+        <button id="alerts-off" type="button" hidden>Disable</button>
+      </div>
+      <p id="alerts-guide" hidden>On iPhone or iPad, tap Share, then Add to Home Screen. Open Aegis Max from that icon to enable alerts.</p>
+    </section>
   </main>
 </body>
 </html>
