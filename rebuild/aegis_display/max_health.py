@@ -295,8 +295,8 @@ def observe(now):
             and status["next_open"] == str(calendar.next_session(day).date())
             and status["trading_enabled"] is False and re.fullmatch("[0-9a-f]{64}", status["lineage"]))
     main = _main(status) if any(r.get("reason") == "AEGIS_PAPER_HELD" for _, _, r in events) else frozenset()
-    return assess(now, slots, states, events, status, os.path.lexists(MODEL / "ATTENTION"),
-                  os.path.lexists(BASE / "paper-state/HOLD"), main)
+    held = os.path.lexists(BASE / "paper-state/HOLD") or os.path.lexists(BASE / "max-incident.json")
+    return assess(now, slots, states, events, status, os.path.lexists(MODEL / "ATTENTION"), held, main)
 
 
 def _destination(path):

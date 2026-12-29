@@ -107,6 +107,20 @@ class Binding(unittest.TestCase):
         self.model["attention"] = True
         self.assertEqual(self.read()["plan"], dict(status="blocked", opening=OPEN, orders=[]))
 
+    def test_incident_suppresses_cached_orders_but_preserves_observations(self):
+        stamp = "2026-12-29T14:15:00Z"
+        now = datetime.fromisoformat(stamp)
+        data = dict(fresh(), observed=stamp, fills=[FILL], positions=[dict(symbol="XYZ", shares="0.1")])
+        self.assertEqual(self.read(now, data=data), data)
+        blocked = dict(data, plan=dict(status="blocked", opening=OPEN, orders=[]))
+        marker = self.base / "max-incident.json"
+        marker.symlink_to(self.base / "absent")
+        self.assertEqual(view.merge(self.base, self.model, "abc", now), blocked)
+        marker.unlink()
+        marker.write_bytes(b"private details")
+        self.assertEqual(view.merge(self.base, self.model, "abc", now), blocked)
+        self.assertEqual(marker.read_bytes(), b"private details")
+
 
 if __name__ == "__main__":
     unittest.main()

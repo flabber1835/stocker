@@ -1,5 +1,8 @@
 # Recurring Aegis Max on isolated PAPER
 
+See [incident holds and supervised recovery](aegis-incident.md) for the
+independent stop on new orders after a failed integrity check.
+
 The owner authorizes recurring PAPER openings beginning with the approved
 cash formation. Bind a distinct versioned mandate to the original Testudo
 account, bill identity, amount, application and collector. Keep the previous

@@ -5,7 +5,7 @@ from importlib import util
 import json
 from pathlib import Path, PurePosixPath
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = util.spec_from_file_location("max_health", Path(__file__).with_name("max_health.py"))
 m = util.module_from_spec(spec)
@@ -244,6 +244,21 @@ class Workers(unittest.TestCase):
         for bad in (dict(session="2026-12-28"), dict(voters=1), dict(trading_enabled=True)):
             with patch.dict(f["events"][-2][2], bad):
                 check(f, "close")
+
+    def test_incident_or_manual_hold_survives_successful_jobs(self):
+        f = setup("2026-12-29T13:00")
+        status = dict(f["accepted"], voters=60, trading_enabled=False, next_open="2026-12-29")
+        with (patch.dict("sys.modules", exchange_calendars=Mock(get_calendar=lambda *a, **kw: Calendar())),
+              patch.object(m, "_units", return_value=f["states"]),
+              patch.object(m, "_events", return_value=f["events"]),
+              patch.object(m, "_private", return_value=json.dumps(status)) as read,
+              patch.object(m.os.path, "lexists") as exists):
+            for marker in (m.BASE / "max-incident.json", m.BASE / "paper-state/HOLD", None):
+                with self.subTest(marker=marker):
+                    read.reset_mock()
+                    exists.side_effect = lambda path, stop=marker: path == stop
+                    self.assertEqual(m.observe(f["now"]), dict(issues=["hold"] if marker else [], filled=None))
+                    read.assert_called_once_with(m.MODEL / "status.json")
 
     def test_schedule_health(self):
         f = setup("2026-12-29T09:39")

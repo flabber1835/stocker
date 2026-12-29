@@ -90,6 +90,11 @@ def unique(pairs):
     return out
 
 
+def held(base):
+    """A stop is authoritative by presence alone, including a dangling link."""
+    return os.path.lexists(base / "paper-state/HOLD") or os.path.lexists(base / "max-incident.json")
+
+
 def merge(base, view, lineage, now):
     """A missing, stale or unrelated account report never creates a synthetic flat account."""
     try:
@@ -101,7 +106,7 @@ def merge(base, view, lineage, now):
         data = record["data"]
         opening = view["nextOpen"]
         validate(data, opening, now)
-        if view["attention"] or os.path.lexists(base / "paper-state/HOLD"):
+        if view["attention"] or held(base):
             data["plan"] = dict(opening=opening, status="blocked", orders=[])
         elif now.astimezone(NY).strftime("%Y-%m-%dT%H:%M") >= opening + "T09:30":
             data["plan"] = dict(opening=opening, status="past", orders=[])

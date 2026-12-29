@@ -106,6 +106,20 @@ class Observer(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(result(), ("ready", ["preview"]))
             self.assertNotIn("STOCKER_RC1_DIRECTORY", os.environ)
+            preview.reset_mock()
+            exists.side_effect = lambda path: path == s.BASE / "max-incident.json"
+            self.assertEqual(result(), ("blocked", []))
+            preview.assert_not_called()
+            exists.side_effect = None
+
+            def incident_during_preview(*args):
+                exists.side_effect = lambda path: path == s.BASE / "max-incident.json"
+                return ["preview"]
+
+            preview.side_effect = incident_during_preview
+            self.assertEqual(result(), ("blocked", []))
+            preview.assert_called_once()
+            exists.side_effect = None
             preview.side_effect = ValueError()
             self.assertEqual(result(), ("unavailable", []))
             self.assertNotIn("STOCKER_RC1_DIRECTORY", os.environ)

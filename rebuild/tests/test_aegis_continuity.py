@@ -29,6 +29,7 @@ def installed(accepted, tmp_path, monkeypatch):
     monkeypatch.setattr(daily, "_reader", lambda: nullcontext(fake))
     monkeypatch.setattr(ledger, "write", _write)
     monkeypatch.setattr(daily, "RECOVERY", tmp_path / "retained")
+    monkeypatch.setattr(daily, "BASE", tmp_path)
     monkeypatch.setattr(daily.testudo_host, "_due", lambda now: sample.DAY)
     (tmp_path / "reviews").mkdir(mode=0o700)
     daily._archive(tmp_path, tip)
@@ -59,7 +60,11 @@ def test_failure_recorded_before_lock_release(installed, monkeypatch):
         patch.setattr(daily, "_installed", lambda: (_ for _ in ()).throw(ValueError()))
         assert daily.main("close") == 1
     assert (daily.WORK / "ATTENTION").exists()
+    marker = daily.BASE / "max-incident.json"
+    original_receipt = marker.read_bytes()
     assert daily.main("close") == daily.main("check") == 0
+    assert not (daily.WORK / "ATTENTION").exists()
+    assert marker.read_bytes() == original_receipt
 
 
 def _tree(root):

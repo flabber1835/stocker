@@ -29,6 +29,10 @@ _UST = "home.treasury.gov"
 _LIMIT = 256 * 1024
 
 
+class SourceUnavailable(ValueError):
+    """No usable response yet. A received supplement still needs full validation."""
+
+
 def _roles():
     from stocker_batch import rc1_evidence
     from stocker_batch.v3_allocation import BILL
@@ -110,7 +114,7 @@ def _get(host, path, headers):
         _require(raw and len(raw) <= _LIMIT and not response.length)
         return raw
     except (HTTPException, OSError, ValueError):
-        raise ValueError("Aegis Max market source unavailable") from None
+        raise SourceUnavailable("Aegis Max market source unavailable") from None
     finally:
         connection.close()
 

@@ -17,7 +17,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from deploy import aegis_paper_source as source, aegis_paper_timer as timer
+from deploy import aegis_incident, aegis_paper_source as source, aegis_paper_timer as timer
 from deploy import paper_host, release_digest, shadow_host, testudo_host
 from deploy.shadow_host import private, require
 from stocker_batch import aegis_paper as paper, disputes, paper_morning, paper_orders, rc1_approval, rc1_paper_check
@@ -30,6 +30,7 @@ COLLECTOR = "0a1c5525d8064d311d4073591555d73a1a1dcf32"
 DAY = date(2026, 12, 29)
 RECURRING = "AEGIS_MAX_PAPER_DAILY_V1"
 SUCCESS = {"check": "checked", "preflight": "ready", "open": "verified", "recover": "verified"}
+TEMPORARY_PREFLIGHT = {"PAPER_BROKER_UNAVAILABLE", "RC1_OPENING_BUSY", "AEGIS_WINDOW_CLOSED"}
 
 
 def _runtime(release):
@@ -56,7 +57,7 @@ def _mandate(revision, pin, *, held=False):
     release = timer.release(revision, pin)
     for path in (timer.BASE, timer.WORK, release):
         private(path, stat.S_IFDIR | 0o700)
-    require(held or not os.path.lexists(timer.WORK / "HOLD"))
+    require(held or not aegis_incident.held(timer.BASE))
     raw = _read(timer.WORK / "mandate.json")
     require(sha256(raw).hexdigest() == pin)
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
@@ -202,6 +203,9 @@ def _session(action, revision, pin, settings, close, *, held=False):
 
 def _report(action, result, day=DAY):
     status = result.get("status")
+    unknown = result.get("unknown_orders", 0)
+    if type(unknown) is not int or not 0 <= unknown <= 100 or (status == SUCCESS[action] and unknown):
+        status = "unknown"
     if status not in {SUCCESS[action], "blocked", "unknown", "partial", "reconciled"}:
         return dict(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
     public = dict(status=status, opening=str(day))
@@ -220,6 +224,8 @@ def _report(action, result, day=DAY):
         except ValueError:
             pass
     orders = public.get("sales", 0) + public.get("purchases", 0)
+    if status == "verified" and orders and public.get("filled") != orders:
+        public.update(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
     if status in ("blocked", "reconciled") and 0 < public.get("filled", 0) < orders:
         public["status"] = "partial"
         public.setdefault("reason", "AEGIS_OPENING_INCOMPLETE")
@@ -235,14 +241,32 @@ def _report(action, result, day=DAY):
     return public
 
 
+def _finish(action, revision, report):
+    if action == "check" or report["status"] == SUCCESS[action]:
+        return report
+    if (action == "preflight" and report["status"] == "blocked"
+            and report.get("reason") in TEMPORARY_PREFLIGHT
+            and not report.get("unknown_orders") and not report.get("filled")):
+        return report
+    try:
+        aegis_incident.record(timer.BASE, action, revision, report)
+    except OSError:
+        return dict(report, reason="AEGIS_INCIDENT_WRITE_FAILED")
+    return report
+
+
 def run(action, revision, pin):
     stage = "AEGIS_INSTALL_HELD"
-    day = DAY
     try:
         require(action in SUCCESS)
         _runtime(timer.release(revision, pin))
         require(action == "check" or not os.path.lexists(timer.BASE / "max-switch.pending"))
-        held = action == "recover" and os.path.lexists(timer.WORK / "HOLD")
+        held = aegis_incident.held(timer.BASE)
+        require(not held or action == "recover")
+    except (Exception, KeyboardInterrupt):
+        return dict(status="blocked", reason=stage)
+    day = None
+    try:
         settings = _settings(revision, pin, held=held)
         mandate, shadow, _, _, cfg, cluster_pin, _ = settings
         # Verify the original collector application and checksum-enabled local cluster once.
@@ -257,20 +281,30 @@ def run(action, revision, pin):
         else:
             _window(action)
         stage = "AEGIS_SOURCE_HELD"
+        if action == "preflight" and aegis_incident.present(timer.BASE / "research/max-state/ATTENTION"):
+            # An incomplete daily close has its own alert and retry policy.
+            return dict(status="blocked", reason=stage)
         options = {"continuation": True} if mandate.recurring and day > mandate.first else {}
         gate = nullcontext() if action == "check" else source.locked(
             day, mandate.bill, recovery=action == "recover", **options)
         with gate as close:
             stage = "AEGIS_SESSION_HELD"
             result = _session(action, revision, pin, settings, close, held=held)
-            return _report(action, result, day)
+            public = _report(action, result, day)
+            return public if held else _finish(action, revision, public)
     except (PlanningRefused, PaperReadBlocked) as exc:
         reason = exc.reason if isinstance(exc, PlanningRefused) else str(exc)
-        return _report(action, dict(status="blocked", reason=reason), day)
-    except (Exception, KeyboardInterrupt):
+        public = _report(action, dict(status="blocked", reason=reason), day)
+        if day is None:
+            public.pop("opening", None)
+    except (Exception, KeyboardInterrupt) as exc:
+        if action == "preflight" and stage == "AEGIS_SOURCE_HELD" and isinstance(exc, BlockingIOError):
+            return dict(status="blocked", reason=stage)
         if stage == "AEGIS_SESSION_HELD" and action in ("open", "recover"):
-            return dict(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
-        return dict(status="blocked", reason=stage)
+            public = dict(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
+        else:
+            public = dict(status="blocked", reason=stage)
+    return public if held else _finish(action, revision, public)
 
 
 def main(args):
