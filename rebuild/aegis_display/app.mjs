@@ -1,4 +1,7 @@
-import { createDisc } from "./disc.mjs"
+import { calendar, describe } from "./calendar.mjs"
+import { createCorona } from "./corona.mjs"
+import { createDial } from "./dial.mjs"
+import { createHoldings } from "./holdings.mjs"
 import { readout, eastern, shelfLife } from "./readout.mjs"
 
 // Keep the table and exact-share behavior of the Paper display.
@@ -74,9 +77,84 @@ function table(id, columns, rows, empty, label) {
   lastRows.set(host, currentRows)
 }
 
-const disc = createDisc(document.querySelector("canvas"))
 const time = document.querySelector("time")
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 })
+
+// The projection can refresh several times without a new model close.
+// Retain the clock selection, animation phase and active tile across polls.
+function createPortrait(screen) {
+  const canvas = screen.querySelector(".cp-sky")
+  const holdings = createHoldings(screen)
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)")
+  let playing = !reduced.matches, visible = false, seconds = 0, last, frame
+  let history, paint, sync, events
+
+  function animate(now) {
+    if (last === undefined || now - last >= 49) {
+      if (last !== undefined) seconds += Math.min(0.1, (now - last) / 1000)
+      last = now
+      try {
+        paint(seconds)
+        holdings.paint(seconds)
+      } catch {
+        clear()
+        return
+      }
+    }
+    frame = requestAnimationFrame(animate)
+  }
+
+  function schedule() {
+    cancelAnimationFrame(frame)
+    last = undefined
+    sync?.(playing)
+    if (playing && visible && paint && !document.hidden) frame = requestAnimationFrame(animate)
+  }
+  function toggle() {
+    playing = !playing
+    schedule()
+  }
+  reduced.addEventListener("change", () => {
+    playing = !reduced.matches
+    schedule()
+  })
+  document.addEventListener("visibilitychange", schedule)
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting
+    schedule()
+  }).observe(screen)
+
+  function clear() {
+    screen.hidden = true
+    events?.abort()
+    history = paint = sync = undefined
+    schedule()
+    holdings.update([])
+    canvas.width = 0
+  }
+
+  function update({ days, slots, risk, target }) {
+    screen.hidden = false
+    screen.querySelector(".cp-amount").textContent = percent.format(target).replace("%", "")
+    screen.querySelector(".cp-notice").textContent =
+      risk.peer && risk.rates ? "Peer + rate alert" : risk.peer ? "Peer alert" : risk.rates ? "Rate alert" : ""
+    holdings.update(slots)
+    const key = JSON.stringify(days)
+    if (history === key) return
+    history = key
+    screen.querySelector(".cp-state").textContent = describe(days)
+    events?.abort()
+    events = new AbortController()
+    const scene = calendar(days)
+    sync = createDial(screen, scene, toggle, events.signal)
+    paint = createCorona(canvas, days, scene.slot)
+    paint(seconds)
+    schedule()
+  }
+  return { update, clear }
+}
+
+let portrait
 
 // Preserve exact amounts, including sub-cent precision if supplied.
 function orderRow({ symbol, company, side, conditional, amount }) {
@@ -137,7 +215,14 @@ function show(view, now) {
   showPaper(view, info)
   el("display").hidden = false
   el("reading").hidden = false
-  disc(days)
+  // Canvas resources can run out on a phone. Keep the verified data visible
+  // and allow the next poll to retry the artwork independently.
+  try {
+    portrait ??= createPortrait(el("portrait"))
+    portrait.update(view)
+  } catch {
+    portrait?.clear()
+  }
 }
 
 let pending = false,
@@ -162,13 +247,11 @@ function tick() {
 function unavailable() {
   clearTimeout(timer)
   latest = undefined
-  disc([])
+  portrait?.clear()
   el("display").hidden = true
   el("reading").hidden = true
   el("paper").textContent = "PAPER unavailable"
   el("status").textContent = "No current dashboard data"
-  const canvas = document.querySelector("canvas")
-  canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height)
 }
 
 async function refresh() {

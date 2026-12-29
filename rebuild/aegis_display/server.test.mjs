@@ -280,7 +280,13 @@ test("serve only authorized, allowlisted GETs and fresh sanitized data on loopba
   await writeFile(path, JSON.stringify(good))
   assert.deepEqual(JSON.parse((await get("/view.json")).data), { ...good, paper: null })
   assert.equal((await get("/theme.css")).status, 200)
-  assert.equal((await get("/readout.mjs")).status, 200)
+  for (const name of ["app", "readout", "calendar", "dial", "corona", "motion", "holdings", "push_ui"]) {
+    const asset = await get("/" + name + ".mjs")
+    assert.equal(asset.status, 200, name)
+    assert.equal(asset.headers["content-type"], "text/javascript")
+  }
+  assert.equal((await get("/forum.svg")).headers["content-type"], "image/svg+xml")
+  assert.equal((await get("/calendar.test.mjs")).status, 404)
   const name = "C64_Pro_Mono-STYLE.woff2"
   const font = await get("/" + name)
   if (existsSync(new URL("../mobile/" + name, import.meta.url))) {

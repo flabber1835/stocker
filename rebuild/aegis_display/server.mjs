@@ -15,7 +15,11 @@ const assets = new Map([
   ["/push_ui.mjs", ["push_ui.mjs", "text/javascript"]],
   ["/push_worker.js", ["push_worker.js", "text/javascript"]],
   ["/readout.mjs", ["readout.mjs", "text/javascript"]],
-  ["/disc.mjs", ["disc.mjs", "text/javascript"]],
+  ["/forum.svg", ["../mobile/forum.svg", "image/svg+xml"]],
+  ["/calendar.mjs", ["calendar.mjs", "text/javascript"]],
+  ["/corona.mjs", ["corona.mjs", "text/javascript"]],
+  ["/dial.mjs", ["dial.mjs", "text/javascript"]],
+  ["/holdings.mjs", ["holdings.mjs", "text/javascript"]],
   ["/motion.mjs", ["motion.mjs", "text/javascript"]],
   ["/icon.svg", ["icon.svg", "image/svg+xml"]],
   ["/app.webmanifest", ["app.webmanifest", "application/manifest+json"]]
@@ -164,7 +168,7 @@ async function snapshot(path) {
     if (!info.isFile() || info.size > 128 * 1024) return null
     const data = JSON.parse(await file.readFile("utf8"))
     const now = Date.now()
-    // Expiring broker evidence must not blank a separately fresh disc.
+    // Expiring broker evidence must not blank a separately fresh model.
     const observed = data?.paper?.observed
     if (typeof observed === "string" && now - Date.parse(observed) >= shelfLife) data.paper = null
     if (!validView(data, now)) return null
