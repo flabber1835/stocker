@@ -65,6 +65,15 @@ def qualify(evidence, **overrides):
     return testudo_epoch.qualify(baseline, comparison, checkpoint, market, history, links, **(args | overrides))
 
 
+def test_retired_2016_receipt_cannot_seed_a_new_candidate(evidence, monkeypatch):
+    # Exercise the exact receipt check with fully matching synthetic evidence.
+    assert testudo_epoch._RETIRED_2016_RECEIPT == "89c32e17d0ad3f9599a523e2f20625ad25e6e106580d1fa6b7365fdd55d95b0d"
+    synthetic = sha256(canonical_json(evidence[0])).hexdigest()
+    monkeypatch.setattr(testudo_epoch, "_RETIRED_2016_RECEIPT", synthetic)
+    with pytest.raises(ValueError, match="retired.*SEC filing dates"):
+        qualify(evidence)
+
+
 def test_candidate_retains_discrepancy_and_rejects_replacement_pins(evidence):
     result = json.loads(qualify(evidence))
     assert result["trading_authorized"] is False and result["original_ranking"] != result["retained_ranking"]
