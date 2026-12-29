@@ -28,23 +28,9 @@ function surface(w, h) {
   c.height = h
   return c.getContext("2d")
 }
-function ramp(list, n = 1024) {
-  const cols = list.map((s) => [
-    parseInt(s.slice(0, 2), 16),
-    parseInt(s.slice(2, 4), 16),
-    parseInt(s.slice(4, 6), 16)
-  ])
-  return seq(n, (i) => {
-    const t = ((cols.length - 1) * i) / (n - 1),
-      j = min(floor(t), cols.length - 2)
-    return cols[j].map((v, k) => Math.round(mix(v, cols[j + 1][k], t - j)))
-  })
-}
-
-function wash(g, x, y, r, col, xscale = 1) {
+function wash(g, x, y, r, col) {
   g.save()
   g.translate(x, y)
-  g.scale(xscale, 1)
   const grad = g.createRadialGradient(0, 0, 0, 0, 0, r)
   for (let i = 0; i < col.length; i++) grad.addColorStop(i / (col.length - 1), col[i])
   g.fillStyle = grad
@@ -215,24 +201,10 @@ function backdrop(seed) {
   return { base: b.canvas, stars }
 }
 
-const coronaColors = ramp([
-  "016cff",
-  "109cff",
-  "1accff",
-  "87f6ff",
-  "a0dfdb",
-  "ff9153",
-  "ff6c34",
-  "ff3e0b",
-  "ff631b",
-  "ff9321",
-  "ffcc4f"
-])
-
 // The only inputs are the history, a fixed angle-to-sample lookup and
 // elapsed animation time. All random values are seeded and generated once.
 export function createCorona(canvas, rows, slot) {
-  const { heat, consensus, warnings } = sensorField(rows)
+  const { heat, colors, consensus, warnings } = sensorField(rows)
   const heart = consensus.at(-1)
   const at = (x, y) => slot(Math.atan2(y - cy, x - cx))
   canvas.width = stageWidth
@@ -327,13 +299,13 @@ export function createCorona(canvas, rows, slot) {
     pixel(i + stageWidth * 4, r, g, b, (1 - fx) * fy)
     pixel(i + stageWidth * 4 + 4, r, g, b, fx * fy)
   }
-  function stroke(x, y, dx, dy, intensity, col) {
+  function stroke(x, y, dx, dy, intensity, index) {
     const n = max(abs(dx), abs(dy)),
       steps = 1 + (n | 0),
       k = (intensity * sqrt(dx * dx + dy * dy)) / steps
     const sx = dx / steps,
       sy = dy / steps
-    const c = coronaColors[clamp(col * 1023, 0, 1023) | 0]
+    const c = colors[index]
     for (let i = 0; i < steps; i++, x += sx, y += sy) emitPoint(x, y, c, k)
   }
   function flush(strength) {
@@ -342,7 +314,7 @@ export function createCorona(canvas, rows, slot) {
   }
 
   // Faint plumes at the poles extend the light into the star field.
-  function plumes(t, base, rot) {
+  function plumes(t, base) {
     for (let pole = 0; pole < 2; pole++) {
       const sign = pole === 0 ? -1 : 1
       for (let i = 0; i < LANES; i++) {
@@ -358,19 +330,12 @@ export function createCorona(canvas, rows, slot) {
           const x0 = cx + sign * (140 + 42 * sin(q * 8 + u * 2)) * (sin(a) * 0.72 + sin(bend) * 0.47)
           const x = x0 + 23 * (heat[at(x0, y) * LANES + i] - 0.5)
 
+          const index = at(x, y) * LANES + i
           const light =
-            (0.031 + 0.12 * heat[at(x, y) * LANES + i]) *
+            (0.031 + 0.12 * heat[index]) *
             (1 - 0.7 * u) *
             (0.72 + 0.28 * cos(u * 14 - i * 0.12 + sin(t * 0.86) * 1.51))
-          if (j)
-            stroke(
-              px,
-              py,
-              x * scale - px,
-              y * scale - py,
-              light,
-              0.5 + sign * 0.36 * cos(rot + 0.08) + q * 0.13
-            )
+          if (j) stroke(px, py, x * scale - px, y * scale - py, light, index)
           px = x * scale
           py = y * scale
         }
@@ -412,7 +377,8 @@ export function createCorona(canvas, rows, slot) {
           const twist = 0.2 * b * sin(f) + b * 0.59 + 0.054 * sin(4 * angle + f * 1.3)
           const st = slot(angle + twist + rot),
             amp = shapeAmp + (consensus[st] * 31 + warnings[st] * 42)
-          const heatValue = heat[st * LANES + i],
+          const index = st * LANES + i
+          const heatValue = heat[index],
             dr = heatValue - 0.5
           const R =
             r +
@@ -432,7 +398,7 @@ export function createCorona(canvas, rows, slot) {
               xx - px,
               yy - py,
               alpha * (strand + 0.09 * heatValue) * (0.52 + heatValue),
-              0.5 + (x - 0.29 * y) / 536 + 0.29 * dr
+              index
             )
           px = xx
           py = yy
@@ -457,15 +423,8 @@ export function createCorona(canvas, rows, slot) {
           const A = angle + rot + 0.66 * z * z + z * q * 0.18
           const xx = scale * (cx + cos(A) * R),
             yy = scale * (cy + sin(A) * R)
-          if (l)
-            stroke(
-              px,
-              py,
-              xx - px,
-              yy - py,
-              0.05 * (1 - q * 0.65) * (0.6 + heat[slot(A) * LANES + j]),
-              0.5 + 0.47 * cos(angle)
-            )
+          const index = slot(A) * LANES + j
+          if (l) stroke(px, py, xx - px, yy - py, 0.05 * (1 - q * 0.65) * (0.6 + heat[index]), index)
           px = xx
           py = yy
         }
@@ -479,14 +438,14 @@ export function createCorona(canvas, rows, slot) {
         life = dot.h
       const y = life * (H - 1)
       const x = dot.u * W + 22 * sin(6 * life + dot.p + t * 0.18) + 6 * sin(17 * life + t * 0.3)
-      const q = heat[at(x, y) * LANES + (i % LANES)]
+      const index = at(x, y) * LANES + (i % LANES)
+      const q = heat[index]
       const dist = hypot(x - cx, y - cy),
         z = (0.64 + dot.f * dot.f * 1.54) * (0.75 + 0.25 * sin(t * (0.46 + dot.k) + dot.p))
-      const color = clamp(0.14 + 0.52 * q + 0.16 * cos(dot.p) + (0.29 * (x - cx)) / cx)
       emitPoint(
         scale * x,
         scale * y,
-        coronaColors[floor(1023 * color)],
+        colors[index],
         z * z * scale * scale * clamp((0.035 + 0.51 * exp(-abs(dist - base) / 132)) * (0.3 + q))
       )
     }
@@ -497,15 +456,9 @@ export function createCorona(canvas, rows, slot) {
     const base = 164 * 1.39 + 4 * sin(t * 0.71) + 8 * heart
     const rot = 0.25 * sin(t * 0.33) + 0.075 * sin(t * 0.79)
 
-    g.save()
-    g.translate(cx, cy)
-    g.rotate(rot)
-    wash(g, -145, 90, 492, ["#146ddb58", "#0c346532", "#04153000"], 1.45)
-    wash(g, 142, -48, 485, ["#ed451146", "#9d1f0d30", "#8d1e0300"], 1.37)
-    g.restore()
     clearLight()
 
-    plumes(t, base, rot)
+    plumes(t, base)
     strands(t, base, rot)
     rays(t, base, rot)
     dust(t, base)

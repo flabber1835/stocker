@@ -10,11 +10,12 @@ export function calendar(rows) {
   const stops = days.map(age => sweep * age / days.at(-1))
   const last = stops.length - 1
 
-  // Reserve room for both ends before labeling the close before each break.
+  // In newest-first order, the session after a break is the newer of the
+  // two closes bordering the gap. Leave room for labels at both endpoints.
   const labels = new Set([0])
   let previous = 0
   for (let i = 1; i < last; i++) {
-    if (days[i] - days[i - 1] === 1 || stops[i] - previous < 35 || sweep - stops[i] < 35) continue
+    if (days[i + 1] - days[i] === 1 || stops[i] - previous < 35 || sweep - stops[i] < 35) continue
     labels.add(i)
     previous = stops[i]
   }

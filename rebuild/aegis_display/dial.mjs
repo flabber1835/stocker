@@ -86,10 +86,10 @@ export function createDial(screen, scene, toggle, signal) {
   const month = (d) => d.toLocaleDateString("en-US", { timeZone: "UTC", month: "short" }).toUpperCase()
   label(0, 159, month(sessions[0]) + " " + sessions[0].getUTCDate(), "cp-now")
   for (let j = 1; j <= limit; j++) {
-    const close = days[j] - days[j - 1] > 1 || j === limit
+    const labeled = scene.labels.has(j)
     if (days[j] - days[j - 1] === 1) sector(stop[j - 1], stop[j], 206, 1.5, cool, 0.65)
-    mark(stop[j], close ? 187 : 196, 206, close ? 3.1 : 2.3, close ? amber : milk, close ? 1 : 0.83)
-    if (scene.labels.has(j)) {
+    mark(stop[j], labeled ? 187 : 196, 206, labeled ? 3.1 : 2.3, labeled ? amber : milk, labeled ? 1 : 0.83)
+    if (labeled) {
       const n = label(j, 155, "", "cp-date-mark")
       const m = document.createElement("small"),
         num = document.createElement("b")
@@ -181,6 +181,9 @@ export function createDial(screen, scene, toggle, signal) {
     "pointerdown",
     (e) => {
       if (e.button !== 0 || !e.isPrimary) return
+      // WebKit can retarget a touch's synthetic click to the nearby center
+      // button and immediately undo the date selection.
+      if (e.pointerType === "touch") e.preventDefault()
       drag = e.pointerId
       travel = null
       orbit.setPointerCapture(drag)

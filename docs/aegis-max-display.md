@@ -99,17 +99,31 @@ Use the Calendar face for the portrait dashboard. Keep the latest accepted
 model close at noon even on a non-trading day. Map all 16 published closes
 onto a 322.5 degree arc by elapsed UTC calendar days. Travel clockwise from
 the oldest close to the latest. Reserve the remaining angle for the seam.
-Mark real closes only and label the ends and well-separated breaks. One
-scale drives the ticks, the art and the touch and keyboard selection.
+Mark real closes only. Label both endpoints and the first close after each
+weekend or holiday, skipping crowded labels. The gold tick belongs to the
+start of the new run. A single scale drives the ticks, the art and the
+touch and keyboard selection.
 Scrubbing shows a date and its distance from the latest close in days.
 Other readings and holdings continue to describe the latest projection.
 Tap the center to return to the latest close or to pause and resume motion.
+A tap on a date must stay on that date even when a phone expands the
+neighboring center button's touch target.
 
 Draw the star field and flowing light locally in the browser using Canvas 2D.
 Each of the 60 strands follows one helper lane across the whole history.
 Preserve continuing helper identities across rotation using the first helper
-index. Interpolate scores only for painting light between closes. Motion
-changes brightness and shape without advancing dates. Pause when offscreen
+index. Interpolate scores only for painting light between closes.
+
+Use one fixed color scale for all dates and all 60 helpers. A strand's
+color follows its five-gap score at the displayed angle. Positive scores
+run through cyan, blue and violet. Near zero the light is pearl. Negative
+scores deepen from gold to amber, turning orange below −1.5%. Reserve red
+for scores strictly below the −2% helper warning threshold. Derive the
+plumes, rays, dust and glow from the same scale. Do not tint the corona by
+screen position, elapsed animation time, market word or risk flag. This
+shows the distribution of helper scores across closes. Neighboring
+strands blend together. Use the verified warning count for exact totals.
+Motion changes brightness and shape without advancing dates. Pause when offscreen
 or hidden and start still for reduced motion. No image service or language
 model participates in rendering. If the browser cannot draw the portrait,
 hide it and keep the independent model readout, PAPER tables and alerts
@@ -135,7 +149,8 @@ Place the autonomous PAPER mode and risk notice outside the dial under the
 Caesars Palace mark. A mode label conveys no assurance of execution or
 readiness. Keep operational issues and delayed close notices visible above
 the art. Below the dial show occupied Core model slots, including pending
-exits and separate lots, excluding planned entries and vacancies. Selecting
+exits and separate lots, excluding planned entries and vacancies. Start each
+row at the left edge, including an incomplete final row. Selecting
 a tile highlights it and shows its local company name, falling back to its
 symbol. Keep this grid distinct from actual PAPER positions and fills.
 

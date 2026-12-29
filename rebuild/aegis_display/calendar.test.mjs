@@ -13,11 +13,19 @@ test("noon stays at the accepted close and calendar spacing spans holidays and y
   assert.deepEqual(days, ages)
   assert.equal(stops[0], 0)
   assert.equal(stops.at(-1), 322.5)
-  assert.deepEqual([...labels], [0, 3, 8, 15])
+  assert.deepEqual([...labels], [0, 2, 7, 12, 15])
   assert.equal(nearest(0.9 * 322.5 / 22), 0)
   assert.equal(nearest(1.1 * 322.5 / 22), 1)
   assert.equal(nearest(341), 15)
   assert.equal(nearest(342), 0)
+})
+
+test("clockwise labels mark the beginning of each trading run, including a holiday-shortened week", () => {
+  const december = [4, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 28]
+  const dates = december.map(day => ({ date: "2026-12-" + String(day).padStart(2, "0") }))
+  const { sessions, labels } = calendar(dates)
+  const clockwise = [...labels].reverse().map(i => sessions[i].getUTCDate())
+  assert.deepEqual(clockwise, [4, 7, 14, 21, 28])
 })
 
 test("all 16 touch stops and 60-strand light samples agree as time advances clockwise", () => {
