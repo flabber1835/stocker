@@ -3,6 +3,7 @@ import { createServer } from "node:http"
 import { isAbsolute } from "node:path"
 import { account, current, eastern, shelfLife } from "./readout.mjs"
 import { companyLabels } from "../mobile/names.mjs"
+import { configure, monitor, route } from "./max_push.mjs"
 
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
@@ -11,6 +12,8 @@ const assets = new Map([
   ["/C64_Pro_Mono-STYLE.woff2", ["../mobile/C64_Pro_Mono-STYLE.woff2", "font/woff2"]],
   ["/app.css", ["app.css", "text/css"]],
   ["/app.mjs", ["app.mjs", "text/javascript"]],
+  ["/push_ui.mjs", ["push_ui.mjs", "text/javascript"]],
+  ["/push_worker.js", ["push_worker.js", "text/javascript"]],
   ["/readout.mjs", ["readout.mjs", "text/javascript"]],
   ["/disc.mjs", ["disc.mjs", "text/javascript"]],
   ["/motion.mjs", ["motion.mjs", "text/javascript"]],
@@ -20,7 +23,7 @@ const assets = new Map([
 const headers = {
   "Cache-Control": "no-store",
   "Content-Security-Policy":
-    "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    "default-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff"
 }
@@ -192,7 +195,8 @@ export function settings(env) {
   return { origin, login, host: url.host, path, secContact }
 }
 
-export function displayServer(config) {
+export function displayServer(config, push = null) {
+  const cycle = push && monitor(push, () => snapshot(config.path))
   const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
     const reply = (status, data = "", type = "text/plain") =>
       res.writeHead(status, { ...headers, "Content-Type": type }).end(data)
@@ -204,8 +208,10 @@ export function displayServer(config) {
       (h.origin !== undefined && h.origin !== config.origin)
     )
       return reply(403)
-    if (req.method !== "GET") return reply(405)
     try {
+      if (push && (req.url === "/alerts.json" || req.url.startsWith("/alerts/")))
+        return await route(req, reply, config.origin, push, cycle)
+      if (req.method !== "GET") return reply(405)
       if (req.url === "/view.json") {
         const view = await snapshot(config.path)
         if (!view) return reply(503)
@@ -221,7 +227,15 @@ export function displayServer(config) {
     }
   })
   const label = companyLabels(server, config.secContact)
+  if (push) server.once("listening", () => {
+    const timer = setInterval(cycle.tick, 20000).unref()
+    server.once("close", () => clearInterval(timer))
+    void cycle.tick()
+  })
   return server
 }
 
-if (import.meta.main) displayServer(settings(process.env)).listen(8186, "127.0.0.1")
+if (import.meta.main) {
+  const config = settings(process.env)
+  displayServer(config, await configure(process.env, config)).listen(8186, "127.0.0.1")
+}

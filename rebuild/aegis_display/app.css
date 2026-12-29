@@ -78,6 +78,21 @@ section p,#checks { color:#c3c2ff }
 }
 footer { padding:1em 0; font-size:.9em; color:#b6b5ff }
 footer p+p { margin-top:.85em }
+#operations { background:var(--accent); color:var(--panel); padding:.7em; margin-top:.6em }
+#alerts { border-top:2px solid var(--frame); padding-bottom:max(1em,env(safe-area-inset-bottom)) }
+#alerts p { font-size:.91em; padding:0 0 .8em }
+#alerts .actions { display:flex; flex-wrap:wrap; gap:.8em }
+#alerts button {
+  flex:1;
+  margin:0 0 1em;
+  min-height:44px;
+  border:1px solid #71e8ff;
+  background:#71e8ff;
+  color:var(--panel);
+  text-decoration:none;
+}
+#alerts #alerts-off { background:transparent; color:#fff }
+#alerts button:disabled { opacity:.65 }
 @media (max-height:480px) {
   header { padding-top:0 }
   canvas { height:36svh }

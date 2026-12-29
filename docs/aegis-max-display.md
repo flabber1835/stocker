@@ -1,5 +1,11 @@
 # Aegis Max private display
 
+For optional, separate device enrollment and the passive Linux heartbeat
+see [Aegis Max private notifications](aegis-max-notifications.md).
+The dashboard uses push_ui.mjs, push_worker.js, max_push.mjs, max_queue.mjs,
+max_events.mjs and the source copy of mobile/push.mjs. Only the first two
+are public browser modules. Keep all sender and queue state private.
+
 ## PAPER account and next opening
 
 This revision replaces the model-only trade table. The disc and risk signal
@@ -138,7 +144,9 @@ modules. Set STOCKER_MOBILE_ORIGIN to the new tailnet URL,
 STOCKER_MOBILE_LOGIN to the same operator as Paper and STOCKER_MOBILE_VIEW
 to the Windows view.json path. Keep the optional SEC contact private.
 Start Node 24 with its permission model restricted to read the display
-release, its environment file and view only. Verify a request without the
+release, its environment file and view. For enabled notifications add
+only the separate files and queue permissions in the linked runbook.
+Verify a request without the
 forwarded identity fails before adding the dedicated Serve proxy. Check
 the phone over the private network and verify Paper's route still works.
 
