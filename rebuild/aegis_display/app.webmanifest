@@ -3,7 +3,7 @@
   "short_name": "Aegis Max",
   "start_url": "/",
   "display": "standalone",
-  "theme_color": "#706deb",
-  "background_color": "#01040a",
+  "theme_color": "#020309",
+  "background_color": "#020309",
   "icons": [{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]
 }

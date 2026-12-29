@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#706deb">
+  <meta name="theme-color" content="#020309">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>Aegis Max</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -15,10 +15,49 @@
   <script type="module" src="/push_ui.mjs"></script>
 </head>
 <body>
-  <header>
-    <canvas role="img" aria-label="Aegis Max helper votes" width="760" height="480"></canvas>
+  <div class="notices">
+    <p id="operations" role="status" hidden></p>
+    <p id="status" role="status">Loading model close</p>
+  </div>
+  <noscript>Enable JavaScript to view Aegis Max.</noscript>
+  <main>
+    <div class="cp-screen" id="portrait" hidden>
+      <canvas class="cp-sky" width="540" height="1170" aria-hidden="true"></canvas>
+      <header class="cp-crown">
+        <h1 class="cp-logo"><img src="/forum.svg" width="272" height="112" alt="Caesar’s Palace"></h1>
+        <div class="cp-monitor" role="status">
+          <span id="automation" class="cp-powered" data-state="unavailable">Autonomous trading unavailable</span>
+          <span class="cp-powered cp-review">Autonomous trading unavailable</span>
+          <span class="cp-notice"></span>
+        </div>
+      </header>
+      <div class="cp-face">
+        <div class="cp-orbit">
+          <input type="range" class="cp-range" aria-label="Model close date" min="0" max="15" step="1" value="15">
+          <svg class="cp-marks" viewBox="-288 -288 576 576" aria-hidden="true"></svg>
+          <div class="cp-numbers" aria-hidden="true"></div>
+        </div>
+        <button class="cp-center" type="button" aria-describedby="model-summary">
+          <span class="cp-status" id="model-summary">
+            <span class="cp-state"></span>
+            <span class="cp-value"><span class="cp-amount"></span><span>%</span></span>
+            <span class="cp-label">Core target</span>
+          </span>
+          <span id="past-date" class="cp-past" hidden>
+            <span class="cp-count"></span>
+            <span class="cp-unit"></span>
+            <span class="cp-day"></span>
+            <span class="cp-return">Latest close</span>
+          </span>
+        </button>
+      </div>
+      <section class="cp-core" aria-label="Core holdings">
+        <h2 class="cp-title" aria-live="polite" aria-atomic="true">Core holdings</h2>
+        <div class="cp-grid"></div>
+      </section>
+    </div>
     <div class="rail">
-      <div class="line"><h1>Aegis Max</h1><span id="paper">PAPER pending</span></div>
+      <div class="line"><strong>Aegis Max</strong><span id="paper">PAPER pending</span></div>
       <div id="reading" hidden>
         <div class="line" id="close"><time></time><i></i><span id="target"></span></div>
         <div class="line" id="risk" aria-label="Combined risk warning and components">
@@ -27,11 +66,6 @@
         <div class="line" id="freshness"><span id="checked"></span><span id="opening"></span></div>
       </div>
     </div>
-    <p id="status" role="status">Loading model close</p>
-  </header>
-  <main>
-    <noscript>Enable JavaScript to view Aegis Max.</noscript>
-    <p id="operations" role="status" hidden></p>
     <div id="display" hidden>
       <section aria-labelledby="plan">
         <h2 class="line"><span id="plan">PAPER plan</span><span id="date"></span></h2>
@@ -50,7 +84,9 @@
       <footer>
         <p id="checks"></p>
         <p>Plans are proposals. Holdings and up to 60 recent fills come from Alpaca PAPER since the cold start.</p>
-        <p>The disc counts helper warnings. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
+        <p>The corona shows 60 helpers over 16 closes. Positive scores glow blue to violet, near-zero scores pearl and negative scores gold to orange. Red marks helper warnings below −2%. The lights blend together.</p>
+        <p>Drag the rim to see calendar days before the latest close. Tap the center to return or pause motion.</p>
+        <p>The market word summarizes recent helper scores. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
       </footer>
     </div>
     <section id="alerts" aria-labelledby="alerts-title">
