@@ -22,9 +22,9 @@ from stocker_batch.v3_allocation import BILL
 
 
 # The reviewed daily installation, independent of the PAPER release and mutable status.
-_REVISION = "2ccba26696bc6e2660115a585bc9349152d65203"
+_REVISION = "f104a8998cbd5aa614f3bb8e4f2cfdc52ef5ec33"
 _ROOT = Path("/home/stocker-testudo/testudo/research") / ("max-" + _REVISION)
-_APP = "a94d7a5eb55374af2289adc0c36c2d28e62f177617d89766e8e2fbf2147ce323"
+_APP = "d229c18edf73eaf80f0af60fa6943dd50a22ce1e57f498ad0af944aa1c04faf8"
 _ANCHOR = "8855cd6c4e1ec4bf41f98b7d78d670a0480e01eaf38f7d2b2a556ba8b4427829"
 _active = local()
 
