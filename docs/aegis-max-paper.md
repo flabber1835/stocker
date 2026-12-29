@@ -148,22 +148,45 @@ or the machine missed it. No late replay is scheduled. At 09:47 and 10:05
 the lookup worker checks receipts. An unresolved outcome requires review.
 The display continues to show the strategy book. Use Alpaca PAPER for fills.
 
+### Native prices on a fully filled buy
+
+When the broker reports a six-place weighted average, reconstruct the
+trade from every native fill. A higher reported average can agree on
+the cash debit and cross the next cent when rounded up for sizing.
+For a completed Max multi-fill buy, require the average to be within
+the observed prices and less than one millionth of a dollar per share
+above the exact mean. A one-cent ceiling difference requires the native
+ceiling to equal the posted debit and the higher ceiling to equal the
+unclipped principal. Both calculations must preserve the same principal
+and reserve. Verify the entire account against independent activity.
+Other discrepancies still require investigation.
+
 ### One-time completion evidence
 
-The operator separately authorized completion of the 18 remaining purchases
-from the December 29 formation. The regular opener and lookup worker retain
-their existing hours and permissions. This exception only verifies receipts.
-It grants no dispatch authority and creates no new approval or order IDs.
+The operator authorized completion of the 18 remaining purchases from the
+December 29 formation. Ten were submitted under that authorization. A
+separate authorization covers the eight that had never been submitted. The
+regular opener and lookup worker retain their existing hours and permissions.
+Receipt validation grants no dispatch authority and creates no new plan,
+approval or order IDs.
 
 Retain the original two receipts, approval, funded amounts and claim history.
 Each additional intent must preserve its real timestamp and a
-`max_completion` record in the journal before submission. A reviewed digest
-binds the session, UTC limits and 18 ordered-by-hash purchase identities to
-one plan and approval. The separate single-use authorization chooses one UTC
-start at launch. Retain that consumed authorization for audit. Every new
-receipt must name the same start. The 15-minute interval must fit entirely
-between 15:15 and 20:30 UTC on December 29, 2026. The first two minutes are
-reserved for checks and the end is exclusive.
+`max_completion` record in the journal before submission. Retain both consumed
+authorizations for audit. The fixed December 29, 2026 receipt sequence is
+
+- Purchases 1–2 retain their ordinary opening evidence.
+- Purchases 3–12 retain the original `aegis-completion/1` manifest and its
+  actual start of 15:50:30.865429 UTC. Its 18 purchase fingerprints remain
+  unchanged. This marker is invalid for the final eight purchases.
+- Purchases 13–20 require `aegis-completion/2`. Its separate digest binds
+  the eight remaining purchase identities, original permit digest and
+  original launch time. All eight must share a single new start. The full
+  interval must fit between 16:06 and 20:30 UTC.
+
+Each interval lasts 15 minutes. The first two minutes are reserved for checks
+and the end is exclusive. An incomplete opening must match an exact prefix of
+the approved sequence.
 
 Replay checks the journal evidence independently of any running recovery
 process. Existing account, broker, fill, cash, position, clock skew and
