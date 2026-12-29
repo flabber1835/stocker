@@ -71,7 +71,7 @@ def plan(host, settings, db, client, revision, pin, status, *, strict):
     day = date.fromisoformat(opening)
     if now().astimezone(paper_view.NY).strftime("%Y-%m-%dT%H:%M") >= opening + "T09:30":
         return "past", []
-    if os.path.lexists(host.timer.WORK / "HOLD") or os.path.lexists(STATUS.parent / "ATTENTION"):
+    if paper_view.held(BASE) or os.path.lexists(STATUS.parent / "ATTENTION"):
         return "blocked", []
 
     def authorize(connection):
@@ -102,8 +102,9 @@ def plan(host, settings, db, client, revision, pin, status, *, strict):
                     and close.reading.target == status["target"] and close.reading.next_open == day)
             os.environ["STOCKER_RC1_DIRECTORY"] = shadow["STOCKER_RC1_DIRECTORY"]
             try:
-                return "ready", opening_report.preview(
+                orders = opening_report.preview(
                     db, client, mandate, authorize, close, shadow["STOCKER_PLANNING_DSN"])
+                return ("blocked", []) if paper_view.held(BASE) else ("ready", orders)
             finally:
                 os.environ.pop("STOCKER_RC1_DIRECTORY", None)
     except Exception:

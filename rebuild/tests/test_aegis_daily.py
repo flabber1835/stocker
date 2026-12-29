@@ -130,6 +130,7 @@ def test_immutable_date_and_supplement(tmp_path, launch, monkeypatch):
 
 
 def test_no_gap_filling_failed_run_marks_attention(tmp_path, monkeypatch):
+    monkeypatch.setattr(daily, "BASE", tmp_path)
     db = NS(read_only=True, autocommit=True, execute=lambda q: NS(fetchone=lambda: ("on",)))
     monkeypatch.setattr(daily.testudo_ingest, "sessions", lambda db: {})
     monkeypatch.setattr(daily.aegis_max, "checked", lambda snapshot: (None, None))
@@ -147,7 +148,7 @@ def test_no_gap_filling_failed_run_marks_attention(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         fail()
     assert daily.main("close") == 1
-    assert {p.name for p in tmp_path.iterdir()} == {"ATTENTION", ".writer.lock"}
+    assert {p.name for p in tmp_path.iterdir()} == {"ATTENTION", ".writer.lock", "max-incident.json"}
 
 
 def test_runtime_refuses_broker_environment(monkeypatch):
@@ -315,6 +316,7 @@ def test_prior_close_mismatch_quarantined_before_write_once_publication(tmp_path
 
 
 def test_failure_receipt_preserves_first_attempt_and_omits_error_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(daily, "BASE", tmp_path)
     monkeypatch.setattr(daily, "WORK", tmp_path)
     monkeypatch.setattr(daily.testudo_host, "_due", lambda now: DAY)
     folder = tmp_path / "reviews"

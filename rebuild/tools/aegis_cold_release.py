@@ -15,10 +15,10 @@ import zipfile
 
 
 RELEASES = {
-    "daily": ("6815dc417dcbd7c1c60e2ed30499e83404a9a836",
-              "5b45ef3cc4e98084b8c040669e45069d5a0ef02dce143396b598de17c54621b0"),
-    "paper": ("e7bd03e65624d80c0c83eb7dd3c3f740a42c31d4",
-              "283a7935a0de95b5799a95a559be536ca771b18c18a47561b42ef75868d4a5bc"),
+    "daily": ("f55dc5a9dab23725caa94dee7e6b9d55d3d854c6",
+              "63f4c0d06a779534a38fdc4cb877afb6b27af6a212c7943b30e573995db5b2ae"),
+    "paper": ("f372392b9ca8bd253db5a6a635dbaf08184f116a",
+              "fae1259fc1ded9ebba694386dcc602ae851a8423ff88b2417b79009f19da4a85"),
 }
 FOLDERS = ("rebuild/deploy", "rebuild/stocker_batch")
 HISTORY = "rebuild/stocker_batch/aegis_history.json"

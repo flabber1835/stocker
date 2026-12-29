@@ -16,7 +16,7 @@ import psycopg
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from deploy import aegis_context, aegis_max, release_digest, testudo_host
+from deploy import aegis_context, aegis_incident, aegis_max, release_digest, testudo_host
 from stocker_batch import aegis_journal as ledger, rc1_actions, testudo_ingest
 from stocker_batch.aegis_books import require
 from stocker_batch.alpaca_data import action_window
@@ -31,6 +31,10 @@ RUNTIME = BASE / "release-0a1c5525d/.venv/bin/python"
 DSN = "postgresql://rc1_shadow@/testudo_shadow?host=/home/stocker-testudo/testudo/state/socket"
 FIRST = date(2026, 12, 24)
 RECOVERY = BASE / "max-evidence"
+
+
+class AwaitingClose(ValueError):
+    """Only the newest due close is missing. An older gap requires review."""
 
 
 def _guard():
@@ -178,6 +182,8 @@ def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, ch
                 ledger.write(provisional, captured)
         while tip.reading.session < due:
             day = tip.reading.next_open
+            if day == due and day not in receipts:
+                raise AwaitingClose("Awaiting latest market close")
             require(day <= due and day in receipts)
             obs = _observation(db, day, receipts[day])
             require(obs.digest == observations[day])
@@ -317,7 +323,12 @@ def run(action, now):
             return _active(action, now)
         except Exception as error:
             if action == "close":
-                _review(now, error)
+                try:
+                    if not isinstance(error, (AwaitingClose, aegis_context.SourceUnavailable)):
+                        revision = Path(__file__).resolve().parents[2].name.removeprefix("max-")
+                        aegis_incident.record(BASE, "close", revision, dict(status="blocked", stage=_stage(error)))
+                finally:
+                    _review(now, error)
             raise
 
 

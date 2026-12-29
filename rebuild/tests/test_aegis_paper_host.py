@@ -244,7 +244,7 @@ def test_lock_binding_lookup_only_and_redaction(install, monkeypatch, action, wo
     host.source.current.assert_called_with(x.close, recovery=action == "recover")
 
 
-@pytest.mark.parametrize("fault", ["revoked", "credentials", "journal", "source", "fence"])
+@pytest.mark.parametrize("fault", ["revoked", "credentials", "journal", "source", "fence", "incident"])
 def test_dispatch_rechecks_authority(install, monkeypatch, fault):
     x = install
 
@@ -252,6 +252,8 @@ def test_dispatch_rechecks_authority(install, monkeypatch, fault):
         assert authorize(db) == mandate
         if fault == "revoked":
             (x.work / "HOLD").touch()
+        if fault == "incident":
+            (timer.BASE / "max-incident.json").symlink_to("missing")
         if fault == "fence":
             (timer.BASE / "max-switch.pending").symlink_to("missing")
         if fault == "credentials":
@@ -273,6 +275,10 @@ def test_review_required_no_exception_leak_and_no_success_after_partial_recovery
     monkeypatch.setattr(host.paper, "recover", Mock(return_value=dict(status="reconciled", private="private")))
     assert host.main(["recover", REV, install.pin]) == 1
     assert json.loads(capsys.readouterr().out) == dict(status="reconciled", opening=START)
+    assert (timer.BASE / "max-incident.json").is_file()
+
+
+def test_unexpected_opening_error_remains_unknown(install, monkeypatch, capsys):
     monkeypatch.setattr(host.paper, "opening", Mock(side_effect=RuntimeError("private")))
     assert host.main(["open", REV, install.pin]) == 1
     assert json.loads(capsys.readouterr().out) == dict(status="unknown", reason="AEGIS_REVIEW_REQUIRED")
@@ -280,9 +286,10 @@ def test_review_required_no_exception_leak_and_no_success_after_partial_recovery
     assert "private" not in capsys.readouterr().out
 
 
-def test_hold_allows_claim_observation_only(install, monkeypatch):
+@pytest.mark.parametrize("stop", ["paper-state/HOLD", "max-incident.json"])
+def test_hold_allows_claim_observation_only(install, monkeypatch, stop):
     x = install
-    (x.work / "HOLD").touch()
+    (timer.BASE / stop).touch()
 
     def inspect(db, client, mandate, authorize, close, collector, *, held):
         assert held is True and authorize(db) == MANDATE
