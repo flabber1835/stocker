@@ -2,7 +2,7 @@
 
 import csv
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import gzip
 import hashlib
 import io
@@ -234,13 +234,13 @@ def slots(book, assets, target, exposure, band=None):
         require(band["order"] == [item["security_id"] for item in book["holdings"]]
                 and len(weights) == len(band["order"]) >= 2 and all(0 < w <= 1 for w in weights))
         mean = sum(weights) / len(weights)
-        for sid, weight in zip(band["order"], weights):
+        for item, weight in zip(book["holdings"], weights, strict=True):
             if target != exposure:
-                rebalance[sid] = "-"
+                rebalance[item["slot"]] = "-"
             else:
-                rebalance[sid] = "TRIM" if weight > mean else "ADD" if weight < mean else "HOLD"
+                rebalance[item["slot"]] = "TRIM" if weight > mean else "ADD" if weight < mean else "HOLD"
     for item in book["holdings"]:
-        action = rebalance.get(item["security_id"], intent)
+        action = rebalance.get(item["slot"], intent)
         set_slot(item, "CLOSE" if item["exit_reason"] is not None else action)
     for item in book["entries"]:
         set_slot(item, "OPEN")
@@ -263,11 +263,20 @@ def checkpoint(root, revision, tip, lineage):
 
 
 def positions(triples):
-    result = {}
-    for _, sid, qty in triples:
-        require(sid not in result and Decimal(qty).is_finite() and Decimal(qty) > 0)
+    """Separate episodes can receive the same security in a conversion."""
+    result, seen, shared = {}, set(), set()
+    for slot, sid, qty in triples:
+        require(type(slot) is int and 0 <= slot < 20 and slot not in seen)
+        require(isinstance(sid, str) and sid and isinstance(qty, str)
+                and Decimal(qty).is_finite() and Decimal(qty) > 0)
+        seen.add(slot)
+        if sid in result:
+            shared.add(sid)
+            with localcontext() as ctx:
+                ctx.prec = 64
+                qty = str(Decimal(result[sid]) + Decimal(qty))
         result[sid] = qty
-    return result
+    return result, shared
 
 
 def projection(root, baseline, prior):
@@ -287,6 +296,7 @@ def projection(root, baseline, prior):
     tip = None
     pending = []
     previous = prior["positions"] if prior else baseline["positions"]
+    shared = set()
     recent = prior["activity"] if prior else baseline["activity"]
     gap = (prior or baseline)["activityGap"]
     since = prior["session"] if prior else BOUNDARY
@@ -313,8 +323,10 @@ def projection(root, baseline, prior):
         lineage = digest(raw)
         if session == since:
             require(prior["lineage"] == lineage)
+            saved, shared = positions(tip["positions"][MAIN])
+            require(saved == previous)
         if session > since:
-            pending.append((session, positions(tip["positions"][MAIN])))
+            pending.append((session, *positions(tip["positions"][MAIN])))
     require(status["session"] == session and status["next_open"] == opening and status["lineage"] == lineage
             and status["target"] == target and (since == BOUNDARY or since in [p.stem for p in history]))
     state = checkpoint(root, pins["revision"], tip, lineage)
@@ -326,17 +338,21 @@ def projection(root, baseline, prior):
     if tip:
         require(tip["positions"][MAIN] == triples)
     else:
-        require({k: float(q) for k, q in positions(triples).items()} ==
+        require({k: float(q) for k, q in positions(triples)[0].items()} ==
                 {k: float(q) for k, q in baseline["positions"].items()})
     # Only confirmed continuous security IDs with unchanged split scale can
     # produce a resize. Omit ambiguous exits and resizes during a cold catch-up.
     previous_assets = prior["assets"] if prior else {}
     symbols = {sid: x["ticker"] for sid, x in assets.items()}
-    for day, current in pending:
+    for day, current, repeated in pending:
         omit = {sid for sid in previous if sid not in previous_assets or sid not in assets
                 or previous_assets[sid] != [assets[sid]["ticker"], assets[sid]["scale"]]}
+        omit.update(shared | repeated)
+        if previous.keys() - assets.keys():
+            # A vanished source may deliver stock. Never infer a purchase from that increase.
+            omit.update(sid for sid, qty in current.items() if Decimal(qty) > Decimal(previous.get(sid, "0")))
         recent, gap = update_activity(day, previous, current, symbols, omit, recent, gap)
-        previous = current
+        previous, shared = current, repeated
     require(json.loads((work / "status.json").read_bytes()) == status)
     observed = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     band = state["books"][MAIN].get("band")
@@ -347,7 +363,7 @@ def projection(root, baseline, prior):
     display = dict(session=session, nextOpen=opening, target=target, attention=review,
                    risk=signal, activityGap=gap, rebalance=rebalance,
                    observed=observed, days=days, slots=slots(book, assets, target, exposure, band), activity=recent)
-    cursor = dict(session=session, lineage=lineage, positions=positions(triples), activity=recent, activityGap=gap,
+    cursor = dict(session=session, lineage=lineage, positions=positions(triples)[0], activity=recent, activityGap=gap,
                   assets={sid: [assets[sid]["ticker"], assets[sid]["scale"]] for _, sid, _ in triples})
     return display, cursor
 

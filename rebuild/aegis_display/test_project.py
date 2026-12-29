@@ -83,6 +83,57 @@ class ProjectionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.slots(book, assets, .55, .55, band)
 
+    def test_shared_listing_preserves_per_slot_intent(self):
+        lots = [dict(slot=i, security_id="1", exit_reason=None) for i in (8, 3)]
+        book = dict(holdings=lots, entries=[], cooling=[])
+        view = p.slots(book, {"1": dict(ticker="AAA")}, .55, .55, dict(order=["1", "1"], weights=[.65, .35]))
+        self.assertEqual([view[i]["action"] for i in (8, 3)], ["TRIM", "ADD"])
+        self.assertEqual(p.positions([[8, "1", "0.01"], [3, "1", "2.03"]]), ({"1": "2.04"}, {"1"}))
+        for triple in ([8, "2", "1"], [20, "1", "2"], [True, "1", "3"], [2, "1", "-3"], [1, "1", "NaN"]):
+            with self.assertRaises(ValueError):
+                p.positions([[8, "1", "1"], triple])
+
+    def test_conversion_keeps_projection_current_without_inferred_activity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            work = root / "max-state"
+            (work / "history").mkdir(parents=True)
+            (work / "identity.json").write_bytes(p.encode(dict(seed=p.SEED, actions=p.ACTIONS, revision="a"*40)))
+            parent = p.digest(p.encode([p.VERSION, p.FROZEN, p.SEED, p.ACTIONS]))
+            baseline = dict(boundary(), positions={"gone": "5"})
+            prior = None
+            for i, (day, nxt) in enumerate([(p.FIRST, "2026-12-29"), ("2026-12-29", "2026-12-30")]):
+                lots = [[3, "1", "2"], [8, "1", "3"], [7, "2", "1"]] if not i else [[8, "1", "3"], [7, "2", "1"]]
+                holdings = [dict(slot=s, security_id=k, shares=q, exit_reason=None) for s, k, q in lots]
+                book = dict(session=day, holdings=holdings, entries=[], cooling=[])
+                assets = dict(a=dict(sid="1", ticker="ABC", scale=1), b=dict(sid="2", ticker="XYZ", scale=1))
+                state = p.encode(dict(session=day, assets=assets, books={p.MAIN: dict(book=book)}))
+                entry = row(day, helpers(), i)
+                if i:
+                    del entry["close"]["helpers"]["0"]
+                entry.update(version=p.VERSION, previous=parent, checkpoint=p.digest(state), positions={p.MAIN: lots})
+                entry["decision"].update(voters=60, exposure=.55, target=.55, next_open=nxt)
+                (work / "history" / (day + ".json")).write_bytes(p.encode(entry))
+                parent = p.digest(p.encode(entry))
+                status = dict(profile=p.VERSION, session=day, next_open=nxt, days=i+1, target=.55, voters=60,
+                              trading_enabled=False, lineage=parent)
+                (work / "status.json").write_bytes(p.encode(status))
+                (work / "latest.gz").write_bytes(parent.encode() + gzip.compress(state))
+                warm, prior = p.projection(root, deepcopy(baseline), prior)
+                cold, cursor = p.projection(root, deepcopy(baseline), None)
+                self.assertEqual(cursor, prior)
+                self.assertEqual(warm["slots"], cold["slots"])
+                self.assertEqual(prior["positions"]["1"], "3" if i else "5")
+                self.assertEqual(warm["activity"], [])
+                self.assertEqual(warm["activityGap"], day)
+                if not i:
+                    incoming, _ = p.projection(root, boundary(), None)
+                    self.assertEqual([r["symbol"] for r in incoming["activity"]], ["XYZ"])
+                    self.assertEqual(incoming["activityGap"], day)
+                bad = dict(prior, positions={"1": "7"})
+                with self.assertRaises(ValueError):
+                    p.projection(root, deepcopy(baseline), bad)
+
     def test_changes(self):
         changes = p.changes(p.FIRST, {"a": "1", "b": "0.000000001", "c": "2"},
                             {"a": "1.02", "c": "4"}, {"a": "AAA", "b": "BBB", "c": "CCC"}, {"c"})
