@@ -63,7 +63,8 @@ def _match(fill, rows, balance, cash):
     require(rows and all(row.get("client_order_id") == order.identifier for row in rows))
     start = balance.get(name, Decimal(0))
     leg = dict(symbol=name, asset_id=str(order.asset), starting_shares=decimal_text(start))
-    receipt = dict(security_id=name, asset_id=str(order.asset), filled_shares=decimal_text(fill.shares),
+    receipt = dict(security_id=name, asset_id=str(order.asset), client_order_id=order.identifier,
+                   filled_shares=decimal_text(fill.shares),
                    fill_price=decimal_text(fill.price), broker_status=fill.status, status="reconciled")
     if order.side == "sell":
         retain = decimal_text(start - order.amount)
