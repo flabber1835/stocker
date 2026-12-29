@@ -132,15 +132,17 @@ def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, ch
     require(db.read_only is True and db.autocommit and due >= FIRST)
     require(db.execute("SHOW transaction_read_only").fetchone() == ("on",))
     receipts = testudo_ingest.sessions(db)
+    current = None
     if due > FIRST and not check_only and due in receipts:
         current = _observation(db, due, receipts[due])
-        _supplement(root, current, acquire)
+        captured = _supplement(root, current, acquire)
     controller, reading = aegis_max.checked(snapshot)
     observations = dict(db.execute("SELECT session, digest FROM testudo_evidence.days")) if receipts else {}
     tip = ledger.restore(root, seed, anchor, controller, reading, receipts, observations, not check_only)
     require(tip.reading.session <= due)
     if tip.reading.session != FIRST:
-        old = _observation(db, tip.reading.session, receipts[tip.reading.session])
+        old = current if current is not None and tip.reading.session == due else _observation(
+            db, tip.reading.session, receipts[tip.reading.session])
         row = json.loads(ledger.read(root / "history" / f"{tip.reading.session}.json"),
                          object_pairs_hook=unique_keys)
         require(row["observation"] == old.digest)
@@ -151,8 +153,12 @@ def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, ch
         while tip.reading.session < due:
             day = tip.reading.next_open
             require(day <= due and day in receipts)
-            obs = _observation(db, day, receipts[day])
-            payload = _supplement(root, obs, acquire)
+            if day == due:
+                require(current is not None and current.digest == observations[day])
+                obs, payload = current, captured
+            else:
+                obs = _observation(db, day, receipts[day])
+                payload = _supplement(root, obs, acquire)
             _guard()
             tip = ledger.append(root, tip, controller, obs, prior_actions, payload, aegis_context.decode)
             if root == WORK:
@@ -197,8 +203,9 @@ def _screen(db, state, earlier, record, payload):
         # Preserve the current capture across a gap. No decision can cross it.
         return
     previous = earlier if prior == FIRST else _observation(db, prior, testudo_ingest.sessions(db)[prior]).actions
-    _, _, terms = aegis_context.decode(payload, day, record)
     try:
+        prices, yields, terms = aegis_context.decode(payload, day, record)
+        ledger.market_context(state, day, prices, yields)
         ledger.aegis_panel.roll(state, record, previous, **terms)
     except (ValueError, ArithmeticError, TypeError, KeyError):
         _guard()

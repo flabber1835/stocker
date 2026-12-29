@@ -18,9 +18,17 @@ class Claim(v3_statement.Entitlement):
     account: None = Field(default=None, exclude=True)
 
 
+class GrossReceipt(Contract):
+    """Earlier Max dividend receipt required for an independently posted debit."""
+    identifier: str = Field(min_length=1)
+    reference: str = Field(pattern=r"^[a-f0-9]{64}$")
+    posted: Session
+
+
 class Link(v3_statement.Link):
     claim: Claim
     max_asset: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_gross: GrossReceipt | None = Field(default=None, exclude_if=lambda value: value is None)
     posted: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     reference: str = Field(pattern=r"^[a-f0-9]{64}$")
     reverses: None = Field(default=None, exclude=True)
@@ -34,6 +42,10 @@ class Review(Contract):
     @model_validator(mode="after")
     def distinct_postings(self):
         rows = self.links + self.fees
+        if any(link.max_gross and (not link.max_asset or not link.max_asset.int
+                                   or link.code not in ("DIVFT", "DIVNRA") or link.claim.kind != "dividend"
+                                   or link.max_gross.identifier == link.identifier) for link in self.links):
+            raise ValueError("Invalid withholding evidence")
         if not rows or len({row.identifier for row in rows}) != len(rows):
             raise ValueError("expected distinct cash activities")
         if self.fees and any(link.max_asset is None and (link.claim.kind != "dividend" or link.posted)
@@ -46,6 +58,7 @@ class Review(Contract):
         for entry in rows:
             entry.pop("posted", None)
             entry.pop("max_asset", None)
+            entry.pop("max_gross", None)
             entry["claim"]["account"] = account
         return tuple(v3_statement.Link.model_validate(entry) for entry in rows)
 
@@ -67,7 +80,7 @@ def _anchor(account):
 
 
 def _groups(account):
-    """Bind a claim and its withholding to one date, with unique activity IDs."""
+    """Keep claim components on one date unless Max proves the earlier gross receipt."""
     review = account.cash_review
     links = review.bound(account.account)
     _require(len({link.identifier for link in links}) == len(links))
@@ -77,7 +90,9 @@ def _groups(account):
         if source.posted:
             _require(_anchor(account) <= day < account.session and closing_calendar(day).is_session(day)
                      and (link.claim.kind == "dividend" or source.max_asset is not None))
-        _require(claims.setdefault(link.claim.action, day) == day)
+        gross_day = source.max_gross.posted if source.max_gross else day
+        _require(not source.max_gross or link.claim.payable <= gross_day < day)
+        _require(claims.setdefault(link.claim.action, gross_day) == gross_day)
         component = link.claim.action, link.code in ("DIVFT", "DIVNRA")
         _require(component not in components)
         components.add(component)
@@ -98,6 +113,14 @@ def _check(account, groups, day, activities):
     after = account.cash if day == account.session else _amount(account, groups, day, through=True)
     observed = v3_broker.Snapshot(account.account, day, after, (), tuple(activities))
     links = tuple(groups.get(day, ()))
+    earlier = {source.identifier: source.max_gross for source in account.cash_review.links if source.max_gross}
+    if earlier:
+        gross = tuple(v3_statement.Link(
+            claim=link.claim, code="DIV", amount=str(link.claim.gross),
+            identifier=earlier[link.identifier].identifier, reference=earlier[link.identifier].reference)
+            for link in links if link.identifier in earlier)
+        before = before.model_copy(update=dict(outstanding=gross, seen=frozenset(v.identifier for v in gross),
+                                                claims=tuple(v.claim for v in gross)))
     assets = {link.identifier: account.assets.get(link.claim.symbol) for link in links}
     refs = {item.identifier: item.fingerprint for item in observed.activity}
     for source in account.cash_review.links:
@@ -220,7 +243,7 @@ def recheck(db, account, client):
     rc1_account_basis.continuation(db, account, day, selected, key, review, client)
 
 
-def history(db, account, day, *, fee_ids=None):
+def history(db, account, day, *, fee_ids=None, max_rows=None):
     """Only a wholly unused approval leaves the payment unconsumed."""
     from . import rc1_approval
 
@@ -237,6 +260,8 @@ def history(db, account, day, *, fee_ids=None):
     """, (account, day)):
         selected = rc1_approval.load(db, account, session, key)
         review = Review.model_validate(selected.saved["proposal"]["account"]["cash_review"])
+        if max_rows is not None and selected.saved["proposal"].get("aegis_series"):
+            max_rows.extend((v.posted or session, v) for v in review.links if v.max_asset)
         if fee_ids is not None:
             fee_ids.update(fee.identifier for fee in review.fees)
         yield from review.bound(account)
@@ -246,6 +271,9 @@ def basis(db, account):
     """Recheck the preceding closing inventory and prior links under the account lock."""
     from . import rc1_approval, rc1_resolution
 
+    if getattr(account, "max_delivery", None) is not None:
+        from . import aegis_delivery
+        account = aegis_delivery.before(account)
     previous = _anchor(account)
     fees = account.cash_review.fees
     if fees:
@@ -267,7 +295,10 @@ def basis(db, account):
         aegis_payments.verify_links(prior, account.cash_review.links)
         _require({r.action for r in account.max_rights}.isdisjoint(link.claim.action for link in account.cash_review.links))
     used_ids = set()
-    history = rc1_resolution._cash_history(db, account.account, account.session, earlier_only=True, fee_ids=used_ids)
+    delayed = [v for v in account.cash_review.links if v.max_gross]
+    sources = [] if delayed else None
+    history = rc1_resolution._cash_history(db, account.account, account.session, earlier_only=True,
+                                           fee_ids=used_ids, max_rows=sources)
     used_ids.update(link.identifier for link in history)
     if fees:
         _require(all(f.identifier not in used_ids for f in fees))
@@ -278,5 +309,9 @@ def basis(db, account):
         _require(all(any((f.order is None or order == str(f.order)) and (f.code == "CAT" or kind == "paper_exit")
                          for kind, order in fills) for f in fees))
     used_claims = {link.claim.action for link in history}
-    _require(all(link.identifier not in used_ids and link.claim.action not in used_claims
+    _require(all(link.identifier not in used_ids and (link.max_gross or link.claim.action not in used_claims)
                  for link in account.cash_review.links))
+    if delayed:
+        from . import aegis_withholding
+        for link in delayed:
+            aegis_withholding.verify(link, sources, history, account.cash_review.links, account.session)

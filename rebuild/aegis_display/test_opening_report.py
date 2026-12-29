@@ -96,6 +96,27 @@ class OpeningReport(unittest.TestCase):
         self.paper.rc1_posted._decisions.assert_called_once_with(self.proposal, self.plan.buys, 17, 17)
         self.paper._formation.assert_not_called()
 
+    def test_conditional_ceiling_includes_the_group_reserve_only_for_sales(self):
+        self.mandate.first = self.prior
+        self.proposal["aegis_rounding"] = "gross/1"
+        self.plan.buys = {"AAA": Decimal(100), "BBB": Decimal(2)}
+        self.plan.exits = {"ZZZ": Decimal(1)}
+        posted = self.paper.rc1_posted
+        posted.rounding_buffer = Mock(return_value=Decimal(".01"))
+        posted._decisions.return_value = [dict(symbol="AAA", notional="99"), dict(symbol="BBB", notional="1")]
+        self.assertEqual(self.preview()[-1],
+                         dict(symbol="BBB", side="BUY", amount="1", unit="USD", conditional=True))
+        posted.rounding_buffer.assert_called_once_with(self.plan.buys, Decimal(102))
+        ceiling = Decimal("102.01")
+        posted._decisions.assert_called_once_with(self.proposal, self.plan.buys, ceiling, ceiling)
+
+        self.plan.exits = {}
+        posted._decisions.return_value = [dict(symbol="AAA", notional="8.5"), dict(symbol="BBB", notional="0")]
+        self.assertEqual(self.preview(), [
+            dict(symbol="AAA", side="BUY", amount="8.5", unit="USD", conditional=False)])
+        posted.rounding_buffer.assert_called_once()
+        posted._decisions.assert_called_with(self.proposal, self.plan.buys, Decimal(10), Decimal("9.50"))
+
     def test_rebalance_does_not_publish_prior_equity_as_trade_size(self):
         self.mandate.first = self.prior
         self.plan.exits = {"ZZZ": Decimal("2")}

@@ -1,5 +1,28 @@
 # Aegis Max daily corporate actions
 
+## Exchange evidence and payment dates
+
+Seal new equity observations with context version 4. Keep the original
+readers for versions 1 through 3 so a restart reproduces the prior ledger.
+Both daily processing and PAPER require a unique, dated target notice.
+Count amendments, conflicting notices and unavailable pages before approving
+terms. Retain each successful page independently and record every missing
+page by its feed ID. A failed fetch for a different identified target may
+leave a verified notice usable. An ambiguous target cannot do so.
+
+Parse each notice once per independent check. Preserve nested text and
+recognize only explicit all-cash consideration and a separately verified
+special cash dividend. For a full exchange web page, verify the unique
+notice container, sidebar, complete closing statement, halt details,
+suspension date and consideration table. Keep the article in scope up to
+the identified subscription footer. Reject unsupported layouts, unknown
+economic clauses, alternative terms and unidentified components.
+A payment date may complete an undated
+cash notice only when the captured identity, amount, effective date and
+other terms still agree. Compare with a temporary copy of the prior
+announcement. Never rewrite observations, accepted history or a known
+payment date. A new schedule alone cannot authorize broker cash.
+
 ## Component accounting for new captures
 
 The new daily protocol distinguishes cash consideration and any extra USD

@@ -32,6 +32,21 @@ Positions come from Alpaca PAPER. The fill list represents up to 60 recent
 executions since the first mandated session in New York, including partial
 fills separately. Never infer missing broker history from a change in shares.
 
+On a weekend or holiday strictly between an accepted close and the
+next exchange session, the private observer can rebuild a fresh preview.
+Verify the exchange calendar, broker clock, actual observation date, prior
+receipts and all intervening activity. Preserve the ordinary expiration,
+hold and lineage checks. This read-only path confers no order authority
+and does not change the trading schedule.
+
+The opening and recovery reports include a pending payment count and
+the earliest contractual due date while receivables remain. An upcoming
+or same-day payment is informational. A verified opening with a past-due
+payment, or a payment proof failure, raises the existing corporate-action
+signal. Evaluate lateness against the verified opening date so that a
+calendar rollover alone cannot manufacture a missed credit. Preserve the
+public heartbeat and dashboard formats.
+
 ## Projection
 
 After a conversion, two strategy lots can share a security. Keep both

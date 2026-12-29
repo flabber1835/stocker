@@ -209,6 +209,13 @@ def _report(action, result, day=DAY):
         value = result.get(key)
         if type(value) is int and 0 <= value <= 100:
             public[key] = value
+    earliest = result.get("earliest_payment")
+    if public.get("pending_payments") and isinstance(earliest, str):
+        try:
+            if date.fromisoformat(earliest).isoformat() == earliest:
+                public["earliest_payment"] = earliest
+        except ValueError:
+            pass
     orders = public.get("sales", 0) + public.get("purchases", 0)
     if status in ("blocked", "reconciled") and 0 < public.get("filled", 0) < orders:
         public["status"] = "partial"

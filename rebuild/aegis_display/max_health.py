@@ -32,7 +32,7 @@ LIMIT = {"close": 23, "preflight": 9, "open": 14, "recover": 9}
 ACTION_ERRORS = {
     "AEGIS_DELIVERY_UNPROVEN", "AEGIS_ACTION_DATE", "RC1_ACTION_SCOPE_UNPROVEN",
     "RC1_ACTION_DATE_INVALID", "RC1_ACTION_CAPTURE_MISSING", "TESTUDO_PRIOR_ACTION_CONFLICT",
-    "TESTUDO_ANNOUNCEMENT_CONFLICT",
+    "TESTUDO_ANNOUNCEMENT_CONFLICT", "AEGIS_PAYMENT_UNPROVEN",
 }
 
 
@@ -131,6 +131,36 @@ def _inspect(job, slots, now, events, running):
     return None, None
 
 
+def _late_recovery(now, slots, events, target, prior):
+    """Only a later independent recovery can settle a counted partial opening."""
+    if not slots or not prior:
+        return None
+    start, day = slots[-1]
+    if (start.time() != time(10, 5) or day != target or prior.get("opening") != day
+            or prior.get("status") != "partial" or type(prior.get("unknown_orders")) is not int
+            or prior["unknown_orders"] != 0):
+        return None
+    purchases, sales, partial = prior.get("purchases"), prior.get("sales", 0), prior.get("filled")
+    if (not all(type(n) is int and n >= 0 for n in (purchases, sales, partial))
+            or not 0 < partial < purchases + sales <= 100):
+        return None
+    end = start + timedelta(minutes=LIMIT["recover"])
+    later = [(job, at, report) for job, at, report in events
+             if job in ("open", "recover") and end < at <= now and at.date() == start.date()]
+    if not later:
+        return None
+    job, at, report = later[-1]
+    # Verified re-entry reports only the final fill count after full account
+    # reconciliation. The scheduled partial supplies the original funded total.
+    if (job == "recover" and at.time() < time(16) and _success(job, report, target)
+            and type(report.get("unknown_orders", 0)) is int
+            and type(report.get("filled")) is int and report["filled"] == purchases + sales
+            and report.get("purchases", purchases) == purchases and report.get("sales", sales) == sales
+            and "reason" not in report):
+        return report
+    return None
+
+
 def _action_dates(accepted, events):
     """Only the accepted close's unsupported actions, grouped by economic date."""
     dates = {}
@@ -154,6 +184,7 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
         issues.add("hold")
     faults = {}
     verified = set()
+    late = None
     for job, name in UNITS.items():
         timer, worker = states.get(name + ".timer", {}), states.get(name + ".service", {})
         if (timer.get("ActiveState") != "active" or timer.get("UnitFileState") != "enabled"
@@ -167,6 +198,10 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
                 issues.add("paper" if job == "paper" else "schedule")
             continue
         target, failure = _inspect(job, slots[job], now, events, worker.get("ActiveState") in {"active", "activating"})
+        if job == "recover" and not failed and worker.get("ActiveState") == "inactive":
+            late = _late_recovery(now, slots[job], events, target, failure)
+            if late is not None:
+                failure = None
         if failed or failure is not None:
             faults[job] = (target, failure or {})
         elif target and job in {"recover", "open"}:
@@ -178,14 +213,23 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
     # Carry a short-lived failure for three polls even if its retry was immediate.
     flagged = _action_dates(accepted, events)
     filled = None
+    overdue = False
     for job, at, report in events:
         for start, target in reversed(slots[job]):
-            if not start <= at <= start + timedelta(minutes=LIMIT[job]):
+            if not (start <= at <= start + timedelta(minutes=LIMIT[job])
+                    or job == "recover" and report is late and report["opening"] == target):
                 continue
             if now - at <= timedelta(minutes=3) and not _success(job, report, target):
                 issues.add(job)
                 if report.get("opening") == target and report.get("reason") in ACTION_ERRORS:
                     issues.add("corporate")
+            if job in ("open", "recover") and _success(job, report, target):
+                # Only a newer verified account observation can clear an overdue
+                # right. Never infer a missed payment from a holiday rollover.
+                due = report.get("earliest_payment")
+                pending = report.get("pending_payments")
+                overdue = (type(pending) is int and 0 < pending <= 100 and isinstance(due, str)
+                           and re.fullmatch(r"\d{4}-\d\d-\d\d", due) is not None and due < target)
             count = report.get("filled")
             if (job in ("open", "recover") and report.get("opening") == target == str(now.date())
                     and report.get("status") in ("verified", "partial", "blocked", "unknown", "reconciled")
@@ -193,6 +237,8 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
                 filled = dict(day=target, count=count)
             break
 
+    if overdue:
+        issues.add("corporate")
     for job, (target, report) in faults.items():
         if job in ("preflight", "open") and target in verified:
             continue

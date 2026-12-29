@@ -1,7 +1,8 @@
 """Aegis Max formation and explicitly authorized daily PAPER continuations."""
 
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, timedelta
+from time import sleep
 from decimal import Decimal, localcontext
 from hashlib import sha256
 import re
@@ -119,6 +120,16 @@ def _issuers(terms, market):
         terms["issuer_succession"] = links[0] if len(links) == 1 else links
 
 
+def _rounding(terms, cash, buying_power):
+    buys = {leg["symbol"]: Decimal(leg["notional"]) for leg in terms["legs"] if "notional" in leg}
+    # The later native read may move within the permitted dollar of cash.
+    # Keep already well-buffered historical plans (including formation) identical.
+    limit = min(cash - 1, buying_power)
+    if (len(buys) > 1 and (len(terms["legs"]) > len(buys)
+                          or sum(buys.values()) + rc1_posted.rounding_buffer(buys, limit) > limit)):
+        terms["aegis_rounding"] = "gross/1"
+
+
 def _proposal(mandate, close, verified, seal, parent):
     account = verified.account
     day, prior = close.reading.next_open, verified.prior_exposure
@@ -165,6 +176,8 @@ def _proposal(mandate, close, verified, seal, parent):
         testudo_posted.attach(terms)
     rc1_admission.admit(terms, close.instruments, {}, set())
     _require(not terms.get("issuer_admission", {}).get("withheld"))
+    if mandate.recurring:
+        _rounding(terms, account.cash, verified.buying_power)
     _issuers(terms, market)
     selected = rc1_preview._compile(terms, bind_account=False)
     _require("deficits" not in terms and rc1_posted.active(selected) == bool(selected.plan.buys)
@@ -235,6 +248,7 @@ def _payments(result, account):
     """A verified opening can still have explicitly outstanding payments."""
     if account.max_rights:
         result["pending_payments"] = len(account.max_rights)
+        result["earliest_payment"] = str(min(right.payable for right in account.max_rights))
     return result
 
 
@@ -310,8 +324,8 @@ def opening(db, client, mandate, authorize, close, collector):
         check()
         _require(rc1_auto_open.window(mandate) == (day, prior))
 
-    guard()
-    with rc1_budget.limited(client):
+    def attempt():
+        guard()
         _require(not disputes.paper_held(db, db, day))
         bound = rc1_approval._journal(db, mandate.paper)
         approval = paper_coordination.find_session_approval(db, mandate.paper, day)
@@ -321,11 +335,11 @@ def opening(db, client, mandate, authorize, close, collector):
             _require(not bound)
             verified = testudo_inventory.observe(
                 db, client, day, close.marks, expected_account=mandate.paper, expected_bill=mandate.bill,
-                origin=seal, candidate=close.lineage, parent=close.parent)
+                origin=seal, candidate=close.lineage, parent=close.parent, _max_review_follows=True)
             parent = None
         else:
             _require(mandate.recurring and bound)
-            verified, parent = continuation.observe(db, client, mandate, close)
+            verified, parent = continuation.observe(db, client, mandate, close, _review_follows=True)
         route = Projection(collector, mandate, close, verified, seal)
         token = testudo_engine._active.set(route)
         try:
@@ -336,3 +350,25 @@ def opening(db, client, mandate, authorize, close, collector):
             return _payments(result, verified.account)
         finally:
             testudo_engine._active.reset(token)
+
+    with rc1_budget.limited(client):
+        try:
+            return attempt()
+        except PaperReadBlocked as exc:
+            if not mandate.recurring or str(exc) != "PAPER_BROKER_UNAVAILABLE":
+                raise
+            start = closing_calendar(day).session_open(day).to_pydatetime()
+            if paper_morning.utcnow() >= start + paper_orders.OPENING_WINDOW - timedelta(minutes=5):
+                raise
+            # On fresh observation failures only. The dedicated lock is still held.
+            # Claims have an approval FK and the journal excludes unresolved intents.
+            if paper_coordination.find_session_approval(db, mandate.paper, day):
+                raise
+            rc1_approval._journal(db, mandate.paper)
+            if db.execute(f"""
+                SELECT 1 FROM {execution.INTENTS} WHERE result->>'target_session'=%s
+                UNION ALL SELECT 1 FROM {execution.PREFLIGHT} WHERE target_session=%s LIMIT 1
+            """, (str(day), day)).fetchone():
+                raise
+        sleep(3)
+        return attempt()

@@ -130,10 +130,12 @@ def _open(db, client, account, selected, key, planning_dsn):
 
         account.migration.history(client, day)
         rc1_recovery_prices.verify(account, selected.saved["proposal"], client)
-    # Final verification repeats the dated account history for fee-bearing
-    # openings. Reserve at least the reads just measured, including pagination.
+    # Max also rechecks postings from earlier dates. Budget for pagination
+    # measured at admission before dispatching any new account order.
     budget = client.opening_budget if isinstance(client, paper_orders.GuardedClient) else None
-    reserve = budget is not None and account.cash_review and account.cash_review.fees
+    review = account.cash_review
+    reserve = budget is not None and review and (
+        review.fees or selected.saved["proposal"].get("aegis_series") and any(v.posted for v in review.links))
     if reserve:
         first = budget.calls
     rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)

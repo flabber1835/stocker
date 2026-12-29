@@ -73,6 +73,52 @@ def check(fixture, *expected):
 
 
 class Workers(unittest.TestCase):
+    def test_late_recovery_must_complete_the_same_partial_opening(self):
+        f = setup("2026-12-29T13:00")
+        for job, _, report in f["events"]:
+            if job in {"open", "recover"}:
+                report.update(status="partial", purchases=20, filled=2, unknown_orders=0)
+        f["states"][m.UNITS["open"] + ".service"].update(ActiveState="failed", Result="exit-code")
+        check(f, "open", "recover")
+        at = clock("2026-12-29T12:30")
+        result = dict(status="verified", opening="2026-12-29", filled=20)
+        f["events"].append(("recover", at, result))
+        self.assertEqual(check(f), dict(day=result["opening"], count=20))
+        check(dict(f, held=True), "hold")
+        check(dict(f, attention=True), "close")
+        with patch.dict(f["states"][m.UNITS["recover"] + ".service"], Result="exit-code"):
+            check(f, "open", "recover")
+        with patch.dict(f["events"][-2][2], unknown_orders=1):
+            check(f, "open", "recover")
+        check(dict(f, events=f["events"][:-2] + f["events"][-1:]), "open", "recover")
+        for bad in (dict(filled=19), dict(filled=True), dict(filled=None), dict(status="partial"),
+                    dict(unknown_orders=1), dict(unknown_orders=False), dict(purchases=21),
+                    dict(opening="2026-12-30"), dict(reason="AEGIS_REVIEW_REQUIRED")):
+            with self.subTest(bad=bad), patch.dict(result, bad):
+                check(f, "open", "recover")
+        for job, when in (("open", at), ("recover", f["now"] + timedelta(seconds=1)),
+                          ("recover", at - timedelta(days=1))):
+            check(dict(f, events=f["events"][:-1] + [(job, when, result)]), "open", "recover")
+        f["events"].append(("recover", at + timedelta(minutes=2), dict(result, status="unknown")))
+        check(f, "open", "recover")
+
+    def test_verified_payment_age_and_later_resolution(self):
+        for due in ("2026-12-29", "2026-12-31"):
+            f = setup("2026-12-29T09:41")
+            f["events"][-1][2].update(pending_payments=2, earliest_payment=due)
+            check(f)
+        f = setup("2026-12-29T09:41")
+        f["events"][-1][2].update(pending_payments=1, earliest_payment="2026-12-28")
+        check(f, "corporate")
+        f = setup("2026-12-29T09:55")
+        f["events"][-2][2].update(pending_payments=1, earliest_payment="2026-12-28")
+        check(f)
+        f["events"][-1][2].update(status="blocked", reason="AEGIS_PAYMENT_UNPROVEN")
+        check(f, "corporate", "recover")
+        f = setup("2026-12-29T09:41")
+        f["events"][-1][2].update(status="blocked", reason="AEGIS_PAYMENT_UNPROVEN")
+        check(f, "corporate", "open")
+
     def test_prelaunch_calendar_and_advisories(self):
         f = setup("2026-12-28T23:51")
         self.assertFalse(f["slots"]["open"] or f["slots"]["recover"])

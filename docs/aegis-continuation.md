@@ -52,3 +52,28 @@ Require the exact verified retained quantity and posted cash before adding
 to the available funds. Preserve strict fill and activity comparison.
 Stop on mismatch. Recovery uses one previously claimed identity only, with
 no new order. Distinguish verified no-trade records from absent evidence.
+
+## Concurrent Max events
+
+Bind the dated notice even when the account has no position. A defensive
+opening can clear that notice only when the verified prior inventory and
+current broker inventory both exclude the affected asset, no related
+posting or obligation exists, and the plan has no orders. Preserve the
+existing single-event and unchanged-exposure requirements. For a held
+delivery, separate the identified delivery records from ordinary receipts
+and fees. Restore prior quantities for entitlement and journal verification.
+Reconcile the ordinary postings independently and prove that adding the
+delivery amount once explains the actual balance. Recheck both sets of
+records during approval and recovery.
+
+Preserve exact shares and rates for positive dividend entitlements that
+round to zero cents. Retire the zero-dollar accrual after the payable day
+with no credit to available cash. Hold unexpected postings. Require a
+unique, verified gross dividend and explicit matching broker asset and
+action IDs before accepting a later withholding debit. Bind the original
+gross receipt into the tax evidence. Never reuse a receipt, pay a gross
+claim twice or accept a second withholding component. Check the prior
+session's activity even when the last approval has no open rights and
+the new morning has no activity. A tax posted after that approval must
+still match its original verified gross receipt. Preserve the format of
+earlier approvals and ordinary execution outside Max.

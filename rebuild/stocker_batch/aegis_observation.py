@@ -91,7 +91,11 @@ def inspect_claim(db, client, selected, key):
         _require(order.notional == amount)
     from . import aegis_evidence
 
+    if "max_completion" in pending:
+        _require(not sell and aegis_evidence.valid_sequence(selected.saved["proposal"],
+                                                          rc1_posted.sequence(selected, funded), receipts))
     _require(aegis_evidence.unique_ack(db, pending, order.id))
     if order.status == "filled":
-        _require(aegis_evidence.times(str(day), order.filled_at, intent=pending.get("intent_at"), wire=raw))
+        _require(aegis_evidence.times(str(day), order.filled_at, intent=pending.get("intent_at"),
+                                      wire=raw, record=pending))
     return dict(status="unknown", reason="AEGIS_HELD_ORDER_OBSERVED", broker_status=order.status)

@@ -378,6 +378,10 @@ def confirm_acknowledged(client, deadline, result, reconcile):
     if not isinstance(client, GuardedClient) or not client.poll:
         return result
     waits = PENDING_NEW_WAITS if result.get("broker_status") == "pending_new" else (1, 2, 4, 8)
+    if getattr(client, "max_confirmation", False) is True:
+        # An accepted Max order may still be filling. Only look up its original ID.
+        # Existing request, deadline, authority and prior evidence checks still apply.
+        waits += (6, 8, 10, 12, 15, 15, 15, 15, 15)
     interim = None
     for delay in waits:
         if not _waiting(result) or monotonic() + delay >= deadline:

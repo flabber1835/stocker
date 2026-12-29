@@ -37,7 +37,7 @@ def _observe(account, client=None, proposal=None):
         expected = {s: (account.assets[s], q) for s, q in account.balances.items()}
         if getattr(account, "max_delivery", None) is not None:
             from . import aegis_delivery
-            aegis_delivery.confirm(account, actual.activity)
+            aegis_delivery.confirm(account, actual.activity, client=client)
         elif account.cash_review is not None:
             from . import rc1_opening_cash
             rc1_opening_cash.confirm(account, actual.activity, client=client)
@@ -59,7 +59,8 @@ def _observe(account, client=None, proposal=None):
 
 def verify_assets(client, account, proposal=None, progress=None):
     held = required = account.assets.keys()
-    if getattr(account, "max_delivery", None) is not None and account.max_delivery.notice.kind == "cash":
+    if getattr(account, "max_delivery", None) is not None and (
+            account.max_delivery.unowned or account.max_delivery.notice.kind == "cash"):
         term = account.max_delivery.notice
         if term.symbol in account.balances or proposal and proposal["legs"]:
             raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN")

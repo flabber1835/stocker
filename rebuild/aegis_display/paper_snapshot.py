@@ -77,7 +77,17 @@ def plan(host, settings, db, client, revision, pin, status, *, strict):
         return mandate
 
     try:
-        if host._opening("preflight", mandate) != day:
+        scheduled = host._opening("preflight", mandate)
+        if scheduled is None:
+            # A closed calendar date has no worker. Rebuild the read-only preview
+            # only for the adjacent opening bound to the published close.
+            today = now().astimezone(paper_view.NY).date()
+            prior = date.fromisoformat(status["session"])
+            if not prior < today < day:
+                return "pending", []
+            calendar = host.closing_calendar(day)
+            require(not calendar.is_session(today) and calendar.previous_session(day).date() == prior)
+        elif scheduled != day:
             return "pending", []
         host._window("preflight", day)
         require(not reserved(now()))

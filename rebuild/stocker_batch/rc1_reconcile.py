@@ -124,6 +124,8 @@ def _formation_average(units, cost, average, wire):
 def _match(leg, receipt, rows, holdings, *, formation=False):
     symbol = leg["symbol"]
     sell = "shares" in leg
+    if "max_completion" in receipt:
+        _require(formation and not sell)
     if "filled_shares" not in receipt:
         _require(rows is None)
         return apply_receipt(leg, receipt, holdings)
@@ -133,10 +135,10 @@ def _match(leg, receipt, rows, holdings, *, formation=False):
 
         if receipt["status"] == "partial":
             _require(all(aegis_evidence.times(receipt["target_session"], t["transaction_time"],
-                                              intent=receipt.get("intent_at")) for t in rows))
+                                              intent=receipt.get("intent_at"), record=receipt) for t in rows))
         else:
             _require(aegis_evidence.times(receipt["target_session"], receipt["filled_at"], rows,
-                                          intent=receipt.get("intent_at")))
+                                          intent=receipt.get("intent_at"), record=receipt))
     units = cost = Fraction()
     for trade in rows:
         _require(trade.get("asset_id", leg["asset_id"]) == leg["asset_id"])
@@ -180,6 +182,10 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
     intents = _session_intents(db, key, day)
     legs = rc1_funding.applied(db, selected, approval_id, legs, {row[1]: row[3] for row in intents})
     sequence = rc1_posted.sequence(selected, legs)
+    if any("max_completion" in row[3] for row in intents):
+        from . import aegis_evidence
+        _require(aegis_evidence.valid_sequence(selected.saved["proposal"], sequence,
+                                                {row[1]: row[3] for row in intents}))
     if terminal is not None:
         _require(progress and unsent is None and 0 < len(intents) <= len(sequence)
                  and terminal["security_id"] == sequence[len(intents) - 1]
@@ -243,7 +249,8 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
             from . import aegis_evidence
 
             if receipt["status"] == "reconciled":
-                _require(aegis_evidence.times(str(day), receipt["filled_at"], intent=receipt.get("intent_at")))
+                _require(aegis_evidence.times(str(day), receipt["filled_at"], intent=receipt.get("intent_at"),
+                                              record=receipt))
             _require(receipt.get("asset_id") == legs[symbol]["asset_id"]
                      and receipt.get("starting_shares") == legs[symbol]["starting_shares"])
         results[symbol] = receipt
@@ -300,9 +307,12 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
                 from . import aegis_delivery
                 _require(not legs and not receipts and not reviewed_cash and not cash_links and not trades
                          and selected.saved["proposal"].get("aegis_paper") == "continuation/1")
+                if account.cash_review:
+                    from . import rc1_opening_cash
+                    rc1_opening_cash.basis(db, account)
                 aegis_delivery.confirm(account, extra)
                 extra = []
-            if account.cash_review is not None:
+            elif account.cash_review is not None:
                 from . import rc1_opening_cash
                 rc1_opening_cash.basis(db, account)
                 _require(ids.isdisjoint(f.identifier for f in account.cash_review.fees

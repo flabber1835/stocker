@@ -8,7 +8,7 @@ import re
 from typing import Literal
 from uuid import UUID, uuid5
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from . import rc1_actions, rc1_evidence, rc1_history
 from .alpaca_paper import PaperReadBlocked
@@ -47,11 +47,22 @@ class Notice(Contract):
 class Delivery(Contract):
     notice: Notice
     before_cash: ShadowCash
-    before_shares: Positive
-    reference: str = Field(pattern="^[0-9a-f]{64}$")
+    before_shares: Positive | None = Field(default=None, exclude_if=lambda v: v is None)
+    reference: str | None = Field(default=None, pattern="^[0-9a-f]{64}$", exclude_if=lambda v: v is None)
     proof: Proof | None = Field(default=None, exclude_if=lambda value: value is None)
     second: str | None = Field(default=None, pattern="^[0-9a-f]{64}$", exclude_if=lambda value: value is None)
     outstanding: tuple[Literal["merger", "dividend"], ...] = Field(default=(), exclude_if=lambda v: not v)
+    unowned: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def evidence(self):
+        if self.unowned:
+            if (self.notice.kind not in ("split", "cash") or self.before_shares or self.reference
+                    or self.proof or self.second or self.outstanding):
+                raise ValueError("Unexpected delivery evidence for an unowned action")
+        elif not self.before_shares or not self.reference:
+            raise ValueError("Expected a verified opening delivery")
+        return self
 
 
 def _cash_notice(capture, symbol, code, opening, row):
@@ -133,9 +144,17 @@ def before(account):
     proof = account.max_delivery
     term = proof.notice
     _require(term.session == account.session and account.assets.get(term.symbol) == term.asset
-             and term.asset.int and not account.cash_review and not account.fractional_history
+             and term.asset.int and not account.fractional_history
              and not account.migration and not account.reduce_only and not account.recover_from)
-    balances = {**account.balances, term.symbol: proof.before_shares}
+    balances = account.balances.copy()
+    if proof.unowned:
+        from .v3_allocation import BILL
+        _require(term.symbol != BILL and balances.keys() <= {BILL} and account.cash == proof.before_cash)
+    else:
+        balances[term.symbol] = proof.before_shares
+    if account.cash_review:
+        _require(all(link.max_asset and link.max_asset != term.asset and link.claim.symbol != term.symbol
+                     for link in account.cash_review.links))
     return account.model_copy(update=dict(balances=balances, cash=proof.before_cash, max_delivery=None))
 
 
@@ -150,9 +169,10 @@ def corroborate(term):
     try:
         feed = aegis_context._get(exchange.HOST, exchange.FEED, {})
         results = []
-        for key, title in exchange.candidates(feed, stamp).items():
-            if f"({term.symbol})" not in title:
+        for key, title in exchange.candidates(feed, stamp, strict=True).items():
+            if term.symbol not in exchange.targets(title):
                 continue
+            _require(exchange.targets(title) == {term.symbol})
             page = aegis_context._get(exchange.HOST, exchange.ALERT + key, {})
             info = exchange.components(key, title, page, prior, term.session)
             _require(info is not None)
@@ -187,7 +207,7 @@ def _rights(term, shares, proof):
                                  payable=(raw and raw["payable"]) or str(earliest),
                                  action=UUID(raw["action"]) if raw else action or uuid5(term.asset, term.fingerprint + kind),
                                  fingerprint=raw["fingerprint"] if raw else source)
-            _require(rights[kind].payable >= term.session and rights[kind].gross > 0)
+            _require(rights[kind].payable >= term.session)
     return rights
 
 
@@ -249,19 +269,25 @@ def _posted(term, shares, proof, activity, account, prior):
         else:
             _require(not any(r.kind == "dividend" and r.asset == term.asset and r.payable <= term.session
                              and r.gross == right["dividend"].gross for r in prior))
-        _require(_number(row["net_amount"]) == right["dividend"].gross)
+        _require(_number(row["net_amount"]) == right["dividend"].gross > 0)
         paid.add("dividend")
         amount += right["dividend"].gross
     _require(all(right[k].payable <= term.session for k in paid))
     return ref, second, tuple(sorted(right.keys() - paid)), Decimal(0), amount
 
 
-def pending(delivery, close, selected, balances):
+def pending(delivery, close, selected, balances, review=None):
     from . import aegis_payments
 
-    original = {**balances, delivery.notice.symbol: delivery.before_shares}
-    rights = list(aegis_payments.earn(close, selected, original))
-    if delivery.notice.kind == "cash":
+    original = balances.copy()
+    if not delivery.unowned:
+        original[delivery.notice.symbol] = delivery.before_shares
+    rights = list(aegis_payments._remaining(aegis_payments.earn(close, selected, original),
+                                            review.links if review else (), close.reading.next_open))
+    if delivery.unowned:
+        _require(close.reading.exposure == close.reading.target == 0
+                 and all(r.asset != delivery.notice.asset and r.symbol != delivery.notice.symbol for r in rights))
+    elif delivery.notice.kind == "cash":
         active = _rights(delivery.notice, delivery.before_shares, delivery.proof)
         _require(all(r.action != v.action for r in rights for v in active.values()))
         rights.extend(active[k] for k in delivery.outstanding)
@@ -272,15 +298,36 @@ def pending(delivery, close, selected, balances):
 def verify_rights(account, close, selected):
     proof = account.max_delivery
     _require(proof is not None and close.notices == (proof.notice,)
-             and account.max_rights == pending(proof, close, selected, account.balances))
+             and account.max_rights == pending(proof, close, selected, account.balances, account.cash_review))
 
 
-def confirm(account, activity):
+def _partition(term, activity):
+    event, ordinary = [], []
+    _require(len({item.identifier for item in activity}) == len(activity))
+    for item in activity:
+        row = json.loads(item.content)
+        related = row.get("symbol") == term.symbol or row.get("asset_id") == str(term.asset)
+        (event if related else ordinary).append(item)
+    return tuple(event), tuple(ordinary)
+
+
+def confirm(account, activity, *, client=None):
     original = before(account)
     proof = account.max_delivery
+    event, ordinary = _partition(proof.notice, activity)
+    if account.cash_review:
+        from . import rc1_opening_cash
+        reserved = {v.identifier for v in (*account.cash_review.links, *account.cash_review.fees)}
+        _require(reserved.isdisjoint(v.identifier for v in event))
+        rc1_opening_cash.confirm(original, ordinary, client=client)
+    else:
+        _require(not ordinary)
+    if proof.unowned:
+        _require(not event)
+        return original
     with localcontext() as ctx:
         ctx.prec = 64
-        ref, second, due, held, amount = _match(proof.notice, proof.before_shares, proof.proof, activity,
+        ref, second, due, held, amount = _match(proof.notice, proof.before_shares, proof.proof, event,
                                               account=account.account)
         _require((ref, second, due) == (proof.reference, proof.second, proof.outstanding)
                  and account.cash == original.cash + amount
@@ -291,27 +338,43 @@ def confirm(account, activity):
     return original
 
 
-def prove(db, client, current, close, selected, key):
-    from . import aegis_payments, rc1_auto_open, rc1_resolution, v3_broker
+def prove(db, client, current, close, selected, key, *, carry=None):
+    from . import aegis_payments, rc1_resolution, v3_broker
+    from .v3_allocation import BILL
     from dataclasses import replace
 
-    _require(len(close.notices) == 1 and current.session == close.reading.next_open and current.activity)
+    _require(len(close.notices) == 1 and current.session == close.reading.next_open)
     term, = close.notices
     cash, held = rc1_resolution.closing(db, selected, key)
     prior_assets = selected.saved["proposal"]["account"]["assets"]
-    _require(term.kind != "hold" and term.symbol in held and prior_assets[term.symbol] == str(term.asset))
-    evidence = corroborate(term) if term.kind == "cash" else None
-    with localcontext() as ctx:
-        ctx.prec = 64
-        ref, second, outstanding, _, amount = _match(term, held[term.symbol], evidence, current.activity,
-                                                     account=current.account, prior=aegis_payments.outstanding(selected))
-        _require(cash + amount == current.cash)
-    proof = Delivery(notice=term, before_cash=str(cash), before_shares=str(held[term.symbol]),
-                     reference=ref, second=second, outstanding=outstanding, proof=evidence)
-    original = replace(current, cash=cash, positions=tuple(
+    _require(term.kind != "hold" and term.session == current.session and term.symbol != BILL)
+    event, other = _partition(term, current.activity)
+    if term.symbol not in held:
+        _require(not event and close.reading.exposure == close.reading.target == 0
+                 and held.keys() <= {BILL} and all(p.symbol == BILL for p in current.positions)
+                 and all(prior_assets[s] != str(term.asset) for s in held)
+                 and all(p.asset_id != term.asset for p in current.positions)
+                 and all(r.asset != term.asset and r.symbol != term.symbol for r in aegis_payments.outstanding(selected)))
+        proof = Delivery(notice=term, before_cash=str(current.cash), unowned=True)
+    else:
+        _require(prior_assets.get(term.symbol) == str(term.asset))
+        evidence = corroborate(term) if term.kind == "cash" else None
+        with localcontext() as ctx:
+            ctx.prec = 64
+            ref, second, outstanding, _, amount = _match(term, held[term.symbol], evidence, event,
+                                                         account=current.account, prior=aegis_payments.outstanding(selected))
+            _require(current.cash >= amount)
+            proof = Delivery(notice=term, before_cash=str(current.cash - amount), before_shares=str(held[term.symbol]),
+                             reference=ref, second=second, outstanding=outstanding, proof=evidence)
+    # Reconcile the rest of the statement once using the actual pre-delivery
+    # position inventory. Never allow these receipts to certify a delivery.
+    original = replace(current, cash=proof.before_cash, positions=tuple(
         v3_broker.Position(symbol=s, asset_id=UUID(prior_assets[s]), qty=str(q), side="long")
-        for s, q in held.items()), activity=())
-    carry = {}
-    rc1_auto_open.reconcile_previous(db, client, original, close.reading.session, selected, key, carry)
-    _require(not carry)
+        for s, q in held.items()), activity=other)
+    extra = {}
+    aegis_payments.collect(db, client, original, close, selected, key, extra)
+    _require(cash == (extra["cash_review"].previous_cash if extra.get("cash_review") else proof.before_cash))
+    _require(not extra.get("fractional_history") and (carry is not None or not extra.get("cash_review")))
+    if carry is not None and extra.get("cash_review"):
+        carry["cash_review"] = extra["cash_review"]
     return proof

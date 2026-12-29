@@ -95,6 +95,10 @@ def check_new_order(client: PaperClient, account: TradingAccount, session: date,
 
 
 def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, formation=False) -> dict:
+    if "max_completion" in pending:
+        from . import aegis_evidence
+        if not formation or fractional_client is None or not aegis_evidence.valid_intent(pending):
+            return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
     if raw_order is None:
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = BuyOrder.model_validate(raw_order)
@@ -109,7 +113,8 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, f
         if not aegis_evidence.unique_ack(connection, pending, order.id):
             return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
         if order.status == "filled" and not aegis_evidence.times(
-                pending["target_session"], order.filled_at, intent=pending.get("intent_at"), wire=raw_order):
+                pending["target_session"], order.filled_at, intent=pending.get("intent_at"), wire=raw_order,
+                record=pending):
             return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
     fractional = fractional_client is not None and approved and "approved_notional" in pending
     realized = None

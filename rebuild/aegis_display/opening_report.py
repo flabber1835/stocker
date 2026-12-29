@@ -51,7 +51,12 @@ def _orders(paper, verified, saved, close, seal):
         # the execution engine's headroom. This is a ceiling, never a cash forecast.
         with localcontext() as context:
             context.prec = 64
-            cash = power = sum(plan.buys.values())
+            ceiling = sum(plan.buys.values())
+            if proposal.get("aegis_rounding") == "gross/1":
+                # Proceeds could cover the group reserve as well. An exact
+                # budget sum alone could hide the last minimum-size buy.
+                ceiling += paper.rc1_posted.rounding_buffer(plan.buys, ceiling)
+            cash = power = ceiling
     decisions = paper.rc1_posted._decisions(proposal, plan.buys, cash, power)
     for decision in decisions:
         if decision["notional"] != "0":

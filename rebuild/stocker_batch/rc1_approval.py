@@ -166,7 +166,7 @@ def admission(db, account, close, proposal, *, client=None):
         review and any(getattr(link, "max_asset", None) for link in review.links))
     if max_only:
         if (account.recover_from or account.reduce_only or account.migration
-                or (delivery and (review or proposal["legs"]))
+                or (delivery and (proposal["legs"] or (delivery.unowned and proposal["exposure"] != "0")))
                 or proposal.get("aegis_paper") != "continuation/1" or not proposal.get("aegis_series")
                 or not proposal.get("testudo_origin") or not proposal.get("aegis_parent")
                 or account.model_dump(mode="json") != proposal["account"]):
