@@ -183,6 +183,7 @@ def _rights(term, shares, proof):
             action = term.action if kind == "merger" else None
             rights[kind] = Right(kind=kind, session=str(term.session), symbol=term.symbol, asset=term.asset,
                                  shares=decimal_text(shares), rate=decimal_text(rate),
+                                 exchange_cusip=term.cusip if kind == "dividend" and not raw else None,
                                  payable=(raw and raw["payable"]) or str(earliest),
                                  action=UUID(raw["action"]) if raw else action or uuid5(term.asset, term.fingerprint + kind),
                                  fingerprint=raw["fingerprint"] if raw else source)
@@ -190,15 +191,15 @@ def _rights(term, shares, proof):
     return rights
 
 
-def _match(term, shares, proof, activity):
+def _match(term, shares, proof, activity, *, account=None, prior=()):
     """Accept only a proven removal and identified postings. Never add a credit to observed cash."""
     try:
-        return _posted(term, shares, proof, activity)
+        return _posted(term, shares, proof, activity, account, prior)
     except (KeyError, ValueError, ArithmeticError, TypeError):
         raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN") from None
 
 
-def _posted(term, shares, proof, activity):
+def _posted(term, shares, proof, activity, account, prior):
     from . import paper_morning
 
     _require(1 <= len(activity) <= 2 and len({a.identifier for a in activity}) == len(activity))
@@ -207,6 +208,7 @@ def _posted(term, shares, proof, activity):
         _require(item.fingerprint == sha256(item.content).hexdigest())
         row = json.loads(item.content)
         code = row["activity_type"]
+        _require("account_id" not in row or account is not None and row["account_id"] == str(account))
         _require(row["id"] == item.identifier and row["symbol"] == term.symbol and row["status"] == "executed"
                  and row["date"] == str(term.session) and row["asset_id"] == str(term.asset)
                  and row["currency"] == "USD" and not row.get("order_id") and code not in items)
@@ -225,7 +227,7 @@ def _posted(term, shares, proof, activity):
     right = _rights(term, shares, proof)
     row, ref = items["MA"]
     _require(row["activity_sub_type"] == "CMA" and _number(row["qty"]) == -shares
-             and (not row.get("corporate_action_id") or row["corporate_action_id"] == str(right["merger"].action)))
+             and (row.get("corporate_action_id") is None or row["corporate_action_id"] == str(right["merger"].action)))
     amount = _number(row["net_amount"])
     paid = set()
     second = None
@@ -233,13 +235,20 @@ def _posted(term, shares, proof, activity):
         if amount == right["merger"].gross:
             paid.add("merger")
         else:
-            _require("dividend" in right and amount == right["merger"].gross + right["dividend"].gross)
+            # A single broker line may round once across the combined per-share amount.
+            _require("dividend" in right and amount in (
+                right["merger"].gross + right["dividend"].gross,
+                round(shares * (proof.principal + proof.additional), 2)))
             paid.update(right)
     if "DIV" in items:
         _require("dividend" in right and "dividend" not in paid)
         row, second = items["DIV"]
-        _require((row.get("qty") is None or _number(row["qty"]) in (Decimal(0), shares))
-                 and (not row.get("corporate_action_id") or row["corporate_action_id"] == str(right["dividend"].action)))
+        _require(row.get("qty") is None or _number(row["qty"]) in (Decimal(0), shares))
+        if row.get("corporate_action_id") is not None:
+            _require(term.distribution and row["corporate_action_id"] == str(right["dividend"].action))
+        else:
+            _require(not any(r.kind == "dividend" and r.asset == term.asset and r.payable <= term.session
+                             and r.gross == right["dividend"].gross for r in prior))
         _require(_number(row["net_amount"]) == right["dividend"].gross)
         paid.add("dividend")
         amount += right["dividend"].gross
@@ -271,7 +280,8 @@ def confirm(account, activity):
     proof = account.max_delivery
     with localcontext() as ctx:
         ctx.prec = 64
-        ref, second, due, held, amount = _match(proof.notice, proof.before_shares, proof.proof, activity)
+        ref, second, due, held, amount = _match(proof.notice, proof.before_shares, proof.proof, activity,
+                                              account=account.account)
         _require((ref, second, due) == (proof.reference, proof.second, proof.outstanding)
                  and account.cash == original.cash + amount
                  and account.balances.get(proof.notice.symbol, Decimal(0)) == held)
@@ -282,7 +292,7 @@ def confirm(account, activity):
 
 
 def prove(db, client, current, close, selected, key):
-    from . import rc1_auto_open, rc1_resolution, v3_broker
+    from . import aegis_payments, rc1_auto_open, rc1_resolution, v3_broker
     from dataclasses import replace
 
     _require(len(close.notices) == 1 and current.session == close.reading.next_open and current.activity)
@@ -293,7 +303,8 @@ def prove(db, client, current, close, selected, key):
     evidence = corroborate(term) if term.kind == "cash" else None
     with localcontext() as ctx:
         ctx.prec = 64
-        ref, second, outstanding, _, amount = _match(term, held[term.symbol], evidence, current.activity)
+        ref, second, outstanding, _, amount = _match(term, held[term.symbol], evidence, current.activity,
+                                                     account=current.account, prior=aegis_payments.outstanding(selected))
         _require(cash + amount == current.cash)
     proof = Delivery(notice=term, before_cash=str(cash), before_shares=str(held[term.symbol]),
                      reference=ref, second=second, outstanding=outstanding, proof=evidence)

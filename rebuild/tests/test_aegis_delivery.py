@@ -154,6 +154,31 @@ def test_terminal_dividend_without_record_date_stops(journal, monkeypatch):
         _event(journal, monkeypatch, "cash", "record", extra="2", companion=True)
 
 
+def test_exact_aggregate_rounding_and_ambiguous_dividend():
+    from uuid import UUID
+
+    day = date(2026, 12, 28)
+    common = dict(asset=UUID(int=8), symbol="AAA", session=str(day), cusip="037833100")
+    term = delivery.Notice(**common, kind="cash", rate="25.75", fingerprint="a"*64, action=UUID(int=5))
+    proof = delivery.Proof(**common, principal="25.75", additional="2", digest="b"*64)
+    shares = Decimal(".402")
+    merger = dict(id="one", symbol="AAA", date=str(day), status="executed", asset_id=str(term.asset),
+                  activity_type="MA", activity_sub_type="CMA", currency="USD", qty="-0.402")
+    def match(value, *others, prior=()):
+        rows = v3_broker.capture(day, [dict(merger, net_amount=value), *others])
+        return delivery._match(term, shares, proof, rows, account=UUID(int=9), prior=prior)
+    assert match("11.16")[2] == match("11.15")[2] == ()
+    with pytest.raises(PaperReadBlocked):
+        match("11.17")
+    bonus = dict(merger, id="two", activity_type="DIV", qty="0.402", net_amount="0.80")
+    assert match("10.35", bonus)[2] == ()
+    earlier = delivery._rights(term, shares, proof)["dividend"].model_copy(update={"action": UUID(int=7)})
+    with pytest.raises(PaperReadBlocked):
+        match("10.35", bonus, prior=(earlier,))
+    with pytest.raises(PaperReadBlocked):
+        match("10.35", dict(bonus, account_id=str(UUID(int=11))))
+
+
 @pytest.mark.parametrize("fault", ["future", "unproven", "wrong_id", "part", "twice", "missing", "order"])
 def test_component_conflict_stops_without_submission(journal, monkeypatch, fault):
     broker, mandate, close, raw = _event(journal, monkeypatch, "cash", extra="2")

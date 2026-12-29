@@ -36,6 +36,7 @@ class Right(Dividend):
     rate: DividendAmount
     shares: Positive
     kind: Literal["dividend", "merger"] = "dividend"
+    exchange_cusip: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def valid(self):
@@ -54,7 +55,6 @@ def dividends(capture, opening, marks, assets):
     """Record terms before knowing the account. Only owned lots can earn or block a payment."""
     from . import aegis_actions, rc1_action_index, rc1_actions
     from .planning import PlanningRefused
-    from .v3_allocation import BILL
 
     group = "cash_dividends"
     merged = {r.get("acquiree_symbol") for r in capture.groups.get("cash_mergers", ())
@@ -73,8 +73,7 @@ def dividends(capture, opening, marks, assets):
                           fingerprint=rc1_actions.fingerprint(group, row))
             try:
                 event = rc1_action_index._event(group, row)
-                expected = row.get("cusip") if sid == BILL else code
-                aegis_actions._payment(dict(cusip=expected, ticker=mark.symbol), opening, row)
+                aegis_actions._payment(dict(cusip=code, ticker=mark.symbol), opening, row)
                 token = event.payable_date, row["special"], row["foreign"]
                 if row.get("currency") in (None, "USD") and token not in used:
                     used.add(token)
@@ -133,14 +132,33 @@ def verify_links(prior, links):
                  and r.payable == link.claim.payable and r.gross == link.claim.gross and r.kind == link.claim.kind)
 
 
-def _link(rights, day, activity, opening, marks):
+def _provider(right, supplements, day):
+    """Bind a later vendor ID only through matching, independently captured terms."""
+    from . import aegis_receivables, rc1_actions
+
+    code = right.exchange_cusip
+    if not code:
+        return right.action
+    rows = [r for r in supplements if r.get("ex_date") == str(right.session)
+            and rc1_actions.overlaps("cash_dividends", r, {right.symbol}, {code})]
+    if not rows:
+        return None
+    _require(len(rows) == 1)
+    row, = rows
+    aegis_receivables._match(dict(cusip=code, ticker=right.symbol), right.session,
+                             "cash_dividends", row, right.rate)
+    _require(not row.get("payable_date") or row["payable_date"] <= str(day))
+    return UUID(row["id"])
+
+
+def _link(rights, day, activity, opening, marks, supplements=()):
     try:
-        return _matched(rights, day, activity, opening, marks)
+        return _matched(rights, day, activity, opening, marks, supplements)
     except (ArithmeticError, KeyError, ValueError, TypeError):
         raise PaperReadBlocked("AEGIS_PAYMENT_UNPROVEN") from None
 
 
-def _matched(rights, day, activity, opening, marks):
+def _matched(rights, day, activity, opening, marks, supplements):
     from . import paper_morning, rc1_opening_cash
 
     row = json.loads(activity.content)
@@ -156,10 +174,12 @@ def _matched(rights, day, activity, opening, marks):
         _require(stamp.tzinfo and stamp <= paper_morning.utcnow())
     options = [v for v in rights if v.symbol == row["symbol"] and v.payable <= day
                and (v.kind == "merger") == (code == "MA")
-               and (not row.get("corporate_action_id") or row["corporate_action_id"] == str(v.action))
                and (row.get("asset_id") == str(v.asset) if row.get("asset_id") is not None
                     else marks.get(v.symbol) == v.asset)
                and (-v.gross <= amount < 0 if tax else amount == v.gross)]
+    providers = {v.action: _provider(v, supplements, day) for v in options}
+    if row.get("corporate_action_id") is not None:
+        options = [v for v in options if providers[v.action] and str(providers[v.action]) == row["corporate_action_id"]]
     _require(len(options) == 1)
     v, = options
     qty = row.get("qty")
@@ -189,7 +209,9 @@ def _reconcile(db, client, current, close, selected, key, carry):
         day = prior + timedelta(days=i)
         records = current.activity if current.session == day else v3_broker.activity_history(client, day)[1]
         for item in records:
-            kind = json.loads(item.content)["activity_type"]
+            row = json.loads(item.content)
+            _require(row.get("account_id", str(current.account)) == str(current.account))
+            kind = row["activity_type"]
             if day == prior and (kind not in ("DIV", "DIVFT", "DIVNRA", "MA")
                                  or item.identifier in known or item.fingerprint in delivered):
                 history.append(item)
@@ -197,7 +219,7 @@ def _reconcile(db, client, current, close, selected, key, carry):
                 fees.extend(rc1_fees.read(day, (item,)))
             else:
                 _require(kind in ("DIV", "DIVFT", "DIVNRA", "MA"))
-                links.append(_link(rights, day, item, opening, marks))
+                links.append(_link(rights, day, item, opening, marks, getattr(close, "supplements", ())))
     ids = {item.identifier for item in history}
     _require(ids.isdisjoint(item.identifier for item in links + fees))
     with localcontext() as ctx:

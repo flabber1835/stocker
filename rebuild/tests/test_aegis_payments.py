@@ -53,6 +53,34 @@ def activity(**changes):
     return v3_broker.capture(DAY, [receipt(**changes)])[0]
 
 
+def test_sleeve_requires_configured_identifier():
+    from deploy import aegis_context
+    name = aegis_context.SLEEVE
+    row = dict(symbol=name, cusip="111111118", rate=D(".4"), foreign=False, special=False,
+               process_date=str(EX), ex_date=str(EX), payable_date=str(DUE), id=str(EVENT))
+    observed = NS(groups=dict(cash_dividends=[row]))
+    marks = {name: NS(symbol=name, asset_id=ASSET)}
+    info = {name: dict(cusip=aegis_context._CUSIPS[name])}
+    assert pay.dividends(observed, EX, marks, info)[0].action is None
+    row.update(info[name])
+    assert pay.dividends(observed, EX, marks, info)[0].action == EVENT
+
+
+def test_late_provider_id_needs_matching_supplement_and_original_terms():
+    original = right(exchange_cusip="111111118")
+    vendor = UUID(int=89)
+    row = dict(symbol="AAA", cusip=original.exchange_cusip, ex_date=str(EX), record_date=str(EX),
+               process_date=str(EX), rate=D(".4"), payable_date=str(DUE), special=True, foreign=False,
+               id=str(vendor))
+    payment = activity(corporate_action_id=str(vendor))
+    link = pay._link([original], DAY, payment, DAY, {}, (row,))
+    assert link.claim.action == original.action
+    for invalid in ((), (dict(row, rate=D(".41")),), (dict(row, id=str(ASSET)),),
+                    (dict(row, payable_date="2026-08-05"),), (row, row)):
+        with pytest.raises(PaperReadBlocked):
+            pay._link([original], DAY, payment, DAY, {}, invalid)
+
+
 def test_only_owned_positions_can_earn_or_block_on_incomplete_terms():
     assert not terms(merger=True, payable_date=None)
     assert not terms(ex_date=str(PRIOR))

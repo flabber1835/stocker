@@ -34,6 +34,7 @@ class Close:
     receipt: str
     notices: tuple[aegis_delivery.Notice, ...] = ()
     dividends: tuple[aegis_payments.Dividend, ...] = ()
+    supplements: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -66,6 +67,9 @@ def _seal(mandate, close):
                         notices=[n.model_dump(mode="json") for n in close.notices])
         if close.dividends:
             material["distributions"] = [d.model_dump(mode="json") for d in close.dividends]
+        if close.supplements:
+            from . import rc1_actions
+            material["supplements"] = sorted(rc1_actions.fingerprint("cash_dividends", r) for r in close.supplements)
     return sha256(b"aegis-max-paper-formation/1\0" + canonical_json(material)).hexdigest()
 
 

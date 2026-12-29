@@ -78,10 +78,13 @@ def _assemble(tip, record, bill, parent):
     nav = books.value(portfolio.book, assets)
     require(nav > 0 and len({m.asset_id for m in marks.values()}) == len(marks))
     market = wealth_v3.Market(session=day, securities=securities)
+    assets[BILL] = {"cusip": aegis_context._CUSIPS[BILL]}
     notices = aegis_delivery.notices(record.actions, reading.next_open, marks, assets, state.get("announcements"))
     dividends = aegis_payments.dividends(record.actions, reading.next_open, marks, assets)
+    supplements = tuple(r for r in record.actions.groups.get("cash_dividends", ())
+                        if r.get("special") and r.get("ex_date") and r["ex_date"] <= str(day))
     return aegis_paper.Close(reading, portfolio, market, marks, instruments, nav,
-                             tip.lineage, parent, record.receipt_sha256, notices, dividends)
+                             tip.lineage, parent, record.receipt_sha256, notices, dividends, supplements)
 
 
 def _replay(daily, db, opening, bill, installed, *, continuation=False):
