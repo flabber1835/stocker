@@ -189,13 +189,41 @@ def _exclusive():
         yield
 
 
+def _screen(db, state, earlier, record, payload):
+    """Do not seal an incomplete supplement while same-session retries are possible."""
+    day = record.receipt.session
+    prior = aegis_context.closing_calendar(day).previous_session(day).date()
+    if state["session"] != str(prior):
+        # Preserve the current capture across a gap. No decision can cross it.
+        return
+    previous = earlier if prior == FIRST else _observation(db, prior, testudo_ingest.sessions(db)[prior]).actions
+    _, _, terms = aegis_context.decode(payload, day, record)
+    try:
+        ledger.aegis_panel.roll(state, record, previous, **terms)
+    except (ValueError, ArithmeticError, TypeError, KeyError):
+        _guard()
+        ledger.write(WORK / "reviews" / f"{day}-{ledger.digest(payload)}.json", payload)
+        raise
+
+
 def _active(action, now):
     seed, earlier, anchor = _installed()
     due = testudo_host._due(now)
+
+    def acquire(directory, day, record):
+        latest = WORK / "latest.gz"
+        state = ledger.unpack(ledger.read(latest)[64:] if os.path.lexists(latest) else seed)
+        ids = {lot.security_id for p in state["books"].values() for lot in ledger.books.lots(p.book)}
+        ids.update(state["prices"])
+        tracked = {x["ticker"]: x.get("cusip") for x in state["assets"].values() if x["sid"] in ids}
+        payload = aegis_context.acquire(directory, day, record, tracked=tracked)
+        _screen(db, state, earlier, record, payload)
+        return payload
+
     with _reader() as db:
         db.read_only = True
         tip = process(db, WORK, due=due, seed=seed, prior_actions=earlier, anchor=anchor,
-                      snapshot=SNAPSHOT, acquire=aegis_context.acquire, check_only=action == "check")
+                      snapshot=SNAPSHOT, acquire=acquire, check_only=action == "check")
     _guard()
     status = dict(profile=ledger.VERSION, session=str(tip.reading.session), next_open=str(tip.reading.next_open),
                   lineage=tip.lineage, voters=tip.reading.voters, trading_enabled=False,

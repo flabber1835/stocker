@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 from functools import partial
 from hashlib import sha256
+import re
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -42,6 +43,7 @@ class PaperExit:
     prior_equity: Decimal | None = None
     funding_cash: Decimal | None = None
     recheck_power: bool = False
+    expected_positions: dict[str, tuple[str, Decimal]] | None = None
 
 
 def planned_order_key(account_id: UUID, session: date, leg: str | None = None) -> str:
@@ -54,8 +56,12 @@ def exit_order_id(broker_key: str, previous_id: str | None = None) -> str:
     return f"paper-{sha256(key.encode()).hexdigest()[:40]}"
 
 
-def position_shares(client: PaperClient, symbol: str, asset_id: str | None = None) -> Decimal:
+def position_shares(client: PaperClient, symbol: str, asset_id: str | None = None, *, expected_positions=None) -> Decimal:
     rows = client.positions()
+    if expected_positions is not None:
+        actual = {p.symbol: (str(p.asset_id), p.shares) for p in rows if p.side == "long" and p.shares > 0}
+        if len(actual) != len(rows) or actual != expected_positions:
+            raise PaperReadBlocked("RC1_POSITION_DISCREPANCY")
     check_position_identity(rows, symbol, asset_id)
     positions = [position for position in rows if position.symbol == symbol]
     if not positions:
@@ -69,7 +75,7 @@ def sale_fill_matches(shares: Decimal, units: Decimal, broker: str) -> bool:
     return 0 <= units <= shares and (broker == "filled") == (units == shares)
 
 
-def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict:
+def reconcile(connection, client: PaperClient, pending: dict, raw_order, *, max_sale=False) -> dict:
     if raw_order is None:
         return {**pending, "reason": "PAPER_ORDER_NOT_FOUND"}
     order = SellOrder.model_validate(raw_order)
@@ -81,8 +87,20 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if filled and not fill_matches_session(order.filled_at, pending["target_session"]):
         return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
+    if max_sale:
+        from . import aegis_evidence
+
+        if not aegis_evidence.unique_ack(connection, pending, order.id):
+            return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
+        if filled and not aegis_evidence.times(
+                pending["target_session"], order.filled_at, intent=pending.get("intent_at"), wire=raw_order):
+            return {**pending, "reason": "PAPER_FILL_SESSION_MISMATCH"}
 
     result = order.evidence(pending)
+    if max_sale and (filled or result.get("status") == "partial"):
+        wire = raw_order.get("filled_avg_price")
+        if isinstance(wire, str) and re.fullmatch(r"[0-9]+\.[0-9]{6}", wire):
+            result["average_wire"] = wire
     if filled:
         result["filled_at"] = order.filled_at
     if filled or terminal:
@@ -107,7 +125,8 @@ def reconcile(connection, client: PaperClient, pending: dict, raw_order) -> dict
     return finish(connection, result) if result != pending else pending
 
 
-def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None, claim=None) -> dict:
+def settle(connection, client: PaperClient, pending: dict, *, deadline: float | None = None,
+           claim=None, max_sale=False) -> dict:
     order_id = pending["client_order_id"]
     try:
         if deadline is not None:
@@ -120,13 +139,14 @@ def settle(connection, client: PaperClient, pending: dict, *, deadline: float | 
         else:
             client.account()
             raw = lookup_order(client, order_id)
-        result = reconcile(connection, client, pending, raw)
+        result = reconcile(connection, client, pending, raw, max_sale=max_sale)
     except (PaperReadBlocked, ValidationError) as error:
         reason = str(error) if isinstance(error, PaperReadBlocked) else "PAPER_RESPONSE_INVALID"
         return {**pending, "reason": reason}
     if deadline is None:
         return result
-    return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(connection, client, saved, raw))
+    return confirm_acknowledged(client, deadline, result, lambda saved, raw: reconcile(
+        connection, client, saved, raw, max_sale=max_sale))
 
 
 def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit, expected: Decimal,
@@ -158,12 +178,18 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
         if found is not None:
             return {**blocked, "reason": "PAPER_SELL_ALREADY_AT_BROKER", "client_order_id": order_id,
                     "broker_order_id": str(found.id)}
-        deadline = check_market_and_asset(client, session, symbol, plan.asset_id)
+        if plan.expected_positions is not None:
+            deadline = check_market_and_asset(client, session, symbol, plan.asset_id, formation=True)
+        else:
+            deadline = check_market_and_asset(client, session, symbol, plan.asset_id)
         if plan.submission_deadline is not None:
             deadline = min(deadline, plan.submission_deadline)
         if client.open_orders():
             return {**blocked, "reason": "PAPER_OPEN_ORDERS_EXIST"}
-        shares = position_shares(client, symbol, plan.asset_id)
+        if plan.expected_positions is not None:
+            shares = position_shares(client, symbol, plan.asset_id, expected_positions=plan.expected_positions)
+        else:
+            shares = position_shares(client, symbol, plan.asset_id)
         if expected <= 0 or shares != expected + plan.retain:
             reason = "PAPER_POSITION_DIFFERS_FROM_REMAINDER" if resume_after else plan.position_mismatch
             return {**blocked, "reason": reason}
@@ -186,6 +212,11 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
                           "client_order_id": order_id, "shares": decimal_text(expected)}
                 if plan.asset_id:
                     intent["asset_id"] = plan.asset_id
+                if plan.expected_positions is not None:
+                    from . import aegis_evidence
+
+                    intent["intent_at"] = aegis_evidence.intent_time()
+                    intent["starting_shares"] = decimal_text(expected + plan.retain)
                 if plan.retain:
                     intent["retained_shares"] = decimal_text(plan.retain)
                 if resume_after:
@@ -207,7 +238,8 @@ def submit_exit(connection, client: PaperClient, session: date, plan: PaperExit,
 
         pending, ready, claim = prepare_submission(connection, plan.claims, prepare, lambda: past_deadline(deadline),
                                                    check_before_claim=True)
-        return settle(connection, client, pending, deadline=deadline, claim=claim) if ready else pending
+        return settle(connection, client, pending, deadline=deadline, claim=claim,
+                      max_sale=plan.expected_positions is not None) if ready else pending
 
 
 def sell_once(connection, client: PaperClient, session: date, symbol: str, *, resume_after: str | None = None) -> dict:
@@ -287,7 +319,7 @@ def execute_exit(connection, client: PaperClient, session: date, plan: PaperExit
                 or existing["security_id"] != plan.symbol or Decimal(existing["shares"]) != expected):
             return {**blocked, "reason": "PAPER_APPROVED_INTENT_MISMATCH"}
         if existing["status"] == "unknown":
-            return settle(connection, client, existing)
+            return settle(connection, client, existing, max_sale=plan.expected_positions is not None)
         if (existing["status"] == "blocked" and existing["reason"] == "PAPER_MARKET_WINDOW_ELAPSED"
                 and "broker_order_id" not in existing):
             return submit_exit(connection, client, session, plan, expected, resume_after=resume_after, unsent=existing)

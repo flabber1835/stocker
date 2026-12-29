@@ -39,7 +39,9 @@ def materialize(archive, target, revision, expected):
         require(0 < len(names) <= 512 and len(names) == len(set(names))
                 and sum(e.file_size for e in z.infolist()) <= 8 << 20)
         for name in names:
-            require(name in ("APP_SHA256", "REVISION") or
+            require(name in ("APP_SHA256", "REVISION", "rebuild/stocker_batch/aegis_history.json",
+                             "rebuild/stocker_batch/aegis_successions.json",
+                             "rebuild/stocker_batch/aegis_instruments.json") or
                     re.fullmatch(r"rebuild/(deploy|stocker_batch)/[A-Za-z0-9_]+\.py", name))
             out = target / name
             out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -123,8 +125,8 @@ def _show(name):
     return fields
 
 
-def schedule(pin, *, running):
-    expected = aegis_timer.units(pins._REVISION) | timer.units(PAPER, pin)
+def schedule(pin, *, running, recurring=False):
+    expected = aegis_timer.units(pins._REVISION) | timer.units(PAPER, pin, recurring=recurring)
     for name, data in expected.items():
         require(log.read(UNITS / name) == data)
     for suffix, digest in DISPLAY.items():

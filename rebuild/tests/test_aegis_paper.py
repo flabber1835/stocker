@@ -47,6 +47,9 @@ def test_successor_is_specific_to_one_native_listing_and_opening(monkeypatch, fi
     monkeypatch.setattr(engine.rc1_admission, "validate", lambda proposal: resolved)
     engine._issuers(terms, market)
     assert terms.pop("issuer_succession")["current"] == resolved["FTI"]
+    later = dict(terms, session="2027-01-04", aegis_paper="continuation/1", aegis_series="e" * 64)
+    engine._issuers(later, market)
+    assert later["issuer_succession"]["current"] == resolved["FTI"]
     if field in listing:
         listing[field] = "different"
     elif field in decision:

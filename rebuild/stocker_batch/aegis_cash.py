@@ -1,10 +1,13 @@
-"""Reviewed exchange evidence for completed pre-open, helper-only, all-cash mergers."""
+"""Replay the released, observation-bound cash evidence from the historical journal."""
 
 from dataclasses import asdict, dataclass
 from decimal import Decimal
+import json
+from pathlib import Path
 
 from . import rc1_actions, v3_actions
 from .aegis_books import MAIN, require
+from .json_fields import unique_keys
 
 
 @dataclass(frozen=True)
@@ -24,14 +27,13 @@ class Review:
     reference: str
 
 
-# Data only. Source links and the economic timing convention are in aegis-max-daily.md.
-REVIEWED = (
-    Review("2026-12-28", "2026-12-24",
-           "78c8a99a8c84da2b6621eeef5dab0c4a0ab8d10a44509ff44cbc53e6e8dcf21d",
-           "8ed154597ea35785fc6a1e1c6b88669afce08a7e8b454219469854cf30f4e988",
-           "417af9bf-c09c-4b76-9121-514390ac7d5e", "VRNS", "NASDAQ", "SEC_CIK:1361113",
-           "BBG001Y04TN6", "BBG001Y04TP4", "922280102", "49.75", "Nasdaq ECA2026-985 closed"),
-)
+def _history():
+    raw = Path(__file__).with_name("aegis_history.json").read_bytes()
+    rows = json.loads(raw, object_pairs_hook=unique_keys)["cash_reviews"]
+    return tuple(Review(**row) for row in rows)
+
+
+REVIEWED = _history()
 
 
 def evidence(day, receipt, observation):

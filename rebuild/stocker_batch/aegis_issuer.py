@@ -34,10 +34,37 @@ def _require(valid):
         raise PlanningRefused("AEGIS_ISSUER_CONFLICT", "Verify the pinned listing and dated SEC evidence")
 
 
-def supplement(observation, eligible, assets):
+def _automatic(observation, eligible, assets, reference):
+    cutoff = observation.receipt.captured_at
+    day = observation.receipt.session
+    observed = reference.observed.astimezone(_NY).date()
+    _require(cutoff.astimezone(_NY).date() == day and reference.valid_at(cutoff))
+    result = assets.copy()
+    for key, item in eligible.items():
+        row = result[key]
+        if row["issuer"] != "UNRESOLVED:" + key or not item.since or item.since > observed:
+            continue
+        _require(str(item.asset.asset_id) == key == row["sid"] and item.observed <= day
+                 and row["ticker"] == item.asset.ticker and "issuer_evidence" not in row
+                 and row["figi"] == [item.decision.composite, item.decision.share_class])
+        try:
+            cik = reference.resolve(item.asset, item.decision, cutoff)
+        except PlanningRefused as exc:
+            if exc.reason != "RC1_ISSUER_UNRESOLVED":
+                raise
+            continue
+        result[key] = dict(row, issuer=f"SEC_CIK:{int(cik.removeprefix('SEC_CIK:'))}",
+                           issuer_evidence=reference.digest)
+    return result
+
+
+def supplement(observation, eligible, assets, *, reference=None):
     """Return a new mapping only for the reviewed native close. Keep prior checkpoints unchanged."""
     day = observation.receipt.session
     matching = [(digest, raw) for session, digest, raw in PINNED if session == day]
+    if reference is not None:
+        _require(not matching)
+        return _automatic(observation, eligible, assets, reference)
     if not matching:
         return assets
     _require(len(matching) == 1)

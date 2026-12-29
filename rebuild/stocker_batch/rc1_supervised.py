@@ -150,7 +150,8 @@ def _open(db, client, account, selected, key, planning_dsn):
         if rc1_posted.active(selected):
             if rc1_posted._prior(db, selected) is None:
                 options["fractional"] = True
-                if "testudo_band" in selected.saved["proposal"]:
+                proposal = selected.saved["proposal"]
+                if "testudo_band" in proposal or proposal.get("aegis_paper") == "continuation/1" and selected.plan.exits:
                     from .rc1_budget import OBSERVATION_READS
                     budget.history_reads += OBSERVATION_READS
             else:

@@ -127,10 +127,17 @@ def remaining(budgets: dict[str, Decimal], receipts: dict[str, dict], gross: dic
 def continued(balances: dict[str, Decimal], previous: dict, current: dict, *,
               prior_exposure: Decimal, exposure: Decimal) -> dict[str, Decimal]:
     """Carry through one decision. The caller must verify every link across a gap."""
-    old, new = _owners(previous), _owners(current)
-    _require(balances.keys() <= old.keys())
     for value in (prior_exposure, exposure):
         _require(isinstance(value, Decimal) and value in (0, Decimal("0.55"), 1))
+    return _continued(balances, previous, current, prior_exposure, exposure)
+
+
+def _continued(balances, previous, current, prior_exposure, exposure):
+    """Shared long-only lot matching after the caller verifies the exposure policy."""
+    for value in (prior_exposure, exposure):
+        _require(isinstance(value, Decimal) and value.is_finite() and 0 <= value <= 1)
+    old, new = _owners(previous), _owners(current)
+    _require(balances.keys() <= old.keys())
     by_id = {row.security_id: name for name, row in new.items()}
     result = {}
     for name, amount in balances.items():

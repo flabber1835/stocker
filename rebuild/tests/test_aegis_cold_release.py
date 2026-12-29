@@ -32,7 +32,9 @@ def sources(tmp_path, monkeypatch):
     daily["rebuild/deploy/hook.py"] = b"from . import utility\nraise RuntimeError('never import')\n"
     daily["rebuild/stocker_batch/clock.py"] = b"from .timing import now\n"
     daily["rebuild/stocker_batch/timing.py"] = b"def now(): return 1\n"
-    paper = daily | {"rebuild/deploy/aegis_paper_host.py": b"import sys\n"}
+    daily[release.HISTORY] = b'{"cash_reviews":[]}'
+    paper = daily | {"rebuild/deploy/aegis_paper_host.py": b"import sys\n",
+                     "rebuild/stocker_batch/aegis_successions.json": b"[]"}
     role = {"daily": daily, "paper": paper}
     for name, members in role.items():
         revision, _ = release.RELEASES[name]

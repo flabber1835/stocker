@@ -21,6 +21,9 @@ RELEASES = {
               "9bfc2dbf3b62bb7a082361b0375224d58a8d21e7b2547b9f60866230fa5c2f0a"),
 }
 FOLDERS = ("rebuild/deploy", "rebuild/stocker_batch")
+HISTORY = "rebuild/stocker_batch/aegis_history.json"
+INSTRUMENTS = "rebuild/stocker_batch/aegis_instruments.json"
+EVIDENCE = {HISTORY, INSTRUMENTS, "rebuild/stocker_batch/aegis_successions.json"}
 MODULE = re.compile(r"rebuild/(?:deploy|stocker_batch)/[A-Za-z0-9_]+\.py")
 ROOTS = ("rebuild/deploy/aegis_daily.py", "rebuild/deploy/aegis_timer.py",
          "rebuild/stocker_batch/__init__.py", "rebuild/stocker_batch/aegis_max_execution.py",
@@ -34,9 +37,9 @@ def _sources(repo, revision):
     files = {}
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         for item in archive:
-            if not item.name.endswith(".py"):
+            if not item.name.endswith(".py") and item.name not in EVIDENCE:
                 continue
-            if not item.isfile() or not MODULE.fullmatch(item.name) or item.name in files:
+            if not item.isfile() or not (MODULE.fullmatch(item.name) or item.name in EVIDENCE) or item.name in files:
                 raise ValueError("Invalid source member")
             files[item.name] = archive.extractfile(item).read()
     return files
@@ -65,13 +68,16 @@ def _daily(files):
                 module = "rebuild/" + name.replace(".", "/") + ".py"
                 if module in files:
                     todo.append(module)
+    for evidence in (HISTORY, INSTRUMENTS):
+        if evidence in files:
+            members[evidence] = files[evidence]
     return members
 
 
 def _application(files):
     """Mirror deploy.release_digest.application for private Linux files and directories."""
-    if not files or not all(MODULE.fullmatch(name) for name in files):
-        raise ValueError("Expected Python sources only")
+    if not files or not all(MODULE.fullmatch(name) or name in EVIDENCE for name in files):
+        raise ValueError("Expected reviewed Python sources and evidence only")
     digest = sha256()
     paths = ["rebuild"]
     for folder in FOLDERS:

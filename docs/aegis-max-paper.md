@@ -1,5 +1,9 @@
 # Aegis Max isolated PAPER opening
 
+The initial approval below covers one opening. See [recurring authorization](aegis-autonomy.md),
+[continuation sizing](aegis-continuation.md) and [action evidence](aegis-events.md)
+for the separately authorized recurring PAPER mode.
+
 ## Formation evidence
 
 For each new purchase compare the broker clock to the host within two seconds,

@@ -9,7 +9,7 @@ import re
 from uuid import UUID
 
 from . import aegis_max as am, rc1_fractional_continuation, rc1_fractional_sizing, rc1_fractional_targets
-from . import rc1_preview, rc1_targets, testudo, testudo_execution, testudo_opening
+from . import rc1_fractional_history, rc1_preview, rc1_targets, testudo, testudo_execution, testudo_opening
 from .execution import OpeningPlan
 from .planning import closing_calendar, decimal_text
 from .postgres import canonical_json
@@ -65,7 +65,7 @@ class Preview:
 
 
 def _terms(portfolio, account, marks, nav, prior, target):
-    """Admit complete inventories only. Missing lots and unresolved carry require review."""
+    """Each missing lot needs exact evidence of an unspent budget in the same episode."""
     book = portfolio.book
     names = {sid: mark.symbol for sid, mark in marks.items() if sid != BILL}
     inputs = dict(shadow_book=book.model_dump(mode="json"), action_tickers=names,
@@ -74,16 +74,41 @@ def _terms(portfolio, account, marks, nav, prior, target):
     symbols = rc1_targets._symbols(inputs, account, identities)
     ownership = rc1_fractional_continuation.ownership(inputs, account.assets)
     balances = {sid: account.balances[t] for sid, t in symbols.items() if t in account.balances}
+    resize = target != prior
+    carry, omitted = {}, set()
     if prior is None:
-        _require(not balances and account.prior_equity == account.cash > 0)
+        _require(not balances and account.prior_equity == account.cash > 0 and account.fractional_history is None)
     else:
         owned = {lot.security_id for lot in book.holdings} if prior else set()
-        _require(balances.keys() == owned | ({BILL} if prior < 1 else set()))
-    resize = target != prior
+        expected = owned | ({BILL} if prior < 1 else set())
+        _require(balances.keys() <= expected)
+        if account.fractional_history is not None:
+            history = rc1_fractional_history.MaxHistory.model_validate(account.fractional_history)
+            _require(history.exposure == decimal_text(prior))
+            amounts = rc1_fractional_continuation._continued(
+                history.remaining, history.ownership, ownership, prior, target)
+            carry = {ownership[name]["security_id"]: value for name, value in amounts.items()}
+            for sid in expected - balances.keys() - carry.keys():
+                name = symbols[sid]
+                owner = history.ownership.get(name)
+                _require(name in history.remaining and owner and owner["security_id"] == sid
+                         and owner["asset_id"] == identities[sid] and (resize or name not in ownership))
+                if not resize:
+                    omitted.add(sid)
+        else:
+            _require(balances.keys() == expected)
     allocation = rc1_fractional_sizing._allocate(
-        book, nav, target, cash=account.cash, balances=balances, resize=resize, carry={},
+        book, nav, target, cash=account.cash, balances=balances, resize=resize, carry=carry,
+        omitted=frozenset(omitted), max_episodes=True,
         quotes={sid: mark.raw_close for sid, mark in marks.items()})
-    terms = rc1_fractional_targets._proposal(account, target, symbols, ownership, balances, allocation, set())
+    if portfolio.band and target and carry:
+        _require(not resize and not omitted and not allocation.retain and not allocation.entry_slots
+                 and allocation.budgets == carry and amounts == history.remaining)
+        terms = dict(legs=[], ownership=ownership, entry_slots={},
+                     max_band_basis=portfolio.band.model_dump(mode="json"))
+        testudo_execution._trims(portfolio.band, account, names, terms, deferred=frozenset(carry))
+        return terms
+    terms = rc1_fractional_targets._proposal(account, target, symbols, ownership, balances, allocation, omitted)
     if portfolio.band and target:
         _require(not resize)
         testudo_execution._trims(portfolio.band, account, names, terms)
@@ -106,7 +131,7 @@ def prepare(reading: am.Reading, prior: testudo.Portfolio, market: Market, marks
     testudo_execution._power(account, multiplier, buying_power)
     with localcontext() as ctx:
         ctx.prec = 64
-        testudo_execution._validate_book(prior, reading.next_open, market, marks, account, shadow_nav)
+        testudo_execution._validate_book(prior, reading.next_open, market, marks, account, shadow_nav, max_episodes=True)
         terms = _terms(prior, account, marks, shadow_nav, prior_exposure, target)
     evidence = dict(reading=asdict(reading) | dict(session=str(reading.session), next_open=str(reading.next_open)),
                     portfolio=prior.model_dump(mode="json"), market=market.model_dump(mode="json"),

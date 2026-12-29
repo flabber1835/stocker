@@ -1,0 +1,19 @@
+{
+  "cash_reviews": [
+    {
+      "session": "2026-12-28",
+      "previous": "2026-12-24",
+      "receipt": "78c8a99a8c84da2b6621eeef5dab0c4a0ab8d10a44509ff44cbc53e6e8dcf21d",
+      "observation": "8ed154597ea35785fc6a1e1c6b88669afce08a7e8b454219469854cf30f4e988",
+      "listing": "417af9bf-c09c-4b76-9121-514390ac7d5e",
+      "symbol": "VRNS",
+      "exchange": "NASDAQ",
+      "issuer": "SEC_CIK:1361113",
+      "composite": "BBG001Y04TN6",
+      "share_class": "BBG001Y04TP4",
+      "cusip": "922280102",
+      "usd_per_share": "49.75",
+      "reference": "Nasdaq ECA2026-985 closed"
+    }
+  ]
+}

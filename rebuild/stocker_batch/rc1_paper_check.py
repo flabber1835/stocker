@@ -35,7 +35,10 @@ def _observe(account, client=None, proposal=None):
             raise PaperReadBlocked("RC1_EQUITY_DISCREPANCY")
         actual = v3_broker.observe(client, account.account, account.session, expected=equity)
         expected = {s: (account.assets[s], q) for s, q in account.balances.items()}
-        if account.cash_review is not None:
+        if getattr(account, "max_delivery", None) is not None:
+            from . import aegis_delivery
+            aegis_delivery.confirm(account, actual.activity)
+        elif account.cash_review is not None:
             from . import rc1_opening_cash
             rc1_opening_cash.confirm(account, actual.activity, client=client)
         elif actual.activity:
@@ -56,6 +59,11 @@ def _observe(account, client=None, proposal=None):
 
 def verify_assets(client, account, proposal=None, progress=None):
     held = required = account.assets.keys()
+    if getattr(account, "max_delivery", None) is not None and account.max_delivery.notice.kind == "cash":
+        term = account.max_delivery.notice
+        if term.symbol in account.balances or proposal and proposal["legs"]:
+            raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN")
+        held = required = held - {term.symbol}
     if account.reduce_only:
         legs = proposal["legs"] if proposal else []
         if not legs or any("shares" not in leg or "notional" in leg for leg in legs):
