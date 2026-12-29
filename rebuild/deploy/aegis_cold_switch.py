@@ -12,8 +12,8 @@ from deploy import aegis_paper_source as pins, aegis_paper_timer as timer, aegis
 from stocker_batch import aegis_journal as log
 from stocker_batch.aegis_books import require
 
-PAPER = "baa6648f8c8a487dda48a1b2aaffc5da5562ed61"
-PAPER_APP = "9bfc2dbf3b62bb7a082361b0375224d58a8d21e7b2547b9f60866230fa5c2f0a"
+PAPER = "8d469aa9187d1180e62c2ad8d9aa611e12ce70b2"
+PAPER_APP = "017265688721c164656ff548b6aa79604b46566761ad526205179ebd77b4bfab"
 DAILY_DIR = "research/max-" + pins._REVISION
 PAPER_DIR = "paper-" + PAPER
 PATHS = (DAILY_DIR, "research/max-state", PAPER_DIR, "paper-state")
