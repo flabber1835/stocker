@@ -19,7 +19,7 @@ def _require(ok):
 
 
 def observe(db, client, day: date, marks: dict[str, Mark], *, expected_account: UUID, expected_bill: UUID,
-            origin: str, candidate: str, parent: str) -> testudo_account.Verified:
+            origin: str, candidate: str, parent: str, _max_review_follows=False) -> testudo_account.Verified:
     """Read a fresh first allocation or a continuation of this exact strategy history."""
     calendar = closing_calendar(day)
     _require(calendar.is_session(day) and client.account_id == expected_account and expected_account.int
@@ -49,5 +49,8 @@ def observe(db, client, day: date, marks: dict[str, Mark], *, expected_account: 
                       cash=str(current.cash), balances={p.symbol: str(p.shares) for p in current.positions},
                       assets=assets, quotes={m.symbol: str(m.raw_close) for m in marks.values()},
                       price_session=str(close), **carry)
+    if _max_review_follows:
+        _require(not bound)
+        pins.update(_max_review_follows=True)
     verify = testudo_account.continuation if bound else testudo_account.first
     return verify(db, client, account, **pins)

@@ -115,6 +115,37 @@ class Observer(unittest.TestCase):
             self.assertEqual(result(), ("past", []))
             preview.assert_not_called()
 
+    @patch.object(s.os.path, "lexists", return_value=False)
+    @patch.object(s.opening_report, "preview", return_value=["fresh"])
+    def test_non_session_preview_requires_adjacent_opening(self, preview, exists):
+        prior, day = date(2026, 12, 31), date(2027, 1, 4)
+        mandate = NS(first=DAY, bill=UUID(int=90))
+        settings = (mandate, {"STOCKER_RC1_DIRECTORY": "directory", "STOCKER_PLANNING_DSN": "collector"})
+        status = dict(session=str(prior), next_open=str(day), lineage="verified", target=.55)
+        host = Mock(timer=NS(WORK=Path("/tmp")))
+        host._opening.return_value = None
+        host.source.locked.return_value = nullcontext(NS(
+            lineage="verified", reading=NS(session=prior, next_open=day, target=.55)))
+        calendar = host.closing_calendar.return_value
+        calendar.is_session.return_value = False
+        calendar.previous_session.return_value.date.return_value = prior
+
+        def plan():
+            return s.plan(host, settings, None, None, "rev", "pin", status, strict=False)
+
+        with patch.dict(os.environ, {}, clear=True), patch.object(s, "now") as clock:
+            for n in (1, 2, 3):
+                clock.return_value = datetime.fromisoformat(f"2027-01-0{n}T17:07:00Z")
+                self.assertEqual(plan(), ("ready", ["fresh"]))
+            self.assertEqual(preview.call_count, 3)
+            calendar.is_session.return_value = True
+            self.assertEqual(plan(), ("unavailable", []))
+            calendar.is_session.return_value = False
+            calendar.previous_session.return_value.date.return_value = DAY
+            self.assertEqual(plan(), ("unavailable", []))
+            self.assertEqual(preview.call_count, 3)
+            self.assertNotIn("STOCKER_RC1_DIRECTORY", os.environ)
+
 
 if __name__ == "__main__":
     unittest.main()

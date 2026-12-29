@@ -62,12 +62,13 @@ def _latest(db, mandate, close):
     return selected, key
 
 
-def observe(db, client, mandate, close, *, preflight=False):
+def observe(db, client, mandate, close, *, preflight=False, _review_follows=False):
     """Evening checks use today's positions only. Reprove the next morning's entire basis."""
     day, prior = close.reading.next_open, close.reading.session
     selected, key = _latest(db, mandate, close)
     now = paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date()
-    _require(now == day or preflight and now == prior)
+    _require(now == day or preflight and prior <= now < day
+             and closing_calendar(day).previous_session(day).date() == prior)
     if not preflight:
         opened = closing_calendar(day).session_open(day).to_pydatetime()
         rc1_paper_inputs._check_clock(client, day, opened, resize=True)
@@ -78,13 +79,13 @@ def observe(db, client, mandate, close, *, preflight=False):
     _require(current.session == now and current.account == mandate.paper and current.cash == actual.cash
              and all(assets.get(p.symbol) == p.asset_id for p in current.positions))
     carry = {}
-    if now == prior:
+    if now < day:
         aegis_payments.ahead(db, client, current, close, selected, key, carry)
     elif close.notices:
         from . import aegis_delivery
-        carry["max_delivery"] = aegis_delivery.prove(db, client, current, close, selected, key)
+        carry["max_delivery"] = aegis_delivery.prove(db, client, current, close, selected, key, carry=carry)
         carry["max_rights"] = aegis_delivery.pending(
-            carry["max_delivery"], close, selected, {p.symbol: p.shares for p in current.positions})
+            carry["max_delivery"], close, selected, {p.symbol: p.shares for p in current.positions}, carry.get("cash_review"))
     else:
         aegis_payments.collect(db, client, current, close, selected, key, carry)
     account = rc1_targets.Account(
@@ -100,7 +101,8 @@ def observe(db, client, mandate, close, *, preflight=False):
         rc1_opening_cash.basis(db, account)
     rc1_account_basis.continuation(db, account, prior, selected, key, None, client if now == day else None)
     if now == day:
-        rc1_paper_check._observe(account, client)
+        if preflight or not _review_follows:
+            rc1_paper_check._observe(account, client)
     else:
         rc1_paper_check.verify_assets(client, account)
         _require(current == v3_broker.observe(client, mandate.paper, now, expected=actual))

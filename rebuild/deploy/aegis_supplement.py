@@ -60,9 +60,12 @@ def _targets(names, prior, close):
         yield "/v2/stocks/bars?" + urlencode(query)
 
 
-def _alerts(data, prior, day, stamp, *, components=False):
+def _alerts(data, prior, day, stamp, *, components=False, legacy=False):
     if not data:
         return {}
+    if components and not legacy:
+        return _components(data, prior, day, stamp)
+    # Reproduce contexts 2 and 3, including their original conflict semantics.
     require(set(data) == {"feed", "pages"})
     keys = exchange.candidates(_raw(data["feed"]), stamp)
     require(data["pages"].keys() == keys.keys())
@@ -73,7 +76,7 @@ def _alerts(data, prior, day, stamp, *, components=False):
         if parsed and components:
             # Unsupported terms cannot prove a held cash exit. Leave unrelated alerts out of scope.
             try:
-                parsed = exchange.components(key, headline, page, prior, day)
+                parsed = exchange.components(key, headline, page, prior, day, legacy=True)
             except ValueError:
                 require(parsed[0] not in matches)
                 matches[parsed[0]] = None
@@ -83,6 +86,35 @@ def _alerts(data, prior, day, stamp, *, components=False):
             require(symbol not in matches)
             matches[symbol] = tuple(terms)
     return {name: terms for name, terms in matches.items() if terms is not None}
+
+
+def _components(data, prior, day, stamp):
+    keys = exchange.candidates(_raw(data["feed"]), stamp, strict=True)
+    pages = data["pages"]
+    missing = data.get("missing", [])
+    require(set(data) in ({"feed", "pages"}, {"feed", "pages", "missing"})
+            and isinstance(pages, dict) and isinstance(missing, list)
+            and missing == sorted(keys.keys() - pages.keys()) and pages.keys() <= keys.keys())
+    # Include failed pages and amendments in the scope before parsing any price.
+    seen = defaultdict(set)
+    for key, title in keys.items():
+        for name in exchange.targets(title):
+            seen[name].add(key)
+    matches = {}
+    for key, content in pages.items():
+        page = _raw(content)
+        title = keys[key]
+        names = exchange.targets(title)
+        if len(names) != 1 or len(seen[next(iter(names))]) != 1:
+            continue
+        try:
+            parsed = exchange.components(key, title, page, prior, day)
+        except ValueError:
+            continue
+        if parsed:
+            symbol, *terms = parsed
+            matches[symbol] = tuple(terms)
+    return matches
 
 
 def _raw(encoded):
@@ -120,7 +152,7 @@ def _adjusted(data, dividends, obs, prior, day, close):
     return result
 
 
-def verify(data, obs, prior, close, stamp, *, components=False):
+def verify(data, obs, prior, close, stamp, *, components=False, legacy=False):
     day = obs.receipt.session
     require(set(data) == {"exchange", "reference", "listings", "prices"})
     reference = data["reference"]
@@ -129,7 +161,7 @@ def verify(data, obs, prior, close, stamp, *, components=False):
         reference = rc1_issuer_reference.restore(reference["snapshot"], reference["digest"])
         require(reference.valid_at(obs.receipt.captured_at))
     codes, dividends, retired, _ = _scope(obs, day)
-    details = _alerts(data["exchange"], prior, day, stamp, components=components)
+    details = _alerts(data["exchange"], prior, day, stamp, components=components, legacy=legacy)
     completed = {symbol: terms[:2] for symbol, terms in details.items()}
     if components:
         dividends = dividends - retired - completed.keys()
@@ -154,7 +186,8 @@ def verify(data, obs, prior, close, stamp, *, components=False):
         bindings[asset["id"]] = code
     return dict(adjustments=_adjusted(data["prices"], dividends, obs, prior, day, close),
                 cusips=bindings, completed=completed, reference=reference,
-                **({"entitlements": details} if components else {}))
+                **({"entitlements": details} if components else {}),
+                **({"legacy_schedule": True} if components and legacy else {}))
 
 
 def _uuid(value):
@@ -178,11 +211,18 @@ def acquire(directory, obs, prior, close, stamp, fetch, tracked):
     codes, dividends, retired, partners = _scope(obs, day)
     try:
         feed = fetch(exchange.HOST, exchange.FEED)
-        keys = exchange.candidates(_raw(feed), stamp)
-        alerts = dict(feed=feed, pages={k: fetch(exchange.HOST, exchange.ALERT + k) for k in keys})
+        keys = exchange.candidates(_raw(feed), stamp, strict=True)
     except (ValueError, ParseError, OSError, TypeError, KeyError):
         # The feed is supplemental. Missing marks still block independently.
         alerts = {}
+    else:
+        pages = {}
+        for key in keys:
+            try:
+                pages[key] = fetch(exchange.HOST, exchange.ALERT + key)
+            except (ValueError, OSError, TypeError, KeyError):
+                continue
+        alerts = dict(feed=feed, pages=pages, missing=sorted(keys.keys() - pages.keys()))
     data["exchange"] = alerts
     approved = _alerts(alerts, prior, day, stamp, components=True)
     completed = {symbol: terms[:2] for symbol, terms in approved.items()}

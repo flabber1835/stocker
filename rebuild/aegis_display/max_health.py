@@ -32,7 +32,7 @@ LIMIT = {"close": 23, "preflight": 9, "open": 14, "recover": 9}
 ACTION_ERRORS = {
     "AEGIS_DELIVERY_UNPROVEN", "AEGIS_ACTION_DATE", "RC1_ACTION_SCOPE_UNPROVEN",
     "RC1_ACTION_DATE_INVALID", "RC1_ACTION_CAPTURE_MISSING", "TESTUDO_PRIOR_ACTION_CONFLICT",
-    "TESTUDO_ANNOUNCEMENT_CONFLICT",
+    "TESTUDO_ANNOUNCEMENT_CONFLICT", "AEGIS_PAYMENT_UNPROVEN",
 }
 
 
@@ -178,6 +178,7 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
     # Carry a short-lived failure for three polls even if its retry was immediate.
     flagged = _action_dates(accepted, events)
     filled = None
+    overdue = False
     for job, at, report in events:
         for start, target in reversed(slots[job]):
             if not start <= at <= start + timedelta(minutes=LIMIT[job]):
@@ -186,6 +187,13 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
                 issues.add(job)
                 if report.get("opening") == target and report.get("reason") in ACTION_ERRORS:
                     issues.add("corporate")
+            if job in ("open", "recover") and _success(job, report, target):
+                # Only a newer verified account observation can clear an overdue
+                # right. Never infer a missed payment from a holiday rollover.
+                due = report.get("earliest_payment")
+                pending = report.get("pending_payments")
+                overdue = (type(pending) is int and 0 < pending <= 100 and isinstance(due, str)
+                           and re.fullmatch(r"\d{4}-\d\d-\d\d", due) is not None and due < target)
             count = report.get("filled")
             if (job in ("open", "recover") and report.get("opening") == target == str(now.date())
                     and report.get("status") in ("verified", "partial", "blocked", "unknown", "reconciled")
@@ -193,6 +201,8 @@ def assess(now, slots, states, events, accepted, attention, held, main=frozenset
                 filled = dict(day=target, count=count)
             break
 
+    if overdue:
+        issues.add("corporate")
     for job, (target, report) in faults.items():
         if job in ("preflight", "open") and target in verified:
             continue

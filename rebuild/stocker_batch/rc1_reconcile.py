@@ -300,9 +300,12 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
                 from . import aegis_delivery
                 _require(not legs and not receipts and not reviewed_cash and not cash_links and not trades
                          and selected.saved["proposal"].get("aegis_paper") == "continuation/1")
+                if account.cash_review:
+                    from . import rc1_opening_cash
+                    rc1_opening_cash.basis(db, account)
                 aegis_delivery.confirm(account, extra)
                 extra = []
-            if account.cash_review is not None:
+            elif account.cash_review is not None:
                 from . import rc1_opening_cash
                 rc1_opening_cash.basis(db, account)
                 _require(ids.isdisjoint(f.identifier for f in account.cash_review.fees

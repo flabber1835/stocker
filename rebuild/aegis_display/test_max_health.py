@@ -73,6 +73,23 @@ def check(fixture, *expected):
 
 
 class Workers(unittest.TestCase):
+    def test_verified_payment_age_and_later_resolution(self):
+        for due in ("2026-12-29", "2026-12-31"):
+            f = setup("2026-12-29T09:41")
+            f["events"][-1][2].update(pending_payments=2, earliest_payment=due)
+            check(f)
+        f = setup("2026-12-29T09:41")
+        f["events"][-1][2].update(pending_payments=1, earliest_payment="2026-12-28")
+        check(f, "corporate")
+        f = setup("2026-12-29T09:55")
+        f["events"][-2][2].update(pending_payments=1, earliest_payment="2026-12-28")
+        check(f)
+        f["events"][-1][2].update(status="blocked", reason="AEGIS_PAYMENT_UNPROVEN")
+        check(f, "corporate", "recover")
+        f = setup("2026-12-29T09:41")
+        f["events"][-1][2].update(status="blocked", reason="AEGIS_PAYMENT_UNPROVEN")
+        check(f, "corporate", "open")
+
     def test_prelaunch_calendar_and_advisories(self):
         f = setup("2026-12-28T23:51")
         self.assertFalse(f["slots"]["open"] or f["slots"]["recover"])

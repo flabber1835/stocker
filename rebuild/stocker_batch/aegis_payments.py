@@ -40,7 +40,7 @@ class Right(Dividend):
 
     @model_validator(mode="after")
     def valid(self):
-        if not self.action.int or not self.asset.int or self.session > self.payable or self.gross <= 0:
+        if not self.action.int or not self.asset.int or self.session > self.payable:
             raise ValueError("Invalid cash entitlement")
         return self
 
@@ -106,11 +106,13 @@ def earn(close, selected, held):
     return tuple(rights)
 
 
-def _remaining(rights, links):
+def _remaining(rights, links, opening=None):
     paid = [link.claim.action for link in links if link.code in ("DIV", "MA")]
-    _require(len(paid) == len(set(paid)) and {link.claim.action for link in links} == set(paid)
+    _require(len(paid) == len(set(paid)) and {link.claim.action for link in links if not link.max_gross} == set(paid)
              and set(paid) <= {v.action for v in rights})
-    return tuple(v for v in rights if v.action not in paid)
+    # Keep the exact quantity and rate through the payable day. An entitlement
+    # worth zero posted cents never creates cash or legitimizes a bank entry.
+    return tuple(v for v in rights if v.action not in paid and (v.gross or not opening or v.payable >= opening))
 
 
 def verify_rights(account, close, selected):
@@ -118,7 +120,7 @@ def verify_rights(account, close, selected):
         _require(not account.max_rights)
     elif not close.notices:
         links = account.cash_review.links if account.cash_review else ()
-        _require(account.max_rights == _remaining(earn(close, selected, account.balances), links))
+        _require(account.max_rights == _remaining(earn(close, selected, account.balances), links, close.reading.next_open))
 
 
 def verify_links(prior, links):
@@ -128,7 +130,9 @@ def verify_links(prior, links):
     _remaining(by_id.values(), links)
     for link in links:
         r = by_id.get(link.claim.action)
-        _require(r and r.asset == link.max_asset and r.symbol == link.claim.symbol
+        if not r and link.max_gross:
+            continue  # The exact earlier payment must also be verified in basis().
+        _require(r and r.gross > 0 and r.asset == link.max_asset and r.symbol == link.claim.symbol
                  and r.payable == link.claim.payable and r.gross == link.claim.gross and r.kind == link.claim.kind)
 
 
@@ -151,14 +155,14 @@ def _provider(right, supplements, day):
     return UUID(row["id"])
 
 
-def _link(rights, day, activity, opening, marks, supplements=()):
+def _link(rights, day, activity, opening, marks, supplements=(), *, earlier=()):
     try:
-        return _matched(rights, day, activity, opening, marks, supplements)
+        return _matched(rights, day, activity, opening, marks, supplements, earlier)
     except (ArithmeticError, KeyError, ValueError, TypeError):
         raise PaperReadBlocked("AEGIS_PAYMENT_UNPROVEN") from None
 
 
-def _matched(rights, day, activity, opening, marks, supplements):
+def _matched(rights, day, activity, opening, marks, supplements, earlier):
     from . import paper_morning, rc1_opening_cash
 
     row = json.loads(activity.content)
@@ -172,7 +176,7 @@ def _matched(rights, day, activity, opening, marks, supplements):
     if row.get("created_at") is not None:
         stamp = datetime.fromisoformat(row["created_at"])
         _require(stamp.tzinfo and stamp <= paper_morning.utcnow())
-    options = [v for v in rights if v.symbol == row["symbol"] and v.payable <= day
+    options = [v for v in rights if v.gross > 0 and v.symbol == row["symbol"] and v.payable <= day
                and (v.kind == "merger") == (code == "MA")
                and (row.get("asset_id") == str(v.asset) if row.get("asset_id") is not None
                     else marks.get(v.symbol) == v.asset)
@@ -180,6 +184,9 @@ def _matched(rights, day, activity, opening, marks, supplements):
     providers = {v.action: _provider(v, supplements, day) for v in options}
     if row.get("corporate_action_id") is not None:
         options = [v for v in options if providers[v.action] and str(providers[v.action]) == row["corporate_action_id"]]
+        if tax and any(str(v.claim.action) == row["corporate_action_id"] for _, v in earlier):
+            from . import aegis_withholding
+            return aegis_withholding.match(earlier, day, opening, activity, row, amount)
     _require(len(options) == 1)
     v, = options
     qty = row.get("qty")
@@ -205,6 +212,7 @@ def _reconcile(db, client, current, close, selected, key, carry):
     delivery = previous.get("max_delivery") or {}
     delivered = {delivery.get("reference"), delivery.get("second")}
     links, fees, history = [], [], []
+    settled = None
     for i in range((current.session - prior).days + 1):
         day = prior + timedelta(days=i)
         records = current.activity if current.session == day else v3_broker.activity_history(client, day)[1]
@@ -219,9 +227,17 @@ def _reconcile(db, client, current, close, selected, key, carry):
                 fees.extend(rc1_fees.read(day, (item,)))
             else:
                 _require(kind in ("DIV", "DIVFT", "DIVNRA", "MA"))
-                links.append(_link(rights, day, item, opening, marks, getattr(close, "supplements", ())))
+                earlier = []
+                if kind in ("DIVFT", "DIVNRA") and row.get("corporate_action_id"):
+                    from . import aegis_withholding
+                    if settled is None:
+                        settled = aegis_withholding.earlier(db, current.account, opening)
+                    earlier = settled + [(v.posted, v) for v in links if v.posted and v.posted < day]
+                links.append(_link(rights, day, item, opening, marks, getattr(close, "supplements", ()),
+                                   earlier=earlier))
     ids = {item.identifier for item in history}
-    _require(ids.isdisjoint(item.identifier for item in links + fees))
+    new_ids = {v.identifier for v in links + fees}
+    _require(len(new_ids) == len(links) + len(fees) and ids.isdisjoint(new_ids))
     with localcontext() as ctx:
         ctx.prec = 64
         _require(current.cash == cash + sum(v.amount for v in links) + rc1_fees.total(fees, prior, opening))
@@ -230,23 +246,29 @@ def _reconcile(db, client, current, close, selected, key, carry):
     carry["fractional_history"] = rc1_fractional_history.verified(db, selected, key)
     if fees or links:
         carry["cash_review"] = rc1_opening_cash.Review(previous_cash=decimal_text(cash), links=links, fees=fees)
-    carry["max_rights"] = _remaining(rights, links)
+    carry["max_rights"] = _remaining(rights, links, opening)
 
 
 def ahead(db, client, current, close, selected, key, carry):
     from . import rc1_fractional_history, rc1_reconcile
 
-    if close.dividends or outstanding(selected):
+    if current.session != close.reading.session or _payment_scope(current, close, selected):
         _reconcile(db, client, current, close, selected, key, carry)
     else:
         rc1_reconcile.complete(db, selected, key, current)
         carry["fractional_history"] = rc1_fractional_history.verified(db, selected, key)
 
 
+def _payment_scope(current, close, selected):
+    paid = (selected.saved["proposal"]["account"].get("cash_review") or {}).get("links", ())
+    return (close.dividends or outstanding(selected) or any(v["code"] == "DIV" for v in paid)
+            or any(json.loads(a.content).get("activity_type") in ("DIVFT", "DIVNRA") for a in current.activity))
+
+
 def collect(db, client, current, close, selected, key, carry):
     from . import rc1_auto_open
 
-    if not close.dividends and not outstanding(selected):
+    if not _payment_scope(current, close, selected):
         return rc1_auto_open.reconcile_previous(db, client, current, close.reading.session, selected, key, carry)
     _reconcile(db, client, current, close, selected, key, carry)
     return current

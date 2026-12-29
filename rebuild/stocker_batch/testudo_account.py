@@ -52,7 +52,8 @@ def _power(client, account, exposure):
     return Verified(account, actual.multiplier, actual.buying_power, exposure)
 
 
-def first(db, client: PaperClient, account: Account, *, expected_account: UUID, expected_bill: UUID) -> Verified:
+def first(db, client: PaperClient, account: Account, *, expected_account: UUID, expected_bill: UUID,
+          _max_review_follows=False) -> Verified:
     """Qualify an untouched Testudo opening. Never import an invested inventory."""
     account = _inventory(client, account, expected_account, expected_bill)
     _require(not rc1_approval._journal(db, expected_account)
@@ -62,7 +63,8 @@ def first(db, client: PaperClient, account: Account, *, expected_account: UUID, 
     bound = testudo_rehearsal._account(client, expected_account)
     rc1_fractional_power._check_power(bound)
     _require(bound.cash == account.cash)
-    rc1_paper_check._observe(account, client)
+    if not _max_review_follows:
+        rc1_paper_check._observe(account, client)
     return _power(client, account, None)
 
 

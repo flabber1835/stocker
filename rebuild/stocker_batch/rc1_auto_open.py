@@ -156,7 +156,11 @@ def execute(db, client, planning, close, account, digest, guard):
         if approved["status"] != "approved":
             return approved
         guard()
-        return rc1_supervised.run(db, paper_orders.GuardedClient(client, guard), "open", day, digest, planning)
+        guarded = paper_orders.GuardedClient(client, guard)
+        from . import aegis_paper
+        if type(planning) is aegis_paper.Projection:
+            guarded.max_confirmation = True
+        return rc1_supervised.run(db, guarded, "open", day, digest, planning)
     finally:
         if not db.closed and db.info.parameter_status("application_name") != previous:
             db.execute("SELECT set_config('application_name',%s,false)", (previous,))

@@ -39,6 +39,9 @@ def read(path):
 
 def write(path, data, *, cache=False):
     """One locked writer. Publish only complete files and leave committed dates intact."""
+    if not cache and os.path.lexists(path):
+        require(read(path) == data)
+        return
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -159,15 +162,21 @@ def restore(root, seed, anchor, controller, reading, receipts, observations, rep
     return Verified(state, reading, pin)
 
 
+def market_context(state, day, prices, yields):
+    """Check the same retained market state before accepting a capture and on replay."""
+    prior_market = aegis_market.State.model_validate_json(encode(state["context"]))
+    context = aegis_market.advance(prior_market, prices, yields)
+    require(context.state.session == day)
+    return context
+
+
 def transition(tip, controller, observation, previous, supplement, decode):
     """Rebuild a canonical close from inputs only. Only the caller's controller advances."""
     day = observation.receipt.session
     require(tip.reading.next_open == day and observation.receipt.version == "rc1-daily-1")
     prices, yields, *extra = decode(supplement, day, observation)
     require(len(extra) <= 1)
-    prior_market = aegis_market.State.model_validate_json(encode(tip.state["context"]))
-    context = aegis_market.advance(prior_market, prices, yields)
-    require(context.state.session == day)
+    context = market_context(tip.state, day, prices, yields)
     cross = aegis_panel.roll(tip.state, observation, previous, **(extra[0] if extra else {}))
     state, close = books.advance(tip.state, controller, cross, context)
     reading = controller.advance(close)

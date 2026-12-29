@@ -4,6 +4,34 @@ The initial approval below covers one opening. See [recurring authorization](aeg
 [continuation sizing](aegis-continuation.md) and [action evidence](aegis-events.md)
 for the separately authorized recurring PAPER mode.
 
+## Max opening reliability
+
+The recurring worker can repeat a transient broker read once while the original
+opening is still authorized. The retry requires a clean journal, no session
+approval, claim or intent and enough time for a fresh observation. Keep the
+account lock and request budget across both attempts. Never retry a submission.
+
+For the synchronous opening only, gather inventory first. The immediately
+following approval review independently checks every asset and brackets the
+asset sweep with fresh account evidence. Repeat the asset checks before
+dispatch and for the individual orders. Standalone preflight and preview
+observers still complete their own sweeps.
+
+A broker acknowledgement may precede a sequence of fills. For Max only, poll
+the original identity through bounded additional waits while authority, clock,
+time limit and request capacity permit. A temporary status is never success.
+After uncertainty, preserve the intent for an original-ID lookup. A missing
+approval after the opening window remains a visible hold. No worker may
+invent a successful session to bridge that gap.
+
+Use separate budgets for stock entries and the defensive fund. The stock
+allocation deducts outstanding stock obligations once. Actual posted cash and
+power still constrain every purchase. On new Max purchase groups with tight
+capacity reserve an extra half cent per possible preceding rounded debit,
+rounded up to whole cents, before freezing the orders. Original approvals and
+their original pricing rules remain reproducible. Never reduce the per-buy
+dollar reserve or count unposted income as available cash.
+
 ## Formation evidence
 
 For each new purchase compare the broker clock to the host within two seconds,

@@ -80,6 +80,24 @@ class Context(TestCase):
     def _decode(self):
         return ctx.decode(self._acquire(), DAY, self.obs)
 
+    def test_new_envelope_and_immutable_component_reader(self):
+        from test_aegis_supplement import CODE, FEED, KEY, PAGE, _data
+
+        with patch.object(ctx.extra, "acquire", return_value=dict(
+                exchange={}, prices={}, reference=None, listings={})):
+            envelope = json.loads(ctx.acquire(Path("synthetic"), DAY, self.obs, tracked={}))
+        self.assertEqual(envelope["schema"], "aegis-context/4")
+        ambiguous = PAGE + b"<p>Each holder also receives USD 2.00 per share.</p>"
+        envelope["equity"]["exchange"] = dict(feed=_data(FEED), pages={KEY: _data(ambiguous)})
+        before = dict(envelope, schema="aegis-context/3")
+        self.get.side_effect = AssertionError("restore must not fetch")
+        restored = ctx.decode(json.dumps(before).encode(), DAY, self.obs)[2]
+        self.assertEqual(restored["entitlements"], {"ABC": (CODE, Decimal("32.40"), Decimal(0))})
+        self.assertTrue(restored["legacy_schedule"])
+        current = ctx.decode(json.dumps(envelope).encode(), DAY, self.obs)[2]
+        self.assertEqual(current["entitlements"], {})
+        self.assertNotIn("legacy_schedule", current)
+
     def test_replay_is_offline_and_rates_are_lagged(self):
         payload = self._acquire()
         self.assertEqual(self.get.call_count, 4)

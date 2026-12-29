@@ -167,7 +167,7 @@ def _restart_unowned(snapshot, obs, key, item, required, completed):
 
 
 def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, completed=None, reference=None,
-         entitlements=None):
+         entitlements=None, legacy_schedule=False):
     prior = date.fromisoformat(snapshot["session"])
     day = observation.receipt.session
     adjacent_sessions(closing_calendar(day), day, prior)
@@ -198,8 +198,14 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
         assets = aegis_issuer.supplement(observation, eligible, assets, reference=reference)
     aegis_transforms.bind(assets, cusips)
     ledger, payments, earlier, current = aegis_receivables.update(snapshot, previous, observation.actions)
-    actions = _actions(snapshot, day, current, earlier, assets, required,
-                       aegis_notices.carried(snapshot, required), changes)
+    comparison = snapshot
+    if entitlements and not legacy_schedule:
+        proofs = {v["ticker"]: entitlements[v["ticker"]] for v in assets.values()
+                  if v["sid"] in required and v["ticker"] in entitlements}
+        if proofs:
+            comparison, earlier = aegis_receivables.announced(snapshot, day, earlier, current, proofs)
+    actions = _actions(comparison, day, current, earlier, assets, required,
+                       aegis_notices.carried(comparison, required), changes)
     aegis_links.check(changes, actions)
     deals = aegis_cash.resolve(snapshot, observation, previous, eligible, actions)
     # A sale does not extinguish an accrued dividend. Check the remaining claim until payment.

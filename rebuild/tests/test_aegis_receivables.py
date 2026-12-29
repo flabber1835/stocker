@@ -1,5 +1,6 @@
 """Independent market terms and posting clocks. All account data is absent."""
 
+from copy import deepcopy
 from datetime import date
 from decimal import Decimal as D
 import gzip
@@ -10,6 +11,7 @@ import pytest
 
 from stocker_batch import aegis_books as books, aegis_journal as journal, aegis_panel as panel
 from stocker_batch import aegis_receivables as rights, rc1_prices, v3_entries
+from stocker_batch import aegis_notices
 from test_aegis_actions import MISSING, OTHER, PAY, acquired, advance, distribution
 from test_aegis_books import CODE, DAY, KEY, PRIOR, capture, frame
 
@@ -228,3 +230,39 @@ def test_filter_may_only_add_the_missing_payment_date(changes):
     valid = acquired()
     with pytest.raises(ValueError):
         rights.update(state, prior, capture(cash_mergers=[valid, valid]))
+
+
+@pytest.mark.parametrize("absent", [True, False])
+@pytest.mark.parametrize("retained_only", [True, False])
+def test_effective_schedule_completes_an_undated_notice_once(absent, retained_only):
+    principal, dividend = acquired(payable_date=None), special(payable_date=None)
+    if absent:
+        del principal["payable_date"], dividend["payable_date"]
+    prior = capture(cash_mergers=[principal], cash_dividends=[dividend])
+    seed, obs = retired(capture(cash_mergers=[acquired()], cash_dividends=[special()]))
+    seed["announcements"], _ = aegis_notices.track(seed, PRIOR, seed["assets"], capture(), prior)
+    saved = deepcopy(seed)
+    earlier = capture() if retained_only else prior
+    cross = panel.roll(seed, obs, earlier, **PROOF)
+    assert seed == saved
+    assert principal.get("payable_date") is dividend.get("payable_date") is None
+    assert not cross.announcements
+    with pytest.raises(ValueError, match="announced terms"):
+        panel.roll(seed, obs, earlier, legacy_schedule=True, **PROOF)
+    state, close = advance(seed, cross)
+    assert close.nav == 265
+    assert state["receivables"][PRINCIPAL]["payable"] == PAY
+    assert state["receivables"][EXTRA]["payable"] == str(SECOND)
+    assert len(restart(state)["books"][books.MAIN].book.claims) == 2
+
+
+@pytest.mark.parametrize("old", [
+    dict(rate=D(101)), dict(currency="EUR"), dict(acquiree_cusip=OTHER), dict(id=str(UUID(int=17))),
+    dict(payable_date=str(FIRST)), dict(process_date=str(FIRST)), dict(effective_date=str(FIRST)),
+])
+def test_effective_enrichment_does_not_erase_changed_terms(old):
+    prior = capture(cash_mergers=[acquired(**({"payable_date": None} | old))])
+    seed, obs = retired(capture(cash_mergers=[acquired()]))
+    seed["announcements"], _ = aegis_notices.track(seed, PRIOR, seed["assets"], capture(), prior)
+    with pytest.raises(ValueError):
+        panel.roll(seed, obs, prior, **PROOF)

@@ -117,9 +117,10 @@ def test_tampering_refused_even_on_last_record(tmp_path, launch, field):
         restart(tmp_path, launch[0])
 
 
-def test_immutable_date_and_supplement(tmp_path, launch):
+def test_immutable_date_and_supplement(tmp_path, launch, monkeypatch):
     first(tmp_path, launch)
     path = tmp_path / "context" / f"{DAY}.json"
+    monkeypatch.setattr(log.tempfile, "mkstemp", lambda **kw: pytest.fail("redundant write"))
     log.write(path, b"market")
     with pytest.raises(ValueError):
         log.write(path, b"changed")
@@ -172,7 +173,8 @@ def test_process_retries_are_exact_and_missing_predecessor_preserves_current_dat
     monkeypatch.setattr(daily, "FIRST", am.START)
     monkeypatch.setattr(daily.testudo_ingest, "sessions", lambda db: receipts)
     observations = {DAY: obs}
-    monkeypatch.setattr(daily.testudo_ingest, "lookup", lambda db, day: observations[day])
+    loads = []
+    monkeypatch.setattr(daily.testudo_ingest, "lookup", lambda db, day: loads.append(day) or observations[day])
     monkeypatch.setattr(daily.aegis_max, "checked", lambda snapshot: controller())
     monkeypatch.setattr(daily.aegis_context, "decode", decode)
     calls = []
@@ -187,6 +189,7 @@ def test_process_retries_are_exact_and_missing_predecessor_preserves_current_dat
 
     tip = run(DAY)
     assert tip.lineage == run(DAY).lineage == run(DAY, True).lineage
+    assert loads == [DAY, DAY, DAY]
     assert calls == [DAY] and len(list((tmp_path / "history").iterdir())) == 1
     later = CAL.next_session(tip.reading.next_open).date()
     receipts[later] = RECEIPT
@@ -207,6 +210,7 @@ def test_incomplete_capture_is_retained_but_can_retry(monkeypatch, tmp_path):
     obs = NS(receipt=NS(session=day))
     state = {"session": str(daily.FIRST)}
     monkeypatch.setattr(daily.aegis_context, "decode", lambda data, *a: (None, None, dict(completed=data)))
+    monkeypatch.setattr(log, "market_context", lambda *args: None)
 
     def screen(snapshot, observation, previous, *, completed):
         assert (snapshot, observation, previous) == (state, obs, "before")
@@ -221,6 +225,37 @@ def test_incomplete_capture_is_retained_but_can_retry(monkeypatch, tmp_path):
     saved, = (tmp_path / "reviews").iterdir()
     assert log.read(saved) == b"missing"
     daily._screen(None, state, "before", obs, b"complete")
+
+
+@pytest.mark.parametrize("field", ["prior_bil_close", "prior_spy_close"])
+def test_prior_close_mismatch_quarantined_before_write_once_publication(tmp_path, monkeypatch, launch, field):
+    seed, obs = launch
+    monkeypatch.setattr(daily, "FIRST", am.START)
+    monkeypatch.setattr(daily, "WORK", tmp_path)
+    monkeypatch.setattr(daily, "RECOVERY", tmp_path / "retained")
+    monkeypatch.setattr(daily, "_guard", lambda: None)
+    (tmp_path / "reviews").mkdir()
+    state = log.unpack(seed)
+    prices, rates = decode(b"market", DAY, obs)
+    bad = prices.model_copy(update={field: getattr(prices, field) + .01})
+    monkeypatch.setattr(daily.aegis_context, "decode",
+                        lambda raw, *a: (bad if raw == b"bad" else prices, rates, {}))
+    attempts = iter((b"bad", b"market"))
+
+    def acquire(directory, day, observation):
+        raw = next(attempts)
+        daily._screen(None, state, actions(am.START), observation, raw)
+        return raw
+
+    name = f"{DAY}.json"
+    with pytest.raises(ValueError, match="Previous raw"):
+        daily._supplement(tmp_path, obs, acquire)
+    assert log.read(tmp_path / "reviews" / f"{DAY}-{log.digest(b'bad')}.json") == b"bad"
+    for root in (daily.WORK, daily.RECOVERY):
+        assert not (root / "context" / name).exists()
+    assert daily._supplement(tmp_path, obs, acquire) == b"market"
+    for root in (daily.WORK, daily.RECOVERY):
+        assert log.read(root / "context" / name) == b"market"
 
 
 def test_failure_receipt_preserves_first_attempt_and_omits_error_text(monkeypatch, tmp_path):

@@ -40,6 +40,17 @@ rounding. An uncorroborated action or identity change blocks the close.
 Pass both original prior closes to the policy for comparison with the
 previously accepted state.
 
+Before publishing a new supplement for the next consecutive session,
+validate the complete market transition against the retained state and
+check the equity panel. Quarantine a rejected payload by digest under
+reviews, leaving the session open for another same-day acquisition. A
+gap still permits capturing today's evidence without accepting a close.
+Never replace accepted context, history or either recovery copy.
+Within one locked pass, reuse the due observation and supplement after
+checking the observation digest. Compare a pre-existing immutable file
+before allocating and flushing a temporary file. A differing byte, unsafe
+file or mismatched identity still stops publication.
+
 Keep the official annual daily Treasury yield curve CSV responses with
 the supplement. Parse the 2 Yr column to integer basis points, validate
 file years and reject future rows. Pass only dates through the second

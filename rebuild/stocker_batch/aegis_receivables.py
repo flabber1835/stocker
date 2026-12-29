@@ -27,6 +27,48 @@ def _match(asset, effective, kind, row, rate):
         terms._delay(effective, row, True)
 
 
+def announced(snapshot, day, previous, current, entitlements):
+    """Compare an effective-day payment schedule with its exact undated announcement."""
+    replacements = {}
+    for kind, field, symbol, index in (("cash_mergers", "effective_date", "acquiree_symbol", 1),
+                                       ("cash_dividends", "ex_date", "symbol", 2)):
+        for row in current.groups.get(kind, ()):
+            name = row.get(symbol)
+            if (row.get(field) != str(day) or not row.get("payable_date")
+                    or name not in entitlements or not entitlements[name][index]):
+                continue
+            proof = entitlements[name]
+            # Match identity and payment semantics before allowing any comparison.
+            _match(dict(ticker=name, cusip=proof[0]), day, kind, row, proof[index])
+            # A missing property and an explicit null are both undated. All
+            # other fields, including id and process date, must be identical.
+            omitted = {k: v for k, v in row.items() if k != "payable_date"}
+            for old in (omitted, dict(omitted, payable_date=None)):
+                key = rc1_actions.fingerprint(kind, old)
+                require(key not in replacements)
+                replacements[key] = kind, row
+    if not replacements:
+        return snapshot, previous
+
+    def compared(kind, row):
+        return replacements.get(rc1_actions.fingerprint(kind, row), (kind, row))[1]
+
+    def watched(term):
+        pair = replacements.get(term["fingerprint"])
+        if pair is None:
+            return term
+        family, row = pair
+        require(term["event"] == row["id"] and term["due"] == str(day)
+                and term["processed"] == row["process_date"])
+        return dict(term, fingerprint=rc1_actions.fingerprint(family, row))
+
+    groups = previous.groups.copy()
+    for kind in {"cash_mergers", "cash_dividends"} & groups.keys():
+        groups[kind] = [compared(kind, row) for row in groups[kind]]
+    watches = {key: [watched(term) for term in terms] for key, terms in snapshot.get("announcements", {}).items()}
+    return dict(snapshot, announcements=watches), replace(previous, groups=groups)
+
+
 def components(asset, day, principal, additional, record, companion, previous, current):
     """An independent distribution is distinct from the quoted merger amount."""
     sid = asset["sid"]

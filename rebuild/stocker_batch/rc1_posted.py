@@ -36,6 +36,20 @@ def verify_debit(db, client, receipt):
     rc1_supervised._progress(db, client, account, selected, key)
 
 
+def rounding_buffer(buys, limit):
+    """At most half a cent of positive gross rounding per earlier funded leg."""
+    # Gross budgets are in the verified purchase order. Count only orders
+    # reachable in a first pass before the reserve, even for a clipped group.
+    possible = 0
+    for budget in buys.values():
+        if limit < 2:
+            break
+        if budget >= 2:
+            possible += 1
+            limit -= min(limit, budget)
+    return Decimal(possible // 2).scaleb(-2)
+
+
 def _decisions(proposal, buys, cash, power):
     owners = proposal["ownership"]
     slots = proposal["entry_slots"]
@@ -48,10 +62,15 @@ def _decisions(proposal, buys, cash, power):
                  and (sid == BILL) == (name == BILL) and sid != "SENTINEL:BIL")
         names["SENTINEL:BIL" if name == BILL else sid] = name
     _require(len(names) == len(buys))
+    reserve = Decimal(0)
+    if "aegis_rounding" in proposal:
+        _require(proposal["aegis_rounding"] == "gross/1" and proposal.get("aegis_series")
+                 and proposal.get("aegis_paper") in ("formation/1", "continuation/1"))
+        reserve = max(cash - power, 0) + rounding_buffer(buys, min(cash, power))
     purchases = rc1_fractional_funding.allocate(
         {sid: buys[name] for sid, name in names.items()},
         {sid: slots[name] for sid, name in names.items() if name in slots},
-        account_cash=cash, buying_power=power, pending_credit=Decimal(0), reserved_debit=Decimal(0))
+        account_cash=cash, buying_power=power, pending_credit=Decimal(0), reserved_debit=reserve)
     rows = [dict(symbol=names[p.security_id], status=p.status, approved_notional=decimal_text(p.budget),
                  notional=decimal_text(p.notional or Decimal(0))) for p in purchases]
     _require([r["symbol"] for r in rows] == list(buys))

@@ -100,7 +100,9 @@ def _allocate(book: Book, shadow_nav: Decimal, exposure: Decimal, *,
             targets[sid] = _floor(held[sid] - Fraction(sold), SHARE_DECIMAL_PLACES)
 
     retain, budgets = {}, dict(carry)
-    available = core - sum(pending.values())
+    # The Max stock cap already excludes the defensive sleeve. Both still compete
+    # for actual posted dollars when the purchase group is funded.
+    available = core - sum(value for sid, value in pending.items() if not max_episodes or sid != BILL)
     for sid in (held.keys() | targets.keys()) - entrants:
         target = targets.get(sid, Decimal(0))
         delta = Fraction(target) - held.get(sid, 0)
