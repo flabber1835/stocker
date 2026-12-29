@@ -1,4 +1,4 @@
-"""The passive monitor must never start another job, even on failure."""
+"""The Aegis Max push monitor must never start another job, even on failure."""
 
 import importlib.util
 from pathlib import Path
