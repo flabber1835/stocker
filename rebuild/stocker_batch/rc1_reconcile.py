@@ -121,6 +121,31 @@ def _formation_average(units, cost, average, wire):
             and (round(mean, 6) == average or 0 <= mean - Fraction(average) < Fraction(1, 10**6)))
 
 
+def _upper_buy_average(leg, receipt, rows, units, cost, average):
+    """A verified six-place Max average may overstate a multi-fill buy by less than one unit."""
+    from .rc1_fractional_funding import HEADROOM_CENTS
+
+    if (len(rows) < 2 or receipt["status"] != "reconciled" or "group_limit" not in leg
+            or "approved_notional" not in leg or leg["approved_notional"] != receipt.get("approved_notional")):
+        return False
+    gross = units * Fraction(average)
+    principal = Fraction(Decimal(leg["notional"]))
+    budget = Fraction(Decimal(leg["approved_notional"]))
+    debit = round(cost, 2)
+    # The independently observed debit and the stored receipt must agree
+    # exactly. Both group calculations must reserve the entire principal.
+    if not (0 < gross - cost < units / 10**6 and any(Decimal(t["price"]) >= average for t in rows)
+            and round(gross, 2) == debit and gross <= principal
+            and buy_cost_matches(principal, debit, "filled", funded=True, fractional=True)
+            and principal + Fraction(HEADROOM_CENTS, 100) <= min(budget, Fraction(Decimal(leg["group_limit"])))):
+        return False
+    native, reported = ceil(100 * cost), ceil(100 * gross)
+    # A higher wire ceiling is conservative only here. An unclipped buy
+    # leaves at most one cent on either basis, never a carryable obligation.
+    return (native == reported or
+            native == debit * 100 == reported - 1 and reported == principal * 100 == budget * 100 - HEADROOM_CENTS)
+
+
 def _match(leg, receipt, rows, holdings, *, formation=False):
     symbol = leg["symbol"]
     sell = "shares" in leg
@@ -151,6 +176,7 @@ def _match(leg, receipt, rows, holdings, *, formation=False):
     average = _FILL.validate_python(receipt["fill_price"])
     _require(units == Decimal(receipt["filled_shares"]) and average.is_finite() and average > 0)
     matches = _mean_matches(units, cost, average, len(rows))
+    ceiling_matches = "group_limit" not in leg or ceil(100 * cost) == ceil(100 * units * Fraction(average))
     if formation and "average_wire" in receipt:
         # Only a verified Max order with independently identified native fills.
         # The caller also requires exact account cash, holdings and no extra activity.
@@ -159,9 +185,10 @@ def _match(leg, receipt, rows, holdings, *, formation=False):
             or (receipt["status"] == "partial" and receipt["broker_status"] in ("canceled", "expired"))))
         supported = _formation_average(units, cost, average, receipt["average_wire"])
         matches = matches or (len(rows) > 1 and supported)
-    _require(matches)
-    if "group_limit" in leg:
-        _require(ceil(100 * cost) == ceil(100 * units * Fraction(average)))
+        if not sell and not (matches and ceiling_matches):
+            _require(_upper_buy_average(leg, receipt, rows, units, cost, average))
+            return apply_receipt(leg, receipt, holdings)
+    _require(matches and ceiling_matches)
     return apply_receipt(leg, receipt, holdings)
 
 

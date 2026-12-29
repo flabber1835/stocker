@@ -13,6 +13,13 @@ _FIELDS = ("target_session", "plan_request_id", "plan_approval_id", "client_orde
            "security_id", "asset_id", "starting_shares", "approved_notional", "notional")
 _LIMITS = dict(version="aegis-completion/1", session="2026-12-29",
                earliest="2026-12-29T15:15:00+00:00", latest="2026-12-29T20:30:00+00:00")
+_PERMIT2 = "bcb69c8e45bf358b0e5ad53b27ebfdd1565e4bddfe68acd3a8b1ffc0aac8389d"
+_LIMITS2 = dict(version="aegis-completion/2", session="2026-12-29",
+                earliest="2026-12-29T16:06:00+00:00", latest="2026-12-29T20:30:00+00:00",
+                prior_start="2026-12-29T15:50:30.865429+00:00", prior_permit=_PERMIT)
+# Zero-based positions in the original sorted fingerprint list, checked
+# against the second digest even when replaying a single earlier receipt.
+_SUFFIX = (0, 3, 4, 6, 12, 13, 14, 16)
 
 
 def _digest(value):
@@ -25,8 +32,16 @@ def fingerprint(record):
 
 
 def permit(records):
-    """Canonical facts for comparison to the single reviewed digest."""
+    """The first reviewed manifest remains intact on the existing receipts."""
     return dict(_LIMITS, intents=sorted(fingerprint(r) for r in records))
+
+
+def permit2(records):
+    """Separate proof for only the eight previously unsubmitted purchases."""
+    intents = sorted(fingerprint(r) for r in records)
+    if len(intents) != 8 or len(set(intents)) != 8:
+        raise ValueError("Expected eight distinct purchase identities")
+    return dict(_LIMITS2, intents=intents)
 
 
 def valid_intent(record):
@@ -37,23 +52,34 @@ def valid_intent(record):
             return False
         facts = marker.copy()
         raw = facts.pop("start")
-        if _digest(facts) != _PERMIT:
+        identity = fingerprint(record)
+        if _LIMITS2["prior_permit"] != _PERMIT or identity not in facts["intents"]:
+            return False
+        if facts["version"] == _LIMITS["version"]:
+            limits = _LIMITS
+            if _digest(facts) != _PERMIT or raw != _LIMITS2["prior_start"]:
+                return False
+            remaining = [facts["intents"][i] for i in _SUFFIX]
+            if _digest(dict(_LIMITS2, intents=remaining)) != _PERMIT2 or identity in remaining:
+                return False
+        elif facts["version"] == _LIMITS2["version"] and _digest(facts) == _PERMIT2:
+            limits = _LIMITS2
+        else:
             return False
         start = datetime.fromisoformat(raw)
         claim = datetime.fromisoformat(record["intent_at"])
         end = start + timedelta(minutes=15)
         return (start.tzinfo == timezone.utc and raw == start.isoformat()
-                and datetime.fromisoformat(_LIMITS["earliest"]) <= start
-                and end <= datetime.fromisoformat(_LIMITS["latest"])
+                and datetime.fromisoformat(limits["earliest"]) <= start
+                and end <= datetime.fromisoformat(limits["latest"])
                 and start + timedelta(minutes=2) <= claim < end
-                and claim <= paper_morning.utcnow() + _SKEW
-                and fingerprint(record) in facts["intents"])
-    except (KeyError, TypeError, ValueError, OverflowError):
+                and claim <= paper_morning.utcnow() + _SKEW)
+    except (KeyError, TypeError, ValueError, OverflowError, IndexError):
         return False
 
 
 def valid_sequence(proposal, sequence, receipts):
-    """One exact suffix only, including during interrupted progress checks."""
+    """Two ordinary receipts, ten first-window buys and eight second-window buys."""
     marked = {name for name, row in receipts.items() if "max_completion" in row}
     if not marked:
         return True
@@ -61,8 +87,17 @@ def valid_sequence(proposal, sequence, receipts):
             or len(sequence) != 20 or set(sequence[:len(receipts)]) != receipts.keys()
             or marked != set(sequence[2:len(receipts)])):
         return False
-    first = receipts[sequence[2]]["max_completion"]
-    return all(receipts[name]["max_completion"] == first and valid_intent(receipts[name]) for name in marked)
+    prefix = sequence[:len(receipts)]
+    for names, limits in ((prefix[2:12], _LIMITS), (prefix[12:], _LIMITS2)):
+        if not names:
+            continue
+        first = receipts[names[0]]["max_completion"]
+        for name in names:
+            row = receipts[name]
+            if (not valid_intent(row) or row["max_completion"] != first
+                    or row["max_completion"]["version"] != limits["version"]):
+                return False
+    return True
 
 
 def unique_ack(db, pending, broker_id):
