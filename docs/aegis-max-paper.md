@@ -20,9 +20,41 @@ observers still complete their own sweeps.
 A broker acknowledgement may precede a sequence of fills. For Max only, poll
 the original identity through bounded additional waits while authority, clock,
 time limit and request capacity permit. A temporary status is never success.
-After uncertainty, preserve the intent for an original-ID lookup. A missing
-approval after the opening window remains a visible hold. No worker may
-invent a successful session to bridge that gap.
+After uncertainty, preserve the intent for an original-ID lookup. A missed
+trade, formation or unresolved approval still requires review. Never send
+orders from recovery.
+
+### Proving a missed zero-trade day
+
+For a recurring Max continuation only, the same-day recovery worker can
+record a verified zero-trade day after the cutoff and before market close.
+It requires a complete pair of source archives, the exact preceding verified
+book, no approval or intent for the day, no hold, unchanged ownership and
+exposure, and an empty plan. Require the usual issuer, asset, price, posting,
+cash, position and market clock checks. Reject unsettled rights, changes of
+ownership, structural events, cash adjustments, residual funding and trims.
+
+Check both open orders and [all order statuses](https://docs.alpaca.markets/us/reference/getallorders-1)
+since just before the preceding close, before approval and before commit.
+Even a canceled order prevents this proof. The broker interface is GET-only.
+Save the empty approval, no-trade receipt and verification together. Report
+`AEGIS_NO_TRADE_VERIFIED` with zero fills. Any drift rolls back all three.
+The normal opening and original-ID lookup windows stay unchanged.
+
+### Repeated work
+
+Reuse the just-built Max preview only before the broker observation in this
+invocation. Rebuild it after that observation and again before execution.
+A fresh empty approval with no adjustments may reuse its asset sweep.
+The next sweep detects later asset status changes. Continue independent
+account verification before and after the receipt. Keep all pre-send checks
+for orders and repeat the history checks at approval and execution. Avoid
+the adjacent duplicate history pass when no account adjustment requires it.
+No broker data carries across invocations.
+
+The daily worker checks the decoded supplement before publishing it.
+The transition checks the stored bytes independently. Unsupported legacy
+consideration still reserves its symbol for conflict detection.
 
 Use separate budgets for stock entries and the defensive fund. The stock
 allocation deducts outstanding stock obligations once. Actual posted cash and

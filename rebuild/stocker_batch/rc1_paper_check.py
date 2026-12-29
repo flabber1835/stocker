@@ -179,11 +179,16 @@ def require_parent(db, previous, shadow, selected):
         raise PaperReadBlocked("RC1_PREDECESSOR_MISMATCH")
 
 
-def _read(dsn, day, account, parent=None):
+def _scope(day, account):
     previous, opening = planning.adjacent_sessions(closing_calendar(day), day)
     if (opening != account.session or account.quotes.keys() - account.assets.keys()
             or account.price_session is not None and account.quotes.keys() != account.assets.keys()):
         raise PaperReadBlocked("RC1_ACCOUNT_SCOPE_INVALID")
+    return previous, opening
+
+
+def _read(dsn, day, account, parent=None):
+    previous, opening = _scope(day, account)
     if not isinstance(dsn, str):
         from .testudo_engine import is_projection
         if is_projection(dsn):
@@ -211,7 +216,14 @@ def review(dsn, day, account, client, expected_digest, parent=None):
     calendar = closing_calendar(day)
     if not calendar.is_session(day) or calendar.next_session(day).date() != account.session:
         raise PaperReadBlocked("RC1_OPENING_SESSION_MISMATCH")
-    saved = _read(dsn, day, account, parent)
+    saved = None
+    if not isinstance(dsn, str):
+        from . import aegis_paper
+        if type(dsn) is aegis_paper.Projection and dsn.initial is not None:
+            _scope(day, account)
+            saved = dsn.before_observation(day, account, parent)
+    if saved is None:
+        saved = _read(dsn, day, account, parent)
     if saved["request_id"] != expected_digest:
         raise PaperReadBlocked("RC1_PREVIEW_DIGEST_MISMATCH")
     _observe_preview(account, client, saved)

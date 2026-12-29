@@ -21,9 +21,9 @@ from stocker_batch.v3_allocation import BILL
 
 
 # The reviewed daily installation, independent of the PAPER release and mutable status.
-_REVISION = "9a93500f0dcb088e3c54b9aa85527b84ba772b0c"
+_REVISION = "4ba20a102c0b43d3d4c52ec7ef20d7179d185bc6"
 _ROOT = Path("/home/stocker-testudo/testudo/research") / ("max-" + _REVISION)
-_APP = "5d498e6be005c0c3892fec725ed53d9c26db8d8fbfc1a6d4896442cded50f7b7"
+_APP = "ff49e1551a4122cde068f2f14116cf072911170adbcd3f777021a3d0311be5c7"
 _ANCHOR = "8855cd6c4e1ec4bf41f98b7d78d670a0480e01eaf38f7d2b2a556ba8b4427829"
 _active = local()
 
@@ -158,6 +158,18 @@ def current(close, *, recovery=False):
     require(active is not None)
     held, expected, daily, stamp, lookup_only = active
     require(recovery is lookup_only and close is held and close == expected and _stamp(daily) == stamp)
+
+
+def require_complete(close):
+    """New no-trade evidence needs both archives, even in a recovery invocation."""
+    current(close, recovery=True)
+    daily = _active.source[2]
+    # locked() already compared every available copy. Its unchanged stamp
+    # binds those exact bytes. Here we also require complete coverage.
+    for folder in ("context", "history"):
+        primary = {p.name for p in (daily.WORK / folder).glob("*.json")}
+        require(primary and {p.name for p in daily._retained(folder).glob("*.json")} == primary)
+    current(close, recovery=True)
 
 
 @contextmanager

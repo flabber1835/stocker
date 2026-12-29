@@ -72,19 +72,11 @@ def _alerts(data, prior, day, stamp, *, components=False, legacy=False):
     matches = {}
     for key, headline in keys.items():
         page = _raw(data["pages"][key])
-        parsed = exchange.completed(key, headline, page, prior, day)
-        if parsed and components:
-            # Unsupported terms cannot prove a held cash exit. Leave unrelated alerts out of scope.
-            try:
-                parsed = exchange.components(key, headline, page, prior, day, legacy=True)
-            except ValueError:
-                require(parsed[0] not in matches)
-                matches[parsed[0]] = None
-                continue
+        parsed = exchange.legacy_alert(key, headline, page, prior, day, components=components)
         if parsed:
-            symbol, *terms = parsed
+            symbol, terms = parsed
             require(symbol not in matches)
-            matches[symbol] = tuple(terms)
+            matches[symbol] = terms
     return {name: terms for name, terms in matches.items() if terms is not None}
 
 

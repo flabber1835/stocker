@@ -180,7 +180,10 @@ def _session(action, revision, pin, settings, close, *, held=False):
             _lookup_only(client)
         worker = {"preflight": paper.preflight, "open": paper.opening, "recover": paper.recover}[action]
         try:
-            return worker(db, client, mandate, authorize, close, collector, **({"held": True} if held else {}))
+            options = {"held": True} if held else {}
+            if action == "recover" and not held and mandate.recurring and day > mandate.first:
+                options["complete"] = source.require_complete
+            return worker(db, client, mandate, authorize, close, collector, **options)
         except PaperReadBlocked as exc:
             if str(exc) != "AEGIS_OPENING_INCOMPLETE":
                 raise

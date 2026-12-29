@@ -26,12 +26,20 @@ def verify(account, proposal, client):
 
     handover = (account.migration is not None and account.migration.mode == "handover"
                 and account.price_session == account.migration.close)
-    deadline = rc1_supervised._deadline(account.session, handover_read=handover)
-    opened = closing_calendar(account.session).session_open(account.session).to_pydatetime()
-    try:
-        rc1_paper_inputs._check_clock(client, account.session, opened, resize=True, handover_read=handover)
-    except (ValueError, TypeError, KeyError):
-        raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION") from None
+    quiet = False
+    if proposal.get("aegis_paper") == "continuation/1":
+        from . import aegis_quiet
+        quiet = type(client) is aegis_quiet.Reads
+    if quiet:
+        client.validate(account, proposal)
+        deadline = client.clock()
+    else:
+        deadline = rc1_supervised._deadline(account.session, handover_read=handover)
+        opened = closing_calendar(account.session).session_open(account.session).to_pydatetime()
+        try:
+            rc1_paper_inputs._check_clock(client, account.session, opened, resize=True, handover_read=handover)
+        except (ValueError, TypeError, KeyError):
+            raise PaperReadBlocked("PAPER_MARKET_NOT_OPEN_FOR_SESSION") from None
     if account.price_session is not None:
         # The planning read reconstructed the proposal from the pinned capture.
         valuation = proposal.get("valuation", {})

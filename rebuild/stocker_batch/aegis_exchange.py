@@ -218,12 +218,30 @@ def _complete_text(table, headline, ticker):
     require(all(not line.strip() or line.strip() in (headline, table.title) for line in table.outside))
 
 
+def legacy_alert(key, headline, page, prior, day, *, components):
+    """Preserve the original symbol reservation even when consideration is unsupported."""
+    table = _parse(page)
+    terms = _completed(key, headline, table, prior, day)
+    if not terms:
+        return None
+    if components:
+        try:
+            terms = _consideration(table, headline, terms, legacy=True)
+        except ValueError:
+            return terms[0], None
+    return terms[0], terms[1:]
+
+
 def components(key, headline, page, prior, day, *, legacy=False):
     """Strict completion with either one cash price or one separately quantified extra right."""
     table = _parse(page, strict=not legacy)
     terms = _completed(key, headline, table, prior, day)
     if not terms:
         return None
+    return _consideration(table, headline, terms, legacy=legacy)
+
+
+def _consideration(table, headline, terms, *, legacy):
     if not legacy:
         _complete_text(table, headline, terms[0])
     price = r"\$([0-9]{1,7}(?:\.[0-9]{1,6})?)"

@@ -99,7 +99,12 @@ def observe(db, client, mandate, close, *, preflight=False, _review_follows=Fals
         aegis_delivery.confirm(account, current.activity)
     if account.cash_review:
         rc1_opening_cash.basis(db, account)
-    rc1_account_basis.continuation(db, account, prior, selected, key, None, client if now == day else None)
+    # collect() has reconciled every date and prior fee page. Only adjusted
+    # accounts require a different replay here. Preflight still brackets the
+    # asset sweep, and approval and dispatch each re-read the full interval.
+    checked = (preflight or _review_follows) and not account.cash_review and not account.max_delivery
+    history = client if now == day and not checked else None
+    rc1_account_basis.continuation(db, account, prior, selected, key, None, history)
     if now == day:
         if preflight or not _review_follows:
             rc1_paper_check._observe(account, client)

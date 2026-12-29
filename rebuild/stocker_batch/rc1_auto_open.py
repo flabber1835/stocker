@@ -145,9 +145,12 @@ def execute(db, client, planning, close, account, digest, guard):
     day = account.session
     guard()
     previous = db.info.parameter_status("application_name")
+    fresh = False
 
     def before_save():
+        nonlocal fresh
         guard()
+        fresh = True
         # Visible with the new approval. The monitor also requires our account lock.
         db.execute("SELECT set_config('application_name',%s,false)", (worker_label(digest),))
 
@@ -160,6 +163,9 @@ def execute(db, client, planning, close, account, digest, guard):
         from . import aegis_paper
         if type(planning) is aegis_paper.Projection:
             guarded.max_confirmation = True
+            if fresh:
+                # The approval sweep just verified this exact account and plan.
+                guarded.max_checked_approval = approved["approval_id"]
         return rc1_supervised.run(db, guarded, "open", day, digest, planning)
     finally:
         if not db.closed and db.info.parameter_status("application_name") != previous:

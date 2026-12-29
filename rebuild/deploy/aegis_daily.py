@@ -195,7 +195,7 @@ def _exclusive():
         yield
 
 
-def _screen(db, state, earlier, record, payload):
+def _screen(db, state, earlier, record, payload, *, decoded=None):
     """Do not seal an incomplete supplement while same-session retries are possible."""
     day = record.receipt.session
     prior = aegis_context.closing_calendar(day).previous_session(day).date()
@@ -204,7 +204,11 @@ def _screen(db, state, earlier, record, payload):
         return
     previous = earlier if prior == FIRST else _observation(db, prior, testudo_ingest.sessions(db)[prior]).actions
     try:
-        prices, yields, terms = aegis_context.decode(payload, day, record)
+        # Reuse only the result for these exact bytes in the current capture.
+        # The subsequent journal transition verifies the retained bytes independently.
+        if decoded is None:
+            decoded = aegis_context.decode(payload, day, record)
+        prices, yields, terms = decoded
         ledger.market_context(state, day, prices, yields)
         ledger.aegis_panel.roll(state, record, previous, **terms)
     except (ValueError, ArithmeticError, TypeError, KeyError):
@@ -223,9 +227,11 @@ def _active(action, now):
         ids = {lot.security_id for p in state["books"].values() for lot in ledger.books.lots(p.book)}
         ids.update(state["prices"])
         tracked = {x["ticker"]: x.get("cusip") for x in state["assets"].values() if x["sid"] in ids}
-        payload = aegis_context.acquire(directory, day, record, tracked=tracked)
-        _screen(db, state, earlier, record, payload)
-        return payload
+
+        def screen(payload, decoded):
+            _screen(db, state, earlier, record, payload, decoded=decoded)
+
+        return aegis_context.acquire(directory, day, record, tracked=tracked, screen=screen)
 
     with _reader() as db:
         db.read_only = True
