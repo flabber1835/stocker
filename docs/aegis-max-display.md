@@ -6,6 +6,30 @@ The dashboard uses push_ui.mjs, push_worker.js, max_push.mjs, max_queue.mjs,
 max_events.mjs and the source copy of mobile/push.mjs. Only the first two
 are public browser modules. Keep all sender and queue state private.
 
+## Full-screen suspension warning
+
+Show **Trading suspended** and **Contact Mipsu** over the entire viewport on
+an explicit PAPER hold from a current, authenticated Linux heartbeat. The
+automatic incident and operator hold have identical presentation. A late
+close, pending plan, failed display, portfolio warning or stale heartbeat
+alone must never create a suspension. Observe the markers by presence only.
+If another scheduled check cannot be assessed while a marker is present,
+report the hold and a check failure without exposing diagnostic content.
+
+Keep the warning independent of push enrollment, the model, broker preview
+and artwork. Keep polling while the warning is open. A details button
+reveals the read-only dashboard with a persistent warning and a way back.
+Hide proposals during a hold and reject pre-clear proposals afterwards.
+There is no approval, trading or restart control. Existing orders may fill.
+
+Only a newer valid heartbeat reporting no hold can clear a witnessed stop.
+On lost monitoring show the last known suspension with an explicit current
+status unavailable message. Retain only the last confirmed hold timestamp
+in this tab's session storage when available, never model or account data.
+Recheck freshness on resume. Keep the four-minute heartbeat expiry, generic
+push payloads, no-store responses and the existing authenticated endpoints.
+Install matching HTML, CSS and browser modules and reload open tabs.
+
 ## PAPER account and next opening
 
 This revision replaces the model-only trade table. The corona and risk signal

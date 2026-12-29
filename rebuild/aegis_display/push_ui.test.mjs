@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {readFileSync} from "node:fs"
 import {runInNewContext} from "node:vm"
-import {controls} from "./push_ui.mjs"
+import {controls, suspension} from "./push_ui.mjs"
 
 const key = Buffer.from([4, ...Array(64).fill(250)]).toString("base64url")
 const device = {endpoint: "private", keys: {auth: "secret"}}
@@ -12,7 +12,7 @@ const html = readFileSync(new URL("index.html", import.meta.url), "utf8")
 async function fixture(options = {}) {
   const calls = [], requests = []
   const ui = {on: {hidden:true}, off: {hidden:true}, test: {hidden:true}, guide: {}, health: {}, status: {},
-    automation: {dataset: {}}}
+    automation: {dataset: {}}, suspension: options.suspension}
   const notifications = {
     permission: options.permission ?? (options.existing ? "granted" : "default"),
     async requestPermission() {
@@ -157,6 +157,8 @@ test("the automation label follows the scheduler heartbeat, independent of devic
   options.issues = ["hold","open"]
   await refresh()
   expectState("disabled")
+  t.mock.timers.tick(1)
+  options.healthAt = Date.now()
   options.issues = []
   await refresh()
   expectState("enabled")
@@ -171,6 +173,102 @@ test("the automation label follows the scheduler heartbeat, independent of devic
   options.offline = true
   await refresh()
   expectState("unavailable")
+})
+
+function warning(options, memory = new Map()) {
+  const dialog = {
+    open: false, shown: 0,
+    showModal() { this.open = true; this.shown++ },
+    close() { this.open = false }
+  }
+  const banner = {hidden:true, focus() { this.focused = true }}
+  const panel = {dataset:{}}, note = {}, details = {}, back = {}
+  const elements = { suspension:dialog, "stop-banner":banner, "plan-panel":panel,
+    "stop-note":note, "stop-details":details, "stop-return":back }
+  for (const id of Object.keys(elements)) assert.ok(html.includes('id="' + id + '"'))
+  const storage = () => ({
+    getItem:key => memory.get(key), setItem:(key,value) => memory.set(key,value), removeItem:key => memory.delete(key)
+  })
+  options.suspension = suspension(id => elements[id], storage)
+  return {dialog, banner, panel, note, details, back}
+}
+
+test("a confirmed hold takes over even without data or push, with inspection and no resume action", async t => {
+  const now = Date.now()
+  t.mock.timers.enable({apis:["Date","setTimeout"], now})
+  const options = {unsupported:true, healthAt:now, issues:["close","plan","schedule"]}
+  const {dialog,banner,panel,details} = warning(options)
+  const {ui,refresh,requests} = await fixture(options)
+  assert.match(html, /role="alertdialog"/)
+  assert.match(html, />Trading suspended</)
+  assert.match(html, />Contact Mipsu</)
+  assert.equal(dialog.open,false)
+  for (const healthAt of [null,now-240000,now+30001]) {
+    Object.assign(options,{healthAt,issues:["hold"]})
+    await refresh()
+    assert.equal(dialog.open,false)
+  }
+  Object.assign(options,{healthAt:now,issues:["hold","monitor"]})
+  await refresh()
+  assert.equal(dialog.open,false)
+  options.issues = ["hold","display","schedule"]
+  await refresh()
+  assert.equal(dialog.open,true)
+  assert.equal(panel.hidden,true)
+  assert.equal(ui.automation.dataset.state,"disabled")
+  details.onclick()
+  await refresh()
+  assert.equal(dialog.open,false)
+  assert.equal(dialog.shown,1)
+  assert.ok(banner.focused && !banner.hidden)
+  banner.onclick()
+  assert.equal(dialog.open,true)
+  let prevented = false
+  dialog.oncancel({preventDefault(){ prevented = true }})
+  assert.ok(prevented && !dialog.open && !banner.hidden)
+  for (const healthAt of [now-1,now]) {
+    Object.assign(options,{healthAt,issues:[]})
+    await refresh()
+    assert.equal(banner.hidden,false)
+    assert.equal(ui.automation.dataset.state,"unavailable")
+  }
+  Object.assign(options,{healthAt:now+1000,issues:["close"]})
+  await refresh()
+  assert.equal(banner.hidden,true)
+  assert.equal(panel.dataset.after,String(now+1000))
+  assert.equal(ui.automation.dataset.state,"unavailable")
+  options.issues = ["hold"]
+  options.healthAt += 1000
+  await refresh()
+  assert.equal(dialog.open,true)
+  assert.ok(requests.every(request=>request.path==="/alerts.json" && request.settings.cache==="no-store"))
+})
+
+test("expiry, offline refresh and tab reload preserve only the last known hold until a newer reading", async t => {
+  const now = Date.now()
+  t.mock.timers.enable({apis:["Date","setTimeout"], now})
+  const options = {unsupported:true, healthAt:now, issues:["hold"]}
+  const memory = new Map()
+  const first = warning(options, memory)
+  const {ui,refresh} = await fixture(options)
+  assert.match(first.note.textContent,/may still fill/)
+  t.mock.timers.tick(240000)
+  assert.equal(first.dialog.open,true)
+  assert.match(first.note.textContent,/Last known/)
+  assert.equal(ui.automation.dataset.state,"unavailable")
+  options.offline = true
+  await refresh()
+  assert.deepEqual([...memory.values()],[String(now)])
+  const second = warning(options,memory)
+  const reloaded = await fixture(options)
+  assert.equal(second.dialog.open,true)
+  assert.match(second.back.textContent,/Last known/)
+  Object.assign(options,{offline:false,issues:[],healthAt:Date.now()})
+  await reloaded.refresh()
+  assert.equal(second.dialog.open,false)
+  assert.equal(second.banner.hidden,true)
+  assert.equal(memory.size,0)
+  assert.equal(reloaded.ui.automation.dataset.state,"enabled")
 })
 
 test("a stalled device lookup cannot delay new hold evidence", async t => {

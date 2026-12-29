@@ -21,6 +21,7 @@ def renamed(*, key=KEY, code=CODE, **fields):
     old.asset.ticker = "NEW"
     old.asset.asset_id = key
     obs.eligible[key] = old
+    obs.catalog.entries = obs.eligible.copy()
     obs.prices.equities["NEW"] = obs.prices.equities.pop("T0")
     return seed, obs
 
@@ -60,21 +61,33 @@ def test_same_listing_id_does_not_prove_a_new_cusip_and_new_symbol_are_a_simple_
         panel.roll(seed, obs, capture(), cusips={str(KEY): OTHER})
 
 
-def test_unowned_same_uuid_rename_without_live_binding_starts_a_new_warmup():
+@pytest.mark.parametrize("binding", ["verified", "absent", "null"])
+def test_unowned_same_uuid_rename_without_live_binding_starts_a_new_warmup(binding):
     seed, obs = renamed()
     seed["books"] = frame(False)[0]["books"]
+    old = seed["assets"][str(KEY)]
+    if binding == "absent":
+        del old["cusip"]
+    elif binding == "null":
+        old["cusip"] = None
+    old.update(scale=2., issuer_evidence="f" * 64)
+    retained = old.copy()
+    seed["announcements"] = {str(KEY): [dict(due="2027-01-05", fingerprint="a" * 64)]}
     cross = panel.roll(seed, obs, capture(), adjustments={})
     current = cross.assets[str(KEY)]
     assert current["ticker"] == "NEW" and current["sid"] == str(KEY) and not current.get("cusip")
-    assert current["issuer"] == "UNRESOLVED:" + str(KEY)
+    assert current["issuer"] == "UNRESOLVED:" + str(KEY) and "issuer_evidence" not in current
+    assert current["scale"] == 1. and cross.announcements == seed["announcements"]
     assert current["closes"] == [None] * 253 + [50.] and current["dollars"] == [0.] * 19 + [20e6]
-    assert not cross.events and not cross.quotes and seed["assets"][str(KEY)] == asset()
+    assert not cross.events and not cross.quotes and seed["assets"][str(KEY)] == retained
 
 
+@pytest.mark.parametrize("prior", [CODE, None])
 @pytest.mark.parametrize("fault", ["owned", "leader", "entries", "claims", "cooling", "preference", "figi",
                                    "no_terms", "code", "reused", "competition", "completed"])
-def test_unowned_rename_cannot_drop_an_obligation_or_reuse_an_identity(fault):
+def test_unowned_rename_cannot_drop_an_obligation_or_reuse_an_identity(fault, prior):
     seed, obs = renamed()
+    seed["assets"][str(KEY)]["cusip"] = prior
     if fault != "owned":
         seed["books"] = frame(False)[0]["books"]
     p = seed["books"][books.MAIN]
@@ -88,7 +101,7 @@ def test_unowned_rename_cannot_drop_an_obligation_or_reuse_an_identity(fault):
     elif fault == "no_terms":
         obs.actions = capture()
     elif fault == "code":
-        seed["assets"][str(KEY)]["cusip"] = None
+        seed["assets"][str(KEY)]["cusip"] = ""
     elif fault == "reused":
         obs.actions.groups["name_changes"][0]["new_cusip"] = OTHER
     elif fault == "competition":
@@ -96,6 +109,72 @@ def test_unowned_rename_cannot_drop_an_obligation_or_reuse_an_identity(fault):
     completed = {"T0": (CODE, D("45"))} if fault == "completed" else {}
     with pytest.raises(ValueError):
         panel.roll(seed, obs, capture(), completed=completed)
+
+
+@pytest.mark.parametrize("state", ["assets", "identities"])
+@pytest.mark.parametrize("collision", [dict(ticker="T0"), dict(ticker="NEW"), dict(cusip=CODE),
+                                       dict(sid=str(KEY)), dict(sid="S0"), dict(figi=["other", "class"])])
+def test_unbound_restart_rejects_reused_prior_identity(state, collision):
+    seed, obs = renamed()
+    seed["books"] = frame(False)[0]["books"]
+    del seed["assets"][str(KEY)]["cusip"]
+    rival = dict(asset(1), cusip=OTHER, figi=["other", "different"]) | collision
+    seed.setdefault(state, {})[str(UUID(int=8))] = rival
+    with pytest.raises(ValueError):
+        panel.roll(seed, obs, capture(), adjustments={})
+
+
+@pytest.mark.parametrize("fault", ["issuer_conflict", "issuer_successor", "event_code", "action_code",
+                                   "bound", "other_binding", "other_deal", "catalog_symbol", "catalog_figi",
+                                   "leader", "helper_claim", "right", "contradiction"])
+def test_unbound_restart_never_infers_identity_or_erases_conflicts(fault):
+    seed, obs = renamed()
+    seed["books"] = frame(False)[0]["books"]
+    old = seed["assets"][str(KEY)]
+    del old["cusip"]
+    other = UUID(int=8)
+    cusips, completed = {}, {}
+    if fault.startswith("issuer_"):
+        old[fault] = "SEC_CIK:123"
+    elif fault == "event_code":
+        obs.actions.groups["name_changes"][0].update(old_cusip="037833101", new_cusip="037833101")
+    elif fault == "action_code":
+        obs.actions.groups.update(forward_splits=[terms(symbol="OTHER", old_rate=1, new_rate=2)])
+    elif fault in ("bound", "other_binding"):
+        cusips[str(KEY if fault == "bound" else other)] = CODE
+    elif fault == "other_deal":
+        completed["OTHER"] = (CODE, D("45"))
+    elif fault.startswith("catalog_"):
+        ticker = "T0" if fault == "catalog_symbol" else "OTHER"
+        share_class = "class" if fault == "catalog_figi" else "different"
+        obs.catalog.entries[other] = NS(asset=NS(ticker=ticker), decision=NS(composite="other", share_class=share_class))
+    elif fault == "leader":
+        seed["prices"][str(KEY)] = old["raw"]
+    elif fault == "helper_claim":
+        book = seed["books"][books.MAIN].book
+        seed["books"]["helper"] = NS(book=book.model_copy(update=dict(claims=(NS(security_id=str(KEY)),))))
+    elif fault == "right":
+        seed["receivables"] = {"deal:S0": dict(sid="S0", ticker="T0", cusip=CODE)}
+    elif fault == "contradiction":
+        old["cusip"] = OTHER
+    with pytest.raises(ValueError):
+        panel.roll(seed, obs, capture(), cusips=cusips, completed=completed,
+                   entitlements={} if fault == "right" else None)
+
+
+@pytest.mark.parametrize("source", ["notice", "earlier"])
+def test_unbound_restart_cannot_hide_a_missing_due_action(source):
+    seed, obs = renamed()
+    seed["books"] = frame(False)[0]["books"]
+    del seed["assets"][str(KEY)]["cusip"]
+    previous = capture()
+    if source == "notice":
+        seed["announcements"] = {str(KEY): [dict(due=str(DAY), fingerprint="a" * 64)]}
+    else:
+        row = terms(symbol="OTHER", process_date=seed["session"], old_rate=1, new_rate=2)
+        previous = capture(forward_splits=[row])
+    with pytest.raises(ValueError):
+        panel.roll(seed, obs, previous, adjustments={})
 
 
 def test_uuid_change_needs_issuer_confirmation_and_matching_share_identity():

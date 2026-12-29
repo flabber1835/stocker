@@ -54,7 +54,7 @@ def _events(asset, day, terms, owned, required, decision, *, exact=None):
     return events, releases, float(ratio), reset
 
 
-def _actions(snapshot, day, actions, previous, assets, required, carry, changes=None):
+def _actions(snapshot, day, actions, previous, assets, required, carry, changes=None, *, overlap=None):
     prior = date.fromisoformat(snapshot["session"])
     names = {x["ticker"] for x in assets.values() if x["sid"] in required}
     by_code = {x["cusip"]: x["ticker"] for x in assets.values() if x.get("cusip")}
@@ -86,7 +86,7 @@ def _actions(snapshot, day, actions, previous, assets, required, carry, changes=
                     yield rc1_actions.fingerprint(kind, record), (when, kind, record)
 
     before, now = dict(terms(previous)), dict(terms(actions))
-    testudo_collection.check_earlier(prior, names, codes, actions, previous)
+    testudo_collection.check_earlier(prior, names, codes, actions if overlap is None else overlap, previous)
     testudo_collection.check_announced(prior, day, names, codes, actions, previous, carry=carry)
     for symbol in aegis_notices.missing_due(snapshot.get("announcements", {}), assets, day, now):
         require(symbol not in names)
@@ -144,31 +144,74 @@ def _update(old, quote, day, ratio, reset, required):
     return asset, opening
 
 
-def _restart_unowned(snapshot, obs, key, item, required, completed):
+def _unbound_rename(snapshot, obs, key, item, names, completed, cusips):
+    """Use the action code as a conflict hint only. It cannot establish continuity."""
+    old = snapshot["assets"][key]
+    ids, figis = {old["sid"], key}, set(old["figi"])
+    dormant = snapshot.get("identities", {})
+    require(key not in cusips and key not in dormant and "issuer_conflict" not in old
+            and "issuer_successor" not in old
+            and old["issuer"] not in aegis_issuer.quarantined(snapshot["assets"], dormant))
+    candidates = [row for row in obs.actions.groups.get("name_changes", ())
+                  if row.get("old_symbol") == old["ticker"] and row.get("new_symbol") == item.asset.ticker
+                  and row.get("process_date") == str(obs.receipt.session)]
+    require(len(candidates) == 1)
+    code = candidates[0].get("old_cusip")
+    require(rc1_evidence.valid_cusip(code) and code not in cusips.values()
+            and all(value[0] != code for value in completed.values()))
+    for identity in (snapshot["assets"], dormant):
+        for other, row in identity.items():
+            if other != key:
+                require(other not in ids and row["sid"] not in ids and row["ticker"] not in names
+                        and row.get("cusip") != code and figis.isdisjoint(row["figi"]))
+    for other, entry in obs.catalog.entries.items():
+        if str(other) != key:
+            require(str(other) not in ids and entry.asset.ticker not in names
+                    and figis.isdisjoint((entry.decision.composite, entry.decision.share_class)))
+    for right in snapshot.get("receivables", {}).values():
+        require(right["sid"] not in ids and right["ticker"] not in names and right["cusip"] != code)
+    return code
+
+
+def _restart_unowned(snapshot, obs, key, item, required, completed, cusips, previous):
     """A same-UUID untracked rename can warm from zero without inheriting economic history."""
     old = snapshot["assets"][key]
     sid, code, ticker = old["sid"], old.get("cusip"), item.asset.ticker
     names = {old["ticker"], ticker}
-    require(sid not in required and names.isdisjoint(completed) and rc1_evidence.valid_cusip(code)
+    ids = {sid, key}
+    require(ids.isdisjoint(required) and names.isdisjoint(completed)
             and item.decision.status == "eligible" and all(old["figi"])
             and old["figi"] == [item.decision.composite, item.decision.share_class])
     for portfolio in snapshot["books"].values():
         book = portfolio.book
-        require(not any(v.security_id == sid for v in (*book.claims, *book.cooling))
-                and (not book.preference or book.preference.security_id != sid))
+        require(not any(v.security_id in ids for v in (*book.claims, *book.cooling))
+                and (not book.preference or book.preference.security_id not in ids))
+    if code is None:
+        code = _unbound_rename(snapshot, obs, key, item, names, completed, cusips)
+    else:
+        require(rc1_evidence.valid_cusip(code))
     day = obs.receipt.session
-    related = [(kind, row) for kind, rows in obs.actions.groups.items() for row in rows
-               if (row.get("ex_date") or row.get("effective_date") or row["process_date"]) == str(day)
-               and rc1_actions.overlaps(kind, row, names, {code})]
-    require(len(related) == 1)
-    kind, row = related[0]
+
+    def related(capture):
+        return [(kind, row) for kind, rows in capture.groups.items() for row in rows
+                if (row.get("ex_date") or row.get("effective_date") or row["process_date"]) == str(day)
+                and rc1_actions.overlaps(kind, row, names, {code})]
+
+    related_today = related(obs.actions)
+    require(len(related_today) == 1)
+    kind, row = related_today[0]
     require(kind == "name_changes" and row.get("old_symbol") == old["ticker"] and row.get("new_symbol") == ticker
             and row.get("old_cusip") == row.get("new_cusip") == code and aegis_links._change(day, kind, row) == 1)
+    if old.get("cusip") is None:
+        fingerprint = rc1_actions.fingerprint(kind, row)
+        require(all(rc1_actions.fingerprint(k, r) == fingerprint for k, r in related(previous))
+                and all(term["due"] > str(day) or term["fingerprint"] == fingerprint
+                        for term in snapshot.get("announcements", {}).get(key, ())))
     return _new(key, item)
 
 
 def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, completed=None, reference=None,
-         entitlements=None, legacy_schedule=False, legacy_model=False):
+         entitlements=None, legacy_schedule=False, legacy_model=False, _amendments=None):
     prior = date.fromisoformat(snapshot["session"])
     day = observation.receipt.session
     adjacent_sessions(closing_calendar(day), day, prior)
@@ -190,7 +233,8 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
         if key not in assets:
             assets[key] = _new(key, item, retired.get(key))
         elif native and item.asset.ticker != assets[key]["ticker"]:
-            assets[key] = _restart_unowned(snapshot, observation, key, item, required, completed or {})
+            assets[key] = _restart_unowned(snapshot, observation, key, item, required, completed or {},
+                                           cusips or {}, previous)
         require(item.asset.asset_id == asset_id and item.asset.ticker == assets[key]["ticker"]
                 and assets[key]["figi"] == [item.decision.composite, item.decision.share_class])
     if reference is None:
@@ -205,8 +249,11 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
                   if v["sid"] in required and v["ticker"] in entitlements}
         if proofs:
             comparison, earlier = aegis_receivables.announced(snapshot, day, earlier, current, proofs)
+    # Only the overlap comparison can use the reviewed projection. Keep the
+    # original terms for every actual event, payment and notice.
+    overlap = current if _amendments is None else _amendments.project(current)
     actions = _actions(comparison, day, current, earlier, assets, required,
-                       aegis_notices.carried(comparison, required), changes)
+                       aegis_notices.carried(comparison, required), changes, overlap=overlap)
     aegis_links.check(changes, actions)
     deals = aegis_cash.resolve(snapshot, observation, previous, eligible, actions)
     # A sale does not extinguish an accrued dividend. Check the remaining claim until payment.
@@ -215,7 +262,7 @@ def roll(snapshot, observation, previous, *, adjustments=None, cusips=None, comp
         issuers = [v for v in (*assets.values(), *retired.values()) if v["sid"] in claims]
         testudo_collection.check_earlier(prior, {v["ticker"] for v in issuers},
                                         {v["cusip"] for v in issuers if v.get("cusip")},
-                                        current, earlier)
+                                        overlap, earlier)
     updated, quotes, events = {}, {}, {}
     consumed = set()
     if native:

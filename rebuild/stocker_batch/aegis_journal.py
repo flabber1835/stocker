@@ -1,5 +1,6 @@
 """Append-only Aegis Max history. The compressed latest-state cache is replaceable."""
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal
@@ -12,7 +13,7 @@ import stat
 import tempfile
 from uuid import UUID
 
-from . import aegis_books as books, aegis_cash, aegis_market, aegis_max, aegis_panel
+from . import aegis_amendments, aegis_books as books, aegis_cash, aegis_market, aegis_max, aegis_panel
 from . import testudo, testudo_scaling
 from .aegis_books import require
 from .json_fields import unique_keys
@@ -177,32 +178,57 @@ def market_context(state, day, prices, yields):
     return context
 
 
-def transition(tip, controller, observation, previous, supplement, decode):
+def _compare(tip, controller, context, reference, actual, close):
+    """Compare all book state and return the independent decision and votes to verify."""
+    baseline = deepcopy(controller)
+    state, prior_close = books.advance(tip.state, baseline, reference, context)
+    require(serialize(state) == actual and prior_close.model_dump_json() == close.model_dump_json())
+    expected = baseline.advance(prior_close)
+    books.validate(state, baseline)
+    return decision(expected), _ballot(baseline, expected)
+
+
+def _renames(state, cross):
+    for key, current in sorted(cross.assets.items()):
+        old = state["assets"].get(key)
+        if old and old.get("cusip") is None and old["ticker"] != current["ticker"] and current["sid"] == key:
+            yield dict(rule="rename-warmup", listing=key, prior=old["ticker"], current=current["ticker"])
+
+
+def transition(tip, controller, observation, previous, supplement, decode, *, unheld=None):
     """Rebuild a canonical close from inputs only. Only the caller's controller advances."""
     day = observation.receipt.session
     require(tip.reading.next_open == day and observation.receipt.version == "rc1-daily-1")
     prices, yields, *extra = decode(supplement, day, observation)
     require(len(extra) <= 1)
     context = market_context(tip.state, day, prices, yields)
-    cross = aegis_panel.roll(tip.state, observation, previous, **(extra[0] if extra else {}))
+    cross, reference, audit = aegis_amendments.screen(
+        tip.state, observation, previous, extra[0] if extra else {}, unheld=unheld)
     state, close = books.advance(tip.state, controller, cross, context)
+    raw = serialize(state)
+    if reference is not None:
+        expected = _compare(tip, controller, context, reference, raw, close)
+    audit.extend(_renames(tip.state, cross))
     reading = controller.advance(close)
     books.validate(state, controller)
-    raw = serialize(state)
     positions = _positions(state)
     ballot = _ballot(controller, reading)
+    result = decision(reading)
+    if reference is not None:
+        require((result, ballot) == expected)
     entry = encode(dict(version=VERSION, session=str(day), previous=tip.lineage,
                         receipt=observation.receipt_sha256, observation=observation.digest,
                         supplement=digest(supplement), checkpoint=digest(raw), positions=positions,
                         ballot=ballot, rate_asof=str(context.rate_asof), rise_bp=context.rise_bp,
-                        close=close.model_dump(mode="json"), decision=decision(reading),
+                        close=close.model_dump(mode="json"), decision=result,
+                        **({"action_reviews": audit} if audit else {}),
                         **aegis_cash.evidence(day, observation.receipt_sha256, observation.digest)))
     return Verified(state, reading, digest(entry)), entry, raw
 
 
-def append(root, tip, controller, observation, previous, supplement, decode):
+def append(root, tip, controller, observation, previous, supplement, decode, *, unheld=None):
     """Verify the entire close before publishing any decision or replacing the cache."""
-    updated, entry, raw = transition(tip, controller, observation, previous, supplement, decode)
+    updated, entry, raw = transition(tip, controller, observation, previous, supplement, decode, unheld=unheld)
     day = updated.reading.session
     if os.path.lexists(root / "latest.gz"):
         prior = read(root / "latest.gz")

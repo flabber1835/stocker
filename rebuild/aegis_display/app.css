@@ -206,3 +206,63 @@ footer p+p { margin-top:.85em }
   html { background:#010206 }
   body { box-shadow:0 0 68px #17264a52 }
 }
+
+/* The native top layer spans the viewport even on a wide display. */
+html:has(#suspension[open]) { overflow:hidden }
+#suspension {
+  position:fixed; inset:0; margin:0; padding:0; border:0;
+  max-width:none; max-height:none; width:100%; height:100%; height:100dvh;
+  overscroll-behavior:contain; color:#fff; text-align:center;
+  --alarm:#ff6b60;
+  background:radial-gradient(ellipse at 50% 35%,#5f151b 0%,#31090f 42%,#17060a 90%);
+  box-shadow:inset 0 5px var(--alarm),inset 0 -5px var(--alarm)
+}
+#suspension::backdrop { background:#17060a }
+.stop-face {
+  min-height:100%; display:flex; flex-direction:column; align-items:center;
+  justify-content:space-between; gap:clamp(24px,5vh,64px);
+  padding:max(28px,env(safe-area-inset-top),5vh) max(16px,4vw) max(32px,env(safe-area-inset-bottom),6vh)
+}
+.stop-brand {
+  display:flex; align-items:center; gap:1.15em; color:#ffe4e3; font-weight:700;
+  letter-spacing:.19em; font-size:clamp(12px,1.25vw,16px); text-transform:uppercase
+}
+.stop-brand span {
+  font-size:.85em; letter-spacing:.12em; padding:.25em .6em; border:1px solid #af7274; border-radius:4px
+}
+.stop-mark {
+  color:var(--alarm); width:clamp(64px,min(25vw,16vh),150px); display:block;
+  margin:0 auto clamp(20px,4vh,44px); filter:drop-shadow(0 0 2.6rem #ff473a59)
+}
+#stop-title {
+  margin:auto; color:#fff; font-size:clamp(40px,min(13.5vw,11vh),104px);
+  letter-spacing:-.05em; font-weight:750; line-height:1; text-wrap:balance
+}
+#stop-contact {
+  font-size:clamp(28px,min(8.2vw,6.3vh),56px); line-height:1.15;
+  letter-spacing:-.025em; font-weight:650; color:#ffaca2; margin:.64em 0
+}
+#stop-note {
+  color:#f7dddb; font-size:clamp(15px,1.6vw,20px); line-height:1.5; text-wrap:balance;
+  max-width:34em; margin:auto
+}
+#stop-details {
+  font:inherit; font-weight:600; font-size:16px; color:white; border:1px solid #be8f90;
+  background:#ffe5e50e; padding:.85em 1.45em; border-radius:2em; min-height:48px
+}
+#stop-details span { margin-left:.55em }
+#stop-details:hover { background:#ffe5e523 }
+#stop-banner:not([hidden]) {
+  width:100%; display:flex; align-items:center; justify-content:space-between;
+  text-align:left; gap:8px; font:inherit; font-weight:700; color:white; background:#951325;
+  border:0; border-bottom:2px solid #ff807b; padding:.6em 1em; min-height:54px
+}
+#stop-banner span span { display:block; color:#ffe0dc; font-weight:500 }
+#stop-return { font-weight:600; text-decoration:underline; text-underline-offset:.22em }
+#stop-banner:focus-visible { outline-offset:-4px }
+@media (max-height:520px) {
+  .stop-face { gap:16px; padding-block:18px }
+  .stop-mark { width:52px; margin-bottom:12px }
+  #stop-title { font-size:clamp(32px,7vw,48px) }
+  #stop-contact { margin:.35em 0; font-size:24px }
+}

@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
+from functools import partial
 import gzip
 from importlib import util
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 from threading import local
 from uuid import UUID
 
-from deploy import aegis_context, aegis_max, release_digest, testudo_host
+from deploy import aegis_context, aegis_max, aegis_ownership, release_digest, testudo_host
 from stocker_batch import aegis_books as books, aegis_journal as ledger
 from stocker_batch import aegis_delivery, aegis_paper, testudo_source, wealth_v3
 from stocker_batch import aegis_issuer, aegis_payments
@@ -119,7 +120,8 @@ def _replay(daily, db, opening, bill, installed, *, continuation=False):
         record = daily._observation(db, day, receipts[day])
         payload = ledger.read(root / "context" / path.name)
         rebuilt, expected, checkpoint = ledger.transition(
-            ledger.Verified(state, reading, pin), controller, record, prior, payload, aegis_context.decode)
+            ledger.Verified(state, reading, pin), controller, record, prior, payload, aegis_context.decode,
+            unheld=partial(aegis_ownership.proof, daily.SNAPSHOT, root, state, lineage=pin))
         require(raw == expected)
         state, reading = rebuilt.state, rebuilt.reading
         parent, pin, prior = pin, ledger.digest(raw), record.actions

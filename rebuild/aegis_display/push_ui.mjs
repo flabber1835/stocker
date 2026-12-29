@@ -54,6 +54,49 @@ function ours(registration) {
     registration.active?.scriptURL === registration.scope + "push_worker.js"
 }
 
+// Independent of the model and device enrollment. The only controls change
+// what is visible locally. No incident data or trading commands are exchanged.
+export function suspension(id, storage) {
+  const dialog = id("suspension"), banner = id("stop-banner"), panel = id("plan-panel")
+  const note = id("stop-note"), back = id("stop-return")
+  const key = "aegis-max.holdAt"
+  let active = false
+  function inspect() {
+    dialog.close()
+    banner.focus()
+  }
+  id("stop-details").onclick = inspect
+  dialog.oncancel = event => { event.preventDefault(); inspect() }
+  banner.onclick = () => { if (active) dialog.showModal() }
+  return {
+    remembered() {
+      try {
+        const stamp = Number(storage().getItem(key))
+        if (Number.isSafeInteger(stamp) && stamp > 0 && stamp <= Date.now() + 30000) return stamp
+      } catch { /* The current tab still works without storage. */ }
+    },
+    show(stamp, stale) {
+      try { storage().setItem(key, String(stamp)) } catch { /* Storage is optional. */ }
+      const message = stale
+        ? "Last known status. The monitor cannot confirm whether the hold is still in place."
+        : "New PAPER orders are blocked. Previously submitted orders may still fill."
+      if (note.textContent !== message) note.textContent = message
+      back.textContent = stale ? "Last known · View alert" : "View alert"
+      banner.hidden = false
+      panel.hidden = true
+      if (!active) dialog.showModal()
+      active = true
+    },
+    clear(stamp) {
+      try { storage().removeItem(key) } catch { /* Storage is optional. */ }
+      panel.dataset.after = String(stamp)
+      banner.hidden = true
+      if (dialog.open) dialog.close()
+      active = false
+    }
+  }
+}
+
 export function controls(ui, worker, notifications, fetcher, homeScreenRequired) {
   let key, registration, device, enabled = false, busy = false
   let checking = false, generation = 0, mismatch = false
@@ -63,6 +106,7 @@ export function controls(ui, worker, notifications, fetcher, homeScreenRequired)
   // The Linux observation expires independently of later Windows polls.
   // Check synchronously on resume in case the browser suspended timers.
   let pendingMonitor, expiry, observed
+  let heldAt = ui.suspension?.remembered(), newest = heldAt ?? 0
   const lifetime = 240000
   function current(stamp, now) {
     return Number.isSafeInteger(stamp) && stamp <= now + 30000 && now - stamp < lifetime
@@ -71,14 +115,25 @@ export function controls(ui, worker, notifications, fetcher, homeScreenRequired)
     ui.automation.dataset.state = state
     ui.automation.textContent = "Autonomous trading " + state
   }
-  function updateAutomation({issues, healthAt} = {}) {
+  function updateAutomation({issues = [], healthAt} = {}) {
     clearTimeout(expiry)
     const now = Date.now()
     observed = undefined
-    if (!current(healthAt, now) || issues.includes("monitor") || (issues.length && !issues.includes("hold"))) {
+    const held = issues.includes("hold")
+    if (!current(healthAt, now) || issues.includes("monitor") || healthAt < newest ||
+        (!held && heldAt !== undefined && healthAt <= heldAt)) {
+      if (heldAt !== undefined) ui.suspension?.show(heldAt, true)
       return automation("unavailable")
     }
-    automation(issues.includes("hold") ? "disabled" : "enabled")
+    newest = healthAt
+    if (held) {
+      heldAt = healthAt
+      ui.suspension?.show(heldAt, false)
+    } else if (heldAt !== undefined) {
+      heldAt = undefined
+      ui.suspension?.clear(healthAt)
+    }
+    automation(held ? "disabled" : issues.length ? "unavailable" : "enabled")
     observed = healthAt
     expiry = setTimeout(() => updateAutomation(), healthAt + lifetime - now)
   }
@@ -225,6 +280,7 @@ export function controls(ui, worker, notifications, fetcher, homeScreenRequired)
 if (typeof document !== "undefined") {
   const id = name => document.getElementById(name)
   const refresh = controls({
+    suspension: suspension(id, () => window.sessionStorage),
     on: id("alerts-on"), off: id("alerts-off"), test: id("alerts-test"),
     status: id("alerts-status"), health: id("operations"), guide: id("alerts-guide"), automation: id("automation")
   }, window.PushManager && navigator.serviceWorker, window.Notification,
@@ -232,6 +288,8 @@ if (typeof document !== "undefined") {
   const check = () => { if (!document.hidden) refresh() }
   document.addEventListener("visibilitychange", check)
   window.addEventListener("pageshow", check)
+  window.addEventListener("online", check)
+  window.addEventListener("offline", check)
   setInterval(check, 60000)
   check()
 }

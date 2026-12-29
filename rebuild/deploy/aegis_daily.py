@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import psycopg
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from deploy import aegis_context, aegis_incident, aegis_max, release_digest, testudo_host
+from deploy import aegis_context, aegis_incident, aegis_max, aegis_ownership, release_digest, testudo_host
 from stocker_batch import aegis_journal as ledger, rc1_actions, testudo_ingest
 from stocker_batch.aegis_books import require
 from stocker_batch.alpaca_data import action_window
@@ -202,7 +203,8 @@ def process(db, root, *, due, seed, prior_actions, anchor, snapshot, acquire, ch
 
             payload = _supplement(root, obs, acquire_current)
             _guard()
-            tip = ledger.append(root, tip, controller, obs, prior_actions, payload, aegis_context.decode)
+            tip = ledger.append(root, tip, controller, obs, prior_actions, payload, aegis_context.decode,
+                                unheld=partial(aegis_ownership.proof, snapshot, root, tip.state, lineage=tip.lineage))
             if root == WORK:
                 _archive(root, tip)
             prior_actions = obs.actions
@@ -252,7 +254,8 @@ def _screen(db, state, earlier, record, payload, *, decoded=None):
             decoded = aegis_context.decode(payload, day, record)
         prices, yields, terms = decoded
         ledger.market_context(state, day, prices, yields)
-        ledger.aegis_panel.roll(state, record, previous, **terms)
+        ledger.aegis_amendments.screen(state, record, previous, terms,
+                                       unheld=partial(aegis_ownership.proof, SNAPSHOT, WORK, state))
     except (ValueError, ArithmeticError, TypeError, KeyError):
         _guard()
         ledger.write(WORK / "reviews" / f"{day}-{ledger.digest(payload)}.json", payload)

@@ -172,6 +172,10 @@ function orderRow({ symbol, company, side, conditional, amount }) {
 
 function showPaper(view, info) {
   const { paper } = info
+  // A cached proposal cannot reappear after a hold clears.
+  const panel = el("plan-panel")
+  panel.hidden = !el("stop-banner").hidden ||
+    (paper?.plan.status === "ready" && Date.parse(paper.observed) <= Number(panel.dataset.after))
   const orders = paper?.plan.orders ?? []
   const sells = orders.filter(row => row.side === "SELL").length
   const buys = orders.length - sells

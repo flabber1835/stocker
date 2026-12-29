@@ -100,3 +100,23 @@ check. Preserve lot identity, signals and unresolved notices across
 the change. A reverse split can replace the CUSIP under these controls.
 A fractional forward adjustment needs record and payment dates because an
 isolated price adjustment can represent distributed securities.
+
+### Restarting a listing without a prior CUSIP
+
+An unowned listing can begin a fresh ranking window after a ticker change
+when the prior CUSIP is absent and there is no current independent binding.
+Require the same eligible listing UUID, both unchanged nonempty FIGIs and
+one same-day name change with the exact symbols and one valid CUSIP on
+both sides. Use that code only to check for conflicts. A malformed or
+contradictory prior code still blocks the restart.
+
+Reject competing actions in either dated capture or a retained notice
+due today. Reject reused symbols, FIGIs, security IDs or CUSIPs across
+the prior panel, dormant identities and current catalog. Preserve
+issuer quarantines and successor restrictions. Neither identity may be a
+prior leader or appear in any main or helper holding, entry, claim,
+cooldown, preference, outstanding receivable or completed transaction.
+Keep future notices attached to the UUID. Discard the old issuer, scale
+and price history. Start with the current observation and apply the usual
+issuer review and full ranking warm-up. Economic continuity still requires
+the independently corroborated listing link described above.
