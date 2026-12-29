@@ -160,6 +160,18 @@ def current(close, *, recovery=False):
     require(recovery is lookup_only and close is held and close == expected and _stamp(daily) == stamp)
 
 
+def require_complete(close):
+    """New no-trade evidence needs both archives, even in a recovery invocation."""
+    current(close, recovery=True)
+    daily = _active.source[2]
+    # locked() already compared every available copy. Its unchanged stamp
+    # binds those exact bytes. Here we also require complete coverage.
+    for folder in ("context", "history"):
+        primary = {p.name for p in (daily.WORK / folder).glob("*.json")}
+        require(primary and {p.name for p in daily._retained(folder).glob("*.json")} == primary)
+    current(close, recovery=True)
+
+
 @contextmanager
 def locked(opening: date, bill: UUID, *, recovery=False, continuation=False):
     require(type(recovery) is bool and type(opening) is date and type(bill) is UUID and bill.int

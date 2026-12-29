@@ -277,3 +277,58 @@ def test_website_wrapper_checks_the_complete_article(consent):
         except ValueError:
             rejected = None
         assert rejected is None
+
+
+
+def test_preseal_screen_uses_the_exact_checked_payload():
+    from unittest.mock import patch
+    from pathlib import Path
+    from test_aegis_context import Context
+    from deploy import aegis_daily as daily
+
+    fixture = Context()
+    fixture.setUp()
+    received = []
+    state = {"session": str(PRIOR)}
+
+    def screen(raw, decoded):
+        received.append((raw, decoded))
+        daily._screen(None, state, "prior", fixture.obs, raw, decoded=decoded)
+
+    try:
+        with patch.object(extra, "acquire", return_value=dict(exchange={}, prices={}, reference=None, listings={})), \
+                patch.object(context, "decode", wraps=context.decode) as decoder, \
+                patch.object(daily.ledger, "market_context") as market, \
+                patch.object(daily.ledger.aegis_panel, "roll") as panel:
+            raw = context.acquire(Path("synthetic"), DAY, fixture.obs, tracked={}, screen=screen)
+            assert decoder.call_count == 1 and len(received) == 1 and received[0][0] == raw
+            prices, rates, terms = received[0][1]
+            market.assert_called_once_with(state, DAY, prices, rates)
+            panel.assert_called_once_with(state, fixture.obs, "prior", **terms)
+            assert context.decode(raw, DAY, fixture.obs) == received[0][1]
+            assert decoder.call_count == 2
+    finally:
+        fixture.doCleanups()
+
+
+def test_legacy_component_alert_reuses_one_table_and_reserves_ambiguous_symbol(monkeypatch):
+    parse = source._Table.feed
+    seen = []
+
+    def count(self, text):
+        seen.append(text)
+        return parse(self, text)
+
+    monkeypatch.setattr(source._Table, "feed", count)
+    data = dict(feed=_data(FEED), pages={KEY: _data(PAGE + SPECIAL)})
+    assert extra._alerts(data, PRIOR, DAY, STAMP, components=True, legacy=True) == {
+        "ABC": (CODE, Decimal("32.40"), Decimal("2"))}
+    assert seen == [(PAGE + SPECIAL).decode()]
+    data["pages"][KEY] = _data(PAGE + b"<p>Additional payment of $2.00.</p>")
+    assert extra._alerts(data, PRIOR, DAY, STAMP, components=True, legacy=True) == {}
+    second = "ECA2026-100"
+    entry = FEED[FEED.index(b"<item>"):FEED.index(b"</item>")+7].replace(KEY.encode(), second.encode())
+    data["feed"] = _data(FEED.replace(b"</channel>", entry+b"</channel>"))
+    data["pages"][second] = _data(PAGE.replace(b"2026 - 99", b"2026 - 100"))
+    with pytest.raises(ValueError):
+        extra._alerts(data, PRIOR, DAY, STAMP, components=True, legacy=True)

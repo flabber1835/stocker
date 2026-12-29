@@ -115,7 +115,7 @@ def _get(host, path, headers):
         connection.close()
 
 
-def acquire(state_dir: Path, day: date, observation: testudo_evidence.Record, *, tracked=None) -> bytes:
+def acquire(state_dir: Path, day: date, observation: testudo_evidence.Record, *, tracked=None, screen=None) -> bytes:
     """Only the installed worker calls this. The caller pins and persists the bytes."""
     scope = _scope(day, observation, _clock())
     headers = _headers(state_dir)
@@ -134,7 +134,9 @@ def acquire(state_dir: Path, day: date, observation: testudo_evidence.Record, *,
         additional = extra.acquire(state_dir, observation, scope[0], scope[2], _clock(), fetch, tracked)
         envelope.update(schema="aegis-context/4", equity=additional, captured_at=_clock().isoformat())
     payload = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()
-    decode(payload, day, observation)
+    decoded = decode(payload, day, observation)
+    if screen is not None:
+        screen(payload, decoded)
     return payload
 
 

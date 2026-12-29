@@ -120,8 +120,17 @@ def _open(db, client, account, selected, key, planning_dsn):
         raise PaperReadBlocked("RC1_OPENING_VERIFICATION_REQUIRED")
     _attest(db, account, key, False)
     close = date.fromisoformat(selected.saved["reviewed_close"])
-    progress = _progress(db, client, account, selected, key)
-    check.verify_assets(client, account, selected.saved["proposal"], progress)
+    proposal = selected.saved["proposal"]
+    # Only a new, strictly quiet Max session can reuse this invocation's
+    # approval asset sweep. Keep all order paths and resumptions independent.
+    quiet = (type(client) is paper_orders.GuardedClient and key and vars(client).get("max_checked_approval") == key
+             and proposal.get("aegis_paper") == "continuation/1" and proposal.get("aegis_series")
+             and not proposal["legs"] and not selected.plan.buys and not selected.plan.exits
+             and not account.max_delivery and not account.max_rights and not account.cash_review
+             and account.fractional_history is None)
+    if not quiet:
+        progress = _progress(db, client, account, selected, key)
+        check.verify_assets(client, account, proposal, progress)
     parent = rc1_approval.verified_parent(db, account, close)
     if check._read(planning_dsn, close, account, parent)["request_id"] != digest:
         raise PaperReadBlocked("RC1_PROPOSAL_CHANGED")
@@ -152,7 +161,6 @@ def _open(db, client, account, selected, key, planning_dsn):
         if rc1_posted.active(selected):
             if rc1_posted._prior(db, selected) is None:
                 options["fractional"] = True
-                proposal = selected.saved["proposal"]
                 if "testudo_band" in proposal or proposal.get("aegis_paper") == "continuation/1" and selected.plan.exits:
                     from .rc1_budget import OBSERVATION_READS
                     budget.history_reads += OBSERVATION_READS

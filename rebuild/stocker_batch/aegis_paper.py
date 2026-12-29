@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from time import sleep
 from decimal import Decimal, localcontext
 from hashlib import sha256
+import json
 import re
 from uuid import UUID
 
@@ -196,10 +197,24 @@ class Projection:
     close: Close
     verified: testudo_account.Verified
     seal: str
+    initial: bytes | None = None
 
-    def read(self, day, account, parent):
+    def _check(self, day, account):
         _require(self is testudo_engine._active.get() and account == self.verified.account
                  and day == self.close.reading.session and self.seal == _seal(self.mandate, self.close))
+
+    def before_observation(self, day, account, parent):
+        """Use the just-built preview only before the independent broker sweep."""
+        self._check(day, account)
+        saved = json.loads(self.initial)
+        terms = saved["proposal"]
+        prior = continuation.parent(self.mandate, self.close, parent) if parent is not None else None
+        _require(terms["account"] == account.model_dump(mode="json")
+                 and terms.get("aegis_parent") == prior)
+        return saved
+
+    def read(self, day, account, parent):
+        self._check(day, account)
         return _proposal(self.mandate, self.close, self.verified, self.seal, parent)
 
 
@@ -297,11 +312,14 @@ def _existing(db, client, mandate, close, seal, approval, *, lookup=False, held=
     return _payments(rc1_supervised.run(db, client, "verify", day, digest), account)
 
 
-def recover(db, client, mandate, authorize, close, collector, *, held=False):
+def recover(db, client, mandate, authorize, close, collector, *, held=False, complete=None):
     """An unresolved intent may be looked up only by its original broker order identity."""
-    seal, _ = _authority(db, client, mandate, authorize, close, collector)
+    seal, check = _authority(db, client, mandate, authorize, close, collector)
     day = close.reading.next_open
     approval = paper_coordination.find_session_approval(db, mandate.paper, day)
+    if not approval and not held and complete is not None and mandate.recurring and day > mandate.first:
+        from . import aegis_quiet
+        return aegis_quiet.record(db, client, mandate, check, close, collector, seal, complete)
     _require(approval)
     with rc1_budget.limited(client):
         if held:
@@ -340,10 +358,12 @@ def opening(db, client, mandate, authorize, close, collector):
         else:
             _require(mandate.recurring and bound)
             verified, parent = continuation.observe(db, client, mandate, close, _review_follows=True)
-        route = Projection(collector, mandate, close, verified, seal)
+        _require(_seal(mandate, close) == seal)
+        preview = _proposal(mandate, close, verified, seal, parent)
+        route = Projection(collector, mandate, close, verified, seal, canonical_json(preview))
         token = testudo_engine._active.set(route)
         try:
-            digest = route.read(prior, verified.account, parent)["request_id"]
+            digest = preview["request_id"]
             result = rc1_auto_open.execute(db, client, route, prior, verified.account, digest, guard)
             if result["status"] != "verified":
                 result.update(aegis_observation.counts(db, mandate, day))

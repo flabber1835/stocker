@@ -203,6 +203,8 @@ def test_recovery_can_observe_missing_mirror_only(accepted, folder):
     with source.locked(OPENING, BILL, recovery=True) as close:
         source.current(close, recovery=True)
         with pytest.raises(ValueError):
+            source.require_complete(close)
+        with pytest.raises(ValueError):
             source.current(close)
     assert not retained.exists()
     (daily.WORK / folder / retained.name).write_bytes(b"changed")
@@ -220,3 +222,12 @@ def test_retained_conflict_stops_opening_and_recovery(accepted, folder):
     for recovery in (False, True):
         with pytest.raises(ValueError), source.locked(OPENING, BILL, recovery=recovery):
             pytest.fail("conflicting evidence accepted")
+
+
+
+def test_empty_approval_requires_unchanged_recovery_copies(accepted):
+    with source.locked(OPENING, BILL, recovery=True) as close:
+        source.require_complete(close)
+        (daily.RECOVERY / "history" / f"{sample.DAY}.json").write_bytes(b"changed")
+        with pytest.raises(ValueError):
+            source.require_complete(close)
