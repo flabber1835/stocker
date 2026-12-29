@@ -72,7 +72,8 @@ export async function readHealth(path) {
 
 export function monitor(push, readView, readStatus = () => readHealth(push.health)) {
   let reading, sending = false, latest, missedHold = false
-  let status = { issues: ["monitor"], updated: null }
+  const unavailable = { issues: ["monitor"], updated: null, healthAt: null }
+  let status = unavailable
   async function observe() {
     latest = null
     try {
@@ -84,9 +85,15 @@ export function monitor(push, readView, readStatus = () => readHealth(push.healt
       const result = push.queue.observe({ view, health, now, missedHold }, reduce)
       latest = result.state
       missedHold = false
-      status = { issues: result.state.issues, updated: new Date(now).toISOString().slice(0, 19) + "Z" }
+      // A failed read leaves the previous worker issues in the reducer. Do
+      // not present its cached timestamp as fresh evidence of a hold.
+      status = {
+        issues: latest.issues,
+        updated: new Date(now).toISOString().slice(0, 19) + "Z",
+        healthAt: latest.issues.includes("monitor") ? null : latest.healthAt
+      }
     } catch {
-      status = { issues: ["monitor"], updated: null }
+      status = unavailable
     }
   }
   function baseline() {
@@ -100,7 +107,7 @@ export function monitor(push, readView, readStatus = () => readHealth(push.healt
     try {
       await push.queue.deliver(push.send, () => Boolean(latest?.planUntil))
     } catch {
-      status = { issues: ["monitor"], updated: null }
+      status = unavailable
     } finally { sending = false }
   }
   async function applyStatus(view) {

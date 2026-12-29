@@ -133,8 +133,9 @@ function createPortrait(screen) {
     canvas.width = 0
   }
 
-  function update({ days, slots, risk, target }) {
+  function update({ days, slots, risk, target, attention }, late) {
     screen.hidden = false
+    screen.toggleAttribute("data-review", attention || late)
     screen.querySelector(".cp-amount").textContent = percent.format(target).replace("%", "")
     screen.querySelector(".cp-notice").textContent =
       risk.peer && risk.rates ? "Peer + rate alert" : risk.peer ? "Peer alert" : risk.rates ? "Rate alert" : ""
@@ -219,7 +220,7 @@ function show(view, now) {
   // and allow the next poll to retry the artwork independently.
   try {
     portrait ??= createPortrait(el("portrait"))
-    portrait.update(view)
+    portrait.update(view, info.late)
   } catch {
     portrait?.clear()
   }

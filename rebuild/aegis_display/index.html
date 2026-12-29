@@ -24,9 +24,12 @@
     <div class="cp-screen" id="portrait" hidden>
       <canvas class="cp-sky" width="540" height="1170" aria-hidden="true"></canvas>
       <header class="cp-crown">
-        <img class="cp-logo" src="/forum.svg" width="272" height="112" alt="Caesar’s Palace">
-        <h1 class="cp-name">Testudo Aegis Maximus</h1>
-        <div class="cp-monitor"><span class="cp-powered">Autonomous trading · PAPER</span><span class="cp-notice"></span></div>
+        <h1 class="cp-logo"><img src="/forum.svg" width="272" height="112" alt="Caesar’s Palace"></h1>
+        <div class="cp-monitor" role="status">
+          <span id="automation" class="cp-powered" data-state="unavailable">Autonomous trading unavailable</span>
+          <span class="cp-powered cp-review">Autonomous trading unavailable</span>
+          <span class="cp-notice"></span>
+        </div>
       </header>
       <div class="cp-face">
         <div class="cp-orbit">

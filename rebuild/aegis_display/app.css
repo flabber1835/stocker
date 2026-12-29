@@ -1,5 +1,5 @@
-/* Canvas coordinates are 720 by 1560. Crop 68 units at the top and 44
-   below the grid, leaving the calendar centered over (360, 738). */
+/* The canvas center (360, 738) sits 47.30769% down the 720 by 1560 artwork.
+   Zoom both layers around that point so the ticks and gesture area agree. */
 :root {
   --screen:#020309;
   --frame:#1d2332;
@@ -19,6 +19,7 @@ body {
 }
 main { padding:0 }
 .cp-screen {
+  --corona-center:43.78453%;--corona-zoom:1.11;
   color-scheme:dark;container-type:inline-size;isolation:isolate;position:relative;overflow:hidden;
   aspect-ratio:720/1448;width:100%;background:#020309;
   --cp-ink:#fcfcff;--cp-soft:#d9deea;
@@ -29,15 +30,20 @@ main { padding:0 }
 }
 .cp-screen * {box-sizing:border-box}
 .cp-screen button {appearance:none;padding:0;margin:0;border:0;background:none;color:inherit;font-family:inherit;touch-action:manipulation}
-.cp-sky {position:absolute;top:-9.44444cqw;left:0;width:100%;height:auto;display:block;z-index:-2}
+.cp-sky {
+  position:absolute;top:var(--corona-center);left:0;width:100%;height:auto;display:block;z-index:-2;
+  transform-origin:50% 47.30769%;transform:translateY(-47.30769%) scale(var(--corona-zoom))
+}
 .cp-screen::before {
   content:"";position:absolute;inset:0;z-index:-1;
   background:linear-gradient(180deg,#01030a57,transparent 8%,transparent 76%,#01030910 91%,#01030918)
 }
 .cp-crown {position:absolute;inset:3.1% 0 auto;display:flex;flex-direction:column;align-items:center}
 .cp-logo {display:block;width:49%;height:auto;filter:drop-shadow(0 0 3.3cqw #f6941926)}
-.cp-name {font:400 4.15cqw/1.25 "Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;letter-spacing:.14em;text-transform:uppercase;color:var(--cp-champagne);padding-left:.14em;margin:2.95cqw 0 0}
-.cp-face {position:absolute;top:46.27072%;left:50%;transform:translate(-50%,-50%);width:80cqw;aspect-ratio:1;display:grid;place-items:center}
+.cp-face {
+  position:absolute;top:var(--corona-center);left:50%;width:80cqw;aspect-ratio:1;display:grid;place-items:center;
+  transform:translate(-50%,-50%) scale(var(--corona-zoom))
+}
 .cp-orbit {position:absolute;inset:0;border-radius:50%;touch-action:none}
 .cp-marks,.cp-numbers,.cp-range {position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none}
 .cp-range {opacity:0;margin:0}
@@ -59,9 +65,16 @@ main { padding:0 }
 .cp-count {font-size:10.3cqw;letter-spacing:-.048em;line-height:1.06;font-weight:500;margin:0 0 .6cqw}
 .cp-value span {font-size:.68em;font-weight:450;letter-spacing:-.035em;margin-left:.65cqw}
 .cp-label {font-size:max(10.5px,3.35cqw);font-weight:500;color:var(--cp-soft);letter-spacing:.01em}
-.cp-monitor {display:flex;gap:3.25cqw;align-items:center;margin-top:2.85cqw;font-size:max(10.5px,3.15cqw);font-weight:500}
+.cp-monitor {display:flex;gap:3.25cqw;align-items:center;margin-top:4cqw;font-size:max(10.5px,3.35cqw);font-weight:500}
 .cp-powered {color:var(--cp-soft);display:flex;gap:1.65cqw;align-items:center}
-.cp-powered::before {content:"";border-radius:50%;height:1.5cqw;width:1.5cqw;background:#99cffa;box-shadow:0 0 2.1cqw #9bccff79}
+.cp-powered::before {
+  content:"";border-radius:50%;height:1.5cqw;width:1.5cqw;
+  color:var(--light,#bcc4d3);background:currentColor;box-shadow:0 0 1.8cqw currentColor
+}
+#automation[data-state="enabled"] {--light:#79f9c5}
+#automation[data-state="disabled"] {--light:#ff9e71}
+.cp-review,[data-review] #automation[data-state="enabled"] {display:none}
+[data-review] #automation[data-state="enabled"] + .cp-review {display:flex}
 .cp-notice {color:#ffc485;display:flex;gap:3.25cqw;align-items:center}
 .cp-notice:empty{display:none}
 .cp-notice::before {content:"";width:1px;height:2.75cqw;background:#b8c1db5a}

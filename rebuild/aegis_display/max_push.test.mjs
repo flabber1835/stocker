@@ -83,14 +83,18 @@ test("monitor works with no browser clients and retains failures through indepen
   const events = []
   const push = { queue, health: path, send: async (_, row) => { events.push(row.kind); return 201 } }
   const cycle = monitor(push, async () => view)
-  await writeFile(path, JSON.stringify({ observed: now, issues: [], filled: null }))
+  const heartbeat = new Date(Date.parse(now) - 120000).toISOString().slice(0, 19) + "Z"
+  await writeFile(path, JSON.stringify({ observed: heartbeat, issues: [], filled: null }))
   await cycle.baseline()
+  assert.equal(cycle.status().healthAt, Date.parse(heartbeat))
+  assert.ok(cycle.status().healthAt < Date.parse(cycle.status().updated))
   queue.subscribe(subscription())
   await Promise.all([cycle.tick(), cycle.tick()])
   assert.deepEqual(events, ["risk"])
   await writeFile(path, "unavailable")
   await cycle.tick()
   assert.deepEqual(cycle.status().issues, ["monitor"])
+  assert.equal(cycle.status().healthAt, null)
   await cycle.tick()
   assert.deepEqual(events, ["risk","problem"])
   await writeFile(path, JSON.stringify({ observed: now, issues: ["corporate"], filled: null }))
@@ -99,6 +103,7 @@ test("monitor works with no browser clients and retains failures through indepen
   await cycle.tick()
   assert.deepEqual(events, ["risk","problem","corporate","resolved"])
   assert.deepEqual(cycle.status().issues, [])
+  assert.equal(cycle.status().healthAt, Date.parse(now))
 })
 
 test("plan delivery limits provider lifetime at the New York open", async t => {
@@ -148,7 +153,8 @@ test("private same-origin alerts route with bounded requests and per-device opt-
     assert.equal(alerts.status, 200)
     assert.equal(alerts.headers["cache-control"], "no-store")
     const data = JSON.parse(alerts.body)
-    assert.deepEqual(Object.keys(data).sort(), ["issues","key","updated"])
+    assert.deepEqual(Object.keys(data).sort(), ["healthAt","issues","key","updated"])
+    assert.equal(data.healthAt, null)
     assert.equal(data.key, push.key)
     assert.equal((await call("/alerts.json", {})).status, 405)
     assert.equal((await call("/alerts/status")).status, 405)

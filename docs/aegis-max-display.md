@@ -145,10 +145,21 @@ have no role in risk flags, exposure, orders, notifications or color mapping.
 | Warming | At least 30 scores above +1% |
 | Calm | Otherwise |
 
-Place the autonomous PAPER mode and risk notice outside the dial under the
-Caesars Palace mark. A mode label conveys no assurance of execution or
-readiness. Keep operational issues and delayed close notices visible above
-the art. Below the dial show occupied Core model slots, including pending
+Keep the Caesars Palace mark above the autonomous trading status and the
+independent risk notice. Use the former subtitle space to enlarge the entire
+corona, scaling the artwork, calendar and touch targets together while keeping
+the five-column grid below. Leave the PAPER designation in the operational
+readout and account tables.
+
+The trading status describes the monitored PAPER schedule. Show enabled only
+on a current, issue-free heartbeat that verifies the enabled timers and
+absence of a hold. Show disabled for a confirmed hold. Treat other faults,
+unavailable monitoring and stale evidence as unavailable. Do not infer this
+status from exposure, the research-only trading flag, device enrollment or
+market alerts. A close review or late close must suppress any enabled label.
+This is a read-only indicator, never a switch or assurance of execution.
+Keep operational issues and delayed close notices visible above the art.
+Below the dial show occupied Core model slots, including pending
 exits and separate lots, excluding planned entries and vacancies. Start each
 row at the left edge, including an incomplete final row. Selecting
 a tile highlights it and shows its local company name, falling back to its

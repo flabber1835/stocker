@@ -60,6 +60,45 @@ export function controls(ui, worker, notifications, fetcher, homeScreenRequired)
   const available = worker && notifications && !homeScreenRequired
   const api = (action, body) => request(fetcher, action, body)
 
+  // The Linux observation expires independently of later Windows polls.
+  // Check synchronously on resume in case the browser suspended timers.
+  let pendingMonitor, expiry, observed
+  const lifetime = 240000
+  function current(stamp, now) {
+    return Number.isSafeInteger(stamp) && stamp <= now + 30000 && now - stamp < lifetime
+  }
+  function automation(state) {
+    ui.automation.dataset.state = state
+    ui.automation.textContent = "Autonomous trading " + state
+  }
+  function updateAutomation({issues, healthAt} = {}) {
+    clearTimeout(expiry)
+    const now = Date.now()
+    observed = undefined
+    if (!current(healthAt, now) || issues.includes("monitor") || (issues.length && !issues.includes("hold"))) {
+      return automation("unavailable")
+    }
+    automation(issues.includes("hold") ? "disabled" : "enabled")
+    observed = healthAt
+    expiry = setTimeout(() => updateAutomation(), healthAt + lifetime - now)
+  }
+
+  async function readMonitor() {
+    try {
+      const settings = await api()
+      if (!Array.isArray(settings.issues) || !settings.issues.every(code => problems.has(code))) throw Error()
+      ui.health.textContent = settings.issues.map(code => problems.get(code)).join(" · ")
+      ui.health.hidden = !settings.issues.length
+      updateAutomation(settings)
+      return settings
+    } catch {
+      ui.health.textContent = "Alert monitor unavailable. Check again later."
+      ui.health.hidden = false
+      updateAutomation()
+      return null
+    }
+  }
+
   function render(message) {
     ui.status.textContent = message
     ui.on.hidden = !available || !key || mismatch || enabled || notifications.permission === "denied"
@@ -83,25 +122,24 @@ export function controls(ui, worker, notifications, fetcher, homeScreenRequired)
   }
 
   async function refresh() {
-    if (busy || checking) return
+    if (!current(observed, Date.now())) updateAutomation()
+    // A stalled push registration or permissions prompt cannot block a
+    // fresh heartbeat. Concurrent refreshes share the same GET.
+    pendingMonitor ??= readMonitor().finally(() => { pendingMonitor = null })
+    if (busy || checking) return pendingMonitor
     checking = true
     const before = generation
     let message = "Alert status unavailable."
-    let checked = false
     try {
       // A previously enrolled device can always opt out locally, even if the server is down.
-      const [lookup, snapshot] = await Promise.allSettled([inspectDevice(), api()])
+      const [lookup, snapshot] = await Promise.allSettled([inspectDevice(), pendingMonitor])
       if (before !== generation) return
       if (lookup.status === "fulfilled") {
         registration = lookup.value.previous
         device = lookup.value.local
       }
       const settings = snapshot.value
-      if (!Array.isArray(settings.issues) || !settings.issues.every(code => problems.has(code))) throw Error()
-      ui.health.textContent = settings.issues.map(code => problems.get(code)).join(" · ")
-      ui.health.hidden = !settings.issues.length
-      checked = true
-      if (lookup.status !== "fulfilled") throw Error()
+      if (!settings || lookup.status !== "fulfilled") throw Error()
       key = settings.key === null ? null : decode(settings.key)
       mismatch = false
       if (!key) message = "Push service unavailable."
@@ -131,10 +169,6 @@ export function controls(ui, worker, notifications, fetcher, homeScreenRequired)
       if (before !== generation) return
       key = null
       enabled = false
-      if (!checked) {
-        ui.health.textContent = "Alert monitor unavailable. Check again later."
-        ui.health.hidden = false
-      }
     } finally {
       checking = false
       if (before === generation) render(message)
@@ -192,7 +226,7 @@ if (typeof document !== "undefined") {
   const id = name => document.getElementById(name)
   const refresh = controls({
     on: id("alerts-on"), off: id("alerts-off"), test: id("alerts-test"),
-    status: id("alerts-status"), health: id("operations"), guide: id("alerts-guide")
+    status: id("alerts-status"), health: id("operations"), guide: id("alerts-guide"), automation: id("automation")
   }, window.PushManager && navigator.serviceWorker, window.Notification,
   window.fetch.bind(window), navigator.standalone === false)
   const check = () => { if (!document.hidden) refresh() }

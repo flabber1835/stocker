@@ -11,7 +11,8 @@ const html = readFileSync(new URL("index.html", import.meta.url), "utf8")
 
 async function fixture(options = {}) {
   const calls = [], requests = []
-  const ui = {on: {hidden:true}, off: {hidden:true}, test: {hidden:true}, guide: {}, health: {}, status: {}}
+  const ui = {on: {hidden:true}, off: {hidden:true}, test: {hidden:true}, guide: {}, health: {}, status: {},
+    automation: {dataset: {}}}
   const notifications = {
     permission: options.permission ?? (options.existing ? "granted" : "default"),
     async requestPermission() {
@@ -41,7 +42,10 @@ async function fixture(options = {}) {
     }
   }
   const worker = {
-    getRegistration: async () => options.existing ? registration : undefined,
+    getRegistration: async () => {
+      await options.lookup
+      return options.existing ? registration : undefined
+    },
     async register(path, config) { calls.push([path, config.scope, config.updateViaCache]) },
     ready: Promise.resolve(registration)
   }
@@ -49,7 +53,8 @@ async function fixture(options = {}) {
     requests.push({path, settings})
     if (options.offline) throw Error("private")
     if (path === "/alerts.json") return {ok:true, json:async () => ({
-      key: options.disabled ? null : options.invalid ?? key, issues: options.issues ?? [], updated: null
+      key: options.disabled ? null : options.invalid ?? key, issues: options.issues ?? [],
+      updated: new Date().toISOString(), healthAt: options.healthAt
     })}
     const verb = path.split("/").pop()
     calls.push(verb)
@@ -121,6 +126,70 @@ test("health remains visible without a dashboard or push API, only known message
   options.issues = []
   await refresh()
   assert.equal(ui.health.hidden,true)
+})
+
+test("the automation label follows the scheduler heartbeat, independent of device enrollment", async t => {
+  const now = Date.now()
+  t.mock.timers.enable({apis:["Date","setTimeout"], now})
+  const options = {unsupported:true, healthAt:now - 180000}
+  const {ui,refresh} = await fixture(options)
+  function expectState(value) {
+    assert.equal(ui.automation.textContent, "Autonomous trading " + value)
+    assert.equal(ui.automation.dataset.state, value)
+  }
+  expectState("enabled")
+  t.mock.timers.tick(59999)
+  await refresh()
+  expectState("enabled")
+  t.mock.timers.tick(1)
+  expectState("unavailable")
+  for (const healthAt of [null, "invalid", now - 180000, Date.now() + 30001]) {
+    options.healthAt = healthAt
+    await refresh()
+    expectState("unavailable")
+  }
+  options.healthAt = Date.now()
+  for (const issues of [["schedule"], ["hold","monitor"], ["open"], ["close"], ["paper"], ["bogus"]]) {
+    options.issues = issues
+    await refresh()
+    expectState("unavailable")
+  }
+  options.issues = ["hold","open"]
+  await refresh()
+  expectState("disabled")
+  options.issues = []
+  await refresh()
+  expectState("enabled")
+  // A suspended timer must not leave "enabled" visible while a new poll is pending.
+  t.mock.timers.setTime(Date.now() + 240000)
+  const resumed = refresh()
+  expectState("unavailable")
+  await resumed
+  options.healthAt = Date.now()
+  await refresh()
+  expectState("enabled")
+  options.offline = true
+  await refresh()
+  expectState("unavailable")
+})
+
+test("a stalled device lookup cannot delay new hold evidence", async t => {
+  t.mock.timers.enable({apis:["Date","setTimeout"], now:Date.now()})
+  const options = {permission:"denied",healthAt:Date.now()}
+  const {ui,refresh} = await fixture(options)
+  assert.equal(ui.automation.dataset.state,"enabled")
+  let release
+  options.lookup = new Promise(resolve => { release = resolve })
+  const pending = refresh()
+  await new Promise(resolve => setImmediate(resolve))
+  options.issues = ["hold"]
+  await refresh()
+  assert.equal(ui.automation.dataset.state,"disabled")
+  release()
+  await pending
+  assert.equal(ui.automation.dataset.state,"disabled")
+  t.mock.timers.tick(240000)
+  assert.equal(ui.automation.dataset.state,"unavailable")
 })
 
 test("server status recovers without prompting, a late poll cannot undo device removal", async () => {
