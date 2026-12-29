@@ -84,8 +84,6 @@ def observe(db, client, mandate, close, *, preflight=False, _review_follows=Fals
     elif close.notices:
         from . import aegis_delivery
         carry["max_delivery"] = aegis_delivery.prove(db, client, current, close, selected, key, carry=carry)
-        carry["max_rights"] = aegis_delivery.pending(
-            carry["max_delivery"], close, selected, {p.symbol: p.shares for p in current.positions}, carry.get("cash_review"))
     else:
         aegis_payments.collect(db, client, current, close, selected, key, carry)
     account = rc1_targets.Account(

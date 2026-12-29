@@ -14,9 +14,11 @@ def _signature(kind, row):
 
 
 def _match(asset, effective, kind, row, rate):
-    require(terms._positive(row.get("rate")) == rate and row.get("currency") in (None, "USD"))
-    if kind == "cash_mergers":
-        terms.merger(effective, kind, row)
+    if kind != "stock_mergers":
+        require(terms._positive(row.get("rate")) == rate and row.get("currency") in (None, "USD"))
+    if kind in ("cash_mergers", "stock_mergers"):
+        ratio = terms.merger(effective, kind, row)
+        require(kind != "stock_mergers" or ratio == rate)
         terms._party(asset, row, "acquiree")
         require(row.get("effective_date") == str(effective))
     else:
@@ -100,10 +102,18 @@ def components(asset, day, principal, additional, record, companion, previous, c
     return extra, rights, payments
 
 
+def stock_schedule(asset, effective, event, row):
+    """Keep estimated cash in lieu in NAV until the verified payable close."""
+    kind = "stock_mergers"
+    _match(asset, effective, kind, row, event.ratio)
+    return dict(sid=asset["sid"], ticker=asset["ticker"], cusip=asset["cusip"], effective=str(effective),
+                family=kind, rate=str(event.ratio), payable=row.get("payable_date"), signature=_signature(kind, row))
+
+
 def _find(right, capture):
     kind = right["family"]
     date_field, _ = rc1_actions.ACTION_FAMILIES[kind]
-    prefix = "acquiree_" if kind == "cash_mergers" else ""
+    prefix = "acquiree_" if kind in ("cash_mergers", "stock_mergers") else ""
     rows = [r for r in capture.groups.get(kind, ()) if r.get(date_field) == right["effective"]
             and (r.get(prefix + "symbol") == right["ticker"] or r.get(prefix + "cusip") == right["cusip"])]
     require(len(rows) <= 1)

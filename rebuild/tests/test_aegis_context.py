@@ -86,7 +86,7 @@ class Context(TestCase):
         with patch.object(ctx.extra, "acquire", return_value=dict(
                 exchange={}, prices={}, reference=None, listings={})):
             envelope = json.loads(ctx.acquire(Path("synthetic"), DAY, self.obs, tracked={}))
-        self.assertEqual(envelope["schema"], "aegis-context/4")
+        self.assertEqual(envelope["schema"], "aegis-context/5")
         ambiguous = PAGE + b"<p>Each holder also receives USD 2.00 per share.</p>"
         envelope["equity"]["exchange"] = dict(feed=_data(FEED), pages={KEY: _data(ambiguous)})
         before = dict(envelope, schema="aegis-context/3")
@@ -94,7 +94,11 @@ class Context(TestCase):
         restored = ctx.decode(json.dumps(before).encode(), DAY, self.obs)[2]
         self.assertEqual(restored["entitlements"], {"ABC": (CODE, Decimal("32.40"), Decimal(0))})
         self.assertTrue(restored["legacy_schedule"])
+        self.assertTrue(restored["legacy_model"])
+        prior = ctx.decode(json.dumps(dict(envelope, schema="aegis-context/4")).encode(), DAY, self.obs)[2]
         current = ctx.decode(json.dumps(envelope).encode(), DAY, self.obs)[2]
+        self.assertNotIn("legacy_model", current)
+        self.assertEqual(prior, dict(current, legacy_model=True))
         self.assertEqual(current["entitlements"], {})
         self.assertNotIn("legacy_schedule", current)
 

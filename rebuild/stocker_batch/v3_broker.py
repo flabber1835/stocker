@@ -9,7 +9,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 from .alpaca_data import MARKET_ZONE
-from .alpaca_paper import PaperAccount, PaperClient, PaperPosition, PaperReadBlocked
+from .alpaca_paper import PaperAccount, PaperClient, PaperPosition, PaperReadBlocked, check_equity
 from .paper_orders import OpeningAccount, opening_account
 from .planning import session_input
 from .postgres import canonical_json
@@ -103,6 +103,8 @@ def observe(client: PaperClient, account: UUID, session: date, *, expected: Open
         _check(not client.open_orders())
         raw = client.request("/v2/positions")
         _check(isinstance(raw, list))
+        for row in raw:
+            check_equity(row, account)
         positions = tuple(Position.model_validate(p) for p in raw)
         require_long_positions(positions)
         _, activities = activity_history(client, session)

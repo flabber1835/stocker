@@ -48,7 +48,8 @@ def _unique(source, day, previous, current):
                     require(not rc1_actions.overlaps(kind, row, {source["ticker"]}, {source["cusip"]}))
 
 
-def resolve(snapshot, obs, previous, assets, eligible, required, owned, actions, completed, *, entitlements=None):
+def resolve(snapshot, obs, previous, assets, eligible, required, owned, actions, completed, *, entitlements=None,
+            legacy_model=False):
     """A continuing leader uses its own actual signal close, including across a spin-off."""
     day = obs.receipt.session
     prices = obs.prices.equities
@@ -110,9 +111,12 @@ def resolve(snapshot, obs, previous, assets, eligible, required, owned, actions,
             if rows:
                 target = (None, None) if kind == "cash_mergers" else recipient(row.get("acquirer_symbol"), item)
                 event = terms.deal(source, day, kind, row, *target, corroborated=external is not None,
-                                   precise=strict)
+                                   precise=strict and not (legacy_model and kind == "stock_mergers"))
             event = _terminal(snapshot, key, source, quote, external, event)
             extra = ()
+            if strict and not legacy_model and kind == "stock_mergers" and sid in owned:
+                # Only books with a fractional cash claim will retain this lock.
+                rights["deal:" + sid] = aegis_receivables.stock_schedule(source, day, event, row)
             if strict and isinstance(event, v3_actions.CashDeal):
                 # A scheduled principal alone cannot exclude additional cash
                 # owed on retirement. Only a verified total may settle owned lots.

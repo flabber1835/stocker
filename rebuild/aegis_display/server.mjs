@@ -215,6 +215,7 @@ export function displayServer(config, push = null) {
       if (req.url === "/view.json") {
         const view = await snapshot(config.path)
         if (!view) return reply(503)
+        if (cycle) await cycle.applyStatus(view)
         label(view)
         if (view.paper) label({ slots: [...view.paper.positions, ...view.paper.plan.orders] })
         return reply(200, JSON.stringify(view), "application/json")

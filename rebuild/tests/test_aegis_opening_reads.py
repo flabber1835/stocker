@@ -184,7 +184,7 @@ def test_changed_history_stops_approval_or_execution(journal, monkeypatch, read_
     with pytest.raises(PaperReadBlocked, match="RC1_FILL_DISCREPANCY"):
         _opening(journal, broker, mandate, close)
     approval = paper_coordination.find_session_approval(journal, mandate.paper, broker.session)
-    assert bool(approval) == (read_number == 3) and len(broker.accepted) == 4
+    assert approval is None and len(broker.accepted) == 4
     assert not journal.execute(f"SELECT 1 FROM {execution.PREFLIGHT} WHERE target_session=%s",
                                (broker.session,)).fetchone()
 
@@ -220,12 +220,12 @@ def test_quiet_day_cannot_attest_changed_cash(journal, monkeypatch, final):
 
     monkeypatch.setattr(rc1_supervised, "_progress", change)
     if final:
-        result = _opening(journal, broker, mandate, close)
-        assert result["status"] == "unknown" and result["reason"] == "RC1_OPENING_VERIFICATION_REQUIRED"
+        with pytest.raises(PaperReadBlocked, match="AEGIS_QUIET_INCOMPLETE"):
+            _opening(journal, broker, mandate, close)
     else:
         with pytest.raises(PaperReadBlocked, match="RC1_FILL_DISCREPANCY"):
             _opening(journal, broker, mandate, close)
     assert journal.execute(f"""
         SELECT rc1_verified_at FROM {paper_coordination.APPROVALS} WHERE target_session=%s
-    """, (broker.session,)).fetchone() == (None,)
+    """, (broker.session,)).fetchone() is None
     assert len(broker.accepted) == 4

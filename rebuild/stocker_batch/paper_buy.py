@@ -14,47 +14,24 @@ from .alpaca_paper import FiniteDecimal, PaperClient, PaperReadBlocked, parse_no
 from .execution import INTENTS, ORDER_PENDING, PAPER_ACCOUNT, PREFLIGHT, finish, outstanding_order_id, save_intent
 from .paper_coordination import SubmissionClaims
 from .paper_orders import (
-    TERMINAL_WITHOUT_FULL_FILL, GuardedClient, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
+    GuardedClient, MarketOrder, TradingAccount, check_market_and_asset, existing_order,
     check_position_identity, confirm_acknowledged, order_account, fill_matches_session, intent_block, lookup_order,
     past_deadline, prepare_submission, require_trading_enabled, run_paper_order, submit_order,
 )
 from .planning import decimal_text
 from .postgres import TABLE as PLANS
 from .postgres import save_result
+from .purchase_cost import FILL_TOLERANCE, buy_cost_matches, filled_buy_matches, full_buy_cost_matches, realized_buy_cost
 
 NOTIONAL = Decimal("100")
-FILL_TOLERANCE = Decimal("0.01")
 
 
 class BuyOrder(MarketOrder):
     notional: FiniteDecimal
 
-
-def realized_buy_cost(shares: Decimal, price: Decimal) -> Fraction:
-    return round(Fraction(shares) * Fraction(price), 2)
-
-
-def full_buy_cost_matches(notional: Decimal, realized: Fraction) -> bool:
-    return abs(realized - Fraction(notional)) <= Fraction(FILL_TOLERANCE)
-
-
-def filled_buy_matches(notional: Decimal, shares: Decimal, price: Decimal) -> bool:
-    if any(not value.is_finite() or value <= 0 for value in (shares, price)):
-        return False
-    return full_buy_cost_matches(notional, realized_buy_cost(shares, price))
-
-
-def buy_cost_matches(notional, realized, broker, *, funded, approved=True, fractional=False):
-    """Apply the same cent limits to acknowledgements and replayed fills."""
-    if funded and fractional and approved and broker == "filled":
-        return realized > 0 and Fraction(notional) - Fraction(realized) in (0, Fraction(1, 100))
-    if funded and (realized > notional or broker == "filled" and realized != notional):
-        return False
-    if approved and broker in TERMINAL_WITHOUT_FULL_FILL and realized >= notional:
-        return False
-    if broker == "filled":
-        return full_buy_cost_matches(notional, realized)
-    return realized <= notional + FILL_TOLERANCE
+    def partial_below_principal(self):
+        return (self.filled_avg_price is not None
+                and Fraction(self.filled_qty) * Fraction(self.filled_avg_price) < Fraction(self.notional))
 
 
 def check_new_order(client: PaperClient, account: TradingAccount, session: date, symbol: str, notional: Decimal,
@@ -105,7 +82,8 @@ def reconcile(connection, pending: dict, raw_order, *, fractional_client=None, f
     notional = Decimal(pending["notional"])
     price = order.filled_avg_price
     approved = "plan_approval_id" in pending
-    if not order.matches(pending, "buy") or order.notional != notional:
+    if (not order.matches(pending, "buy", max_wire=raw_order if formation else None) or order.notional != notional
+            or formation and order.status == "partially_filled" and not order.partial_below_principal()):
         return {**pending, "reason": "PAPER_ORDER_EVIDENCE_MISMATCH"}
     if formation:
         from . import aegis_evidence

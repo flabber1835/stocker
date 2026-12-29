@@ -37,6 +37,7 @@ class Close:
     notices: tuple[aegis_delivery.Notice, ...] = ()
     dividends: tuple[aegis_payments.Dividend, ...] = ()
     supplements: tuple[dict, ...] = ()
+    quarantined: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -64,6 +65,8 @@ def _seal(mandate, close):
                     instruments={k: [a.model_dump(mode="json"), d.model_dump(mode="json"), str(s)]
                                  for k, (a, d, s) in close.instruments.items()},
                     account=str(mandate.paper), bill=str(mandate.bill), cash=decimal_text(mandate.cash))
+    if close.quarantined:
+        material["quarantined"] = list(close.quarantined)
     if mandate.recurring:
         material.update(aegis_series=continuation.series(mandate),
                         notices=[n.model_dump(mode="json") for n in close.notices])
@@ -99,10 +102,12 @@ def _authority(db, client, mandate, authorize, close, collector):
     return seal, guard
 
 
-def _issuers(terms, market):
+def _issuers(terms, market, quarantined=()):
     """Verify current issuer admission against any earlier CIK in the shadow book."""
     from . import aegis_succession
 
+    # Existing balances bypass new-name admission. Also fence every top-up.
+    _require(all(leg["symbol"] not in quarantined for leg in terms["legs"] if "notional" in leg))
     resolved = rc1_admission.validate(terms)
     purchases = rc1_admission._new(terms["account"], terms["legs"])
     expected = set(purchases) | (rc1_admission._equities(terms["account"]) if purchases else set())
@@ -179,7 +184,7 @@ def _proposal(mandate, close, verified, seal, parent):
     _require(not terms.get("issuer_admission", {}).get("withheld"))
     if mandate.recurring:
         _rounding(terms, account.cash, verified.buying_power)
-    _issuers(terms, market)
+    _issuers(terms, market, close.quarantined)
     selected = rc1_preview._compile(terms, bind_account=False)
     _require("deficits" not in terms and rc1_posted.active(selected) == bool(selected.plan.buys)
              and (not first or not selected.plan.exits and selected.plan.buys))
@@ -220,43 +225,20 @@ class Projection:
 
 def preflight(db, client, mandate, authorize, close, collector):
     """Read-only inspection between the close and open. Never activate a projection."""
-    seal, guard = _authority(db, client, mandate, authorize, close, collector)
-    day, prior = close.reading.next_open, close.reading.session
-    _require(not disputes.paper_held(db, db, day))
-    with rc1_budget.limited(client), rc1_paper_check.planning_guard(collector, day):
-        testudo_rehearsal._clock(client, prior, day)
+    from . import aegis_inspection, aegis_paper
+
+    def summary(paper, verified, saved, close, seal):
+        day = close.reading.next_open
+        proposal, plan = saved["proposal"], saved["plan"]
+        result = dict(status="ready", opening=str(day), exposure=proposal["exposure"])
         if day != mandate.first:
-            verified, parent = continuation.observe(db, client, mandate, close, preflight=True)
-            saved = _proposal(mandate, close, verified, seal, parent)
-            testudo_rehearsal._clock(client, prior, day)
-            guard()
-            plan = saved["plan"]
-            return dict(status="ready", opening=str(day), exposure=saved["proposal"]["exposure"],
-                        sales=len(plan["exits"]), proposed=len(plan["buys"]))
-        _require(not rc1_approval._journal(db, mandate.paper))
-        actual = testudo_rehearsal._account(client, mandate.paper)
-        rc1_fractional_power._check_power(actual)
-        account = rc1_targets.Account(
-            account=mandate.paper, session=str(day), price_session=str(prior), balances={},
-            cash=str(actual.cash), prior_equity=str(actual.last_equity),
-            assets={m.symbol: m.asset_id for m in close.marks.values()},
-            quotes={m.symbol: str(m.raw_close) for m in close.marks.values()})
-        account = testudo_account._inventory(client, account, mandate.paper, mandate.bill)
-        rc1_paper_check.verify_assets(client, account)
-        verified = testudo_account.Verified(account, actual.multiplier, actual.buying_power, None)
-        saved = _formation(mandate, close, verified, seal)
-        if paper_morning.utcnow().astimezone(paper_orders.MARKET_ZONE).date() == day:
-            observed = v3_broker.observe(client, mandate.paper, day)
-            _require(not observed.activity and not observed.positions and observed.cash == actual.cash)
-        _require(actual == testudo_rehearsal._account(client, mandate.paper))
-        testudo_rehearsal._clock(client, prior, day)
-        guard()
-    proposal = saved["proposal"]
-    buys = {leg["symbol"]: Decimal(leg["notional"]) for leg in proposal["legs"]}
-    decisions = rc1_posted._decisions(proposal, buys, actual.cash, actual.buying_power)
-    purchases = sum(row["notional"] != "0" for row in decisions)
-    return dict(status="ready", opening=str(day), exposure=saved["proposal"]["exposure"],
-                purchases=purchases, **({"proposed": len(buys)} if purchases != len(buys) else {}))
+            return dict(result, sales=len(plan["exits"]), proposed=len(plan["buys"]))
+        buys = {leg["symbol"]: Decimal(leg["notional"]) for leg in proposal["legs"]}
+        decisions = rc1_posted._decisions(proposal, buys, verified.account.cash, verified.buying_power)
+        purchases = sum(row["notional"] != "0" for row in decisions)
+        return dict(result, purchases=purchases, **({"proposed": len(buys)} if purchases != len(buys) else {}))
+
+    return aegis_inspection.inspect(aegis_paper, db, client, mandate, authorize, close, collector, summary)
 
 
 def _payments(result, account):
@@ -289,7 +271,7 @@ def _existing(db, client, mandate, close, seal, approval, *, lookup=False, held=
     if row == (True,):
         _require(rc1_approval._journal(db, mandate.paper) and not disputes.paper_held(db, db, day))
         # Re-entry is verification only. Preserve the attestation even on a fresh discrepancy.
-        count, _ = rc1_supervised._progress(db, client, account, selected, key, final=True)
+        count = rc1_supervised.final_proof(db, client, account, selected, key)
         result = dict(status="verified", opening=str(day), **({"filled": count} if lookup else {}))
         return _payments(result, account)
     _require(lookup and row == (None,))
@@ -364,7 +346,9 @@ def opening(db, client, mandate, authorize, close, collector):
         token = testudo_engine._active.set(route)
         try:
             digest = preview["request_id"]
-            result = rc1_auto_open.execute(db, client, route, prior, verified.account, digest, guard)
+            quiet = day != mandate.first and not preview["proposal"]["legs"]
+            result = rc1_auto_open.execute(db, client, route, prior, verified.account, digest, guard,
+                                           **({"quiet": True} if quiet else {}))
             if result["status"] != "verified":
                 result.update(aegis_observation.counts(db, mandate, day))
             return _payments(result, verified.account)

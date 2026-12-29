@@ -128,13 +128,19 @@ test("defer ready announcements while a newer worker hold applies and restore ac
   assert.deepEqual(blocked.events, ["risk","problem"])
   assert.equal(blocked.state.planUntil, null)
   s.health.issues = []
-  const release = reduce(blocked.state, s)
-  assert.deepEqual(release.events, ["plan","resolved"])
+  const stale = reduce(blocked.state, s)
+  assert.deepEqual(stale.events, ["resolved"])
+  assert.equal(stale.state.planUntil, null)
+  s.now += 1000
+  s.view.paper.observed = new Date(s.now).toISOString()
+  const release = reduce(stale.state, s)
+  assert.deepEqual(release.events, ["plan"])
   assert.equal(release.state.planUntil, s.view.nextOpen)
   s.health.issues = ["hold"]
+  s.health.observed = new Date(s.now).toISOString().replace(".000Z", "Z")
   const stopped = reduce(release.state, s)
   s.health.issues = []
-  assert.deepEqual(reduce(stopped.state, s).events, ["plan","resolved"])
+  assert.deepEqual(reduce(stopped.state, s).events, ["resolved"])
   s.view.paper.plan.status = "past"
   assert.equal(reduce(release.state, s).state.planUntil, null)
   s.health.observed = { toString: null }

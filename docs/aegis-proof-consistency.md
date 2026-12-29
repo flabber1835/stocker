@@ -1,0 +1,11 @@
+# Aegis Max evidence consistency
+
+This change is confined to the Testudo Aegis Max release and its private dashboard. Existing books, historical receipts, v7 inputs, policy parameters, account authorities, Rebuild and LIVE stay unchanged. Check the original epoch for decision parity before publication.
+
+Apply one set of matching rules at every boundary. Persist a validated partial acknowledgement before polling and retain contradictory evidence through recovery. Require every supplied account, order and instrument identifier to agree. Unknown outcomes remain lookup only. A proven no-order decision can commit approval, receipt and verification in one transaction. Keep the original time, preflight and independent evidence requirements. Require the same complete cash proof on re-entry as on first verification.
+
+Resolve a verified close and its ordinary entitlements once per observation. Keep proven provider and local identities, amount, posting time and links across delivery and withholding. Bind any explicit fee and split details. Ambiguous claims stay pending review. Carry exact split terms until quantity conversion. Preserve documented estimates separately from spendable proceeds until the payable close. Check current issuer conflicts before ranking and admit only proven succession. Use strict decimal boundaries for the five-gap warning and drawdown gate. Preserve the original frozen checkpoints.
+
+Validate a single restored predecessor before sealing an adjacent capture. Keep provisional data separate across genuine gaps. Keep the independent final byte check and both retained records. Share pure proposal validation only within one check, never across independent broker reads. Keep dispatch, host verification and dated legacy receipt verification separate from preview calculations.
+
+Publish only broker executions. Reuse a common read-only preflight. Withdraw conflicting plans, and require a fresh observation after a hold. Pause plan delivery on stale or failed checks and remember undelivered notices by device. Preserve the opening cutoff and the exchange-session reservation. Permit an additional refresh on verified closed dates. Preserve overdue signals at any count.

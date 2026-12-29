@@ -179,7 +179,8 @@ def test_process_retries_are_exact_and_missing_predecessor_preserves_current_dat
     monkeypatch.setattr(daily.aegis_context, "decode", decode)
     calls = []
 
-    def acquire(state, day, observation):
+    def acquire(directory, day, observation, state):
+        assert state["session"] in (str(am.START), str(DAY))
         calls.append(day)
         return b"market"
 
@@ -192,12 +193,67 @@ def test_process_retries_are_exact_and_missing_predecessor_preserves_current_dat
     assert loads == [DAY, DAY, DAY]
     assert calls == [DAY] and len(list((tmp_path / "history").iterdir())) == 1
     later = CAL.next_session(tip.reading.next_open).date()
+    (tmp_path / "reviews").mkdir(exist_ok=True)
     receipts[later] = RECEIPT
     observations[later] = NS(receipt=NS(session=later, version="rc1-daily-1"), receipt_sha256=RECEIPT)
     with pytest.raises(ValueError):
         run(later)
-    assert calls == [DAY, later] and (tmp_path / "context" / f"{later}.json").read_bytes() == b"market"
+    assert calls == [DAY, later] and (tmp_path / "reviews" / f"capture-{later}.json").read_bytes() == b"market"
+    assert not (tmp_path / "context" / f"{later}.json").exists()
     assert not (tmp_path / "history" / f"{later}.json").exists()
+
+
+@pytest.mark.parametrize("case", ["repair", "pending", "absent", "conflict", "active", "retained_history"])
+def test_existing_history_repairs_only_missing_proven_context(monkeypatch, tmp_path, launch, case):
+    seed, obs = launch
+    monkeypatch.setattr(daily, "WORK", tmp_path)
+    monkeypatch.setattr(daily, "RECOVERY", tmp_path / "retained")
+    monkeypatch.setattr(daily, "FIRST", am.START)
+    monkeypatch.setattr(daily, "_guard", lambda: None)
+    monkeypatch.setattr(daily.testudo_ingest, "sessions", lambda db: {DAY: RECEIPT})
+    monkeypatch.setattr(daily.testudo_ingest, "lookup", lambda db, day: obs)
+    monkeypatch.setattr(daily.aegis_max, "checked", lambda snapshot: controller())
+    monkeypatch.setattr(daily.aegis_context, "decode", decode)
+    db = NS(read_only=True, autocommit=True, execute=lambda q: NS(fetchone=lambda: ("on",))
+            if q.startswith("SHOW") else [(DAY, OBS)])
+
+    def process(check=False):
+        return daily.process(db, tmp_path, due=DAY, seed=seed, prior_actions=actions(am.START),
+                             anchor=ANCHOR, snapshot=None, acquire=pytest.fail, check_only=check)
+
+    tip = first(tmp_path, launch)
+    daily._archive(tmp_path, tip)
+    active = tmp_path / "context" / f"{DAY}.json"
+    retained = daily.RECOVERY / "context" / active.name
+    approved = log.read(active)
+    if case == "active":
+        active.write_bytes(b"changed")
+    else:
+        active.unlink()
+    if case == "pending":
+        (tmp_path / "latest.gz").unlink()
+        (daily.RECOVERY / "history" / active.name).unlink()
+    elif case == "absent":
+        retained.unlink()
+    elif case == "conflict":
+        retained.write_bytes(b"changed")
+        monkeypatch.setattr(daily.aegis_context, "decode", lambda *args: None)  # force digest check
+    elif case == "retained_history":
+        (daily.RECOVERY / "history" / active.name).write_bytes(b"changed")
+    with pytest.raises((FileNotFoundError, ValueError)):
+        process(check=True)
+    assert active.exists() == (case == "active")
+    if case in ("repair", "pending"):
+        assert process().lineage == process().lineage == process(check=True).lineage == tip.lineage
+        assert log.read(active) == approved == log.read(retained)
+        assert log.read(tmp_path / "latest.gz") == log.read(tmp_path / "pending.gz")
+        assert daily._inventory() == 1
+    else:
+        with pytest.raises(ValueError):
+            process()
+        assert active.exists() == (case == "active")
+        if active.exists():
+            assert log.read(active) == b"changed"
 
 
 def test_incomplete_capture_is_retained_but_can_retry(monkeypatch, tmp_path):

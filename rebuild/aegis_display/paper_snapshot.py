@@ -1,6 +1,6 @@
 """Private, scheduled PAPER observer. The web server never runs this module."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -32,6 +32,12 @@ def reserved(stamp):
     # Avoid even a delayed run competing for the daily lock during a preflight or close.
     clock = stamp.astimezone(paper_view.NY).strftime("%H:%M")
     hour, minute = map(int, clock.split(":"))
+    if "09:35" <= clock < "09:42":
+        # The extra observer slot never competes with an exchange-session opening.
+        from exchange_calendars import get_calendar
+        day = stamp.astimezone(paper_view.NY).date()
+        return bool(get_calendar("XNYS", start=str(day - timedelta(days=14)),
+                                 end=str(day + timedelta(days=14))).is_session(day))
     return ("09:15" <= clock < "09:57" or "10:00" <= clock < "10:15"
             or hour in (8, 17, 19, 21, 23) and 42 <= minute < 55
             or hour in (17, 19, 21, 23) and 17 <= minute < 37)

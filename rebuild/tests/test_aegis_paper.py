@@ -16,6 +16,19 @@ from test_rc1_approval import journal
 from test_testudo_engine import setup
 
 
+def test_issuer_quarantine_also_blocks_topups_but_preserves_exits(monkeypatch):
+    terms = dict(account=dict(balances={"ABC": "5"}), legs=[dict(symbol="ABC", notional="100")])
+    market = SimpleNamespace(securities={"sid": SimpleNamespace(ticker="ABC", issuer_id="SEC_CIK:18")})
+    monkeypatch.setattr(engine.rc1_admission, "validate", lambda proposal: {})
+    engine._issuers(terms, market)
+    with pytest.raises(PaperReadBlocked):
+        engine._issuers(terms, market, ("ABC",))
+    terms["legs"] = [dict(symbol="ABC", shares="5")]
+    engine._issuers(terms, market, ("ABC",))
+    _, mandate, close = case(monkeypatch)
+    assert engine._seal(mandate, close) != engine._seal(mandate, replace(close, quarantined=("AAA",)))
+
+
 def test_issuer_comparison_keeps_the_native_admission_mandatory(monkeypatch):
     terms = dict(account=dict(balances={}), legs=[dict(symbol="ABC", notional="100")])
     row = SimpleNamespace(ticker="ABC", issuer_id="SEC_CIK:12345")

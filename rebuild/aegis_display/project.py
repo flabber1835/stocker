@@ -3,6 +3,7 @@
 import csv
 from datetime import date, datetime, timezone
 from decimal import Decimal, localcontext
+from fractions import Fraction
 import gzip
 import hashlib
 import io
@@ -26,7 +27,7 @@ FROZEN = "dd88abd3daf62e0025ad9c7d33f8086e0c27269abcfd7e8dfa947dcecd414069"
 SEED = "1c5817910d41e8b297c8769bc11479df14d8ab7b5d9c531c3699fd9c6ab20656"
 ACTIONS = "26d45c5469079796d014e07c1a1830ec22a6988f740f0122be71c7612dfa9a3b"
 VERSION = "aegis-max-daily/1"
-CACHE = "aegis-max-display/2"
+CACHE = "aegis-max-display/3"
 MAIN = "2016-07-11"
 BOUNDARY = "2026-12-24"
 FIRST = "2026-12-28"
@@ -77,13 +78,17 @@ def paths(archive):
         yield next(iter(json.loads(b"{" + tail).items()))
 
 
+def gap_ratio(opening, prior):
+    return str(Fraction(str(opening)) / Fraction(str(prior)) - 1)
+
+
 def score(gaps):
-    value = sum(gaps)
+    value = sum(Fraction(str(g)) for g in gaps)
     scaled = round(value * 100000)
     # The warning and amber boundaries are strict, even within rounding error.
-    if value < -.02:
+    if value < Fraction(-1, 50):
         return min(-2001, scaled)
-    if value < -.015:
+    if value < Fraction(-3, 200):
         return min(-1501, max(-2000, scaled))
     return max(-1500, scaled)
 
@@ -117,7 +122,7 @@ def boundary(archive, sessions):
         gaps = []
         for k in range(max(0, len(values) - 20), len(values)):
             row = values[k]
-            gap = row["op"] / (values[k - 1]["nav"] if k else 50000) - 1
+            gap = gap_ratio(row["op"], values[k - 1]["nav"] if k else 50000)
             gaps = [*gaps[-4:], gap]
             if k >= 60 and row["date"] in frames:
                 frames[row["date"]].append((index, score(gaps)))
@@ -147,7 +152,7 @@ def advance(helpers, previous, row):
     for key, h in helpers.items():
         mark = marks[key]
         require(all(math.isfinite(mark[k]) and mark[k] > 0 for k in ("op", "nav")))
-        gaps = [*h["gaps"][-4:], mark["op"] / h["nav"] - 1]
+        gaps = [*h["gaps"][-4:], gap_ratio(mark["op"], h["nav"])]
         if h["count"] >= 60:
             votes[key] = (h["index"], score(gaps))
         h.update(gaps=gaps, nav=mark["nav"], count=h["count"] + 1)
@@ -161,49 +166,15 @@ def symbol(value):
     return value
 
 
-def changes(day, previous, current, symbols, omit=()):
-    result = []
-    for sid in sorted(set(previous) | set(current)):
-        delta = Decimal(current.get(sid, "0")) - Decimal(previous.get(sid, "0"))
-        if not delta or sid in omit or sid not in symbols:
-            continue
-        require(delta.is_finite())
-        result.append(dict(day=day, symbol=symbol(symbols[sid]), side="BUY" if delta > 0 else "SELL",
-                           shares=format(abs(delta).normalize(), "f")))
-    return result
-
-
-def update_activity(day, previous, current, symbols, omit, recent, gap):
-    rows = changes(day, previous, current, symbols, omit)
-    changed = sum(Decimal(previous.get(sid, "0")) != Decimal(current.get(sid, "0"))
-                  for sid in previous.keys() | current.keys())
-    if len(rows) < changed:
-        gap = day
-    recent = (rows + recent)[:60]
-    if gap and len(recent) == 60 and recent[-1]["day"] > gap:
-        gap = None
-    return recent, gap
-
-
-def activity(archive, sessions):
+def boundary_positions(archive):
+    """Only the final model quantities are needed for the checkpoint comparison."""
     import numpy as np
 
-    # Use only the final 30 closes, skipping any non-cash corporate-action day.
-    symbols = {r["sid"]: r["ticker"] for r in rows(archive, "inputs/symbols.csv")}
-    skip = {r["session"] for r in rows(archive, "books/events.csv.gz")
-            if r["start"] == MAIN and r["kind"] != "deferred_dividend"}
-    held, qty = [np.load(io.BytesIO(archive.read(f"books/{name}.npz")))[MAIN][-31:]
-                 for name in ("held", "qty")]
-    recent = []
-    gap = None
-    previous = None
-    for d, ids, shares in zip(sessions[-31:], held, qty, strict=True):
-        current = {str(s): str(float(q)) for s, q in zip(ids, shares) if s}
-        if previous is not None:
-            omit = previous.keys() | current.keys() if d in skip else ()
-            recent, gap = update_activity(d, previous, current, symbols, omit, recent, gap)
-        previous = current
-    return recent, previous, gap
+    def last(name):
+        with np.load(io.BytesIO(archive.read(f"books/{name}.npz"))) as data:
+            return data[MAIN][-1]
+
+    return {str(s): str(float(q)) for s, q in zip(last("held"), last("qty"), strict=True) if s}
 
 
 def frozen(root):
@@ -214,10 +185,10 @@ def frozen(root):
             sessions = archive.read("books/sessions.txt").decode().splitlines()
             require(sessions[-1] == BOUNDARY)
             days, helpers, gates, signal = boundary(archive, sessions)
-            recent, positions, gap = activity(archive, sessions)
+            positions = boundary_positions(archive)
             reading, = [r for r in rows(archive, "results/daily.csv.gz") if r["date"] == BOUNDARY
                         and r["case"] == "reviewed" and r["book"] == "main" and r["model"] == "Aegis Plus K60"]
-    return dict(days=days, helpers=helpers, activity=recent, positions=positions, activityGap=gap,
+    return dict(days=days, helpers=helpers, positions=positions,
                 gates=gates, risk=signal,
                 target=float(reading["target"]), exposure=float(reading["exposure"]))
 
@@ -298,13 +269,8 @@ def projection(root, baseline, prior):
     history = sorted((work / "history").glob("*.json"))
     require(len(history) == status["days"] and status["profile"] == VERSION and status["voters"] == 60
             and status["trading_enabled"] is False)
-    # Read and verify every link. Only keep post-cache changes until mapping to tickers.
+    # Revalidate the full chain even when a matching cursor is available.
     tip = None
-    pending = []
-    previous = prior["positions"] if prior else baseline["positions"]
-    shared = set()
-    recent = prior["activity"] if prior else baseline["activity"]
-    gap = (prior or baseline)["activityGap"]
     since = prior["session"] if prior else BOUNDARY
     if since == session and prior:
         require(prior["lineage"] == lineage)
@@ -327,12 +293,9 @@ def projection(root, baseline, prior):
         target, exposure = decision["target"], decision["exposure"]
         require(0 <= target <= 1)
         lineage = digest(raw)
+        saved, _ = positions(tip["positions"][MAIN])
         if session == since:
-            require(prior["lineage"] == lineage)
-            saved, shared = positions(tip["positions"][MAIN])
-            require(saved == previous)
-        if session > since:
-            pending.append((session, *positions(tip["positions"][MAIN])))
+            require(prior["lineage"] == lineage and saved == prior["positions"])
     require(status["session"] == session and status["next_open"] == opening and status["lineage"] == lineage
             and status["target"] == target and (since == BOUNDARY or since in [p.stem for p in history]))
     state = checkpoint(root, pins["revision"], tip, lineage)
@@ -346,19 +309,6 @@ def projection(root, baseline, prior):
     else:
         require({k: float(q) for k, q in positions(triples)[0].items()} ==
                 {k: float(q) for k, q in baseline["positions"].items()})
-    # Only confirmed continuous security IDs with unchanged split scale can
-    # produce a resize. Omit ambiguous exits and resizes during a cold catch-up.
-    previous_assets = prior["assets"] if prior else {}
-    symbols = {sid: x["ticker"] for sid, x in assets.items()}
-    for day, current, repeated in pending:
-        omit = {sid for sid in previous if sid not in previous_assets or sid not in assets
-                or previous_assets[sid] != [assets[sid]["ticker"], assets[sid]["scale"]]}
-        omit.update(shared | repeated)
-        if previous.keys() - assets.keys():
-            # A vanished source may deliver stock. Never infer a purchase from that increase.
-            omit.update(sid for sid, qty in current.items() if Decimal(qty) > Decimal(previous.get(sid, "0")))
-        recent, gap = update_activity(day, previous, current, symbols, omit, recent, gap)
-        previous, shared = current, repeated
     require(json.loads((work / "status.json").read_bytes()) == status)
     observed = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     band = state["books"][MAIN].get("band")
@@ -367,16 +317,16 @@ def projection(root, baseline, prior):
         rebalance = "resizeConflict" if target != exposure else "band"
     warnings = state.get("input_warnings", {})
     names = {"AEGIS_ACTION_REVIEW": "actions", "AEGIS_ISSUER_UNRESOLVED": "issuers",
-             "AEGIS_CUSIP_MISSING": "cusips"}
+             "AEGIS_ISSUER_CONFLICT": "issuers", "AEGIS_CUSIP_MISSING": "cusips"}
     reviews = dict(actions=0, issuers=0, cusips=0, other=0)
     for kind, values in warnings.items():
         require(type(values) is list)
         reviews[names.get(kind, "other")] += len(values)
     review = os.path.lexists(work / "ATTENTION") or rebalance == "resizeConflict"
     display = dict(session=session, nextOpen=opening, target=target, attention=review,
-                   risk=signal, activityGap=gap, rebalance=rebalance, reviews=reviews,
-                   observed=observed, days=days, slots=slots(book, assets, target, exposure, band), activity=recent)
-    cursor = dict(session=session, lineage=lineage, positions=positions(triples)[0], activity=recent, activityGap=gap,
+                   risk=signal, rebalance=rebalance, reviews=reviews,
+                   observed=observed, days=days, slots=slots(book, assets, target, exposure, band))
+    cursor = dict(session=session, lineage=lineage, positions=positions(triples)[0],
                   assets={sid: [assets[sid]["ticker"], assets[sid]["scale"]] for _, sid, _ in triples})
     return display, cursor
 
@@ -424,7 +374,6 @@ def _refresh(root, cache, output, fence):
                           baseline=baseline, cursor=cursor))
         publish(cache, digest(raw).encode() + raw, fence)
     # Model changes belong to replay only. They are never evidence that the account traded.
-    del display["activity"], display["activityGap"]
     display["paper"] = paper_view.merge(root.parent, display, cursor["lineage"], datetime.now(timezone.utc))
     publish(output, encode(display), fence)
 

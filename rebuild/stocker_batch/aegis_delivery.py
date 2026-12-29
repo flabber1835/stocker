@@ -42,6 +42,23 @@ class Notice(Contract):
     action: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     payable: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     distribution: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+    old_rate: Positive | None = Field(default=None, exclude_if=lambda value: value is None)
+    new_rate: Positive | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def exact_split(self):
+        if self.old_rate is not None or self.new_rate is not None:
+            if (self.kind != "split" or not self.old_rate or not self.new_rate
+                    or self.new_rate == self.old_rate or not self.action or not self.action.int
+                    or self.rate != _display_rate(self.new_rate, self.old_rate)):
+                raise ValueError("Invalid split terms")
+        return self
+
+
+def _display_rate(new, old):
+    with localcontext() as ctx:
+        ctx.prec = 64
+        return round(new / old, 9)
 
 
 class Delivery(Contract):
@@ -51,11 +68,15 @@ class Delivery(Contract):
     reference: str | None = Field(default=None, pattern="^[0-9a-f]{64}$", exclude_if=lambda v: v is None)
     proof: Proof | None = Field(default=None, exclude_if=lambda value: value is None)
     second: str | None = Field(default=None, pattern="^[0-9a-f]{64}$", exclude_if=lambda value: value is None)
+    dividend_id: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
     outstanding: tuple[Literal["merger", "dividend"], ...] = Field(default=(), exclude_if=lambda v: not v)
     unowned: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def evidence(self):
+        if self.dividend_id and (not self.second or self.notice.kind != "cash" or not self.notice.distribution
+                                 or not self.dividend_id.strip() or "dividend" in self.outstanding):
+            raise ValueError("Unidentified delivery dividend")
         if self.unowned:
             if (self.notice.kind not in ("split", "cash") or self.before_shares or self.reference
                     or self.proof or self.second or self.outstanding):
@@ -121,13 +142,13 @@ def notices(capture, opening, marks, assets, watches=None):
                             and row.get("ex_date") == when and row.get("old_cusip", row.get("cusip")) == code
                             and row.get("new_cusip", code) == code and not rc1_actions.extra_split_party(row)
                             and not rc1_history.split_identity_conflict(row)):
-                        _require(row.keys() <= {"id", "symbol", "ex_date", "old_cusip", "cusip", "new_cusip",
-                                                "payable_date", "process_date", "record_date", "old_rate", "new_rate",
-                                                "due_bill_redemption_date"})
-                        aegis_actions.split(opening, family, row)
-                        ratio = rc1_history.split_ratio(row)
-                        if ratio and ratio != 1 and (ratio < 1) == (family == "reverse_splits"):
-                            kind, rate = "split", ratio
+                        try:
+                            aegis_actions.split_terms(opening, family, row)
+                            old, new = Decimal(row["old_rate"]), Decimal(row["new_rate"])
+                            kind, rate = "split", _display_rate(new, old)
+                            details = dict(action=UUID(row["id"]), old_rate=decimal_text(old), new_rate=decimal_text(new))
+                        except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+                            raise PaperReadBlocked("AEGIS_DELIVERY_UNPROVEN") from None
                 result.append(Notice(session=when, symbol=symbol, asset=mark.asset_id, kind=kind,
                                      rate=decimal_text(rate), fingerprint=rc1_actions.fingerprint(family, row),
                                      **details))
@@ -240,8 +261,16 @@ def _posted(term, shares, proof, activity, account, prior):
         _require(set(items) == {"SPLIT"} and proof is None)
         row, ref = items["SPLIT"]
         qty = _number(row["qty"])
-        _require(_number(row["net_amount"]) == 0 and qty != 0 and shares + qty == shares * term.rate
-                 and row["activity_sub_type"] == ("FSPLIT" if term.rate > 1 else "RSPLIT"))
+        # Retained notices may predate exact terms. New notices carry the original two rates.
+        old, new = term.old_rate or Decimal(1), term.new_rate or term.rate
+        with localcontext() as ctx:
+            ctx.prec = 64
+            _require(_number(row["net_amount"]) == 0 and qty != 0 and (shares + qty) * old == shares * new
+                     and row["activity_sub_type"] == ("FSPLIT" if new > old else "RSPLIT")
+                     and (row.get("corporate_action_id") is None
+                          or term.action and row["corporate_action_id"] == str(term.action))
+                     and all(row.get(k) is None or _number(row[k]) == v
+                             for k, v in (("old_rate", term.old_rate), ("new_rate", term.new_rate))))
         return ref, None, (), shares + qty, Decimal(0)
     _require(term.kind == "cash" and "MA" in items and set(items) <= {"MA", "DIV"})
     right = _rights(term, shares, proof)
@@ -282,8 +311,13 @@ def pending(delivery, close, selected, balances, review=None):
     original = balances.copy()
     if not delivery.unowned:
         original[delivery.notice.symbol] = delivery.before_shares
-    rights = list(aegis_payments._remaining(aegis_payments.earn(close, selected, original),
-                                            review.links if review else (), close.reading.next_open))
+    ordinary = aegis_payments._remaining(aegis_payments.earn(close, selected, original),
+                                         review.links if review else (), close.reading.next_open)
+    return _adjust(delivery, close, ordinary)
+
+
+def _adjust(delivery, close, ordinary):
+    rights = list(ordinary)
     if delivery.unowned:
         _require(close.reading.exposure == close.reading.target == 0
                  and all(r.asset != delivery.notice.asset and r.symbol != delivery.notice.symbol for r in rights))
@@ -311,6 +345,29 @@ def _partition(term, activity):
     return tuple(event), tuple(ordinary)
 
 
+def _dividend_id(term, event, reference):
+    """Only a distinct, authenticated, vendor-identified DIV can support a later debit."""
+    if reference and term.distribution:
+        item, = (item for item in event if item.fingerprint == reference)
+        if json.loads(item.content).get("corporate_action_id") == term.distribution["action"]:
+            return item.identifier
+    return None
+
+
+def dividend_link(delivery):
+    """Reconstruct only a separately posted gross, never a combined cash merger payment."""
+    from . import rc1_opening_cash
+
+    notice = delivery.notice
+    right = _rights(notice, delivery.before_shares, delivery.proof)["dividend"]
+    _require(delivery.dividend_id and right.payable <= notice.session and right.gross > 0)
+    return rc1_opening_cash.Link(
+        claim=dict(kind="dividend", symbol=notice.symbol, payable=str(right.payable),
+                   action=right.action, gross=decimal_text(right.gross)),
+        identifier=delivery.dividend_id, reference=delivery.second, code="DIV",
+        max_asset=notice.asset, amount=decimal_text(right.gross))
+
+
 def confirm(account, activity, *, client=None):
     original = before(account)
     proof = account.max_delivery
@@ -330,6 +387,7 @@ def confirm(account, activity, *, client=None):
         ref, second, due, held, amount = _match(proof.notice, proof.before_shares, proof.proof, event,
                                               account=account.account)
         _require((ref, second, due) == (proof.reference, proof.second, proof.outstanding)
+                 and (not proof.dividend_id or proof.dividend_id == _dividend_id(proof.notice, event, second))
                  and account.cash == original.cash + amount
                  and account.balances.get(proof.notice.symbol, Decimal(0)) == held)
         if proof.notice.kind == "cash":
@@ -365,16 +423,19 @@ def prove(db, client, current, close, selected, key, *, carry=None):
                                                          account=current.account, prior=aegis_payments.outstanding(selected))
             _require(current.cash >= amount)
             proof = Delivery(notice=term, before_cash=str(current.cash - amount), before_shares=str(held[term.symbol]),
-                             reference=ref, second=second, outstanding=outstanding, proof=evidence)
+                             reference=ref, second=second, dividend_id=_dividend_id(term, event, second),
+                             outstanding=outstanding, proof=evidence)
     # Reconcile the rest of the statement once using the actual pre-delivery
     # position inventory. Never allow these receipts to certify a delivery.
     original = replace(current, cash=proof.before_cash, positions=tuple(
         v3_broker.Position(symbol=s, asset_id=UUID(prior_assets[s]), qty=str(q), side="long")
         for s, q in held.items()), activity=other)
     extra = {}
-    aegis_payments.collect(db, client, original, close, selected, key, extra)
+    aegis_payments.collect(db, client, original, close, selected, key, extra, _closing=(cash, held))
     _require(cash == (extra["cash_review"].previous_cash if extra.get("cash_review") else proof.before_cash))
     _require(not extra.get("fractional_history") and (carry is not None or not extra.get("cash_review")))
-    if carry is not None and extra.get("cash_review"):
-        carry["cash_review"] = extra["cash_review"]
+    if carry is not None:
+        carry["max_rights"] = _adjust(proof, close, extra["max_rights"])
+        if extra.get("cash_review"):
+            carry["cash_review"] = extra["cash_review"]
     return proof

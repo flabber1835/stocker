@@ -6,7 +6,7 @@ from hashlib import sha256
 from . import paper_coordination, postgres, rc1_funding, rc1_posted, rc1_targets
 from .alpaca_paper import PaperReadBlocked
 from .execution import OpeningPlan
-from .paper_open import QualificationPlan
+from .qualification_plan import QualificationPlan
 from .planning import PlanningRefused
 
 
@@ -46,12 +46,17 @@ def _compile(proposal, *, bind_account):
 
 def supervised(reviewed, close: date):
     """Give a reviewed opening a distinct identity from its rehearsal."""
+    return _supervised(reviewed, close)
+
+
+def _supervised(reviewed, close, *, original=None):
     if "aegis_max" in reviewed["proposal"]:
         raise PlanningRefused("AEGIS_MAX_PREVIEW_ONLY", "Aegis Max cannot enter a supervised session")
     migration = reviewed["proposal"]["account"].get("migration")
     if migration is not None and migration.get("mode") != "handover":
         raise PlanningRefused("RC1_MIGRATION_REHEARSAL", "A rehearsal cannot authorize trading")
-    original = _compile(reviewed["proposal"], bind_account=False)
+    if original is None:
+        original = _compile(reviewed["proposal"], bind_account=False)
     if original.saved != reviewed:
         raise PlanningRefused("RC1_PREVIEW_MISMATCH", "Review the exact current proposal")
     material = ["rc1-supervised/1", str(close), reviewed["request_id"]]
@@ -75,7 +80,7 @@ def approved_legs(approval, account_id, session, selected):
         return None
     rebuilt = _compile(proposal, bind_account=selected.bind_account)
     if selected.saved.get("status") == "rc1_supervised":
-        rebuilt = supervised(rebuilt.saved, date.fromisoformat(selected.saved["reviewed_close"]))
+        rebuilt = _supervised(rebuilt.saved, date.fromisoformat(selected.saved["reviewed_close"]), original=rebuilt)
     if (rebuilt != selected or list(rebuilt.plan.buys) != list(selected.plan.buys)
             or proposal["account"]["account"] != str(account_id) or selected.plan.target_session != session):
         return None

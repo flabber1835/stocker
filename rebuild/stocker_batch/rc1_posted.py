@@ -119,7 +119,7 @@ def _prior(db, selected):
 
 def _terms(legs, proof, receipts, lookup_symbol):
     """Preserve the original leg set for order IDs. A zero is a deferred buy."""
-    from .paper_buy import buy_cost_matches
+    from .purchase_cost import buy_cost_matches
 
     result = legs.copy()
     with localcontext() as ctx:

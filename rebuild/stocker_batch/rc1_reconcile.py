@@ -12,8 +12,8 @@ from uuid import UUID
 from pydantic import TypeAdapter
 
 from . import execution, paper_coordination, postgres, rc1_funding, rc1_posted, rc1_preview, v3_broker, v3_statement
-from .alpaca_paper import PaperReadBlocked
-from .paper_buy import buy_cost_matches, realized_buy_cost
+from .alpaca_paper import PaperReadBlocked, check_equity
+from .purchase_cost import buy_cost_matches, realized_buy_cost
 from .paper_orders import (
     BROKER_EVIDENCE, UNSENT_REASONS, FillDecimal, TERMINAL_WITHOUT_FULL_FILL, fill_matches_session, fill_status_matches,
 )
@@ -45,6 +45,7 @@ def _activity(snapshot, seen):
         if row["activity_type"] != "FILL":
             cash.append(item)
             continue
+        check_equity(row, snapshot.account)
         _require(fill_matches_session(row["transaction_time"], str(snapshot.session)))
         trades.setdefault(row["order_id"], []).append(row)
     return ids, cash, trades
@@ -167,6 +168,7 @@ def _match(leg, receipt, rows, holdings, *, formation=False):
     units = cost = Fraction()
     for trade in rows:
         _require(trade.get("asset_id", leg["asset_id"]) == leg["asset_id"])
+        _require("client_order_id" not in trade or trade["client_order_id"] == receipt["client_order_id"])
         _require(trade["symbol"] == symbol and trade["side"] == ("sell" if sell else "buy")
                  and isinstance(trade["qty"], str) and isinstance(trade["price"], str))
         quantity, price = _FILL.validate_python(trade["qty"]), _FILL.validate_python(trade["price"])
@@ -200,7 +202,8 @@ def _session_intents(db, key, day):
     """, (key, str(day))).fetchall()
 
 
-def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False, unsent=None, terminal=None):
+def _receipts(db, coordinator, selected, approval_id, observed, *, progress=False, unsent=None, terminal=None,
+              require_quiet=False):
     day, account = observed.session, observed.account
     legs = rc1_preview.verified_legs(coordinator, account, day, selected, approval_id)
     _require(legs is not None)
@@ -254,7 +257,7 @@ def _receipts(db, coordinator, selected, approval_id, observed, *, progress=Fals
         quiet = db.execute(f"""
             SELECT result FROM {execution.PREFLIGHT} WHERE target_session=%s AND plan_request_id=%s
         """, (day, key)).fetchone()
-        if quiet is not None or not progress:
+        if quiet is not None or not progress or require_quiet:
             _require(quiet == (dict(status="no_trade", target_session=str(day), plan_request_id=key,
                                     plan_approval_id=approval_id, paper_account_id=str(account)),))
     _require(paper_coordination.has_claims(coordinator, tuple(i[0] for i in intents), approval_id))
@@ -313,7 +316,7 @@ def reconcile(db, coordinator, selected, approval_id, prior, observed, listings,
 
 
 def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None, cash_links=(), reviewed_cash=(),
-             sequence_out=None):
+             sequence_out=None, require_quiet=False):
     """Verify an exact prefix of a supervised opening. No submission or settlement."""
     try:
         with localcontext() as ctx:
@@ -321,7 +324,7 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
             _require(selected.saved["status"] == "rc1_supervised")
             v3_broker.require_long_positions(observed.positions)
             legs, receipts = _receipts(db, db, selected, approval_id, observed, progress=True,
-                                       unsent=unsent, terminal=terminal)
+                                       unsent=unsent, terminal=terminal, require_quiet=require_quiet)
             account = Account.model_validate(selected.saved["proposal"]["account"])
             _require(account.session == observed.session and account.account == observed.account)
             sequence = rc1_posted.sequence(selected, legs)
@@ -382,9 +385,7 @@ def progress(db, selected, approval_id, observed, *, unsent=None, terminal=None,
 def complete(db, selected, key, observed):
     """A zero-funded decision still requires the original immutable preflight."""
     sequence = []
-    count = progress(db, selected, key, observed, sequence_out=sequence)
+    count = progress(db, selected, key, observed, sequence_out=sequence, require_quiet=True)
     if count != len(sequence):
         raise PaperReadBlocked("RC1_OPENING_INCOMPLETE")
-    if not count:
-        _receipts(db, db, selected, key, observed)
     return count

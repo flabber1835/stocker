@@ -15,10 +15,10 @@ import zipfile
 
 
 RELEASES = {
-    "daily": ("4ba20a102c0b43d3d4c52ec7ef20d7179d185bc6",
-              "ff49e1551a4122cde068f2f14116cf072911170adbcd3f777021a3d0311be5c7"),
-    "paper": ("1ad27424ce5cb839148f683c3cda85d2453d44f6",
-              "5655c65b9d2a2ecc52ba0e700d22046f3a4e90285f60f7ab1e88b87e8d29a4f7"),
+    "daily": ("6815dc417dcbd7c1c60e2ed30499e83404a9a836",
+              "5b45ef3cc4e98084b8c040669e45069d5a0ef02dce143396b598de17c54621b0"),
+    "paper": ("e7bd03e65624d80c0c83eb7dd3c3f740a42c31d4",
+              "283a7935a0de95b5799a95a559be536ca771b18c18a47561b42ef75868d4a5bc"),
 }
 FOLDERS = ("rebuild/deploy", "rebuild/stocker_batch")
 HISTORY = "rebuild/stocker_batch/aegis_history.json"
@@ -68,7 +68,7 @@ def _daily(files):
                 module = "rebuild/" + name.replace(".", "/") + ".py"
                 if module in files:
                     todo.append(module)
-    for evidence in (HISTORY, INSTRUMENTS):
+    for evidence in sorted(EVIDENCE):
         if evidence in files:
             members[evidence] = files[evidence]
     return members

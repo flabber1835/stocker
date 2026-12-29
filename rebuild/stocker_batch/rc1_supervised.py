@@ -144,7 +144,8 @@ def _open(db, client, account, selected, key, planning_dsn):
     budget = client.opening_budget if isinstance(client, paper_orders.GuardedClient) else None
     review = account.cash_review
     reserve = budget is not None and review and (
-        review.fees or selected.saved["proposal"].get("aegis_series") and any(v.posted for v in review.links))
+        review.fees or selected.saved["proposal"].get("aegis_series") and any(
+            v.posted or v.max_gross for v in review.links))
     if reserve:
         first = budget.calls
     rc1_approval.admission(db, account, close, selected.saved["proposal"], client=client)
@@ -179,12 +180,18 @@ def _open(db, client, account, selected, key, planning_dsn):
         return dict(status="unknown", reason="RC1_OPENING_VERIFICATION_REQUIRED")
 
 
-def _verify(db, client, account, selected, key, day):
+def final_proof(db, client, account, selected, key):
+    """Re-entry proves exactly the same cash and receipt history without writing."""
     from . import rc1_opening_cash
 
     rc1_opening_cash.recheck(db, account, client)
     # Even a quiet day needs a durable receipt. A successful lookup is not settlement.
     count, _ = _progress(db, client, account, selected, key, final=True)
+    return count
+
+
+def _verify(db, client, account, selected, key, day):
+    count = final_proof(db, client, account, selected, key)
     _attest(db, account, key, True)
     return dict(status="verified", opening=str(day), filled=count,
                 **rc1_admission.summary(selected.saved["proposal"]))

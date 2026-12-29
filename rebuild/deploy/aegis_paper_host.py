@@ -210,7 +210,7 @@ def _report(action, result, day=DAY):
         public["reason"] = reason
     for key in ("proposed", "purchases", "sales", "filled", "unknown_orders", "pending_payments"):
         value = result.get(key)
-        if type(value) is int and 0 <= value <= 100:
+        if type(value) is int and value >= 0 and (key == "pending_payments" or value <= 100):
             public[key] = value
     earliest = result.get("earliest_payment")
     if public.get("pending_payments") and isinstance(earliest, str):

@@ -14,16 +14,16 @@ from uuid import UUID
 from deploy import aegis_context, aegis_max, release_digest, testudo_host
 from stocker_batch import aegis_books as books, aegis_journal as ledger
 from stocker_batch import aegis_delivery, aegis_paper, testudo_source, wealth_v3
-from stocker_batch import aegis_payments
+from stocker_batch import aegis_issuer, aegis_payments
 from stocker_batch.aegis_books import require
 from stocker_batch.planning import closing_calendar
 from stocker_batch.v3_allocation import BILL
 
 
 # The reviewed daily installation, independent of the PAPER release and mutable status.
-_REVISION = "4ba20a102c0b43d3d4c52ec7ef20d7179d185bc6"
+_REVISION = "6815dc417dcbd7c1c60e2ed30499e83404a9a836"
 _ROOT = Path("/home/stocker-testudo/testudo/research") / ("max-" + _REVISION)
-_APP = "ff49e1551a4122cde068f2f14116cf072911170adbcd3f777021a3d0311be5c7"
+_APP = "5b45ef3cc4e98084b8c040669e45069d5a0ef02dce143396b598de17c54621b0"
 _ANCHOR = "8855cd6c4e1ec4bf41f98b7d78d670a0480e01eaf38f7d2b2a556ba8b4427829"
 _active = local()
 
@@ -83,8 +83,10 @@ def _assemble(tip, record, bill, parent):
     dividends = aegis_payments.dividends(record.actions, reading.next_open, marks, assets)
     supplements = tuple(r for r in record.actions.groups.get("cash_dividends", ())
                         if r.get("special") and r.get("ex_date") and r["ex_date"] <= str(day))
+    blocked = aegis_issuer.quarantined(state["assets"], state.get("identities"))
+    quarantined = tuple(sorted(row.ticker for row in securities.values() if row.issuer_id in blocked))
     return aegis_paper.Close(reading, portfolio, market, marks, instruments, nav,
-                             tip.lineage, parent, record.receipt_sha256, notices, dividends, supplements)
+                             tip.lineage, parent, record.receipt_sha256, notices, dividends, supplements, quarantined)
 
 
 def _replay(daily, db, opening, bill, installed, *, continuation=False):

@@ -182,11 +182,15 @@ def _matched(rights, day, activity, opening, marks, supplements, earlier):
                     else marks.get(v.symbol) == v.asset)
                and (-v.gross <= amount < 0 if tax else amount == v.gross)]
     providers = {v.action: _provider(v, supplements, day) for v in options}
-    if row.get("corporate_action_id") is not None:
-        options = [v for v in options if providers[v.action] and str(providers[v.action]) == row["corporate_action_id"]]
-        if tax and any(str(v.claim.action) == row["corporate_action_id"] for _, v in earlier):
-            from . import aegis_withholding
-            return aegis_withholding.match(earlier, day, opening, activity, row, amount)
+    remote = row.get("corporate_action_id")
+    if remote is not None:
+        options = [v for v in options if providers[v.action] and str(providers[v.action]) == remote]
+    if tax and earlier:
+        from . import aegis_withholding
+        prior = aegis_withholding.match(earlier, day, opening, activity, row, amount)
+        if prior:
+            _require(all(v.action == prior.claim.action for v in options))
+            return prior
     _require(len(options) == 1)
     v, = options
     qty = row.get("qty")
@@ -197,15 +201,16 @@ def _matched(rights, day, activity, opening, marks, supplements, earlier):
     return rc1_opening_cash.Link(
         claim=dict(kind=v.kind, symbol=v.symbol, payable=str(v.payable), action=v.action, gross=decimal_text(v.gross)),
         identifier=activity.identifier, reference=activity.fingerprint, max_asset=v.asset, code=code,
-        amount=row["net_amount"], posted=str(day) if day != opening else None)
+        amount=row["net_amount"], posted=str(day) if day != opening else None,
+        max_provider=providers[v.action] if remote and v.exchange_cusip else None)
 
 
-def collect(db, client, current, close, selected, key, carry):
+def collect(db, client, current, close, selected, key, carry, *, _closing=None):
     """Scan the full interval once. A prior afternoon's tax can be the only new entry."""
     from . import rc1_fees, rc1_fractional_history, rc1_opening_cash, rc1_reconcile, rc1_resolution, v3_broker
 
     prior, opening = close.reading.session, close.reading.next_open
-    cash, held = rc1_resolution.closing(db, selected, key)
+    cash, held = rc1_resolution.closing(db, selected, key) if _closing is None else _closing
     rights = earn(close, selected, held)
     previous = selected.saved["proposal"]["account"]
     marks = {m.symbol: m.asset_id for m in close.marks.values()}
@@ -225,11 +230,11 @@ def collect(db, client, current, close, selected, key, carry):
                                  or item.identifier in known or item.fingerprint in delivered):
                 history.append(item)
             elif kind == "FEE":
-                fees.extend(rc1_fees.read(day, (item,)))
+                fees.extend(rc1_fees.read(day, (item,), bind_asset=True))
             else:
                 _require(kind in ("DIV", "DIVFT", "DIVNRA", "MA"))
                 earlier = []
-                if kind in ("DIVFT", "DIVNRA") and row.get("corporate_action_id"):
+                if kind in ("DIVFT", "DIVNRA"):
                     from . import aegis_withholding
                     if settled is None:
                         settled = aegis_withholding.earlier(db, current.account, opening)

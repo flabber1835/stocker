@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from decimal import Decimal, localcontext
+from fractions import Fraction
 import re
 
 from . import rc1_action_index, rc1_actions, rc1_event_parser, rc1_event_terms, rc1_evidence, v3_actions
@@ -136,7 +137,7 @@ def deal(asset, day, kind, record, target=None, opening=None, *, corroborated=Fa
     # An undated cash leg can omit a separate conditional payment. A processing date is not evidence.
     require(kind == "stock_mergers" or record.get("payable_date")
             or (kind == "cash_mergers" and corroborated is True))
-    delay = _delay(day, record, precise and kind != "stock_mergers")
+    delay = _delay(day, record, precise)
     if ratio is None:
         require(target is None and opening is None)
         return v3_actions.CashDeal(security_id=asset["sid"], cash_per_share=record["rate"], delay=delay)
@@ -155,6 +156,32 @@ def split(day, kind, record):
         if new % old:
             record_date = session_input(record.get("record_date"))
             require(record_date <= day and record_date <= session_input(record.get("payable_date")))
+
+
+def split_terms(day, kind, record):
+    """Canonical Max split terms for daily books and PAPER. Validate the two rates before division."""
+    require(kind in ("forward_splits", "reverse_splits") and record.get("ex_date") == str(day)
+            and record.get("effective_date") in (None, str(day))
+            and record.get("symbol") and record.get("new_symbol", record["symbol"]) == record["symbol"]
+            and record.keys() <= {"id", "symbol", "new_symbol", "ex_date", "effective_date", "old_cusip",
+                                  "cusip", "new_cusip", "payable_date", "process_date", "record_date",
+                                  "old_rate", "new_rate", "due_bill_redemption_date"})
+
+    def units(field):
+        raw = record.get(field)
+        value = _positive(Decimal(raw) if type(raw) is int else raw)
+        require(value < 10 ** 11 and value.as_tuple().exponent >= -9)
+        return Fraction(value)
+
+    ratio = units("new_rate") / units("old_rate")
+    require(ratio != 1 and (ratio < 1) == (kind == "reverse_splits"))
+    for key in ("record_date", "payable_date", "due_bill_redemption_date"):
+        if record.get(key) is not None:
+            session_input(record[key])
+    if ratio > 1 and ratio.denominator != 1:
+        record_date = session_input(record.get("record_date"))
+        require(record_date <= day and record_date <= session_input(record.get("payable_date")))
+    return ratio
 
 
 def parent(asset, day, record):

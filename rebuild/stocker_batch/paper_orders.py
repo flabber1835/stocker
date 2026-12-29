@@ -19,18 +19,18 @@ from pydantic import AwareDatetime, BaseModel, Field, StrictBool, ValidationErro
 from . import execution, paper_coordination
 from .alpaca_paper import (
     REPLACEMENT_STATES, ClosingEquity, FiniteDecimal, PaperAccount, PaperClient, PaperOrder, PaperReadBlocked,
-    client_from_environment,
+    check_equity, client_from_environment,
 )
 from .execution import ACCOUNT_LOCK
 from .paper_coordination import CLAIMS, CoordinationUnavailable, SubmissionClaims
 from .planning import closing_calendar, decimal_text
+from .purchase_cost import TERMINAL_WITHOUT_FULL_FILL
 
 OPENING_WINDOW = timedelta(minutes=15)
 PENDING_NEW_WAITS = (4, 3, 4, 4)
 
 CLOSE_BUFFER_SECONDS = 60
 MARKET_ZONE = ZoneInfo("America/New_York")
-TERMINAL_WITHOUT_FULL_FILL = {"canceled", "expired", "rejected"}
 TERMINAL_BROKER_STATES = TERMINAL_WITHOUT_FULL_FILL | {"filled"}
 UNSENT_REASONS = ("PAPER_MARKET_WINDOW_ELAPSED", "RC1_MIGRATION_NOT_RELEASED", "RC1_AUTOMATION_HELD")
 BROKER_EVIDENCE = ("broker_order_id", "broker_status", "filled_at", "filled_shares", "fill_price", "remaining_shares")
@@ -106,11 +106,20 @@ class MarketOrder(PaperOrder):
     filled_qty: FillDecimal
     filled_avg_price: FillDecimal | None = None
 
-    def matches(self, pending: dict, side: str) -> bool:
+    def matches(self, pending: dict, side: str, *, max_wire=None) -> bool:
         price = self.filled_avg_price
         prior = Decimal(pending.get("filled_shares", "0"))
         if pending.get("broker_status") in REPLACEMENT_STATES:
             return False
+        if self.status != "filled" and self.filled_at is not None:
+            # Only a final receipt can record a completion time.
+            if max_wire is None or self.status != "partially_filled":
+                return False
+            from . import aegis_evidence
+
+            if not aegis_evidence.times(pending["target_session"], self.filled_at,
+                                        intent=pending.get("intent_at"), wire=max_wire, record=pending):
+                return False
         # The broker order can be final while the position is still unconfirmed.
         if pending.get("broker_status") in TERMINAL_BROKER_STATES and (
                 self.status != pending["broker_status"] or self.filled_qty != prior
@@ -132,7 +141,6 @@ class MarketOrder(PaperOrder):
             and ("filled_at" not in pending or self.filled_at == pending["filled_at"])
             and (not prior or self.filled_qty > prior or price == Decimal(pending["fill_price"]))
             and (price is None if self.filled_qty == 0 else price is not None and price > 0)
-            and (self.status == "filled" or self.filled_at is None)
             and (self.status == "canceled" or self.canceled_at is None)
             and (self.status == "expired" or self.expired_at is None)
             and (self.status == "rejected" or self.failed_at is None)
@@ -150,9 +158,16 @@ class MarketOrder(PaperOrder):
         return result
 
 
+def _order_response(client, raw):
+    check_equity(raw, client.account_id)
+    if isinstance(raw, dict) and "order_id" in raw and raw["order_id"] != raw.get("id"):
+        raise PaperReadBlocked("PAPER_ORDER_EVIDENCE_MISMATCH")
+    return raw
+
+
 def lookup_order(client: PaperClient, order_id: str):
     query = urlencode({"client_order_id": order_id})
-    return client.request(f"/v2/orders:by_client_order_id?{query}", allow_missing=True)
+    return _order_response(client, client.request(f"/v2/orders:by_client_order_id?{query}", allow_missing=True))
 
 
 def existing_order(client: PaperClient, order_id: str) -> PaperOrder | None:
@@ -327,7 +342,7 @@ def submit_order(client, deadline, order, *, claim: LocalClaim | None = None):
         except CoordinationUnavailable:
             raise PaperReadBlocked("PAPER_COORDINATOR_UNAVAILABLE") from None
     # An identical error after entering the client must retain UNKNOWN and the claim.
-    return client.request("/v2/orders", order=order), None
+    return _order_response(client, client.request("/v2/orders", order=order)), None
 
 
 def check_position_identity(positions, symbol, asset_id):
@@ -364,8 +379,7 @@ def _interim_fill(prior, raw):
         from .paper_buy import BuyOrder
 
         side, order = "buy", BuyOrder.model_validate(raw)
-        if (order.notional != Decimal(prior["notional"]) or order.filled_avg_price is None
-                or Fraction(order.filled_qty) * Fraction(order.filled_avg_price) >= Fraction(order.notional)):
+        if order.notional != Decimal(prior["notional"]) or not order.partial_below_principal():
             return None
     # Test that the timestamp alone prevented a match. Never reconcile this copy.
     if order.model_copy(update={"filled_at": None}).matches(prior, side):
@@ -396,7 +410,8 @@ def confirm_acknowledged(client, deadline, result, reconcile):
             if past_deadline(deadline):
                 break
             raw = lookup_order(client, result["client_order_id"])
-            progress = _interim_fill(interim or result, raw)
+            # Max partials are durably reconciled by the same routine as the first response.
+            progress = None if "intent_at" in result else _interim_fill(interim or result, raw)
             if progress is not None:
                 interim = progress
                 continue
