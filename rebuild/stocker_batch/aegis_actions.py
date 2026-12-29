@@ -29,16 +29,24 @@ def _proof(asset, adjustment, close):
     return before - adjusted
 
 
-def _payment(asset, day, record):
+def _payment(asset, day, record, *, terminal=False):
     _party(asset, record, "")
     currency = record.get("currency")
     # A foreign currency label alone never determines USD value. Check a separate US adjustment below.
     foreign_unit = currency not in (None, "USD")
     if foreign_unit:
         require(record.get("foreign") is True and isinstance(currency, str) and re.fullmatch("[A-Z]{3}", currency))
-    rc1_event_parser._payment(dict(record, currency=None) if foreign_unit else record, day)
+    if terminal and not record.get("payable_date"):
+        # The separate completion evidence binds this right. Do not invent a
+        # date just to pass the ordinary dividend parser.
+        require(record.get("payable_date") is None and record.get("special") is True
+                and record.get("foreign") is False and not foreign_unit and not record.get("sub_type")
+                and not any(record.get(f"due_bill_{field}_date") for field in ("on", "off", "redemption"))
+                and (record.get("declaration_date") is None or session_input(record["declaration_date"]) <= day))
+    else:
+        rc1_event_parser._payment(dict(record, currency=None) if foreign_unit else record, day)
     require(rc1_action_index._event("cash_dividends", record).session == day
-            and session_input(record["payable_date"]) > day
+            and (terminal or session_input(record["payable_date"]) > day)
             and record.keys() <= {"id", "symbol", "cusip", "rate", "special", "foreign", "currency",
                                   "record_date", "ex_date", "payable_date", "effective_date", "process_date",
                                   "declaration_date", "sub_type", "due_bill_on_date", "due_bill_off_date",
@@ -83,12 +91,15 @@ def dividends(asset, day, records, decision, adjustment=None, close=None):
     return events, releases
 
 
-def _delay(day, row):
+def _delay(day, row, precise):
     payable = session_input(row["payable_date"]) if row.get("payable_date") else day
     require(day <= payable <= day + timedelta(days=366))
-    # A decision close can first finance the following opening.
+    # Legacy captures booked at the preceding close. New schedules wait through
+    # the payable close. A missing schedule is carried separately until supplied.
     calendar = closing_calendar(day)
     opening = calendar.date_to_session(payable, direction="next")
+    if precise:
+        return len(calendar.sessions_in_range(day, opening)) - 1 if row.get("payable_date") else 1
     return max(0, len(calendar.sessions_in_range(day, opening)) - 2)
 
 
@@ -118,14 +129,14 @@ def merger(day, kind, record):
     return rc1_event_terms._ratio(record.get("acquirer_rate"), record.get("acquiree_rate"))
 
 
-def deal(asset, day, kind, record, target=None, opening=None, *, corroborated=False):
+def deal(asset, day, kind, record, target=None, opening=None, *, corroborated=False, precise=False):
     """The caller proves disappearance and the absence of competing events separately."""
     ratio = merger(day, kind, record)
     _party(asset, record, "acquiree")
     # An undated cash leg can omit a separate conditional payment. A processing date is not evidence.
     require(kind == "stock_mergers" or record.get("payable_date")
             or (kind == "cash_mergers" and corroborated is True))
-    delay = _delay(day, record)
+    delay = _delay(day, record, precise and kind != "stock_mergers")
     if ratio is None:
         require(target is None and opening is None)
         return v3_actions.CashDeal(security_id=asset["sid"], cash_per_share=record["rate"], delay=delay)

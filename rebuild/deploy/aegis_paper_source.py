@@ -14,15 +14,16 @@ from uuid import UUID
 from deploy import aegis_context, aegis_max, release_digest, testudo_host
 from stocker_batch import aegis_books as books, aegis_journal as ledger
 from stocker_batch import aegis_delivery, aegis_paper, testudo_source, wealth_v3
+from stocker_batch import aegis_payments
 from stocker_batch.aegis_books import require
 from stocker_batch.planning import closing_calendar
 from stocker_batch.v3_allocation import BILL
 
 
 # The reviewed daily installation, independent of the PAPER release and mutable status.
-_REVISION = "15b464c015d632ba706836853ab52a1b0a998547"
+_REVISION = "023bb72c7877371614ef2e78f0ad6c575c867a40"
 _ROOT = Path("/home/stocker-testudo/testudo/research") / ("max-" + _REVISION)
-_APP = "0cbbaae80b78b92eec788387fdbc354c1a07df92951fe948ca953bd16526b344"
+_APP = "86fbbc56ded846168d0397175a4550329c6a6bc22d1d022097fbcdcc8c015141"
 _ANCHOR = "8855cd6c4e1ec4bf41f98b7d78d670a0480e01eaf38f7d2b2a556ba8b4427829"
 _active = local()
 
@@ -77,9 +78,13 @@ def _assemble(tip, record, bill, parent):
     nav = books.value(portfolio.book, assets)
     require(nav > 0 and len({m.asset_id for m in marks.values()}) == len(marks))
     market = wealth_v3.Market(session=day, securities=securities)
+    assets[BILL] = {"cusip": aegis_context._CUSIPS[BILL]}
     notices = aegis_delivery.notices(record.actions, reading.next_open, marks, assets, state.get("announcements"))
+    dividends = aegis_payments.dividends(record.actions, reading.next_open, marks, assets)
+    supplements = tuple(r for r in record.actions.groups.get("cash_dividends", ())
+                        if r.get("special") and r.get("ex_date") and r["ex_date"] <= str(day))
     return aegis_paper.Close(reading, portfolio, market, marks, instruments, nav,
-                             tip.lineage, parent, record.receipt_sha256, notices)
+                             tip.lineage, parent, record.receipt_sha256, notices, dividends, supplements)
 
 
 def _replay(daily, db, opening, bill, installed, *, continuation=False):

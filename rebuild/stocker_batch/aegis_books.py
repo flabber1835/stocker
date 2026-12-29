@@ -76,15 +76,48 @@ def validate(snapshot, controller):
     return by_id
 
 
-def delayed_settlement(book, market, payments):
+def _key(claim):
+    return "deal:" + claim.security_id if claim.kind == "deal" else claim.source
+
+
+def delayed_settlement(book, market, payments, *, receivables=None):
     # Accrued dividends remain in NAV, including during sizing, until payable.
-    keep = tuple(c for c in book.claims if c.kind == "dividend" and payments[c.source] > str(market.session))
+    day = str(market.session)
+    if receivables is not None:
+        # Retain undated principal despite V3's one-close countdown. The observed
+        # schedule may arrive after its payable date. Never backfill a decision.
+        def locked(c):
+            if c.kind == "dividend":
+                return True
+            right = receivables.get(_key(c))
+            return right and c.remaining == 1 and (not right["payable"] or right["payable"] > day)
+
+        keep = tuple(c for c in book.claims if locked(c))
+    else:
+        keep = tuple(c for c in book.claims if c.kind == "dividend" and payments[c.source] > day)
     released = tuple(c for c in book.claims if c not in keep)
     settled = v3_actions.settle(book.holdings, released, market.events, market.quotes)
-    return replace(settled, claims=(*keep, *settled.claims))
+    claims = (*keep, *settled.claims)
+    if receivables is None:
+        return replace(settled, claims=claims)
+    held = []
+    with localcontext() as ctx:
+        ctx.prec = 64
+        credit = settled.close_credit
+        for claim in claims:
+            if claim.kind == "dividend":
+                due = payments[claim.source]
+                require(due or claim.source in receivables)
+                if claim.source.startswith("extra:"):
+                    require(claim.source in receivables and receivables[claim.source]["payable"] == due)
+                if due and due <= day:
+                    credit += claim.amount
+                    continue
+            held.append(claim)
+    return replace(settled, claims=tuple(held), close_credit=credit)
 
 
-def one(prior, market, histories, start, payments):
+def one(prior, market, histories, start, payments, *, receivables=None):
     """Use the same settlement, decision and group logic at a book-specific age."""
     book = prior.book
     calendar = closing_calendar(market.session)
@@ -92,7 +125,7 @@ def one(prior, market, histories, start, payments):
     axis = calendar.sessions_window(book.session, -4)
     require(tuple(str(d) for d in axis.date) == tuple(d.session for d in book.history))
     require(not book.pending and not market.miss and not market.unavailable)
-    settled = delayed_settlement(book, market, payments)
+    settled = delayed_settlement(book, market, payments, receivables=receivables)
     with localcontext() as ctx:
         ctx.prec = 64
         day = wc._from_settlement(book, market, settled, (), prior.band)
@@ -120,9 +153,19 @@ class CrossSection:
     identities: dict = field(default_factory=dict)
     announcements: dict = field(default_factory=dict)
     unsupported: dict = field(default_factory=dict)
+    receivables: dict | None = None
+    unverified: tuple = ()
 
 
 TERMINAL = (v3_actions.CashDeal, v3_actions.Conversion)
+
+
+def _terminal(terms, sid):
+    require(1 <= len(terms) <= 2 and isinstance(terms[0], TERMINAL) and terms[0].security_id == sid)
+    if len(terms) == 2:
+        require(isinstance(terms[0], v3_actions.CashDeal) and isinstance(terms[1], v3_actions.Dividend)
+                and terms[1].security_id == sid and terms[1].source == "extra:" + sid)
+    return terms[0]
 
 
 def _leader_marks(snapshot, cross, assets):
@@ -134,10 +177,11 @@ def _leader_marks(snapshot, cross, assets):
     marks = {}
     for sid in pending:
         terms = cross.events.get(sid, ())
-        require(len(terms) == 1 and isinstance(terms[0], TERMINAL) and terms[0].security_id == sid
-                and sid not in cross.quotes and previous[sid]["closes"][-1] == snapshot["prices"][sid])
-        event = terms[0]
+        require(sid not in cross.quotes and previous[sid]["closes"][-1] == snapshot["prices"][sid])
+        event = _terminal(terms, sid)
         amount = event.cash_per_share or ZERO
+        if len(terms) == 2:
+            amount += terms[1].per_share
         if isinstance(event, v3_actions.Conversion):
             amount += event.ratio * Decimal(str(assets[event.delivered]["raw"]))
         marks[sid] = float(amount) * previous[sid]["scale"]
@@ -154,8 +198,10 @@ def _scope(book, assets, cross):
         for event in cross.events.get(sid, ()):
             require(event.security_id == sid)
             if isinstance(event, TERMINAL):
-                require(sid not in assets and sid not in cross.quotes and cross.events[sid] == (event,))
+                require(sid not in assets and sid not in cross.quotes and _terminal(cross.events[sid], sid) == event)
                 ids.remove(sid)
+                if isinstance(event, v3_actions.CashDeal) and sid in held and cross.receivables is not None:
+                    require("deal:" + sid in cross.receivables)
                 if isinstance(event, v3_actions.Conversion) and sid in held:
                     ids.add(event.delivered)
             elif sid not in held:
@@ -181,6 +227,7 @@ def advance(snapshot, controller, cross, context):
     books, marks = {}, {}
     estimates = set()
     pending = {**snapshot["delayed"], **cross.payments}
+    require(snapshot.get("receivables", {}).keys() <= (cross.receivables or {}).keys())
     for start in starts:
         key = str(start)
         if start == day:
@@ -202,7 +249,7 @@ def advance(snapshot, controller, cross, context):
                            signals={k: Decimal(str(prices[k])) for k in ids},
                            quotes={k: cross.quotes[k] for k in ids})
         tracks = {k: tuple(assets[k]["closes"][-64:]) for k in ids}
-        result, mark = one(portfolio, market, tracks, start, pending)
+        result, mark = one(portfolio, market, tracks, start, pending, receivables=cross.receivables)
         books[key] = result.portfolio
         if key == MAIN:
             core, main = result, mark
@@ -231,6 +278,16 @@ def advance(snapshot, controller, cross, context):
                                if c.kind == "dividend"})
     next_state.update(identities=cross.identities, announcements=cross.announcements,
                       input_warnings=aegis_notices.warnings(next_state, cross.unsupported))
+    if cross.unverified:
+        next_state["input_warnings"]["AEGIS_LEADER_CASH_UNVERIFIED"] = list(cross.unverified)
+    if cross.receivables:
+        active = {_key(c) for p in books.values() for c in p.book.claims}
+        outstanding = {k: v for k, v in cross.receivables.items() if k in active}
+        if outstanding:
+            next_state["receivables"] = outstanding
+        undated = {v["ticker"] for v in outstanding.values() if not v["payable"]}
+        if undated:
+            next_state["input_warnings"]["AEGIS_PAYMENT_UNDATED"] = sorted(undated)
     if estimates:
         next_state["input_warnings"]["AEGIS_FRACTION_ESTIMATE"] = sorted(
             a["ticker"] for a in snapshot["assets"].values() if a["sid"] in estimates)

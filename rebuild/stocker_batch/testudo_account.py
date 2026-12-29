@@ -30,7 +30,7 @@ def _require(condition):
         raise PaperReadBlocked("TESTUDO_ACCOUNT_UNPROVEN")
 
 
-def _inventory(client, account, expected_account, expected_bill):
+def _inventory(client, account, expected_account, expected_bill, *, max_payments=False):
     account = Account.model_validate_json(account.model_dump_json())
     _require(client.account_id == account.account == expected_account and expected_account.int
              and not account.migration and not account.reduce_only
@@ -40,7 +40,9 @@ def _inventory(client, account, expected_account, expected_bill):
              and account.balances.keys() <= account.assets.keys()
              and closing_calendar(account.session).is_session(account.session))
     if account.cash_review:
-        _require(all(link.claim.kind == "dividend" for link in account.cash_review.links))
+        _require(all(link.claim.kind == "dividend" or
+                     (max_payments and link.claim.kind == "merger" and link.max_asset is not None)
+                     for link in account.cash_review.links))
     return account
 
 

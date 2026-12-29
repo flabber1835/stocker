@@ -60,7 +60,7 @@ def _targets(names, prior, close):
         yield "/v2/stocks/bars?" + urlencode(query)
 
 
-def _alerts(data, prior, day, stamp):
+def _alerts(data, prior, day, stamp, *, components=False):
     if not data:
         return {}
     require(set(data) == {"feed", "pages"})
@@ -68,12 +68,21 @@ def _alerts(data, prior, day, stamp):
     require(data["pages"].keys() == keys.keys())
     matches = {}
     for key, headline in keys.items():
-        parsed = exchange.completed(key, headline, _raw(data["pages"][key]), prior, day)
+        page = _raw(data["pages"][key])
+        parsed = exchange.completed(key, headline, page, prior, day)
+        if parsed and components:
+            # Unsupported terms cannot prove a held cash exit. Leave unrelated alerts out of scope.
+            try:
+                parsed = exchange.components(key, headline, page, prior, day)
+            except ValueError:
+                require(parsed[0] not in matches)
+                matches[parsed[0]] = None
+                continue
         if parsed:
-            symbol, code, rate = parsed
+            symbol, *terms = parsed
             require(symbol not in matches)
-            matches[symbol] = code, rate
-    return matches
+            matches[symbol] = tuple(terms)
+    return {name: terms for name, terms in matches.items() if terms is not None}
 
 
 def _raw(encoded):
@@ -111,7 +120,7 @@ def _adjusted(data, dividends, obs, prior, day, close):
     return result
 
 
-def verify(data, obs, prior, close, stamp):
+def verify(data, obs, prior, close, stamp, *, components=False):
     day = obs.receipt.session
     require(set(data) == {"exchange", "reference", "listings", "prices"})
     reference = data["reference"]
@@ -120,7 +129,10 @@ def verify(data, obs, prior, close, stamp):
         reference = rc1_issuer_reference.restore(reference["snapshot"], reference["digest"])
         require(reference.valid_at(obs.receipt.captured_at))
     codes, dividends, retired, _ = _scope(obs, day)
-    completed = _alerts(data["exchange"], prior, day, stamp)
+    details = _alerts(data["exchange"], prior, day, stamp, components=components)
+    completed = {symbol: terms[:2] for symbol, terms in details.items()}
+    if components:
+        dividends = dividends - retired - completed.keys()
     for name, (code, _) in completed.items():
         codes[name].add(code)
     bindings = {}
@@ -141,7 +153,8 @@ def verify(data, obs, prior, close, stamp):
             require((symbol in completed or symbol in retired) and asset["status"] == "inactive")
         bindings[asset["id"]] = code
     return dict(adjustments=_adjusted(data["prices"], dividends, obs, prior, day, close),
-                cusips=bindings, completed=completed, reference=reference)
+                cusips=bindings, completed=completed, reference=reference,
+                **({"entitlements": details} if components else {}))
 
 
 def _uuid(value):
@@ -162,10 +175,7 @@ def acquire(directory, obs, prior, close, stamp, fetch, tracked):
         reference = None
     if reference is not None and reference.valid_at(obs.receipt.captured_at):
         data["reference"] = dict(snapshot=reference.model_dump(mode="json"), digest=reference.digest)
-    codes, dividends, _, partners = _scope(obs, day)
-    names = sorted(dividends & tracked.keys())
-    if names:
-        data["prices"] = dict(names=names, bars={url: fetch(DATA, url) for url in _targets(names, prior, close)})
+    codes, dividends, retired, partners = _scope(obs, day)
     try:
         feed = fetch(exchange.HOST, exchange.FEED)
         keys = exchange.candidates(_raw(feed), stamp)
@@ -174,7 +184,11 @@ def acquire(directory, obs, prior, close, stamp, fetch, tracked):
         # The feed is supplemental. Missing marks still block independently.
         alerts = {}
     data["exchange"] = alerts
-    completed = _alerts(alerts, prior, day, stamp)
+    approved = _alerts(alerts, prior, day, stamp, components=True)
+    completed = {symbol: terms[:2] for symbol, terms in approved.items()}
+    names = sorted((dividends & tracked.keys()) - retired - completed.keys())
+    if names:
+        data["prices"] = dict(names=names, bars={url: fetch(DATA, url) for url in _targets(names, prior, close)})
     for name, (code, _) in completed.items():
         codes[name].add(code)
     scope = set(completed)

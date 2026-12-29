@@ -4,6 +4,7 @@ from datetime import timedelta
 from decimal import localcontext
 import json
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import Field, model_validator
 
@@ -19,6 +20,7 @@ class Claim(v3_statement.Entitlement):
 
 class Link(v3_statement.Link):
     claim: Claim
+    max_asset: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     posted: Session | None = Field(default=None, exclude_if=lambda value: value is None)
     reference: str = Field(pattern=r"^[a-f0-9]{64}$")
     reverses: None = Field(default=None, exclude=True)
@@ -34,7 +36,8 @@ class Review(Contract):
         rows = self.links + self.fees
         if not rows or len({row.identifier for row in rows}) != len(rows):
             raise ValueError("expected distinct cash activities")
-        if self.fees and any(link.claim.kind != "dividend" or link.posted for link in self.links):
+        if self.fees and any(link.max_asset is None and (link.claim.kind != "dividend" or link.posted)
+                             for link in self.links):
             raise ValueError("combined postings require opening-day dividends")
         return self
 
@@ -42,6 +45,7 @@ class Review(Contract):
         rows = self.model_dump(mode="json")["links"]
         for entry in rows:
             entry.pop("posted", None)
+            entry.pop("max_asset", None)
             entry["claim"]["account"] = account
         return tuple(v3_statement.Link.model_validate(entry) for entry in rows)
 
@@ -72,7 +76,7 @@ def _groups(account):
         day = source.posted or account.session
         if source.posted:
             _require(_anchor(account) <= day < account.session and closing_calendar(day).is_session(day)
-                     and link.claim.kind == "dividend")
+                     and (link.claim.kind == "dividend" or source.max_asset is not None))
         _require(claims.setdefault(link.claim.action, day) == day)
         component = link.claim.action, link.code in ("DIVFT", "DIVNRA")
         _require(component not in components)
@@ -95,6 +99,12 @@ def _check(account, groups, day, activities):
     observed = v3_broker.Snapshot(account.account, day, after, (), tuple(activities))
     links = tuple(groups.get(day, ()))
     assets = {link.identifier: account.assets.get(link.claim.symbol) for link in links}
+    refs = {item.identifier: item.fingerprint for item in observed.activity}
+    for source in account.cash_review.links:
+        if source.max_asset is not None and source.identifier in assets:
+            _require(assets[source.identifier] in (None, source.max_asset)
+                     and source.reference == refs.get(source.identifier))
+            assets[source.identifier] = source.max_asset
     for item in observed.activity:
         asset = json.loads(item.content).get("asset_id")
         if asset is not None:
@@ -251,6 +261,11 @@ def basis(db, account):
     assets = prior.saved["proposal"]["account"]["assets"]
     _require(held == account.balances and cash == account.cash_review.previous_cash
              and all(assets.get(symbol) == str(account.assets.get(symbol)) for symbol in held))
+    if any(link.max_asset is not None for link in account.cash_review.links):
+        from . import aegis_payments
+        _require(not account.recover_from and not account.reduce_only and not account.migration)
+        aegis_payments.verify_links(prior, account.cash_review.links)
+        _require({r.action for r in account.max_rights}.isdisjoint(link.claim.action for link in account.cash_review.links))
     used_ids = set()
     history = rc1_resolution._cash_history(db, account.account, account.session, earlier_only=True, fee_ids=used_ids)
     used_ids.update(link.identifier for link in history)

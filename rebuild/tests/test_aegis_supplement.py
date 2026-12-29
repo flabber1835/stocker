@@ -32,6 +32,48 @@ def _data(data):
     return b64encode(data if isinstance(data, bytes) else json.dumps(data).encode()).decode()
 
 
+SPECIAL = (b"<p>In addition, each shareholder at the effective time of the merger "
+           b"will receive a special cash dividend of $2.00 per share.</p>")
+
+
+def test_strict_alert_requires_all_cash_terms(monkeypatch):
+    from stocker_batch import aegis_delivery, paper_morning
+
+    assert source.components(KEY, TITLE, PAGE, PRIOR, DAY) == ("ABC", CODE, Decimal("32.40"), 0)
+    both = PAGE + SPECIAL
+    assert source.components(KEY, TITLE, both, PRIOR, DAY) == ("ABC", CODE, Decimal("32.40"), 2)
+    # Offline cross-check of the actual execution adapter.
+    monkeypatch.setattr(paper_morning, "utcnow", lambda: STAMP)
+    def fetch(host, path, headers):
+        assert not headers and host == source.HOST
+        return {source.FEED: FEED, source.ALERT + KEY: both}[path]
+    monkeypatch.setattr(context, "_get", fetch)
+    proof = aegis_delivery.corroborate(NS(session=DAY, symbol="ABC", asset=ID))
+    assert proof.principal == Decimal("32.40") and proof.additional == 2
+
+
+def test_exchange_listing_total_is_not_consideration():
+    footer = (b"<p>Nasdaq (Nasdaq: NDAQ) is a leading global provider. The exchange has 2,000 total "
+              b"listings with a market value of approximately $12 trillion.</p>")
+    assert source.components(KEY, TITLE, PAGE + footer, PRIOR, DAY)[2:] == (Decimal("32.40"), 0)
+    with pytest.raises(ValueError):
+        source.components(KEY, TITLE, PAGE + footer.replace(b"</p>", b" Plus $4 per share.</p>"), PRIOR, DAY)
+
+
+@pytest.mark.parametrize("ambiguity", [
+    SPECIAL * 2, SPECIAL.replace(b"effective time", b"record date"),
+    b"<li>Plus another payment of $3</li>", b"<p>A distribution may be due.</p>",
+    b"<div>Additional consideration applies</div>", b"<td>$0.50</td>",
+])
+def test_unverified_extra_payment_never_proves_simple_price(ambiguity):
+    page = PAGE + ambiguity
+    with pytest.raises(ValueError):
+        source.components(KEY, TITLE, page, PRIOR, DAY)
+    data = dict(feed=_data(FEED), pages={KEY: _data(page)})
+    assert extra._alerts(data, PRIOR, DAY, STAMP, components=True) == {}
+    assert extra._alerts(data, PRIOR, DAY, STAMP) == {"ABC": (CODE, Decimal("32.40"))}
+
+
 def test_discovery_is_fixed_host_and_dated():
     assert source.candidates(FEED, STAMP) == {KEY: TITLE}
     assert source.candidates(FEED.replace(b"www.nasdaqtrader.com", b"elsewhere.org"), STAMP) == {}
