@@ -11,9 +11,12 @@ const minute = 60_000
 const morning = 8 * 60 + 20
 const evening = 17 * 60 + 10
 
+const pacificParts = now => Object.fromEntries(pacific.formatToParts(now).map(p => [p.type, p.value]))
+const calendarDate = parts => parts.year + "-" + parts.month + "-" + parts.day
+
 export function dueSlot(now, installedAt) {
   if (![now, installedAt].every(Number.isSafeInteger) || installedAt < 0 || now <= installedAt) return null
-  const parts = Object.fromEntries(pacific.formatToParts(now).map(p => [p.type, p.value]))
+  const parts = pacificParts(now)
   if (["Sat", "Sun"].includes(parts.weekday)) return null
   const time = Number(parts.hour) * 60 + Number(parts.minute)
   if (time < morning) return null
@@ -21,7 +24,7 @@ export function dueSlot(now, installedAt) {
   // Daylight saving transitions occur on Sundays, outside either weekday slot.
   const start = now - now % minute - (time - (kind === "morning" ? morning : evening)) * minute
   if (installedAt >= start) return null
-  return { kind, date: parts.year + "-" + parts.month + "-" + parts.day, start, deadline: start + 30 * minute }
+  return { kind, date: calendarDate(parts), start, deadline: start + 30 * minute }
 }
 
 const maxBytes = 4096
@@ -56,14 +59,14 @@ async function record(path) {
   }
 }
 
-function day(value) {
+export function day(value) {
   return typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) &&
     new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value
 }
 
 // Windows emits seven fractional digits. Keep 100 ns ticks for boundary comparisons.
 const ticks = ms => BigInt(ms) * 10_000n
-function timestamp(value) {
+export function timestamp(value) {
   check(typeof value === "string")
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.(\d{7})Z$/.exec(value)
   check(match)
@@ -80,13 +83,15 @@ function validate(row, slot, now) {
   const { utc, verified_utc, name, sha256, bytes, close, opening, shadow, lineage } = row
   const started = timestamp(utc)
   const verified = timestamp(verified_utc)
-  check(started >= ticks(slot.start) && started < ticks(slot.start + 5 * minute) &&
-    verified >= started && verified <= ticks(slot.deadline) && verified <= ticks(now))
+  check(verified >= started && verified <= ticks(now))
+  if (slot) check(started >= ticks(slot.start) && started < ticks(slot.start + 5 * minute) &&
+    verified <= ticks(slot.deadline))
   const match = typeof name === "string" && generation.exec(name)
   check(match && archiveTime(started) <= match[1] && match[1] <= archiveTime(verified))
   check(hash(sha256) && hash(lineage) && Number.isSafeInteger(bytes) && bytes >= 25 &&
     bytes <= 16 * 2 ** 30 + 32 * 2 ** 20 + 23)
-  check([close, opening, shadow].every(value => day(value) && value <= slot.date))
+  const date = slot?.date ?? calendarDate(pacificParts(Date.parse(utc)))
+  check([close, opening, shadow].every(value => day(value) && value <= date))
   const common = { name, sha256, bytes, utc, close, held: false, lineage }
   check(isDeepStrictEqual(row, {
     ...common, status: "verified", phase: "complete", mode: "Backup",
@@ -96,10 +101,10 @@ function validate(row, slot, now) {
   return { status: "sealed", ...common }
 }
 
-export async function verifiedBackup(root, slot, now) {
+// A local recovery point can be off schedule. Only verifiedBackup qualifies a slot.
+export async function recoveryEvidence(root, now, slot = null) {
   try {
-    check(isAbsolute(root) && resolve(root) === root && !/^[\\/]{2}/.test(root))
-    check(slot && isDeepStrictEqual(slot, dueSlot(now, 0)))
+    check(isAbsolute(root) && !/^[\\/]{2}/.test(root) && resolve(root) === root)
     const path = join(root, "status.json")
     const status = await record(path)
     const { split, ...full } = status
@@ -110,13 +115,24 @@ export async function verifiedBackup(root, slot, now) {
     const { shared_sha256, account_sha256, completed_utc } = split
     check(hash(shared_sha256) && hash(account_sha256) && shared_sha256 !== account_sha256)
     const completed = timestamp(completed_utc)
-    check(completed >= timestamp(full.verified_utc) && completed <= ticks(slot.deadline) && completed <= ticks(now))
+    check(completed >= timestamp(full.verified_utc) && completed <= ticks(now))
+    if (slot) check(completed <= ticks(slot.deadline))
     check(isDeepStrictEqual(split, {
       status: "verified", name: full.name, source_sha256: full.sha256, shared_sha256, account_sha256,
       lineage: full.lineage, close: full.close, recovery_hold: true, trading_enabled: false, completed_utc
     }))
     check(isDeepStrictEqual(await record(base + ".split.json"), split))
-    return isDeepStrictEqual(await record(path), status)
+    check(isDeepStrictEqual(await record(path), status))
+    return { close: full.close, opening: full.opening, started_utc: full.utc, completed_utc }
+  } catch {
+    return null
+  }
+}
+
+export async function verifiedBackup(root, slot, now) {
+  try {
+    check(slot && isDeepStrictEqual(slot, dueSlot(now, 0)))
+    return (await recoveryEvidence(root, now, slot)) !== null
   } catch {
     return false
   }
