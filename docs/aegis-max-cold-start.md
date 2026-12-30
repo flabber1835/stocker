@@ -1,5 +1,9 @@
 # Aegis Max cold start
 
+For a fresh **offline** replay from the accepted epoch, use the
+[portable archive](aegis-shared-archive.md). The original launch and
+historical regeneration procedure below still applies to its original scope.
+
 Recreate Aegis Max from preserved market evidence in a new private directory.
 The strategy and trading-day contract stay fixed. The existing installation is
 an independent comparison target, never a source of positions or current votes.
