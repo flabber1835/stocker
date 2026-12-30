@@ -41,7 +41,8 @@ async function fixture(t) {
   const paths = {
     status: join(root, "status.json"),
     seal: join(receipts, name + ".json"),
-    drill: join(receipts, name + ".verified.json")
+    drill: join(receipts, name + ".verified.json"),
+    split: join(receipts, name + ".split.json")
   }
   t.after(async () => {
     for (const path of Object.values(paths)) {
@@ -62,7 +63,12 @@ async function fixture(t) {
       ...changes
     }
     const seal = { status: "sealed", ...Object.fromEntries(Object.keys(common).map(key => [key, result[key]])) }
-    const records = { status: result, seal, drill: { ...result, phase: "drill" } }
+    const split = {
+      status: "verified", name: result.name, source_sha256: result.sha256, shared_sha256: "c".repeat(64),
+      account_sha256: "d".repeat(64), close: result.close, lineage: result.lineage,
+      recovery_hold: true, trading_enabled: false, completed_utc: result.verified_utc
+    }
+    const records = { status: { ...result, split }, seal, drill: { ...result, phase: "drill" }, split }
     for (const [part, path] of Object.entries(paths)) {
       await writeFile(path, JSON.stringify({ ...records[part], ...patches[part] }))
     }
@@ -89,7 +95,9 @@ test("only a clean, complete offline Backup and its exact independent receipts q
     { drill: { phase: "complete" } }, { drill: { held: true } }, { seal: { status: "verified" } },
     { seal: { sha256: "c".repeat(64) } }, { drill: { bytes: 999 } }, { seal: { name: "other" } },
     { seal: { lineage: "a".repeat(64) } }, { seal: { close: "2026-12-28" } },
-    { drill: { verified_utc: "2026-12-30T01:11:09.9931101Z" } }
+    { drill: { verified_utc: "2026-12-30T01:11:09.9931101Z" } },
+    { split: { source_sha256: "f".repeat(64) } }, { split: { account_sha256: "e".repeat(64) } },
+    { status: { split: undefined } }
   ]) {
     await prepare({}, patches)
     assert.equal(await verifiedBackup(root, slot, now), false, JSON.stringify(patches))
@@ -98,6 +106,23 @@ test("only a clean, complete offline Backup and its exact independent receipts q
     await prepare()
     await unlink(path)
     assert.equal(await verifiedBackup(root, slot, now), false)
+  }
+})
+
+test("matching split records must independently qualify by the same deadline", async t => {
+  const { paths, prepare, root } = await fixture(t)
+  await prepare()
+  const original = JSON.parse(await readFile(paths.status, "utf8"))
+  for (const changes of [
+    { status: "market" }, { status: "attention" }, { recovery_hold: false }, { trading_enabled: true },
+    { name: "other" }, { lineage: "a".repeat(64) }, { source_sha256: "e".repeat(64) },
+    { shared_sha256: "d".repeat(64) }, { account_sha256: null }, { close: "2026-12-28" },
+    { completed_utc: "2026-12-30T01:11:09.9931099Z" }, { completed_utc: "2026-12-30T01:40:00.0000001Z" }
+  ]) {
+    const split = { ...original.split, ...changes }
+    await writeFile(paths.status, JSON.stringify({ ...original, split }))
+    await writeFile(paths.split, JSON.stringify(split))
+    assert.equal(await verifiedBackup(root, slot, slot.deadline + minute), false)
   }
 })
 
@@ -129,6 +154,7 @@ test("only a valid generation for this run can select the receipts", async t => 
     const changed = name.replace("011005", stamp)
     paths.seal = join(root, "receipts", changed + ".json")
     paths.drill = join(root, "receipts", changed + ".verified.json")
+    paths.split = join(root, "receipts", changed + ".split.json")
     const late = stamp === "011500" ? {
       utc: "2026-12-30T01:15:00.0000000Z", verified_utc: "2026-12-30T01:16:00.0000000Z"
     } : {}

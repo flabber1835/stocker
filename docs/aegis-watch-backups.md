@@ -1,5 +1,9 @@
 # External monitoring of Aegis Max backups
 
+For [Release 5](aegis-unattended.md), background tasks replace the
+signed-in deployment. Scheduled success requires both the full backup
+and a verified portable recovery of the same generation.
+
 The monitor reads the [Windows backup runner's](aegis-backup-windows.md)
 local evidence. It never starts the runner, connects to the NAS, opens an
 archive, obtains broker credentials or changes a trading decision. Only the

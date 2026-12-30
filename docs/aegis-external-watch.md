@@ -1,5 +1,9 @@
 # Release 3 • Aegis Max external outage monitoring
 
+For [Release 5](aegis-unattended.md), background tasks replace the
+signed-in deployment. Scheduled success requires both the full backup
+and a verified portable recovery of the same generation.
+
 The [private notifications service](aegis-max-notifications.md) cannot report
 loss of its own computer or network. A separate, windowless Windows task
 reports to three owner-selected Healthchecks.io checks. It has no trading

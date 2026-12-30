@@ -1,5 +1,9 @@
 # Aegis Max backup on Windows
 
+For [Release 5](aegis-unattended.md), background tasks replace the
+signed-in deployment. Scheduled success requires both the full backup
+and a verified portable recovery of the same generation.
+
 Use this manual entry point from an approved immutable release matching the
 installed daily and PAPER applications. Its sibling `run.py` runs under the
 existing isolated Testudo owner in Ubuntu. The Windows session manages

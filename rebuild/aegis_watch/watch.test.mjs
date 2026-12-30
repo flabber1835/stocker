@@ -56,7 +56,11 @@ async function setup(t) {
     const result = { ...common, status: "verified", phase: "complete", mode: "Backup", stale: false,
       newer_evidence: false, opening: "2026-12-30", shadow: "2026-12-28", comparison: "offline",
       trading_enabled: false, verified_utc: "2026-12-30T16:21:01.0000000Z" }
-    await store(join(backup, "status.json"), result)
+    const split = { status: "verified", name: common.name, source_sha256: common.sha256,
+      shared_sha256: "c".repeat(64), account_sha256: "d".repeat(64), close: common.close,
+      lineage: common.lineage, recovery_hold: true, trading_enabled: false, completed_utc: result.verified_utc }
+    await store(join(backup, "status.json"), { ...result, split })
+    await store(join(receipts, common.name + ".split.json"), split)
     await store(join(receipts, common.name + ".json"), { ...common, status: "sealed" })
     await store(join(receipts, common.name + ".verified.json"), { ...result, phase: "drill" })
   }

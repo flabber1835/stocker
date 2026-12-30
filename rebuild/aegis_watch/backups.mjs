@@ -102,10 +102,20 @@ export async function verifiedBackup(root, slot, now) {
     check(slot && isDeepStrictEqual(slot, dueSlot(now, 0)))
     const path = join(root, "status.json")
     const status = await record(path)
-    const seal = validate(status, slot, now)
+    const { split, ...full } = status
+    const seal = validate(full, slot, now)
     const base = join(root, "receipts", status.name)
     check(isDeepStrictEqual(await record(base + ".json"), seal))
-    check(isDeepStrictEqual(await record(base + ".verified.json"), { ...status, phase: "drill" }))
+    check(isDeepStrictEqual(await record(base + ".verified.json"), { ...full, phase: "drill" }))
+    const { shared_sha256, account_sha256, completed_utc } = split
+    check(hash(shared_sha256) && hash(account_sha256) && shared_sha256 !== account_sha256)
+    const completed = timestamp(completed_utc)
+    check(completed >= timestamp(full.verified_utc) && completed <= ticks(slot.deadline) && completed <= ticks(now))
+    check(isDeepStrictEqual(split, {
+      status: "verified", name: full.name, source_sha256: full.sha256, shared_sha256, account_sha256,
+      lineage: full.lineage, close: full.close, recovery_hold: true, trading_enabled: false, completed_utc
+    }))
+    check(isDeepStrictEqual(await record(base + ".split.json"), split))
     return isDeepStrictEqual(await record(path), status)
   } catch {
     return false
