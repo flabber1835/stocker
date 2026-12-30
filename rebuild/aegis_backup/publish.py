@@ -48,12 +48,14 @@ def _home():
     return root
 
 
-def _copy(source, target, files, *, area=None):
+def _copy(source, target, files, *, area=None, sizes=None):
     """Cross the Windows ACL boundary with exclusive, verified, bounded copies."""
     exporting = area is not None
     require(source.resolve(strict=True) == source and target.resolve(strict=True) == target)
     infos = {name: envelope._regular(source / name, envelope._LIMIT if name.endswith(".aegis") else 1 << 20,
                                      private=exporting) for name in files}
+    if sizes is not None:
+        require({name: info.st_size for name, info in infos.items()} == sizes)
     archive._reserve(sum(info.st_size for info in infos.values()), target)
     entries = []
     for name, expected in files.items():
@@ -86,7 +88,7 @@ def _files(kind, key, frames, days, receipt=None):
     return files
 
 
-def _prepare(stage, source, sha, lineage, *, market_only):
+def _prepare(stage, source, sha, lineage, *, market_only, native=False):
     root = _home()
     shared, private = root / "shared", root / "paper"
     progress = {}
@@ -102,7 +104,12 @@ def _prepare(stage, source, sha, lineage, *, market_only):
     market = commit.select(shared, digest, lineage)
     require(all(result[k] == v for k, v in market.items()))
     frames, days = commit.references(shared, digest, lineage)
-    _stage(stage)  # The detached replay can take several minutes.
+    # Recheck the destination after the potentially long detached replay.
+    if native:
+        envelope._private(stage)
+        require(not any(stage.iterdir()))
+    else:
+        _stage(stage)
     (stage / SHARED).mkdir(mode=0o700)
     files = _copy(shared, stage / SHARED, _files("shared", digest, frames, days, market), area=SHARED)
     report = dict(status="market", attention=True, trading_enabled=False, files=files, close=market["close"],

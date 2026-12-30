@@ -255,6 +255,9 @@ two heartbeat senders to mask an outage. Preserve the owner's original task
 definitions. Restore them only after stopping the replacement. Keep remote
 access separate from Aegis.
 
+Follow the [Release 5.3 transition](aegis-support-services.md) for role
+isolation, the Linux backup handoff and the separate commissioning checks.
+
 ## 4. Transfer PAPER authority separately
 
 Follow the invested recovery contract. Require a separately reviewed switch,

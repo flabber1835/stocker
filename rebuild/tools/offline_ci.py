@@ -30,6 +30,8 @@ REQUIRED = frozenset({
 ARCHIVE_MODULES = frozenset({
     "tests.test_aegis_archive",
     "tests.test_aegis_archive_account",
+    "tests.test_aegis_archive_bridge",
+    "tests.test_aegis_support_linux",
     "tests.test_aegis_archive_commit",
     "tests.test_aegis_archive_days",
     "tests.test_aegis_archive_replay",
