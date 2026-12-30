@@ -95,6 +95,8 @@ jobs:
           .\aegis_backup\test_rehearsal_fetch.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_rehearsal_task.ps1
           .\aegis_backup\test_rehearsal_worker.ps1
+          .\aegis_backup\test_roth_worker.ps1
+          .\aegis_backup\test_roth_install.ps1
           .\aegis_backup\test_support_jobs.ps1
           .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_files.ps1 -TemporaryRoot $env:RUNNER_TEMP
