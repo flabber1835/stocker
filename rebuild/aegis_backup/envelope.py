@@ -14,7 +14,6 @@ _COUNT = 100_000
 _PAYLOAD = 16 << 30
 _INDEX = 32 << 20
 _LIMIT = len(_HEADER) + _PAYLOAD + _INDEX + 8
-STAGE = Path("/mnt/c/Users/mbron/AppData/Local/AegisMaxBackup/stage")
 
 
 def _check(condition):
@@ -35,6 +34,24 @@ def _regular(path, limit, *, private=True):
     if private:
         _check(info.st_uid == os.getuid() and info.st_mode == stat.S_IFREG | 0o600)
     return info
+
+
+def _installed_stage(source: str) -> Path | None:
+    """Only the installed Windows package may substitute its private ACLs for Linux modes."""
+    installation = re.fullmatch(
+        r"/mnt/c/Users/([A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9_-])?)/AppData/Local/"
+        r"AegisMaxBackup/app-[a-f0-9]{40}/rebuild/aegis_backup/envelope\.py", source)
+    if not installation or re.match(r"(?:CON|PRN|AUX|NUL|COM\d|LPT\d)(?:\.|$)", installation[1], re.I):
+        return None
+    module = Path(source)
+    try:
+        _regular(module, _LIMIT, private=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return module.parents[3] / "stage"
+
+
+STAGE = _installed_stage(__file__)
 
 
 def _read(path, info):
