@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# One immutable archive, using only the interactive owner's existing Windows logon.
+# One immutable archive, using the Windows task owner's authenticated SMB session.
 [CmdletBinding(PositionalBinding=$false)]
 param([string]$Mode, [string]$Share, [string]$File, [string]$Name, [string]$Digest)
 
@@ -245,6 +245,11 @@ function Copy-AegisBytes([IO.Stream]$Source, [IO.Stream]$Output, [long]$Remainin
 }
 
 function Copy-AegisArchive([string]$From, [string]$To, [string]$Hash, [bool]$Publishing, $Site, $Session) {
+    return Copy-AegisObject $From $To $Hash $Publishing $Site $Session
+}
+
+function Copy-AegisObject([string]$From, [string]$To, [string]$Hash, [bool]$Publishing, $Site, $Session,
+                          [long]$ExpectedLength=0, [bool]$Metadata=$false) {
     Assert-AegisRegular $From $false
     Assert-AegisTransport (![IO.File]::Exists($To))
     $directory=[IO.Path]::GetDirectoryName($To)
@@ -253,7 +258,12 @@ function Copy-AegisArchive([string]$From, [string]$To, [string]$Hash, [bool]$Pub
     try {
         if (!$Publishing) { Assert-AegisSession $Site $Session $source.SafeFileHandle }
         $length=$source.Length
-        Assert-AegisEnvelope $source
+        if ($ExpectedLength) { Assert-AegisTransport ($length -eq $ExpectedLength) }
+        if ($Metadata) {
+            # Only the split publisher's independently pinned small records skip archive framing.
+            Assert-AegisTransport ($ExpectedLength -gt 0 -and $length -le 1MB -and
+                $From -notmatch '\.aegis\z' -and $To -notmatch '\.aegis\z')
+        } else { Assert-AegisEnvelope $source }
         if ($Publishing) {
             Assert-AegisTransport ((Get-AegisHash $source) -ceq $Hash)
             $source.Position=0

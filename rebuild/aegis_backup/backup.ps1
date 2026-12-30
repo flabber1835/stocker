@@ -4,6 +4,8 @@ param([string]$Mode, [string]$Share, [string]$Name, [string]$Digest)
 
 $request = @($Mode, $Share, $Name, $Digest)
 . "$PSScriptRoot\smb.ps1"
+. "$PSScriptRoot\split_smb.ps1"
+. "$PSScriptRoot\publish.ps1"
 
 function New-AegisPrivateDirectory([string]$Path) {
     if (![IO.Directory]::Exists($Path)) {
@@ -70,23 +72,35 @@ function ConvertTo-AegisLinuxPath([string]$Path) {
     return '/mnt/' + $Path.Substring(0,1).ToLowerInvariant() + $Path.Substring(2).Replace('\','/')
 }
 
-function Invoke-AegisLinux([string]$Action, [string]$Archive, [string]$Sha) {
-    $runner = ConvertTo-AegisLinuxPath "$PSScriptRoot\run.py"
+function Invoke-AegisWorker([string]$Script, [string[]]$Parameters) {
+    Assert-AegisTransport ($Script -cin @('run.py','publish.py'))
+    $runner = ConvertTo-AegisLinuxPath "$PSScriptRoot\$Script"
     $arguments = @('-d','Ubuntu','-u','stocker-testudo','--exec','/usr/bin/env','-i',
         'HOME=/home/stocker-testudo','PATH=/usr/bin:/bin','LANG=C.UTF-8','OPENBLAS_NUM_THREADS=1',
         'OMP_NUM_THREADS=1','/home/stocker-testudo/testudo/release-0a1c5525d/.venv/bin/python',
-        '-IB',$runner,$Action)
-    if ($Archive) { $arguments += ConvertTo-AegisLinuxPath $Archive }
-    if ($Sha) { $arguments += $Sha }
+        '-IB',$runner) + $Parameters
     $wsl = "$env:SystemRoot\System32\wsl.exe"
     # PowerShell 5.1 can turn a benign libpq warning on stderr into a terminating error.
     $ErrorActionPreference = 'Continue'
     $output = @(& $wsl @arguments 2>$null)
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
-    Assert-AegisTransport ($code -eq 0 -and $output.Count -eq 1 -and $output[0] -is [string] -and
-        $output[0].Length -lt 16384 -and $output[0].Trim().StartsWith('{'))
-    return ($output[0] | ConvertFrom-Json)
+    Assert-AegisTransport ($output.Count -eq 1 -and $output[0] -is [string] -and
+        $output[0].Length -lt 8MB -and $output[0].Trim().StartsWith('{'))
+    $result = $output[0] | ConvertFrom-Json
+    if ($Script -ceq 'publish.py') {
+        Assert-AegisTransport ($result.trading_enabled -is [bool] -and !$result.trading_enabled -and
+            (($code -eq 0 -and $result.status -ceq 'verified') -or
+             ($code -eq 2 -and $result.status -cin @('market','attention'))))
+    } else { Assert-AegisTransport ($code -eq 0 -and $output[0].Length -lt 16384) }
+    return $result
+}
+
+function Invoke-AegisLinux([string]$Action, [string]$Archive, [string]$Sha) {
+    $arguments = @($Action)
+    if ($Archive) { $arguments += ConvertTo-AegisLinuxPath $Archive }
+    if ($Sha) { $arguments += $Sha }
+    return Invoke-AegisWorker 'run.py' $arguments
 }
 
 function Assert-AegisDate($Date) {
@@ -212,7 +226,14 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
             $expected = 'offline'
             if ($Action -ceq 'Compare') { $record.phase = 'compare'; $expected = 'matched' }
             Write-AegisLocal $state $record $true
-            $result = Invoke-AegisLinux $record.phase $copy $Sha
+            try { $result = Invoke-AegisLinux $record.phase $copy $Sha }
+            catch {
+                if ($Action -ceq 'Backup') {
+                    $record.phase = 'blocked-drill'
+                    $null = Invoke-AegisDailySplit $base $Unc $principal $copy $record -MarketOnly
+                }
+                throw
+            }
             Assert-AegisTransport ($result.status -ceq 'verified' -and $result.comparison -ceq $expected -and
                 $result.lineage -is [string] -and $result.lineage -cmatch '\A[0-9a-f]{64}\z' -and
                 $result.trading_enabled -is [bool] -and !$result.trading_enabled)
@@ -236,7 +257,16 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
             $record.comparison = $expected
             $record.trading_enabled = $false
             $record.verified_utc = [datetime]::UtcNow.ToString('o')
-            if ($Action -ceq 'Backup') { Write-AegisLocal "$base\receipts\$Generation.verified.json" $record }
+            if ($Action -ceq 'Backup') {
+                Write-AegisLocal "$base\receipts\$Generation.verified.json" $record
+                # Uncommitted inputs stay in the full attention backup. The
+                # portable stream accepts only a complete committed prefix.
+                if (!$record.newer_evidence) {
+                    $record.phase = 'split'
+                    $record.split = Invoke-AegisDailySplit $base $Unc $principal $copy $record
+                    Assert-AegisTransport ($record.split.status -ceq $record.status)
+                }
+            }
             $record.phase = 'cleanup'
             foreach ($path in $scratch) { $null = Assert-AegisLocalArchive $path $Sha }
             foreach ($path in $scratch) { [IO.File]::Delete($path) }

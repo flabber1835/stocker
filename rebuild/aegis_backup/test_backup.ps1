@@ -105,6 +105,53 @@ function Invoke-AegisTransport($Operation,$Location,$Local,$Remote,$Pin,$Expecte
     return [pscustomobject]@{mode=$Operation; sha256=$Pin; name=$Remote; bytes=$script:inputBytes.Length}
 }
 
+function Invoke-AegisWorker($ScriptName,$Parameters) {
+    $action = $Parameters[0]
+    $script:events += $action
+    Expect ($ScriptName -ceq 'publish.py')
+    $held = $script:fault -ceq 'held'
+    $stale = $script:fault -ceq 'stale'
+    $result = [ordered]@{status='verified'; trading_enabled=$false; shared_sha256='c'*64
+        account_sha256='d'*64; source_sha256=$script:sha; close='2026-12-29'
+        lineage=$script:lineage; attention=($held -or $stale); recovery_hold=$true}
+    if ($action -ceq 'verify') {
+        Expect ($Parameters[2] -ceq $script:sha -and $Parameters[3] -ceq $script:lineage -and
+            $Parameters[4] -ceq $result.shared_sha256 -and $Parameters[5] -ceq $result.account_sha256)
+        if ($script:fault -ceq 'splitReplay') { $result.account_sha256 = 'f'*64 }
+        if ($script:fault -ceq 'splitHold') { $result.recovery_hold = $false }
+    } else {
+        Expect ($action -cin @('prepare','prepare-market') -and $Parameters[3] -ceq $script:sha -and
+            $Parameters[4] -ceq $script:lineage -and $Parameters[2] -cmatch '/stage/fetch-[0-9a-f]{32}\.aegis\z')
+        $result.held_at_capture = $held
+        $result.stale_at_capture = $stale
+        if ($result.attention) { $result.status = 'attention' }
+        if ($script:fault -ceq 'splitSource') { $result.source_sha256 = 'b'*64 }
+        if ($action -ceq 'prepare-market' -or $script:fault -ceq 'market') {
+            $result.status = 'market'
+            $result.attention = $true
+            $result.account_sha256 = $null
+        }
+    }
+    return [pscustomobject]$result
+}
+
+function Publish-AegisSplitFiles($Location,$Owner,$Stage,$Plan) {
+    Expect ($Location -ceq $unc -and $Owner -ceq ('a'*64) -and (Test-Path -LiteralPath $Stage))
+    $script:events += 'splitUpload'
+    if ($script:fault -ceq 'splitUpload') { throw 'synthetic transfer failure' }
+}
+
+function Get-AegisSplitFiles($Location,$Owner,$Stage,$Plan) {
+    Expect ($Location -ceq $unc -and $Owner -ceq ('a'*64) -and (Test-Path -LiteralPath $Stage))
+    $script:events += 'splitFetch'
+    if ($script:fault -ceq 'splitFetch') { throw 'synthetic readback failure' }
+}
+
+function Remove-AegisSplitStage($Stage,$Plan) {
+    Expect ($Stage.StartsWith("$store\stage\r5-"))
+    [IO.Directory]::Delete($Stage)
+}
+
 function Run-BackupCase($Operation,$Scenario,$Expected,$Order,[string]$Generation,[string]$Pin) {
     $script:fault = $Scenario
     $script:events = @()
@@ -139,10 +186,14 @@ try {
     Expect ($script:events.Count -eq 0)
     $null = Run-BackupCase Drill '' failed '' 'not-a-generation' $script:sha
     $null = Run-BackupCase InitKey '' failed ''
-    $order = 'seal,Publish,Fetch,drill'
+    $full = 'seal,Publish,Fetch,drill'
+    $order = "$full,prepare,splitUpload,splitFetch,verify"
     $receipt = Run-BackupCase Backup '' verified $order
     Expect ($receipt.shadow -ceq '2026-12-28' -and $receipt.close -ceq '2026-12-29')
     $selected = $receipt.name
+    $split = [IO.File]::ReadAllText("$store\receipts\$selected.split.json") | ConvertFrom-Json
+    Expect ($split.name -ceq $selected -and $split.source_sha256 -ceq $script:sha -and
+        $split.status -ceq 'verified' -and $split.account_sha256 -ceq ('d'*64) -and $split.recovery_hold)
     Expect ($selected -cmatch '\Aaegis-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}\.aegis\z')
     $legacy = [IO.Path]::ChangeExtension($selected,'.gpg')
     $null = Run-BackupCase Drill '' failed '' $legacy $script:sha
@@ -154,7 +205,8 @@ try {
     $prior = [IO.File]::ReadAllText("$store\receipts\$selected.json")
     $null = Run-BackupCase Drill '' verified 'Fetch,drill' $selected $script:sha
     $null = Run-BackupCase Compare '' verified 'Fetch,compare' $selected $script:sha
-    foreach ($flag in @('stale','held','newer_evidence')) {
+    $null = Run-BackupCase Backup newer_evidence attention $full
+    foreach ($flag in @('stale','held')) {
         $result = Run-BackupCase Backup $flag attention $order
         Expect ($result[$flag] -eq $true)
     }
@@ -163,18 +215,33 @@ try {
     $null = Run-BackupCase Backup publish failed 'seal,Publish'
     Expect (@(Get-ChildItem -LiteralPath "$store\stage" -Force).Count -eq 2)
     $null = Run-BackupCase Backup fetch failed 'seal,Publish,Fetch'
-    foreach ($reason in @('drill','badFlag','close','enabled','changed','wrongTip')) {
-        $null = Run-BackupCase Backup $reason failed $order
+    $blocked = Run-BackupCase Backup drill failed "$full,prepare-market,splitUpload"
+    Expect (Test-Path -LiteralPath "$store\receipts\$($blocked.name).market.json")
+    foreach ($reason in @('badFlag','close','enabled','changed','wrongTip')) {
+        $null = Run-BackupCase Backup $reason failed $full
     }
     $null = Run-BackupCase Backup badLineage failed 'seal'
     $null = Run-BackupCase Drill shortTip failed 'Fetch,drill' $selected $script:sha
     $null = Run-BackupCase Compare notMatched failed 'Fetch,compare' $selected $script:sha
-    Expect (@(Get-ChildItem -LiteralPath "$store\stage" -Force).Count -eq 19)
+    Expect (@(Get-ChildItem -LiteralPath "$store\stage" -File -Force).Count -eq 19)
     Expect ([IO.File]::ReadAllText("$store\receipts\$selected.json") -ceq $prior)
     $last = [IO.File]::ReadAllText("$store\status.json") | ConvertFrom-Json
     Expect ($last.status -ceq 'failed' -and $last.phase -ceq 'compare')
     $busy = [IO.File]::Open("$store\operation.lock",'Open','ReadWrite','None')
     try { $null = Run-BackupCase Backup '' failed '' } finally { $busy.Dispose() }
+    foreach ($case in @('splitSource','splitUpload','market','splitFetch','splitReplay','splitHold')) {
+        $operations = switch ($case) {
+            'splitSource' { "$full,prepare" }
+            'splitUpload' { "$full,prepare,splitUpload" }
+            'market' { "$full,prepare,splitUpload" }
+            'splitFetch' { "$full,prepare,splitUpload,splitFetch" }
+            default { $order }
+        }
+        $blocked = Run-BackupCase Backup $case failed $operations
+        Expect ($blocked.phase -ceq 'split')
+        Expect (Test-Path -LiteralPath "$store\receipts\$($blocked.name).verified.json")
+        Expect (!(Test-Path -LiteralPath "$store\receipts\$($blocked.name).split.json"))
+    }
     Write-Output 'Aegis Windows orchestration checks passed on synthetic local files.'
 } finally {
     $actual = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $script:temp).ProviderPath)

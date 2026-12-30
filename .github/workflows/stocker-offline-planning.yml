@@ -76,3 +76,19 @@ jobs:
           python -B -m coverage report
           python -B -m coverage json -o "$RUNNER_TEMP/coverage.json"
           python -IB tools/offline_ci.py coverage "$RUNNER_TEMP/coverage.json" >> "$GITHUB_STEP_SUMMARY"
+
+  unattended-windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - *source
+      - name: Exercise offline Windows backup, task and commissioning boundaries
+        shell: powershell
+        run: |
+          .\aegis_backup\test_smb.ps1
+          .\aegis_backup\test_backup.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_backup\test_split_smb.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_backup\test_unattended.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_backup\test_commission.ps1 -TemporaryRoot $env:RUNNER_TEMP
+      - name: Verify slot evidence and monitor behavior offline
+        run: node --test aegis_watch/backups.test.mjs aegis_watch/network.test.mjs aegis_watch/watch.test.mjs

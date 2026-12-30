@@ -1,5 +1,9 @@
 # Release 4 • Portable Max archive and detached recovery
 
+For [Release 5](aegis-unattended.md), background tasks replace the
+signed-in deployment. Scheduled success requires both the full backup
+and a verified portable recovery of the same generation.
+
 ## Accepted starting point
 
 For a new, **detached** installation, trust the approved December 24, 2026
