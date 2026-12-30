@@ -85,8 +85,8 @@ The isolated Testudo user reads the reviewed v7 archive once to seed a
 private display cache. Take the 60 voting helpers in launch order for each
 of the last 16 closes. Carry their opening gaps and the warming helpers
 through the December 24 boundary. Verify per-session warning counts using
-the unrounded sum of the last five opening gaps below -2%. Keep near
-threshold amber below -1.5% for display only. On subsequent runs follow
+the unrounded sum of the last five opening gaps below -2%. Keep these
+counts independent of the color scale. On subsequent runs follow
 the accepted daily lineage, compare each ballot, verify the checkpoint
 hash and require agreement with published status. Never advance or repair
 the ledger. Show the actual close date, mark delayed updates, and refuse
@@ -119,9 +119,11 @@ reconcile an order. The scheduled opening still performs its own checks.
 
 ## Presentation and serving
 
-Center the latest accepted model target in the corona. Show only the label
-“Wealth Core exposure” above the percentage in gold. Tap the center or
-activate it with the keyboard to pause or resume the animation. Omit the
+Start the portrait with the existing corona, about ten percent smaller.
+Center the Caesar’s Palace mark in the opening above two equally small lines,
+“Trading enabled” (or disabled or unavailable) and “Exposure: 55%”, using
+the actual accepted model target in gold. Tap the center or activate it
+with the keyboard to pause or resume the animation. Omit the
 market caption, clock face, date labels and date selection. Keep the
 model date in the operational readout below the holdings.
 
@@ -134,23 +136,29 @@ Each of the 60 strands follows one helper lane across the whole history.
 Preserve continuing helper identities across rotation using the first helper
 index. Interpolate scores only for painting light between closes.
 
-Use one fixed color scale for all dates and all 60 helpers. A strand's
-color follows its five-gap score at the displayed angle. Positive scores
-run through cyan, blue and violet. Near zero the light is pearl. Negative
-scores deepen from gold to amber, turning orange below −1.5%. Reserve red
-for scores strictly below the −2% helper warning threshold. Derive the
-plumes, rays, dust and glow from the same scale. Do not tint the corona by
-screen position, elapsed animation time or risk flag. This
-shows the distribution of helper scores across closes. Neighboring
-strands blend together. Use the verified warning count for exact totals.
+Choose the dominant hue from the last three accepted closes. For each,
+average the 60 projected five-gap scores. Weight the latest mean 60%,
+the previous mean 30% and the oldest mean 10%, independent of weekends
+and holidays. Map the weighted score continuously from calm blue through
+violet near zero to intense red at −2% and below. Use the same hue for
+the strands, plumes, rays, dust and glow. Keep the 16-close pattern in
+the shape and brightness. Avoid clipping the brightest strands to a flat
+color by adding light to the highlights.
+
+Make flares stronger and longer when the latest mean falls below the
+oldest of the three and quieter when it rises. Bound the effect at a
+one-percentage-point change in either direction. A flat trend leaves the
+flare strength unchanged. This is display only. It cannot change the
+published warning counts, risk flags, exposure or trading status. Use
+the verified warning count for exact totals.
 Motion changes brightness and shape without advancing dates. Pause when offscreen
 or hidden and start still for reduced motion. No image service or language
 model participates in rendering. If the browser cannot draw the portrait,
 hide it and keep the independent model readout, PAPER tables and alerts
 available. Retry the artwork on the next update.
 
-Keep the Caesars Palace mark above the autonomous trading status and the
-independent risk notice. Keep the five-column grid below the corona and the
+Keep the independent risk notice separate from the trading status.
+Keep the five-column grid below the corona and the
 PAPER designation in the operational readout and account tables.
 
 The trading status describes the monitored PAPER schedule. Show enabled only
@@ -165,14 +173,18 @@ Keep operational issues and delayed close notices visible above the art.
 Show occupied Core model slots and cooldowns in slot order, including
 pending exits and separate lots. Omit planned entries and ordinary
 vacancies. Show each cooldown as a noninteractive tile with the remaining
-trading days from the projection. Never decrement it by wall time.
+trading days from the projection. Display only the number in the ticker
+typeface and size. Provide the cooldown meaning and units to screen
+readers. Never decrement it by wall time.
 Start each row at the left edge, including an incomplete final row.
 Keep the grid distinct from actual PAPER positions and fills.
 
 Selecting a symbol highlights its tile and displays its local company
 name, falling back to the symbol. Only following that link opens the
 symbol’s Yahoo Finance quote in a new tab without a referrer or opener.
-Use a hyphen for a share class separator. Do not fetch or preload quotes.
+Use a hyphen for a share class separator and the ordinary quote URL.
+Clear the selection upon following the link so the default grid heading
+is back on return. Do not fetch or preload quotes.
 
 Allow the portrait panel to scroll away to give the tables the full screen.
 Retain the model date, target, helper warning count, peer flag, rate flag,

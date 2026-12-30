@@ -50,28 +50,49 @@ test("light varies smoothly between closes without changing the published rows",
   assert.deepEqual(rows, before)
 })
 
-test("each strand takes its hue from the score, with strict amber and warning thresholds", () => {
-  const scores = [1100, 0, -500, -1500, -1501, -2000, -2001, ...Array(53).fill(1100)]
-  const first = { first: 59, scores, affected: 1 }
-  const next = { first: 60, scores: [...scores.slice(1), 1100], affected: 1 }
-  const { colors } = sensorField([first, next])
-  const [pearl, gold, amber, orange, edge, red] = colors
-  const blue = colors[59]
-  assert.ok(blue[2] > blue[1] && blue[1] > blue[0])
-  assert.ok(Math.max(...pearl) - Math.min(...pearl) < 30)
-  assert.ok(gold[0] > gold[1] && gold[1] > gold[2])
-  assert.ok(gold[1] > amber[1] && amber[1] > orange[1])
-  assert.ok(orange[1] > edge[1] && edge[1] > red[1])
-  assert.ok(red[0] > 4 * Math.max(red[1], red[2]))
-  assert.deepEqual(colors.slice(0, 60), colors.slice(-60))
+function close(score) {
+  return { first: 0, scores: Array(60).fill(score), affected: score < -2000 ? 60 : 0 }
+}
+
+function steady(score) {
+  return sensorField([close(score), close(score), close(score)])
+}
+
+test("color weights the last three session means 10/30/60, oldest to newest", () => {
+  for (const [index, expected] of [-100, -300, -600].entries()) {
+    const recent = [close(0), close(0), close(0)]
+    recent[index] = close(-1000)
+    const wanted = steady(expected).color
+    assert.deepEqual(sensorField([close(5000), ...recent]).color, wanted)
+    assert.deepEqual(sensorField([close(-5000), ...recent]).color, wanted)
+  }
+  const uneven = close(0)
+  uneven.scores.fill(-2000, 0, 30)
+  const { color } = sensorField([close(0), close(0), uneven])
+  assert.deepEqual(color, steady(-600).color)
+  assert.notDeepEqual(color, steady(0).color)
 })
 
-test("moving the same warning to a different close moves its red hue with it", () => {
-  const row = value => ({ first: 0, scores: Array(60).fill(value), affected: value < -2000 ? 60 : 0 })
-  const forward = sensorField([row(-2500), row(2500)]).colors
-  const reversed = sensorField([row(2500), row(-2500)]).colors
-  assert.notDeepEqual(forward[0], forward.at(-1))
-  assert.deepEqual(forward[0], reversed.at(-1))
-  assert.deepEqual(forward.at(-1), reversed[0])
-  assert.deepEqual(forward[60 * SUBDIVISIONS / 2], sensorField([row(0), row(0)]).colors[0])
+test("calm blue passes through violet to intense red without changing individual warnings", () => {
+  const blue = steady(1800).color
+  const violet = steady(0).color
+  const boundary = steady(-2000)
+  const stressed = steady(-2500)
+  assert.ok(blue[2] > 3 * blue[1] && blue[1] > blue[0])
+  assert.ok(violet[2] > violet[0] && violet[0] > violet[1])
+  assert.ok(stressed.color[0] > 10 * Math.max(...stressed.color.slice(1)))
+  assert.deepEqual(boundary.color, stressed.color)
+  assert.equal(boundary.warnings.at(-1), 0)
+  assert.equal(stressed.warnings.at(-1), 1)
+})
+
+test("flare trend measures increasing or easing stress independently of color and caps at one point", () => {
+  const rising = sensorField([close(600), close(0), close(-100)])
+  const easing = sensorField([close(-600), close(0), close(100)])
+  assert.deepEqual(rising.color, easing.color)
+  assert.equal(rising.trend, 0.7)
+  assert.equal(easing.trend, -0.7)
+  assert.equal(steady(-3000).trend, 0)
+  assert.equal(sensorField([close(3000), close(0), close(-3000)]).trend, 1)
+  assert.equal(sensorField([close(-3000), close(0), close(3000)]).trend, -1)
 })

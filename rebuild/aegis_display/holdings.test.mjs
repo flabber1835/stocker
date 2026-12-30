@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
 import { coreTiles, createHoldings } from "./holdings.mjs"
 
 test("Core slots retain cooldowns, pending exits and separate lots in order but omit entries and vacancies", () => {
@@ -24,7 +25,7 @@ test("Core slots retain cooldowns, pending exits and separate lots in order but 
   assert.deepEqual(coreTiles([slots[0], slots[2]]), [])
 })
 
-test("only selecting a holding reveals a quote link, and cooldowns refresh without changing selection", t => {
+test("cooldowns refresh without changing selection and opening a quote clears it", async t => {
   const element = tag => ({
     tag, dataset: {}, children: [],
     getContext() { return null },
@@ -33,6 +34,8 @@ test("only selecting a holding reveals a quote link, and cooldowns refresh witho
     addEventListener(event, handler) { this[event] = handler },
     append(...nodes) { this.children.push(...nodes) },
     replaceChildren(...nodes) { this.children = nodes },
+    set textContent(text) { this.children = []; this.text = text },
+    get textContent() { return this.text },
     get childElementCount() { return this.children.length },
     remove() {}
   })
@@ -52,8 +55,10 @@ test("only selecting a holding reveals a quote link, and cooldowns refresh witho
   assert.equal(tile.tag, "span")
   assert.equal(tile.click, undefined)
   assert.equal(tile["aria-pressed"], undefined)
-  assert.equal(tile.children[0], "Cooldown")
-  assert.equal(tile.children[1].textContent, "14 days left")
+  assert.equal(tile.textContent, "14")
+  assert.equal(tile.className, "cp-asset cp-cooldown")
+  assert.equal(tile.role, "img")
+  assert.equal(tile["aria-label"], "Cooldown, 14 trading days remaining")
   assert.equal(title.children.length, 0)
   button.click()
   const [link] = title.children
@@ -63,12 +68,34 @@ test("only selecting a holding reveals a quote link, and cooldowns refresh witho
   assert.equal(link.target, "_blank")
   assert.equal(link.rel, "noopener noreferrer")
   holdings.update([share, cool(1), other])
-  assert.equal(grid.children[1].children[1].textContent, "1 day left")
+  assert.equal(grid.children[1].textContent, "1")
+  assert.equal(grid.children[1]["aria-label"], "Cooldown, 1 trading day remaining")
   assert.equal(grid.children[0]["aria-pressed"], "true")
   assert.equal(title.children[0].href, link.href)
+  const [refreshed] = title.children
+  refreshed.auxclick({ button: 2 })
+  await delay(0)
+  assert.equal(title.children[0], refreshed)
+  refreshed.click()
+  assert.equal(title.children[0], refreshed)
+  await delay(0)
+  assert.equal(grid.children[0]["aria-pressed"], "false")
+  assert.equal(title.children.length, 0)
+  assert.equal(title.textContent, "Core holdings")
+  assert.equal(title["data-active"], false)
   grid.children[2].click()
   assert.equal(title.children[0].textContent, "XYZ")
   assert.equal(title.children[0].href, "https://finance.yahoo.com/quote/XYZ/")
+  title.children[0].auxclick({ button: 1 })
+  await delay(0)
+  assert.equal(grid.children[2]["aria-pressed"], "false")
+  assert.equal(title.textContent, "Core holdings")
+  grid.children[0].click()
+  title.children[0].click()
+  grid.children[2].click()
+  await delay(0)
+  assert.equal(grid.children[2]["aria-pressed"], "true")
+  assert.equal(title.children[0].textContent, "XYZ")
   holdings.update([share, other, cool(21)])
   assert.equal(title.textContent, "Core holdings")
   assert.equal(title["data-active"], false)

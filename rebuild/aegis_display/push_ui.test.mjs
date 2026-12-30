@@ -134,7 +134,7 @@ test("the automation label follows the scheduler heartbeat, independent of devic
   const options = {unsupported:true, healthAt:now - 180000}
   const {ui,refresh} = await fixture(options)
   function expectState(value) {
-    assert.equal(ui.automation.textContent, "Autonomous trading " + value)
+    assert.equal(ui.automation.textContent, "Trading " + value)
     assert.equal(ui.automation.dataset.state, value)
   }
   expectState("enabled")

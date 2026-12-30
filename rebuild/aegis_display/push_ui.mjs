@@ -113,7 +113,7 @@ export function controls(ui, worker, notifications, fetcher, homeScreenRequired)
   }
   function automation(state) {
     ui.automation.dataset.state = state
-    ui.automation.textContent = "Autonomous trading " + state
+    ui.automation.textContent = "Trading " + state
   }
   function updateAutomation({issues = [], healthAt} = {}) {
     clearTimeout(expiry)

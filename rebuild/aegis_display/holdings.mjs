@@ -10,11 +10,10 @@ export function coreTiles(slots) {
 function cooldownTile(days) {
   const tile = document.createElement("span")
   tile.className = "cp-asset cp-cooldown"
-  const count = document.createElement("strong")
   const unit = days === 1 ? "day" : "days"
-  count.textContent = days + " " + unit + " left"
-  tile.title = days + " trading " + unit + " remaining"
-  tile.append("Cooldown", count)
+  tile.textContent = String(days)
+  tile.setAttribute("role", "img")
+  tile.setAttribute("aria-label", "Cooldown, " + days + " trading " + unit + " remaining")
   return tile
 }
 
@@ -103,6 +102,16 @@ export function createHoldings(screen) {
     detail.textContent = company
     detail.title = company + " on Yahoo Finance"
     detail.setAttribute("aria-label", detail.title + " (opens in a new tab)")
+    // Keep the link attached until native navigation has handled the activation.
+    function clearAfterOpen() {
+      setTimeout(() => {
+        if (selection === asset) select(null)
+      }, 0)
+    }
+    detail.addEventListener("click", clearAfterOpen)
+    detail.addEventListener("auxclick", event => {
+      if (event.button === 1) clearAfterOpen()
+    })
     title.replaceChildren(detail)
     selection.append(flare)
     fitHighlight()
