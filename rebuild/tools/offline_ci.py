@@ -37,6 +37,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_aegis_archive_replay",
     "tests.test_aegis_archive_rehearsal",
     "tests.test_aegis_rehearsal_image",
+    "tests.test_aegis_roth_image",
+    "tests.test_aegis_roth_guest",
     "tests.test_aegis_archive_store",
     "tests.test_aegis_backup_database",
     "tests.test_aegis_backup_envelope",
@@ -77,7 +79,9 @@ def coverage(report: Path) -> None:
     if not data["meta"]["branch_coverage"]:
         raise ValueError("Missing branch coverage")
     backup = Path(__file__).resolve().parents[1] / "aegis_backup"
-    supporting = [backup / f"{name}.py" for name in ("portable", "publish", "database", "envelope", "journal", "recovery")]
+    supporting = [backup / f"{name}.py" for name in (
+        "portable", "publish", "database", "envelope", "journal", "recovery", "roth_image", "roth_guest",
+    )]
     for source in (*backup.glob("archive*.py"), *supporting, backup.parent / "tools/aegis_preserve_epoch.py"):
         name = source.relative_to(backup.parent).as_posix()
         if not data["files"].get(name, {}).get("executed_lines"):
