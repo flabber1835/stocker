@@ -1,5 +1,8 @@
 # Release 2 • Aegis Max invested PAPER recovery
 
+The [portable archive](aegis-shared-archive.md) can split a verified
+generation for detached recovery. Keep this full backup procedure in service.
+
 The first acceptance case is loss of the trading computer after a verified
 PAPER opening. Preserve a self-contained recovery point on different storage.
 Restore it in isolation, reproduce the last accepted close and reconcile the

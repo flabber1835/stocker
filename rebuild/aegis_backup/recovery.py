@@ -17,16 +17,24 @@ from stocker_batch.aegis_books import require
 from stocker_batch.planning import closing_calendar
 
 
-def _metadata(folder):
+def market_metadata(folder):
     meta = capture.read_json(folder / "backup.json")
-    require(meta.keys() == {"format", "observed", "close", "lineage", "market", "stops", "mandate"}
+    require({"format", "observed", "close", "lineage", "market"} <= meta.keys()
+            <= {"format", "observed", "close", "lineage", "market", "stops", "mandate"}
             and meta["format"] == capture.FORMAT)
+    for name, (_, pin) in capture.BOUNDARY.items():
+        require(log.digest(log.read(folder / name)) == pin)
+    return meta
+
+
+def _metadata(folder, meta=None):
+    if meta is None:
+        meta = market_metadata(folder)
+    require("mandate" in meta and "stops" in meta)
     stops = meta["stops"]
     require(stops.keys() == {"incident", "manual", "attention"}
             and all(type(v) is bool for v in stops.values())
             and stops["incident"] == (folder / "records/max-incident.json").is_file())
-    for name, (_, pin) in capture.BOUNDARY.items():
-        require(log.digest(log.read(folder / name)) == pin)
     return meta
 
 
@@ -69,32 +77,43 @@ def _stale(stamp, reading, opening):
     return reading.session != expected or opening != str(latest)
 
 
+def verified_market(root, folder, meta, shadow):
+    due = date.fromisoformat(meta["close"])
+    replay = root / "replay"
+    receipts = daily.testudo_ingest.sessions(shadow)
+    newer = _market(folder / "market", meta, receipts, due)
+    tip, _ = cold.build(replay, shadow, folder / "snapshot.zip", log.read(folder / "seed.json.gz"),
+                        log.read(folder / "initial-actions.json"), folder / "context", due, forensic=newer)
+    _match(folder, replay)
+    require(meta["lineage"] == tip.lineage)
+    return tip, newer, receipts[due]
+
+
+def verified_account(folder, meta, tip, newer, paper, binding):
+    account = journal.verify(paper, folder, binding, tip.reading)
+    stale = _stale(datetime.fromisoformat(meta["observed"]), tip.reading, account["opening"])
+    return dict(status="verified", close=meta["close"], lineage=tip.lineage, shadow=meta["market"]["close"], **account,
+                observed=meta["observed"], trading_enabled=False, held=any(meta["stops"].values()), stale=stale,
+                newer_evidence=newer, comparison="offline")
+
+
 def _verify(root, folder, compare):
     meta = _metadata(folder)
     binding = journal.mandate(folder, meta["mandate"])
     due = date.fromisoformat(meta["close"])
-    replay = root / "replay"
     with database.restored(folder / "database", capture.BIN, scratch=root) as (shadow, paper):
-        receipts = daily.testudo_ingest.sessions(shadow)
-        newer = _market(folder / "market", meta, receipts, due)
-        tip, _ = cold.build(replay, shadow, folder / "snapshot.zip", log.read(folder / "seed.json.gz"),
-                            log.read(folder / "initial-actions.json"), folder / "context", due, forensic=newer)
-        _match(folder, replay)
-        require(meta["lineage"] == tip.lineage)
-        account = journal.verify(paper, folder, binding, tip.reading)
-        stale = _stale(datetime.fromisoformat(meta["observed"]), tip.reading, account["opening"])
-        held = any(meta["stops"].values())
+        tip, newer, receipt = verified_market(root, folder, meta, shadow)
+        result = verified_account(folder, meta, tip, newer, paper, binding)
         if compare:
             from aegis_backup import observer
 
-            require(not (held or stale or newer) and account["opening"] == str(due))
-            row = capture.read_json(replay / "history" / f"{due}.json")
-            close = pins._assemble(tip, daily._observation(shadow, due, receipts[due]), binding.bill, row["previous"])
+            require(not (result["held"] or result["stale"] or newer) and result["opening"] == str(due))
+            row = capture.read_json(root / "replay/history" / f"{due}.json")
+            close = pins._assemble(tip, daily._observation(shadow, due, receipt), binding.bill, row["previous"])
             observer.check(paper, binding, close, meta["mandate"])
+            result["comparison"] = "matched"
     require(log.read(root / "HOLD") == b"OFFLINE RECOVERY ONLY\n")
-    return dict(status="verified", close=str(due), lineage=tip.lineage, shadow=meta["market"]["close"], **account,
-                observed=meta["observed"], trading_enabled=False, held=held, stale=stale, newer_evidence=newer,
-                comparison="matched" if compare else "offline")
+    return result
 
 
 @contextmanager

@@ -215,14 +215,34 @@ def _install(root, owner, kind, path, binaries, meta):
         db.execute(f"GRANT SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO {READER}")
 
 
+def _header(folder, *, shadow_only=False):
+    shadow_host.private(folder, files.DIRECTORY)
+    if not shadow_only:
+        require({p.name for p in folder.iterdir()} == {HEADER, "paper.dump", "shadow.dump"})
+    with rc1._binary(folder / HEADER) as src:
+        meta = json.loads(src.read(65537), object_pairs_hook=unique_keys)
+        require(src.tell() <= 65536 and meta["version"] == 1
+                and {"version", "shadow"} <= meta.keys() <= {"version", "paper", "shadow"}
+                and (shadow_only or "paper" in meta))
+    return meta
+
+
+@contextmanager
+def detached(folder: Path, binaries: Path, scratch: Path):
+    """Load each authenticated dump only at its own verification stage."""
+    with _cluster(scratch, binaries) as (root, owner):
+        def reader(kind):
+            meta = _header(folder, shadow_only=kind == "shadow")
+            _install(root, owner, kind, folder / f"{kind}.dump", binaries, meta[kind])
+            return _connect(root, DATABASES[kind], READER)
+
+        yield reader
+
+
 @contextmanager
 def restored(folder: Path, binaries: Path, *, scratch: Path | None = None):
     """Caller authenticated the enclosing generation. Yield only disposable, read-only connections."""
-    shadow_host.private(folder, files.DIRECTORY)
-    require({p.name for p in folder.iterdir()} == {HEADER, "paper.dump", "shadow.dump"})
-    with rc1._binary(folder / HEADER) as src:
-        meta = json.loads(src.read(65537), object_pairs_hook=unique_keys)
-        require(src.tell() <= 65536 and meta.keys() == {"version", "paper", "shadow"} and meta["version"] == 1)
+    meta = _header(folder)
     for kind in TABLES:
         require(files.fingerprint(folder / f"{kind}.dump").sha256 == meta[kind]["sha256"])
     with _cluster(scratch or folder, binaries) as (root, owner):

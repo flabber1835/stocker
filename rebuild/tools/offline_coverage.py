@@ -71,7 +71,8 @@ def run(selection):
                 env = dict(os.environ, COVERAGE_FILE=str(folder / ".coverage"), TMPDIR=str(folder),
                            OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", OMP_NUM_THREADS="1")
                 command = [sys.executable, "-B", "-m", "coverage", "run", "--branch",
-                           "--source=stocker_batch,deploy", "-m", "tools.offline_coverage",
+                           "--source=stocker_batch,deploy,aegis_backup,tools.aegis_preserve_epoch",
+                           "-m", "tools.offline_coverage",
                            "--worker", str(folder), str(index), *selection]
                 children.append(stack.enter_context(subprocess.Popen(command, env=env)))
             results = [child.wait() for child in children]
