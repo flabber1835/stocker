@@ -127,19 +127,12 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
     $record = [ordered]@{status='running'; phase='setup'; utc=[datetime]::UtcNow.ToString('o')}
     $lock = $null
     try {
-        Assert-AegisTransport ($Action -cin @('InitKey','Probe','Backup','Drill','Compare'))
+        Assert-AegisTransport ($Action -cin @('Probe','Backup','Drill','Compare'))
         $record.mode = $Action
         if ($Action -cin @('Drill','Compare')) {
-            Assert-AegisTransport ($Generation -cmatch '\Aaegis-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16,64}\.gpg\z' -and
+            Assert-AegisTransport ($Generation -cmatch '\Aaegis-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16,64}\.aegis\z' -and
                 $Sha -cmatch '\A[0-9a-f]{64}\z')
         } else { Assert-AegisTransport (!$Generation -and !$Sha) }
-        if ($Action -ceq 'InitKey') {
-            Assert-AegisTransport (!$Unc)
-            $result = Invoke-AegisLinux 'init-key'
-            Assert-AegisTransport ($result.status -ceq 'created')
-            $record.status = 'created'
-            return $record
-        }
         $site = Get-AegisEndpoint $Unc
         $base = Get-AegisStorage
         $state = "$base\status.json"
@@ -177,7 +170,7 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
             if ($Action -ceq 'Backup') {
                 $record.phase = 'seal'
                 $stamp = [datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ',[Globalization.CultureInfo]::InvariantCulture)
-                $Generation = "aegis-$stamp-" + [guid]::NewGuid().ToString('N').Substring(0,16) + '.gpg'
+                $Generation = "aegis-$stamp-" + [guid]::NewGuid().ToString('N').Substring(0,16) + '.aegis'
                 $sealed = "$base\stage\$Generation"
                 Assert-AegisStage $sealed $false
                 Assert-AegisTransport (!(Test-Path -LiteralPath $sealed))
@@ -209,7 +202,7 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
             $record.sha256 = $Sha
             $record.phase = 'fetch'
             Write-AegisLocal $state $record $true
-            $copy = "$base\stage\fetch-" + [guid]::NewGuid().ToString('N') + '.gpg'
+            $copy = "$base\stage\fetch-" + [guid]::NewGuid().ToString('N') + '.aegis'
             Assert-AegisTransport (!(Test-Path -LiteralPath $copy))
             $got = Invoke-AegisTransport 'Fetch' $Unc $copy $Generation $Sha $principal
             Assert-AegisTransport ($got.mode -ceq 'Fetch' -and $got.name -ceq $Generation -and
@@ -263,7 +256,7 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
 }
 
 function Get-AegisExit([string]$Status) {
-    if ($Status -cin @('created','probed','verified')) { return 0 }
+    if ($Status -cin @('probed','verified')) { return 0 }
     if ($Status -ceq 'attention') { return 2 }
     return 1
 }

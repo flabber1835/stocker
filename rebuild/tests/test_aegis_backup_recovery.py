@@ -5,7 +5,6 @@ from datetime import date, datetime, timezone
 import fcntl
 import gzip
 import json
-import re
 from types import SimpleNamespace as NS
 from uuid import UUID
 
@@ -15,36 +14,54 @@ from aegis_backup import capture, journal, observer, recovery, run
 from stocker_batch import aegis_journal as log
 
 
-def test_one_time_initialization_and_staging(tmp_path, monkeypatch, capsys):
-    key = tmp_path / "keys/recovery.key"
-    monkeypatch.setattr(run, "KEY", key)
-    monkeypatch.setattr(run, "STAGE", tmp_path)
-    assert run.execute(["init-key"]) == {"status": "created"}
-    assert key.stat().st_mode == 0o100600 and key.parent.stat().st_mode == 0o40700
-    secret = key.read_bytes()
-    assert re.fullmatch(rb"[a-f0-9]{64}\n", secret)
-    with pytest.raises(FileExistsError):
-        run.execute(["init-key"])
-    assert key.read_bytes() == secret
-    with run._exclusive(key), pytest.raises(BlockingIOError):
-        with run._exclusive(key):
+def test_keyless_staging_and_exclusive_runs(tmp_path, monkeypatch):
+    lock = tmp_path / "private"
+    monkeypatch.setattr(run, "LOCK_DIR", lock)
+    monkeypatch.setattr(run.envelope, "STAGE", tmp_path)
+    with run._exclusive(), pytest.raises(BlockingIOError):
+        with run._exclusive():
             pytest.fail("overlapping run")
-    assert run._archive(str(tmp_path / "fetch-abc.gpg")) == tmp_path / "fetch-abc.gpg"
-    (tmp_path / "alias.gpg").symlink_to(key)
-    for path in ("relative.gpg", tmp_path / "alias.gpg", tmp_path / "child/file.gpg",
-                 tmp_path / "name.txt", tmp_path / "../other.gpg"):
+    assert lock.stat().st_mode == 0o40700 and not list(lock.iterdir())
+    with pytest.raises(ValueError):
+        run.execute(["init-key"])
+    assert not list(lock.iterdir())
+    assert run._archive(str(tmp_path / "fetch-abc.aegis")) == tmp_path / "fetch-abc.aegis"
+    (tmp_path / "alias.aegis").symlink_to(lock)
+    for path in ("relative.aegis", tmp_path / "alias.aegis", tmp_path / "child/file.aegis",
+                 tmp_path / "name.gpg", tmp_path / "../other.aegis"):
         with pytest.raises(ValueError):
             run._archive(str(path))
-    key.unlink()
-    with pytest.raises(FileExistsError):
-        run.execute(["init-key"])
-    with pytest.raises(FileNotFoundError):
-        run.execute(["seal", str(tmp_path / "new.gpg")])
-    assert not key.exists() and capsys.readouterr() == ("", "")
+    lock.chmod(0o755)
+    with pytest.raises(ValueError):
+        with run._exclusive():
+            pytest.fail("public lock directory")
+
+
+def test_seal_and_drill_without_any_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "LOCK_DIR", tmp_path / "lock")
+    monkeypatch.setattr(run.envelope, "STAGE", tmp_path)
+    monkeypatch.setattr(run, "_reserve", lambda *_: None)
+
+    def collect(source):
+        source.mkdir(mode=0o700)
+        log.write(source / "record", b"original")
+        return dict(close="2026-12-29", lineage="a" * 64, stops={"held": False})
+
+    def verify(root, folder, compare):
+        assert not compare and log.read(folder / "record") == b"original"
+        return dict(status="verified")
+
+    monkeypatch.setattr(capture, "collect", collect)
+    monkeypatch.setattr(recovery, "_verify", verify)
+    path = tmp_path / "backup.aegis"
+    result = run.execute(["seal", str(path)])
+    assert result["status"] == "sealed" and path.read_bytes().startswith(b"AEGIS-BACKUP/1\noriginal")
+    assert run.execute(["drill", str(path), result["sha256"]]) == {"status": "verified"}
+    assert not list(run.LOCK_DIR.iterdir())
 
 
 def test_no_live_reads_when_destination_exists_or_storage_is_low(tmp_path, monkeypatch):
-    destination = tmp_path / "test.gpg"
+    destination = tmp_path / "test.aegis"
     monkeypatch.setattr(run.shutil, "disk_usage", lambda p: NS(free=1024))
     monkeypatch.setattr(capture, "collect", lambda *_: pytest.fail("source locked"))
     with pytest.raises(ValueError):
@@ -152,12 +169,12 @@ def test_archive_failures_are_fenced_and_never_start_replay(monkeypatch, tmp_pat
         root = args[-1].parent
         roots.append(root)
         assert log.read(root / "HOLD") == b"OFFLINE RECOVERY ONLY\n"
-        raise ValueError("bad ciphertext")
+        raise ValueError("bad archive")
 
     monkeypatch.setattr(recovery.envelope, "open_into", broken)
     monkeypatch.setattr(recovery, "_verify", lambda *a: pytest.fail("replay"))
-    with pytest.raises(ValueError, match="bad ciphertext"):
-        recovery.drill(tmp_path / "archive", "bad", tmp_path / "key", compare=True)
+    with pytest.raises(ValueError, match="bad archive"):
+        recovery.drill(tmp_path / "archive", "bad", compare=True)
     assert len(roots) == 1 and not roots[0].exists()
 
 
@@ -200,14 +217,12 @@ def test_broker_is_opt_in_and_requires_current_clean_evidence(tmp_path, monkeypa
 
 def test_retained_extract_needs_independent_lineage_and_never_overwrites(tmp_path, monkeypatch):
     monkeypatch.setattr(recovery.daily, "BASE", tmp_path / "isolated")
-    archive = tmp_path / "archive.gpg"
-    key = tmp_path / "key"
+    archive = tmp_path / "archive.aegis"
     source = tmp_path / "source"
     tmp_path.chmod(0o700)
     source.mkdir(mode=0o700)
-    log.write(key, b"0"*64 + b"\n")
     log.write(source / "proof", b"original evidence")
-    digest = recovery.envelope.seal(source, archive, key)
+    digest = recovery.envelope.seal(source, archive)
     target = tmp_path / ("recovered-max-" + digest)
 
     def verify(root, folder, compare):
@@ -216,15 +231,15 @@ def test_retained_extract_needs_independent_lineage_and_never_overwrites(tmp_pat
 
     monkeypatch.setattr(recovery, "_verify", verify)
     with pytest.raises(ValueError):
-        recovery.extract(archive, digest, key, "a" * 64)
+        recovery.extract(archive, digest, "a" * 64)
     assert not target.exists()
-    result = recovery.extract(archive, digest, key, "f" * 64)
+    result = recovery.extract(archive, digest, "f" * 64)
     assert not result["trading_enabled"] and result["status"] == "retained"
     assert log.read(target / "HOLD") == log.read(target / "payload/HOLD")
     assert log.read(target / "payload/evidence/proof") == b"original evidence"
     assert json.loads(log.read(target / "verified.json"))["sha256"] == digest
     with pytest.raises(ValueError):
-        recovery.extract(archive, digest, key, "f" * 64)
+        recovery.extract(archive, digest, "f" * 64)
 
 
 def test_no_cleanup_under_an_unconfirmed_server(tmp_path, monkeypatch):

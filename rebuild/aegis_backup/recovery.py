@@ -110,20 +110,20 @@ def _scratch(parent="/var/tmp"):
             shutil.rmtree(root)
 
 
-def drill(archive: Path, digest: str, key: Path, *, compare=False):
-    """Discard plaintext after verification. Never export a writable database."""
+def drill(archive: Path, digest: str, *, compare=False):
+    """Discard scratch data after verification. Never export a writable database."""
     with _scratch() as root:
-        envelope.open_into(archive, digest, key, root / "evidence")
+        envelope.open_into(archive, digest, root / "evidence")
         return _verify(root, root / "evidence", compare)
 
 
-def extract(archive: Path, digest: str, key: Path, lineage: str):
+def extract(archive: Path, digest: str, lineage: str):
     """Retain only verified material in a new, permanently held recovery tree."""
     require(re.fullmatch("[a-f0-9]{64}", digest) and re.fullmatch("[a-f0-9]{64}", lineage))
     destination = daily.BASE.parent / ("recovered-max-" + digest)
     require(destination.resolve() == destination and not os.path.lexists(destination))
     with _scratch(destination.parent) as root:
-        envelope.open_into(archive, digest, key, root / "evidence")
+        envelope.open_into(archive, digest, root / "evidence")
         result = _verify(root, root / "evidence", False)
         require(result["lineage"] == lineage and result["trading_enabled"] is False
                 and root.stat().st_dev == destination.parent.stat().st_dev)

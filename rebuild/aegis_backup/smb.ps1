@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# One immutable ciphertext, using only the interactive owner's existing Windows logon.
+# One immutable archive, using only the interactive owner's existing Windows logon.
 [CmdletBinding(PositionalBinding=$false)]
 param([string]$Mode, [string]$Share, [string]$File, [string]$Name, [string]$Digest)
 
@@ -113,7 +113,7 @@ namespace AegisMax {
 function Get-AegisProtection($Info, [string]$User) {
     Assert-AegisTransport ($null -ne $Info -and $Info.Version -ge 2 -and $Info.Size -eq 116 -and
         $Info.Protocol -eq 0x20000 -and $Info.Major -ge 3 -and !($Info.Flags -band 3) -and
-        ($Info.Flags -band 0x18) -ne 0)
+        ($Info.Flags -band 8) -ne 0)
     $account=($User.Split([char]92)[-1]).Trim()
     Assert-AegisTransport ($account -and $account -notmatch '\A(?:guest|anonymous|anonymous logon|system)(?:@|\z)')
     $dialect=$Info.Major,$Info.Minor,$Info.Revision -join '.'
@@ -158,7 +158,7 @@ function Assert-AegisPrivate([string]$Path) {
 }
 
 function Assert-AegisStage([string]$Path, [bool]$Publishing) {
-    Assert-AegisTransport ($Path -cmatch '\A[A-Za-z]:\\.+\.gpg\z' -and $Path.Length -le 240)
+    Assert-AegisTransport ($Path -cmatch '\A[A-Za-z]:\\.+\.aegis\z' -and $Path.Length -le 240)
     $parts=$Path.Substring(3).Split([char]92)
     Assert-AegisTransport ($parts.Count -ge 2)
     foreach ($part in $parts) { Assert-AegisComponent $part }
@@ -199,14 +199,13 @@ function Assert-AegisReadback([string]$Path, [long]$Length, [string]$Hash, $Site
 }
 
 function Assert-AegisEnvelope([IO.Stream]$Stream) {
-    # Match envelope.py's GnuPG 2.4 symmetric AES-256 OCB framing and upper size bound.
-    # Decryption and authentication remain separate Linux operations.
-    Assert-AegisTransport ($Stream.Length -ge 128 -and $Stream.Length -le (16GB+48MB+23))
-    foreach ($octet in @(0x8c,0x4d,5,9,2,3,8)) {
+    # Keep the Linux framing bounds, including the index (at least []) and its length.
+    $header=[Text.Encoding]::ASCII.GetBytes("AEGIS-BACKUP/1`n")
+    Assert-AegisTransport ($Stream.Length -ge ($header.Length+2+8) -and
+        $Stream.Length -le ($header.Length+16GB+32MB+8))
+    foreach ($octet in $header) {
         Assert-AegisTransport ($Stream.ReadByte() -eq $octet)
     }
-    $Stream.Position=79
-    Assert-AegisTransport ($Stream.ReadByte() -eq 0xd4)
     $Stream.Position=0
 }
 
@@ -245,7 +244,7 @@ function Copy-AegisBytes([IO.Stream]$Source, [IO.Stream]$Output, [long]$Remainin
     Assert-AegisTransport ($Source.ReadByte() -eq -1)
 }
 
-function Copy-AegisCiphertext([string]$From, [string]$To, [string]$Hash, [bool]$Publishing, $Site, $Session) {
+function Copy-AegisArchive([string]$From, [string]$To, [string]$Hash, [bool]$Publishing, $Site, $Session) {
     Assert-AegisRegular $From $false
     Assert-AegisTransport (![IO.File]::Exists($To))
     $directory=[IO.Path]::GetDirectoryName($To)
@@ -289,7 +288,7 @@ function Invoke-AegisTransport([string]$Action, [string]$Unc, [string]$Local, [s
         Assert-AegisTransport (!$Local -and !$Remote -and !$Sha)
     } else {
         Assert-AegisTransport (($publish -or $Action -ceq 'Fetch') -and $Sha -cmatch '\A[A-Fa-f0-9]{64}\z' -and
-            $Remote -cmatch '\Aaegis-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16,64}\.gpg\z' -and
+            $Remote -cmatch '\Aaegis-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16,64}\.aegis\z' -and
             $Unc.Length+$Remote.Length -lt 248)
         $null=[datetime]::ParseExact($Remote.Substring(6,16),'yyyyMMddTHHmmssZ',[Globalization.CultureInfo]::InvariantCulture)
         $Sha=$Sha.ToLowerInvariant()
@@ -303,8 +302,8 @@ function Invoke-AegisTransport([string]$Action, [string]$Unc, [string]$Local, [s
         Invoke-AegisProbe $root $site $session
     } else {
         $archive=[IO.Path]::Combine($root,$Remote)
-        if ($publish) { $length=Copy-AegisCiphertext $Local $archive $Sha $true $site $session }
-        else { $length=Copy-AegisCiphertext $archive $Local $Sha $false $site $session }
+        if ($publish) { $length=Copy-AegisArchive $Local $archive $Sha $true $site $session }
+        else { $length=Copy-AegisArchive $archive $Local $Sha $false $site $session }
     }
     Assert-AegisSession $site $session
     return [pscustomobject]@{mode=$Action; name=$Remote; sha256=$Sha; bytes=$length

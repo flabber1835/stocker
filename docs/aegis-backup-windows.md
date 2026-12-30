@@ -3,32 +3,34 @@
 Use this manual entry point from an approved immutable release matching the
 installed daily and PAPER applications. Its sibling `run.py` runs under the
 existing isolated Testudo owner in Ubuntu. The Windows session manages
-[SMB protection](aegis-backup-smb.md), ciphertext staging and independent
+[SMB protection](aegis-backup-smb.md), private staging and independent
 receipts. The [invested recovery contract](aegis-invested-backup.md) governs
 the drill. No command activates a trading worker or releases a hold.
+
+Each `.aegis` file is an unencrypted, data-only archive. Anyone who can read
+the file can inspect the account evidence. Restrict access to the staging
+directory, NAS folder and any snapshots or copies. Creation and recovery
+require no archive key. The runner accepts only the new format and never
+converts or removes older NAS generations.
 
 ## Manual operation
 
 In Windows PowerShell 5.1 or PowerShell 7, start in the trusted release's
-`rebuild\aegis_backup` folder. Supply the actual dedicated UNC path. The
-example assumes a newly commissioned owner key. Skip InitKey if the key
-already exists. Escrow it independently of both the PC and NAS.
+`rebuild\aegis_backup` folder. Supply the actual dedicated UNC path.
 
 ```powershell
 $runner = (Resolve-Path -LiteralPath .\backup.ps1).ProviderPath
 $share = '\\nas\Backups\AegisMax'
-& $runner -Mode InitKey
-if ($LASTEXITCODE) { throw 'Key setup needs review' }
 & $runner -Mode Probe -Share $share
 if ($LASTEXITCODE) { throw 'Destination needs review' }
 & $runner -Mode Backup -Share $share
 if ($LASTEXITCODE) { throw 'Inspect the backup status' }
 ```
 
-InitKey runs only the Linux key initializer. Probe writes a disposable SMB
-test object and pins the exact destination and the SHA-256 of the connected
-principal on the first successful test. For a path-only setup, repeat Probe
-explicitly once to pin the current principal before sending a generation.
+Probe writes a disposable SMB test object. On the first successful test it
+pins the exact destination and the SHA-256 of the connected principal.
+For a path-only setup, repeat Probe explicitly once to pin the current
+principal before sending a generation.
 Other modes require the same literal path and principal. This matters for
 personal home shares where different accounts see different directories
 at the same path. Provision a clean new installation
@@ -41,21 +43,24 @@ mapping, the Windows runner requests a nonpersistent, encrypted and
 integrity-protected [SMB mapping](https://learn.microsoft.com/en-us/powershell/module/smbshare/new-smbmapping)
 using the Windows session's saved credentials. No drive letter, connection
 removal, credential saving or machine-wide policy change is involved.
-The task reuses existing mappings as they are. It fails before taking
-the snapshot if the share, connection evidence or principal is wrong.
-The transport rechecks the connection and identity before sending data.
+The task leaves existing mappings unchanged. For every mapping, the
+destination handle must confirm SMB encryption before the task takes a
+snapshot. A session with signing alone fails this check. The transport
+rechecks encryption and identity on the remote handles before transfer.
+These controls apply to data in transit. The stored archive remains
+unencrypted.
 
 Use `%LOCALAPPDATA%\AegisMaxBackup` on a fixed local drive. Create private
 Windows directories with access only for the current user, SYSTEM and
 Administrators. Reject unexpected existing access or links. One local lock
-covers a complete operation. Keep encrypted generations only under `stage`.
-Write a fresh `receipts\<generation>.json` with the ciphertext SHA-256,
+covers a complete operation. Keep local archives only under `stage`.
+Write a fresh `receipts\<generation>.json` with the archive SHA-256,
 the independent daily tip SHA-256 (`lineage`), local creation timestamp,
 close and hold status before upload. Keep copies
 of these pins away from both the computer and the destination share.
 
 After publication, fetch that exact generation to a new local file. Require
-the same ciphertext digest and a successful detached Linux drill of the
+the same archive digest and a successful detached Linux drill of the
 returned bytes. The drill must reproduce the exact daily tip pinned at seal.
 Retain a separate `receipts\<generation>.verified.json` with the verified
 lineage, opening, Max close, Testudo shadow date, comparison mode and review flags.
@@ -65,12 +70,12 @@ generation fields. Inspect the status and the process exit together. A
 running status with no completion is inconclusive. A failed task or failed
 local setup requires investigation even if the last status looked healthy.
 
-On failure, retain encrypted staging files and existing receipts. Inspect the
-original generation before retrying an uncertain publication. Remove only
-this operation's temporary ciphertext after rechecking its digest following
-a verified drill. A verified held, stale or newer-evidence archive remains
-useful and yields attention with exit 2 for a Backup. A failed operation
-returns 1. A successful ordinary run returns 0.
+On failure, retain private staging files and existing receipts. Inspect the
+original generation before retrying an uncertain publication. After a
+verified drill, recheck the digests and remove only this operation's
+temporary archive copies. A verified held, stale or newer-evidence archive
+remains useful and yields attention with exit 2 for a Backup. A failed
+operation returns 1. A successful ordinary run returns 0.
 
 For manual recovery, obtain the exact name and digest independently. Use
 `Drill` for isolated verification and check its `lineage` against the
@@ -79,7 +84,7 @@ authorized to compare with the current PAPER account at the same point
 in time. Neither operation can open orders or install recovered state.
 
 ```powershell
-$name = Read-Host 'Exact .gpg archive name'
+$name = Read-Host 'Exact .aegis archive name'
 $digest = Read-Host 'Independent lowercase SHA-256'
 & $runner -Mode Drill -Share $share -Name $name -Digest $digest
 # Optional current-account comparison
