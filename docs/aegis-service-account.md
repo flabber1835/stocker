@@ -160,6 +160,89 @@ Require the same accepted tip, closed journal, replay and recovery HOLD.
 The temporary database is disposable. Neither recovery tree is an install.
 Provision and verify the separate research and collector inputs independently.
 
+### Release 5.2 isolated rehearsal
+
+Use a separate on-demand batch task for the existing qualified standard
+account. It has no triggers and no role in startup. The administrator
+stages a fixed, read-only package and a single approved recovery point.
+Check the source against the independent verification record and the
+owner's matching full and split receipts. Fetch only named artifacts,
+using the existing authenticated SMB connection from the owner profile.
+Authenticate the kit and guide before use. Derive the selected split file
+inventory from the pinned local archive and verify the actual NAS copies.
+Do not publish, issue pings or give the candidate any broker configuration.
+
+Import a verified Ubuntu 26.04.1 amd64 WSL image as a separate WSL2
+distribution named AegisRecovery52 in the service profile. Reject existing
+registrations or destination data. Reserve 30 GiB on the host before
+staging and again before import. No global WSL settings or shutdown.
+Build the import tar offline from the pinned image. Drop the first-login
+configuration, disable systemd, interop, drive and fstab mounting and
+embed only the approved files under a new fixed root. Never extract the
+Ubuntu image to the Windows filesystem. Bind the sealed tar and reviewed
+worker scripts to the administrator's expected hashes before registration.
+Do not enable the candidate by default or change the owner's default.
+Use an explicit distro name on every launch, terminate only this candidate
+after the run and require a fresh result in the service profile.
+Run the detached worker as stocker-testudo (uid 1002) in a fresh network
+namespace without external interfaces, with a clean environment and
+isolated Python. Use only the independently pinned kit for runtime, PG16
+and recovery modules, plus the reviewed rehearsal entry point. Keep the
+kit separate from the recovered evidence. Reject a production tree.
+
+Require a new full extraction and a retained split restore, each with
+HOLD, verified receipts, the same source, lineage, expected close and
+opening, no attention flags and no active databases. Compare replay proofs
+for every book, history, strategy decisions and exposure. Compare the
+account evidence, mandate, physical PAPER dump and logical database proof.
+Report only non-sensitive summary fields. Never contact a broker to
+qualify the candidate. This proves parity at capture, not current activity.
+The frozen research sources remain separate from the daily recovery and
+require their own verification. The collector evidence in the capture
+does not install or activate acquisition. Retain the two held trees for
+inspection. Remove the one-time task after it exits. Partial imports or
+failed verification require inspection before any retry. Never fall back
+to the owner's Ubuntu or overwrite a previous recovery.
+
+#### Dell rehearsal procedure
+
+Use the reviewed source in a new private directory and an independently
+verified copy of the 30 December 2026 record. This drill pins the
+c692440f9 kit and the amd64 26.04.1 WSL image from the
+[Ubuntu release checksums](https://releases.ubuntu.com/26.04/SHA256SUMS).
+Do not source any command from the share. Keep the workspace at
+`%LOCALAPPDATA%\AegisMaxRehearsal` owner-private. Preserve the approved
+record as `verification.txt`. Do not put any artifacts into Git.
+
+1. As the original Linux backup owner in the clean backup environment,
+   run the reviewed `rehearsal_selection.py` using isolated Python with
+   `-IB` and four positional pins in order (shared, account, source,
+   lineage). Save the resulting JSON privately as `plan.json`. This
+   selects existing local archive references without initiating a backup.
+2. Outside the backup windows, in the original Windows session, dot-source
+   `service_account.ps1` then `rehearsal_fetch.ps1`. Hold the existing
+   exclusive operation lock while calling `Save-AegisRecoveryInputs`
+   with absolute paths to verification.txt, plan.json and an absent
+   `inputs` child. Release the lock even on failure.
+3. Run `python -IB rehearsal_image.py` with absolute paths to the verified
+   Ubuntu image, private workspace and absent `recovery52.tar` there.
+   Keep the printed digest independently. The import image contains private
+   unencrypted portfolio data. Use a 34 GiB free-space minimum for assembly.
+   This release bounds the kit to 128 MiB and individual frames to 512 MiB.
+4. Stop until the owner is present. Check the approved digest and package
+   files again. As the same elevated owner use interactive 64-bit Windows
+   PowerShell 5.1 to run `rehearsal_install.ps1 -ImageDigest <approved digest>`.
+   Enter the existing service password only in the Windows credential
+   dialog. Require the successful 5.1 probe from this boot. On failure
+   retain the evidence, inspect any residual task, staging and registration,
+   and never register again over an existing candidate.
+5. Require verified status, both holds and the independent close and opening.
+   Check that the job was removed, the candidate stopped and all original
+   tasks, dashboard, heartbeat and database are unchanged. The service
+   profile's `AppData\Local\AegisMaxRecovery52\result.json` is a summary,
+   not authority to switch accounts. Keep the independent digest with
+   the rehearsal report. Retire staging copies only after verification.
+
 ## 3. Switch support services
 
 Stage role-specific packages with new private directories. Re-render the
