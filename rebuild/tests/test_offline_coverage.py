@@ -37,14 +37,18 @@ def test_private_short_postgres_paths(tmp_path, monkeypatch):
     jobs._worker(tmp_path, 0, [])
 
 
-def test_failed_worker_blocks_combination_even_when_the_other_passes(monkeypatch):
+def test_failed_worker_blocks_combination_even_when_the_other_passes(monkeypatch, tmp_path):
+    from contextlib import nullcontext
     from unittest.mock import MagicMock
 
     popen = MagicMock()
     popen.return_value.__enter__.return_value.wait.side_effect = [1, 0]
     monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+    monkeypatch.setattr(jobs, "TemporaryDirectory", lambda **kwargs: nullcontext(tmp_path))
     with pytest.raises(SystemExit, match="1, 0"):
         jobs.run([])
+    for call in popen.call_args_list:
+        assert "--source=stocker_batch,deploy,aegis_backup,tools.aegis_preserve_epoch" in call.args[0]
     first, second = (call.kwargs["env"] for call in popen.call_args_list)
     assert first["COVERAGE_FILE"] != second["COVERAGE_FILE"]
     assert first["TMPDIR"] != second["TMPDIR"]

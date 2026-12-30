@@ -11,10 +11,10 @@ import pytest
 
 from aegis_backup import archive_days as days, archive_store
 from deploy import aegis_context as context
-from stocker_batch import aegis_journal as log, testudo_evidence as evidence
+from stocker_batch import aegis_journal as log, testudo_evidence as evidence, testudo_repair
 from test_aegis_context import _bar
 from test_figi_cache import journal
-from test_rc1_daily import DAY, START, daily, provided, response
+from test_rc1_daily import DAY, START, daily, prices, provided, response
 from test_testudo_evidence import archive
 
 
@@ -62,7 +62,9 @@ def test_native_day_roundtrip_and_proof(native, disposable_databases, tmp_path, 
         raw = _supplement(tmp_path, obs, monkeypatch)
         log.write(source / f"{DAY}.json", raw)
     market = days.export_days(store, tmp_path, native, due)
-    assert days.export_days(store, tmp_path, native, due) == market
+    with monkeypatch.context() as patch:
+        patch.setattr(days.envelope, "seal", lambda *args: pytest.fail("resealed a verified day"))
+        assert days.export_days(store, tmp_path, native, due) == market
     ref, = market["days"]
     assert ref["session"] == str(DAY) and ref.keys() == {"session", "sha256"}
     frame = tmp_path / "frame"
@@ -92,6 +94,66 @@ def test_native_day_roundtrip_and_proof(native, disposable_databases, tmp_path, 
         assert {p.name: log.read(p) for p in dest.iterdir()} == {p.name: log.read(p) for p in source.iterdir()}
 
 
+def test_conflicting_date_never_publishes_an_unreferenced_frame(native, tmp_path):
+    store = tmp_path / "shared"
+    store.mkdir(mode=0o700)
+    (tmp_path / "context").mkdir(mode=0o700)
+    with archive_store.writer(store):
+        archive_store.pin_day(store, DAY, "1" * 64)
+        with pytest.raises(ValueError):
+            days.export_days(store, tmp_path, native, days.daily.FIRST)
+        archive_store.check_day(store, DAY, "1" * 64)
+        assert not list(store.glob("*.aegis"))
+
+
+@pytest.mark.parametrize("relative", ["before", "at", "after"])
+def test_recovered_observation_cannot_cross_shared_boundary(
+        archive, provided, disposable_databases, tmp_path, monkeypatch, relative):
+    db, source, _ = archive
+    now = START + timedelta(days=1)
+    provided.historical_rows.side_effect = lambda symbols, days, mode, close: prices(symbols, days, "raw", close)
+    daily.recover_day(source, tmp_path, DAY, now, clock=lambda: now)
+    receipt = log.digest(daily.receipt_path(tmp_path, DAY).read_bytes())
+    report = testudo_repair.prepare_review(source, tmp_path, close=DAY - timedelta(days=1),
+                                           predecessor="a" * 64, retained={}, now=now)
+    digest = evidence.append(db, source, tmp_path, DAY, receipt_sha256=receipt,
+                             predecessor="a" * 64, approval_sha256=log.digest(report))
+    record = evidence.read(db, DAY, expected=digest)
+    assert record.receipt.version == "rc1-daily-recovered-1" and record.approval_sha256 == log.digest(report)
+    if relative != "before":
+        monkeypatch.setattr(days.daily, "FIRST", DAY if relative == "at" else DAY - timedelta(days=1))
+    due = max(DAY, days.daily.FIRST)
+    store, contexts, frame = tmp_path / "shared", tmp_path / "context", tmp_path / "frame"
+    for folder in (store, contexts, frame):
+        folder.mkdir(mode=0o700)
+    if relative == "after":
+        # A recovered record cannot obtain a native supplement. Its receipt
+        # must fail before even trying to interpret the supplied bytes.
+        monkeypatch.setattr(context, "decode", lambda *a: pytest.fail("accepted recovered observation"))
+        raw = b"untrusted context"
+        log.write(contexts / f"{DAY}.json", raw)
+        log.write(frame / "context.json", raw)
+    with archive_store.writer(store):
+        with pytest.raises(ValueError):
+            days.export_days(store, tmp_path, db, due)
+        assert {p.name for p in store.iterdir()} == {archive_store.ROLE}
+        # Bypass export to present an older frame with a valid table proof
+        # and a valid owner review to the independent import boundary.
+        row = dict(session=str(DAY), receipt_sha256=receipt, digest=digest)
+        log.write(frame / "day.json", days.canonical_json(row))
+        packed, = db.execute("SELECT observation FROM testudo_evidence.days").fetchone()
+        log.write(frame / "observation.gz", packed)
+        pin = archive_store.put(store, frame, day=DAY)
+    market = dict(days=[dict(session=str(DAY), sha256=pin)], tables=days.database._proof(db, "shadow")["tables"])
+    imported = tmp_path / "imported"
+    imported.mkdir(mode=0o700)
+    with psycopg.connect(disposable_databases(), autocommit=True) as target:
+        evidence.initialize(target)
+        with pytest.raises(ValueError), target.transaction():
+            days.import_days(store, market, imported, target, due)
+        assert not evidence.sessions(target) and not any(imported.iterdir())
+
+
 def test_ignored_private_fields_and_concatenated_gzip_blocked(native):
     receipt, digest, packed = native.execute(
         "SELECT receipt_sha256, digest, observation FROM testudo_evidence.days").fetchone()
@@ -108,6 +170,8 @@ def test_ignored_private_fields_and_concatenated_gzip_blocked(native):
             days._check(DAY, receipt, pin, gzip.compress(payload, mtime=0), None)
     with pytest.raises(ValueError):
         days._check(DAY, receipt, digest, packed + gzip.compress(b""), None)
+    with pytest.raises(ValueError, match="compression"):
+        days._check(DAY, receipt, digest, packed[:10] + b"\xff" * 30, None)
 
 
 def test_calendar_requires_ordered_full_post_boundary_prefix():

@@ -1,6 +1,7 @@
 """Private invested evidence for one exact, independently verified market replay."""
 
 from datetime import datetime
+from hashlib import file_digest
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -18,6 +19,17 @@ _REVIEW = rf"(?:capture-)?{capture.DAY}(?:-{_PIN})?\.json"
 _RECORD = rf"(?:max-incident|max-consumed-{_PIN}|{_RELEASE}/released-[A-Za-z0-9_-]+)\.json"
 
 
+def _evidence_pin(path, destination):
+    info = envelope._regular(path, envelope._PAYLOAD)
+    # The incident entry stops dispatch even if its first directory flush failed.
+    require(info.st_size > 0 or path.name == capture.incident.NAME)
+    if destination is not None:
+        with envelope._create(destination) as output:
+            return envelope._snapshot(path, info, output)
+    with envelope._read(path, info) as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
 def _evidence(folder, target=None):
     """Preserve the original review and incident inventory, including empty directories."""
     inventory = {}
@@ -33,10 +45,8 @@ def _evidence(folder, target=None):
                     (target / relative).mkdir(mode=0o700)
             else:
                 require(re.fullmatch(pattern, name))
-                pin = rc1_files.fingerprint(folder / relative).sha256
-                inventory[relative] = pin
-                if target is not None:
-                    capture._copy(folder / relative, target / relative, pin)
+                destination = target / relative if target is not None else None
+                inventory[relative] = _evidence_pin(folder / relative, destination)
     return inventory
 
 
@@ -79,7 +89,7 @@ def export_account(private: Path, folder: Path, source_sha256: str, shared_sha25
 
 
 def verify_account(root: Path, private: Path, digest: str, shared_sha256: str, tip: log.Verified,
-                   binaries: Path) -> dict:
+                   binaries: Path, *, source_sha256: str | None = None) -> dict:
     """Require the exact shared manifest before opening a disposable PAPER database."""
     archive_store.role(private, "private")
     require(log.read(root / "HOLD") == b"OFFLINE RECOVERY ONLY\n")
@@ -88,26 +98,20 @@ def verify_account(root: Path, private: Path, digest: str, shared_sha256: str, t
     require({p.name for p in folder.iterdir()} == {"account.json", "paper.dump", "mandate.json", "reviews", "records"})
     manifest = capture.read_json(folder / "account.json")
     binding = _validate(folder, manifest, shared_sha256)
+    if source_sha256 is not None:
+        require(manifest["source_sha256"] == archive_store.pin(source_sha256))
     meta = manifest["backup"]
     require(meta["close"] == str(tip.reading.session) and meta["lineage"] == tip.lineage)
-    # The invested verifier expects receipts and history in one directory.
-    # Supply only freshly replayed history and keep the archived account tree intact.
-    with TemporaryDirectory(dir=root) as staging:
-        view = Path(staging)
-        (view / "history").mkdir(mode=0o700)
-        history = root / "replay/history"
-        envelope._private(history)
-        for path in history.iterdir():
-            require(re.fullmatch(capture.DAY + r"\.json", path.name))
-            capture._copy(path, view / "history" / path.name)
-        require(log.digest(log.read(view / "history" / f"{tip.reading.session}.json")) == tip.lineage)
-        (view / "records").mkdir(mode=0o700)
-        for path in (folder / "records").glob("max-consumed-*.json"):
-            capture._copy(path, view / "records" / path.name)
-        with database._cluster(root, binaries) as (socket, owner):
-            database._install(socket, owner, "paper", folder / "paper.dump", binaries, manifest["paper"])
-            with database._connect(socket, database.DATABASES["paper"], database.READER) as paper:
-                account = journal.verify(paper, view, binding, tip.reading)
+    history = root / "replay/history"
+    envelope._private(history)
+    for path in history.iterdir():
+        require(re.fullmatch(capture.DAY + r"\.json", path.name))
+        envelope._regular(path, envelope._PAYLOAD)
+    require(log.digest(log.read(history / f"{tip.reading.session}.json")) == tip.lineage)
+    with database._cluster(root, binaries) as (socket, owner):
+        database._install(socket, owner, "paper", folder / "paper.dump", binaries, manifest["paper"])
+        with database._connect(socket, database.DATABASES["paper"], database.READER) as paper:
+            account = journal.verify(paper, folder, binding, tip.reading, history=history)
     stale = recovery._stale(datetime.fromisoformat(meta["observed"]), tip.reading, account["opening"])
     require(log.read(root / "HOLD") == b"OFFLINE RECOVERY ONLY\n")
     return dict(status="verified", close=meta["close"], lineage=tip.lineage, shadow=meta["market"]["close"],

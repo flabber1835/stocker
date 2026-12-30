@@ -27,6 +27,20 @@ REQUIRED = frozenset({
     "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale",
 })
 
+ARCHIVE_MODULES = frozenset({
+    "tests.test_aegis_archive",
+    "tests.test_aegis_archive_account",
+    "tests.test_aegis_archive_commit",
+    "tests.test_aegis_archive_days",
+    "tests.test_aegis_archive_replay",
+    "tests.test_aegis_archive_store",
+    "tests.test_aegis_backup_database",
+    "tests.test_aegis_backup_envelope",
+    "tests.test_aegis_backup_journal",
+    "tests.test_aegis_backup_recovery",
+    "tests.test_aegis_preserve_epoch",
+})
+
 
 def preflight(binaries: Path) -> None:
     for name in ("initdb", "pg_ctl", "pg_controldata", "postgres", "psql", "pg_dump", "pg_restore"):
@@ -39,24 +53,34 @@ def preflight(binaries: Path) -> None:
 
 def verify(report: Path) -> None:
     cases = {}
+    modules = set()
     for case in ElementTree.parse(report).iter("testcase"):
-        key = f"{case.get('classname')}::{case.get('name')}"
-        if key in REQUIRED:
+        module = case.get("classname")
+        key = f"{module}::{case.get('name')}"
+        if key in REQUIRED or module in ARCHIVE_MODULES:
+            modules.add(module)
             passed = all(case.find(tag) is None for tag in ("skipped", "error", "failure"))
             cases[key] = passed and key not in cases
-    missing = sorted(key for key in REQUIRED if not cases.get(key))
+    missing = sorted(ARCHIVE_MODULES - modules) + sorted(key for key in REQUIRED | cases.keys() if not cases.get(key))
     if missing:
         raise ValueError("Expected one pass per required test\n" + "\n".join(missing))
-    print(f"Verified {len(REQUIRED)} required deployment and recovery tests.")
+    print(f"Verified {len(cases)} required deployment and recovery tests.")
 
 
 def coverage(report: Path) -> None:
     data = json.loads(report.read_text(encoding="utf-8"))
     if not data["meta"]["branch_coverage"]:
         raise ValueError("Missing branch coverage")
+    backup = Path(__file__).resolve().parents[1] / "aegis_backup"
+    supporting = [backup / f"{name}.py" for name in ("portable", "database", "envelope", "journal", "recovery")]
+    for source in (*backup.glob("archive*.py"), *supporting, backup.parent / "tools/aegis_preserve_epoch.py"):
+        name = source.relative_to(backup.parent).as_posix()
+        if not data["files"].get(name, {}).get("executed_lines"):
+            raise ValueError(f"Missing archive coverage for {name}")
     totals = data["totals"]
     print("### Rebuild Python coverage in the pytest process")
-    print("Includes `stocker_batch` and `deploy`. Child processes are outside the measurement.\n")
+    print("Includes `stocker_batch`, `deploy`, `aegis_backup` and `tools/aegis_preserve_epoch.py`. "
+          "Child processes are outside the measurement.\n")
     for label, hits, count in (("Lines", "covered_lines", "num_statements"),
                                ("Branches", "covered_branches", "num_branches")):
         covered, total = totals[hits], totals[count]

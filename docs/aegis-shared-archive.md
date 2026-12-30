@@ -19,8 +19,12 @@ those irreplaceable source files. Never treat it as executable content.
 
 Use an offline exporter under `rebuild/aegis_backup` with one publisher per
 archive. Start from a complete [Release 2](aegis-invested-backup.md)
-generation with independently retained SHA-256 and Max lineage. Run the
-entire invested drill before splitting. Refuse newer, uncommitted inputs.
+generation with independently retained SHA-256 and Max lineage. Verify the
+shadow and all market inputs independently of the account. Publish a shared
+receipt only after a detached replay matches. Refuse newer, uncommitted inputs.
+Then verify the original account and its detached reconstruction before
+committing any private receipt. A missing or unresolved journal must still
+block account recovery while leaving independently verified market data usable.
 Leave original backups, verification, Windows schedules and monitoring intact.
 No changes to the trading installations, execution policy, accounts or timers.
 
@@ -51,6 +55,31 @@ No changes to the trading installations, execution policy, accounts or timers.
   files, daily records, referenced manifests or existing backups. Interrupted
   jobs can leave unreferenced immutable objects. They grant no authority.
   No automated deletion or activation is part of this change.
+
+## Recovery audit decisions
+
+* Accept native daily observations only, including at and before the cutoff.
+  Reject any predecessor or recovery approval on both export and import.
+  Preserve forensic evidence in the full backup. An empty incident marker is
+  a valid stop. Retain its exact bytes and keep every recovered tree held.
+* Reuse the original read-only shadow connection for export. Verify existing
+  immutable frames before reuse, check date conflicts before publishing frames,
+  and pass verified records and history separately to journal verification.
+  Keep the independent replay and detached PAPER comparison.
+* Allow only a recognizable interrupted role initialization to be retried.
+  Never adopt a nonempty unmarked store. Inventory incomplete stages and
+  unreferenced frames without deleting them. Select committed market versions
+  by shared digest and lineage. For account recovery additionally require
+  the independent source and account digests and match the complete private
+  receipt, including close and lineage. Object-only verification is internal.
+* Transfer just the selected shared generation and its verified dependencies.
+  Keep historical sources outside archive roles, active and retained trees.
+  Preflight historical copy space including a 10 GiB margin and serialize
+  heavy offline work on the host. Leave incomplete evidence for inspection.
+* Distinguish stale and held at capture from the mandatory recovery hold.
+  Report safe failure phases. Return 0 for successful verification, 2 for
+  verified captures requiring attention, and 1 for failure. No status attests
+  to present freshness or readiness to trade.
 
 ## Restore and qualification
 
@@ -90,16 +119,27 @@ From `rebuild` run the following commands, substituting the paths and pins.
 
 ```sh
 python -IB aegis_backup/portable.py split "$source" "$source_sha256" "$lineage" "$shared" "$private"
+python -IB aegis_backup/portable.py market "$source" "$source_sha256" "$lineage" "$shared"
+python -IB aegis_backup/portable.py inventory "$shared" "$private"
+python -IB aegis_backup/portable.py export-shared "$shared" "$shared_sha256" "$lineage" "$transfer"
 python -IB aegis_backup/portable.py warm "$shared" "$shared_sha256" "$lineage" --pg-bin "$pg_bin" --retain "$new"
-python -IB aegis_backup/portable.py recover "$shared" "$shared_sha256" "$lineage" "$private" "$account_sha256" --pg-bin "$pg_bin" --retain "$same"
+python -IB aegis_backup/portable.py recover "$shared" "$shared_sha256" "$lineage" "$private" "$account_sha256" "$source_sha256" --pg-bin "$pg_bin" --retain "$same"
 ```
 
-Run `split` once for each verified generation using the same two roots.
-It uses the existing release's PG16 path. The output supplies
-`shared_sha256`, `account_sha256` and `lineage`. Keep that full receipt
-private. Transfer only the shared directory, its digest and lineage to a new
-account. The shared directory includes a role marker, dated digest files and
-immutable frames named by digest. Two backups with identical accepted inputs
+Run `split` once for each authenticated generation using the same two roots.
+Use `market` alone for a market-only replay. Both accept `--pg-bin` and
+default to the existing release's PG16 path. The split receipt supplies
+`source_sha256`, `shared_sha256`, `account_sha256` and `lineage`. Keep it
+privately and independently. A failed account phase may report
+`market_verified` and a shared digest. It never qualifies an account.
+Use `inventory` to inspect unreferenced files, invalid references and
+interrupted writes. Inventory is diagnostic only. It cannot replace a drill.
+
+Run `export-shared` to a new path under a private parent. Transfer only
+this verified output and the independent shared digest and lineage to a
+new account. Use the transferred output as `shared` for `warm`. The transfer
+includes a role marker, selected receipt, dated digest files and immutable
+frames named by digest. Two backups with identical accepted inputs
 reuse the same epoch, market frames and strategy manifest. Each private
 frame is a complete account snapshot requiring its exact shared version.
 The original frozen research ZIP also contains its historical source paths.
@@ -114,6 +154,14 @@ missing receipt, interrupted staging directory, conflict or failed verification
 requires inspection. Never clear a hold, repoint a date or remove a prior
 generation to force success. These are offline commands. The existing scheduled
 task continues to create full backups until a separate deployment decision.
+
+Install a side-by-side copy of the reviewed Python runtime files, Max model
+data and this procedure in the existing protected backup application directory
+under `portable-<merge commit>`. Keep permanent split stores and historical
+inputs in separate private directories outside the active installation.
+Use the existing backup lock on this host. Start manual jobs outside backup
+windows. The lock prevents concurrent Linux processing and cannot reserve a
+future backup window or coordinate separate machines.
 
 ### Preserve the original historical research sources once
 

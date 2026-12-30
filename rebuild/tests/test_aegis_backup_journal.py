@@ -48,6 +48,19 @@ def test_verified_formation_and_quiet_morning_or_evening(invested):
         audit.verify(db, folder, replace(binding, last=binding.last + timedelta(days=1)), reading)
 
 
+def test_detached_replay_uses_only_account_grants(invested):
+    db, replay, binding, reading = invested
+    account = replay / "account"
+    account.mkdir(mode=0o700)
+    records = account / "records"
+    records.mkdir(mode=0o700)
+    assert audit.verify(db, account, binding, reading, history=replay / "history") == audit.verify(*invested)
+    # This journal has no completion receipts. A grant on the private side must block it.
+    log.write(records / f"max-consumed-{audit.aegis_evidence._PERMIT}.json", b"unmatched")
+    with pytest.raises(ValueError):
+        audit.verify(db, account, binding, reading, history=replay / "history")
+
+
 def test_historical_proof_never_reads_a_current_issuer_cache(invested, monkeypatch):
     from stocker_batch import rc1_admission
     monkeypatch.setattr(rc1_admission, "_reference", lambda: pytest.fail("fresh issuer lookup"))

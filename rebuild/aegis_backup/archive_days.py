@@ -36,6 +36,10 @@ def _check(day, receipt, digest, packed, context):
         raise ValueError("Invalid Testudo observation compression") from None
     require(stream.eof and not stream.unused_data and len(payload) <= _LIMIT)
     record = evidence._decode(day, receipt, digest, payload)
+    # The source also accepts reviewed recoveries. Their private evidence
+    # must never enter a shared frame, even for a day before the epoch.
+    require(record.receipt.version == "rc1-daily-1"
+            and record.predecessor is None and record.approval_sha256 is None)
     # The native decoder checks all input hashes but ignores unknown wrapper
     # fields. Only export a lossless round trip through the reviewed row schema.
     body = dict(receipt=record.receipt_bytes.decode(),
@@ -69,8 +73,7 @@ def export_days(store: Path, folder: Path, db, due: date) -> dict:
             log.write(source / "observation.gz", packed)
             if context is not None:
                 log.write(source / "context.json", context)
-            pin = archive_store.put(store, source)
-        archive_store.pin_day(store, day, pin)
+            pin = archive_store.put(store, source, day=day)
         days.append(dict(session=str(day), sha256=pin))
     return dict(days=days, tables=database._proof(db, "shadow")["tables"])
 

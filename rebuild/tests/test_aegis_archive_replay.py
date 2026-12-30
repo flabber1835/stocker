@@ -1,6 +1,8 @@
 """Detached replay uses original market observations and no account files."""
 
 from contextlib import nullcontext
+import copy
+from dataclasses import replace
 import gzip
 import json
 import os
@@ -11,7 +13,8 @@ from types import SimpleNamespace as NS
 import pytest
 
 from aegis_backup import archive_replay as archive
-from stocker_batch import aegis_journal as log, testudo_evidence
+from stocker_batch import aegis_books, aegis_journal as log, aegis_max, testudo_evidence
+from test_aegis_paper_source import _controller
 import test_aegis_daily as sample
 from test_aegis_cold_journal import case, launch, rebuild, stage
 
@@ -169,3 +172,67 @@ def test_disposable_shadow_read_only_replay(shared, monkeypatch):
         result = archive.replay(**_arguments(root, shared))
         assert result.reading == shared.tip.reading and not list(root.glob("pg-*"))
         assert log.read(root / "HOLD") == b"OFFLINE RECOVERY ONLY\n"
+
+
+def test_month_end_rotation_and_newly_mature_helper(case, monkeypatch, tmp_path):
+    """Replay through a voting change and a monthly launch using synthetic sessions."""
+    cold, calendar = archive.cold, sample.CAL
+    seed = log.unpack(case.seed)
+    start = aegis_max.START
+    newer = calendar.session_offset(start, -58).date()
+
+    def checked(_):
+        controller, reading = _controller()
+        controller.helpers = (*controller.helpers, aegis_max.Helper(newer, prior=59))
+        return controller, replace(reading, voters=60)
+
+    first = checked(None)[0].helpers[0].start
+    seed["books"][str(newer)] = seed["books"][aegis_books.MAIN]
+    seed = gzip.compress(log.serialize(seed))
+    anchor = log.digest(log.encode([log.VERSION, cold.daily.aegis_max.FROZEN, log.digest(seed),
+                                    log.digest(case.actions)]))
+    monkeypatch.setattr(cold.pins, "_ANCHOR", anchor)
+    monkeypatch.setattr(cold.daily.aegis_max, "checked", checked)
+    monkeypatch.setattr(archive.capture, "BOUNDARY", {"seed.json.gz": (None, log.digest(seed)),
+                                                     "initial-actions.json": (None, log.digest(case.actions))})
+    sessions = [x.date() for x in calendar.sessions_in_range(start, calendar.session_offset(start, 17))][1:]
+    observations = {}
+    for day in sessions:
+        obs = copy.deepcopy(case.obs)
+        obs.receipt.session = obs.catalog.session = day
+        obs.receipt_sha256 = log.digest(f"receipt-{day}".encode())
+        obs.digest = log.digest(f"obs-{day}".encode())
+        obs.prices.sessions = (day,)
+        for equity in obs.prices.equities.values():
+            equity.bars[0].session = day
+        obs.actions = sample.actions(day)
+        observations[day] = obs
+        case.control.receipts[day] = obs.receipt_sha256
+        log.write(case.contexts / f"{day}.json", str(day).encode())
+
+    def decode(payload, day, record):
+        assert payload == str(day).encode() and observations[day] is record
+        i = sessions.index(day)
+        ctx = sample.market.Observation(session=day, prior_spy_close=100. + i, prior_bil_close=90.,
+                                        spy_close=101. + i, spy_cash=0., bil_open=90., bil_close=90.,
+                                        bil_cash=0., bil_ratio=1.)
+        return ctx, {calendar.session_offset(day, -n).date(): 410 for n in (2, 128)}
+
+    def execute(query):
+        if query == "SHOW transaction_read_only":
+            return NS(fetchone=lambda: ("on",))
+        assert query == "SELECT session, digest FROM testudo_evidence.days"
+        return [(d, record.digest) for d, record in observations.items()]
+
+    monkeypatch.setattr(cold.daily.aegis_context, "decode", decode)
+    monkeypatch.setattr(cold.daily.testudo_ingest, "lookup", lambda db, d: observations[d])
+    case.db.execute = execute
+    proofs = []
+    for idx in range(2):
+        target = tmp_path / f"journal-{idx}"
+        tip, _ = cold.build(target, case.db, case.snapshot, seed, case.actions, case.contexts, sessions[-1])
+        assert tip.reading.voters == 60
+        assert str(first) not in tip.state["books"] and str(newer) in tip.state["books"]
+        assert "2016-08-01" in tip.state["books"]
+        proofs.append(archive.proofs(target))
+    assert proofs[0] == proofs[1] and len(proofs[0]["history"]) == 17

@@ -38,17 +38,26 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
 
 
 @pytest.mark.parametrize("fault", [None, "missing", "skipped", "failure", "error", "duplicate"])
-def test_required_deployment_evidence(tmp_path, fault):
+@pytest.mark.parametrize("target", [
+    "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history",
+    "tests.test_aegis_archive_days::test_day[True]",
+    "tests.test_aegis_preserve_epoch::test_preserve",
+])
+def test_required_deployment_evidence(tmp_path, fault, target):
     root = ElementTree.Element("testsuite")
-    required = "tests.test_rc1_paper_retention::test_daily_backup_protects_interrupted_paper_history"
-    assert required in offline_ci.REQUIRED and len(offline_ci.REQUIRED) == 17
+    assert len(offline_ci.REQUIRED) == 17
     assert "tests.test_testudo_restore::test_blank_host_continuation" in offline_ci.REQUIRED
     assert "tests.test_testudo_archive::test_local_dump_and_logical_restore" in offline_ci.REQUIRED
     assert "tests.test_rc1_automated_resize::test_automated_defense_waits_for_first_sale" in offline_ci.REQUIRED
-    for key in offline_ci.REQUIRED:
+    archive = {f"{module}::test_preserve" for module in offline_ci.ARCHIVE_MODULES}
+    archive.remove("tests.test_aegis_archive_days::test_preserve")
+    archive.add("tests.test_aegis_archive_days::test_day[True]")
+    if fault != "missing":
+        archive.add("tests.test_aegis_archive_days::test_day[False]")
+    for key in offline_ci.REQUIRED | archive:
         module, name = key.split("::")
         case = ElementTree.SubElement(root, "testcase", classname=module, name=name)
-        if key == required and fault:
+        if key == target and fault:
             if fault == "missing":
                 root.remove(case)
             elif fault == "duplicate":
@@ -58,7 +67,7 @@ def test_required_deployment_evidence(tmp_path, fault):
     report = tmp_path / "results.xml"
     ElementTree.ElementTree(root).write(report)
     if fault:
-        with pytest.raises(ValueError, match="test_daily_backup"):
+        with pytest.raises(ValueError, match=target.split("::")[0]):
             offline_ci.verify(report)
     else:
         offline_ci.verify(report)
@@ -67,10 +76,20 @@ def test_required_deployment_evidence(tmp_path, fault):
 def test_separate_branch_and_line_counts(tmp_path, capsys):
     totals = dict(covered_branches=1, num_branches=4, covered_lines=7, num_statements=8)
     report = tmp_path / "coverage.json"
-    report.write_text(json.dumps(dict(meta=dict(branch_coverage=True), totals=totals)))
+    backup = Path(__file__).resolve().parents[1] / "aegis_backup"
+    files = {f"aegis_backup/{p.name}": dict(executed_lines=[1]) for p in backup.glob("*.py")}
+    files["tools/aegis_preserve_epoch.py"] = dict(executed_lines=[1])
+    report.write_text(json.dumps(dict(meta=dict(branch_coverage=True), totals=totals, files=files)))
     offline_ci.coverage(report)
     output = capsys.readouterr().out
     assert "Branches 1 / 4 (25.00%)" in output and "Lines 7 / 8 (87.50%)" in output
+    assert "aegis_backup" in output and "tools/aegis_preserve_epoch.py" in output
+    for source in ("aegis_backup/archive.py", "aegis_backup/portable.py", "tools/aegis_preserve_epoch.py"):
+        for broken in ({}, {source: dict(executed_lines=[])}):
+            partial = {k: v for k, v in files.items() if k != source} | broken
+            report.write_text(json.dumps(dict(meta=dict(branch_coverage=True), totals=totals, files=partial)))
+            with pytest.raises(ValueError, match=source):
+                offline_ci.coverage(report)
     report.write_text(json.dumps(dict(meta=dict(branch_coverage=False), totals=totals)))
     with pytest.raises(ValueError, match="Missing branch"):
         offline_ci.coverage(report)

@@ -54,7 +54,7 @@ def _copy(reader, writer, size):
     digest = sha256()
     while size:
         block = reader.read(min(size, 1 << 20))
-        _check(block and writer.write(block) == len(block))
+        _check(block and (writer is None or writer.write(block) == len(block)))
         size -= len(block)
         digest.update(block)
     return digest.hexdigest()
@@ -99,23 +99,38 @@ def _encode(rows):
     return json.dumps(rows, separators=(",", ":")).encode("ascii")
 
 
-def _pack(folder, destination):
+def _write_frame(folder, stream):
     tree = _tree(folder)
     rows, remaining = [], _PAYLOAD
-    with _create(destination) as stream:
-        stream.write(_HEADER)
-        for name in sorted(tree):
-            if tree[name][0]:
-                rows.append([name, None, None])
-                continue
-            path = folder / name
-            info = _regular(path, remaining)
-            remaining -= info.st_size
-            rows.append([name, info.st_size, _snapshot(path, info, stream)])
-        index = _encode(rows)
-        _check(0 < len(index) <= _INDEX and tree == _tree(folder))
-        stream.write(index)
-        stream.write(len(index).to_bytes(8))
+    stream.write(_HEADER)
+    for name in sorted(tree):
+        if tree[name][0]:
+            rows.append([name, None, None])
+            continue
+        path = folder / name
+        info = _regular(path, remaining)
+        remaining -= info.st_size
+        rows.append([name, info.st_size, _snapshot(path, info, stream)])
+    index = _encode(rows)
+    _check(0 < len(index) <= _INDEX and tree == _tree(folder))
+    stream.write(index)
+    stream.write(len(index).to_bytes(8))
+
+
+class _FrameHash:
+    def __init__(self):
+        self.digest = sha256()
+
+    def write(self, data):
+        self.digest.update(data)
+        return len(data)
+
+
+def frame_digest(folder: Path) -> str:
+    """Compute the exact sealed digest without creating a second frame."""
+    stream = _FrameHash()
+    _write_frame(folder, stream)
+    return stream.digest.hexdigest()
 
 
 def _unpack(source, target):
@@ -158,7 +173,8 @@ def seal(folder: Path, output: Path) -> str:
     _check(not output.is_relative_to(folder))
     with TemporaryDirectory(dir="/var/tmp") as temp:
         frame = Path(temp) / "frame"
-        _pack(folder, frame)
+        with _create(frame) as stream:
+            _write_frame(folder, stream)
         with TemporaryDirectory(dir=output.parent) as stage:
             pending = Path(stage) / "pending"
             with _create(pending) as stream:

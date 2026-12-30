@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 import re
 from uuid import UUID
 
@@ -115,7 +116,10 @@ def _basis(db, selected):
         rc1_opening_cash.basis(db, account)
 
 
-def verify(db, folder, binding, reading):
+def verify(db, folder, binding, reading, *, history: Path | None = None):
+    """Use a detached replay when supplied. Grants always belong to the account."""
+    if history is None:
+        history = folder / "history"
     bound, pending = rc1_approval.journal_state(db, binding.paper)
     require(bound and not pending and coord.dedicated(db))
     rows = db.execute(f"""
@@ -128,7 +132,7 @@ def verify(db, folder, binding, reading):
     previous, requests = None, set()
     for day, key, *_ in rows:
         selected = rc1_approval.load(db, binding.paper, day, key)
-        previous = _approval(folder / "history", binding, day, selected, previous)
+        previous = _approval(history, binding, day, selected, previous)
         _basis(db, selected)
         require(previous and previous not in requests)
         requests.add(previous)
