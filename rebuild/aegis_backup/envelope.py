@@ -1,4 +1,4 @@
-"""Bounded, authenticated, code-free recovery files for Aegis Max on Linux."""
+"""Bounded, unencrypted, code-free recovery files for Aegis Max on Linux."""
 
 from hashlib import sha256
 import json
@@ -7,15 +7,14 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import subprocess
 from tempfile import TemporaryDirectory
 
 _HEADER = b"AEGIS-BACKUP/1\n"
 _COUNT = 100_000
 _PAYLOAD = 16 << 30
 _INDEX = 32 << 20
-_PLAIN = len(_HEADER) + _PAYLOAD + _INDEX + 8
-_CIPHER = _PLAIN + (16 << 20)
+_LIMIT = len(_HEADER) + _PAYLOAD + _INDEX + 8
+STAGE = Path("/mnt/c/Users/mbron/AppData/Local/AegisMaxBackup/stage")
 
 
 def _check(condition):
@@ -120,7 +119,7 @@ def _pack(folder, destination):
 
 
 def _unpack(source, target):
-    with _read(source, _regular(source, _PLAIN)) as stream:
+    with _read(source, _regular(source, _LIMIT)) as stream:
         _check(stream.read(len(_HEADER)) == _HEADER)
         end = stream.seek(-8, os.SEEK_END)
         length = int.from_bytes(stream.read(8))
@@ -147,59 +146,42 @@ def _unpack(source, target):
         _check(stream.tell() == end - length)
 
 
-def _crypt(home, source, result, key, *, decrypt):
-    _private(key.parent)
-    with _read(key, _regular(key, 65)) as stream:
-        phrase = stream.read(66)
-    _check(re.fullmatch(rb"[a-fA-F0-9]{64}\n", phrase))
-    operation = (["--decrypt"] if decrypt else [
-        "--cipher-algo", "AES256", "--force-aead", "--aead-algo", "OCB", "--compress-algo", "none",
-        "--s2k-digest-algo", "SHA256", "--s2k-mode", "3", "--s2k-count", "65011712", "--symmetric"])
-    command = ["/usr/bin/gpg", "--no-options", "--homedir", str(home), "--no-keyring", "--no-autostart",
-               "--no-random-seed-file", "--no-symkey-cache", "--batch", "--no-tty", "--pinentry-mode", "loopback",
-               "--passphrase-fd", "0", "--status-fd", "1", "--max-output", str(_PLAIN if decrypt else _CIPHER),
-               "--output", str(result), *operation, str(source)]
-    run = subprocess.run(command, cwd=home, env={"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C"},
-                         input=phrase, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1800, umask=0o077)
-    status = run.stdout.splitlines()
-    required = (["BEGIN_DECRYPTION", "DECRYPTION_INFO 0 9 2", "DECRYPTION_OKAY", "END_DECRYPTION"]
-                if decrypt else ["BEGIN_ENCRYPTION 0 9 2", "END_ENCRYPTION"])
-    _check(run.returncode == 0 and all(status.count(b"[GNUPG:] " + s.encode()) == 1
-                                       for s in ["NEED_PASSPHRASE_SYM 9 3 8", *required]))
+def _archive(path):
+    _check(path.resolve() == path and path.suffix == ".aegis")
+    if path.parent != STAGE:
+        _private(path.parent)
 
 
-def seal(folder: Path, output: Path, key: Path) -> str:
-    """Publish only ciphertext to a fresh name. Return its SHA-256."""
-    _check(output.resolve() == output and not output.is_relative_to(folder)
-           and not key.resolve(strict=True).is_relative_to(folder))
+def seal(folder: Path, output: Path) -> str:
+    """Publish the completed frame under an exclusive name and return its SHA-256."""
+    _archive(output)
+    _check(not output.is_relative_to(folder))
     with TemporaryDirectory(dir="/var/tmp") as temp:
-        home = Path(temp)
-        plain, cipher = home / "plain", home / "cipher"
-        _pack(folder, plain)
-        _crypt(home, plain, cipher, key, decrypt=False)
+        frame = Path(temp) / "frame"
+        _pack(folder, frame)
         with TemporaryDirectory(dir=output.parent) as stage:
-            pending = Path(stage) / "cipher"
+            pending = Path(stage) / "pending"
             with _create(pending) as stream:
-                digest = _snapshot(cipher, _regular(cipher, _CIPHER), stream)
+                digest = _snapshot(frame, _regular(frame, _LIMIT), stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.link(pending, output, follow_symlinks=False)
     return digest
 
 
-def open_into(archive: Path, expected: str, key: Path, target: Path) -> None:
-    """Create a new private recovery tree only after GnuPG confirms authentication."""
+def open_into(archive: Path, expected: str, target: Path) -> None:
+    """Only unpack the private copy whose bytes match the independent receipt."""
+    _archive(archive)
     _private(target.parent)
     _check(re.fullmatch("[a-f0-9]{64}", expected) and target.resolve() == target)
     with TemporaryDirectory(dir="/var/tmp") as temp:
-        home = Path(temp)
-        plain, cipher = home / "plain", home / "cipher"
-        with _create(cipher) as stream:
-            _check(_snapshot(archive, _regular(archive, _CIPHER, private=False), stream) == expected)
-        _crypt(home, cipher, plain, key, decrypt=True)
+        frame = Path(temp) / "frame"
+        info = _regular(archive, _LIMIT, private=archive.parent != STAGE)
+        with _create(frame) as stream:
+            _check(_snapshot(archive, info, stream) == expected)
         target.mkdir(mode=0o700)
         try:
-            _unpack(plain, target)
+            _unpack(frame, target)
         except BaseException:
             shutil.rmtree(target)
             raise

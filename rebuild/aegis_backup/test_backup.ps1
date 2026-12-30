@@ -17,7 +17,7 @@ $token = 'Aegis-Test-' + [guid]::NewGuid().ToString('N')
 $script:temp = [IO.Path]::Combine($root,$token)
 $store = "$script:temp\AegisMaxBackup"
 $unc = '\\test.invalid\recovery'
-$script:inputBytes = [Text.Encoding]::ASCII.GetBytes('simulated ciphertext')
+$script:inputBytes = [Text.Encoding]::ASCII.GetBytes("AEGIS-BACKUP/1" + [char]10 + 'synthetic archive')
 $script:sha = Get-AegisHash ([IO.MemoryStream]::new($script:inputBytes))
 $script:lineage = 'a'*64
 $script:fault = ''
@@ -28,6 +28,7 @@ function Test-AegisMapping {
     $site = Get-AegisEndpoint $unc
     $entry = [pscustomobject]@{RemotePath=$unc}
     $fake = @{created=0; existing=@()}
+    $protocol = @{Version=2; Size=116; Protocol=0x20000; Major=3; Minor=1; Revision=1; Flags=8}
     function Get-AegisMapping($Root) {
         Expect ($Root -ceq $unc)
         return $fake.existing
@@ -37,10 +38,16 @@ function Test-AegisMapping {
         $fake.created++
     }
     function Resolve-AegisEndpoint($Site) { return $Site.Path }
-    function Get-AegisSession($Site) { return [pscustomobject]@{Principal='a'*64} }
-    Expect ((Connect-AegisDestination $site) -ceq ('a'*64) -and $fake.created -eq 1)
+    function Get-AegisSession($Site) { return Get-AegisProtection $protocol 'test\owner' }
+    $identity = (Get-AegisSession $site).Principal
+    Expect ((Connect-AegisDestination $site) -ceq $identity -and $fake.created -eq 1)
     $fake.existing = @($entry)
-    Expect ((Connect-AegisDestination $site) -ceq ('a'*64) -and $fake.created -eq 1)
+    Expect ((Connect-AegisDestination $site) -ceq $identity -and $fake.created -eq 1)
+    $protocol.Flags = 0x10
+    $blocked = $false
+    try { $null = Connect-AegisDestination $site } catch { $blocked = $true }
+    Expect ($blocked -and $fake.created -eq 1)
+    $protocol.Flags = 8
     $fake.existing = @($entry,$entry)
     $blocked = $false
     try { $null = Connect-AegisDestination $site } catch { $blocked = $true }
@@ -54,7 +61,6 @@ function Connect-AegisDestination($Site) {
 }
 function Invoke-AegisLinux([string]$Operation, [string]$Path, [string]$Pin) {
     $script:events += $Operation
-    if ($Operation -ceq 'init-key') { return [pscustomobject]@{status='created'} }
     if ($Operation -ceq 'seal') {
         [IO.File]::WriteAllBytes($Path,$script:inputBytes)
         $hash = if ($script:fault -ceq 'wrongDigest') { '1'*64 } else { $script:sha }
@@ -63,7 +69,7 @@ function Invoke-AegisLinux([string]$Operation, [string]$Path, [string]$Pin) {
             status='sealed'; close='2026-12-29'; held=($script:fault -ceq 'held'); sha256=$hash; lineage=$tip
         }
     }
-    Expect ($Operation -cin @('drill','compare') -and $Path -match '\\stage\\fetch-[a-f0-9]{32}\.gpg$')
+    Expect ($Operation -cin @('drill','compare') -and $Path -cmatch '\\stage\\fetch-[a-f0-9]{32}\.aegis\z')
     Expect ($Pin -ceq $script:sha -and (Test-Path -LiteralPath $Path))
     if ($script:fault -ceq 'drill') { throw 'synthetic private diagnostic' }
     $result = [ordered]@{
@@ -115,8 +121,8 @@ function Run-BackupCase($Operation,$Scenario,$Expected,$Order,[string]$Generatio
 Expect (!(Test-Path -LiteralPath $script:temp))
 $null = New-Item -ItemType Directory -Path $script:temp
 try {
-    $null = Run-BackupCase InitKey '' failed ''
-    Expect ((Invoke-AegisBackup 'InitKey' '' '' '').status -ceq 'created')
+    Expect ((Invoke-AegisBackup 'InitKey' '' '' '').status -ceq 'failed')
+    Expect ($script:events.Count -eq 0 -and (Get-AegisExit 'created') -eq 1)
     Expect (!(Test-Path -LiteralPath $store))
     $null = Run-BackupCase Backup '' failed ''
     $null = Run-BackupCase Probe '' probed 'Probe'
@@ -132,11 +138,15 @@ try {
     Expect ((Invoke-AegisBackup 'Backup' '\\other.invalid\recovery' '' '').status -ceq 'failed')
     Expect ($script:events.Count -eq 0)
     $null = Run-BackupCase Drill '' failed '' 'not-a-generation' $script:sha
+    $null = Run-BackupCase InitKey '' failed ''
     $order = 'seal,Publish,Fetch,drill'
     $receipt = Run-BackupCase Backup '' verified $order
     Expect ($receipt.shadow -ceq '2026-12-28' -and $receipt.close -ceq '2026-12-29')
     $selected = $receipt.name
-    Expect ($selected -cmatch '\Aaegis-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}\.gpg\z')
+    Expect ($selected -cmatch '\Aaegis-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}\.aegis\z')
+    $legacy = [IO.Path]::ChangeExtension($selected,'.gpg')
+    $null = Run-BackupCase Drill '' failed '' $legacy $script:sha
+    $null = Run-BackupCase Compare '' failed '' $legacy $script:sha
     Expect ((Test-Path -LiteralPath "$store\receipts\$selected.verified.json"))
     $verified = [IO.File]::ReadAllText("$store\receipts\$selected.verified.json") | ConvertFrom-Json
     Expect ($verified.lineage -ceq $script:lineage -and $receipt.lineage -ceq $script:lineage)

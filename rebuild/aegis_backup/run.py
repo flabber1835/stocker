@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import resource
-import secrets
 import shutil
 import sys
 from tempfile import TemporaryDirectory
@@ -20,34 +19,18 @@ from deploy import aegis_daily as daily, aegis_cold_switch as switch
 from stocker_batch.aegis_books import require
 
 
-KEY = daily.BASE.parent / ".aegis-max-backup/recovery.key"
-STAGE = Path("/mnt/c/Users/mbron/AppData/Local/AegisMaxBackup/stage")
-
-
-def initialize(key):
-    # Creating the directory is itself the once-only marker. Fail closed
-    # even if an interrupted setup left the directory empty.
-    require(key.parent.parent.resolve(strict=True) == key.parent.parent)
-    key.parent.mkdir(mode=0o700)
-    switch.private(key.parent)
-    fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as out:
-        out.write((secrets.token_hex(32) + "\n").encode("ascii"))
-        out.flush()
-        os.fsync(out.fileno())
-    switch._sync(key.parent)
-    switch._sync(key.parent.parent)
-    return dict(status="created")
+LOCK_DIR = daily.BASE.parent / ".aegis-max-backup"
 
 
 @contextmanager
-def _exclusive(key):
-    switch.private(key.parent)
-    fd = os.open(key.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+def _exclusive():
+    require(LOCK_DIR.parent.resolve(strict=True) == LOCK_DIR.parent)
+    LOCK_DIR.mkdir(mode=0o700, exist_ok=True)
+    switch.private(LOCK_DIR)
+    fd = os.open(LOCK_DIR, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(os.path.samestat(key.parent.lstat(), os.fstat(fd)))
-        require(envelope._regular(key, 65).st_size == 65)
+        require(os.path.samestat(LOCK_DIR.lstat(), os.fstat(fd)))
         yield
     finally:
         os.close(fd)
@@ -61,7 +44,7 @@ def _reserve(size):
 
 def _archive(name):
     path = Path(name)
-    require(path.parent == STAGE and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,145}\.gpg", path.name)
+    require(path.parent == envelope.STAGE and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,145}\.aegis", path.name)
             and path.resolve() == path)
     return path
 
@@ -73,25 +56,23 @@ def _seal(archive):
         source = Path(scratch) / "backup"
         meta = capture.collect(source)
         _reserve(sum(p.stat().st_size for p in source.rglob("*") if p.is_file()))
-        digest = envelope.seal(source, archive, KEY)
+        digest = envelope.seal(source, archive)
     return dict(status="sealed", sha256=digest, close=meta["close"], lineage=meta["lineage"],
                 held=any(meta["stops"].values()))
 
 
 def execute(args):
-    if args == ["init-key"]:
-        return initialize(KEY)
-    with _exclusive(KEY):
+    with _exclusive():
         if len(args) == 2 and args[0] == "seal":
             return _seal(_archive(args[1]))
         if len(args) == 4 and args[0] == "extract":
             archive = _archive(args[1])
             _reserve(archive.stat().st_size)
-            return recovery.extract(archive, args[2], KEY, args[3])
+            return recovery.extract(archive, args[2], args[3])
         require(len(args) == 3 and args[0] in ("drill", "compare"))
         archive = _archive(args[1])
         _reserve(archive.stat().st_size)
-        return recovery.drill(archive, args[2], KEY, compare=args[0] == "compare")
+        return recovery.drill(archive, args[2], compare=args[0] == "compare")
 
 
 def main(args):

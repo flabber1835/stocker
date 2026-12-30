@@ -41,10 +41,12 @@ orders from holdings or positions from the strategy.
 
 ## Windows transfer and operating policy
 
-Use [encrypted generations](aegis-backup-envelope.md) and the
-[Windows SMB client](aegis-backup-smb.md). Generate the independent archive
-key once inside a private Linux directory. A copy must be escrowed separately
-from the PC and NAS before relying on recovery after computer loss. Never
+Use [unencrypted archives](aegis-backup-envelope.md) and the
+[Windows SMB client](aegis-backup-smb.md). The owner prioritizes recovery
+after losing the host and any local keys. Anyone with read access to an
+archive can see its contents, including account and trading records.
+Restrict access to the NAS folder, its snapshots and local staging. Require
+SMB transport encryption and retain the negotiated signing checks. Never
 store a password in task arguments, scripts or logs. Require a fresh filename
 for each upload and verify the returned bytes by digest. Keep an independent
 local receipt for each generation and preserve pins outside the NAS when
@@ -53,8 +55,8 @@ protection, retention and capacity belong to the storage owner.
 
 Use the signed-in Windows user's existing network credentials. Run under the
 same identity as the private display on this Pacific-time host. Schedule
-separate weekday checks after opening and after close. Only encrypted files
-may cross to the Windows staging directory. Qualify an isolated restore from
+separate weekday checks after opening and after close. Only the framed archive
+may cross to the private Windows staging directory. Qualify an isolated restore from
 the returned NAS bytes. A transfer-only success does not prove recoverability.
 Surface failure via a nonzero task result and a local status file. Missed
 runs during host loss, logoff or network outage need independent monitoring.
@@ -70,19 +72,22 @@ during Max and Testudo reserved periods and limit a capture to two minutes
 under lock. Take a nonblocking shared lock on the Testudo writer inode
 before reading the vault. Never start a backup while it is publishing.
 
-### Key custody and host replacement
+### Host replacement and transition
 
-The explicit one-time InitKey operation creates a new 0700 directory
-at `/home/stocker-testudo/.aegis-max-backup` and a 0600 file named
-`recovery.key` containing 32 random bytes encoded as 64 lowercase
-hex digits and a final LF. No mode prints or silently replaces the key.
-The owner should save this file as a protected attachment in an independent
-password manager or on encrypted offline storage. Keep the receipt for a
-known good generation independently as well. To recover after a loss,
-restore this exact file and permissions under the isolated Linux owner
-before running Drill. Never initialize a different key for an old archive.
-Check the key from the independent copy by running a drill on a clean
-machine before relying on it.
+Retain a verified receipt independently of the host and NAS. It identifies
+the archive, SHA-256 and Max lineage. Restoring an `.aegis` file requires no
+archive key or GnuPG installation. The Linux runner creates its private
+`.aegis-max-backup` directory if missing, using the directory itself for
+mutual exclusion across releases. It never needs to read its contents.
+
+For the one-time transition, use the previous release and existing key
+locally to verify and open each pinned `.gpg` generation in private scratch
+space. Preserve each snapshot's contents and name stem. Record a new digest
+before publishing under the new suffix. Fetch each replacement from the
+NAS and require a complete offline drill matching the original receipt,
+including its close, opening and lineage. Keep the original receipts. Only
+after **both** replacements pass may the operator remove the two explicitly
+approved originals. No scheduled command converts or deletes NAS archives.
 
 For detached verification use the approved release, the matching Python
 environment and PostgreSQL 16 tools in the same paths, with no broker
@@ -94,7 +99,7 @@ snapshot cannot retrospectively prove the earlier broker state.
 
 ### Retaining a detached recovery
 
-On a separately provisioned recovery computer, stage the selected ciphertext
+On a separately provisioned recovery computer, stage the selected archive
 in the owner's private Windows stage. Use the original archive name, trusted
 SHA-256 and independently retained Max lineage from the same verified receipt.
 The optional Linux `extract` operation runs a complete offline drill, verifies
@@ -104,7 +109,7 @@ environment and interpreter from the [Windows runbook](aegis-backup-windows.md)
 and the following arguments after `run.py`.
 
 ```text
-extract /mnt/c/Users/mbron/AppData/Local/AegisMaxBackup/stage/<generation>.gpg <sha256> <lineage>
+extract /mnt/c/Users/mbron/AppData/Local/AegisMaxBackup/stage/<generation>.aegis <sha256> <lineage>
 ```
 
 The root has a mandatory HOLD. The payload contains the data-only dumps,

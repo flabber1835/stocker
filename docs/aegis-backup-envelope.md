@@ -1,12 +1,9 @@
-# Aegis Max encrypted backup format
+# Aegis Max unencrypted backup format
 
 The backup producer prepares a private, quiescent Linux directory containing
-only the intended recovery files. It supplies a separate recovery passphrase
-outside that directory, kept on local Linux storage and independently
-escrowed. Never put the passphrase on the NAS. Require an existing owner-only
-0600 regular file with one 64-digit hexadecimal line and a single LF.
-Generate strong random material separately. The envelope never creates a key.
-Local staging directories and restore parents are 0700 and owner-controlled.
+only the intended recovery files. Save the existing data frame directly as
+an `.aegis` file. Both the payload and index are readable without a key.
+Linux staging directories and restore parents are 0700 and owner-controlled.
 Use canonical absolute paths. No links are allowed.
 
 ## Sealing
@@ -22,25 +19,22 @@ and paths of at most 512 ASCII characters in 32 components. Retain empty
 directories. Never include ownership, permissions or executable metadata
 in the manifest. Restored files are 0600 and directories 0700.
 
-Use local GnuPG with AES-256 and OCB authenticated encryption, iterated
-salted SHA-256 password processing, no compression and a fresh private
-home. Supply the validated passphrase on standard input in batch loopback
-mode. Disable keyrings, agent autostart and the symmetric passphrase cache.
-Check the process exit and machine-readable completion and algorithm records
-on both operations. See the GnuPG [passphrase options](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Esoteric-Options.html)
-and [output limits](https://www.gnupg.org/documentation/manuals/gnupg/GPG-Input-and-Output.html).
-Keep plaintext intermediates in 0700 Linux scratch space. Stage only
-complete ciphertext on a destination filesystem that supports hard links.
+Build the frame in 0700 Linux scratch space before staging a copy in a
+private Linux directory or the fixed, ACL-checked Windows stage. Only the
+Windows runner can validate the Windows ACLs and must do so before transfer.
+The destination filesystem must support hard links.
 Sync that file and publish with a single exclusive link, never replacing a
-prior archive. Return the ciphertext SHA-256 for the caller's independent
+prior archive. Return the archive SHA-256 for the caller's independent
 record. Storage, retention, copy verification and recovery drills belong to
 the caller.
 
 ## Sterile verification
 
-Require a trusted expected digest. Copy and hash the same bounded input
-before invoking GnuPG, verify authentication and completion before unpacking
-and check the full manifest, lengths and hashes. Create a fresh exclusive
+Require a trusted expected digest from outside the archive. A digest
+supplied by the archive holder alone does not authenticate the data.
+Copy the bounded input into private Linux scratch space and verify the
+digest of that very copy before unpacking. Check the full manifest,
+lengths and hashes. Create a fresh exclusive
 destination directory. Discard it on failure and never consume it until
 verification has returned successfully. Use a new destination for every
 attempt, including after an interruption. There is no in-place restoration,
