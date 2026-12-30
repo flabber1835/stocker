@@ -95,5 +95,11 @@ jobs:
           .\aegis_backup\test_rehearsal_fetch.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_rehearsal_task.ps1
           .\aegis_backup\test_rehearsal_worker.ps1
+          .\aegis_backup\test_support_jobs.ps1
+          .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_backup\test_support_files.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_backup\test_support_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
+      - name: Verify isolated dashboard routing offline
+        run: node --test aegis_backup/test_support_route.mjs
       - name: Verify slot evidence and monitor behavior offline
         run: node --test aegis_watch/backups.test.mjs aegis_watch/network.test.mjs aegis_watch/watch.test.mjs
