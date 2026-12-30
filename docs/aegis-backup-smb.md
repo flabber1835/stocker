@@ -72,7 +72,10 @@ Keep a trusted copy of the encrypted file name and SHA-256 away from the NAS.
 
 Write to a new random partial file in the destination directory. Bound the
 copy by the original size and require an exact end of file. Flush to disk,
-close and read back its length and SHA-256. The same-directory rename
+close and read back its length and SHA-256. Buffer sequential reads
+in 1 MiB blocks to avoid a network round trip for every small hash read
+on Windows PowerShell. Independently read both the temporary and published
+files in full and recheck the length at EOF. The same-directory rename
 to a previously unused `.gpg` name is publication. Verify the named file
 again before returning success. A partial file never qualifies. A dropped
 connection during or after rename leaves the outcome uncertain. Keep all

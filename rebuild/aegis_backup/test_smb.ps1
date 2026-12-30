@@ -118,6 +118,24 @@ function Test-Readback {
     Confirm-Refusal { Assert-AegisReadback $original 1 $sha }
 }
 
+function Test-BufferedReadback {
+    $file = [IO.Path]::Combine($localFolder,'sequential.gpg')
+    $data = [byte[]]::new(2MB+19)
+    $data[1MB]=93
+    $data[-1]=7
+    [IO.File]::WriteAllBytes($file,$data)
+    $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    $originalHashFunction = (Get-Command Get-AegisHash).ScriptBlock
+    function Get-AegisHash($Stream) {
+        Confirm-Test ($Stream -is [IO.BufferedStream])
+        return & $originalHashFunction $Stream
+    }
+    Assert-AegisReadback $file $data.Length $digest
+    $data[-1]=1
+    [IO.File]::WriteAllBytes($file,$data)
+    Confirm-Refusal { Assert-AegisReadback $file $data.Length $digest }
+}
+
 function Test-Length {
     foreach ($advertised in 255,257) {
         $reader=[IO.MemoryStream]::new($payload)
@@ -259,6 +277,7 @@ try {
     $sha=(Get-FileHash -LiteralPath $original).Hash.ToLowerInvariant()
     Test-LocalHandles
     Test-Readback
+    Test-BufferedReadback
     Test-Transfer
     Test-Mutations
 } finally {

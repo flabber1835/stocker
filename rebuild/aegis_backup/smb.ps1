@@ -187,7 +187,14 @@ function Assert-AegisReadback([string]$Path, [long]$Length, [string]$Hash, $Site
     $stream=[IO.File]::OpenRead($Path)
     try {
         if ($null -ne $Site) { Assert-AegisSession $Site $Session $stream.SafeFileHandle }
-        Assert-AegisTransport ($stream.Length -eq $Length -and (Get-AegisHash $stream) -ceq $Hash)
+        Assert-AegisTransport ($stream.Length -eq $Length)
+        # Windows PowerShell hashes in 4 KiB reads. Buffer only this open,
+        # verified handle and discard the buffer before the next proof.
+        $reader=[IO.BufferedStream]::new($stream,1MB)
+        try {
+            Assert-AegisTransport ((Get-AegisHash $reader) -ceq $Hash -and
+                $reader.Position -eq $Length -and $stream.Length -eq $Length)
+        } finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
 }
 
