@@ -135,6 +135,26 @@ function Get-AegisSession($Site, $Handle=$null) {
     } finally { if ($own) { $Handle.Dispose() } }
 }
 
+function Get-AegisMapping([string]$Root) {
+    try { return SmbShare\Get-SmbMapping -RemotePath $Root -ErrorAction Stop }
+    catch {
+        if ($_.FullyQualifiedErrorId -ne 'CmdletizationQuery_NotFound_RemotePath,Get-SmbMapping') { throw }
+    }
+}
+
+function New-AegisMapping([string]$Root) {
+    $null = SmbShare\New-SmbMapping -RemotePath $Root -Persistent $false -RequirePrivacy $true -RequireIntegrity $true -ErrorAction Stop
+}
+
+function Connect-AegisDestination($Site) {
+    $root = '\\' + $Site.Server + '\' + $Site.Tree
+    $entries = @(Get-AegisMapping $root)
+    if ($entries.Count -eq 0) { New-AegisMapping $root }
+    else { Assert-AegisTransport ($entries.Count -eq 1 -and $entries[0].RemotePath -ieq $root) }
+    $null = Resolve-AegisEndpoint $Site
+    return (Get-AegisSession $Site).Principal
+}
+
 function Assert-AegisSession($Site, $Prior, $Handle=$null) {
     $now=Get-AegisSession $Site $Handle
     Assert-AegisTransport ($now.Principal -ceq $Prior.Principal -and $now.Dialect -ceq $Prior.Dialect -and

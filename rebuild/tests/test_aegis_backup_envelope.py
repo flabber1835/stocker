@@ -2,6 +2,8 @@
 
 from hashlib import sha256
 import os
+from pathlib import PurePosixPath
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,53 @@ import pytest
 from aegis_backup import envelope as env
 
 CONTENT = b"synthetic sensitive bytes" * 50000
+
+
+class InstalledPath(PurePosixPath):
+    def resolve(self, strict=False):
+        return self
+
+    def lstat(self):
+        mode = stat.S_IFREG if self.suffix else stat.S_IFDIR
+        return SimpleNamespace(st_mode=mode, st_nlink=1, st_size=100)
+
+
+def _module(profile):
+    return (f"/mnt/c/Users/{profile}/AppData/Local/AegisMaxBackup/app-{'a' * 40}"
+            "/rebuild/aegis_backup/envelope.py")
+
+
+@pytest.mark.parametrize("profile", ["AegisSvc", "Owner.001"])
+def test_installed_package_allows_only_its_own_stage(monkeypatch, profile):
+    monkeypatch.setattr(env, "Path", InstalledPath)
+    stage = env._installed_stage(_module(profile))
+    assert stage == InstalledPath(f"/mnt/c/Users/{profile}/AppData/Local/AegisMaxBackup/stage")
+    monkeypatch.setattr(env, "STAGE", stage)
+    env._archive(stage / "sealed.aegis")
+    other = env._installed_stage(_module("Other"))
+    with pytest.raises(ValueError):
+        env._archive(other / "sealed.aegis")
+    monkeypatch.setattr(env, "STAGE", None)
+    with pytest.raises(ValueError):
+        env._archive(stage / "sealed.aegis")
+
+
+def test_no_stage_for_uninstalled_or_aliased_module(monkeypatch):
+    assert env.STAGE == env._installed_stage(env.__file__)
+    monkeypatch.setattr(env, "Path", InstalledPath)
+    module = _module("AegisSvc")
+    for bad in ("", ".", "..", "AegisSvc.", "AegisSvc ", "Aegis~1", "NUL", "com1.test", "A/../B"):
+        assert env._installed_stage(_module(bad)) is None
+    for token, replacement in (("/mnt/c", "/mnt/d"), ("AppData", "appdata"), ("Local/", "Local/./"),
+                               ("app-", "uninstalled-"), ("a" * 40, "A" * 40), ("a" * 40, "a" * 39),
+                               ("rebuild/", ""), ("envelope.py", "other.py")):
+        assert env._installed_stage(module.replace(token, replacement)) is None
+    monkeypatch.setattr(InstalledPath, "resolve", lambda self, strict: InstalledPath(_module("Other")))
+    assert env._installed_stage(module) is None
+    # A hard link retains its apparent path even under strict resolution.
+    monkeypatch.setattr(InstalledPath, "resolve", lambda self, strict: self)
+    monkeypatch.setattr(InstalledPath, "lstat", lambda self: SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2))
+    assert env._installed_stage(module) is None
 
 
 @pytest.fixture

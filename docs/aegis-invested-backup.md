@@ -112,7 +112,7 @@ environment and interpreter from the [Windows runbook](aegis-backup-windows.md)
 and the following arguments after `run.py`.
 
 ```text
-extract /mnt/c/Users/mbron/AppData/Local/AegisMaxBackup/stage/<generation>.aegis <sha256> <lineage>
+extract /mnt/c/Users/<profile>/AppData/Local/AegisMaxBackup/stage/<generation>.aegis <sha256> <lineage>
 ```
 
 The root has a mandatory HOLD. The payload contains the data-only dumps,

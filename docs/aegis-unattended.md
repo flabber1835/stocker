@@ -1,5 +1,9 @@
 # Release 5 • Unattended Dell and automatic portable backups
 
+The [5.1 account commissioning procedure](aegis-service-account.md) keeps the
+original tasks in signed-in mode during qualification. Do not reapply the
+personal account background logons as part of this migration.
+
 ## Decisions
 
 Keep the existing Windows boot supervisor, single Ubuntu instance, lingering

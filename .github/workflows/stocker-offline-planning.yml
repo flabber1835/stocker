@@ -90,5 +90,7 @@ jobs:
           .\aegis_backup\test_split_smb.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_unattended.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_commission.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_backup\test_service_probe.ps1
+          .\aegis_backup\test_service_account.ps1
       - name: Verify slot evidence and monitor behavior offline
         run: node --test aegis_watch/backups.test.mjs aegis_watch/network.test.mjs aegis_watch/watch.test.mjs
