@@ -130,3 +130,25 @@ Keep all existing generations. The optional `-Step Rollback` reverses a
 verified handoff only outside the backup slots. After rollback verify
 the original Windows tasks, view and external monitor again. Keep both
 sets of profiles intact.
+
+### Detached display on Windows
+
+Stopping the headless console can leave its Node child serving the display.
+Prove listener ownership independently of the launcher. After disabling and
+draining the exact display task, allow a short exit interval. Only if the
+sole loopback listener remains, bind a Windows process handle and recheck
+the executable, complete argument vector, Windows SID, creation time, task
+identity, disabled state, no remaining task instances and sole listener.
+An exact match permits stopping that single display through the bound
+handle. Reject any ambiguity, other listener, publisher or monitor. Require
+a closed port before copying the exclusively opened queue. Validate the
+replacement listener against its own task even when the launcher exits.
+Use identical rules for rollback.
+
+For an already prepared release, deploy a reviewed installer-only correction
+as a separate versioned script beside the original installer. Verify both
+the entire original manifest and the additional script against Git. Keep all
+other installed bytes, application pins, qualification receipts and disabled
+registrations unchanged. Invoke the corrected script with the original
+build and Resume. Do not alter a scheduled action or request the service
+password again for existing verified jobs.

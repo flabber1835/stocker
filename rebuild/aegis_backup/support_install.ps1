@@ -140,15 +140,68 @@ function Get-AegisListener {
     return $true
 }
 
-function Assert-AegisListener($Sid) {
+function Get-AegisListenerInfo {
     Assert-AegisSchedule (Get-AegisListener)
     $socket=Get-NetTCPConnection -State Listen -LocalPort 8186 -LocalAddress 127.0.0.1
     $process=Get-CimInstance Win32_Process -Filter "ProcessId=$($socket.OwningProcess)"
-    Assert-AegisSchedule ($process.ExecutablePath -ieq "$env:ProgramFiles\nodejs\node.exe" -and
-        (Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid).Sid -ceq $Sid)
+    return @{pid=$process.ProcessId;path=$process.ExecutablePath;started=$process.CreationDate
+        arguments=$process.CommandLine;sid=(Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid).Sid}
 }
 
-function Stop-AegisSupportGroup($Jobs) {
+function Assert-AegisListener($Sid,$Job) {
+    $info=Get-AegisListenerInfo
+    $doc=[xml]$Job.Xml
+    $principal=$doc.Task.Principals.Principal.UserId
+    if ($principal -notlike 'S-1-*') {
+        $principal=[Security.Principal.NTAccount]::new($principal).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    $exec=$doc.Task.Actions.Exec
+    $owner=Get-AegisLocalRoot
+    $role=$Job.Name
+    Assert-AegisSchedule ($role -cin 'Aegis-Max-Display','Aegis 5.3 Display' -and
+        $doc.Task.RegistrationInfo.URI -ceq ('\'+$role) -and $principal -ceq $Sid -and
+        $info.sid -ceq $Sid -and $info.path -ieq "$env:ProgramFiles\nodejs\node.exe" -and
+        $exec.Command -ieq "$env:SystemRoot\System32\conhost.exe" -and
+        $exec.Arguments.StartsWith('--headless "',[StringComparison]::Ordinal))
+    $root=if ($role -ceq 'Aegis 5.3 Display') { 'C:\Users\AegisSvc\AppData\Local' } else { $owner }
+    $wd=$exec.WorkingDirectory
+    $line=$exec.Arguments
+    $mapped=@{Command=$exec.Command;WorkingDirectory=$wd.Replace($root,$owner);Arguments=$line.Replace($root,$owner)}
+    $null=Assert-AegisAction $mapped Display $owner
+    Assert-AegisSchedule ($mapped.Arguments.Replace($owner,$root) -ceq $line -and
+        $mapped.WorkingDirectory.Replace($owner,$root) -ceq $wd -and
+        $line.EndsWith('"' + $wd + '\server.mjs"',[StringComparison]::Ordinal))
+    # conhost can remove the redundant quotes around arguments with no spaces.
+    $node=$line.Substring('--headless '.Length)
+    $normalized=[regex]::Replace($node,'"([^"\s]+)"','$1')
+    Assert-AegisSchedule ($info.arguments -ceq $node -or $info.arguments -ceq $normalized)
+    return $info
+}
+
+function Get-AegisDisplayHandle($Id) {
+    $process=Get-Process -Id $Id -ErrorAction Stop
+    $null=$process.Handle
+    return $process
+}
+
+function Stop-AegisDetachedDisplay($Job,$Sid) {
+    Assert-AegisSchedule (!$Job.Enabled -and $Job.GetInstances(0).Count -eq 0)
+    $before=Assert-AegisListener $Sid $Job
+    $handle=Get-AegisDisplayHandle $before.pid
+    try {
+        $after=Assert-AegisListener $Sid $Job
+        # Win32_Process reports microseconds. The bound handle uses 100 ns ticks.
+        $delta=$after.started.ToUniversalTime().Ticks-$handle.StartTime.ToUniversalTime().Ticks
+        Assert-AegisSchedule (!$Job.Enabled -and $Job.GetInstances(0).Count -eq 0 -and
+            $before.pid -eq $after.pid -and $handle.Id -eq $after.pid -and
+            $before.started -eq $after.started -and [math]::Abs($delta) -lt 10 -and
+            $before.arguments -ceq $after.arguments -and !$handle.HasExited)
+        $handle.Kill()
+        Assert-AegisSchedule ($handle.WaitForExit(10000))
+    } finally { $handle.Dispose() }
+}
+
+function Stop-AegisSupportGroup($Jobs,$Sid) {
     # Never terminate a publisher, including on rollback.
     Assert-AegisSchedule ($Jobs.Backup.GetInstances(0).Count -eq 0)
     foreach ($role in 'Backup','Watch','Display') {
@@ -158,7 +211,8 @@ function Stop-AegisSupportGroup($Jobs) {
         for ($n=0;$n -lt 60 -and $job.GetInstances(0).Count;$n++) { Start-Sleep -Seconds 1 }
         Assert-AegisSchedule (!$job.Enabled -and $job.GetInstances(0).Count -eq 0)
     }
-    for ($n=0;$n -lt 15 -and (Get-AegisListener);$n++) { Start-Sleep -Seconds 1 }
+    for ($n=0;$n -lt 5 -and (Get-AegisListener);$n++) { Start-Sleep -Seconds 1 }
+    if (Get-AegisListener) { Stop-AegisDetachedDisplay $Jobs.Display $Sid }
     Assert-AegisSchedule (!(Get-AegisListener))
 }
 
@@ -166,8 +220,8 @@ function Start-AegisSupportDisplay($Job,$Sid) {
     $Job.Enabled=$true
     if (!$Job.GetInstances(0).Count) { $null=$Job.Run($null) }
     for ($n=0;$n -lt 30 -and !(Get-AegisListener);$n++) { Start-Sleep -Seconds 1 }
-    Assert-AegisListener $Sid
-    Assert-AegisSchedule ($Job.GetInstances(0).Count -eq 1)
+    $null=Assert-AegisListener $Sid $Job
+    Assert-AegisSchedule ($Job.Enabled -and $Job.GetInstances(0).Count -le 1)
 }
 
 function Restore-AegisOriginalJobs($Context) {
@@ -183,7 +237,7 @@ function Restore-AegisOriginalJobs($Context) {
 function Undo-AegisSupportSwitch($Context,[bool]$Linux,[bool]$Started) {
     if ($Linux) { Invoke-AegisSupportLinux $Context CheckRollback }
     if ($Started) {
-        Stop-AegisSupportGroup $Context.new
+        Stop-AegisSupportGroup $Context.new $Context.sid
         Copy-AegisStoppedQueue $Context.service $Context.local
         Copy-AegisSupportRecords $Context.service $Context.local
     }
@@ -201,13 +255,13 @@ function Get-AegisBackupLock($Root) {
 function Switch-AegisSupportGroup($Context) {
     Assert-AegisSupportWindow ([datetime]::Now) $false
     $report=Get-AegisSupportReport $Context.local
-    Assert-AegisListener $Context.owner
+    $null=Assert-AegisListener $Context.owner $Context.old.Display
     $lock=Get-AegisBackupLock $Context.local
     $linux=$false
     $started=$false
     try {
         try {
-            Stop-AegisSupportGroup $Context.old
+            Stop-AegisSupportGroup $Context.old $Context.owner
             Copy-AegisSupportRecords $Context.local $Context.service
             Copy-AegisStoppedQueue $Context.local $Context.service
             Invoke-AegisSupportLinux $Context Switch
@@ -275,7 +329,7 @@ function Invoke-AegisSupportInstall($Command,$Hash,[bool]$Confirmed) {
         } elseif ($Command -ceq 'Backup') { Invoke-AegisSupportBackup $c }
         else {
             Invoke-AegisSupportLinux $c Verify
-            Assert-AegisListener $c.sid
+            $null=Assert-AegisListener $c.sid $c.new.Display
             $report=Get-AegisSupportReport $c.service
             $previous=[IO.File]::ReadAllText("$($c.local)\AegisMaxWatch\state\report.json")|ConvertFrom-Json
             Assert-AegisSchedule ($report.lastHeartbeat -gt $previous.lastHeartbeat)
