@@ -1,6 +1,6 @@
 import { LANES, sensorField } from "./motion.mjs"
 
-// Fixed logical dimensions keep the dial centered over the same pixel on
+// Fixed logical dimensions keep the corona centered over the same pixel on
 // every phone. Bound the backing store independently of device pixel ratio.
 const W = 720,
   H = 1560,
@@ -344,7 +344,7 @@ export function createCorona(canvas, rows, slot) {
   }
 
   // Sample at the final on-screen angle, including each strand's twist
-  // and local displacement. Motion never rotates the calendar itself.
+  // and local displacement. Motion never rotates the history itself.
   function strands(t, base, rot) {
     const sr = sin(rot),
       cr = cos(rot)

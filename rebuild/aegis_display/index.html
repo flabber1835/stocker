@@ -52,26 +52,12 @@
           <span class="cp-notice"></span>
         </div>
       </header>
-      <div class="cp-face">
-        <div class="cp-orbit">
-          <input type="range" class="cp-range" aria-label="Model close date" min="0" max="15" step="1" value="15">
-          <svg class="cp-marks" viewBox="-288 -288 576 576" aria-hidden="true"></svg>
-          <div class="cp-numbers" aria-hidden="true"></div>
-        </div>
-        <button class="cp-center" type="button" aria-describedby="model-summary">
-          <span class="cp-status" id="model-summary">
-            <span class="cp-state"></span>
-            <span class="cp-value"><span class="cp-amount"></span><span>%</span></span>
-            <span class="cp-label">Core target</span>
-          </span>
-          <span id="past-date" class="cp-past" hidden>
-            <span class="cp-count"></span>
-            <span class="cp-unit"></span>
-            <span class="cp-day"></span>
-            <span class="cp-return">Latest close</span>
-          </span>
-        </button>
-      </div>
+      <button class="cp-center" type="button" aria-describedby="model-summary">
+        <span class="cp-status" id="model-summary">
+          <span class="cp-label">Wealth Core exposure</span>
+          <span class="cp-value"><span class="cp-amount"></span><span>%</span></span>
+        </span>
+      </button>
       <section class="cp-core" aria-label="Core holdings">
         <h2 class="cp-title" aria-live="polite" aria-atomic="true">Core holdings</h2>
         <div class="cp-grid"></div>
@@ -106,8 +92,8 @@
         <p id="checks"></p>
         <p>Plans are proposals. Holdings and up to 60 recent fills come from Alpaca PAPER since the cold start.</p>
         <p>The corona shows 60 helpers over 16 closes. Positive scores glow blue to violet, near-zero scores pearl and negative scores gold to orange. Red marks helper warnings below −2%. The lights blend together.</p>
-        <p>Drag the rim to see calendar days before the latest close. Tap the center to return or pause motion.</p>
-        <p>The market word summarizes recent helper scores. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
+        <p>Tap the exposure to pause or resume the corona. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
+        <p>Cooldowns count remaining trading days. Tap a symbol to see its company name, then tap the name to open Yahoo Finance.</p>
       </footer>
     </div>
     <section id="alerts" aria-labelledby="alerts-title">

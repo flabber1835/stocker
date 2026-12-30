@@ -39,8 +39,8 @@ function scoreColor(score) {
   return palette.at(-1)[1]
 }
 
-// Compute the field once per history. Interpolation is visual only. The
-// dial still selects actual closes and the warning counts remain untouched.
+// Compute the field once per history. Interpolation is visual only.
+// The warning counts remain untouched.
 export function sensorField(rows) {
   const scores = rows.map(row =>
     Array.from({ length: LANES }, (_, lane) => scoreAt(row, lane))
