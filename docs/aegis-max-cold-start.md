@@ -5,6 +5,8 @@ The strategy and trading-day contract stay fixed. The existing installation is
 an independent comparison target, never a source of positions or current votes.
 This release qualifies the uninvested December 29 PAPER launch on the existing
 Testudo host. A missing or invested execution journal requires separate review.
+For an invested account, use the [encrypted backup and detached recovery
+procedure](aegis-invested-backup.md) before considering any new installation.
 
 1. Re-run the reviewed v7 epoch adapter from January 4, 2016 using the archived
    input manifest and fixed strategy source. Check every retained book's

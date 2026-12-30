@@ -1,0 +1,108 @@
+# Aegis Max backup on Windows
+
+Use this manual entry point from an approved immutable release matching the
+installed daily and PAPER applications. Its sibling `run.py` runs under the
+existing isolated Testudo owner in Ubuntu. The Windows session manages
+[SMB protection](aegis-backup-smb.md), ciphertext staging and independent
+receipts. The [invested recovery contract](aegis-invested-backup.md) governs
+the drill. No command activates a trading worker or releases a hold.
+
+## Manual operation
+
+In Windows PowerShell 5.1 or PowerShell 7, start in the trusted release's
+`rebuild\aegis_backup` folder. Supply the actual dedicated UNC path. The
+example assumes a newly commissioned owner key. Skip InitKey if the key
+already exists. Escrow it independently of both the PC and NAS.
+
+```powershell
+$runner = (Resolve-Path -LiteralPath .\backup.ps1).ProviderPath
+$share = '\\nas\Backups\AegisMax'
+& $runner -Mode InitKey
+if ($LASTEXITCODE) { throw 'Key setup needs review' }
+& $runner -Mode Probe -Share $share
+if ($LASTEXITCODE) { throw 'Destination needs review' }
+& $runner -Mode Backup -Share $share
+if ($LASTEXITCODE) { throw 'Inspect the backup status' }
+```
+
+InitKey runs only the Linux key initializer. Probe writes a disposable SMB
+test object and pins the exact destination on the first successful test.
+Other modes require the same literal path. Provision a clean new installation
+only after verifying the destination independently. A destination change
+requires separate review. Never copy credentials into arguments or logs.
+
+Use `%LOCALAPPDATA%\AegisMaxBackup` on a fixed local drive. Create private
+Windows directories with access only for the current user, SYSTEM and
+Administrators. Reject unexpected existing access or links. One local lock
+covers a complete operation. Keep encrypted generations only under `stage`.
+Write a fresh `receipts\<generation>.json` with the ciphertext SHA-256,
+the independent daily tip SHA-256 (`lineage`), local creation timestamp,
+close and hold status before upload. Keep copies
+of these pins away from both the computer and the destination share.
+
+After publication, fetch that exact generation to a new local file. Require
+the same ciphertext digest and a successful detached Linux drill of the
+returned bytes. The drill must reproduce the exact daily tip pinned at seal.
+Retain a separate `receipts\<generation>.verified.json` with the verified
+lineage, opening, Max close, Testudo shadow date, comparison mode and review flags.
+The shadow date can lag the Max close. Keep a compact `status.json`
+under the private root with the latest phase, result, UTC time and available
+generation fields. Inspect the status and the process exit together. A
+running status with no completion is inconclusive. A failed task or failed
+local setup requires investigation even if the last status looked healthy.
+
+On failure, retain encrypted staging files and existing receipts. Inspect the
+original generation before retrying an uncertain publication. Remove only
+this operation's temporary ciphertext after rechecking its digest following
+a verified drill. A verified held, stale or newer-evidence archive remains
+useful and yields attention with exit 2 for a Backup. A failed operation
+returns 1. A successful ordinary run returns 0.
+
+For manual recovery, obtain the exact name and digest independently. Use
+`Drill` for isolated verification and check its `lineage` against the
+independent receipt. Use `Compare` only when explicitly
+authorized to compare with the current PAPER account at the same point
+in time. Neither operation can open orders or install recovered state.
+
+```powershell
+$name = Read-Host 'Exact .gpg archive name'
+$digest = Read-Host 'Independent lowercase SHA-256'
+& $runner -Mode Drill -Share $share -Name $name -Digest $digest
+# Optional current-account comparison
+& $runner -Mode Compare -Share $share -Name $name -Digest $digest
+```
+
+## Optional owner registration
+
+No task is registered automatically. First complete a manual Backup and
+inspect the returned result. For the designated Pacific-time host, run the
+following only on the owner's explicit decision, in the signed-in mbron
+session using the same trusted `$runner` and `$share` as above. The Windows
+[weekly triggers](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasktrigger)
+use local clock time, including daylight saving. Use an
+[interactive limited principal](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
+and no saved password. Do not replace an existing registration automatically.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if ((Get-TimeZone).Id -ne 'Pacific Standard Time' -or $env:USERNAME -ne 'mbron') { throw 'Wrong host' }
+$pin = Get-Content -LiteralPath "$env:LOCALAPPDATA\AegisMaxBackup\destination.json" -Raw | ConvertFrom-Json
+if ($share -cne $pin.share -or $share.Contains('"')) { throw 'Wrong destination' }
+$argsText = '-NoProfile -NonInteractive -File "' + $runner + '" -Mode Backup -Share "' + $share + '"'
+$exe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$action = New-ScheduledTaskAction -Execute $exe -Argument $argsText
+$days = 'Monday','Tuesday','Wednesday','Thursday','Friday'
+$triggers = foreach ($at in @('08:20','17:10')) {
+    New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 -DaysOfWeek $days -At $at
+}
+$owner = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$who = New-ScheduledTaskPrincipal -UserId $owner -LogonType Interactive -RunLevel Limited
+$options = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
+Register-ScheduledTask -TaskName 'Aegis Max invested backup' -Action $action -Trigger $triggers -Principal $who -Settings $options
+Get-ScheduledTaskInfo -TaskName 'Aegis Max invested backup'
+```
+
+No catch-up, login, startup or order trigger is configured. On logoff,
+sleep, loss of the PC or a missed trigger, the job may never start. Monitor
+successful receipts and missed slots independently. Never run a second job
+until the previous Windows and Linux operations have both stopped.
