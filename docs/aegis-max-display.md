@@ -217,6 +217,20 @@ using the display commit, installed PAPER revision, mandate SHA256 and PAPER
 application SHA256. Verify both releases and the rendered bytes before
 enabling the observer. Repin when upgrading or replacing the PAPER release.
 Use the dedicated Testudo user and a private Linux display directory.
+
+On each observation the reader's service requests `stocker-rc1-db.service`
+with `Wants=` and waits for its startup attempt with `After=`. Ordering alone
+left PostgreSQL stopped after a restart until another job requested it.
+The existing private database unit validates the release and waits for
+PostgreSQL readiness. If startup fails, the reader must still run its
+normal failure path so it can invalidate the old snapshot and report the
+failure. A hard `Requires=` combined with `After=` would skip that path.
+Keep the read-only database checks, switch fence and reserved windows.
+No order worker is a dependency. Leave the database's boot policy and
+the observation schedule unchanged. For maintenance that requires a
+stopped database, pause the reader timer and drain any active observation
+first. Service conditions alone do not prevent dependency startup.
+
 The observer writes only the replaceable paper.json there. It runs at
 minutes 07 and 37 New York time, except for 09:07, 09:57, 10:17 and 10:37
 in the two opening hours. It skips protected windows, including delayed

@@ -13,6 +13,7 @@ def units(display, revision, pin, app):
 Description=Read Aegis Max PAPER positions, fills and next-session preview
 ConditionUser=stocker-testudo
 ConditionPathExists=!%h/testudo/max-switch.pending
+Wants=stocker-rc1-db.service
 After=stocker-rc1-db.service
 
 [Service]
