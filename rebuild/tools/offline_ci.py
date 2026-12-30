@@ -33,6 +33,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_aegis_archive_commit",
     "tests.test_aegis_archive_days",
     "tests.test_aegis_archive_replay",
+    "tests.test_aegis_archive_rehearsal",
+    "tests.test_aegis_rehearsal_image",
     "tests.test_aegis_archive_store",
     "tests.test_aegis_backup_database",
     "tests.test_aegis_backup_envelope",
