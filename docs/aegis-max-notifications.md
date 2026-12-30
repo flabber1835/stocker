@@ -1,5 +1,8 @@
 # Aegis Max private notifications
 
+The [external outage monitor](aegis-external-watch.md) independently
+checks that this dashboard and its Linux heartbeat are still responding.
+
 Use an isolated Web Push installation on the private Aegis Max HTTPS origin. Give it independent VAPID keys, device enrollments, a bounded SQLite delivery queue and only the file permissions it needs. Never inspect, migrate or reuse Rebuild subscriptions or keys. Reuse the audited web-push dependency and provider allowlist from source. Require the existing private identity on enrollment and exact same-origin requests. Only a user gesture can enroll a phone. Support testing and removing this device. Keep symbols, amounts, identifiers, keys and links out of notification payloads, errors and logs. Only open this dashboard.
 
 Use the existing sanitized view for newly accepted closes, available next-session plans, exposure changes, active and cleared risk signals and actual post-mandate PAPER executions. Never notify about hypothetical orders as fills or send past history on first enrollment. Surface current problems and a current risk on enrollment. Avoid duplicate notifications across polling, retries, multiple executions and restarts. Group simultaneous changes. Expire queued messages, bound attempts, retire expired devices and expose failed delivery locally. The service runs independently of open tabs.
