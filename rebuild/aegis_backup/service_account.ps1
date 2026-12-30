@@ -3,7 +3,8 @@
 [CmdletBinding(PositionalBinding=$false)]
 param(
     [ValidateSet('Check','Install','Enroll','Test','Disable')][string]$Operation='Check',
-    [string]$NasUser
+    [string]$NasUser,
+    [switch]$UseServiceIdentity
 )
 . "$PSScriptRoot\commission.ps1"
 . "$PSScriptRoot\service_probe.ps1"
@@ -58,6 +59,26 @@ function Read-AegisProofInput {
     $prefix = "$base\receipts\$($status.name)"
     return Get-AegisProofInput $pin $status (Get-AegisPrivateRecord "$prefix.json") (
         Get-AegisPrivateRecord "$prefix.verified.json") (Get-AegisPrivateRecord "$prefix.split.json")
+}
+
+function Resolve-AegisWorkerAccount([string]$Pinned) {
+    return [Security.Principal.SecurityIdentifier]::new($Pinned).Translate([Security.Principal.NTAccount])
+}
+
+function New-AegisProbeProof($Source,[string]$Pinned,[bool]$LocalMapping) {
+    $copy = [ordered]@{sid=$Pinned}
+    $copy += $Source
+    if ($LocalMapping) {
+        # The expected Windows mapping owner is determined before any connection.
+        $name = Resolve-AegisWorkerAccount $Pinned
+        Assert-AegisTransport ($name.Value -ieq "$env:COMPUTERNAME\$qualificationUser" -and
+            $name.Translate([Security.Principal.SecurityIdentifier]).Value -ceq $Pinned)
+        $bytes = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($name.Value))
+        try { $copy['principal'] = Get-AegisHash $bytes } finally { $bytes.Dispose() }
+    }
+    $text = $copy | ConvertTo-Json -Compress
+    $null = ConvertFrom-AegisProbeText $text
+    return $text
 }
 
 function Assert-AegisServiceIdentity($Account,[string]$Pinned,[bool]$Enabled,[switch]$BeforePolicy) {
@@ -246,7 +267,8 @@ function Test-AegisQualificationJob($Job) {
     }
 }
 
-function Invoke-AegisQualification([string]$Step,[string]$RemoteUser) {
+function Invoke-AegisQualification([string]$Step,[string]$RemoteUser,[bool]$LocalMapping=$false) {
+    Assert-AegisTransport (!$LocalMapping -or $Step -ceq 'Install')
     Assert-AegisTransport ($PSVersionTable.PSVersion.Major -eq 5 -and [Environment]::Is64BitProcess -and
         $env:SystemRoot -ieq 'C:\Windows' -and $env:ProgramData -ieq 'C:\ProgramData' -and
         $Step -cin @('Check','Install','Enroll','Test','Disable'))
@@ -258,9 +280,7 @@ function Invoke-AegisQualification([string]$Step,[string]$RemoteUser) {
     if ($Step -in @('Check','Install')) {
         Confirm-AegisNewIdentity
         $proof = Read-AegisProofInput
-        $preview = [ordered]@{sid=$owner.User.Value}
-        $preview += $proof
-        $null = ConvertFrom-AegisProbeText ($preview | ConvertTo-Json -Compress)
+        $null = New-AegisProbeProof $proof $owner.User.Value $false
         $example = New-AegisQualificationDefinition $scheduler $owner.User.Value
         Assert-AegisQualificationDefinition $example $owner.User.Value
         $package = @{}
@@ -291,10 +311,10 @@ function Invoke-AegisQualification([string]$Step,[string]$RemoteUser) {
         Assert-AegisTransport ($cred -and $cred.UserName -ieq $machineUser -and $cred.Password.Length -gt 0)
         if ($Step -eq 'Install') {
             $sid = New-AegisQualificationUser $cred
+            $text = New-AegisProbeProof $proof $sid $LocalMapping
             New-AegisQualificationFolder $sid
-            $proof['sid'] = $sid
             foreach ($leaf in $package.Keys) { Write-AegisQualificationFile $leaf $package[$leaf] }
-            Write-AegisQualificationFile 'proof.json' ([Text.Encoding]::UTF8.GetBytes(($proof | ConvertTo-Json -Compress)))
+            Write-AegisQualificationFile 'proof.json' ([Text.Encoding]::UTF8.GetBytes($text))
             Register-AegisQualificationJob $folder $scheduler $owner $cred $sid
         }
         $job = Get-AegisQualificationJob $folder
@@ -310,7 +330,7 @@ function Invoke-AegisQualification([string]$Step,[string]$RemoteUser) {
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        $result = Invoke-AegisQualification $Operation $NasUser
+        $result = Invoke-AegisQualification $Operation $NasUser $UseServiceIdentity.IsPresent
         if ($result -ne 0) { exit $result }
         Write-Output "Qualification $Operation completed"
     } catch {

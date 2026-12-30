@@ -108,6 +108,36 @@ function Test-Proof {
     Assert-Qualification ($result.sid -ceq $sid -and $result.name -ceq $sealed.name -and
         $result.principal -ceq $pin.principal -and $result.sha256 -ceq $sealed.sha256)
 }
+
+function Test-QualificationMapping {
+    $source = Get-AegisProofInput $pin $status $sealed $full $split
+    $original = $source | ConvertTo-Json -Compress
+    $identity = [pscustomobject]@{Value="$env:COMPUTERNAME\AegisSvc"; Account=$sid}
+    $identity | Add-Member ScriptMethod Translate { return @{Value=$this.Account} }
+    function Resolve-AegisWorkerAccount([string]$Pinned) {
+        Assert-Qualification ($Pinned -ceq $sid)
+        return $identity
+    }
+    $normal = ConvertFrom-AegisProbeText (New-AegisProbeProof $source $sid $false)
+    $local = ConvertFrom-AegisProbeText (New-AegisProbeProof $source $sid $true)
+    $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($identity.Value))
+    try { $expected = Get-AegisHash $stream } finally { $stream.Dispose() }
+    Assert-Qualification ($normal.principal -ceq $pin.principal -and $local.principal -cne $normal.principal -and
+        $local.principal -ceq $expected -and $local.sid -ceq $sid -and ($source | ConvertTo-Json -Compress) -ceq $original)
+    foreach ($key in 'name','sha256','share','bytes','sid') {
+        Assert-Qualification ($local.$key -ceq $normal.$key)
+    }
+    $identity.Account = $sid+'1'
+    Assert-Blocked { New-AegisProbeProof $source $sid $true }
+    $identity.Account = $sid
+    $identity.Value = 'OTHER\AegisSvc'
+    Assert-Blocked { New-AegisProbeProof $source $sid $true }
+}
+Test-QualificationMapping
+Assert-Blocked {
+    function Get-AegisHash { return $pin.principal }
+    Test-QualificationMapping
+}
 Test-Proof
 foreach ($change in @(
         @($pin,'share','\\nas.invalid\home\other'),@($pin,'principal',''),

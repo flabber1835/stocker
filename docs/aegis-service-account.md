@@ -3,8 +3,10 @@
 The original Dell installation remains authoritative during commissioning.
 Keep the [signed-in rollback](aegis-unattended.md) for the original display,
 monitor and backups. Preserve the existing Ubuntu supervisor. Do not change
-Microsoft sign-in, Hello, the owner's saved credentials, Codex or system
-security policy. No desktop automatic logon. No LIVE operation.
+Microsoft sign-in, Hello, the owner's saved credentials or Codex. The
+installer cannot change machine-wide security policy. A separate operator
+decision is required for the dedicated batch grant below. No desktop
+automatic logon. No LIVE operation.
 
 ## 1. Qualify the boundary first
 
@@ -20,7 +22,7 @@ Commission with a separate, limited, password-backed Task Scheduler job.
 The job runs on demand and at boot, ignores concurrent starts and has a
 bounded timeout. It must never invoke a production task, issue a heartbeat,
 bind the dashboard port, publish a NAS object or access a broker. Install
-reviewed code and a copy of the existing destination pin in an administrator
+reviewed code and a separate qualification proof in an administrator
 controlled directory with read and execute access for this SID only in
 addition to administrators and SYSTEM. Keep private writable state separate.
 Do not accept script arguments for commands, shares or alternate identities.
@@ -34,6 +36,28 @@ timestamps and counts. On-demand success is preliminary. A separate owner
 reboot test must show a new successful run before desktop sign-in.
 Retire only the qualification task after commissioning. Leave the original
 schedule intact until the actual switch.
+
+### Distinguish the Windows session from the NAS account
+
+WNetGetUser can report the local Windows logon behind the connection.
+The owner's mapping identity may therefore differ from the one expected
+on the service account, even with the same NAS account. By default retain
+the owner's expected identity. For an explicitly approved fresh read-only
+trial use -UseServiceIdentity with -Operation Install only. Before connecting,
+derive the exact expected Windows name from the fresh local AegisSvc SID
+and verify its reverse translation. Use SHA-256 of its UTF-8 bytes in the
+trial proof. Do not accept a name from the network, change case, attempt
+another identity on mismatch, or modify the original backup destination.
+Keep the SID, UNC path, snapshot name, size and digest checks in both modes.
+
+For an already registered probe this is a separate owner-approved
+administrative action while disabled and idle. Match every field against
+the original independent receipts and service SID, preserve the prior
+proof privately, atomically replace only the trial identity and verify
+permissions, the unchanged owner pin and a new successful manual run.
+No installed task can rebind itself. Access to the pinned bytes proves
+read access only. Independently check the authenticated user on the NAS
+before authorizing publication or changing the production backup setup.
 
 ### Windows procedure
 
