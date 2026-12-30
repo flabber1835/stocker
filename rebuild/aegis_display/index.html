@@ -46,18 +46,14 @@
       <canvas class="cp-sky" width="540" height="1170" aria-hidden="true"></canvas>
       <header class="cp-crown">
         <h1 class="cp-logo"><img src="/forum.svg" width="272" height="112" alt="Caesar’s Palace"></h1>
-        <div class="cp-monitor" role="status">
-          <span id="automation" class="cp-powered" data-state="unavailable">Autonomous trading unavailable</span>
-          <span class="cp-powered cp-review">Autonomous trading unavailable</span>
+        <div class="cp-monitor" id="model-summary" role="status">
+          <span id="automation" class="cp-powered" data-state="unavailable">Trading unavailable</span>
+          <span class="cp-powered cp-review">Trading unavailable</span>
+          <span class="cp-exposure">Exposure: <span class="cp-value"><span class="cp-amount"></span>%</span></span>
           <span class="cp-notice"></span>
         </div>
       </header>
-      <button class="cp-center" type="button" aria-describedby="model-summary">
-        <span class="cp-status" id="model-summary">
-          <span class="cp-label">Wealth Core exposure</span>
-          <span class="cp-value"><span class="cp-amount"></span><span>%</span></span>
-        </span>
-      </button>
+      <button class="cp-center" type="button" aria-describedby="model-summary"></button>
       <section class="cp-core" aria-label="Core holdings">
         <h2 class="cp-title" aria-live="polite" aria-atomic="true">Core holdings</h2>
         <div class="cp-grid"></div>
@@ -91,7 +87,7 @@
       <footer>
         <p id="checks"></p>
         <p>Plans are proposals. Holdings and up to 60 recent fills come from Alpaca PAPER since the cold start.</p>
-        <p>The corona shows 60 helpers over 16 closes. Positive scores glow blue to violet, near-zero scores pearl and negative scores gold to orange. Red marks helper warnings below −2%. The lights blend together.</p>
+        <p>The corona shifts from calm blue to intense red as stress rises across 60 helpers. The latest close gets 60% of the weight, the previous close 30% and the one before it 10%. Flares strengthen as stress builds and soften as it eases.</p>
         <p>Tap the exposure to pause or resume the corona. The risk alert combines a 20-session peer signal with the Treasury rate signal.</p>
         <p>Cooldowns count remaining trading days. Tap a symbol to see its company name, then tap the name to open Yahoo Finance.</p>
       </footer>

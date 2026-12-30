@@ -204,7 +204,9 @@ function backdrop(seed) {
 // The only inputs are the history, a fixed angle-to-sample lookup and
 // elapsed animation time. All random values are seeded and generated once.
 export function createCorona(canvas, rows, slot) {
-  const { heat, colors, consensus, warnings } = sensorField(rows)
+  const { heat, color, trend, consensus, warnings } = sensorField(rows)
+  const flareStrength = 1 + 0.45 * trend
+  const flareLength = 1 + 0.25 * trend
   const heart = consensus.at(-1)
   const at = (x, y) => slot(Math.atan2(y - cy, x - cx))
   canvas.width = stageWidth
@@ -271,44 +273,42 @@ export function createCorona(canvas, rows, slot) {
   const arcN = 212,
     arc = seq(arcN + 1, (j) => (T * j) / arcN)
 
-  // Accumulate the strands in one shared light buffer so neighboring colors bleed together.
+  // Accumulate light before coloring so the brightest filaments keep
+  // detail even when the dominant channel has reached full intensity.
   const surf = surface(stageWidth, stageHeight),
     im = surf.createImageData(stageWidth, stageHeight),
     data = im.data,
-    packed = new Uint32Array(data.buffer)
-  function clearLight() {
-    packed.fill(0xff000000)
-  }
-  function pixel(idx, r, g, b, w) {
-    data[idx] += r * w
-    data[idx + 1] += g * w
-    data[idx + 2] += b * w
-  }
-  function emitPoint(x, y, col, a) {
+    light = new Float32Array(stageWidth * stageHeight)
+  function emitPoint(x, y, amount) {
     if (x < 0 || y < 0 || x >= stageWidth - 1 || y >= stageHeight - 1) return
     const xx = x | 0,
       yy = y | 0,
-      i = (xx + yy * stageWidth) << 2
-    const fx = x - xx,
-      fy = y - yy,
-      r = col[0] * a,
-      g = col[1] * a,
-      b = col[2] * a
-    pixel(i, r, g, b, (1 - fx) * (1 - fy))
-    pixel(i + 4, r, g, b, fx * (1 - fy))
-    pixel(i + stageWidth * 4, r, g, b, (1 - fx) * fy)
-    pixel(i + stageWidth * 4 + 4, r, g, b, fx * fy)
+      i = xx + yy * stageWidth
+    const fx = x - xx, fy = y - yy
+    light[i] += amount * (1 - fx) * (1 - fy)
+    light[i + 1] += amount * fx * (1 - fy)
+    light[i + stageWidth] += amount * (1 - fx) * fy
+    light[i + stageWidth + 1] += amount * fx * fy
   }
   function stroke(x, y, dx, dy, intensity, index) {
     const n = max(abs(dx), abs(dy)),
       steps = 1 + (n | 0),
-      k = (intensity * sqrt(dx * dx + dy * dy)) / steps
+      gain = 1.55 / (0.84 + 2.57 * heat[index]),
+      k = (intensity * gain * sqrt(dx * dx + dy * dy)) / steps
     const sx = dx / steps,
       sy = dy / steps
-    const c = colors[index]
-    for (let i = 0; i < steps; i++, x += sx, y += sy) emitPoint(x, y, c, k)
+    for (let i = 0; i < steps; i++, x += sx, y += sy) emitPoint(x, y, k)
   }
   function flush(strength) {
+    const [r, g, b] = color
+    for (let i = 0; i < light.length; i++) {
+      const v = light[i], j = i * 4
+      const highlight = 185 * soft(clamp((v - 0.6) / 2.5))
+      data[j] = r * v + highlight
+      data[j + 1] = g * v + highlight
+      data[j + 2] = b * v + highlight
+      data[j + 3] = 255
+    }
     surf.putImageData(im, 0, 0)
     glow(surf.canvas, 2.4, strength)
   }
@@ -331,11 +331,11 @@ export function createCorona(canvas, rows, slot) {
           const x = x0 + 23 * (heat[at(x0, y) * LANES + i] - 0.5)
 
           const index = at(x, y) * LANES + i
-          const light =
-            (0.031 + 0.12 * heat[index]) *
+          const intensity =
+            flareStrength * (0.031 + 0.12 * heat[index]) *
             (1 - 0.7 * u) *
             (0.72 + 0.28 * cos(u * 14 - i * 0.12 + sin(t * 0.86) * 1.51))
-          if (j) stroke(px, py, x * scale - px, y * scale - py, light, index)
+          if (j) stroke(px, py, x * scale - px, y * scale - py, intensity, index)
           px = x * scale
           py = y * scale
         }
@@ -411,7 +411,7 @@ export function createCorona(canvas, rows, slot) {
     for (let j = 0; j < LANES; j++) {
       const angle = (T * j) / LANES + 0.18 * sin(j * 12.9 + t * 0.56),
         v = heat[slot(angle + rot) * LANES + j]
-      const ext = 16 + v * v * 116 + 22 * (0.5 + 0.5 * cos(j * 489 + t * 0.66))
+      const ext = flareLength * (16 + v * v * 116 + 22 * (0.5 + 0.5 * cos(j * 489 + t * 0.66)))
       const r = base + 7 * sin(angle * 3 + t * 0.66) + 6 * sin(angle * 2 + t)
       for (let m = 0; m < 4; m++) {
         const q = m / 4
@@ -424,7 +424,7 @@ export function createCorona(canvas, rows, slot) {
           const xx = scale * (cx + cos(A) * R),
             yy = scale * (cy + sin(A) * R)
           const index = slot(A) * LANES + j
-          if (l) stroke(px, py, xx - px, yy - py, 0.05 * (1 - q * 0.65) * (0.6 + heat[index]), index)
+          if (l) stroke(px, py, xx - px, yy - py, flareStrength * 0.05 * (1 - q * 0.65) * (0.6 + heat[index]), index)
           px = xx
           py = yy
         }
@@ -445,7 +445,6 @@ export function createCorona(canvas, rows, slot) {
       emitPoint(
         scale * x,
         scale * y,
-        colors[index],
         z * z * scale * scale * clamp((0.035 + 0.51 * exp(-abs(dist - base) / 132)) * (0.3 + q))
       )
     }
@@ -456,7 +455,7 @@ export function createCorona(canvas, rows, slot) {
     const base = 164 * 1.39 + 4 * sin(t * 0.71) + 8 * heart
     const rot = 0.25 * sin(t * 0.33) + 0.075 * sin(t * 0.79)
 
-    clearLight()
+    light.fill(0)
 
     plumes(t, base)
     strands(t, base, rot)

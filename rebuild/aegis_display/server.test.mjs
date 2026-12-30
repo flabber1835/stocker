@@ -283,7 +283,10 @@ test("serve only authorized, allowlisted GETs and fresh sanitized data on loopba
   const page = await get("/")
   assert.equal(page.headers["referrer-policy"], "no-referrer")
   const html = page.data.toString()
-  assert.match(html, /Wealth Core exposure<\/span>\s*<span class="cp-value">/)
+  const crown = html.match(/<header class="cp-crown">([\s\S]*?)<\/header>/)[1]
+  assert.match(crown, /class="cp-logo"[\s\S]*id="automation"[^>]*>Trading unavailable/)
+  assert.match(crown, /Exposure: <span class="cp-value"><span class="cp-amount"><\/span>%/)
+  assert.match(html, /<button class="cp-center" type="button" aria-describedby="model-summary">/)
   assert.doesNotMatch(html, /cp-(orbit|marks|range|state|past)|type="range"|market word|Drag the rim/)
   assert.equal((await get("/dial.mjs")).status, 404)
   for (const name of ["app", "readout", "calendar", "corona", "motion", "holdings", "push_ui"]) {
