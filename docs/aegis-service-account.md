@@ -42,7 +42,16 @@ Run service_account.ps1 with -Operation Check first from the original
 desktop. This validates the latest full and split receipts, available names
 and the proposed scheduler definition in memory. This release supports the
 dedicated home share ending in home\AegisMaxBackup. No listing of secrets,
-domain account, interactive desktop at boot or policy edit is required.
+domain account, interactive desktop at boot or machine-wide policy edit is required.
+
+Create the local user disabled. A password supplied at creation can leave
+the local account's PasswordRequired flag false. Check the fresh SID, name,
+local identity and non-administrator status before any correction. If needed,
+use the Windows System32 net.exe account switch /passwordreq:yes for
+AegisSvc only. Re-read the disabled account, require the same SID and flag,
+and stage the package while disabled. Enable that SID immediately before
+registering the disabled task. If registration fails, disable that SID again.
+All later checks still require an enabled account with a required password.
 
 For installation elevate as that same desktop owner. Use -Operation Install
 with -NasUser and the dedicated NAS username. Enter the new local AegisSvc
@@ -63,12 +72,47 @@ registered job after checking the saved SID. It prompts for the existing
 local password and opens the same dedicated NAS prompt. Calendar the local
 password rotation and task update before expiry.
 
+The manual probe must report a fresh run. If the last-run timestamp has
+not advanced and the task is neither queued nor running after 30 seconds,
+stop waiting and disable the probe. Queued or running work remains subject
+to the six-minute observation limit. Never count an earlier success.
+
+If Windows Security event 4625 records logon type 4 and status 0xC000015B
+for this SID, Windows denied a batch logon. Successful password validation
+can coexist with that denial. Leave the probe disabled and keep the
+password unchanged. Confirm the task identity and inspect effective batch
+logon rights, including inherited group denials. An explicit denial blocks
+commissioning. Never override a denial. If only the grant is missing, a
+separately approved administrator action may grant Log on as a batch job
+(SeBatchLogonRight) to the independently verified local AegisSvc SID alone.
+The installer never changes these rights. Preserve all existing assignments,
+record the change and verify the effective right before repeating the
+manual probe. Remove only that added grant if the trial is rolled back.
+
 On interruption before registration, leave production alone. Record the
-new local SID, creation event and exact files as evidence, check the task
+new local SID, creation time and exact files as evidence, check the task
 is absent and disable only the newly created account after independently
 confirming that SID. Do not repurpose a colliding account, delete a profile,
 replace the owner credential or rerun Install over partial state. Resume
 only after reviewing the partial state and its identity.
+
+For the interrupted first installation only, an administrator may complete
+registration manually with explicit owner approval. Require a fresh preflight
+showing absence before creation and match the independently captured SID
+from the interrupted installation to the administrator's before and after
+account metadata and exact creation time. Corroborate with Windows Security
+event 4720 when available. If Windows did not record it, rely on the matched
+evidence above without changing audit policy or requesting another prompt.
+Require the exact local AegisSvc identity, disabled, never logged on, a
+standard Users member with no administrator membership, and no profile,
+qualification directory or task. Stop on any mismatch. Check the backup evidence
+again. Require the account password flag as above. Request the existing
+password in the local Windows dialog, recheck the SID and all preconditions
+after the prompt and validate the credential through Windows registration of
+the disabled task before enrollment. Never reset that password. Use the
+reviewed staging, registration and verification functions under the original
+elevated desktop owner and disable the pinned SID on registration failure.
+This exception creates no installer path for adopting an existing account.
 
 ## 2. Recover on an isolated host
 

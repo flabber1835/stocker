@@ -60,13 +60,48 @@ function Read-AegisProofInput {
         Get-AegisPrivateRecord "$prefix.verified.json") (Get-AegisPrivateRecord "$prefix.split.json")
 }
 
-function Assert-AegisServiceUser($Account,[string]$Pinned) {
-    Assert-AegisTransport ($Account.Name -ceq $qualificationUser -and $Account.Enabled -and
-        $Account.PasswordRequired -and $Pinned -cmatch '\AS-1-5-21-\d+-\d+-\d+-\d+\z' -and
+function Assert-AegisServiceIdentity($Account,[string]$Pinned,[bool]$Enabled,[switch]$BeforePolicy) {
+    Assert-AegisTransport ($Account.Name -ceq $qualificationUser -and
+        $Account.Enabled -is [bool] -and $Account.Enabled -eq $Enabled -and
+        $Pinned -cmatch '\AS-1-5-21-\d+-\d+-\d+-\d+\z' -and
         $Account.SID.Value -ceq $Pinned -and
         $Account.SID.Translate([Security.Principal.NTAccount]).Value -ieq "$env:COMPUTERNAME\$qualificationUser")
     $admins = @(Get-LocalGroupMember -SID 'S-1-5-32-544')
     Assert-AegisTransport ($admins.Count -gt 0 -and $Pinned -notin $admins.SID.Value)
+    Assert-AegisTransport ($Account.PasswordRequired -is [bool] -and ($Account.PasswordRequired -or $BeforePolicy))
+}
+
+function Test-AegisUsersMember([string]$Pinned) {
+    return [bool](Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value -eq $Pinned })
+}
+
+function Assert-AegisServiceUser($Account,[string]$Pinned,[bool]$Enabled=$true) {
+    Assert-AegisServiceIdentity $Account $Pinned $Enabled
+    Assert-AegisTransport (Test-AegisUsersMember $Pinned)
+}
+
+function Set-AegisPasswordRequirement {
+    # Local account flag only. Never supply a password to the native program.
+    & 'C:\Windows\System32\net.exe' user AegisSvc /passwordreq:yes 2>&1 | Out-Null
+    return $LASTEXITCODE
+}
+
+function New-AegisQualificationUser($Credential) {
+    Confirm-AegisNewIdentity
+    $user = New-LocalUser -Name $qualificationUser -Disabled -Password $Credential.Password -Description 'Aegis Max isolated worker'
+    $pinned = $user.SID.Value
+    $account = Get-LocalUser -Name $qualificationUser
+    Assert-AegisServiceIdentity $account $pinned $false -BeforePolicy
+    if (!$account.PasswordRequired) {
+        $result = Set-AegisPasswordRequirement
+        Assert-AegisTransport ($result -is [int] -and $result -eq 0)
+    }
+    Assert-AegisServiceIdentity (Get-LocalUser -Name $qualificationUser) $pinned $false
+    if (!(Test-AegisUsersMember $pinned)) {
+        Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+    }
+    Assert-AegisServiceUser (Get-LocalUser -Name $qualificationUser) $pinned $false
+    return $pinned
 }
 
 function Confirm-AegisNewIdentity {
@@ -145,6 +180,26 @@ function Assert-AegisQualificationDefinition($Def,[string]$Sid) {
         $exec.Arguments -ceq $qualificationArgs -and $exec.WorkingDirectory -ceq $qualificationRoot)
 }
 
+function Register-AegisQualificationJob($Folder,$Scheduler,$Owner,$Credential,[string]$Pinned) {
+    $def = New-AegisQualificationDefinition $Scheduler $Pinned
+    Assert-AegisQualificationDefinition $def $Pinned
+    $machineUser = "$env:COMPUTERNAME\$qualificationUser"
+    Assert-AegisTransport (!$def.Settings.Enabled -and $Credential.UserName -ieq $machineUser)
+    $dacl = 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;' + $Owner.User.Value + ')'
+    Assert-AegisServiceUser (Get-LocalUser -Name $qualificationUser) $Pinned $false
+    $registered = $false
+    try {
+        Enable-LocalUser -SID $Pinned
+        Assert-AegisServiceUser (Get-LocalUser -Name $qualificationUser) $Pinned
+        # CREATE only, no principal write access and no registration triggers.
+        $null = $Folder.RegisterTaskDefinition($qualificationTask,$def,(2 -bor 16 -bor 32),
+            $machineUser,$Credential.GetNetworkCredential().Password,1,$dacl)
+        $registered = $true
+    } finally {
+        if (!$registered) { Disable-LocalUser -SID $Pinned }
+    }
+}
+
 function Get-AegisQualificationJob($Folder) {
     $path = "$qualificationRoot\proof.json"
     $user = Get-LocalUser -Name $qualificationUser
@@ -159,16 +214,22 @@ function Get-AegisQualificationJob($Folder) {
     return $job
 }
 
+function Test-AegisQualificationPending([int]$State,[bool]$Fresh,[double]$Seconds) {
+    Assert-AegisTransport ($Seconds -lt 360)
+    if ($State -in @(2,4)) { return $true } # Queued or running.
+    Assert-AegisTransport ($Fresh -or $Seconds -lt 30)
+    return !$Fresh
+}
+
 function Start-AegisQualificationJob($Job) {
     Assert-AegisTransport ($Job.Enabled -and $Job.State -eq 3)
     $prior = $Job.LastRunTime
     $start = [datetime]::Now.AddSeconds(-2)
     $null = $Job.Run($null)
-    $until = $start.AddMinutes(6)
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Seconds 2
-        Assert-AegisTransport ([datetime]::Now -lt $until)
-    } while ($Job.State -in @(2,4) -or $Job.LastRunTime -le $prior)
+    } while (Test-AegisQualificationPending $Job.State ($Job.LastRunTime -gt $prior) $elapsed.Elapsed.TotalSeconds)
     Assert-AegisTransport ($Job.State -eq 3 -and $Job.LastRunTime -gt $prior -and $Job.LastRunTime -ge $start)
     return [int]$Job.LastTaskResult
 }
@@ -229,23 +290,12 @@ function Invoke-AegisQualification([string]$Step,[string]$RemoteUser) {
     try {
         Assert-AegisTransport ($cred -and $cred.UserName -ieq $machineUser -and $cred.Password.Length -gt 0)
         if ($Step -eq 'Install') {
-            Confirm-AegisNewIdentity
-            $user = New-LocalUser -Name $qualificationUser -Password $cred.Password -Description 'Aegis Max isolated worker'
-            $sid = $user.SID.Value
-            if (!(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value -eq $sid })) {
-                Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
-            }
-            Assert-AegisServiceUser (Get-LocalUser -Name $qualificationUser) $sid
+            $sid = New-AegisQualificationUser $cred
             New-AegisQualificationFolder $sid
             $proof['sid'] = $sid
             foreach ($leaf in $package.Keys) { Write-AegisQualificationFile $leaf $package[$leaf] }
             Write-AegisQualificationFile 'proof.json' ([Text.Encoding]::UTF8.GetBytes(($proof | ConvertTo-Json -Compress)))
-            $def = New-AegisQualificationDefinition $scheduler $sid
-            Assert-AegisQualificationDefinition $def $sid
-            # CREATE only, no principal write access and no registration triggers.
-            $dacl = 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;' + $owner.User.Value + ')'
-            $null = $folder.RegisterTaskDefinition($qualificationTask,$def,(2 -bor 16 -bor 32),
-                $machineUser,$cred.GetNetworkCredential().Password,1,$dacl)
+            Register-AegisQualificationJob $folder $scheduler $owner $cred $sid
         }
         $job = Get-AegisQualificationJob $folder
         Assert-AegisTransport (!$job.Enabled -and $job.State -eq 1)
