@@ -148,6 +148,9 @@ function Test-Transfer {
     function Assert-AegisPrivate($Path) { Confirm-Test ([IO.Path]::GetDirectoryName($Path) -ceq $localFolder) }
     $before=[IO.Path]::Combine($remoteFolder,'aegis-20261228T000000Z-aaaaaaaaaaaaaaaa.gpg')
     [IO.File]::WriteAllText($before,'earlier')
+    Confirm-Refusal { Invoke-AegisTransport 'Probe' $unc '' '' '' ('0'*64) }
+    Confirm-Refusal { Invoke-AegisTransport 'Publish' $unc $original $generation $sha ('0'*64) }
+    Confirm-Test ($handles.count -eq 0)
     $checked=Invoke-AegisTransport 'Probe' $unc '' '' ''
     Confirm-Test ($checked.signed -and $checked.bytes -eq 0 -and !$checked.sha256 -and $handles.count -eq 3)
     Confirm-Test ([IO.Directory]::GetFiles($remoteFolder).Length -eq 1)

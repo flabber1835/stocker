@@ -34,6 +34,11 @@ Never log the account name. No machine-wide connection inventory or
 administrative CIM access is needed. If the Windows APIs or the local
 interop compiler are unavailable, stop without weakening the checks.
 
+The Windows runner may establish a missing nonpersistent connection for
+the exact share. Before each probe, publish and fetch, compare the
+authenticated principal with the private destination pin. The standalone
+transport expects the caller to have established a protected connection.
+
 Transfer only binary, symmetrically encrypted GnuPG output whose digest is supplied
 independently. Match the current Linux envelope size limit and its
 GnuPG 2.4 AES-256 OCB packet headers. This check catches accidental

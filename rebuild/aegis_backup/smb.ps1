@@ -274,7 +274,8 @@ function Copy-AegisCiphertext([string]$From, [string]$To, [string]$Hash, [bool]$
     return $length
 }
 
-function Invoke-AegisTransport([string]$Action, [string]$Unc, [string]$Local, [string]$Remote, [string]$Sha) {
+function Invoke-AegisTransport([string]$Action, [string]$Unc, [string]$Local, [string]$Remote,
+                               [string]$Sha, [string]$ExpectedPrincipal='') {
     $site=Get-AegisEndpoint $Unc
     $publish=$Action -ceq 'Publish'
     if ($Action -ceq 'Probe') {
@@ -289,6 +290,7 @@ function Invoke-AegisTransport([string]$Action, [string]$Unc, [string]$Local, [s
     }
     $root=Resolve-AegisEndpoint $site
     $session=Get-AegisSession $site
+    if ($ExpectedPrincipal) { Assert-AegisTransport ($session.Principal -ceq $ExpectedPrincipal) }
     $length=0
     if ($Action -ceq 'Probe') {
         Invoke-AegisProbe $root $site $session

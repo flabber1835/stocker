@@ -26,10 +26,24 @@ if ($LASTEXITCODE) { throw 'Inspect the backup status' }
 ```
 
 InitKey runs only the Linux key initializer. Probe writes a disposable SMB
-test object and pins the exact destination on the first successful test.
-Other modes require the same literal path. Provision a clean new installation
+test object and pins the exact destination and the SHA-256 of the connected
+principal on the first successful test. For a path-only setup, repeat Probe
+explicitly once to pin the current principal before sending a generation.
+Other modes require the same literal path and principal. This matters for
+personal home shares where different accounts see different directories
+at the same path. Provision a clean new installation
 only after verifying the destination independently. A destination change
 requires separate review. Never copy credentials into arguments or logs.
+
+After a sign-in, File Explorer can establish implicit access without a
+queryable mapping or transport protection. If the exact share has no
+mapping, the Windows runner requests a nonpersistent, encrypted and
+integrity-protected [SMB mapping](https://learn.microsoft.com/en-us/powershell/module/smbshare/new-smbmapping)
+using the Windows session's saved credentials. No drive letter, connection
+removal, credential saving or machine-wide policy change is involved.
+The task reuses existing mappings as they are. It fails before taking
+the snapshot if the share, connection evidence or principal is wrong.
+The transport rechecks the connection and identity before sending data.
 
 Use `%LOCALAPPDATA%\AegisMaxBackup` on a fixed local drive. Create private
 Windows directories with access only for the current user, SYSTEM and

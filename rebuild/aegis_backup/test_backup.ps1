@@ -24,6 +24,34 @@ $script:fault = ''
 $script:events = @()
 
 function Get-AegisLocalRoot { return $script:temp }
+function Test-AegisMapping {
+    $site = Get-AegisEndpoint $unc
+    $entry = [pscustomobject]@{RemotePath=$unc}
+    $fake = @{created=0; existing=@()}
+    function Get-AegisMapping($Root) {
+        Expect ($Root -ceq $unc)
+        return $fake.existing
+    }
+    function New-AegisMapping($Root) {
+        Expect ($Root -ceq $unc)
+        $fake.created++
+    }
+    function Resolve-AegisEndpoint($Site) { return $Site.Path }
+    function Get-AegisSession($Site) { return [pscustomobject]@{Principal='a'*64} }
+    Expect ((Connect-AegisDestination $site) -ceq ('a'*64) -and $fake.created -eq 1)
+    $fake.existing = @($entry)
+    Expect ((Connect-AegisDestination $site) -ceq ('a'*64) -and $fake.created -eq 1)
+    $fake.existing = @($entry,$entry)
+    $blocked = $false
+    try { $null = Connect-AegisDestination $site } catch { $blocked = $true }
+    Expect ($blocked -and $fake.created -eq 1)
+}
+
+Test-AegisMapping
+function Connect-AegisDestination($Site) {
+    if ($script:fault -ceq 'differentUser') { return 'e'*64 }
+    return 'a'*64
+}
 function Invoke-AegisLinux([string]$Operation, [string]$Path, [string]$Pin) {
     $script:events += $Operation
     if ($Operation -ceq 'init-key') { return [pscustomobject]@{status='created'} }
@@ -52,8 +80,9 @@ function Invoke-AegisLinux([string]$Operation, [string]$Path, [string]$Pin) {
     if ($script:fault -ceq 'changed') { [IO.File]::AppendAllText($Path,'!') }
     return [pscustomobject]$result
 }
-function Invoke-AegisTransport($Operation,$Location,$Local,$Remote,$Pin) {
+function Invoke-AegisTransport($Operation,$Location,$Local,$Remote,$Pin,$ExpectedPrincipal) {
     $script:events += $Operation
+    Expect ($ExpectedPrincipal -ceq ('a'*64))
     Expect ($Location -ceq $unc)
     if ($Operation -ceq 'Probe') { return [pscustomobject]@{mode='Probe'; bytes=0} }
     if ($Operation -ceq 'Publish') {
@@ -91,6 +120,14 @@ try {
     Expect (!(Test-Path -LiteralPath $store))
     $null = Run-BackupCase Backup '' failed ''
     $null = Run-BackupCase Probe '' probed 'Probe'
+    $destination = "$store\destination.json"
+    Write-AegisLocal $destination @{share=$unc} $true
+    $null = Run-BackupCase Backup '' failed ''
+    $null = Run-BackupCase Probe '' probed 'Probe'
+    Expect (([IO.File]::ReadAllText($destination) | ConvertFrom-Json).principal -ceq ('a'*64))
+    $null = Run-BackupCase Backup differentUser failed ''
+    $null = Run-BackupCase Probe differentUser failed ''
+    Expect (([IO.File]::ReadAllText($destination) | ConvertFrom-Json).principal -ceq ('a'*64))
     $script:events = @()
     Expect ((Invoke-AegisBackup 'Backup' '\\other.invalid\recovery' '' '').status -ceq 'failed')
     Expect ($script:events.Count -eq 0)

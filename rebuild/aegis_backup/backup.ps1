@@ -101,6 +101,26 @@ function Assert-AegisLocalArchive([string]$Path, [string]$Sha) {
     return $length
 }
 
+function Get-AegisMapping([string]$Root) {
+    try { return SmbShare\Get-SmbMapping -RemotePath $Root -ErrorAction Stop }
+    catch {
+        if ($_.FullyQualifiedErrorId -ne 'CmdletizationQuery_NotFound_RemotePath,Get-SmbMapping') { throw }
+    }
+}
+
+function New-AegisMapping([string]$Root) {
+    $null = SmbShare\New-SmbMapping -RemotePath $Root -Persistent $false -RequirePrivacy $true -RequireIntegrity $true -ErrorAction Stop
+}
+
+function Connect-AegisDestination($Site) {
+    $root = '\\' + $Site.Server + '\' + $Site.Tree
+    $entries = @(Get-AegisMapping $root)
+    if ($entries.Count -eq 0) { New-AegisMapping $root }
+    else { Assert-AegisTransport ($entries.Count -eq 1 -and $entries[0].RemotePath -ieq $root) }
+    $null = Resolve-AegisEndpoint $Site
+    return (Get-AegisSession $Site).Principal
+}
+
 function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, [string]$Sha) {
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
@@ -120,7 +140,7 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
             $record.status = 'created'
             return $record
         }
-        $null = Get-AegisEndpoint $Unc
+        $site = Get-AegisEndpoint $Unc
         $base = Get-AegisStorage
         $state = "$base\status.json"
         $config = "$base\destination.json"
@@ -129,18 +149,28 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
         Assert-AegisPrivate "$base\operation.lock"
         Write-AegisLocal $state $record $true
         $bound = [IO.File]::Exists($config)
+        $expected = ''
         if ($bound) {
             Assert-AegisRegular $config $false
             Assert-AegisPrivate $config
             $pin = [IO.File]::ReadAllText($config) | ConvertFrom-Json
             Assert-AegisTransport ($pin.share -is [string] -and $pin.share -ceq $Unc)
+            if ($pin.PSObject.Properties['principal']) {
+                Assert-AegisTransport ($pin.principal -is [string] -and $pin.principal -cmatch '\A[a-f0-9]{64}\z')
+                $expected = $pin.principal
+            }
         } else { Assert-AegisTransport ($Action -ceq 'Probe') }
+        Assert-AegisTransport ($expected -or $Action -ceq 'Probe')
+        $record.phase = 'connection'
+        $principal = Connect-AegisDestination $site
+        Assert-AegisTransport ($principal -is [string] -and $principal -cmatch '\A[a-f0-9]{64}\z' -and
+            (!$expected -or $principal -ceq $expected))
 
         if ($Action -ceq 'Probe') {
             $record.phase = 'probe'
-            $probe = Invoke-AegisTransport 'Probe' $Unc '' '' ''
+            $probe = Invoke-AegisTransport 'Probe' $Unc '' '' '' $principal
             Assert-AegisTransport ($probe.mode -ceq 'Probe' -and $probe.bytes -eq 0)
-            if (!$bound) { Write-AegisLocal $config @{share=$Unc} }
+            if (!$expected) { Write-AegisLocal $config @{share=$Unc; principal=$principal} $bound }
             $record.status = 'probed'
         } else {
             $scratch = @()
@@ -171,7 +201,7 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
                     utc=$record.utc; close=$record.close; held=$record.held; lineage=$record.lineage
                 })
                 Write-AegisLocal $state $record $true
-                $sent = Invoke-AegisTransport 'Publish' $Unc $sealed $Generation $Sha
+                $sent = Invoke-AegisTransport 'Publish' $Unc $sealed $Generation $Sha $principal
                 Assert-AegisTransport ($sent.mode -ceq 'Publish' -and $sent.sha256 -ceq $Sha -and
                     $sent.name -ceq $Generation -and $sent.bytes -eq $bytes)
             }
@@ -181,7 +211,7 @@ function Invoke-AegisBackup([string]$Action, [string]$Unc, [string]$Generation, 
             Write-AegisLocal $state $record $true
             $copy = "$base\stage\fetch-" + [guid]::NewGuid().ToString('N') + '.gpg'
             Assert-AegisTransport (!(Test-Path -LiteralPath $copy))
-            $got = Invoke-AegisTransport 'Fetch' $Unc $copy $Generation $Sha
+            $got = Invoke-AegisTransport 'Fetch' $Unc $copy $Generation $Sha $principal
             Assert-AegisTransport ($got.mode -ceq 'Fetch' -and $got.name -ceq $Generation -and
                 $got.sha256 -ceq $Sha -and $got.bytes -eq (Assert-AegisLocalArchive $copy $Sha))
             $scratch += $copy
