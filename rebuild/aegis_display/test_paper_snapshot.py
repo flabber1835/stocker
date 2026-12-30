@@ -5,6 +5,7 @@ from datetime import date, datetime
 import importlib.util
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -86,6 +87,31 @@ class Observer(unittest.TestCase):
         for i in range(4):
             with self.assertRaises(ValueError):
                 timer.units(*args[:i], "../", *args[i+1:])
+
+    def test_observer_requests_database_and_waits_for_startup(self):
+        units = timer.units("a"*40, "b"*40, "c"*64, "d"*64)
+        service = units[timer.NAME + ".service"].decode()
+        unit, command = service.split("[Service]")
+        self.assertIn("ConditionPathExists=!%h/testudo/max-switch.pending", unit.splitlines())
+        dependencies = [line for line in unit.splitlines() if line.startswith(("Wants=", "Requires=", "After="))]
+        self.assertCountEqual(dependencies, ["Wants=stocker-rc1-db.service", "After=stocker-rc1-db.service"])
+        self.assertNotIn("stocker-rc1-db", command)
+        self.assertNotIn(b"stocker-rc1-db", units[timer.NAME + ".timer"])
+
+    @unittest.skipUnless(os.name == "posix", "observer uses Linux directory locking")
+    def test_database_unavailable_invalidates_previous_snapshot(self):
+        with TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            output = base / "paper.json"
+            output.write_bytes(b'{"previous":true}')
+            with (patch.multiple(s, BASE=base, OUTPUT=output, FENCE=base / "switch.pending"),
+                  patch.object(s, "now", return_value=NOW),
+                  patch.object(s.os, "getuid", return_value=1002),
+                  patch.object(s.os, "geteuid", return_value=1002),
+                  patch.object(s, "collect", side_effect=ConnectionError("database unavailable"))):
+                with self.assertRaises(ConnectionError):
+                    s.run("a"*40, "b"*40, "c"*64)
+            self.assertEqual(output.read_bytes(), b"{}")
 
     @patch.object(s, "now", return_value=NOW)
     @patch.object(s.os.path, "lexists", return_value=False)
