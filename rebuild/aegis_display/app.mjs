@@ -1,6 +1,5 @@
-import { calendar, describe } from "./calendar.mjs"
+import { lightSampler } from "./calendar.mjs"
 import { createCorona } from "./corona.mjs"
-import { createDial } from "./dial.mjs"
 import { createHoldings } from "./holdings.mjs"
 import { readout, eastern, shelfLife } from "./readout.mjs"
 
@@ -81,13 +80,14 @@ const time = document.querySelector("time")
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 })
 
 // The projection can refresh several times without a new model close.
-// Retain the clock selection, animation phase and active tile across polls.
+// Retain the animation phase and active tile across polls.
 function createPortrait(screen) {
   const canvas = screen.querySelector(".cp-sky")
+  const center = screen.querySelector(".cp-center")
   const holdings = createHoldings(screen)
   const reduced = matchMedia("(prefers-reduced-motion: reduce)")
   let playing = !reduced.matches, visible = false, seconds = 0, last, frame
-  let history, paint, sync, events
+  let history, paint
 
   function animate(now) {
     if (last === undefined || now - last >= 49) {
@@ -107,13 +107,13 @@ function createPortrait(screen) {
   function schedule() {
     cancelAnimationFrame(frame)
     last = undefined
-    sync?.(playing)
+    center.setAttribute("aria-label", playing ? "Pause corona animation" : "Play corona animation")
     if (playing && visible && paint && !document.hidden) frame = requestAnimationFrame(animate)
   }
-  function toggle() {
+  center.addEventListener("click", () => {
     playing = !playing
     schedule()
-  }
+  })
   reduced.addEventListener("change", () => {
     playing = !reduced.matches
     schedule()
@@ -126,8 +126,7 @@ function createPortrait(screen) {
 
   function clear() {
     screen.hidden = true
-    events?.abort()
-    history = paint = sync = undefined
+    history = paint = undefined
     schedule()
     holdings.update([])
     canvas.width = 0
@@ -143,12 +142,7 @@ function createPortrait(screen) {
     const key = JSON.stringify(days)
     if (history === key) return
     history = key
-    screen.querySelector(".cp-state").textContent = describe(days)
-    events?.abort()
-    events = new AbortController()
-    const scene = calendar(days)
-    sync = createDial(screen, scene, toggle, events.signal)
-    paint = createCorona(canvas, days, scene.slot)
+    paint = createCorona(canvas, days, lightSampler(days))
     paint(seconds)
     schedule()
   }

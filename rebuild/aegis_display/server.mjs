@@ -18,7 +18,6 @@ const assets = new Map([
   ["/forum.svg", ["../mobile/forum.svg", "image/svg+xml"]],
   ["/calendar.mjs", ["calendar.mjs", "text/javascript"]],
   ["/corona.mjs", ["corona.mjs", "text/javascript"]],
-  ["/dial.mjs", ["dial.mjs", "text/javascript"]],
   ["/holdings.mjs", ["holdings.mjs", "text/javascript"]],
   ["/motion.mjs", ["motion.mjs", "text/javascript"]],
   ["/icon.svg", ["icon.svg", "image/svg+xml"]],

@@ -1,9 +1,21 @@
 // Proposed entries do not own a lot yet. A pending exit still does.
 // Preserve the slot number to distinguish separate lots of the same symbol.
-export function coreLots(slots) {
-  return slots.flatMap(({ symbol, action, company }, index) =>
-    symbol && action !== "OPEN" ? [{ index, symbol, company: company || symbol }] : []
-  )
+export function coreTiles(slots) {
+  return slots.flatMap(({ symbol, action, company, cooldown }, index) => {
+    if (action === "COOL") return [{ index, cooldown }]
+    return symbol && action !== "OPEN" ? [{ index, symbol, company: company || symbol }] : []
+  })
+}
+
+function cooldownTile(days) {
+  const tile = document.createElement("span")
+  tile.className = "cp-asset cp-cooldown"
+  const count = document.createElement("strong")
+  const unit = days === 1 ? "day" : "days"
+  count.textContent = days + " " + unit + " left"
+  tile.title = days + " trading " + unit + " remaining"
+  tile.append("Cooldown", count)
+  return tile
 }
 
 export function createHoldings(screen) {
@@ -76,41 +88,51 @@ export function createHoldings(screen) {
     for (const b of assets) b.setAttribute("aria-pressed", String(b === selection))
     title.toggleAttribute("data-active", !!selection)
     if (!selection) {
-      title.textContent = assets.length ? "Core holdings" : "No Core holdings"
+      title.textContent = grid.childElementCount ? "Core holdings" : "No Core holdings"
       flare.remove()
       contour = null
       return
     }
-    const detail = document.createElement("span")
+    const detail = document.createElement("a")
     detail.className = "cp-detail"
-    detail.textContent = selection.dataset.company
-    detail.title = selection.dataset.company
+    const { symbol, company } = selection.dataset
+    const ticker = symbol.replace(/[./]/g, "-")
+    detail.href = "https://finance.yahoo.com/quote/" + encodeURIComponent(ticker) + "/"
+    detail.target = "_blank"
+    detail.rel = "noopener noreferrer"
+    detail.textContent = company
+    detail.title = company + " on Yahoo Finance"
+    detail.setAttribute("aria-label", detail.title + " (opens in a new tab)")
     title.replaceChildren(detail)
     selection.append(flare)
     fitHighlight()
   }
 
   function update(slots) {
-    const lots = coreLots(slots)
-    const key = JSON.stringify(lots)
+    const tiles = coreTiles(slots)
+    const key = JSON.stringify(tiles)
     if (previous === key) return
     previous = key
     const selected = selection?.dataset.slot
-    const symbol = selection?.textContent
-    assets = lots.map(({ index, symbol, company }) => {
+    const symbol = selection?.dataset.symbol
+    assets = []
+    const children = tiles.map(({ index, symbol, company, cooldown }) => {
+      if (cooldown) return cooldownTile(cooldown)
       const button = document.createElement("button")
       button.type = "button"
       button.className = "cp-asset"
       if (symbol.length > 6) button.classList.add("long")
       button.textContent = symbol
       button.dataset.slot = index
+      button.dataset.symbol = symbol
       button.dataset.company = company
       button.setAttribute("aria-label", symbol === company ? symbol : symbol + ", " + company)
       button.addEventListener("click", () => select(selection === button ? null : button))
+      assets.push(button)
       return button
     })
-    grid.replaceChildren(...assets)
-    select(assets.find((b) => b.dataset.slot === selected && b.textContent === symbol))
+    grid.replaceChildren(...children)
+    select(assets.find(b => b.dataset.slot === selected && b.dataset.symbol === symbol))
   }
   new ResizeObserver(fitHighlight).observe(screen)
   return {

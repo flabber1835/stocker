@@ -280,7 +280,13 @@ test("serve only authorized, allowlisted GETs and fresh sanitized data on loopba
   await writeFile(path, JSON.stringify(good))
   assert.deepEqual(JSON.parse((await get("/view.json")).data), { ...good, paper: null })
   assert.equal((await get("/theme.css")).status, 200)
-  for (const name of ["app", "readout", "calendar", "dial", "corona", "motion", "holdings", "push_ui"]) {
+  const page = await get("/")
+  assert.equal(page.headers["referrer-policy"], "no-referrer")
+  const html = page.data.toString()
+  assert.match(html, /Wealth Core exposure<\/span>\s*<span class="cp-value">/)
+  assert.doesNotMatch(html, /cp-(orbit|marks|range|state|past)|type="range"|market word|Drag the rim/)
+  assert.equal((await get("/dial.mjs")).status, 404)
+  for (const name of ["app", "readout", "calendar", "corona", "motion", "holdings", "push_ui"]) {
     const asset = await get("/" + name + ".mjs")
     assert.equal(asset.status, 200, name)
     assert.equal(asset.headers["content-type"], "text/javascript")
