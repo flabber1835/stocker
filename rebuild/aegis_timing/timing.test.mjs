@@ -30,8 +30,8 @@ function fixture() {
   const model = { assets, basis: "prior-close-v1", ...pins, receipt: "e".repeat(64), marks }
   const drill = { ...held, checked: now - 60000, issue: "none", scenarios: 25 }
   const io = { request, row, cache: { model, drill }, time: now,
-    result: { calls: 13, assets: 20, rows1: 12345, rows2: 12345, first_ms: 800, second_ms: 900,
-      clock_ms: 200, total_ms: 1900, passed: true },
+    result: { calls: 13, assets: 20, rows1: 12345, rows2: 12345, setup_ms: 312, first_ms: 800, second_ms: 900,
+      clock_ms: 200, read_ms: 1900, total_ms: 2212, passed: true },
     read: () => io.row, cached: () => io.cache, clock: () => io.time,
     transfer(input) {
       assert.equal(io.input, undefined)
@@ -150,23 +150,29 @@ test("selection, cache and clock must remain valid through completion", () => {
   assert.equal(inspect(io.request, io).held, true)
 })
 
-test("exactly 2 seconds passes, measured overruns remain visible and malformed results fail closed", () => {
-  for (const total_ms of [1898, 2000, 2001]) {
+test("only the fresh read decides the two-second limit and both rounding boundaries are inclusive", () => {
+  for (const [read_ms, total_ms] of [[1898, 2209], [1899, 2211], [1900, 2211], [2000, 2312], [2001, 2313]]) {
     const io = fixture()
-    Object.assign(io.result, { clock_ms: Math.max(total_ms - 1700, 200), total_ms, passed: total_ms <= 2000 })
+    Object.assign(io.result, { clock_ms: Math.max(read_ms - 1700, 200), read_ms, total_ms, passed: read_ms <= 2000 })
     assert.deepEqual(inspect(io.request, io), { ...held, ...io.result })
   }
+})
+
+test("reject contradictory timings, the old cold report and private or malformed output", () => {
   for (const edit of [
     { calls: 14 }, { assets: 19 }, { rows1: 19, rows2: 19 }, { rows1: 100001, rows2: 100001 },
-    { rows2: 12346 }, { total_ms: 1897 }, { total_ms: 1901 },
-    { first_ms: 0 }, { second_ms: 1.5 }, { clock_ms: true }, { total_ms: 65001, passed: false },
-    { clock_ms: 301, total_ms: 2001 }, { passed: false }, { cash: "private-test-only" }
+    { rows2: 12346 }, { read_ms: 1897, total_ms: 2209 }, { read_ms: 1901, total_ms: 2213 },
+    { total_ms: 2210 }, { total_ms: 2213 }, { setup_ms: 0, total_ms: 1900 },
+    { first_ms: 0 }, { second_ms: 1.5 }, { clock_ms: true }, { setup_ms: 63101, total_ms: 65001 },
+    { clock_ms: 301, read_ms: 2001, total_ms: 2313 }, { passed: false }, { cash: "private-test-only" },
+    { setup_ms: undefined, read_ms: undefined, total_ms: 1900 }
   ]) {
     const io = fixture()
     Object.assign(io.result, edit)
     blocked(io)
   }
-  for (const raw of [Buffer.alloc(0), Buffer.alloc(1025), Buffer.from("invalid"), bytes({ conflict: false })]) {
+  for (const raw of [Buffer.alloc(0), Buffer.alloc(1025), Buffer.from("invalid"), bytes({ conflict: false }),
+    bytes({ passed: true, ...fixture().result })]) {
     const io = fixture()
     io.raw = raw
     blocked(io)

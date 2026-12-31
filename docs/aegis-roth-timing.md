@@ -1,4 +1,6 @@
-# 5.24 · One held timing observation on December 31
+# December 31 held timing observations
+
+## 5.24 · Cold connections
 
 Measure the time for a single read-only pair of Roth account snapshots,
 including two uncached bulk directories and one final clock reply. This is a
@@ -79,3 +81,46 @@ or changed observations, host clock and boundary errors, asset ambiguity,
 unknown transfer fields, malformed results and redaction. Exercise the
 worker, package checks, session interval, task definition, receipt and
 one-use boundary in isolation. Never use private inputs for regression tests.
+
+## 5.26 · Separate prepared-connection observation
+
+The original [5.24 timing test](https://github.com/flabber1835/stocker/pull/1233)
+measured a cold start, two batches and the final clock. Its full interval was
+2,212 ms. It failed the 2,000 ms limit and remains a failed sample. The
+difference between the first and second batches cannot by itself establish
+how much time went to connection setup.
+
+For the separately approved second observation, advance the diagnostic code
+in place and use a **different** sealed installation, identity claim and
+task under `AegisMaxRoth526` and `Aegis 5.26 Roth Timing`. Leave the earlier
+installed files, private results, task history and all recurring services
+alone. Use the original holds, one-use protection, source checks, December 31
+window and final deadline. Only the new diagnostic may run. No extra HTTP
+request, retry, new subscription or cached response is permitted.
+
+Prepare six independently owned verified HTTPS connections to the same
+fixed broker host. Resolve names and negotiate TLS before sending any HTTP
+request, account identifier, key, header or body. Allow parallel handshakes.
+Require all connections to succeed and be open before starting the first
+account request. A failed setup aborts without fetching any broker data.
+Validate the time window again after setup. Keep the original overall
+timeout. If a connection fails during a read, block without reconnecting.
+
+Measure and return setup duration, two **fresh** sequential snapshot
+durations, final clock duration, data interval and total elapsed time.
+Start the data interval before the first request. Include validation through
+the final clock in both intervals. Never move the first data timestamp to
+a later request. The limit is 2,000 ms from the start of the data interval,
+using exact monotonic duration rounded up to milliseconds. Return
+`setup_ms`, `first_ms`, `second_ms`, `clock_ms`, `read_ms`, `total_ms`
+and `passed` in this order after the original counts. The three rounded
+read parts may exceed `read_ms` by zero to two milliseconds. The sum of
+`setup_ms` and `read_ms` may exceed `total_ms` by zero or one millisecond.
+All values must be positive bounded integers and agree through every
+boundary. The pass flag applies only to data freshness in this observation.
+Report full elapsed time independently, including whether it exceeded two
+seconds. No timing result clears an execution or funding gate.
+
+Use synthetic connections for tests. Verify connection setup order, no
+data on a failed setup, independent timing limits, one-shot behavior,
+redaction and refusal of contradictory results on each boundary.
