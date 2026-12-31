@@ -114,6 +114,8 @@ jobs:
           .\aegis_funding\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_timing\test_worker.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_timing\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_capture\test_task.ps1
+          .\aegis_capture\test_capture.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_jobs.ps1
           .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_files.ps1 -TemporaryRoot $env:RUNNER_TEMP
@@ -132,5 +134,7 @@ jobs:
         run: node --test aegis_funding/funding.test.mjs
       - name: Verify one-use timing observation with synthetic responses
         run: node --test aegis_timing/timing.test.mjs
+      - name: Verify read-only capture diagnostics with synthetic data
+        run: node --test aegis_capture/capture.test.mjs
       - name: Verify slot evidence and monitor behavior offline
         run: node --test aegis_watch/backups.test.mjs aegis_watch/network.test.mjs aegis_watch/watch.test.mjs

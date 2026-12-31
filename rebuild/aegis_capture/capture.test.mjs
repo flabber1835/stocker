@@ -1,0 +1,169 @@
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync,
+  unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { command, encode, hash } from "../aegis_roth/pipe.mjs"
+import { pins, seedMarket } from "../aegis_roth/store.mjs"
+import { inspect } from "./capture.mjs"
+
+const provider = { key: "synthetic", secret: "never-disclose" }
+const bytes = data => Buffer.from(JSON.stringify(data))
+const start = Date.parse("2026-12-31T22:20:00Z")
+const cutoff = Date.parse("2027-01-01T04:35:00Z")
+const success = Buffer.from("C532.00")
+
+function fixture(t) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "capture-test-")))
+  const shared = join(root, "shared")
+  mkdirSync(shared)
+  t.after(() => {
+    for (const dir of [shared, root]) {
+      for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+      rmdirSync(dir)
+    }
+  })
+  const manifest = Buffer.from("synthetic seed")
+  const id = hash(manifest)
+  const result = { close: "2026-12-30", next: "2026-12-31", deadline: Date.parse("2026-12-31T21:45:00Z"),
+    shared_sha256: id, lineage: "b".repeat(64), status: "verified", recovery_hold: true, trading_enabled: false,
+    books: 63, voters: 60, target: 0.5 }
+  const seed = pins(result)
+  const day = Buffer.from("a".repeat(64) + "\n")
+  const files = new Map([["aegis-archive.role", Buffer.from("shared")], ["2026-12-30.sha256", day],
+    [id + ".aegis", manifest], [id + ".verified.json", bytes(result)]])
+  const row = seedMarket(root, seed, () => ({ result, files }))
+  const receipt = { ...seed, source: "seed", held: true, trading: false }
+  const modules = new Map(["collect.py", "provider.py"].map(name => [name, Buffer.from("fixture " + name)]))
+  for (const [name, data] of modules) writeFileSync(join(root, name), data)
+  const save = (name, value) => writeFileSync(join(root, name), bytes(value))
+  save("settings.json", { seed })
+  save("published.json", receipt)
+  const io = { root, folder: root, input: () => bytes({ provider }), clock: () => start, before: String(cutoff) }
+  return { io, save, row, receipt, seed, modules, files, pending: id + ".pending", ahead: hash(day) + ".ahead" }
+}
+
+for (const issuer of [true, false]) test("one exact installed collect frame, issuer " + issuer, async t => {
+  const { io, modules, files, seed } = fixture(t)
+  if (issuer) {
+    const data = Buffer.from("{}")
+    modules.set("issuer-reference.json", data)
+    writeFileSync(join(io.root, "issuer-reference.json"), data)
+  }
+  const state = () => [io.root, join(io.root, "shared")].map(dir => readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => [entry.name, hash(readFileSync(join(dir, entry.name)))]))
+  const before = state()
+  const raw = bytes({ provider })
+  const calls = []
+  const code = await inspect({ ...io, input: () => raw, transfer(args, frame, max, timeout) {
+    calls.push({ args, frame, copy: Buffer.from(frame), max, timeout })
+    return success
+  } })
+  assert.equal(code, "C532.00")
+  assert.equal(calls.length, 1)
+  const [{ args, frame, copy, max, timeout }] = calls
+  const original = command("collect")
+  const entry = readFileSync(new URL("./diagnose.py", import.meta.url), "utf8").replaceAll("\r\n", "\n")
+  original[original.length - 2] = "__name__='aegis_diagnostic'\n" + original.at(-2) + "\n" + entry
+  assert.deepEqual(args, original)
+  assert.equal(max, 39)
+  assert.equal(timeout, 1250000)
+  assert.deepEqual(copy, encode({ pins: seed, provider, probe: false }, modules, files, new Map()))
+  assert.ok(raw.every(n => !n) && frame.every(n => !n))
+  assert.deepEqual(state(), before)
+})
+
+test("invalid, duplicate, oversized and account fields fail before any transfer", async t => {
+  const { io } = fixture(t)
+  for (const raw of [bytes({ provider, expected: "account" }), bytes({ provider: { ...provider, id: 1 } }),
+    bytes({ provider: { ...provider, key: "bad key" } }), bytes({ provider: { ...provider, secret: 42 } }),
+    Buffer.from('{"provider":null,"provider":' + JSON.stringify(provider) + '}'),
+    bytes({ provider: { ...provider, secret: "a".repeat(2048) } })]) {
+    assert.equal(await inspect({ ...io, input: () => raw }), "C532.91")
+    assert.ok(raw.every(n => !n))
+  }
+})
+
+test("mandatory writer cutoff is checked at startup and again after preparing the frame", async t => {
+  const { io } = fixture(t)
+  let calls = 0
+  const transfer = () => { calls++; return success }
+  for (const before of [undefined, "", cutoff, String(start), String(cutoff + 1),
+    "0" + cutoff, cutoff + " ", cutoff + ".0", "1.7987781e12"]) {
+    assert.equal(await inspect({ ...io, before, transfer }), "C532.92")
+  }
+  const before = String(start + 1)
+  const run = (...times) => inspect({ ...io, before, clock: () => times.shift(), transfer })
+  assert.equal(await run(start + 1), "C532.92")
+  assert.equal(await run(start, start + 1), "C532.99")
+  assert.equal(calls, 0)
+  assert.equal(await run(start, start, start + 1500001), "C532.99")
+  assert.equal(await run(start, start, start + 1), "C532.00")
+  assert.equal(calls, 2)
+})
+
+test("exclusive launch boundary, backwards time, late completion", async t => {
+  const { io } = fixture(t)
+  for (const [times, expected, count] of [
+    [[start - 1], "92", 0], [[cutoff], "92", 0], [[start, cutoff], "99", 0],
+    [[start, start - 1], "99", 0], [[start, start, start - 1], "99", 1],
+    [[start, cutoff - 1, cutoff + 1], "00", 1], [[start, cutoff - 1, cutoff + 1500000], "99", 1]
+  ]) {
+    let calls = 0
+    const code = await inspect({ ...io, clock: () => times.shift(), transfer() { calls++; return success } })
+    assert.equal(code, "C532." + expected)
+    assert.equal(calls, count)
+  }
+})
+
+test("mismatch, pending, queued, bad issuer, archive corruption and resealed wrong due date block", async t => {
+  const { io, row, save, receipt, seed, pending, ahead } = fixture(t)
+  let calls = 0
+  const run = () => inspect({ ...io, transfer() { calls++; return success } })
+  for (const change of [{ held: false }, { trading: true }, { source: "independent" }, { lineage: "c".repeat(64) }]) {
+    save("published.json", { ...receipt, ...change })
+    assert.equal(await run(), "C532.93")
+  }
+  save("published.json", receipt)
+  for (const [name, stage] of [[pending, 94], [ahead, 94], ["other.AHEAD", 94],
+    ["shared/2026-12-31.sha256", 94], ["issuer-reference.json", 95]]) {
+    const path = join(io.root, name)
+    writeFileSync(path, "")
+    assert.equal(await run(), "C532." + stage)
+    unlinkSync(path)
+  }
+  save("shared/aegis-archive.role", "corrupt")
+  assert.equal(await run(), "C532.96")
+  for (const change of [{ deadline: row.result.deadline + 1 }, { recovery_hold: false }, { trading_enabled: true }]) {
+    const altered = { ...row, result: { ...row.result, ...change } }
+    save("current.json", altered)
+    save(seed.shared_sha256 + ".selection.json", altered)
+    writeFileSync(join(io.root, seed.shared_sha256 + ".seal"), hash(bytes(altered)))
+    assert.equal(await run(), "C532.93")
+  }
+  assert.equal(calls, 0)
+})
+
+test("only allowlisted guest reports survive, with no retry or private errors", async t => {
+  const { io, save, receipt } = fixture(t)
+  for (const code of ["C532.01", "C532.89.37-9999.12-9999.11-9999.01-9999"]) {
+    assert.equal(await inspect({ ...io, transfer: () => Buffer.from(code) }), code)
+  }
+  for (const value of ["C532.00\n", "C532.00.02-1", "C532.90", "C532.01.02-12345", "C532.01.02-0",
+    "C532.01" + ".10-8".repeat(5), "C532.00" + provider.secret, "\xc3532.00", ""]) {
+    assert.equal(await inspect({ ...io, transfer: () => Buffer.from(value, "latin1") }), "C532.98")
+  }
+  let calls = 0, scratch
+  assert.equal(await inspect({ ...io, transfer(args, frame) {
+    calls++
+    scratch = frame
+    throw Error(provider.secret)
+  } }), "C532.97")
+  assert.equal(calls, 1)
+  assert.ok(scratch.every(n => !n))
+  assert.equal(await inspect({ ...io, transfer() {
+    save("published.json", { ...receipt, changed: true })
+    return success
+  } }), "C532.99")
+})
