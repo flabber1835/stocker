@@ -42,6 +42,10 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_roth_advance",
     "tests.test_roth_collect",
     "tests.test_roth_pipe",
+    "tests.test_ira_entry",
+    "tests.test_ira_projection",
+    "tests.test_ira_sizing",
+    "tests.test_ira_observer",
     "tests.test_aegis_archive_store",
     "tests.test_aegis_backup_database",
     "tests.test_aegis_backup_envelope",
@@ -91,7 +95,7 @@ def coverage(report: Path) -> None:
             raise ValueError(f"Missing archive coverage for {name}")
     totals = data["totals"]
     print("### Rebuild Python coverage in the pytest process")
-    print("Includes `stocker_batch`, `deploy`, `aegis_backup` and `tools/aegis_preserve_epoch.py`. "
+    print("Includes `stocker_batch`, `deploy`, `aegis_backup`, `aegis_ira` and `tools/aegis_preserve_epoch.py`. "
           "Child processes are outside the measurement.\n")
     for label, hits, count in (("Lines", "covered_lines", "num_statements"),
                                ("Branches", "covered_branches", "num_branches")):
