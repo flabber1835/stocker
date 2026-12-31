@@ -1,7 +1,7 @@
 """Disconnected synthetic inventory reads only."""
 from copy import deepcopy
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -265,3 +265,146 @@ def test_activity_pages_must_reach_short_final_page_with_unique_ids():
     rejects(read(rows=[dict(fill(), qty="-0.01")]))
     rejects(read(rows=[dict(fill(), account_id=str(ACCOUNT))]), read(START + 2 * MS, rows=[fill()]))
     rejects(read(rows=[dict(fill(), transaction_time="2027-01-04T14:33:01Z")]))
+
+
+def split(order=ORDER, asset=OLD, side="sell"):
+    # Sorted history puts the terminal row first. The partial is at dispatch, the final fill
+    # one nanosecond before observation. Rounding both components early gives a wrong total.
+    expected = inv.FilledOrder(order=order, asset=asset.asset, symbol=asset.symbol, side=side,
+                               quantity=Decimal(1), price=Decimal("20.01"), gross=Decimal("20.01"),
+                               sent=START - MS, filled=START, offset_ns=-1)
+    common = dict(activity_type="FILL", asset_id=str(asset.asset), symbol=asset.symbol,
+                  order_id=str(order), side=side)
+    first = dict(common, id=f"trade::z{order.int}", type="partial_fill", qty="0.25", cum_qty="0.25",
+                 leaves_qty="0.75", price="19.98", transaction_time=expected.sent.isoformat())
+    last = dict(common, id=f"trade::a{order.int}", type="fill", qty="0.75", cum_qty="1",
+                leaves_qty="0", price="20.02", transaction_time="2027-01-04T14:32:59.999999999Z")
+    return expected, first, last
+
+
+def unmatched(snapshot, orders):
+    with pytest.raises(ValueError, match="^Unreconciled simulated fill$"):
+        inv.verify_fills(snapshot, orders)
+
+
+def test_match_interleaved_orders_by_id_and_cumulative_quantity_including_same_instant():
+    sale, a, b = split()
+    buy, c, d = split(UUID(int=302), NEW, "buy")
+    later, e, f = split(UUID(int=303))
+    buy = buy.model_copy(update=dict(offset_ns=0, price=Decimal("10.01"), gross=Decimal("10.01")))
+    c.update(price="10.04", transaction_time=START.isoformat())
+    d.update(price="10.00", transaction_time=START.isoformat())
+    rows = [d, b, e, c, f, a]
+    snapshot = pair(read(rows=rows), read(START + 2 * MS, rows=rows[::-1]))
+    assert inv.verify_fills(snapshot, (later, sale, buy)) is None
+    assert str(ORDER) not in repr(sale)
+    # Move a partial between orders for the same asset. Aggregate economics are unchanged.
+    a["order_id"] = e["order_id"]
+    unmatched(pair(read(rows=rows)), (later, sale, buy))
+
+
+@pytest.mark.parametrize("price,gross", [("19.985", "19.98"), ("19.995", "20.00")])
+def test_single_fill_rounds_half_even_once(price, gross):
+    order, _, last = split()
+    last.update(price=price, qty="1")
+    order = order.model_copy(update=dict(price=Decimal(price), gross=Decimal(gross)))
+    assert inv.verify_fills(pair(read(rows=[last])), (order,)) is None
+
+
+def test_split_fill_exact_product_beyond_default_decimal_precision():
+    order, first, last = split()
+    price = "1234567890.123456789123"
+    first.update(qty="1", cum_qty="1", leaves_qty="0.000000001", price=price)
+    last.update(qty="0.000000001", cum_qty="1.000000001", price=price)
+    order = order.model_copy(update=dict(quantity=Decimal(last["cum_qty"]), price=Decimal(price),
+                                         gross=Decimal("1234567891.36")))
+    assert inv.verify_fills(pair(read(rows=[first, last])), (order,)) is None
+    # One nanoshare differs by 1e-12 per share. The gross cents and default 28-digit products agree.
+    last.update(price="1234567890.123456789124")
+    unmatched(pair(read(rows=[first, last])), (order,))
+
+
+def test_match_closed_history_exactly_including_empty_and_duplicate_keys():
+    order, first, last = split()
+    empty = pair(read())
+    assert inv.verify_fills(empty, ()) is None
+    unmatched(empty, (order,))
+    snapshot = pair(read(rows=[first, last]))
+    for orders in ((), (order, order), [order]):
+        unmatched(snapshot, orders)
+    for rows in ([first], [last], [first, last, posting(1)], [first, last, dict(last, id="trade::extra")]):
+        unmatched(pair(read(rows=rows)), (order,))
+    end, start = snapshot.activities
+    duplicate = start.model_copy(update=dict(key=end.key))
+    unmatched(snapshot.model_copy(update=dict(activities=(end, duplicate))), (order,))
+
+
+@pytest.mark.parametrize("reserved", [ACCOUNT, OLD.asset])
+def test_matching_trade_ids_cannot_alias_account_or_asset(reserved):
+    order, first, last = split(reserved)
+    unmatched(pair(read(rows=[first, last])), (order,))
+
+
+def test_interior_partial_cannot_precede_previous_partial_by_one_nanosecond():
+    order, first, last = split()
+    first.update(transaction_time="2027-01-04T14:32:59.999500002Z")
+    middle = dict(first, id="trade::mid", cum_qty="0.5", leaves_qty="0.5", price=last["price"])
+    last.update(qty="0.5")
+    assert inv.verify_fills(pair(read(rows=[last, middle, first])), (order,)) is None
+    middle.update(transaction_time="2027-01-04T14:32:59.999500001Z")
+    unmatched(pair(read(rows=[last, middle, first])), (order,))
+
+
+@pytest.mark.parametrize("change", [
+    dict(kind="DIV"), dict(key=""), dict(price=Decimal("20.0200000000000")),
+    dict(created=START.replace(tzinfo=None)),
+    dict(executed=START.astimezone(timezone(timedelta(hours=-8)))),
+])
+def test_copied_fill_cannot_bypass_wire_checks(change):
+    order, first, last = split()
+    snapshot = pair(read(rows=[first, last]))
+    end, start = snapshot.activities
+    unmatched(snapshot.model_copy(update=dict(activities=(end.model_copy(update=change), start))), (order,))
+
+
+@pytest.mark.parametrize("index,change", [
+    (0, dict(asset_id=None)), (1, dict(side="buy")), (0, dict(order_id=str(UUID(int=999)))),
+    (0, dict(cum_qty="0.26", leaves_qty="0.74")), (1, dict(cum_qty="0.99")),
+    (0, dict(leaves_qty="0.74")), (1, dict(leaves_qty="0.000000001")),
+    (0, dict(type="fill")), (1, dict(type="partial_fill")),
+    (0, dict(price="19.980000000001")), (1, dict(qty="0.749999999")),
+    (0, dict(transaction_time="2027-01-04T14:32:59.998999999Z")),  # Ceiling equals dispatch.
+    (0, dict(transaction_time="2027-01-04T14:33:00Z")),  # One ns after the terminal execution.
+    (1, dict(transaction_time="2027-01-04T14:32:59.999999998Z")),
+])
+def test_reject_inconsistent_split_activity(index, change):
+    order, *rows = split()
+    rows[index].update(change)
+    unmatched(pair(read(rows=rows)), (order,))
+
+
+@pytest.mark.parametrize("change", [
+    dict(order=UUID(int=999)), dict(symbol="NEW"), dict(asset=NEW.asset), dict(side="buy"),
+    dict(price=Decimal("20.010000000000000001")), dict(gross=Decimal("20.02")),
+    dict(quantity=Decimal("1.000000001")), dict(offset_ns=0), dict(offset_ns=-1000),
+    dict(sent=START), dict(filled=START.replace(tzinfo=None)),
+    dict(sent=(START - MS).astimezone(timezone(timedelta(hours=1)))),
+])
+def test_reject_mismatched_filled_order(change):
+    order, first, last = split()
+    unmatched(pair(read(rows=[first, last])), (order.model_copy(update=change),))
+
+
+def test_zero_partial_cannot_pad_a_complete_execution():
+    order, first, last = split()
+    snapshot = pair(read(rows=[first, last]))
+    end, start = snapshot.activities
+    extra = start.model_copy(update=dict(key="trade::zero", quantity=Decimal(0)))
+    unmatched(snapshot.model_copy(update=dict(activities=(start, extra, end))), (order,))
+
+
+def test_matched_final_event_cannot_postdate_start_of_observation():
+    order, first, last = split()
+    last.update(transaction_time="2027-01-04T14:33:00.000000001Z")
+    order = order.model_copy(update=dict(filled=START + timedelta(microseconds=1), offset_ns=-999))
+    unmatched(pair(read(rows=[first, last])), (order,))
