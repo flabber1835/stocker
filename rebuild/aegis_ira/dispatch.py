@@ -1,23 +1,70 @@
 """Advance a disarmed stage one durable delivery at a time, on a disposable database only."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
+from uuid import UUID
 
 from . import broker, execution as ex, guard, guard_journal as journal
 from .guard_journal import _require
 
 
+class Permission(guard.Record):
+    account: UUID
+    mandate: guard.Digest
+    plan_hash: guard.Digest
+    observed: datetime
+    allowed: bool
+
+
+def _rotation(plan):
+    return any(line.sell for line in plan.lines) and any(line.buy for line in plan.lines)
+
+
+def _permission(check):
+    try:
+        return check() if check is not None else None
+    except Exception:
+        return None
+
+
+def _permitted(binding, plan, earliest, now, value):
+    if type(value) is not Permission:
+        return False
+    try:
+        p = Permission.model_validate(value)
+        return (p.allowed and p.account == binding.account == plan.account and p.mandate == binding.mandate
+                and p.plan_hash == guard.fingerprint(plan) and guard._utc(p.observed) and guard._utc(now)
+                and earliest <= p.observed <= now and now - p.observed <= timedelta(seconds=2))
+    except (ValueError, TypeError, ArithmeticError):
+        return False
+
+
 def begin(db, binding: ex.Binding, plan: guard.Plan, evidence: guard.Evidence, now: datetime,
-          *, recovery: journal.Recovery | None = None, eligible: bool = False):
+          *, recovery: journal.Recovery | None = None, eligible: Permission | None = None):
     """Commit UNKNOWN identities separately from sending. Never reissue a committed claim."""
     with ex._writer(db, binding) as owned, ex._locked(db, binding, fixture=True, sending=True) as ledger:
         _require(owned)
         row = ledger.execute("SELECT stage FROM roth_execution.openings WHERE account=%s AND opening=%s",
                              (binding.account, plan.opening)).fetchone()
+        if row is None and _rotation(plan):
+            # Do not create a sale group if the planned replacement already requires review.
+            ex._bound(binding, plan)
+            try:
+                guard._window(plan, evidence, now)
+            except guard._Hold:
+                raise ValueError("Outside fresh rotation window") from None
+            decision = guard.evaluate(plan, evidence, now)
+            if decision.reason in ("funding", "funds", "capital", "minimum", "posting") or (
+                    decision.stage == "sell" and plan.reuse_posted
+                    and not _permitted(binding, plan, evidence.observed, now, eligible)):
+                ex._stop(ledger, "proceeds_review")
+                return None
+            _require(decision.stage == "sell")
         if row == ("rotation",):
             # The independent inventory confirmation must precede the purchase claim.
             latest = ex._previous(ledger, binding)
             _require(latest == plan and ex._opening(ledger, binding, plan)[0] == "rotation")
-            if (not evidence.sales or (plan.reuse_posted and eligible is not True)
+            if (not evidence.sales or (plan.reuse_posted and
+                    not _permitted(binding, plan, evidence.observed, now, eligible))
                     or guard.evaluate(plan, evidence, now).stage != "buy"):
                 ex._stop(ledger, "proceeds_review")
                 return None
@@ -91,9 +138,15 @@ def _check(event, filled, remaining, reading, now):
     })
     spent = sum((result[3] for c, result in filled.items() if c.side == "buy"), guard.ZERO)
     _require(max(guard.ZERO, plan.settled - spent) <= e.settled <= min(plan.settled, cash))
-    if remaining and remaining[0].side == "buy":
+    net = sum((gross - fee for _, _, gross, fee, _ in sales.values()), guard.ZERO)
+    if remaining and remaining[0].side == "sell" and _rotation(plan):
+        marked = {True: guard.ZERO, False: guard.ZERO}
+        for line in plan.lines:
+            marked[line.symbol != guard.BILL] += (line.start - line.sell) * line.raw_close
+        buys = {line.symbol: line.buy for line in plan.lines if line.buy}
+        guard.check_sales(plan, e, buys, marked, net, sales)
+    elif remaining and remaining[0].side == "buy":
         # A posting can already be included in cash. It only expands the eligible portion.
-        net = sum((gross - fee for _, _, gross, fee, _ in sales.values()), guard.ZERO)
         usable = plan.settled + (net if plan.reuse_posted else guard.ZERO) - spent
         capacity = min(cash, e.power, usable) - e.commitments
         budgets = {line.symbol: line.buy for line in plan.lines if line.buy}
@@ -106,7 +159,11 @@ def _check(event, filled, remaining, reading, now):
 def _validate(ledger, event, filled, remaining, reading, now):
     try:
         return _check(event, filled, remaining, reading, now)
-    except (guard._Hold, ValueError, ArithmeticError, TypeError, KeyError):
+    except guard._Hold as exc:
+        funding = exc.args[0] in ("capital", "minimum", "funding", "funds") and _rotation(event.plan)
+        ex._stop(ledger, "proceeds_review" if funding else "stage_evidence")
+        return None
+    except (ValueError, ArithmeticError, TypeError, KeyError):
         ex._stop(ledger, "stage_evidence")
         return None
 
@@ -133,7 +190,7 @@ def _observe(ledger, command, peer, method, clock):
 
 
 def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence],
-         clock: Callable[[], datetime], *, eligible: Callable[[], bool] | None = None) -> str:
+         clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None) -> str:
     """Poll one attempted order, attempt one untouched order or verify final inventory."""
     ex._check_adapter(binding, peer)
     with ex._writer(db, binding) as owned:
@@ -181,20 +238,20 @@ def _advance(db, binding, plan, peer, read, clock, eligible):
             if existing is not None:
                 ex._gate(db, binding)
                 return ex._incident(ledger, ex._delivery(ledger, command), "unexpected_order", incoming=existing)
-        needs_permission = command and command.side == "buy" and event.evidence.sales and plan.reuse_posted
+        needs_permission = command is not None and plan.reuse_posted and _rotation(plan)
         try:
             reading = guard.Evidence.model_validate(read())
-            permitted = not needs_permission or eligible is not None and eligible() is True
         except Exception:
-            ex._stop(ledger, "proceeds_review" if needs_permission else "stage_evidence")
+            ex._stop(ledger, "stage_evidence")
             return "held"
+        permission = _permission(eligible) if needs_permission else None
         if ex._gate(db, binding) is not None:
-            return "held"
-        if not permitted:
-            ex._stop(ledger, "proceeds_review")
             return "held"
         _require(_current(ledger, binding, plan) == state)
         attempted = clock()
+        if needs_permission and not _permitted(binding, plan, reading.observed, attempted, permission):
+            ex._stop(ledger, "proceeds_review")
+            return "held"
         result = _validate(ledger, event, prefix, remaining, reading, attempted)
         if result is None:
             return "held"
@@ -210,6 +267,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible):
         """, (attempted, command.request)).rowcount == 1)
 
     # Separate commit boundary. A crash on either side of a POST can only lead to lookup.
+    permission = _permission(eligible) if needs_permission else None
     with ex._locked(db, binding, fixture=True) as ledger:
         if ex._gate(db, binding) is not None:
             return "held"
@@ -217,6 +275,9 @@ def _advance(db, binding, plan, peer, read, clock, eligible):
         _require(row.attempted and row.seen is None and not row.cancel)
         _require(row.attempted_at == attempted and _current(ledger, binding, plan) == state)
         stamp = clock()
+        if needs_permission and not _permitted(binding, plan, attempted, stamp, permission):
+            ex._stop(ledger, "proceeds_review")
+            return "held"
         if _validate(ledger, event, prefix, remaining, reading, stamp) is None or stamp < attempted:
             ex._stop(ledger, "stage_evidence")
             return "held"

@@ -1,10 +1,11 @@
-"""Two consecutive synthetic Roth sessions, using disposable databases and in-memory wire and stores."""
+"""Three consecutive synthetic Roth sessions, using disposable databases and in-memory wire and stores."""
 
 from contextlib import ExitStack
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID
 
 import psycopg
@@ -74,12 +75,13 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         return 200, canonical_json(item)
 
     with ExitStack() as stack:
-        def fresh():
-            conn = stack.enter_context(psycopg.connect(disposable_databases(), autocommit=True))
+        def fresh(dsn=None):
+            conn = stack.enter_context(psycopg.connect(dsn or disposable_databases(), autocommit=True))
             ex.initialize(conn, binding)
             return conn
 
-        db = fresh()
+        source = disposable_databases()
+        db = fresh(source)
         peer = broker.synthetic(binding.account, wire)
         stores = dict(objects=Objects(), pins=Pins())
         data, market = model(date(2026, 12, 31), FIRST, 100, "a", "b")
@@ -117,10 +119,34 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         plan = transition.bound(db, binding, data, inventory)
         assert plan.capital == D("20104.31") and not any(line.buy or line.sell for line in plan.lines)
         assert dispatch.begin(db, binding, plan, read(), now) == ()
-        assert dispatch.step(db, binding, plan, peer, read, lambda: now) == "confirmed"
-        assert calls == ["GET", "POST", "GET"] * 20
-        final = checkpoint.publish(db, fresh(), binding, market, expected=first, **stores)
-        assert final.tip.prior == first.digest and final.tip.sequence == 2
+
+        # Interrupt after the empty claim. Neither a restart nor a cold replay may infer confirmation.
+        db.close()
+        db = stack.enter_context(psycopg.connect(source, autocommit=True))
+        cold = fresh()
+        pending = checkpoint.publish(db, cold, binding, market, expected=first, **stores)
+        assert pending.tip.prior == first.digest and pending.tip.sequence == 2
+        tomorrow, _ = model(plan.opening, date(2027, 1, 6), 98, "e", "f")
+        carry = inventory.model_copy(update=dict(as_of=plan.opening))
+        for journal in (db, cold):
+            assert ex.lookup(journal, binding, plan) == ()
+            with pytest.raises(ValueError):
+                ex.previous(journal, binding)
+            with pytest.raises(ValueError):
+                transition.bound(journal, binding, tomorrow, carry)
+        with pytest.raises(ValueError):
+            dispatch.begin(db, binding, plan, read(), now)
+
+        now += timedelta(seconds=3)  # The claim's original inventory has expired.
+        observe = Mock(wraps=read)
+        assert dispatch.step(db, binding, plan, peer, observe, lambda: now) == "confirmed"
+        confirmed = ex.capture(db, binding)
+        assert dispatch.step(db, binding, plan, peer, observe, lambda: now) == "confirmed"
+        observe.assert_called_once_with()
+        assert ex.capture(db, binding) == confirmed
+        final = checkpoint.publish(db, fresh(), binding, market, expected=pending, **stores)
+        assert final.tip.prior == pending.digest and final.tip.sequence == 3
+        assert final.tip.events == pending.tip.events and final.tip.journal != pending.tip.journal
         restored = fresh()
         assert checkpoint.recover(restored, binding, market, expected=final, **stores) == {
             "restored": True, "held": True, "trading": False}
@@ -128,3 +154,18 @@ def test_january_fourth_full_compounding_mandate_and_cold_carry(disposable_datab
         assert ex.previous(restored, binding) == plan
         with pytest.raises(ValueError):
             ex.halt(restored, binding)
+
+        now = START + timedelta(days=2)
+        plan = transition.bound(db, binding, tomorrow, carry)
+        assert plan == transition.bound(restored, binding, tomorrow, carry)
+        assert plan.capital == D("19791.38") and not any(line.buy or line.sell for line in plan.lines)
+        stale = read()
+        with pytest.raises(ValueError):
+            dispatch.begin(restored, binding, plan, stale, now)
+        assert dispatch.begin(db, binding, plan, stale, now) == ()
+        now += timedelta(seconds=3)
+        assert dispatch.step(db, binding, plan, peer, lambda: stale, lambda: now) == "held"
+        assert ex.halted(db, binding) == "stage_evidence"
+        with pytest.raises(ValueError):
+            ex.previous(db, binding)
+        assert calls == ["GET", "POST", "GET"] * 20
