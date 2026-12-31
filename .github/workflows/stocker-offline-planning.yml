@@ -97,11 +97,16 @@ jobs:
           .\aegis_backup\test_rehearsal_worker.ps1
           .\aegis_backup\test_roth_worker.ps1
           .\aegis_backup\test_roth_install.ps1
+          .\aegis_roth\test_jobs.ps1
+          .\aegis_roth\test_worker.ps1
+          .\aegis_roth\test_install.ps1
           .\aegis_backup\test_support_jobs.ps1
           .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_files.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
       - name: Verify isolated dashboard routing offline
         run: node --test aegis_backup/test_support_route.mjs
+      - name: Verify the held Roth display, archive transport and interrupted replay
+        run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs
       - name: Verify slot evidence and monitor behavior offline
         run: node --test aegis_watch/backups.test.mjs aegis_watch/network.test.mjs aegis_watch/watch.test.mjs
