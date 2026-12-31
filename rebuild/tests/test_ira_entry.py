@@ -68,3 +68,24 @@ def test_block_malformed_frame(tmp_path, mode, files, tail):
 def test_transfer_bound(tmp_path):
     with pytest.raises(ValueError):
         entry.read_set(BytesIO(group([(b"file", b"payload")])), tmp_path / "data", {"file"}.__contains__, 6)
+
+
+@pytest.mark.parametrize("mode,files", [
+    ("session", ("observer.py", "session.py")),
+    ("opening", ("observer.py", "sizing.py", "guard.py", "opening.py")),
+])
+def test_each_held_reader_accepts_only_its_own_code(tmp_path, mode, files, monkeypatch):
+    from aegis_ira import opening, session
+    monkeypatch.setattr(session, "read_report", lambda *values: ("session", values))
+    monkeypatch.setattr(opening, "observe", lambda *values: ("opening", values))
+    header = {"provider": {"key": "synthetic"}, "expected": "00000001"}
+    model = {"deadline": 10}
+    raw = json.dumps(model).encode()
+    tail = len(raw).to_bytes(4) + raw
+    assert entry.run(tmp_path, mode, packet(header, modules(*files), tail)) == (
+        mode, (header["provider"], header["expected"], model))
+    for i, names in enumerate([files[:-1], (*files, "projection.py")]):
+        child = tmp_path / str(i)
+        child.mkdir()
+        with pytest.raises(ValueError):
+            entry.run(child, mode, packet(header, modules(*names), tail))

@@ -1,6 +1,6 @@
 #requires -Version 5.1
 # Dot-sourced only by Display, after the worker has verified its engine and identity.
-function Get-CoronaArguments([long]$Boot,[bool]$Project) {
+function Get-CoronaArguments([long]$Boot,[bool]$Project,[bool]$Previous=$false) {
     Assert-AegisTransport ($Boot -gt 0)
     $program='C:\ProgramData\AegisMaxRoth55'
     $private='C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55'
@@ -8,7 +8,9 @@ function Get-CoronaArguments([long]$Boot,[bool]$Project) {
     $options=@('--no-warnings','--permission',"--allow-fs-read=$program\corona",
         "--allow-fs-read=$program\display.mjs","--allow-fs-read=$program\settings.json",
         "--allow-fs-read=$private\status.json","--allow-fs-read=$private\portrait.json",
-        "--allow-fs-read=$private\published.json","$program\corona\serve.mjs",$Boot)
+        "--allow-fs-read=$private\published.json")
+    if (!$Previous) { $options+="--allow-fs-read=$private\session.json" }
+    $options+=@("$program\corona\serve.mjs",$Boot)
     return $options -join ' '
 }
 

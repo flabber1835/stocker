@@ -8,7 +8,7 @@ const installed = "C:\\ProgramData\\AegisMaxRoth56"
 const support = "C:\\ProgramData\\AegisMaxRoth55"
 const root = "C:\\Users\\AegisSvc\\AppData\\Local\\AegisMaxRoth55"
 const here = fileURLToPath(new URL(".", import.meta.url))
-const library = here === installed + "\\" ? "./" : "../aegis_roth/"
+const library = [installed, "C:\\ProgramData\\AegisMaxRoth59"].includes(here.slice(0, -1)) ? "./" : "../aegis_roth/"
 const { check, command, encode, hash } = await import(library + "pipe.mjs")
 const { json, load, pins, readObjects } = await import(library + "store.mjs")
 
@@ -17,7 +17,7 @@ const fields = (value, names) => Object.keys(value).sort().join(" ") === names
 const ids = value => JSON.stringify(pins(value))
 
 export function launch(mode) {
-  check(mode === "project" || mode === "observe")
+  check(["project", "observe", "session", "opening"].includes(mode))
   // Keep the verified 5.5 isolation options. Only the observer has a network.
   const offline = mode === "project"
   const role = offline ? "restore" : "collect"
@@ -30,12 +30,12 @@ export function launch(mode) {
   return args
 }
 
-function exchange(mode, input) {
+export function exchange(mode, input) {
   try {
     const child = spawnSync("C:\\Windows\\System32\\wsl.exe", launch(mode), {
       stdio: ["pipe", "pipe", "ignore"], windowsHide: true, input,
       timeout: mode === "project" ? 1_000_000 : 115_000,
-      maxBuffer: mode === "project" ? 524288 : 1024,
+      maxBuffer: mode === "project" ? 524288 : mode === "opening" ? 8192 : 1024,
       env: { SystemRoot: "C:\\Windows", WSL_UTF8: "1" }
     })
     check(!child.error && child.status === 0 && child.stdout.length > 0)
@@ -45,7 +45,9 @@ function exchange(mode, input) {
 
 export function guard(row, published, status, boot, now) {
   const market = row.result
-  check(Number.isSafeInteger(boot) && boot > 0 && status.boot === boot &&
+  check(fields(status, "books boot bound close due held nonce observed source target trading version voters") &&
+    typeof status.nonce === "string" && /^[a-f0-9]{32}$/.test(status.nonce) &&
+    Number.isSafeInteger(boot) && boot > 0 && status.boot === boot &&
     status.version === 1 && Number.isSafeInteger(status.observed) &&
     boot <= status.observed && status.observed <= now && now - status.observed < 150000 &&
     status.held === true && status.bound === false && status.trading === false &&
@@ -55,7 +57,7 @@ export function guard(row, published, status, boot, now) {
     ids(published) === ids(market) && now < market.deadline)
 }
 
-function snapshot(seed, boot) {
+export function snapshot(seed, boot) {
   const row = load(root, seed)
   guard(row, json(join(root, "published.json")), json(join(root, "status.json")), boot, Date.now())
   return row

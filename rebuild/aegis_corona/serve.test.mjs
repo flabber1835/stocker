@@ -63,6 +63,34 @@ async function fixture(t, real = false) {
   return { state, get, put, path }
 }
 
+test("only a fresh matching Roth session reaches the private door", async t => {
+  const { get, put, path } = await fixture(t, true)
+  const value = { date: "2026-12-31", cents: 12345, kind: "intraday", timestamp: now }
+  const sample = { ...published, version: 1, boot, bound: false, checked: now, value }
+  await put("session", sample)
+  try {
+    const page = await get()
+    assert.ok(page.body.includes('"result":{"kind":"intraday","cents":12345}'))
+    for (const s of [pins.lineage, pins.shared_sha256, status.nonce]) assert.ok(!page.body.includes(s))
+    for (const change of [{ boot: boot + 1 }, { checked: now + 1 }, { checked: now - 360000 },
+      { lineage: "c".repeat(64) }, { close: value.date }, { source: "independent" }, { held: false },
+      { bound: true }, { trading: true }, { account: 42 }, { value: { ...value, cents: 999950 } },
+      { value: { ...value, kind: "close" } }, { value: { ...value, timestamp: now - 360000 } },
+      { value: { ...value, dollars: 12345 } }, { value: null }]) {
+      await put("session", { ...sample, ...change })
+      const reply = await get()
+      assert.equal(reply.code, 200)
+      assert.ok(reply.body.includes('"result":null'))
+      assert.ok(reply.body.includes('data-model="ready"'))
+    }
+    await put("session", "null")
+    assert.ok((await get()).body.includes('"result":null'))
+    assert.equal((await get("/session.json")).code, 404)
+    assert.equal((await get("/opening.json")).code, 404)
+    assert.equal((await get("/health.json")).code, 200)
+  } finally { await unlink(path("session")) }
+})
+
 test("the real dashboard renders in place without exporting private evidence", async t => {
   const { get, put } = await fixture(t, true)
   const page = await get()

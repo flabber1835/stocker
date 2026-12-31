@@ -1,4 +1,4 @@
-"""Fixed 5.6 subprocess entry point. Only reviewed modules and Shared files reach scratch."""
+"""Fixed held subprocess modes. Only reviewed modules and Shared files reach scratch."""
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,12 @@ import sys
 HOME = Path("/home/stocker-testudo")
 KIT = HOME / "testudo/release-0a1c5525d"
 LIMIT = 384 << 20
+MODULES = {
+    "project": {"projection.py"},
+    "observe": {"observer.py", "sizing.py"},
+    "session": {"observer.py", "session.py"},
+    "opening": {"observer.py", "sizing.py", "guard.py", "opening.py"},
+}
 SHARED = re.compile(r"(?:aegis-archive\.role|[0-9]{4}-[0-9]{2}-[0-9]{2}\.sha256|[0-9a-f]{64}\.(?:aegis|verified\.json))")
 
 
@@ -43,11 +49,11 @@ def read_set(pipe, folder, allowed, budget):
 def run(root, mode, pipe):
     from stocker_batch.json_fields import unique_keys
 
-    require(mode in {"project", "observe"})
+    require(mode in MODULES)
     header = json.loads(read_exact(pipe, int.from_bytes(read_exact(pipe, 2))), object_pairs_hook=unique_keys)
     offline = mode == "project"
     require(header.keys() == ({"pins"} if offline else {"provider", "expected"}))
-    names = {"projection.py"} if offline else {"observer.py", "sizing.py"}
+    names = MODULES[mode]
     package = root / "aegis_ira"
     remaining = read_set(pipe, package, names.__contains__, LIMIT)
     require({item.name for item in package.iterdir()} == names)
@@ -63,6 +69,12 @@ def run(root, mode, pipe):
     require(0 < size <= 512 << 10)
     model = json.loads(read_exact(pipe, size), object_pairs_hook=unique_keys)
     require(not pipe.read(1))
+    if mode == "session":
+        from aegis_ira.session import read_report
+        return read_report(header["provider"], header["expected"], model)
+    if mode == "opening":
+        from aegis_ira.opening import observe
+        return observe(header["provider"], header["expected"], model)
     from aegis_ira.observer import observe
     from aegis_ira.sizing import rehearse
     return observe(header["provider"], header["expected"], model, rehearse)
@@ -72,7 +84,7 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
     mode, = sys.argv[1:]
-    require(mode in {"project", "observe"} and __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode
+    require(mode in MODULES and __debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode
             and os.getuid() == os.geteuid() == 1002 and os.getgid() == os.getegid() == 1003
             and Path(sys.executable) == KIT / ".venv/bin/python" and Path.home() == HOME
             and not Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
@@ -85,7 +97,7 @@ def main():
         sys.addaudithook(portable._offline)
     with recovery._scratch() as root:
         payload = json.dumps(run(root, mode, sys.stdin.buffer), allow_nan=False, separators=(",", ":")).encode("ascii")
-        require(len(payload) <= (512 << 10 if mode == "project" else 1024))
+        require(len(payload) <= {"project": 512 << 10, "opening": 8192}.get(mode, 1024))
     sys.stdout.buffer.write(payload)
 
 

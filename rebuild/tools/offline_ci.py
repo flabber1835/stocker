@@ -45,6 +45,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_roth_bells",
     "tests.test_roth_corona",
     "tests.test_ira_entry",
+    "tests.test_ira_session",
+    "tests.test_ira_opening",
     "tests.test_ira_projection",
     "tests.test_ira_sizing",
     "tests.test_ira_observer",

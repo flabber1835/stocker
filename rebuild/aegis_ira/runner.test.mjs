@@ -6,7 +6,9 @@ const result = { close: "2026-12-30", next: "2026-12-31", deadline: 999999, targ
   books: 63, voters: 60, shared_sha256: "1".repeat(64), lineage: "2".repeat(64) }
 const row = { source: "seed", result }
 const receipt = { ...result, held: true, trading: false, source: row.source }
-const status = { ...receipt, due: result.close, version: 1, bound: false, observed: 600000, boot: 10000 }
+const status = { close: result.close, target: result.target, books: result.books, voters: result.voters,
+  held: true, trading: false, source: row.source, nonce: "a".repeat(32),
+  due: result.close, version: 1, bound: false, observed: 600000, boot: 10000 }
 const credentials = { expected: "00000007", provider: { key: "fake-key", secret: "fake-secret" } }
 const model = { ...result, target: "0.55", assets: [{ symbol: "AAA" }, {symbol: "BIL"}] }
 const report = { result: "observed", reason: "none", identity: true, roth: "owner", obligations: "unknown",
@@ -28,6 +30,7 @@ test("only the observation process can reach a network", () => {
 test("current boot, matching publication and live hold required", () => {
   guard(row, receipt, status, 10000, 600002)
   for (const change of [{held:1}, {bound:true}, {trading:true}, {due:result.next}, {version:2},
+    {unexpected:0}, {nonce:undefined}, {nonce:"0"}, {nonce:"z".repeat(32)},
     {source:"independent"}, {target:0}, {observed:600003}, {observed:450002}, {boot:1}, {books:0}, {voters:0}])
     assert.throws(() => guard(row, receipt, {...status,...change}, 10000, 600002))
   for (const change of [{held:false}, {trading:true}, {close:result.next}, {source:"independent"}, {lineage:"9".repeat(64)}])
