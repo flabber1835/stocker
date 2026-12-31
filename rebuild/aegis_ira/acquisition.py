@@ -11,7 +11,7 @@ from . import guard, inventory
 
 @dataclass(frozen=True, repr=False)
 class Reply:
-    kind: Literal["account", "configuration", "positions", "orders", "asset", "activities", "clock"]
+    kind: Literal["account", "configuration", "positions", "orders", "asset", "activities", "clock", "directory"]
     sent: datetime
     received: datetime
     body: dict | list[dict] | inventory.Page

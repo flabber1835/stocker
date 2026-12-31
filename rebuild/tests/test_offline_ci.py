@@ -48,6 +48,9 @@ def test_wrong_postgres_major_is_rejected(monkeypatch):
     "tests.test_ira_checkpoint::test_preserve",
     "tests.test_ira_inventory::test_preserve",
     "tests.test_ira_acquisition::test_preserve",
+    "tests.test_ira_directory::test_preserve",
+    "tests.test_ira_pacing::test_preserve",
+    "tests.test_ira_opening_run::test_preserve",
     "tests.test_ira_mandate::test_preserve",
 ])
 def test_required_deployment_evidence(tmp_path, fault, target):
@@ -100,6 +103,7 @@ def test_separate_branch_and_line_counts(tmp_path, capsys):
                    "aegis_ira/qualification.py",
                    "aegis_ira/dispatch.py", "aegis_ira/capital.py", "aegis_ira/inventory.py",
                    "aegis_ira/checkpoint.py", "aegis_ira/acquisition.py",
+                   "aegis_ira/directory.py", "aegis_ira/pacing.py",
                    "aegis_backup/archive.py", "aegis_backup/portable.py", "aegis_backup/publish.py",
                    "tools/aegis_preserve_epoch.py"):
         for broken in ({}, {source: dict(executed_lines=[])}):
