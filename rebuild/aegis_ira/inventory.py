@@ -73,10 +73,15 @@ class Fill(Activity):
     side: Literal["buy", "sell"]
     event: Literal["partial_fill", "fill"]
     executed: datetime
+    offset_ns: guard.OffsetNs = 0
     quantity: guard.Shares
     cumulative: guard.Shares
     leaves: guard.Shares
     price: Decimal
+
+    @property
+    def instant(self) -> tuple[datetime, int]:
+        return self.executed, self.offset_ns
 
 
 class Posting(Activity):
@@ -158,15 +163,7 @@ def _utc(t):
 
 
 def _stamp(text):
-    _check(type(text) is str)
-    match = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|\+00:00)", text, re.ASCII)
-    _check(match)
-    stamp = _utc(datetime.fromisoformat(text))
-    # Ceil to the cursor's precision to preserve since < event <= received.
-    # The digest compares the original broker strings at full resolution.
-    if (match[1] or "")[6:].strip("0"):
-        stamp += timedelta(microseconds=1)
-    return stamp
+    return guard.fill_time(text)[0]
 
 
 def _amount(text):
@@ -209,8 +206,9 @@ def _activity(row, account, read):
     order = None if row.get("order_id") is None else _id(row["order_id"])
     if kind == "FILL":
         _check(row.get("asset_class", "us_equity") == "us_equity" and guard.valid_paper_symbol(row["symbol"]))
+        executed, offset = guard.fill_time(row["transaction_time"])
         fill = Fill(**values, order=order, symbol=row["symbol"], side=row["side"], event=row["type"],
-                    executed=_stamp(row["transaction_time"]), price=_amount(row["price"]),
+                    executed=executed, offset_ns=offset, price=_amount(row["price"]),
                     quantity=_amount(row["qty"]), cumulative=_amount(row["cum_qty"]),
                     leaves=_amount(row["leaves_qty"]))
         _check(fill.executed <= read.received and fill.cumulative >= fill.quantity > 0 and fill.price > 0)

@@ -279,25 +279,49 @@ def _consistent(old, new):
         return False
     if old.terminal and (new.status != old.status or new.quantity != old.quantity):
         return False
+    if old.lower_bound and (not new.lower_bound or new.lower_bound < old.lower_bound):
+        return False
     if new.quantity == old.quantity:
-        return (new.price == old.price and (old.filled is None or new.filled == old.filled)
+        return (new.price == old.price and (old.filled is None or new.instant == old.instant)
                 and (old.fee is None or new.fee == old.fee))
     if old.quantity and new.quantity * new.price <= old.quantity * old.price:
         return False
-    return ((not old.fee or new.fee is None or new.fee >= old.fee)
-            and (not old.filled or new.filled is None or new.filled >= old.filled))
+    return not old.fee or new.fee is None or new.fee >= old.fee
+
+
+def _delivery_time(delivery, previous, issued):
+    """Validate the stored time before using or replacing its precision evidence."""
+    seen = delivery.seen
+    bound = seen.lower_bound if seen else None
+    if bound:
+        _require(bound >= (issued, 0))
+        if delivery.attempted_at is not None:
+            _require(delivery.seen_at and (delivery.attempted_at, 0) <= bound <= (delivery.seen_at, 0))
+    if previous[0] == "partial":
+        _require(bound and seen.broker == previous[1] and seen.quantity >= previous[2] and bound[0] >= previous[5])
+        if seen.quantity == previous[2]:
+            _require(seen.instant and seen.filled == previous[5])
 
 
 def _record(db, command, observation, *, received=None):
     old, issued = journal._original(db, command)
     delivery = _delivery(db, command)
     _require(delivery.attempted)
+    try:
+        _delivery_time(delivery, old, issued)
+    except ValueError:
+        return _incident(db, delivery, "invalid_fill", incoming=observation)
     if delivery.attempted_at is not None:
         if (received is None or received < (delivery.seen_at or delivery.attempted_at)
-                or observation.filled and not delivery.attempted_at <= observation.filled <= received):
+                or observation.filled and not observation.within(delivery.attempted_at, received)):
             return _incident(db, delivery, "invalid_fill", incoming=observation)
     else:
         _require(received is None)
+    # Keep the last exact lower bound even through multiple untimed updates.
+    # It is never a timestamp for the additional quantity.
+    if (observation.quantity and not observation.filled and delivery.seen
+            and delivery.seen.lower_bound and delivery.seen.broker == observation.broker):
+        observation = observation.model_copy(update={"last_known": delivery.seen.lower_bound})
     if not _consistent(delivery.seen, observation) or db.execute("""
         SELECT 1 FROM roth_execution.delivery WHERE broker=%s AND request<>%s
     """, (observation.broker, command.request)).fetchone():
@@ -305,7 +329,7 @@ def _record(db, command, observation, *, received=None):
     try:
         receipt = observation.receipt(command)
         if observation.filled:
-            _require(observation.filled >= issued)
+            _require(observation.instant >= (issued, 0))
         if receipt:
             event = journal._receipt(command, issued, receipt.outcome, receipt.broker,
                                      receipt.quantity, receipt.gross, receipt.fee, receipt.filled, None)

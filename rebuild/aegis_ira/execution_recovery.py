@@ -52,12 +52,12 @@ def _observation(command, delivery, previous, issued):
         _require(not delivery.cancel and previous[0] == "unknown")
         return
     _require(delivery.attempted and not delivery.retired)
+    ex._delivery_time(delivery, previous, issued)
     receipt = delivery.seen.receipt(command)
     if receipt:
         _require(replay._match(command, issued, receipt) == previous)
     elif previous[0] != "unknown":
-        _require(previous[0] == "partial" and previous[1] == delivery.seen.broker
-                 and previous[2] <= delivery.seen.quantity)
+        _require(previous[0] == "partial")
 
 
 def _deliveries(db, binding, image, halted):
@@ -100,8 +100,6 @@ def _deliveries(db, binding, image, halted):
                          and (delivery.seen_at is None) == (delivery.seen is None))
                 if delivery.seen:
                     _require(delivery.seen_at >= delivery.attempted_at)
-                    if delivery.seen.filled:
-                        _require(delivery.attempted_at <= delivery.seen.filled <= delivery.seen_at)
                     earliest = delivery.seen_at
                     observed = delivery.seen_at
             else:
