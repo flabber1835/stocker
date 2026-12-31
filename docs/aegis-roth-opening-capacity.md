@@ -56,6 +56,39 @@ credit and late work. Leave the first minute of the window unused to age out pos
 earlier activity, without a reset between orders. Reconciliation of a
 possibly submitted order remains necessary outside the placement window.
 
+## 5.28 · Delayed fills and reconnection in the offline rehearsal
+
+The original simulated order group reserves one status poll. Make the
+positive integer poll count explicit, defaulting to one. Before any
+simulated claim reserve the lookup, paired inventory, send and **all**
+planned polls for each leg. The full group, including the waits, must fit
+its configured duration. Use the same read-only reservations for claim
+and confirmation as before. A longer reservation never changes the
+two-second evidence age or exchange cutoff. Unused poll calls cannot
+be borrowed by the next order. Do not begin selling if the planned
+replacement stage would miss the cutoff.
+
+Model a restart within the placement window explicitly. A new simulated
+pacer supplied a restart timestamp treats the preceding minute as fully
+used at that timestamp. Reject new work before restart. Reserve the first
+new group no earlier than a minute after restart, even late in the opening.
+Require a UTC timestamp inside the original opening. The normal initial
+pacer retains its existing opening anchor. This is a capacity assumption
+for a single, isolated test peer. It cannot establish an account-wide
+live rate budget or prohibit later reconciliation.
+
+An accepted order can have a null fill time. Preserve it as pending on
+lookup. In the complete simulated formation, exercise repeated pending
+polls before the final fill and verify the same order identity, correct
+quantities, cash and call totals. A dropped acknowledgment after the peer
+accepts an order remains UNKNOWN and holds the account. Reconnect to the
+original disposable database, reconcile only by identity and keep the
+stop. Prove the unknown and later observed states separately by cold
+restore. Reject an obsolete checkpoint and prevent command execution on
+a fenced restore. No new order, automatic hold release or restart of the
+same trade. These tests use only simulated fills and in-memory recovery
+stores. They grant no access to a broker or deployed instance.
+
 ## Qualification
 
 Price a synthetic January 4 formation from the preceding verified model and

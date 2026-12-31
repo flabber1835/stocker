@@ -22,14 +22,18 @@ def read_cost(assets: int, pages: int, *, bulk: bool) -> int:
 class Pacer:
     """Charge each group through a full minute after its last possible call."""
 
-    def __init__(self, close: date, opening: date):
+    def __init__(self, close: date, opening: date, *, restart_at: datetime | None = None):
         if type(close) is not date or type(opening) is not date:
             raise ValueError("Invalid opening dates")
         try:
             self._free, self._cutoff = guard.opening_window(close, opening)
         except guard._Hold:
             raise ValueError("Invalid opening dates") from None
-        # Treat earlier account traffic as a full burst at the start of eligibility.
+        if restart_at is not None:
+            if not (guard._utc(restart_at) and self._free <= restart_at < self._cutoff):
+                raise ValueError("Invalid opening restart")
+            self._free = restart_at
+        # Treat earlier traffic as a full burst at the opening boundary or restart.
         self._reserved = deque([(self._free + _MINUTE, _LIMIT)])
 
     def reserve(self, earliest: datetime, calls: int, duration: timedelta) -> datetime:
@@ -65,10 +69,13 @@ class Window:
 
 
 def schedule(plan: guard.Plan, earliest: datetime, *, assets: int, pages: int, bulk: bool,
-             duration: timedelta) -> tuple[Window, ...]:
-    """Validate the entire opening before returning even the first sale-stage reservation."""
+             duration: timedelta, fill_polls: int = 1) -> tuple[Window, ...]:
+    """Preflight all stages. Each group's duration must include every planned poll and wait."""
     plan = guard.Plan.model_validate(plan)
     cost = read_cost(assets, pages, bulk=bulk)
+    if type(fill_polls) is not int or not 1 <= fill_polls <= _LIMIT - cost - 2:
+        raise ValueError("Invalid fill poll budget")
+    order_cost = cost + 2 + fill_polls  # Inventory, lookup, submission and all polls.
     symbols = {line.symbol for line in plan.lines}
     if (assets != len(symbols | {guard.BILL}) or len(symbols) != len(plan.lines)
             or len({line.asset for line in plan.lines}) != len(plan.lines)
@@ -83,7 +90,7 @@ def schedule(plan: guard.Plan, earliest: datetime, *, assets: int, pages: int, b
     for legs in stages:
         # Even an idle stage requires both a claim and an independent confirmation.
         for index in range(legs + 2):
-            calls = cost + (3 if 1 <= index <= legs else 0)  # Lookup, submission and fill poll.
+            calls = order_cost if 1 <= index <= legs else cost
             start = pacer.reserve(earliest, calls, duration)
             earliest = start + duration
             windows.append(Window(start, earliest, pages, assets, bulk, calls))

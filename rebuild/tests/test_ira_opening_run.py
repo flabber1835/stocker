@@ -26,12 +26,13 @@ CAPITAL = D(20000)
 class Opening:
     """No real clock or provider. Count each simulated request as it starts."""
 
-    def __init__(self, plan, model_assets):
+    def __init__(self, plan, model_assets, *, polls=1, duration=SPAN):
         self.plan = plan
         self.assets = tuple(guard.Asset(asset=UUID(a["id"]), symbol=a["symbol"]) for a in model_assets)
         self.planned = {line.asset: line.symbol for line in plan.lines}
         assert all(self.planned.get(a.asset, guard.BILL) == a.symbol for a in self.assets)
-        self.windows = iter(pacing.schedule(plan, START, assets=len(self.assets), pages=1, bulk=True, duration=SPAN))
+        self.windows = iter(pacing.schedule(plan, START, assets=len(self.assets), pages=1, bulk=True,
+                                            duration=duration, fill_polls=polls))
         self.start = self.now = START
         self.events, self.fills, self.orders, self.positions = [], [], {}, {}
         self.lookups = []
@@ -148,6 +149,8 @@ class Opening:
             row = self.orders.get(self.lookups[-1])
             if row is None:
                 return 404, b"{}"
+            if row["filled_at"] is None:
+                return 200, canonical_json(row)
             return 200, canonical_json(dict(row, filled_at=row["filled_at"].isoformat()))
         assert method == "POST" and path == "/v2/orders"
         request = json.loads(body)
@@ -176,12 +179,35 @@ class Opening:
         self.now += 200 * MS
 
 
-@pytest.mark.parametrize("target,fault", [
-    ("0.55", None), ("1", None), ("0", None), ("0.55", "late"), ("0.55", "position"),
-    ("0.55", "wrong_order"), ("0.55", "adjacent"), ("0.55", "missing"), ("1", "extra"),
-    ("0.55", "encoding"), ("0.55", "pacing"),
+def prepare(db, binding, target, *, polls=1, duration=SPAN):
+    data, market = model(CLOSE, FIRST, 100, "a", "b")
+    data["target"] = target
+    if target == "0":
+        data["assets"] = data["assets"][-1:]
+    cash = transition.Inventory(account=ACCOUNT, cash=CAPITAL, power=CAPITAL, settled=CAPITAL,
+                                commitments=D(0), positions=(), previous_exposure=None,
+                                as_of=CLOSE, reconciled=True)
+    plan = transition.bound(db, binding, data, cash)
+    return market, plan, Opening(plan, data["assets"], polls=polls, duration=duration)
+
+
+def roundtrip(db, fresh, binding, market, stores, previous=None):
+    saved = checkpoint.publish(db, fresh(), binding, market, expected=previous, **stores)
+    restored = fresh()
+    assert checkpoint.recover(restored, binding, market, expected=saved, **stores)["held"] is True
+    assert ex.capture(restored, binding) == ex.capture(db, binding)
+    assert ex.halted(restored, binding) == ex.halted(db, binding)
+    with pytest.raises(ValueError):
+        ex.halt(restored, binding)
+    return saved, restored
+
+
+@pytest.mark.parametrize("target,fault,polls", [
+    ("0.55", None, 1), ("1", None, 1), ("0", None, 1), ("0.55", "late", 1), ("0.55", "position", 1),
+    ("0.55", "wrong_order", 1), ("0.55", "adjacent", 1), ("0.55", "missing", 1), ("1", "extra", 1),
+    ("0.55", "encoding", 1), ("0.55", "pacing", 1), ("0.55", None, 4),
 ])
-def test_full_formation_or_hold_before_second_order(disposable_databases, monkeypatch, target, fault):
+def test_full_formation_or_hold_before_second_order(disposable_databases, monkeypatch, target, fault, polls):
     binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
                          mandate="f" * 64, reuse_posted=False)
     with ExitStack() as stack:
@@ -191,15 +217,7 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
             return db
 
         db = fresh()
-        data, market = model(CLOSE, FIRST, 100, "a", "b")
-        data["target"] = target
-        if target == "0":
-            data["assets"] = data["assets"][-1:]
-        cash = transition.Inventory(account=ACCOUNT, cash=CAPITAL, power=CAPITAL, settled=CAPITAL,
-                                    commitments=D(0), positions=(), previous_exposure=None,
-                                    as_of=CLOSE, reconciled=True)
-        plan = transition.bound(db, binding, data, cash)
-        run = Opening(plan, data["assets"])
+        market, plan, run = prepare(db, binding, target, polls=polls, duration=SPAN + (polls - 1) * 1000 * MS)
         peer = broker.synthetic(ACCOUNT, run.wire)
 
         def step():
@@ -249,8 +267,14 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
                 assert run.rejected == expected.get(fault, "Unverified Roth directory")
                 break
             assert step() == "pending"
+            for _ in range(polls - 1):
+                run.now += 900 * MS
+                assert step() == "pending" and ex.halted(db, binding) is None
+                assert run.lookups[-1] == broker.client_id(cmd)
+                assert len(run.orders) == index + 1 and cmd.asset not in run.positions
             run.fill(cmd)
             assert step() == "filled"
+            assert run.lookups[-1] == broker.client_id(cmd)
             run.complete()
         else:
             run.reserve()
@@ -258,20 +282,84 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
             run.complete()
             assert next(run.windows, None) is None
             assert ex.previous(db, binding) == plan and run.settled == {"0.55": 570, "1": 1019, "0": 1}[target]
-            assert len(run.positions) == size and len(run.events) == 26 + 16 * size
+            assert len(run.positions) == size and len(run.events) == 26 + (15 + polls) * size
+            assert sum(q * 100 for _, q in run.positions.values()) + run.settled == CAPITAL
             assert run.now < START + timedelta(minutes=13)
             assert run.now > START + timedelta(minutes=3 if size > 1 else 1)
             for stamp, _ in run.events:
                 assert sum(stamp - timedelta(minutes=1) < t <= stamp for t, _ in run.events) <= 150
 
         stores = dict(objects=Objects(), pins=Pins())
-        saved = checkpoint.publish(db, fresh(), binding, market, expected=None, **stores)
-        restored = fresh()
-        assert checkpoint.recover(restored, binding, market, expected=saved, **stores)["held"] is True
-        assert ex.capture(restored, binding) == ex.capture(db, binding)
-        assert ex.halted(restored, binding) == ex.halted(db, binding)
+        _, restored = roundtrip(db, fresh, binding, market, stores)
         if fault in ("encoding", "pacing"):
             assert ex.status(restored, binding, commands[1]) == "unknown"
             assert ex.status(restored, binding, commands[2]) == "ready"
+        if not fault:
+            assert all(ex.status(restored, binding, cmd) == "filled" for cmd in commands)
+
+
+def test_dropped_tenth_response_reconnects_without_resubmission(disposable_databases):
+    binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
+                         mandate="f" * 64, reuse_posted=False)
+    with ExitStack() as stack:
+        def fresh():
+            conn = stack.enter_context(psycopg.connect(disposable_databases(), autocommit=True))
+            ex.initialize(conn, binding)
+            return conn
+
+        source = disposable_databases()
+        db = stack.enter_context(psycopg.connect(source, autocommit=True))
+        ex.initialize(db, binding)
+        market, plan, run = prepare(db, binding, "0.55")
+
+        def wire(method, path, body):
+            response = run.wire(method, path, body)
+            if method == "POST" and len(run.orders) == 10:
+                raise TimeoutError  # Accepted by the peer. No acknowledgment at the dispatcher.
+            return response
+
+        peer = broker.synthetic(ACCOUNT, wire)
+
+        def step(conn):
+            return dispatch.step(conn, binding, plan, peer, run.evidence, lambda: run.now,
+                                 send_before=run.window.end)
+
+        run.reserve()
+        commands = dispatch.begin(db, binding, plan, run.evidence(), run.now)
+        run.complete()
+        for cmd in commands[:9]:
+            run.reserve()
+            assert step(db) == "pending"
+            run.fill(cmd)
+            assert step(db) == "filled"
+            run.complete()
+
+        run.reserve()
+        assert step(db) == "unknown" and ex.halted(db, binding) == "lost_receipt"
+        lost, sibling = commands[9:11]
+        assert len(run.orders) == 10 and broker.client_id(lost) in run.orders
+        assert len(run.events) == run.baseline + run.window.calls - 1  # Last poll unused.
+        count = len(run.events)
+        stores = dict(objects=Objects(), pins=Pins())
+        first, restored = roundtrip(db, fresh, binding, market, stores)
+        assert ex.status(restored, binding, lost) == "unknown"
+        assert ex.status(restored, binding, sibling) == "ready"
         with pytest.raises(ValueError):
-            ex.halt(restored, binding)
+            step(restored)
+
+        db.close()
+        db = stack.enter_context(psycopg.connect(source, autocommit=True))
+        assert ex.halted(db, binding) == "lost_receipt"
+        restart = run.window.end
+        run.fill(lost)
+        run.now = pacing.Pacer(CLOSE, FIRST, restart_at=restart).reserve(restart, 1, 100 * MS)
+        assert run.now == restart + timedelta(minutes=1)
+        assert step(db) == "filled" and run.lookups[-1] == broker.client_id(lost)
+        assert step(db) == "held" and ex.halted(db, binding) == "lost_receipt"
+        assert run.events[count:] == [(run.now, "GET")] and len(run.orders) == 10
+        latest, recovered = roundtrip(db, fresh, binding, market, stores, first)
+        assert latest.tip.prior == first.digest and latest.tip.sequence == first.tip.sequence + 1
+        assert ex.status(recovered, binding, lost) == "filled"
+        assert ex.status(recovered, binding, sibling) == "ready"
+        with pytest.raises(ValueError):
+            checkpoint.recover(fresh(), binding, market, expected=first, **stores)
