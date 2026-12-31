@@ -111,63 +111,67 @@ def _write(db, account=None, *, lookup_only=False):
 def initialize(db):
     """Only a new disposable database. Never upgrade or adopt an existing journal."""
     with _write(db):
-        _require(not db.execute("""
-            SELECT 1 FROM pg_namespace
-            WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_'
-            UNION ALL SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
-        """).fetchone())
-        db.execute("CREATE SCHEMA roth_sim")
-        db.execute("CREATE TABLE roth_sim.fence (account uuid PRIMARY KEY, digest text NOT NULL)")
-        db.execute("""
-            CREATE TABLE roth_sim.history (
-                sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                account uuid NOT NULL, event jsonb NOT NULL
-            )
-        """)
-        db.execute("""
-            CREATE TABLE roth_sim.openings (
-                account uuid NOT NULL, opening date NOT NULL, digest text NOT NULL,
-                stage text NOT NULL CHECK (stage IN ('sell','rotation','buy','idle')),
-                body jsonb NOT NULL, issued timestamptz NOT NULL,
-                PRIMARY KEY (account, opening)
-            )
-        """)
-        db.execute("""
-            CREATE TABLE roth_sim.intents (
-                request text PRIMARY KEY, account uuid NOT NULL, opening date NOT NULL,
-                asset uuid NOT NULL, symbol text NOT NULL, side text NOT NULL, size numeric NOT NULL,
-                issued timestamptz NOT NULL, filled timestamptz, outcome text NOT NULL DEFAULT 'unknown'
-                    CHECK (outcome IN ('unknown','partial','filled','rejected','canceled')),
-                broker uuid UNIQUE, quantity numeric, gross numeric, fee numeric,
-                UNIQUE(account, opening, asset), UNIQUE(account, opening, symbol),
-                FOREIGN KEY (account, opening) REFERENCES roth_sim.openings
-            )
-        """)
-        db.execute("""
-            CREATE TABLE roth_sim.conflicts (
-                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                request text NOT NULL REFERENCES roth_sim.intents,
-                evidence jsonb NOT NULL, review text UNIQUE
-            )
-        """)
-        db.execute("""
-            CREATE TABLE roth_sim.clocks (
-                proof text PRIMARY KEY, request text NOT NULL REFERENCES roth_sim.intents,
-                raw_fill timestamptz NOT NULL, body jsonb NOT NULL
-            )
-        """)
-        db.execute("""
-            CREATE TABLE roth_sim.recoveries (
-                proof text PRIMARY KEY, account uuid NOT NULL, opening date NOT NULL, body jsonb NOT NULL,
-                UNIQUE(account, opening), FOREIGN KEY (account, opening) REFERENCES roth_sim.openings
-            )
-        """)
-        db.execute("""
-            CREATE TABLE roth_sim.activities (
-                account uuid NOT NULL, identity uuid NOT NULL,
-                proof text NOT NULL REFERENCES roth_sim.recoveries, PRIMARY KEY (account, identity)
-            )
-        """)
+        _create(db)
+
+
+def _create(db):
+    _require(not db.execute("""
+        SELECT 1 FROM pg_namespace
+        WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_'
+        UNION ALL SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
+    """).fetchone())
+    db.execute("CREATE SCHEMA roth_sim")
+    db.execute("CREATE TABLE roth_sim.fence (account uuid PRIMARY KEY, digest text NOT NULL)")
+    db.execute("""
+        CREATE TABLE roth_sim.history (
+            sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            account uuid NOT NULL, event jsonb NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE roth_sim.openings (
+            account uuid NOT NULL, opening date NOT NULL, digest text NOT NULL,
+            stage text NOT NULL CHECK (stage IN ('sell','rotation','buy','idle')),
+            body jsonb NOT NULL, issued timestamptz NOT NULL,
+            PRIMARY KEY (account, opening)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE roth_sim.intents (
+            request text PRIMARY KEY, account uuid NOT NULL, opening date NOT NULL,
+            asset uuid NOT NULL, symbol text NOT NULL, side text NOT NULL, size numeric NOT NULL,
+            issued timestamptz NOT NULL, filled timestamptz, outcome text NOT NULL DEFAULT 'unknown'
+                CHECK (outcome IN ('unknown','partial','filled','rejected','canceled')),
+            broker uuid UNIQUE, quantity numeric, gross numeric, fee numeric,
+            UNIQUE(account, opening, asset), UNIQUE(account, opening, symbol),
+            FOREIGN KEY (account, opening) REFERENCES roth_sim.openings
+        )
+    """)
+    db.execute("""
+        CREATE TABLE roth_sim.conflicts (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            request text NOT NULL REFERENCES roth_sim.intents,
+            evidence jsonb NOT NULL, review text UNIQUE
+        )
+    """)
+    db.execute("""
+        CREATE TABLE roth_sim.clocks (
+            proof text PRIMARY KEY, request text NOT NULL REFERENCES roth_sim.intents,
+            raw_fill timestamptz NOT NULL, body jsonb NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE roth_sim.recoveries (
+            proof text PRIMARY KEY, account uuid NOT NULL, opening date NOT NULL, body jsonb NOT NULL,
+            UNIQUE(account, opening), FOREIGN KEY (account, opening) REFERENCES roth_sim.openings
+        )
+    """)
+    db.execute("""
+        CREATE TABLE roth_sim.activities (
+            account uuid NOT NULL, identity uuid NOT NULL,
+            proof text NOT NULL REFERENCES roth_sim.recoveries, PRIMARY KEY (account, identity)
+        )
+    """)
 
 
 def _intents(plan, digest, side):

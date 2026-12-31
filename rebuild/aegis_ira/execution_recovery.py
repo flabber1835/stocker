@@ -1,0 +1,191 @@
+"""Bounded single-binding recovery. Recompute the ledger in an empty, permanently fenced database."""
+
+from datetime import date
+from hashlib import sha256
+from typing import Annotated, Literal
+
+from pydantic import Field
+from psycopg.types.json import Jsonb
+
+from stocker_batch.postgres import canonical_json
+
+from . import execution as ex, guard_journal as journal, guard_recovery as replay
+from .guard import Digest, Record
+from .guard_journal import _require
+
+
+_LIMIT = 32 << 20
+
+
+class _Confirmation(Record):
+    opening: date
+    stage: Literal["sell", "rotation", "buy", "idle"]
+    proof: Digest
+
+
+class _Archive(Record):
+    version: Literal["held-roth-execution/1"] = "held-roth-execution/1"
+    binding: ex.Binding
+    history: replay._Image | None
+    halt: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")] | None
+    delivery: Annotated[tuple[ex._Delivery, ...], Field(max_length=replay._MAX_EVENTS)]
+    confirmed: Annotated[tuple[_Confirmation, ...], Field(max_length=replay._MAX_EVENTS)]
+    incidents: Annotated[tuple[ex.Incident, ...], Field(max_length=replay._MAX_EVENTS)]
+
+
+def _parse(data, digest):
+    _require(type(data) is bytes and 0 < len(data) <= _LIMIT and type(digest) is str
+             and sha256(data).hexdigest() == digest)
+    image = _Archive.model_validate_json(data)
+    _require(canonical_json(image.model_dump(mode="json")) == data)
+    _require(image.history is None or image.history.account == image.binding.account)
+    return image
+
+
+def inspect(data: bytes, digest: str) -> ex.Binding:
+    """Check canonical framing and the independent seal. Semantic qualification also needs restore."""
+    return _parse(data, digest).binding
+
+
+def _observation(command, delivery, previous, issued, halted):
+    if delivery.seen is None:
+        _require(not delivery.cancel and previous[0] == "unknown")
+        return
+    _require(delivery.attempted and (halted or not ex._slipped(command, delivery, delivery.seen)))
+    receipt = delivery.seen.receipt(command)
+    if receipt:
+        _require(replay._match(command, issued, receipt) == previous)
+    elif previous[0] != "unknown":
+        _require(previous[0] == "partial" and previous[1] == delivery.seen.broker
+                 and previous[2] <= delivery.seen.quantity)
+
+
+def _deliveries(db, binding, image, halted):
+    seen = {}
+    stages = {}
+    required = set()
+    commands_by_request = {}
+    last = None
+    for event in (image.history if image else ()):
+        if not isinstance(event, journal.Stage):
+            continue
+        plan = event.plan
+        ex._bound(binding, plan)
+        if last is None:
+            _require(plan.opening == binding.first)
+        elif last[0] != plan.opening:
+            required.add(last)
+        stage, commands, receipts, issued = ex._opening(db, binding, plan)
+        last = plan.opening, stage
+        stages[plan.opening] = plan, stage, receipts, issued
+        reference = {q.asset: q.price for q in event.evidence.quotes}
+        group = [c for c in commands if c.request in event.requests]
+        _require(tuple(c.request for c in group) == event.requests)
+        can_send = True
+        for command in group:
+            delivery = ex._delivery(db, command)
+            _require(command.request not in seen and delivery.quote == reference[command.asset]
+                     and (not delivery.attempted or can_send))
+            _observation(command, delivery, receipts[command], event.issued, halted)
+            can_send = receipts[command][0] == "filled"
+            seen[command.request] = delivery
+            commands_by_request[command.request] = command
+    _require(db.execute("""
+        SELECT (SELECT count(*) FROM roth_execution.intents),
+               (SELECT count(*) FROM roth_execution.delivery),
+               (SELECT count(*) FROM roth_execution.openings)
+    """).fetchone() == (len(seen), len(seen), len(stages)))
+    proofs = []
+    for day, phase, proof in db.execute("""
+        SELECT opening,stage,proof FROM roth_execution.confirmed ORDER BY opening,stage
+    """).fetchall():
+        _require(day in stages)
+        plan, stage, receipts, issued = stages[day]
+        if phase == "rotation" and stage == "buy":
+            receipts = {c: r for c, r in receipts.items() if c.side == "sell"}
+            _require(receipts)
+        else:
+            _require(phase == stage)
+        cash, positions, _, _ = journal._inventory(plan, receipts, issued)
+        _require(proof == ex._proof(plan, phase, cash, positions))
+        proofs.append(_Confirmation(opening=day, stage=phase, proof=proof))
+        required.discard((day, phase))
+    _require(not required)
+    incidents = []
+    for request, body in db.execute("""
+        SELECT request,body::text FROM roth_execution.incidents ORDER BY sequence LIMIT %s
+    """, (replay._MAX_EVENTS + 1,)).fetchall():
+        event = ex.Incident.model_validate_json(body)
+        _require(halted and event.request == request and request in seen)
+        delivery = seen[request]
+        if event.previous:
+            _require(delivery.seen and ex._consistent(event.previous, delivery.seen))
+            event.previous.receipt(commands_by_request[request])
+        if event.reason == "invalid_order":
+            _require(event.raw_sha256 is not None and event.incoming is None)
+        else:
+            _require(event.incoming is not None and event.raw_sha256 is None)
+            event.incoming.receipt(commands_by_request[request])
+            if event.reason == "slippage":
+                _require(ex._slipped(commands_by_request[request], delivery, event.incoming))
+            elif event.reason == "unexpected_order":
+                _require(not delivery.attempted and event.previous is None)
+            else:
+                _require(delivery.attempted)
+        incidents.append(event)
+    by_reason = {i.reason for i in incidents}
+    if halted in ("invalid_order", "conflict", "invalid_fill", "unexpected_order", "slippage"):
+        _require(halted in by_reason)
+    return tuple(seen[k] for k in sorted(seen)), tuple(proofs), tuple(incidents)
+
+
+def _capture(db, binding):
+    history = None
+    if db.execute("SELECT 1 FROM roth_execution.history LIMIT 1").fetchone():
+        history = replay._Image.model_validate_json(replay._capture(db, binding.account))
+        _require(not history.conflicts)
+    halt = db.execute("SELECT halt FROM roth_execution.gate").fetchone()[0]
+    delivery, confirmed, incidents = _deliveries(db, binding, history, halt)
+    image = _Archive(binding=binding, history=history, halt=halt, delivery=delivery, confirmed=confirmed,
+                     incidents=incidents)
+    data = canonical_json(image.model_dump(mode="json"))
+    _require(len(data) <= _LIMIT)
+    return data
+
+
+def capture(db, binding):
+    with ex._locked(db, binding, readonly=True) as ledger:
+        return _capture(ledger, binding)
+
+
+def restore(db, binding, data, digest):
+    image = _parse(data, digest)
+    _require(image.binding == binding)
+    with ex._locked(db, binding) as ledger:
+        _require(not ledger.execute("""
+            SELECT 1 FROM roth_execution.gate WHERE halt IS NOT NULL
+            UNION ALL SELECT 1 FROM roth_execution.history
+            UNION ALL SELECT 1 FROM roth_execution.openings
+        """).fetchone())
+        if image.history:
+            source = canonical_json(image.history.model_dump(mode="json"))
+            replay._restore_locked(ledger, binding.account, image.history, source, digest)
+        else:
+            ledger.execute("INSERT INTO roth_execution.fence VALUES (%s,%s)", (binding.account, digest))
+        for row in image.delivery:
+            ledger.execute("""
+                INSERT INTO roth_execution.delivery
+                (request,client,quote,slippage_bps,attempted,cancel,broker,seen)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (row.request, row.client, row.quote, row.slippage_bps, row.attempted, row.cancel,
+                  row.seen.broker if row.seen else None, Jsonb(row.seen.model_dump(mode="json")) if row.seen else None))
+        for row in image.confirmed:
+            ledger.execute("INSERT INTO roth_execution.confirmed VALUES (%s,%s,%s,%s)",
+                           (binding.account, row.opening, row.stage, row.proof))
+        for event in image.incidents:
+            ledger.execute("INSERT INTO roth_execution.incidents(request,body) VALUES (%s,%s)",
+                           (event.request, Jsonb(event.model_dump(mode="json"))))
+        if image.halt:
+            ex._stop(ledger, image.halt)
+        _require(_capture(ledger, binding) == data)
+    return {"restored": True, "held": True, "trading": False}

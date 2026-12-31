@@ -97,37 +97,41 @@ def restore(db, account: UUID, data: bytes, digest: str):
     image = _Image.model_validate_json(data)
     _require(image.account == account and canonical_json(image.model_dump(mode="json")) == data)
     with journal._write(db, account):
-        # Never attach to an existing writer, even for a different account.
-        db.execute("LOCK TABLE roth_sim.fence IN ACCESS EXCLUSIVE MODE NOWAIT")
-        _require(not db.execute("""
-            SELECT 1 FROM roth_sim.fence UNION ALL SELECT 1 FROM roth_sim.openings
-            UNION ALL SELECT 1 FROM roth_sim.history
-        """).fetchone())
-        identities = {}
-        for event in image.history:
-            if isinstance(event, Stage):
-                _require(event.plan.account == account)
-                group = journal._claim(db, event.plan, event.evidence, event.issued, event.recovery)
-                _require(tuple(i.request for i in group) == event.requests)
-                identities.update((i.request, i) for i in group)
-            else:
-                intent = identities.get(event.request)
-                _require(intent is not None)
-                previous, issued = journal._original(db, intent)
-                updated = _match(intent, issued, event)
-                _require(journal._compatible(previous, updated))
-                journal._save(db, intent, updated, event.clock)
-        for conflict in image.conflicts:
-            receipt = conflict.receipt
-            _require(receipt.request in identities)
-            db.execute("""
-                INSERT INTO roth_sim.conflicts (id, request, evidence, review)
-                OVERRIDING SYSTEM VALUE VALUES (%s,%s,%s,%s)
-            """, (conflict.id, receipt.request, journal.Jsonb(dict(
-                receipt=receipt.model_dump(mode="json"), duplicate_of=conflict.duplicate_of,
-                external=conflict.external)), conflict.review))
-        _require(_capture(db, account) == data)
-        db.execute("INSERT INTO roth_sim.fence VALUES (%s,%s)", (account, digest))
+        _restore_locked(db, account, image, data, digest)
+
+
+def _restore_locked(db, account, image, data, digest):
+    # Never attach to an existing writer, even for a different account.
+    db.execute("LOCK TABLE roth_sim.fence IN ACCESS EXCLUSIVE MODE NOWAIT")
+    _require(not db.execute("""
+        SELECT 1 FROM roth_sim.fence UNION ALL SELECT 1 FROM roth_sim.openings
+        UNION ALL SELECT 1 FROM roth_sim.history
+    """).fetchone())
+    identities = {}
+    for event in image.history:
+        if isinstance(event, Stage):
+            _require(event.plan.account == account)
+            group = journal._claim(db, event.plan, event.evidence, event.issued, event.recovery)
+            _require(tuple(i.request for i in group) == event.requests)
+            identities.update((i.request, i) for i in group)
+        else:
+            intent = identities.get(event.request)
+            _require(intent is not None)
+            previous, issued = journal._original(db, intent)
+            updated = _match(intent, issued, event)
+            _require(journal._compatible(previous, updated))
+            journal._save(db, intent, updated, event.clock)
+    for conflict in image.conflicts:
+        receipt = conflict.receipt
+        _require(receipt.request in identities)
+        db.execute("""
+            INSERT INTO roth_sim.conflicts (id, request, evidence, review)
+            OVERRIDING SYSTEM VALUE VALUES (%s,%s,%s,%s)
+        """, (conflict.id, receipt.request, journal.Jsonb(dict(
+            receipt=receipt.model_dump(mode="json"), duplicate_of=conflict.duplicate_of,
+            external=conflict.external)), conflict.review))
+    _require(_capture(db, account) == data)
+    db.execute("INSERT INTO roth_sim.fence VALUES (%s,%s)", (account, digest))
 
 
 def verify(db, account, digest, *, results, cash, holdings, pending):

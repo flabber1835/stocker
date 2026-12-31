@@ -1,5 +1,12 @@
 # Required offline checks and coverage
 
+The [held Roth release](aegis-roth-integration.md) adds required evidence,
+wire protocol, transition, execution, journal restore, guest separation and
+integration cases. Both Linux jobs exercise simulated responses and private
+databases. The Windows checks exercise the timer and rollback with fixtures.
+Node checks the isolated command, redaction, holds and generation changes.
+CI never receives account credentials or sends orders.
+
 Keep the required `offline-planning` and `offline-coverage` jobs independent.
 Each uses a dedicated PostgreSQL 16 service with per-test private databases,
 and separately exercises local disposable clusters, systemd tooling and the

@@ -46,6 +46,12 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_roth_corona",
     "tests.test_ira_entry",
     "tests.test_ira_session",
+    "tests.test_ira_execution",
+    "tests.test_ira_broker",
+    "tests.test_ira_evidence",
+    "tests.test_ira_transition",
+    "tests.test_ira_qualification",
+    "tests.test_ira_ops_entry",
     "tests.test_ira_opening",
     "tests.test_ira_projection",
     "tests.test_ira_sizing",
@@ -99,6 +105,8 @@ def coverage(report: Path) -> None:
     for module in ("aegis_roth/advance", "aegis_roth/collect", "aegis_roth/guest", "aegis_roth/provider",
                    "aegis_corona/projection", "aegis_ira/session", "aegis_ira/opening", "aegis_ira/observer",
                    "aegis_ira/guard", "aegis_ira/guard_exercise", "aegis_ira/entry",
+                   "aegis_ira/transition", "aegis_ira/vault", "aegis_ira/qualification", "aegis_ops/ops_entry",
+                   "aegis_ira/evidence", "aegis_ira/execution", "aegis_ira/execution_recovery", "aegis_ira/broker",
                    "aegis_ira/sizing", "aegis_ira/projection", "aegis_ira/guard_journal", "aegis_ira/guard_recovery"):
         supporting.append(backup.parent / f"{module}.py")
     for source in (*backup.glob("archive*.py"), *supporting, backup.parent / "tools/aegis_preserve_epoch.py"):
@@ -107,7 +115,7 @@ def coverage(report: Path) -> None:
             raise ValueError(f"Missing archive coverage for {name}")
     totals = data["totals"]
     print("### Rebuild Python coverage in the pytest process")
-    print("Includes `stocker_batch`, `deploy`, `aegis_backup`, `aegis_ira`, `aegis_roth`, `aegis_corona` and `tools/aegis_preserve_epoch.py`. "
+    print("Includes `stocker_batch`, `deploy`, `aegis_backup`, `aegis_ira`, `aegis_roth`, `aegis_corona`, `aegis_ops` and `tools/aegis_preserve_epoch.py`. "
           "Child processes are outside the measurement.\n")
     for label, hits, count in (("Lines", "covered_lines", "num_statements"),
                                ("Branches", "covered_branches", "num_branches")):

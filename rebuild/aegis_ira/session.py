@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_EVEN
 import re
 from typing import NamedTuple
 from urllib.parse import urlencode
+from uuid import UUID
 
 from stocker_batch.planning import closing_calendar
 
@@ -15,6 +16,8 @@ _CENT = Decimal("0.01")
 _LAG = 360_000
 _MAX_BODY = 512 << 10
 _ISSUES = frozenset(("baseline", "identity", "history", "cashflow", "stale", "transport", "account", "unavailable"))
+_FLOW_ISSUES = frozenset(("activity_page", "unexplained_activity", "ambiguous_activity",
+                          "history_flow", "transfer_visibility", "pending_amount"))
 
 
 class _Window(NamedTuple):
@@ -74,11 +77,16 @@ class _SessionReader(observer._Reader):
             raise observer._Blocked("transport") from None
 
 
-def _account(row, expected):
-    observer._account(row, expected, {})
-    # Posted income/fees remain in the equity series. Without explicit
-    # transfer evidence, even a clean activity ledger is inconclusive.
-    _require(all(row.get(k) is not None for k in ("pending_transfer_in", "pending_transfer_out")), "cashflow")
+def _account(row, expected, expected_id):
+    try:
+        observer._account(row, expected, {}, expected_id=expected_id)
+    except observer._Blocked as error:
+        if error.args == ("obligations",):
+            raise observer._Blocked("pending_amount") from None
+        raise
+    # Availability of these optional fields must be stable. No amount is
+    # inferred, even when the independent history and ledger agree.
+    return tuple(row.get(k) is not None for k in ("pending_transfer_in", "pending_transfer_out"))
 
 
 def _amount(value):
@@ -95,11 +103,12 @@ def _money(value):
 def _activities(rows):
     # Account activity filters operate on creation time. A settlement date
     # alone cannot show whether a given transfer affected either equity mark.
-    _require(type(rows) is list and len(rows) < 100)
+    _require(type(rows) is list and len(rows) < 100, "activity_page")
     seen = set()
     for row in rows:
-        _require(type(row) is dict and row["activity_type"] in _INCOME
-                 and type(row["id"]) is str and "::" in row["id"] and row["id"] not in seen)
+        _require(type(row) is dict and row.get("activity_type") in _INCOME, "unexplained_activity")
+        _require(type(row.get("id")) is str and "::" in row["id"] and row["id"] not in seen,
+                 "ambiguous_activity")
         seen.add(row["id"])
         observer._decimal(row["net_amount"])
 
@@ -116,10 +125,10 @@ def _marks(row, stamps):
     # The API can omit the optional map when there are no flows. Independently
     # query the non-trade ledger even when a map is returned.
     flows = row.get("cashflow", {})
-    _require(type(flows) is dict, "cashflow")
+    _require(type(flows) is dict, "history_flow")
     for code, values in flows.items():
         amounts = series(values)
-        _require(code in _INCOME or not any(amounts), "cashflow")
+        _require(code in _INCOME or not any(amounts), "history_flow")
     return equity, change
 
 
@@ -160,9 +169,10 @@ def _result(row, window, started, reader):
     return dict(cents=int(delta * 100), date=window.day, kind=window.kind, timestamp=timestamp)
 
 
-def read_report(provider: dict, expected: str, model: dict) -> dict:
-    """A session result or a fixed, non-monetary operator diagnostic."""
+def diagnose(provider: dict, expected: str, model: dict, *, account: UUID | None = None) -> tuple[dict, str]:
+    """Keep the fixed detailed issue private and the public result backward compatible."""
     issue = "unavailable"
+    detail = None
     try:
         started = _now()
         _require(type(provider) is dict and provider.keys() == {"key", "secret"}
@@ -171,11 +181,12 @@ def read_report(provider: dict, expected: str, model: dict) -> dict:
                  and type(expected) is str and re.fullmatch(r"[A-Za-z0-9]{6,32}", expected)
                  and type(model) is dict and model.keys() == {"deadline"} and type(model["deadline"]) is int)
         _require(started < model["deadline"] <= started + 150_000, "stale")
+        _require(account is None or type(account) is UUID and account.int, "identity")
         window = _window(started)
         with _SessionReader(provider, model["deadline"], window, started) as reader:
             issue = "account"
             initial = reader.read(observer._ACCOUNT)
-            _account(initial, expected)
+            visibility = _account(initial, expected, str(account) if account is not None else None)
             issue = "history"
             history = reader.read(reader.history)
             result = _result(history, window, started, reader)
@@ -183,30 +194,35 @@ def read_report(provider: dict, expected: str, model: dict) -> dict:
             _activities(reader.read(reader.activities))
             issue = "account"
             final = reader.read(observer._ACCOUNT)
-            _account(final, expected)
-        _require(initial["id"] == final["id"], "identity")
+            final_visibility = _account(final, expected, initial["id"])
+        _require(visibility == final_visibility, "transfer_visibility")
         issue = "baseline"
         if window.kind == "intraday":
-            for account in (initial, final):
-                _require(_money(observer._decimal(account["last_equity"])) == history["base_value"])
+            for snapshot in (initial, final):
+                _require(_money(observer._decimal(snapshot["last_equity"])) == history["base_value"])
         issue = "stale"
         checked = _now()
         _require(started <= checked and _window(checked) == window)
         _require(window.kind == "close" or checked - result["timestamp"] < _LAG)
         reader.remaining()
-        return result
+        return result, "none"
     except observer._Blocked as error:
         reason = error.args[0]
         if reason in _ISSUES:
             issue = reason
         elif reason == "subtype":
             issue = "identity"
-        elif reason == "obligations":
-            issue = "cashflow"
+        elif reason in _FLOW_ISSUES:
+            issue, detail = "cashflow", reason
     except Exception:
         # Do not return exception text or any broker or transport detail.
         pass
-    return {"issue": issue}
+    return {"issue": issue}, detail or issue
+
+
+def read_report(provider: dict, expected: str, model: dict) -> dict:
+    """A session result or a fixed, non-monetary operator diagnostic."""
+    return diagnose(provider, expected, model)[0]
 
 
 def observe(provider: dict, expected: str, model: dict) -> dict | None:

@@ -80,6 +80,8 @@ def _inputs(provider, expected, model):
 
 
 class _Reader:
+    _host = "api.alpaca.markets"
+
     def __init__(self, provider, deadline):
         self._expires = deadline
         self._stop = monotonic() + 60
@@ -114,7 +116,7 @@ class _Reader:
         # No pipelining or retry. Unexpected connection loss aborts this run.
         timeout = min(8, self.remaining())
         if self._connection is None:
-            self._connection = HTTPSConnection("api.alpaca.markets", timeout=timeout, context=self._tls)
+            self._connection = HTTPSConnection(self._host, timeout=timeout, context=self._tls)
         else:
             _require(self._connection.sock is not None, "transport")
             self._connection.sock.settimeout(timeout)
@@ -152,13 +154,16 @@ class _Reader:
                           parse_float=Decimal, parse_constant=_invalid_number)
 
 
-def _account(row, expected, report):
+def _account(row, expected, report, *, expected_id=None, prior=None):
     _required(row, "id", "account_number")
-    _require(_uuid(row["id"]) and row["account_number"] == expected, "identity")
+    _require(_uuid(row["id"]) and row["account_number"] == expected
+             and (expected_id is None or row["id"] == expected_id), "identity")
     report["identity"] = True
     # Trading API need not return IRA metadata. Keep operator evidence distinct.
     subtypes = [row[k] for k in ("account_sub_type", "account_subtype", "ira_type") if k in row]
     _require(row.get("account_type", "ira") == "ira" and subtypes in ([], ["roth"]), "subtype")
+    if prior is not None:
+        _require(row == prior, "changed")
     report["roth"] = "broker" if row.get("account_type") == "ira" and subtypes else "owner"
     _required(row, "status", "currency", "multiplier", "cash", "buying_power", "long_market_value",
               "short_market_value", "equity", *_RESTRICTIONS)
@@ -166,6 +171,8 @@ def _account(row, expected, report):
              and all(row[k] is False for k in _RESTRICTIONS) and _decimal(row["multiplier"]) == 1, "restriction")
     cash = _decimal(row["cash"])
     power = _decimal(row["buying_power"])
+    if "missing" in report:  # The 5.11 diagnostics opt in. Earlier wire contracts stay unchanged.
+        report["missing"] = sum(1 << bit for bit, name in enumerate(_OBLIGATIONS) if row.get(name) is None)
     items = [_decimal(row[k]) for k in _OBLIGATIONS if row.get(k) is not None]
     if any(items) or min(cash, power) < 0:
         report["obligations"] = "present"
@@ -177,9 +184,8 @@ def _account(row, expected, report):
 
 def _snapshot(reader, expected, report, prior=None, *, permit_inventory=False):
     row = reader.get(_ACCOUNT)
-    if prior is not None:
-        _require(row == prior[0], "changed")
-    cash, power = _account(row, expected, report)
+    previous = None if prior is None else prior[0]
+    cash, power = _account(row, expected, report, expected_id=previous and previous["id"], prior=previous)
     config = reader.get(_CONFIG)
     if prior is not None:
         _require(config == prior[1], "changed")
