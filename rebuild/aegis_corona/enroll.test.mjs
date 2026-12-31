@@ -163,13 +163,14 @@ test("simultaneous installed windows and duplicate handlers share the same attem
 test("a stale tab cannot post after another tab commits or after leaving standalone mode", async () => {
   const a = setup()
   const b = setup({}, a.storage)
-  // Simulate both processes initially missing each other's permission claim.
-  b.window.localStorage.getItem = k => k.includes(".offered.") ? null : a.storage.get(k) ?? null
   a.mount()
   b.mount()
   await turn()
   a.tap()
+  // Both taps obtain permission before either subscription resolves.
+  a.storage.delete("aegis.welcome.offered.v1")
   b.tap()
+  assert.equal(a.stats.subscribes + b.stats.subscribes, 2)
   await turn()
   assert.equal(a.writes.length + b.writes.length, 1)
   const early = setup()
