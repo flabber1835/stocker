@@ -1,0 +1,327 @@
+import assert from "node:assert/strict"
+import childProcess from "node:child_process"
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  rmdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { command, decode, encode, hash, object, transact } from "./pipe.mjs"
+import { observation } from "./service.mjs"
+import { load, nextPublication, pins, readObjects, restore, seedMarket, update, validate } from "./store.mjs"
+
+const forbidden = () => assert.fail("unexpected provider or guest request")
+const original = "2026-12-28"
+const due = "2026-12-29"
+const deadline = Date.parse(due + "T21:45:00Z")
+
+function sample() {
+  const files = new Map([["context.json", Buffer.from("market")], ["day.json", Buffer.from("native")],
+    ["observation.gz", Buffer.from([0, 255, 1, 10])]])
+  const frame = { files, result: { digest: hash(Buffer.concat([...files.values()])) } }
+  const role = ["aegis-archive.role", Buffer.from("aegis-archive/1 shared\n")]
+  const priorPin = [original + ".sha256", Buffer.from("a".repeat(64) + "\n")]
+  function generation(close, next, lineage, extra = []) {
+    const manifest = Buffer.from("synthetic manifest " + close)
+    const result = { status: "verified", close, next, lineage: lineage.repeat(64), shared_sha256: hash(manifest),
+      recovery_hold: true, trading_enabled: false, books: 63, voters: 60, target: 0.25,
+      deadline: Date.parse(next + "T21:45:00Z") }
+    return { result, files: new Map([role, priorPin, [result.shared_sha256 + ".aegis", manifest],
+      [result.shared_sha256 + ".verified.json", Buffer.from(JSON.stringify(result))], ...extra]) }
+  }
+  const first = generation(original, due, "b")
+  const pin = [due + ".sha256", Buffer.from(frame.result.digest + "\n")]
+  const second = generation(due, "2026-12-30", "c", [pin])
+  const nextFiles = new Map(files).set("day.json", Buffer.from("next native"))
+  const nextFrame = { files: nextFiles, result: { digest: hash(Buffer.concat([...nextFiles.values()])) } }
+  const third = generation("2026-12-30", "2026-12-31", "d", [pin,
+    ["2026-12-30.sha256", Buffer.from(nextFrame.result.digest + "\n")]])
+  return { first, second, third, frame, nextFrame, seed: pins(first.result) }
+}
+
+function fixture(t) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "roth-store-")))
+  const shared = join(root, "shared")
+  mkdirSync(shared)
+  t.after(() => {
+    for (const dir of [shared, root]) {
+      for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+      rmdirSync(dir)
+    }
+  })
+  const data = sample()
+  const row = seedMarket(root, data.seed, (action, selected) => {
+    assert.equal(action, "seed")
+    assert.deepEqual(selected, data.seed)
+    return data.first
+  })
+  return { ...data, row, root, shared, pending: join(root, data.seed.shared_sha256 + ".pending") }
+}
+
+test("seed verification, same-day idempotence, and detached restore require the exact result", t => {
+  const { root, shared, row, seed, first } = fixture(t)
+  const verify = (action, selected, objects) => {
+    assert.equal(action, "restore")
+    assert.deepEqual(selected, seed)
+    assert.deepEqual(objects, first.files)
+    return { result: first.result }
+  }
+  assert.deepEqual(seedMarket(root, seed, verify), row)
+  assert.deepEqual(update(root, seed, forbidden, deadline - 1, forbidden), row)
+  restore(shared, row, verify)
+  assert.throws(() => restore(shared, row, () => ({ result: { ...first.result, target: 0.5 } })))
+  assert.throws(() => load(root, { ...seed, lineage: "e".repeat(64) }))
+})
+
+test("a replay failure preserves the exact capture and retries without provider access", t => {
+  const { root, shared, seed, pending, first, second, frame, row } = fixture(t)
+  const calls = []
+  const provider = { key: "synthetic-key", secret: "synthetic-secret" }
+  function exchange(action, selected, objects, day, access) {
+    calls.push(action)
+    assert.deepEqual(selected, seed)
+    assert.deepEqual(objects, first.files)
+    if (action === "collect") {
+      assert.equal(day.size, 0)
+      assert.equal(access, provider)
+      return frame
+    }
+    assert.equal(action, "advance")
+    assert.equal(access, undefined)
+    assert.deepEqual(day, frame.files)
+    if (calls.length === 2) throw Error("replay interrupted")
+    return second
+  }
+  assert.throws(() => update(root, seed, () => provider, deadline, exchange), /replay interrupted/)
+  assert.deepEqual(load(root, seed), row)
+  assert.equal(readFileSync(pending).includes(provider.secret), false)
+  // An interrupted publication may also have left a matching date pin behind.
+  writeFileSync(join(shared, due + ".sha256"), second.files.get(due + ".sha256"))
+  const current = update(root, seed, forbidden, deadline + 5000, exchange)
+  assert.deepEqual(calls, ["collect", "advance", "advance"])
+  assert.equal(current.source, "independent")
+  assert.deepEqual(load(root, seed).result, second.result)
+  assert.deepEqual(readObjects(shared, current), second.files)
+  assert.deepEqual(readObjects(shared, row), first.files)
+  assert.equal(existsSync(pending), false)
+  assert.deepEqual(update(root, seed, forbidden, deadline + 6000, forbidden), current)
+})
+
+test("a damaged pending record cannot trigger recapture or advance", t => {
+  const { root, seed, frame, pending, row } = fixture(t)
+  const saved = encode({ ...frame.result, selected: seed, next: due }, frame.files)
+  for (const bad of [saved.subarray(0, -1), Buffer.concat([saved, Buffer.from([0])]),
+    encode({ ...frame.result, selected: { ...seed, lineage: "0".repeat(64) }, next: due }, frame.files),
+    encode({ ...frame.result, selected: seed, next: original }, frame.files)]) {
+    writeFileSync(pending, bad)
+    assert.throws(() => update(root, seed, forbidden, deadline, forbidden), /Roth qualification blocked/)
+    assert.deepEqual(readFileSync(pending), bad)
+    assert.deepEqual(load(root, seed), row)
+  }
+})
+
+test("a NAS outage across two closes retains both selections and resumes from the last restore", t => {
+  const { root, shared, seed, first, second, third, frame, nextFrame } = fixture(t)
+  const next = (repeat = false) => nextPublication(root, seed, load(root, seed), repeat)
+  const acknowledge = result => writeFileSync(join(root, "published.json"),
+    JSON.stringify({ ...pins(result), held: true, trading: false }))
+  assert.deepEqual(next(true).result, first.result)
+  acknowledge(seed)
+  for (const [prior, day, candidate] of [[first, frame, second], [second, nextFrame, third]]) {
+    update(root, seed, () => ({}), prior.result.deadline, action => action === "collect" ? day : candidate)
+    assert.deepEqual(load(root, seed).result, candidate.result)
+    assert.deepEqual(next().result, second.result)
+  }
+  const recover = expected => restore(shared, next(), (action, selected, files) => {
+    assert.equal(action, "restore")
+    assert.deepEqual(selected, pins(expected.result))
+    assert.deepEqual(files, expected.files)
+    return { result: expected.result }
+  })
+  assert.throws(() => recover(third))
+  recover(second)
+  acknowledge(second.result)
+  assert.throws(() => restore(shared, next(), () => { throw Error("interrupted") }), /interrupted/)
+  recover(third)
+  acknowledge(third.result)
+  assert.equal(next(), null)
+  assert.deepEqual(next(true).result, third.result)
+})
+
+test("orphan metadata cannot authorize a publication, missing links and unrelated receipts block it", t => {
+  const { root, seed, first, second, third, frame, nextFrame } = fixture(t)
+  const next = () => nextPublication(root, seed, load(root, seed), false)
+  const select = result => join(root, result.shared_sha256 + ".selection.json")
+  const advance = (prior, day, candidate) =>
+    update(root, seed, () => ({}), prior.result.deadline, action => action === "collect" ? day : candidate)
+  advance(first, frame, second)
+  advance(second, nextFrame, third)
+  const receipt = join(root, "published.json")
+  const current = join(root, "current.json")
+  const mark = result => writeFileSync(receipt, JSON.stringify({ ...pins(result), held: true, trading: false }))
+  mark(seed)
+  writeFileSync(current, readFileSync(select(first.result)))
+  assert.equal(next(), null)
+  writeFileSync(current, readFileSync(select(third.result)))
+  mark({ ...second.result, lineage: "9".repeat(64) })
+  assert.throws(next)
+  mark(seed)
+  const path = select(second.result)
+  const body = readFileSync(path)
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(body), previous: null }))
+  assert.throws(next)
+  writeFileSync(path, body)
+  unlinkSync(path)
+  assert.throws(next, /ENOENT/)
+})
+
+test("neither altered history nor a mismatched capture can replace the prior generation", t => {
+  const { root, seed, frame, row, second } = fixture(t)
+  const changed = name => ({ result: second.result, files: new Map(second.files).set(name, Buffer.from("changed")) })
+  for (const bad of [changed(original + ".sha256"), changed(due + ".sha256"),
+    { ...second, result: { ...second.result, close: original } }]) {
+    assert.throws(() => update(root, seed, () => ({}), deadline, action => action === "collect" ? frame : bad))
+    assert.deepEqual(load(root, seed), row)
+  }
+})
+
+test("a missing, altered or multiply linked archive object blocks recovery and acquisition", t => {
+  const { root, shared, row, seed } = fixture(t)
+  const path = join(shared, seed.shared_sha256 + ".aegis")
+  const data = readFileSync(path)
+  const blocked = () => {
+    assert.throws(() => restore(shared, row, forbidden), /Roth qualification blocked|ENOENT/)
+    assert.throws(() => update(root, seed, forbidden, deadline, forbidden), /Roth qualification blocked|ENOENT/)
+  }
+  writeFileSync(path, Buffer.alloc(data.length))
+  blocked()
+  unlinkSync(path)
+  blocked()
+  writeFileSync(path, data)
+  linkSync(path, join(root, "duplicate"))
+  blocked()
+})
+
+test("metadata seal binds otherwise plausible timing and exposure changes", t => {
+  const { root, row, seed } = fixture(t)
+  for (const change of [{ target: 0.5 }, { deadline: deadline + 1000 }]) {
+    const altered = { ...row, result: { ...row.result, ...change } }
+    validate(altered, seed)
+    writeFileSync(join(root, "current.json"), JSON.stringify(altered))
+    assert.throws(() => load(root, seed))
+  }
+  writeFileSync(join(root, "current.json"), JSON.stringify(row))
+  writeFileSync(join(root, seed.shared_sha256 + ".seal"), "0".repeat(64))
+  assert.throws(() => load(root, seed))
+})
+
+test("receipt shape, hold, calendar, object identity and source remain mandatory", t => {
+  const { row, seed } = fixture(t)
+  for (const field of [{ recovery_hold: false }, { trading_enabled: true }, { voters: 59 }, { target: 1.1 },
+    { books: 100 }, { close: "2026-02-30" }, { next: original }, { deadline: deadline + 86400000 },
+    { account: "unexpected" }]) {
+    assert.throws(() => validate({ ...row, result: { ...row.result, ...field } }, seed))
+  }
+  assert.throws(() => validate({ ...row, source: "independent" }, seed))
+  for (const objects of [row.objects.slice(1), [...row.objects, row.objects[0]],
+    row.objects.map(x => x.name.endsWith(".aegis") ? { ...x, sha: "3".repeat(64) } : x)]) {
+    assert.throws(() => validate({ ...row, objects }, seed))
+  }
+})
+
+test("the exact deadline marks a held observation overdue independent of boot time", () => {
+  const { first } = sample()
+  const row = { result: first.result, source: "seed" }
+  const current = observation(row, deadline - 1000, deadline - 1)
+  const overdue = observation(row, deadline, deadline)
+  assert.equal(current.due, original)
+  assert.equal(overdue.close, original)
+  assert.equal(overdue.due, due)
+  assert.notEqual(overdue.nonce, current.nonce)
+  assert.deepEqual([overdue.held, overdue.bound, overdue.trading], [true, false, false])
+  for (const boot of [0, NaN, deadline + 1]) assert.throws(() => observation(row, boot, deadline))
+})
+
+// Independent encoder of the guest reply, which uses four bytes for the JSON length.
+function reply(result, entries) {
+  const length = n => {
+    const bytes = Buffer.alloc(4)
+    bytes.writeUInt32BE(n)
+    return bytes
+  }
+  const text = Buffer.from(JSON.stringify(result))
+  const pieces = [length(text.length), text, length(entries.length)]
+  for (const [name, bytes] of entries) pieces.push(Buffer.from([name.length]), Buffer.from(name), length(bytes.length), bytes)
+  return Buffer.concat(pieces)
+}
+
+test("the pipe enforces request and reply boundaries, unique filenames and separate file roles", () => {
+  const { seed, frame, first } = sample()
+  const encoded = encode({ pins: seed }, new Map(), first.files, new Map())
+  assert.equal(encoded.readUInt16BE(), Buffer.byteLength(JSON.stringify({ pins: seed })))
+  const good = reply(frame.result, [...frame.files])
+  assert.deepEqual(decode(good, "collect"), frame)
+  assert.deepEqual(decode(reply(first.result, [...first.files]), "seed"), first)
+  assert.throws(() => decode(reply(first.result, [...first.files]), "restore"))
+  assert.throws(() => decode(good.subarray(0, -1), "collect"))
+  assert.throws(() => decode(Buffer.concat([good, Buffer.from([1])]), "collect"))
+  assert.throws(() => decode(reply(frame.result, [...frame.files, ...frame.files]), "collect"))
+  assert.throws(() => decode(reply(frame.result, [...frame.files].slice(1)), "collect"))
+  for (const name of ["../day.json", "..\\day.json", "/day.json", "C:day.json", "a\0b"]) {
+    assert.equal(object(name), false)
+    assert.throws(() => encode({}, new Map([[name, Buffer.from("x")]])))
+    assert.throws(() => decode(reply({}, [[name, Buffer.from("x")]]), "advance"))
+  }
+})
+
+test("only collection accepts private input, and the command keeps it out of arguments and environment", () => {
+  const { seed, frame } = sample()
+  const secret = "synthetic-credential"
+  const access = { key: "synthetic-id", secret }
+  const originalSpawn = childProcess.spawnSync
+  const buffers = []
+  try {
+    childProcess.spawnSync = (program, args, options) => {
+      assert.equal(program, "C:\\Windows\\System32\\wsl.exe")
+      assert.deepEqual(args, command("collect"))
+      assert.equal(JSON.stringify([args, options.env]).includes(secret), false)
+      assert.equal(options.input.includes(secret), true)
+      buffers.push(options.input)
+      return { status: buffers.length === 1 ? 0 : 1, stdout: reply(frame.result, [...frame.files]) }
+    }
+    syncBuiltinESMExports()
+    const collect = () => transact("collect", seed, new Map(), new Map(), access)
+    assert.deepEqual(collect(), frame)
+    assert.throws(collect)
+    assert.throws(() => transact("collect", seed))
+    assert.throws(() => transact("restore", seed, new Map(), new Map(), access))
+    assert.equal(buffers.length, 2)
+    for (const input of buffers) assert.equal(input.every(x => x === 0), true)
+  } finally {
+    childProcess.spawnSync = originalSpawn
+    syncBuiltinESMExports()
+  }
+})
+
+test("guest selection is explicit and only the capture transaction has a network", () => {
+  for (const action of ["seed", "restore", "advance", "collect"]) {
+    const args = command(action)
+    assert.deepEqual(args.slice(0, 4), ["-d", "AegisRoth54", "--cd", "/"])
+    assert.equal(args.at(-1), action)
+    assert.equal(args.includes("--net"), action !== "collect")
+    for (const arg of ["--reuid=1002", "--regid=1003", "--no-new-privs", "--bounding-set=-all", "-IB"])
+      assert.ok(args.includes(arg))
+  }
+  assert.throws(() => command("shell"))
+})
+
+test("an invalid service invocation exits quietly before any installed operation", () => {
+  const service = fileURLToPath(new URL("./service.mjs", import.meta.url))
+  const result = childProcess.spawnSync(process.execPath, [service, "Invalid", "--bad", "--extra"], {
+    windowsHide: true, timeout: 5000, input: "synthetic-private-input"
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout.length + result.stderr.length, 0)
+})
