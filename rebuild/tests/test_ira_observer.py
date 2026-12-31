@@ -214,7 +214,8 @@ def test_missing_critical_evidence(wire, index, key):
     (4, dict(fractionable=False), "asset"), (4, dict(tradable="true"), "asset"),
     (4, dict(status="inactive"), "asset"), (4, {"class": "crypto"}, "asset"),
     (5, dict(id=EQUITY), "asset"), (5, dict(fractionable=1), "asset"),
-    (6, dict(id=BILL), "changed"), (6, dict(buying_power="753.19"), "changed"),
+    (6, dict(id=BILL), "identity"), (6, dict(buying_power="753.19"), "changed"),
+    (6, dict(ira_type="traditional"), "subtype"), (6, dict(account_number="OTHER"), "identity"),
     (7, dict(suspend_trade=True), "changed"),
 ])
 def test_checks_on_both_sides_of_asset_reads(wire, index, fields, reason):

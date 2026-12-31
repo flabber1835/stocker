@@ -120,7 +120,7 @@ def run(selection, *, report=None):
                 command = [sys.executable, "-B"]
                 if report is None:
                     command.extend(["-m", "coverage", "run", "--branch",
-                                    "--source=stocker_batch,deploy,aegis_backup,aegis_ira,aegis_roth,aegis_corona,tools.aegis_preserve_epoch"])
+                                    "--source=stocker_batch,deploy,aegis_backup,aegis_ira,aegis_roth,aegis_corona,aegis_ops,tools.aegis_preserve_epoch"])
                 command.extend(["-m", "tools.offline_coverage", "--worker" if report is None else "--plain",
                                 str(folder), str(index), *selection])
                 children.append(stack.enter_context(subprocess.Popen(command, env=env)))

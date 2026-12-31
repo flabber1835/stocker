@@ -6,6 +6,7 @@ import json
 import socket
 import ssl
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pytest
 
@@ -158,12 +159,56 @@ def test_dividend_and_fees_remain_in_return(wire):
 @pytest.mark.parametrize("side", ["initial", "final"])
 @pytest.mark.parametrize("field", ["pending_transfer_in", "pending_transfer_out"])
 @pytest.mark.parametrize("value", [None, "missing"])
-def test_ledger_does_not_prove_missing_pending_transfers(wire, side, field, value):
+def test_ledger_does_not_prove_inconsistent_transfer_visibility(wire, side, field, value):
     if value is None:
         getattr(wire, side)[field] = None
     else:
         del getattr(wire, side)[field]
     assert wire.report() == {"issue": "cashflow"}
+
+
+@pytest.mark.parametrize("missing", [True, False])
+@pytest.mark.parametrize("after_hours", [True, False])
+def test_consistently_optional_transfer_fields_allow_only_corroborated_return(wire, missing, after_hours):
+    if after_hours:
+        daily_pair(wire)
+    for row in (wire.initial, wire.final):
+        for field in ("pending_transfer_in", "pending_transfer_out"):
+            if missing:
+                del row[field]
+            else:
+                row[field] = None
+    del wire.history["cashflow"]
+    expected = observed(CLOSE, 100, "close") if after_hours else observed("2026-12-31T14:42:00Z")
+    assert wire.report() == expected
+    assert any("/account/activities?" in path for _, path, _ in wire.calls)
+
+
+@pytest.mark.parametrize("detail", ["activity_page", "unexplained_activity", "ambiguous_activity",
+                                     "history_flow", "transfer_visibility", "pending_amount"])
+def test_detailed_flow_failure_stays_private_and_never_restores_missing_funds(wire, detail):
+    for row in (wire.initial, wire.final):
+        del row["pending_transfer_in"]
+    if detail == "activity_page":
+        wire.activities = [{}] * 100
+    elif detail == "unexplained_activity":
+        wire.activities = [dict(id="10::1", activity_type="CSD", net_amount="1")]
+    elif detail == "ambiguous_activity":
+        wire.activities = [dict(id="10::1", activity_type="DIV", net_amount="1")] * 2
+    elif detail == "history_flow":
+        wire.history["cashflow"]["CSD"] = [1, -1] + [0] * 11
+    elif detail == "transfer_visibility":
+        wire.final["pending_transfer_in"] = "0"
+    elif detail == "pending_amount":
+        wire.final["pending_transfer_in"] = "0.01"
+    assert session.diagnose(PROVIDER, NUMBER, {"deadline": wire.now + 90_000}) == ({"issue": "cashflow"}, detail)
+
+
+def test_missing_pending_fields_never_relax_the_history_checks(wire):
+    for row in (wire.initial, wire.final):
+        row["pending_transfer_out"] = None
+    wire.history["profit_loss"][-1] = 0
+    assert wire.report() == {"issue": "history"}
 
 
 @pytest.mark.parametrize("field", ["accrued_fees", "pending_reg_taf_fees", "intraday_adjustments"])
@@ -196,6 +241,19 @@ def test_identity_and_transfer_guards_on_both_reads(wire, field, value, side):
 def test_valid_but_different_uuid_cannot_finish_the_read(wire):
     wire.final["id"] = "22222222-2323-4567-8888-999999999999"
     assert wire.run() is None
+
+
+@pytest.mark.parametrize("case", ["matched", "other", "changed"])
+def test_paired_account_uuid_pin_supersedes_balance_and_history_evidence(wire, case):
+    pin = UUID(int=98) if case == "other" else UUID(ACCOUNT["id"])
+    if case == "changed":
+        wire.final.update(id=str(UUID(int=98)), pending_transfer_out="10")
+    report, detail = session.diagnose(PROVIDER, NUMBER, {"deadline": wire.now + 90_000}, account=pin)
+    if case == "matched":
+        assert report == observed("2026-12-31T14:42:00Z") and detail == "none"
+    else:
+        assert report == {"issue": "identity"} and detail == "identity"
+        assert len(wire.calls) == (1 if case == "other" else 4)
 
 
 @pytest.mark.parametrize("kind", ["CSD", "CSW", "ACATC", "ACATS", "JNLC", "JNLS", "UNKNOWN"])
