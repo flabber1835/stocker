@@ -48,8 +48,8 @@ function same(a, b) {
 }
 
 export function validate(row, seed) {
-  const { result, objects, source } = row
-  check(keys(row, "objects result source") && keys(result,
+  const { result, objects, source, previous } = row
+  check(keys(row, "objects previous result source") && keys(result,
     "books close deadline lineage next recovery_hold shared_sha256 status target trading_enabled voters"))
   pins(seed)
   pins(result)
@@ -58,8 +58,9 @@ export function validate(row, seed) {
     Number.isSafeInteger(result.books) && result.books >= 60 && result.books <= 1000 &&
     Number.isFinite(result.target) && result.target >= 0 && result.target <= 1 &&
     Number.isSafeInteger(result.deadline) && new Date(result.deadline).toISOString().slice(0, 10) === result.next &&
-    (source === "seed" ? same(result, seed) && result.books === 63 :
-      source === "independent" && result.close > seed.close))
+    (source === "seed" ? previous === null && same(result, seed) && result.books === 63 :
+      source === "independent" && previous && keys(previous, "close lineage shared_sha256") &&
+      pins(previous).close < result.close && (previous.close > seed.close || same(previous, seed))))
   const receipt = result.shared_sha256 + ".verified.json"
   const files = new Set()
   let total = 0
@@ -77,10 +78,38 @@ export function validate(row, seed) {
   return row
 }
 
+function selection(root, seed, key) {
+  check(digest(key))
+  const row = validate(json(join(root, key + ".selection.json"), 1 << 20), seed)
+  check(row.result.shared_sha256 === key &&
+    bytes(join(root, key + ".seal"), 64).toString("utf8") === hash(Buffer.from(JSON.stringify(row))))
+  return row
+}
+
 export function load(root, seed) {
-  const row = validate(json(join(root, "current.json"), 1 << 20), seed)
-  const digest = hash(Buffer.from(JSON.stringify(row)))
-  check(bytes(join(root, row.result.shared_sha256 + ".seal"), 64).toString("utf8") === digest)
+  const current = json(join(root, "current.json"), 1 << 20)
+  const row = selection(root, seed, current.result.shared_sha256)
+  check(JSON.stringify(row) === JSON.stringify(current))
+  return row
+}
+
+// Follow only committed links. A crash can leave unselected metadata beside the live chain.
+export function nextPublication(root, seed, current, repeat) {
+  const path = join(root, "published.json")
+  let receipt
+  if (existsSync(path)) {
+    receipt = json(path)
+    check(receipt?.held === true && receipt.trading === false)
+    if (same(receipt, current.result)) return repeat ? current : null
+  }
+  let row = current
+  while (row.previous) {
+    const prior = selection(root, seed, row.previous.shared_sha256)
+    check(same(prior.result, row.previous) && prior.result.next === row.result.close)
+    if (receipt && same(receipt, prior.result)) return row
+    row = prior
+  }
+  check(!receipt)
   return row
 }
 
@@ -96,7 +125,8 @@ export function readObjects(folder, row) {
 
 function publish(root, seed, { result, files }, previous) {
   const objects = Array.from(files, ([name, data]) => ({ name, size: data.length, sha: hash(data) }))
-  const row = validate({ result, objects, source: previous ? "independent" : "seed" }, seed)
+  const row = validate({ result, objects, source: previous ? "independent" : "seed",
+    previous: previous ? pins(previous.result) : null }, seed)
   if (previous) {
     check(previous.result.next === result.close && same(previous.result, load(root, seed).result))
     for (const item of previous.objects) {
@@ -109,10 +139,12 @@ function publish(root, seed, { result, files }, previous) {
     check(hash(bytes(path, size)) === sha)
   }
   const body = JSON.stringify(row)
+  const path = join(root, result.shared_sha256 + ".selection.json")
+  if (!existsSync(path)) write(path, body)
   const seal = join(root, result.shared_sha256 + ".seal")
   const checksum = hash(Buffer.from(body))
   if (!existsSync(seal)) write(seal, checksum)
-  check(bytes(seal, 64).toString("utf8") === checksum)
+  check(JSON.stringify(selection(root, seed, result.shared_sha256)) === body)
   write(join(root, "current.json"), body)
   return row
 }

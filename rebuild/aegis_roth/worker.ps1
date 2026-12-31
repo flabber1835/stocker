@@ -127,6 +127,39 @@ function Copy-RothGeneration($Config,$Row,$Id) {
     [IO.Directory]::Delete($returnDir,$false)
 }
 
+function Publish-RothGenerations($Config,$Engine,$Slot,[datetime]$Start,[bool]$Probed) {
+    $raw=[IO.File]::ReadAllText("$storage\current.json")
+    $current=$raw | ConvertFrom-Json
+    $previous=''
+    do {
+        $next=@(Invoke-RothSupportNode Inspect $Slot)
+        if (!$next.Count) { Assert-AegisTransport ($Slot -ceq 'close' -and !$previous); return }
+        Assert-AegisTransport ($next.Count -eq 1 -and $next[0] -cmatch '\A[a-f0-9]{64}\z')
+        $row=[IO.File]::ReadAllText("$storage\$($next[0]).selection.json") | ConvertFrom-Json
+        Assert-AegisTransport ($row.result.shared_sha256 -ceq $next[0] -and
+            (!$previous -or $row.previous.shared_sha256 -ceq $previous))
+        $final=$next[0] -ceq $current.result.shared_sha256
+        $kind=if ($final) { $Slot } else { 'close' }
+        $id=[guid]::NewGuid().ToString('N')
+        Copy-RothGeneration $Config $row $id
+        $end=Test-RothSupportEngine $Config
+        Assert-AegisTransport ($end.run -ceq $Engine.run -and
+            [IO.File]::ReadAllText("$storage\current.json") -ceq $raw)
+        if ($kind -in 'morning','evening') {
+            $elapsed=([datetime]::Now-$Start).TotalMinutes
+            Assert-AegisTransport ($elapsed -ge 0 -and $elapsed -lt 25 -and
+                [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds() -lt $row.result.deadline)
+        }
+        $receipt=[ordered]@{slot=$kind;started=$Start.ToUniversalTime().ToString('o');run=$Engine.run
+            verified=[datetime]::UtcNow.ToString('o');close=$row.result.close;source=$row.source;probe=($final -and $Probed)
+            shared_sha256=$row.result.shared_sha256;lineage=$row.result.lineage;held=$true;trading=$false}
+        Write-AegisLocal "$storage\$kind-$id.json" $receipt
+        Write-AegisLocal "$storage\published.json" $receipt $true
+        $previous=$next[0]
+    } until ($final)
+    if ($Slot -in 'morning','evening') { Invoke-RothSupportNode Backup $Slot }
+}
+
 function Invoke-RothSupport($Task) {
     $start=[datetime]::Now
     $identity=Get-AegisProbeIdentity
@@ -164,32 +197,7 @@ function Invoke-RothSupport($Task) {
         }
         elseif ($Task -ceq 'Backup') { $slot=Get-RothSupportSlot $start }
         else { throw 'Unknown worker' }
-        Invoke-RothSupportNode Inspect
-        $raw=[IO.File]::ReadAllText("$storage\current.json")
-        $row=$raw | ConvertFrom-Json
-        if ($slot -ceq 'close' -and [IO.File]::Exists("$storage\published.json")) {
-            $prior=[IO.File]::ReadAllText("$storage\published.json") | ConvertFrom-Json
-            if ($prior.shared_sha256 -ceq $row.result.shared_sha256 -and $prior.lineage -ceq $row.result.lineage -and
-                $prior.close -ceq $row.result.close -and $prior.held -eq $true -and $prior.trading -eq $false) { return }
-        }
-        $id=[guid]::NewGuid().ToString('N')
-        Copy-RothGeneration $config $row $id
-        $end=Test-RothSupportEngine $config
-        Assert-AegisTransport ($end.run -ceq $engine.run -and
-            [IO.File]::ReadAllText("$storage\current.json") -ceq $raw)
-        if ($slot -in 'morning','evening') {
-            $elapsed=([datetime]::Now-$start).TotalMinutes
-            Assert-AegisTransport ($elapsed -ge 0 -and $elapsed -lt 25 -and
-                [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds() -lt $row.result.deadline)
-        }
-        $receipt=[ordered]@{slot=$slot;started=$start.ToUniversalTime().ToString('o');run=$engine.run
-            verified=[datetime]::UtcNow.ToString('o');close=$row.result.close;source=$row.source;probe=$observed
-            shared_sha256=$row.result.shared_sha256;lineage=$row.result.lineage;held=$true;trading=$false}
-        Write-AegisLocal "$storage\$slot-$id.json" $receipt
-        Write-AegisLocal "$storage\published.json" $receipt $true
-        if ($slot -in 'morning','evening') {
-            Invoke-RothSupportNode Backup $slot
-        }
+        Publish-RothGenerations $config $engine $slot $start $observed
     } finally { $lock.Dispose() }
 }
 
@@ -206,5 +214,9 @@ if ($MyInvocation.InvocationName -ne '.') {
             . "$base54\$leaf"
         }
         Invoke-RothSupport $Role
-    } catch { exit 55 }
+    } catch {
+        $failed=[regex]::Match([string]$_.ScriptStackTrace,'(?im)\\worker\.ps1: line ([0-9]{1,4})\b')
+        if ($failed.Success) { exit (55000+[int]$failed.Groups[1].Value) }
+        exit 55
+    }
 }

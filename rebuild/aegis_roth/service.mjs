@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { check, transact } from "./pipe.mjs"
-import { json, load, pins, readObjects, restore, seedMarket, update, write } from "./store.mjs"
+import { json, load, nextPublication, pins, readObjects, restore, seedMarket, update, write } from "./store.mjs"
 import { createDisplay, probe } from "./display.mjs"
 
 const folder = dirname(fileURLToPath(import.meta.url))
@@ -52,12 +52,15 @@ async function run([action, option, ...extra]) {
     return
   }
   if (action === "Inspect") {
-    readObjects(join(root, "shared"), row)
+    check(["manual", "close", "morning", "evening"].includes(option))
+    const selected = nextPublication(root, seed, row, option !== "close")
+    readObjects(join(root, "shared"), selected ?? row)
+    if (selected) console.log(selected.result.shared_sha256)
     return
   }
   if (action === "Restore") {
     check(/^[a-f0-9]{32}$/.test(option))
-    restore(join(root, option), row)
+    restore(join(root, option), nextPublication(root, seed, row, true))
     return
   }
   if (action === "Observe") {

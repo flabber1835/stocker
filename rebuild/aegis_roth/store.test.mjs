@@ -9,7 +9,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { command, decode, encode, hash, object, transact } from "./pipe.mjs"
 import { observation } from "./service.mjs"
-import { load, pins, readObjects, restore, seedMarket, update, validate } from "./store.mjs"
+import { load, nextPublication, pins, readObjects, restore, seedMarket, update, validate } from "./store.mjs"
 
 const forbidden = () => assert.fail("unexpected provider or guest request")
 const original = "2026-12-28"
@@ -31,8 +31,13 @@ function sample() {
       [result.shared_sha256 + ".verified.json", Buffer.from(JSON.stringify(result))], ...extra]) }
   }
   const first = generation(original, due, "b")
-  const second = generation(due, "2026-12-30", "c", [[due + ".sha256", Buffer.from(frame.result.digest + "\n")]])
-  return { first, second, frame, seed: pins(first.result) }
+  const pin = [due + ".sha256", Buffer.from(frame.result.digest + "\n")]
+  const second = generation(due, "2026-12-30", "c", [pin])
+  const nextFiles = new Map(files).set("day.json", Buffer.from("next native"))
+  const nextFrame = { files: nextFiles, result: { digest: hash(Buffer.concat([...nextFiles.values()])) } }
+  const third = generation("2026-12-30", "2026-12-31", "d", [pin,
+    ["2026-12-30.sha256", Buffer.from(nextFrame.result.digest + "\n")]])
+  return { first, second, third, frame, nextFrame, seed: pins(first.result) }
 }
 
 function fixture(t) {
@@ -114,6 +119,61 @@ test("a damaged pending record cannot trigger recapture or advance", t => {
     assert.deepEqual(readFileSync(pending), bad)
     assert.deepEqual(load(root, seed), row)
   }
+})
+
+test("a NAS outage across two closes retains both selections and resumes from the last restore", t => {
+  const { root, shared, seed, first, second, third, frame, nextFrame } = fixture(t)
+  const next = (repeat = false) => nextPublication(root, seed, load(root, seed), repeat)
+  const acknowledge = result => writeFileSync(join(root, "published.json"),
+    JSON.stringify({ ...pins(result), held: true, trading: false }))
+  assert.deepEqual(next(true).result, first.result)
+  acknowledge(seed)
+  for (const [prior, day, candidate] of [[first, frame, second], [second, nextFrame, third]]) {
+    update(root, seed, () => ({}), prior.result.deadline, action => action === "collect" ? day : candidate)
+    assert.deepEqual(load(root, seed).result, candidate.result)
+    assert.deepEqual(next().result, second.result)
+  }
+  const recover = expected => restore(shared, next(), (action, selected, files) => {
+    assert.equal(action, "restore")
+    assert.deepEqual(selected, pins(expected.result))
+    assert.deepEqual(files, expected.files)
+    return { result: expected.result }
+  })
+  assert.throws(() => recover(third))
+  recover(second)
+  acknowledge(second.result)
+  assert.throws(() => restore(shared, next(), () => { throw Error("interrupted") }), /interrupted/)
+  recover(third)
+  acknowledge(third.result)
+  assert.equal(next(), null)
+  assert.deepEqual(next(true).result, third.result)
+})
+
+test("orphan metadata cannot authorize a publication, missing links and unrelated receipts block it", t => {
+  const { root, seed, first, second, third, frame, nextFrame } = fixture(t)
+  const next = () => nextPublication(root, seed, load(root, seed), false)
+  const select = result => join(root, result.shared_sha256 + ".selection.json")
+  const advance = (prior, day, candidate) =>
+    update(root, seed, () => ({}), prior.result.deadline, action => action === "collect" ? day : candidate)
+  advance(first, frame, second)
+  advance(second, nextFrame, third)
+  const receipt = join(root, "published.json")
+  const current = join(root, "current.json")
+  const mark = result => writeFileSync(receipt, JSON.stringify({ ...pins(result), held: true, trading: false }))
+  mark(seed)
+  writeFileSync(current, readFileSync(select(first.result)))
+  assert.equal(next(), null)
+  writeFileSync(current, readFileSync(select(third.result)))
+  mark({ ...second.result, lineage: "9".repeat(64) })
+  assert.throws(next)
+  mark(seed)
+  const path = select(second.result)
+  const body = readFileSync(path)
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(body), previous: null }))
+  assert.throws(next)
+  writeFileSync(path, body)
+  unlinkSync(path)
+  assert.throws(next, /ENOENT/)
 })
 
 test("neither altered history nor a mismatched capture can replace the prior generation", t => {

@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import gzip
 import json
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 from uuid import UUID
 
@@ -24,6 +25,10 @@ START = datetime(2026, 12, 29, 21, 45, tzinfo=timezone.utc)
 
 def _asset(n, ticker):
     return {"id": str(UUID(int=n)), "symbol": ticker, "exchange": "NASDAQ", "class": "us_equity", "status": "active"}
+
+
+def _unheld(*args):
+    pytest.fail("Unexpected historical ownership lookup")
 
 
 class Feed:
@@ -97,7 +102,7 @@ def setup(tmp_path, monkeypatch):
 def test_next_native_session_and_supplement_round_trip(setup):
     previous, state, stage, feed = setup
     feed.assets.append(_asset(2, "NEW"))
-    digest = job.collect(previous, state, DAY, stage, provider=feed)
+    digest = job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
     assert digest == envelope.frame_digest(stage) and feed.mapped == ["NEW"]
     (session, pin, identity, packed), payload = archive_days._read(stage, DAY)
     obs = evidence._decode(session, pin, identity, gzip.decompress(packed))
@@ -108,8 +113,37 @@ def test_next_native_session_and_supplement_round_trip(setup):
     assert json.loads(payload)["schema"] == "aegis-context/5"
     assert len(context.decode(payload, DAY, obs)) == 3
     with pytest.raises(ValueError):
-        job.collect(previous, state, DAY, stage, provider=feed)
+        job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
     assert feed.mapped == ["NEW"] and digest == envelope.frame_digest(stage)
+
+
+@pytest.mark.parametrize("fault", ["missing_mark", "changed_action"])
+def test_incomplete_equity_evidence_can_retry_before_pending(setup, monkeypatch, fault):
+    previous, state, stage, feed = setup
+    asset_id, = previous.eligible
+    sid = str(asset_id)
+    state["assets"][sid] = job.log.aegis_panel._new(sid, previous.eligible[asset_id])
+    book = SimpleNamespace(holdings=(SimpleNamespace(security_id=sid),), entries=(), claims=())
+    state["books"]["main"] = SimpleNamespace(book=book)
+    market = feed.market
+
+    def incomplete(path):
+        data = json.loads(market(path))
+        if fault == "missing_mark" and "bars" in data:
+            # The batch still has BIL and the raw and split responses agree on the omission.
+            data["bars"].pop("ABC", None)
+        if fault == "changed_action" and "corporate_actions" in data:
+            for row in data["corporate_actions"]["cash_dividends"]:
+                row["symbol"] = "ABC"
+        return canonical_json(data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(feed, "market", incomplete)
+        with pytest.raises(ValueError):
+            job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
+    assert not list(stage.iterdir())
+    digest = job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
+    assert digest == envelope.frame_digest(stage)
 
 
 def test_rename_and_unresolved_identity_have_distinct_continuity(setup):
@@ -160,7 +194,7 @@ def test_invalid_input_cannot_publish_a_frame(setup, monkeypatch, fault):
         ticks = iter([START, START + timedelta(days=1)])
         monkeypatch.setattr(context, "_clock", lambda: next(ticks))
     with pytest.raises(ValueError):
-        job.collect(previous, state, DAY, stage, provider=feed)
+        job.collect(previous, state, DAY, stage, provider=feed, unheld=_unheld)
     assert not list(stage.iterdir())
 
 

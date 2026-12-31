@@ -1,6 +1,7 @@
 """Build a single native market frame for separate, offline Roth replay."""
 
 from base64 import b64encode
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -125,15 +126,13 @@ def _supplement(folder, state, record, provider):
     ids.update(state["prices"])
     tracked = {x["ticker"]: x.get("cusip") for x in state["assets"].values() if x["sid"] in ids}
     equity = extra.acquire(folder, record, scope[0], scope[2], context._clock(), fetch, tracked)
-    payload = canonical_json(dict(schema="aegis-context/5", session=str(day), captured_at=context._clock().isoformat(),
-                                  observation=record.digest, receipt=record.receipt_sha256,
-                                  sources=bodies, equity=equity))
-    market, yields, _ = context.decode(payload, day, record)
-    log.market_context(state, day, market, yields)
-    return payload
+    return canonical_json(dict(schema="aegis-context/5", session=str(day), captured_at=context._clock().isoformat(),
+                               observation=record.digest, receipt=record.receipt_sha256,
+                               sources=bodies, equity=equity))
 
 
-def collect(previous: evidence.Record, state: dict, day: date, destination: Path, *, provider: Provider) -> str:
+def collect(previous: evidence.Record, state: dict, day: date, destination: Path, *,
+            provider: Provider, unheld: Callable[[date, str, str], bool]) -> str:
     """Caller supplies the verified tip and exclusively owns an empty, private scratch destination."""
     envelope._private(destination)
     require(not any(destination.iterdir()) and type(day) is date and day > archive_days.daily.FIRST)
@@ -153,6 +152,10 @@ def collect(previous: evidence.Record, state: dict, day: date, destination: Path
     with TemporaryDirectory(dir=destination) as work:
         record, packed = _native(Path(work), catalog, provider, start)
         payload = _supplement(Path(work), state, record, provider)
+    # A pending frame is replayed verbatim. Reject missing equity evidence while we can still retry.
+    market, yields, terms = context.decode(payload, day, record)
+    log.market_context(state, day, market, yields)
+    log.aegis_amendments.screen(state, record, previous.actions, terms, unheld=unheld)
     row = dict(session=str(day), receipt_sha256=record.receipt_sha256, digest=record.digest)
     log.write(destination / "observation.gz", packed)
     log.write(destination / "context.json", payload)

@@ -5,6 +5,7 @@ param([ValidateSet('Stage','Drill','Enroll','Start','Verify')][string]$SupportSt
       [string]$SupportRevision,[string]$EngineProofHash)
 . "$PSScriptRoot\..\aegis_backup\roth_install.ps1"
 . "$PSScriptRoot\jobs.ps1"
+. "$PSScriptRoot\handoff.ps1"
 
 function Get-RothSupportSettings($Proof,$Registration,$Build,$Destination,$View) {
     Assert-AegisTransport ($Build -cmatch '\A[a-f0-9]{40}\z' -and $Destination.share -ieq '\\kingdom\home\AegisMaxBackup' -and
@@ -148,7 +149,10 @@ function Invoke-RothSetup($StepName,$Build,$Expected) {
     }
     $drill=Get-RothSupportJob $folder Drill $sid $Build $false
     if ($StepName -ceq 'Drill') { Invoke-RothSupportDrill $folder $sid $Build; return }
-    Assert-AegisTransport ($drill.LastTaskResult -eq 0 -and $drill.LastRunTime -gt [datetime]::Now.AddDays(-1))
+    if ($StepName -in 'Enroll','Start') {
+        Assert-AegisTransport ($drill.LastTaskResult -eq 0 -and $drill.LastRunTime -gt [datetime]::Now.AddDays(-1) -and
+            $drill.LastRunTime -le [datetime]::Now)
+    }
     if ($StepName -ceq 'Enroll') { Add-RothInputs $qualificationRoot; return }
     foreach ($name in 'market.bin','checks.bin') {
         Assert-AegisRegular "$qualificationRoot\$name" $false
@@ -162,6 +166,10 @@ function Invoke-RothSetup($StepName,$Build,$Expected) {
             $qualified.probe -is [bool] -and $qualified.probe -and $qualified.held -and !$qualified.trading -and
             [datetimeoffset]::Parse($qualified.verified).UtcDateTime -ge $drill.LastRunTime.ToUniversalTime().AddSeconds(-3))
         Assert-PreviousSupportStopped $folder
+        $receipt=Confirm-RothHandoff $engine $qualified
+        Assert-PreviousSupportStopped $folder
+        $checked=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
+        Assert-AegisTransport ($checked -ge $receipt.checked -and $checked-$receipt.checked -lt 30000)
         foreach ($job in $jobs) { Assert-AegisTransport ($job.GetInstances(0).Count -eq 0) }
         try {
             foreach ($job in $jobs) { $job.Enabled=$true }
@@ -169,8 +177,14 @@ function Invoke-RothSetup($StepName,$Build,$Expected) {
             foreach ($job in $jobs) { $job.Enabled=$false }
             throw
         }
-        return
+        return $receipt
     }
+    $sample=Read-RothRetirementRecord 'C:\Users\AegisSvc\AppData\Local\AegisMaxRoth55\status.json'
+    $now=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
+    $boot=[datetimeoffset]::new([datetime]::new([long]$engine.boot,[DateTimeKind]::Utc)).ToUnixTimeMilliseconds()
+    Assert-AegisTransport ($sample.boot -eq $boot -and $sample.observed -le $now -and
+        $sample.observed -gt ($now-150000) -and $sample.held -and !$sample.trading -and !$sample.bound -and
+        $sample.close -ceq $sample.due -and $sample.close -cge $engine.close)
     Assert-AegisTransport ($jobs[0].State -eq 4 -and $jobs[0].GetInstances(0).Count -eq 1 -and
         $jobs[1].LastTaskResult -eq 0 -and $jobs[1].LastRunTime -gt [datetime]::Now.AddSeconds(-150))
 }

@@ -50,6 +50,9 @@ interactive input. Run only `C:\ProgramData\AegisMaxRoth55\worker.ps1`
 with `-Role` and the exact role below. Verify every definition before
 registration and again on readback. Refuse name collisions and leave
 partial registrations disabled for inspection. Enablement is separate.
+Report a failed worker by a numeric exit code only. Use 55000 plus
+the first worker script line on the stack. Never log a command, request,
+response, credential or exception message to diagnose a scheduled run.
 
 | Role | Triggers in Pacific local time | Run limit |
 | --- | --- | --- |
@@ -64,6 +67,19 @@ After local enrollment, repeat the drill with a read-only provider check.
 Require a valid active equity inventory and historical SIP bars for the
 accepted session and its predecessor. Do not treat this as a new capture.
 Block the start of recurring jobs until the enrolled drill has passed.
+Require a current-boot operator handoff receipt pinned to the exact
+restored seed, final full restore and PAPER reconciliation. The operator
+must independently freeze and inspect the previous Linux units and
+confirm the final generation. The one-time elevated retirement check
+reads only unit status in the already running owner Ubuntu and validates
+the last full and split receipts, including the restored PAPER journal's
+reconciliation and absence of pending approvals. Never install that check
+in the service or copy private account evidence into the Roth archive.
+Use that short-lived attestation only for
+the one-time switch, never as a dependency of the service. Reject a
+seed if the next acquisition deadline will pass before recurring jobs
+can start. Ongoing verification depends on current runtime evidence,
+independent of the age of the manual drill.
 
 The early slots handle shortened sessions. Do no provider work before
 the exchange deadline. Each transfer has a 384 MiB ceiling including
@@ -89,6 +105,9 @@ then verify a second cold replay before publishing the new receipt last.
 Reprocessing an accepted close is idempotent. Refuse gaps, revisions,
 recovered rows, future closes and unverifiable input. A failed update
 preserves the prior verified generation and shows overdue status when due.
+Apply the daily amendment screen with the prior holdings, actions and
+ownership history before retaining a candidate. Retry incomplete provider
+responses while same-day acquisition remains possible.
 Persist a complete native frame and its predecessor pins in a single
 exclusive local pending file before replay. Retry those exact bytes after
 interruption, even if the next market day has since arrived. A late retry
@@ -145,7 +164,10 @@ Immediately publish every newly committed daily generation, including
 late retries. Record its digest only after detached recovery of the exact
 NAS readback. A failed upload may leave a newer verified local generation.
 Retry the pending publication at the next slot without reacquiring that
-day. Hold the external success signal until the selected generation has
+day. Preserve an immutable selection for each committed generation with
+its predecessor. Continue local acquisition during an outage and restore
+the backlog oldest first, advancing the NAS receipt one generation at a
+time. Hold the external success signal until the selected generation has
 matching NAS evidence. Keep scheduled backup receipts separate from
 the immediate publication and never use it to acknowledge a timed check.
 

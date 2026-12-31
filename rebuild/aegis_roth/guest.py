@@ -77,7 +77,9 @@ def describe(receipt):
 
 
 def acquire(root, shared, pins, frame, due, provider):
+    from functools import partial
     from aegis_backup import archive, archive_days, archive_store as store, portable
+    from deploy import aegis_ownership
     from stocker_batch import aegis_journal as log, testudo_evidence
     from aegis_roth.collect import collect
     from aegis_roth.provider import MarketProvider
@@ -98,9 +100,10 @@ def acquire(root, shared, pins, frame, due, provider):
     checkpoint = log.read(held / "replay/latest.gz")
     check(checkpoint[:64] == pins["lineage"].encode() and provider.keys() == {"key", "secret"})
     state = log.unpack(checkpoint[64:])
+    unheld = partial(aegis_ownership.proof, held / "epoch/snapshot.zip", held / "replay", state,
+                     lineage=pins["lineage"])
     offline = False
-    collect(record, state, due, frame,
-            provider=MarketProvider(provider["key"], provider["secret"]))
+    collect(record, state, due, frame, provider=MarketProvider(provider["key"], provider["secret"]), unheld=unheld)
     check({p.name for p in frame.iterdir()} == DAY)
 
 

@@ -40,4 +40,44 @@ foreach ($code in 0,1) {
     else { Invoke-RothSupportDrill a b c }
     Expect-Stage (!$fake.Enabled -and $fake.State -eq 3)
 }
-'Roth settings, stage allowlist and manual drill checks passed'
+$lines=@(foreach ($name in Get-RothPreviousUnits) {
+    "Id=$name"
+    'LoadState=loaded'
+    'ActiveState=inactive'
+    'SubState=dead'
+    'Job='
+    if ($name.EndsWith('.timer')) { 'UnitFileState=disabled' }
+    else { 'UnitFileState=static'; 'MainPID=0' }
+    ''
+})
+Assert-RothDrained $lines
+Reject-Stage {Assert-RothDrained ($lines -replace 'State=disabled','State=enabled')}
+Reject-Stage {Assert-RothDrained ($lines -replace 'MainPID=0','MainPID=412')}
+Reject-Stage {Assert-RothDrained ($lines -replace 'Job=','Job=222')}
+Reject-Stage {Assert-RothDrained ($lines -replace 'aegis-max-daily','aegis-max-paper-open')}
+Reject-Stage {Assert-RothDrained $lines[7..($lines.Length-1)]}
+
+$now=[datetimeoffset]::Parse('2026-12-31T01:30:00Z')
+$stamp=$now.ToUnixTimeMilliseconds()
+$engine=$fixture.Clone()
+$engine.run='f'*32
+$engine.boot=[string]$now.UtcDateTime.AddHours(-2).Ticks
+$final=$fixture.Clone()
+$final.source_sha256='1'*64
+$final.completed_utc=$now.UtcDateTime.AddMinutes(-4).ToString('o')
+$selection=@{source='seed';result=$fixture.Clone()}
+$selection.result.next='2026-12-31'
+$selection.result.deadline=$stamp+3600000
+$drill=$fixture.Clone()
+$drill.source='seed'
+$drill.run=$engine.run
+Assert-RothHandoff $engine $final $selection $drill $stamp
+Reject-Stage {Assert-RothHandoff $engine $final $selection $drill ($stamp+3600000)}
+foreach ($bad in 'shared_sha256','lineage','close') {
+    $wrong=$final.Clone()
+    $wrong[$bad]='wrong'
+    Reject-Stage {Assert-RothHandoff $engine $wrong $selection $drill $stamp}
+}
+$final.completed_utc=$now.UtcDateTime.AddHours(-4).ToString('o')
+Reject-Stage {Assert-RothHandoff $engine $final $selection $drill $stamp}
+'Roth settings, stage allowlist, manual drill, drain and handoff checks passed'

@@ -210,4 +210,59 @@ try {
         if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir,$false) }
     }
 }
-'PASS Roth engine binding, task processes, slot windows, publication order and restore failures'
+# Two local closes accumulated while the NAS was down. Fail the second readback, then resume.
+& {
+    $first='a'*64
+    $last='b'*64
+    $engine=@{run='9'*32}
+    $state=@{published='';failed=$last;copies=@();receipts=@();signals=@()}
+    function Invoke-RothSupportNode($Action,$Option) {
+        if ($Action -ceq 'Inspect') {
+            if (!$state.published) { return $first }
+            if ($state.published -ceq $first -or $Option -cne 'close') { return $last }
+            return
+        }
+        Expect-Worker ($Action -ceq 'Backup' -and $state.published -ceq $last)
+        $state.signals+=$Option
+    }
+    function Copy-RothGeneration($Config,$Row,$Id) {
+        $state.copies+=$Row.result.shared_sha256
+        if ($Row.result.shared_sha256 -ceq $state.failed) { throw 'Restore failed' }
+    }
+    function Test-RothSupportEngine($Config) { return $engine }
+    function Write-AegisLocal($Path,$Record,$Replace) {
+        if ($Replace) {
+            Expect-Worker ($Path -ceq "$storage\published.json")
+            $state.published=$Record.shared_sha256
+        } else {
+            Expect-Worker ($Path.StartsWith("$storage\$($Record.slot)-"))
+            $state.receipts+=$Record.slot
+        }
+    }
+    $null=New-Item -Path $storage -ItemType Directory -ErrorAction Stop
+    try {
+        foreach ($key in $first,$last) {
+            $row=@{source='independent';previous=@{shared_sha256=$first};result=@{
+                shared_sha256=$key;lineage='e'*64;deadline=[datetimeoffset]::UtcNow.AddDays(1).ToUnixTimeMilliseconds()
+                close=if ($key -ceq $first) { '2026-12-29' } else { '2026-12-30' }
+            }}
+            $body=$row | ConvertTo-Json -Compress -Depth 4
+            [IO.File]::WriteAllText("$storage\$key.selection.json",$body)
+        }
+        [IO.File]::WriteAllText("$storage\current.json",$body)
+        Reject-Worker { Publish-RothGenerations $settings $engine morning ([datetime]::Now) $false }
+        Expect-Worker ($state.published -ceq $first -and ($state.copies -join ',') -ceq "$first,$last" -and
+            ($state.receipts -join ',') -ceq 'close' -and !$state.signals.Count)
+        $state.failed=''
+        Publish-RothGenerations $settings $engine evening ([datetime]::Now) $false
+        Publish-RothGenerations $settings $engine close ([datetime]::Now) $false
+        Expect-Worker ($state.published -ceq $last -and ($state.copies -join ',') -ceq "$first,$last,$last" -and
+            ($state.receipts -join ',') -ceq 'close,evening' -and ($state.signals -join ',') -ceq 'evening')
+    } finally {
+        foreach ($file in 'current.json',"$first.selection.json","$last.selection.json") {
+            [IO.File]::Delete("$storage\$file")
+        }
+        [IO.Directory]::Delete($storage,$false)
+    }
+}
+'PASS Roth engine binding, task processes, slot windows, ordered publication and restore failures'
