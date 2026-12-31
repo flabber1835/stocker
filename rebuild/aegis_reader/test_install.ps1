@@ -385,11 +385,39 @@ function Test-ReaderPromotion($Base) {
         [IO.File]::ReadAllText("$service59\opening.json") -ceq $state.frame)
 }
 
+function Test-ReaderMarketScope($Folder) {
+    # Reproduce the worker's nested dot-source scope with only synthetic bytes.
+    foreach ($leaf in 'backup.ps1','service_probe.ps1','rehearsal_worker.ps1','roth_worker.ps1') {
+        . "$PSScriptRoot\..\aegis_backup\$leaf"
+    }
+    . "$PSScriptRoot\..\aegis_roth\worker.ps1"
+    . "$PSScriptRoot\..\aegis_ira\worker.ps1"
+    $fakePath=Join-Path $Folder 'synthetic-market.bin'
+    [IO.File]::WriteAllBytes($fakePath,[byte[]](4,7,3))
+    $expectedHash=(Get-FileHash -LiteralPath $fakePath).Hash.ToLowerInvariant()
+    $state=@{calls=0}
+    function Read-RothProtectedInput($Path,$Entropy,$Sid) {
+        Expect-Reader ($Path -ceq $fakePath -and $Entropy -ceq 'market.bin' -and $Sid -ceq 'fixture')
+        Reject-Reader { [IO.File]::Open($Path,'Open','Write','None').Dispose() }
+        $state.calls++
+        return [pscustomobject]@{key='test';secret='synthetic'}
+    }
+    # Exercise both the production call and the original shared scope. The
+    # latter fails if the handle is again assigned to the imported $File.
+    $normal=Read-RothReaderMarket $fakePath $expectedHash 'fixture'
+    $shared=. Read-RothReaderMarket $fakePath $expectedHash 'fixture'
+    Expect-Reader ($normal.key -ceq 'test' -and $shared.key -ceq 'test' -and $state.calls -eq 2)
+    Reject-Reader { Read-RothReaderMarket $fakePath ('0'*64) 'fixture' }
+    Expect-Reader ($state.calls -eq 2)
+    [IO.File]::Open($fakePath,'Open','ReadWrite','None').Dispose()
+}
+
 $work59=Join-Path ([IO.Path]::GetFullPath($TemporaryRoot)) ('reader-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $work59
 try {
     Test-ReaderPackage $work59
     Test-ReaderPromotion $work59
+    Test-ReaderMarketScope $work59
 } finally {
     $absolute=[IO.Path]::GetFullPath((Resolve-Path -LiteralPath $work59).ProviderPath)
     Expect-Reader ($absolute -ceq $work59 -and [IO.Path]::GetFileName($absolute) -cmatch '\Areader-[a-f0-9]{32}\z')
