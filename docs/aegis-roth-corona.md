@@ -89,3 +89,20 @@ Check model readiness separately after releasing the projection lock.
 For later support verification or 5.6 rehearsals, use the reviewed 5.8
 dispatch files with the existing 5.5 build identity. The original installer
 bundle checks its own file hashes and is only valid after rollback.
+
+## Interrupted dashboard switch
+
+Before disabling Display, persist an administrator-owned transition record
+under the support program root. Pin the task identity, initial enabled
+state, old and new releases, engine and direction. Record progress through
+drain, replacement and activation. Verify the complete selected payload,
+listener and health before retiring this record. Refuse another switch
+while a transition remains unresolved.
+
+Use Recover with the same reviewed package after interruption. Reconcile
+actual file bytes and task state against the record, including an absent
+active directory between the two version moves. Preserve both packages.
+Restore the pre-switch version or confirm a healthy completed activation.
+Only a known Display task may be restarted. Reject mixed, unknown or
+overlapping listeners and unexpected payloads. Do not stop or change any
+other job. Recovery is repeatable across a further interruption.

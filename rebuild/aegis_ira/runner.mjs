@@ -1,5 +1,4 @@
 // One operator-requested observation. No writer access to the selected generation.
-import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -9,7 +8,7 @@ const support = "C:\\ProgramData\\AegisMaxRoth55"
 const root = "C:\\Users\\AegisSvc\\AppData\\Local\\AegisMaxRoth55"
 const here = fileURLToPath(new URL(".", import.meta.url))
 const library = [installed, "C:\\ProgramData\\AegisMaxRoth59"].includes(here.slice(0, -1)) ? "./" : "../aegis_roth/"
-const { check, command, encode, hash } = await import(library + "pipe.mjs")
+const { check, command, encode, execute, hash } = await import(library + "pipe.mjs")
 const { json, load, pins, readObjects } = await import(library + "store.mjs")
 
 const moduleBytes = name => readFileSync(new URL(name, import.meta.url))
@@ -32,14 +31,11 @@ export function launch(mode) {
 
 export function exchange(mode, input) {
   try {
-    const child = spawnSync("C:\\Windows\\System32\\wsl.exe", launch(mode), {
-      stdio: ["pipe", "pipe", "ignore"], windowsHide: true, input,
-      timeout: mode === "project" ? 1_000_000 : 115_000,
-      maxBuffer: mode === "project" ? 524288 : mode === "opening" ? 8192 : 1024,
-      env: { SystemRoot: "C:\\Windows", WSL_UTF8: "1" }
-    })
-    check(!child.error && child.status === 0 && child.stdout.length > 0)
-    return child.stdout
+    const output = execute(launch(mode), input,
+      mode === "project" ? 524288 : mode === "opening" ? 8192 : 1024,
+      mode === "project" ? 1_000_000 : 115_000)
+    check(output.length > 0)
+    return output
   } finally { input.fill(0) }
 }
 

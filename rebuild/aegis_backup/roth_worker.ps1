@@ -5,7 +5,15 @@ param([Alias('Step')][ValidateSet('Initialize','Engine')][string]$RothWorkerStep
 
 function ConvertFrom-AegisRothProof([string]$Text) {
     $proof = $Text | ConvertFrom-Json
-    Assert-AegisSplitKeys $proof @('sid','build','image','shared_sha256','lineage','close')
+    $keys = @('sid','build','image','shared_sha256','lineage','close')
+    if ($proof.PSObject.Properties['fresh']) {
+        $keys += 'fresh','plan_sha256','recovery_checkpoint'
+        Assert-AegisTransport ($proof.fresh -is [string] -and $proof.fresh -ceq 'shared-only-v1')
+        foreach ($key in 'plan_sha256','recovery_checkpoint') {
+            Assert-AegisTransport ($proof.$key -is [string] -and $proof.$key -cmatch '\A[0-9a-f]{64}\z')
+        }
+    }
+    Assert-AegisSplitKeys $proof $keys
     Assert-AegisTransport ($Text -ceq ($proof | ConvertTo-Json -Compress) -and
         $proof.sid -is [string] -and $proof.sid -cmatch '\AS-1-5-21-(?:\d{1,10}-){3}\d{1,10}\z' -and
         $proof.build -is [string] -and $proof.build -cmatch '\A[0-9a-f]{40}\z')
@@ -24,7 +32,7 @@ function Assert-AegisRothResult($Record,$Proof) {
         $Record.recovery_hold -is [bool] -and $Record.recovery_hold -and
         $Record.account_bound -is [bool] -and !$Record.account_bound -and
         $Record.trading_enabled -is [bool] -and !$Record.trading_enabled -and
-        ($Record.books -is [int] -or $Record.books -is [long]) -and $Record.books -eq 63 -and
+        ($Record.books -is [int] -or $Record.books -is [long]) -and $Record.books -ge 60 -and $Record.books -le 1000 -and
         ($Record.voters -is [int] -or $Record.voters -is [long]) -and $Record.voters -eq 60)
 }
 
@@ -54,7 +62,7 @@ function New-AegisRothReceipt($Context,$Role) {
         lineage=$proof.lineage;close=$proof.close;guid=$Context.guid;step=$Role
         boot=$Context.boot;started=$Context.started;verified=[string][datetime]::UtcNow.Ticks
         run=$Context.run;pid=$PID;status='verified';recovery_hold=$true;trading_enabled=$false
-        account_bound=$false;books=63;voters=60
+        account_bound=$false;books=$Context.books;voters=60
     }
     Assert-AegisRothReceipt $record $proof $Role
     return $record
@@ -121,15 +129,19 @@ function Assert-AegisRothDisk($Item,$Disk) {
 function Assert-AegisRothRegistration($Context,[switch]$BeforeImport) {
     $all = @(Get-AegisRecoveryDistros)
     $held = @($all | Where-Object DistributionName -CEQ 'AegisRecovery52')
-    Assert-AegisTransport ($held.Count -eq 1)
-    Assert-AegisRothDisk $held[0] "$($Context.local)\AegisMaxRecovery52\disk"
+    if ($Context.proof.PSObject.Properties['fresh']) {
+        Assert-AegisTransport ($Context.proof.fresh -ceq 'shared-only-v1' -and $held.Count -eq 0)
+    } else {
+        Assert-AegisTransport ($held.Count -eq 1)
+        Assert-AegisRothDisk $held[0] "$($Context.local)\AegisMaxRecovery52\disk"
+    }
     if ($BeforeImport) {
-        Assert-AegisTransport ($all.Count -eq 1 -and !(Test-Path -LiteralPath $Context.base))
+        Assert-AegisTransport ($all.Count -eq $held.Count -and !(Test-Path -LiteralPath $Context.base))
         return
     }
     $roth = @($all | Where-Object DistributionName -CEQ 'AegisRoth54')
-    Assert-AegisTransport ($all.Count -eq 2 -and $roth.Count -eq 1 -and
-        $roth[0].PSChildName -ine $held[0].PSChildName)
+    Assert-AegisTransport ($all.Count -eq ($held.Count + 1) -and $roth.Count -eq 1 -and
+        (!$held.Count -or $roth[0].PSChildName -ine $held[0].PSChildName))
     Assert-AegisRegular $Context.base $true
     Assert-AegisPrivate $Context.base
     Assert-AegisRothDisk $roth[0] $Context.disk
@@ -138,9 +150,50 @@ function Assert-AegisRothRegistration($Context,[switch]$BeforeImport) {
     $Context.guid = $id
 }
 
+function Get-AegisRothClientInfo($Action) {
+    Assert-AegisTransport ($Action -cin 'list','verify')
+    $line=if ($Action -ceq 'list') { '--list --running --quiet' }
+        else { (Get-AegisRothCommand verify) -join ' ' }
+    $info=[Diagnostics.ProcessStartInfo]::new('C:\Windows\System32\wsl.exe',$line)
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.RedirectStandardOutput=$true
+    $info.RedirectStandardError=$true
+    $info.EnvironmentVariables['WSL_UTF8']='1'
+    return $info
+}
+
+function Wait-AegisRothClient($Client,[int]$Milliseconds) {
+    # Only the returned child handle can be stopped. Never target a
+    # distribution, a process name or an unrelated WSL session.
+    try {
+        if (!$Client.WaitForExit($Milliseconds)) { throw 'Roth bootstrap timed out' }
+    } finally {
+        if (!$Client.HasExited) { $Client.Kill(); $null=$Client.WaitForExit(5000) }
+    }
+}
+
+function Invoke-AegisRothClient($Action) {
+    $info=Get-AegisRothClientInfo $Action
+    $client=[Diagnostics.Process]::Start($info)
+    try {
+        $buffer=[char[]]::new(8193)
+        $output=$client.StandardOutput.ReadBlockAsync($buffer,0,$buffer.Length)
+        $errors=$client.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $limit=if ($Action -ceq 'list') { 20000 } else { 240000 }
+        Wait-AegisRothClient $client $limit
+        Assert-AegisTransport ($output.Wait(2000) -and $errors.Wait(2000) -and $output.Result -lt $buffer.Length)
+        $text=[string]::new($buffer,0,$output.Result)
+        $lines=@(($text -replace '\x00','').TrimEnd([char[]]"`r`n") -split '\r?\n')
+        return @{code=$client.ExitCode;lines=$lines}
+    } finally { $client.Dispose() }
+}
+
 function Assert-AegisRothRunning([bool]$Expected,[switch]$AfterStop) {
     for ($i=0;$i -le 10;$i++) {
-        $names = @(Invoke-AegisRecoveryWsl @('--list','--running','--quiet') |
+        $listed=Invoke-AegisRothClient list
+        Assert-AegisTransport ($listed.code -eq 0)
+        $names = @($listed.lines |
             ForEach-Object { ($_ -replace '\x00','').Trim() } | Where-Object { $_ })
         if (!$AfterStop -or $names.Count -ne 1 -or $names[0] -cne 'AegisRoth54') { break }
         if ($i -lt 10) { Start-Sleep -Milliseconds 500 }
@@ -164,6 +217,7 @@ function Get-AegisRothCommand($Action) {
 
 function Invoke-AegisRothGuest($Action) {
     Assert-AegisTransport ($Action -cin 'initialize','verify')
+    if ($Action -ceq 'verify') { return Invoke-AegisRothClient verify }
     $arguments = Get-AegisRothCommand $Action
     $ErrorActionPreference = 'Continue'
     $lines = @(& 'C:\Windows\System32\wsl.exe' @arguments 2>$null)
@@ -189,6 +243,10 @@ function Confirm-AegisRothGuest($Context,$Action) {
         'trading_enabled','account_bound','shared_sha256','lineage')
     Assert-AegisTransport ($report.step -is [string] -and $report.step -ceq $Action)
     Assert-AegisRothResult $report $Context.proof
+    # The guest checks the actual book roster against its pinned replay.
+    # Never accept a count change on the cold pass or a subsequent boot.
+    if ($Context.ContainsKey('books')) { Assert-AegisTransport ($Context.books -eq $report.books) }
+    else { Assert-AegisTransport ($Action -ceq 'initialize'); $Context.books=$report.books }
 }
 
 function Open-AegisRothImage($Path) {
@@ -209,9 +267,14 @@ function Import-AegisRothGuest($Context) {
 function Initialize-AegisRothGuest($Context) {
     $Context.phase = 55
     Assert-AegisRothRegistration $Context -BeforeImport
-    Assert-AegisRothRunning $false
+    $fresh=$Context.proof.PSObject.Properties['fresh']
+    if (!$fresh) { Assert-AegisRothRunning $false }
     $Context.phase = 56
     Import-AegisRothGuest $Context
+    if ($fresh) {
+        Assert-AegisRothRegistration $Context
+        Assert-AegisRothRunning $false
+    }
     # A successful initialization alone does not qualify a cold start.
     foreach ($action in 'initialize','verify') {
         $Context.phase = 58
@@ -239,16 +302,23 @@ function Start-AegisRothAnchor {
     return Start-Process -FilePath 'C:\Windows\System32\wsl.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru
 }
 
+function Assert-AegisRothReadyTime([long]$Started,[long]$Now) {
+    $elapsed=$Now-$Started
+    Assert-AegisTransport ($elapsed -ge 0 -and $elapsed -lt [TimeSpan]::FromMinutes(5).Ticks)
+}
+
 function Start-AegisRothEngine($Context) {
     $Context.phase = 62
     Assert-AegisRothRegistration $Context
     $init = Read-AegisRothReceipt $Context "$($Context.base)\initialized.json" 'Initialize'
+    $Context.books=$init.books
     Assert-AegisTransport ([long]$init.verified -lt [long]$Context.started -and $init.run -cne $Context.run)
     $path = "$($Context.base)\engine.json"
     $existing = Test-Path -LiteralPath $path
     if ($existing) {
         $last = Read-AegisRothReceipt $Context $path 'Engine'
-        Assert-AegisTransport ([long]$last.verified -lt [long]$Context.started -and $last.run -cne $Context.run)
+        Assert-AegisTransport ([long]$last.verified -lt [long]$Context.started -and $last.run -cne $Context.run -and
+            $last.books -eq $init.books)
     }
     $Context.phase = 63
     Assert-AegisRothRunning $false
@@ -262,13 +332,14 @@ function Start-AegisRothEngine($Context) {
         Assert-AegisRothRunning $true
         Assert-AegisRothRegistration $Context
         Assert-AegisTransport (!$anchor.HasExited)
+        Assert-AegisRothReadyTime $Context.started ([datetime]::UtcNow.Ticks)
         $Context.phase = 66
         Write-AegisLocal $path (New-AegisRothReceipt $Context 'Engine') $existing
         $Context.phase = 67
         $anchor.WaitForExit()
         throw 'Unexpected end of foreground request'
     } finally {
-        try { if (!$anchor.HasExited) { $anchor.Kill(); $anchor.WaitForExit() } }
+        try { if (!$anchor.HasExited) { $anchor.Kill(); $null=$anchor.WaitForExit(5000) } }
         finally { $anchor.Dispose() }
     }
 }

@@ -42,11 +42,23 @@ def read_set(pipe, folder, allowed, budget):
         budget -= size
         require(budget >= 0)
         with (folder / name).open("xb") as stream:
-            stream.write(read_exact(pipe, size))
+            require(0 < size <= LIMIT)
+            while size:
+                block = min(size, 1 << 20)
+                stream.write(read_exact(pipe, block))
+                size -= block
     return budget
 
 
 def run(root, mode, pipe):
+    previous = sys.path[:]
+    try:
+        return _run(root, mode, pipe)
+    finally:
+        sys.path[:] = previous
+
+
+def _run(root, mode, pipe):
     from stocker_batch.json_fields import unique_keys
 
     require(mode in MODULES)
@@ -60,7 +72,7 @@ def run(root, mode, pipe):
     sys.path.insert(0, str(root))
     if offline:
         shared = root / "shared"
-        read_set(pipe, shared, SHARED.fullmatch, remaining)
+        read_set(pipe, shared, SHARED.fullmatch, remaining + (2 << 30) - LIMIT)
         require(not pipe.read(1))
         from aegis_ira.projection import project
         return project(shared, header["pins"])

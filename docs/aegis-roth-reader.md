@@ -51,18 +51,35 @@ triggers and runtime limits before use. Never change a colliding definition.
 
 * Aegis 5.10 Roth Opening has no trigger. Launch once from the installer
   within 120 seconds of the protected request. Claim exclusively before
-  the read and retain the claim on interruption. Bound the child to 21
-  minutes. Disable and remove the temporary definition only after proving
+  the read and retain the claim on interruption. Recheck host and boot
+  after both local prompts. Check the selected generation, hold and
+  remaining time before the claim. Bound the opening child to 21 minutes.
+  After identity confirmation the same manual job performs a single
+  qualification Session read with its own 150 second timeout. Limit the
+  combined task to 25 minutes. Disable and remove the temporary definition only after proving
   the same task and a fresh completed exit. Leave uncertain work disabled.
   No retry from a timer, reboot or installer rerun.
 * Aegis 5.9 Roth Session runs at startup and every five minutes, limited to
   the session read with a 150 second child timeout. Enable only after
-  independent identity confirmation in the opening receipt and an
-  administrator-owned matching qualification marker. A blocked illustration
-  can still establish identity. Validate a first session run. An unavailable
-  result is a valid reading and conveys no amount. Disable the new schedule
+  independent identity confirmation in the opening receipt and installer
+  verification of both committed results, the fresh manual task exit and
+  the host. Only then write the administrator-owned session-only marker.
+  An interrupted installation without that marker cannot run on a timer
+  or on reboot. A blocked illustration can still establish identity.
+  Missing history or a transient transport issue can be an unavailable
+  reading and convey no amount. Disable the new schedule
   on failed installation. The operator may separately disable scheduling
   without modifying any other service or stopping a running process.
+
+An explicit identity contradiction blocks both modes. Exit 61 from the
+reader, or an identity issue in pending evidence, creates an exclusive
+identity.hold marker in the private reader directory. Future calls stop
+before the broker read. Keep the marker through restarts and require
+operator review. Expose only the existence of the marker to monitoring.
+There is no automatic clearing or credential replacement. A task-only
+DisableTask operation requires the independently pinned AegisSvc SID,
+release revision and run ID, plus the exact Session task definition.
+It does not require a functioning package and can only disable that task.
 
 Serialize attempts with a private reader lock. Invalidate the previous
 display value with JSON null before the read. The Node process writes
@@ -79,5 +96,12 @@ attempt must invalidate any unpromoted pending data. Keep fixed categorical
 worker receipts, the installation ID, boot, hold and timestamps in the
 private reader directory. Require an exact fresh receipt matched to the scheduled
 exit. Unavailable or stale evidence never implies a gain, loss or zero.
+Sample the clock after all local snapshot reads. Bound the read interval,
+reject future observations and recheck the exact generation immediately
+before replacement. Never repeat an opening for a local timing race.
+Record success only after atomic promotion and readback. Bind the receipt
+to the digest of those exact bytes. If acknowledgement fails, invalidate
+the display. Claims, pending output, published output and completion
+receipts remain distinct. A receipt alone never establishes success.
 Check and Verify are read-only. Unknown outcomes require review before any
 further provisioning. A dashboard change is deployed separately.

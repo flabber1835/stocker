@@ -23,11 +23,11 @@ Reject-Guard { Assert-RothGuardPins $build 'S-1-5-18' }
 Reject-Guard { Assert-RothGuardPins $build ($sid57+[char]10) }
 Expect-Guard ((Get-RothGuardParent) -ceq 'C:\ProgramData')
 $list57=Get-RothGuardFiles
-Expect-Guard (($list57.Keys -join ',') -ceq 'guard.py,guard_journal.py,guard_exercise.py')
+Expect-Guard (($list57.Keys -join ',') -ceq 'guard.py,guard_journal.py,guard_exercise.py,guard_recovery.py')
 foreach ($key in $list57.Keys) { Expect-Guard ($list57[$key] -ceq (Join-Path $PSScriptRoot $key)) }
 
 $base57=Join-Path ([IO.Path]::GetFullPath($TemporaryRoot)) ([IO.Path]::GetRandomFileName())
-$dest57=Join-Path $base57 'AegisMaxRoth57'
+$dest57=Join-Path $base57 'AegisMaxRoth57v2'
 $test57=@{folders=@();writes=0;fault='';files=[ordered]@{}}
 function Get-RothGuardParent { return $base57 }
 function Get-RothGuardFiles { return $test57.files }

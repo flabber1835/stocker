@@ -17,6 +17,11 @@ function Test-RothSupportCommand($Process,[string]$Exe,[string]$Options) {
 
 function Assert-RothSupportEngine($Context,$Config,$Engine,$Process,$Anchor,[long]$Now) {
     $proof=$Context.proof
+    if ($proof.PSObject.Properties['recovery_checkpoint'] -or $Config.PSObject.Properties['recovery_checkpoint']) {
+        Assert-AegisTransport ($proof.fresh -ceq 'shared-only-v1' -and $proof.recovery_checkpoint -is [string] -and
+            $proof.recovery_checkpoint -cmatch '\A[a-f0-9]{64}\z' -and
+            $Config.recovery_checkpoint -is [string] -and $Config.recovery_checkpoint -ceq $proof.recovery_checkpoint)
+    }
     $shell='C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments='-NoLogo -NonInteractive -NoProfile -File "C:\ProgramData\AegisMaxRoth54\roth_worker.ps1" -Step Engine'
     $start=$Process.CreationDate.ToUniversalTime().Ticks
@@ -52,6 +57,44 @@ function Test-RothSupportEngine($Config) {
     return $engine
 }
 
+function New-RothWorkWindow($Task,[datetime]$Start) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $limit=48*60000
+    if ($Task -ceq 'Backup') {
+        $hour=if ((Get-RothSupportSlot $Start) -ceq 'morning') { 500 } else { 1030 }
+        $limit=($Start.Date.AddMinutes($hour+25)-$Start).TotalMilliseconds
+    } elseif ($Task -ceq 'Market') {
+        # Include the two 33-minute repeat gaps and the 17:10 backup.
+        foreach ($minute in 500,647,680,827,860,980,1030,1100,1220) {
+            $next=$Start.Date.AddMinutes($minute)
+            if ($next -gt $Start) {
+                $limit=[math]::Min([double]$limit,($next-$Start).TotalMilliseconds-60000)
+                break
+            }
+        }
+    }
+    return @{clock=$clock;limit=[long]$limit}
+}
+
+function Get-RothRemaining {
+    # One task-scoped clock, including lock wait, SMB, and all prior subprocesses.
+    $remaining=$workWindow.limit-$workWindow.clock.ElapsedMilliseconds
+    Assert-AegisTransport ($remaining -gt 0 -and $remaining -le 3000000)
+    return $remaining
+}
+
+function Open-RothWriter($Path) {
+    do {
+        $null=Get-RothRemaining
+        try { return [IO.File]::Open($Path,'OpenOrCreate','ReadWrite','None') }
+        catch [IO.IOException] {
+            if (($_.Exception.HResult -band 65535) -ne 32 -or
+                $workWindow.clock.ElapsedMilliseconds -ge 120000) { throw }
+            Start-Sleep -Milliseconds 500
+        }
+    } while ($true)
+}
+
 function Invoke-RothSupportNode([string]$Action,[string]$Option='') {
     $node='C:\Program Files\nodejs\node.exe'
     $params=@('--no-warnings')
@@ -63,6 +106,9 @@ function Invoke-RothSupportNode([string]$Action,[string]$Option='') {
     }
     $params+=@("$PSScriptRoot\service.mjs",$Action)
     if ($Option) { $params+=$Option }
+    if ($Action -cin 'Market','Inspect','Restore','Backup') {
+        $params+=[string](Get-RothRemaining)
+    }
     if ($Action -cin 'Observe','Backup','Market','Probe') {
         Add-Type -AssemblyName System.Security
         $file=if ($Action -cin 'Market','Probe') { 'market.bin' } else { 'checks.bin' }
@@ -87,85 +133,267 @@ function Get-RothSupportSlot([datetime]$Time) {
     throw 'Outside the backup slot'
 }
 
-function Copy-RothGeneration($Config,$Row,$Id) {
+function Get-RothPrivateDigest($Path,[long]$Limit=8192) {
+    Assert-AegisRegular $Path $false
+    Assert-AegisPrivate $Path
+    $stream=[IO.File]::OpenRead($Path)
+    try {
+        Assert-AegisTransport ($stream.Length -gt 0 -and $stream.Length -le $Limit)
+        return Get-AegisHash $stream
+    } finally { $stream.Dispose() }
+}
+
+function Read-RothSelection($Key) {
+    Assert-AegisTransport ($Key -is [string] -and $Key -cmatch '\A[a-f0-9]{64}\z')
+    $path="$storage\$Key.selection.json"
+    $seal="$storage\$Key.seal"
+    Assert-AegisRegular $seal $false
+    Assert-AegisPrivate $seal
+    Assert-AegisTransport ([IO.FileInfo]::new($seal).Length -eq 64 -and
+        (Get-RothPrivateDigest $path 1MB) -ceq [IO.File]::ReadAllText($seal))
+    $row=[IO.File]::ReadAllText($path) | ConvertFrom-Json
+    Assert-AegisTransport ($row.result.shared_sha256 -ceq $Key -and $row.objects.Count -gt 3 -and
+        $row.objects.Count -le 5000 -and $row.result.lineage -cmatch '\A[a-f0-9]{64}\z' -and
+        $row.result.close -cmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z')
+    $seen=@{}
+    foreach ($item in $row.objects) {
+        $leaf=$item.name
+        Assert-AegisTransport ($leaf -is [string] -and
+            $leaf -cmatch '\A(?:aegis-archive\.role|[0-9]{4}-[0-9]{2}-[0-9]{2}\.sha256|[a-f0-9]{64}\.(?:aegis|verified\.json))\z' -and
+            !$seen.ContainsKey($leaf) -and $item.sha -cmatch '\A[a-f0-9]{64}\z' -and
+            $item.size -gt 0 -and $item.size -le 384MB)
+        $seen[$leaf]=$item.sha
+    }
+    Assert-AegisTransport ($seen["$Key.aegis"] -ceq $Key -and $seen["$Key.verified.json"] -and
+        $seen['aegis-archive.role'] -and $seen[$row.result.close+'.sha256'])
+    return $row
+}
+
+function Clear-RothReturn {
+    $marker="$storage\return.json"
+    if (!(Test-Path -LiteralPath $marker)) { return }
+    $null=Get-RothPrivateDigest $marker
+    $saved=[IO.File]::ReadAllText($marker) | ConvertFrom-Json
+    Assert-AegisTransport ($saved.version -eq 1 -and $saved.id -is [string] -and
+        $saved.id -cmatch '\A[a-f0-9]{32}\z')
+    $expected=Read-RothSelection $saved.shared_sha256
+    $dir="$storage\$($saved.id)"
+    if (Test-Path -LiteralPath $dir) {
+        Assert-AegisRegular $dir $true
+        Assert-AegisPrivate $dir
+        $files=@([IO.Directory]::GetFileSystemEntries($dir))
+        $partial=0
+        foreach ($path in $files) {
+            Assert-AegisRegular $path $false
+            Assert-AegisPrivate $path
+            $leaf=[IO.Path]::GetFileName($path)
+            if ($leaf -cmatch '\Aaegis-[a-f0-9]{32}\.partial\z') { $partial++ }
+            else { Assert-AegisTransport ($leaf -cin $expected.objects.name) }
+        }
+        Assert-AegisTransport ($partial -le 1)
+        foreach ($path in $files) { [IO.File]::Delete($path) }
+        [IO.Directory]::Delete($dir,$false)
+    }
+    [IO.File]::Delete($marker)
+}
+
+function Get-RothPublicationSite($Config) {
     Assert-AegisTransport ($Config.share -ieq '\\kingdom\home\AegisMaxBackup' -and
-        $Config.principal -cmatch '\A[a-f0-9]{64}\z' -and $Id -cmatch '\A[a-f0-9]{32}\z')
+        $Config.principal -cmatch '\A[a-f0-9]{64}\z')
     $site=Get-AegisEndpoint $Config.share
     Assert-AegisTransport ((Connect-AegisDestination $site) -ceq $Config.principal)
     $session=Get-AegisSession $site
     Assert-AegisTransport ($session.Encrypted -and $session.Principal -ceq $Config.principal)
-    $dest="$($site.Path)\RothShared"
-    $null=[IO.Directory]::CreateDirectory($dest)
-    Assert-AegisRegular $dest $true
+    return @{site=$site;session=$session;shared="$($site.Path)\RothShared";proofs="$($site.Path)\RothCheckpoints"}
+}
+
+function Copy-RothGeneration($Target,$Row,$Id,[bool]$Repeat) {
+    Assert-AegisTransport ($Id -cmatch '\A[a-f0-9]{32}\z')
     $returnDir="$storage\$Id"
     Assert-AegisTransport (!(Test-Path -LiteralPath $returnDir))
-    New-AegisPrivateDirectory $returnDir
-    $items=@($Row.objects | Sort-Object { [int]$_.name.EndsWith('.verified.json') })
-    Assert-AegisTransport ($items.Count -gt 3 -and $items.Count -le 5000 -and
-        $items[-1].name -ceq ($Row.result.shared_sha256+'.verified.json'))
-    foreach ($item in $items) {
-        $name=$item.name
-        Assert-AegisTransport ($name -is [string] -and
-            $name -cmatch '\A(?:aegis-archive\.role|\d{4}-\d{2}-\d{2}\.sha256|[a-f0-9]{64}\.(?:aegis|verified\.json))\z' -and
-            $item.sha -cmatch '\A[a-f0-9]{64}\z' -and $item.size -gt 0 -and $item.size -le 384MB)
-        $metadata=!$name.EndsWith('.aegis')
-        $remote="$dest\$name"
-        Assert-AegisRegular $dest $true
-        Assert-AegisSession $site $session
-        if (Test-Path -LiteralPath $remote) {
-            Assert-AegisReadback $remote $item.size $item.sha $site $session
-        } else {
-            $null=Copy-AegisObject "$storage\shared\$name" $remote $item.sha $true $site $session $item.size $metadata
+    Write-AegisLocal "$storage\return.json" ([ordered]@{version=1;id=$Id;shared_sha256=$Row.result.shared_sha256})
+    try {
+        New-AegisPrivateDirectory $returnDir
+        $items=@($Row.objects | Sort-Object { [int]$_.name.EndsWith('.verified.json') })
+        Assert-AegisTransport ($items[-1].name -ceq ($Row.result.shared_sha256+'.verified.json'))
+        foreach ($item in $items) {
+            $null=Get-RothRemaining
+            $name=$item.name
+            $metadata=!$name.EndsWith('.aegis')
+            $remote="$($Target.shared)\$name"
+            Assert-AegisRegular $Target.shared $true
+            Assert-AegisSession $Target.site $Target.session
+            if (!(Test-Path -LiteralPath $remote)) {
+                Assert-AegisTransport (!$Repeat)
+                $null=Copy-AegisObject "$storage\shared\$name" $remote $item.sha $true $Target.site $Target.session $item.size $metadata
+                $null=Get-RothRemaining
+            }
+            # Fetch checks the pinned hash on the bytes from the authenticated handle.
+            $null=Copy-AegisObject $remote "$returnDir\$name" $item.sha $false $Target.site $Target.session $item.size $metadata
         }
-        $null=Copy-AegisObject $remote "$returnDir\$name" $item.sha $false $site $session $item.size $metadata
+        Assert-AegisSession $Target.site $Target.session
+        Invoke-RothSupportNode Restore $Id
+        $null=Get-RothRemaining
+    } finally { Clear-RothReturn }
+}
+
+function Get-RothLegacyPin($Config) {
+    $path="$PSScriptRoot\publication.json"
+    Assert-AegisRegular $path $false
+    Assert-AegisProbeAcl (Get-Acl -LiteralPath $path) $Config.sid
+    Assert-AegisTransport ([IO.FileInfo]::new($path).Length -le 128)
+    $pin=[IO.File]::ReadAllText($path) | ConvertFrom-Json
+    Assert-AegisTransport ($pin.version -eq 1 -and $pin.receipt -is [string] -and
+        $pin.receipt -cmatch '\A[a-f0-9]{64}\z')
+    return $pin.receipt
+}
+
+function Write-RothCheckpoint($Target,$Config,$Row,[string]$Link,[string]$Verified,[bool]$Legacy) {
+    $key=$Row.result.shared_sha256
+    $local="$storage\$key.checkpoint.json"
+    $remote="$($Target.proofs)\$key.json"
+    $saved=Test-Path -LiteralPath $local
+    if ($saved) {
+        # Retry after a crash between local proof, remote commit and pointer update.
+        $null=Get-RothPrivateDigest $local
+        $prior=[IO.File]::ReadAllText($local) | ConvertFrom-Json
+        Assert-AegisTransport ([datetimeoffset]::Parse($prior.verified) -le [datetimeoffset]::Parse($Verified))
+        $Verified=$prior.verified
     }
-    Assert-AegisSession $site $session
-    Invoke-RothSupportNode Restore $Id
-    # Only the exact returned files under this new run directory may be removed.
-    Assert-AegisRegular $returnDir $true
-    foreach ($item in $items) {
-        $file=Join-Path $returnDir $item.name
-        Assert-AegisRegular $file $false
-        [IO.File]::Delete($file)
+    $verifiedFile=$Row.objects | Where-Object { $_.name -ceq "$key.verified.json" }
+    $record=[ordered]@{version=1;seed=$Config.seed.shared_sha256;seed_close=$Config.seed.close
+        seed_lineage=$Config.seed.lineage;close=$Row.result.close;lineage=$Row.result.lineage
+        shared_sha256=$key;verification_sha256=$verifiedFile.sha;verified=$Verified;legacy=$Legacy
+        previous_shared_sha256=if ($Row.previous) { $Row.previous.shared_sha256 } else { '' }
+        previous_checkpoint_sha256=$Link;held=$true;trading=$false}
+    $null=Get-RothRemaining
+    if (!$saved) { Write-AegisLocal $local $record }
+    $sha=Get-RothPrivateDigest $local
+    Assert-AegisTransport ([IO.File]::ReadAllText($local) -ceq ($record | ConvertTo-Json -Compress))
+    $size=[IO.FileInfo]::new($local).Length
+    Assert-AegisRegular $Target.proofs $true
+    Assert-AegisSession $Target.site $Target.session
+    if (!(Test-Path -LiteralPath $remote)) {
+        $null=Copy-AegisObject $local $remote $sha $true $Target.site $Target.session $size $true
     }
-    [IO.Directory]::Delete($returnDir,$false)
+    Assert-AegisReadback $remote $size $sha $Target.site $Target.session
+    $null=Get-RothRemaining
+    return $sha
+}
+
+function Confirm-RothPublished($Target,$Config,$Slot,$Next) {
+    $path="$storage\published.json"
+    $null=Get-RothRemaining
+    Assert-AegisSession $Target.site $Target.session
+    if (!(Test-Path -LiteralPath $path)) {
+        Assert-AegisTransport ($Slot -ceq 'manual' -and $Next -ceq $Config.seed.shared_sha256 -and
+            !(Test-Path -LiteralPath "$PSScriptRoot\publication.json"))
+        if ($Config.PSObject.Properties['recovery_checkpoint']) {
+            foreach ($leaf in 'fresh_anchor.ps1','fresh-anchor.json') {
+                Assert-AegisRegular "$PSScriptRoot\$leaf" $false
+                Assert-AegisProbeAcl (Get-Acl -LiteralPath "$PSScriptRoot\$leaf") $Config.sid
+            }
+            . "$PSScriptRoot\fresh_anchor.ps1"
+            return Confirm-RothFreshAnchor $Target $Config $Next
+        }
+        foreach ($directory in $Target.shared,$Target.proofs) {
+            $null=[IO.Directory]::CreateDirectory($directory)
+            Assert-AegisRegular $directory $true
+        }
+        return
+    }
+    Assert-AegisRegular $Target.shared $true
+    $receiptHash=Get-RothPrivateDigest $path
+    $published=[IO.File]::ReadAllText($path) | ConvertFrom-Json
+    $key=$published.shared_sha256
+    $row=Read-RothSelection $key
+    Assert-AegisTransport ($published.close -ceq $row.result.close -and $published.lineage -ceq $row.result.lineage -and
+        $published.held -is [bool] -and $published.held -and $published.trading -is [bool] -and !$published.trading -and
+        [datetimeoffset]::Parse($published.verified) -le [datetimeoffset]::UtcNow)
+    $legacy='checkpoint_sha256' -cnotin $published.PSObject.Properties.Name
+    if ($legacy) {
+        Assert-AegisTransport ($receiptHash -ceq (Get-RothLegacyPin $Config))
+    } else {
+        Assert-AegisRegular $Target.proofs $true
+        $local="$storage\$key.checkpoint.json"
+        Assert-AegisTransport ((Get-RothPrivateDigest $local) -ceq $published.checkpoint_sha256)
+        Assert-AegisReadback "$($Target.proofs)\$key.json" ([IO.FileInfo]::new($local).Length) (
+            $published.checkpoint_sha256) $Target.site $Target.session
+    }
+    # Repeated slots already fetch and verify every prior object. A no-op
+    # Market tick still checks the checkpoint and verification record.
+    if ($legacy -or $Next -cne $key) {
+        foreach ($item in $row.objects) {
+            if (!$legacy -and !$Next -and !$item.name.EndsWith('.verified.json')) { continue }
+            $null=Get-RothRemaining
+            Assert-AegisReadback "$($Target.shared)\$($item.name)" $item.size $item.sha $Target.site $Target.session
+        }
+    }
+    if ($legacy) {
+        $null=[IO.Directory]::CreateDirectory($Target.proofs)
+        $pin=Write-RothCheckpoint $Target $Config $row '' $published.verified $true
+        $published | Add-Member -NotePropertyName checkpoint_sha256 -NotePropertyValue $pin
+        Write-AegisLocal $path $published $true
+    }
+    return $published
 }
 
 function Publish-RothGenerations($Config,$Engine,$Slot,[datetime]$Start,[bool]$Probed) {
+    Clear-RothReturn
     $raw=[IO.File]::ReadAllText("$storage\current.json")
     $current=$raw | ConvertFrom-Json
-    $previous=''
+    $lastPublished=''
     do {
+        $null=Get-RothRemaining
         $next=@(Invoke-RothSupportNode Inspect $Slot)
-        if (!$next.Count) { Assert-AegisTransport ($Slot -ceq 'close' -and !$previous); return }
-        Assert-AegisTransport ($next.Count -eq 1 -and $next[0] -cmatch '\A[a-f0-9]{64}\z')
-        $row=[IO.File]::ReadAllText("$storage\$($next[0]).selection.json") | ConvertFrom-Json
-        Assert-AegisTransport ($row.result.shared_sha256 -ceq $next[0] -and
-            (!$previous -or $row.previous.shared_sha256 -ceq $previous))
-        $final=$next[0] -ceq $current.result.shared_sha256
+        Assert-AegisTransport (($next.Count -eq 1 -and $next[0] -cmatch '\A[a-f0-9]{64}\z') -or
+            (!$next.Count -and $Slot -ceq 'close'))
+        $target=Get-RothPublicationSite $Config
+        $key=$next -join ''
+        $prior=Confirm-RothPublished $target $Config $Slot $key
+        if (!$key) {
+            Assert-AegisTransport ($prior.shared_sha256 -ceq $current.result.shared_sha256)
+            break
+        }
+        $row=Read-RothSelection $key
+        $repeat=$prior -and $key -ceq $prior.shared_sha256
+        Assert-AegisTransport ((!$lastPublished -or $prior.shared_sha256 -ceq $lastPublished) -and
+            (!$repeat -or ($Slot -cne 'close' -and $key -ceq $current.result.shared_sha256)))
+        if (!$repeat) {
+            Assert-AegisTransport ((!$prior -and !$row.previous -and $key -ceq $Config.seed.shared_sha256) -or
+                ($prior -and $row.previous.shared_sha256 -ceq $prior.shared_sha256 -and
+                $row.previous.close -ceq $prior.close -and $row.previous.lineage -ceq $prior.lineage))
+        }
+        $final=$key -ceq $current.result.shared_sha256
         $kind=if ($final) { $Slot } else { 'close' }
         $id=[guid]::NewGuid().ToString('N')
-        Copy-RothGeneration $Config $row $id
+        Copy-RothGeneration $target $row $id $repeat
         $end=Test-RothSupportEngine $Config
         Assert-AegisTransport ($end.run -ceq $Engine.run -and
             [IO.File]::ReadAllText("$storage\current.json") -ceq $raw)
-        if ($kind -in 'morning','evening') {
-            $elapsed=([datetime]::Now-$Start).TotalMinutes
-            Assert-AegisTransport ($elapsed -ge 0 -and $elapsed -lt 25 -and
-                [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds() -lt $row.result.deadline)
-        }
+        $verified=[datetime]::UtcNow.ToString('o')
+        $link=if ($prior) { $prior.checkpoint_sha256 } else { '' }
+        if (!$repeat) { $link=Write-RothCheckpoint $target $Config $row $link $verified $false }
+        $null=Get-RothRemaining
         $receipt=[ordered]@{slot=$kind;started=$Start.ToUniversalTime().ToString('o');run=$Engine.run
-            verified=[datetime]::UtcNow.ToString('o');close=$row.result.close;source=$row.source;probe=($final -and $Probed)
-            shared_sha256=$row.result.shared_sha256;lineage=$row.result.lineage;held=$true;trading=$false}
+            verified=$verified;close=$row.result.close;source=$row.source;probe=($final -and $Probed)
+            shared_sha256=$key;lineage=$row.result.lineage;held=$true;trading=$false;checkpoint_sha256=$link}
         Write-AegisLocal "$storage\$kind-$id.json" $receipt
         Write-AegisLocal "$storage\published.json" $receipt $true
-        $previous=$next[0]
+        $lastPublished=$key
     } until ($final)
-    if ($Slot -in 'morning','evening') { Invoke-RothSupportNode Backup $Slot }
+    $null=Get-RothRemaining
+    Assert-AegisTransport ([datetimeoffset]::UtcNow.ToUnixTimeMilliseconds() -lt $current.result.deadline)
+    if ($Slot -in 'morning','evening') {
+        $elapsed=([datetime]::Now-$Start).TotalMinutes
+        Assert-AegisTransport ($elapsed -ge 0 -and $elapsed -lt 25)
+        Invoke-RothSupportNode Backup $Slot
+    }
 }
 
 function Invoke-RothSupport($Task) {
     $start=[datetime]::Now
+    $workWindow=New-RothWorkWindow $Task $start
     $identity=Get-AegisProbeIdentity
     Assert-AegisProbeIdentity $identity $identity.LocalSid
     Assert-AegisProbeAcl (Get-Acl -LiteralPath $PSScriptRoot) $identity.Sid
@@ -198,10 +426,15 @@ function Invoke-RothSupport($Task) {
         return
     }
     Assert-AegisTransport ((Get-TimeZone).Id -ceq 'Pacific Standard Time')
-    $lock=[IO.File]::Open("$storage\writer.lock",'OpenOrCreate','ReadWrite','None')
+    $lock=Open-RothWriter "$storage\writer.lock"
     try {
         $observed=$false
-        if ($Task -ceq 'Market') { $slot='close'; Invoke-RothSupportNode Market }
+        $marketFailed=$false
+        if ($Task -ceq 'Market') {
+            $slot='close'
+            try { Invoke-RothSupportNode Market }
+            catch { $marketFailed=$true } # An earlier committed selection may still need publication.
+        }
         elseif ($Task -ceq 'Drill') {
             $slot='manual'
             Invoke-RothSupportNode Seed
@@ -213,6 +446,7 @@ function Invoke-RothSupport($Task) {
         elseif ($Task -ceq 'Backup') { $slot=Get-RothSupportSlot $start }
         else { throw 'Unknown worker' }
         Publish-RothGenerations $config $engine $slot $start $observed
+        if ($marketFailed) { throw 'Roth market capture blocked' }
     } finally { $lock.Dispose() }
 }
 

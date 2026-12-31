@@ -55,11 +55,14 @@ foreach ($bad in @($opening59.Replace('true','false'),$opening59.Replace('false'
     Reject-Reader { ConvertFrom-RothReaderOutput $bad opening }
 }
 Reject-Reader { ConvertFrom-RothReaderOutput ($session59.Replace('unavailable','available')) session }
-$receipt59=[ordered]@{run=$ctx59.run;boot=$ctx59.boot;observed=$now59;report=($opening59|ConvertFrom-Json)}
+$receipt59=[ordered]@{run=$ctx59.run;boot=$ctx59.boot;observed=$now59;sha256='f'*64;report=($opening59|ConvertFrom-Json)}
 function Read-SyntheticReceipt {
-    return ConvertFrom-RothReaderReceipt ($receipt59|ConvertTo-Json -Depth 4 -Compress) $ctx59 opening ($now59-10000) $now59
+    return ConvertFrom-RothReaderReceipt ($receipt59|ConvertTo-Json -Depth 4 -Compress) $ctx59 opening ($now59-10000) $now59 ('f'*64)
 }
 Expect-Reader ((Read-SyntheticReceipt) -ceq 'illustrated')
+$receipt59.sha256='e'*64
+Reject-Reader { Read-SyntheticReceipt }
+$receipt59.sha256='f'*64
 foreach ($key in 'observed','boot','run') {
     $saved=$receipt59[$key]
     $receipt59[$key]=if ($key -eq 'run') { '2'*32 } else { $saved-20000 }
@@ -184,6 +187,28 @@ function Test-ReaderRegistration($Collision) {
 Test-ReaderRegistration $false
 Test-ReaderRegistration $true
 
+function Test-ReaderEmergencyDisable {
+    $check=$ctx59.Clone()
+    $name=Get-RothReaderName session
+    $task=[pscustomobject]@{Path='\'+$name;Definition=(New-RothReaderDefinition $fake $check session)}
+    $task | Add-Member ScriptProperty Enabled { return $this.Definition.Settings.Enabled } {
+        $this.Definition.Settings.Enabled=[bool]$args[0]
+    }
+    $task.Enabled=$true
+    $folder=[pscustomobject]@{}
+    $folder | Add-Member ScriptMethod GetTask { Expect-Reader ($args[0] -ceq $name); return $task }
+    function Read-RothReaderRelease { throw 'Synthetic damaged package' }
+    Reject-Reader { Disable-RothReaderPinnedTask $folder $check ($ctx59.sid+'9') $ctx59.run }
+    Reject-Reader { Disable-RothReaderPinnedTask $folder $check $ctx59.sid ('2'*32) }
+    $task.Definition.Actions.Entry.Arguments+=' -x'
+    Reject-Reader { Disable-RothReaderPinnedTask $folder $check $ctx59.sid $ctx59.run }
+    Expect-Reader $task.Enabled
+    $task.Definition.Actions.Entry.Arguments=Get-RothReaderArgs $ctx59 session
+    $null=Disable-RothReaderPinnedTask $folder $check $ctx59.sid $ctx59.run
+    Expect-Reader (!$task.Enabled)
+}
+Test-ReaderEmergencyDisable
+
 Expect-Reader (((Get-RothReaderFiles) -join ',') -ceq ('worker.ps1,protected.ps1,reader.mjs,runner.mjs,entry.py,'+
     'observer.py,projection.py,sizing.py,guard.py,opening.py,session.py,store.mjs,pipe.mjs,guest.py,bells.mjs,calendar.json'))
 
@@ -255,14 +280,14 @@ function Test-ReaderPackage($Base) {
             if ($sim59.fault -ceq 'identity') { throw 'No verified identity' }
             return 'blocked'
         }
+        if ($sim59.fault -ceq 'unverified') { throw 'Interrupted before first session proof' }
         return 'unavailable'
     }
     function Confirm-RothReaderHost {}
-    function Start-RothReaderJob($Folder,$Check,$Kind,$Progress) {
-        Expect-Reader ($Kind -ceq 'session')
+    function Enable-RothReaderSession($Folder,$Check) {
+        $null=Confirm-RothReaderPackage $Check.root $Check $true
         $sim59.sessionAttempts++
         if ($sim59.fault -ceq 'session') { throw 'Session failed' }
-        $Progress.stamp=[datetime]::Now
     }
     function Disable-RothReaderJob { $sim59.stops++ }
     function Assert-RothReaderAbsent {}
@@ -275,6 +300,8 @@ function Test-ReaderPackage($Base) {
         Expect-Reader ($attempts.prompts -eq 1 -and $attempts.registrations -eq 0 -and $ctx59.phase -ceq 'account confirmation')
     }
     $sim59.fault='identity'
+    Reject-Reader { Install-RothReader $null $null $ctx59 }
+    $sim59.fault='unverified'
     Reject-Reader { Install-RothReader $null $null $ctx59 }
     Expect-Reader ($sim59.sessionAttempts -eq 0 -and !(Test-Path -LiteralPath "$root\session-only.txt"))
     $sim59.fault='session'
@@ -320,14 +347,19 @@ function Test-ReaderPromotion($Base) {
             [IO.File]::Replace("$service59\replacement.tmp",$path,[NullString]::Value)
         } finally { $stream.Dispose() }
     }
-    function Assert-RothReaderText { if ($state.fault -eq 'hold') { throw 'Changed hold' } }
+    function Assert-RothReaderText {
+        if ($state.fault -eq 'hold') { throw 'Changed hold' }
+        if ($state.fault -eq 'changed') { [IO.File]::AppendAllText("$service59\current.json",' ') }
+    }
     function Test-RothSupportEngine {
         if ($state.fault -eq 'engine') { return @{run='different'} }
         return @{run='running'}
     }
-    function Write-AegisLocal {
+    function Write-AegisLocal($Path,$Record) {
+        $published="$service59\$($Record.report.mode).json"
+        Expect-Reader ((Get-FileHash -LiteralPath $published).Hash -ieq $Record.sha256 -and
+            [IO.File]::ReadAllText($published) -ceq $state.frame)
         if ($state.fault -eq 'receipt') { throw 'Receipt failed' }
-        if ($state.fault -eq 'changed') { [IO.File]::AppendAllText("$service59\current.json",' ') }
         $state.summary++
     }
     function Invoke-RothReaderNode($Payload) {
@@ -343,6 +375,7 @@ function Test-ReaderPromotion($Base) {
         if ($mode -eq 'session') {
             $summary59=$session59|ConvertFrom-Json
             if ($state.fault -eq 'issue') { $frame59.issue='history' }
+            elseif ($state.fault -eq 'mismatch') { $frame59.issue='identity' }
             else {
                 $frame59.value=@{date=$tip.close;timestamp=$checked-1000;kind='close';cents=1234}
                 $summary59.result='available'
@@ -369,20 +402,59 @@ function Test-ReaderPromotion($Base) {
     }
     $state.fault='changed'
     Reject-Reader { Publish-RothReaderResult $context $input59 @{} }
-    Expect-Reader ($state.summary -eq 1 -and [IO.File]::ReadAllText("$service59\session.json") -ceq 'null')
+    Expect-Reader ($state.summary -eq 0 -and [IO.File]::ReadAllText("$service59\session.json") -ceq 'null')
+    & {
+        # A fresh observer tick after the first file read is admissible.
+        $clock=@{time=$now;reads=0}
+        function Get-RothReaderClock { return $clock.time }
+        function Read-RothReaderData($Path,$Limit) {
+            if ($Path.EndsWith('status.json')) {
+                $clock.reads++
+                if ($clock.reads -eq 1) { throw [IO.IOException]::new('Retry atomic read') }
+                $clock.time=$now+1
+                $status.observed=$now+1
+                return ($status|ConvertTo-Json -Compress)
+            }
+            return [IO.File]::ReadAllText($Path)
+        }
+        Assert-RothOpeningReady $service59 $input59.boot
+        Expect-Reader ($clock.reads -eq 2)
+        function Get-RothReaderClock { return $now }
+        Reject-Reader { Assert-RothOpeningReady $service59 $input59.boot }
+    }
+    $input59.mode='opening'
+    $current.result.deadline=$now+1500000
+    [IO.File]::WriteAllText("$service59\current.json",($current|ConvertTo-Json -Compress))
+    Reject-Reader { Publish-RothReaderResult $context $input59 @{} }
+    Expect-Reader (!(Test-Path -LiteralPath "$private59\opening.claim"))
+    $current.result.deadline=$now+3600000
+    [IO.File]::WriteAllText("$service59\current.json",($current|ConvertTo-Json -Compress))
+    $input59.mode='session'
     foreach ($fault in 'busy','issue','','opening') {
         $state.fault=$fault
         if ($fault -eq 'opening') { $input59.mode='opening' }
         $lock=$null
         if ($fault -eq 'busy') { $lock=[IO.File]::Open("$service59\writer.lock",'Open','ReadWrite','None') }
-        try { Publish-RothReaderResult $context $input59 @{} }
+        try { Invoke-RothReaderCheck $context $input59 @{} }
         finally { if ($lock) { $lock.Dispose() } }
-        Expect-Reader ([IO.File]::ReadAllText("$service59\$($input59.mode).json") -ceq $state.frame -and
+        Expect-Reader ([IO.File]::ReadAllText("$service59\session.json") -ceq $state.frame -and
             [IO.File]::ReadAllText("$private59\pending-$($input59.mode).json") -ceq 'null')
     }
     Reject-Reader { Publish-RothReaderResult $context $input59 @{} }
-    Expect-Reader ($state.calls -eq 13 -and $state.summary -eq 5 -and
-        [IO.File]::ReadAllText("$service59\opening.json") -ceq $state.frame)
+    Expect-Reader ($state.calls -eq 14 -and $state.summary -eq 5 -and
+        ([IO.File]::ReadAllText("$service59\opening.json")|ConvertFrom-Json).report.identity)
+    $input59.mode='session'
+    $state.fault='mismatch'
+    Reject-Reader { Invoke-RothReaderCheck $context $input59 @{} }
+    Expect-Reader ((Test-Path -LiteralPath "$private59\identity.hold") -and
+        [IO.File]::ReadAllText("$service59\session.json") -ceq 'null')
+    $state.fault=''
+    Reject-Reader { Invoke-RothReaderCheck $context $input59 @{} }
+    Expect-Reader ($state.calls -eq 15 -and $state.summary -eq 5)
+    Reject-Reader { Assert-RothReaderExit 59 $Base }
+    Expect-Reader (!(Test-Path -LiteralPath "$Base\identity.hold"))
+    Reject-Reader { Assert-RothReaderExit 61 $Base }
+    Expect-Reader (Test-Path -LiteralPath "$Base\identity.hold")
 }
 
 function Test-ReaderMarketScope($Folder) {

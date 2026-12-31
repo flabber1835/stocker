@@ -56,12 +56,58 @@ def test_independent_vetoes(cause, change_set):
 def test_account_identity_and_frozen_plan():
     p, e, now = demo.sample("formation")
     for edited in [change(p, capital=D("10001")), change(p, account=UUID(int=1234)),
-                   change(p, reuse_posted=False), change(p, exposure=D(".5")), change(p, lines=p.lines[::-1])]:
+                   change(p, reuse_posted=False), change(p, exposure=D(".5"))]:
         check(edited, e, now, "mandate")
     check(change(p, lines=(change(p.lines[0], buy=D("1.999")),)), e, now, "invalid")
     check(change(p, exposure=D(2)), e, now, "invalid")
     p, e = pinned(p, e, account=UUID(int=0))
     check(p, change(e, account=p.account), now, "mandate")
+
+
+def test_equivalent_permutation_trailing_zero_and_signed_zero_have_one_fingerprint():
+    plan, e, now = demo.sample("formation")
+    x, y = plan.lines
+    edited = change(plan, lines=(y, change(x, start=D("-0.0000000000"), buy=D("5500.0000"))),
+                    exposure=D("0.5500"), capital=D("1e4"))
+    assert g.fingerprint(plan) == g.fingerprint(edited)
+    check(edited, e, now, "buy")
+    for amount in [D("5500.00001"), D("5500.000000000000000000000000000000001")]:
+        check(change(edited, lines=(y, change(x, buy=amount))), e, now, "invalid")
+
+
+def test_settled_only_rotation_must_be_fully_viable_before_sale():
+    p, e, now = demo.sample("sale")
+    p, e = pinned(p, e, reuse_posted=False)
+    check(p, e, now, "funding")
+    for cash, expected in [(D("10000"), "funding"), (D("10000.01"), "sell")]:
+        revised, current = pinned(p, e, cash=cash, power=cash, settled=cash)
+        check(revised, change(current, cash=cash, power=cash, settled=cash), now, expected)
+
+
+def test_sale_feasibility_counts_commitments_and_rounding_but_never_spends_marks(monkeypatch):
+    p, e, now = demo.sample("sale")
+    monkeypatch.setattr(g.funding, "allocate", lambda *a, **kw: pytest.fail("Cannot fund from marks"))
+    check(p, e, now, "sell")
+    check(p, change(e, commitments=D(".30")), now, "funding")
+    p, e = pinned(p, e, cash=D("100"), power=D("100"), settled=D(0))
+    lower = change(e.quotes[-1], price=D("99.99"))
+    check(p, change(e, cash=p.cash, power=p.power, quotes=(*e.quotes[:-1], lower)), now, "funding")
+
+
+@pytest.mark.parametrize("sleeve", [False, True])
+def test_retained_marks_must_follow_last_fill_on_both_sleeves(sleeve):
+    p, e, now = demo.sample("posted")
+    x, y, z = p.lines
+    a, b, c = e.quotes
+    if sleeve:
+        x, a = change(x, symbol="BIL"), change(a, symbol="BIL")
+        z, c = change(z, symbol="CCC"), change(c, symbol="CCC")
+    x = change(x, start=D(1), buy=D("5400"))
+    a = change(a, position=D(1), price=D(100))
+    p, e = pinned(p, e, lines=(x, y, z), exposure=D(".45") if sleeve else D(1))
+    check(p, change(e, quotes=(a, b, c)), now, "buy")
+    check(p, change(e, quotes=(change(a, observed=now-timedelta(seconds=2)), b, c)), now, "sales")
+    check(p, change(e, quotes=(change(a, price=D("100.01")), b, c)), now, "capital")
 
 
 def test_market_window():
@@ -137,6 +183,10 @@ def test_two_sales_and_repeated_broker_identity():
     # A discrepancy below the ordinary dollar tolerance is still stale buying power.
     check(p, e, now, "posting")
     check(p, change(e, power=e.cash), now, "buy")
+    delayed = change(e.quotes[0], observed=now-timedelta(seconds=1))
+    last = change(s, filled=now)
+    for sales in ((e.sales[1], last), (last, e.sales[1])):
+        check(p, change(e, power=e.cash, sales=sales, quotes=(delayed, *e.quotes[1:])), now, "sales")
 
 
 def test_account_ceiling_includes_retained_holdings_and_sleeve():

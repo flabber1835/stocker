@@ -1,7 +1,11 @@
 // A single, bounded binary exchange with a fixed command in the registered guest.
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
+import { join, resolve } from "node:path"
+import { pipeline } from "node:stream/promises"
+import { isMainThread, MessageChannel, receiveMessageOnPort, Worker, workerData } from "node:worker_threads"
 import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs"
 
 export const limit = 384 * 1024 * 1024
 const day = ["context.json", "day.json", "observation.gz"]
@@ -34,18 +38,143 @@ function size(n, width = 4) {
   return bytes
 }
 
+export const capacity = 2 * 1024 ** 3
+const wsl = "C:\\Windows\\System32\\wsl.exe"
+let deadline = Infinity
+
+export function budget(ms) {
+  check(Number.isSafeInteger(ms) && ms > 0 && ms <= 3000000)
+  deadline = Math.min(deadline, performance.now() + ms)
+}
+
+export function remaining(minimum = 1) {
+  const ms = Math.floor(deadline - performance.now())
+  check(ms >= minimum)
+  return ms
+}
+
+export function sharedFile(folder, item) {
+  remaining()
+  const { name, size, sha } = item
+  check(object(name) && Number.isSafeInteger(size) && size > 0 && size <= limit && /^[a-f0-9]{64}$/.test(sha))
+  const path = join(folder, name)
+  const stat = lstatSync(path)
+  check(stat.isFile() && stat.nlink === 1 && stat.size === size && realpathSync.native(path) === resolve(path))
+  return path
+}
+
+// Skip the large aggregate allocation. Only constant reviewed modules, a
+// bounded header and the small day payload travel in the worker message.
 export function encode(header, ...sets) {
   const text = Buffer.from(JSON.stringify(header))
   const data = [size(text.length, 2), text]
+  let total = 0, streamed = false
   for (const files of sets) {
+    check(files.size <= 5000)
     data.push(size(files.size))
+    if (files.archive) {
+      const { folder, items } = files.archive
+      check(items.length === files.size)
+      for (const item of items) {
+        sharedFile(folder, item)
+        data.push(size(item.name.length, 1), Buffer.from(item.name), size(item.size), { folder, item })
+        total += item.size
+      }
+      streamed = true
+      continue
+    }
     for (const [name, bytes] of files) {
       check(/^[a-z0-9_.-]{1,128}$/.test(name) && Buffer.isBuffer(bytes) && bytes.length > 0)
       data.push(size(name.length, 1), Buffer.from(name), size(bytes.length), bytes)
     }
   }
-  check(data.reduce((n, chunk) => n + chunk.length, 0) <= limit)
-  return Buffer.concat(data)
+  const resident = data.reduce((n, chunk) => n + (chunk.length ?? 0), 0)
+  check(resident <= limit && resident + total <= capacity)
+  if (streamed) return { data, fill: n => text.fill(n) }
+  try { return Buffer.concat(data) }
+  finally { text.fill(0) }
+}
+
+export async function* chunks(data) {
+  for (const part of data) {
+    if (ArrayBuffer.isView(part)) {
+      yield part
+      continue
+    }
+    const digest = createHash("sha256")
+    let left = part.item.size
+    const input = createReadStream(sharedFile(part.folder, part.item), { highWaterMark: 256 << 10 })
+    for await (const chunk of input) {
+      left -= chunk.length
+      check(left >= 0)
+      digest.update(chunk)
+      yield chunk
+    }
+    check(!left && digest.digest("hex") === part.item.sha)
+  }
+}
+
+// The worker owns its WSL child, enforces the same timeout, and signals
+// completion only after the full verified input and a clean output EOF.
+async function streamRun({ args, data, options }) {
+  const child = spawn(wsl, args, options)
+  try {
+    const output = []
+    let count = 0
+    const receive = async () => {
+      for await (const part of child.stdout) {
+        count += part.length
+        check(count <= options.maxBuffer)
+        output.push(part)
+      }
+    }
+    const [[code]] = await Promise.all([once(child, "close"), pipeline(chunks(data), child.stdin), receive()])
+    check(code === 0 && count > 0)
+    return Buffer.concat(output)
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+  }
+}
+
+if (!isMainThread && workerData?.role === "aegis-stream") {
+  const { port, signal } = workerData
+  try {
+    const out = await streamRun(workerData)
+    port.postMessage(out)
+  } catch {
+    // Fixed failure only. Never serialize command, payload or errors.
+  } finally {
+    port.close()
+    Atomics.store(signal, 0, 1)
+    Atomics.notify(signal, 0)
+  }
+}
+
+export function execute(args, input, maxBuffer, maximum) {
+  const timeout = Math.min(maximum, remaining())
+  const options = { windowsHide: true, stdio: ["pipe", "pipe", "ignore"], maxBuffer, timeout,
+    env: { SystemRoot: "C:\\Windows", WSL_UTF8: "1" } }
+  if (Buffer.isBuffer(input)) {
+    const child = spawnSync(wsl, args, { ...options, input })
+    check(!child.error && child.status === 0)
+    return child.stdout
+  }
+  const signal = new Int32Array(new SharedArrayBuffer(4))
+  const { port1, port2 } = new MessageChannel()
+  const worker = new Worker(new URL(import.meta.url), {
+    execArgv: [], transferList: [port2],
+    workerData: { role: "aegis-stream", args, data: input.data, options, signal, port: port2 }
+  })
+  worker.on("error", () => {})
+  try {
+    check(Atomics.wait(signal, 0, 0, timeout + 2000) !== "timed-out")
+    const output = receiveMessageOnPort(port1)?.message
+    check(output instanceof Uint8Array && output.length <= maxBuffer)
+    return Buffer.from(output.buffer, output.byteOffset, output.byteLength)
+  } finally {
+    port1.close()
+    void worker.terminate()
+  }
 }
 
 export function decode(bytes, action, width = 4) {
@@ -64,28 +193,40 @@ export function decode(bytes, action, width = 4) {
   const files = new Map()
   for (let i = 0; i < count; i++) {
     const name = take(take(1)[0]).toString("utf8")
-    check((action === "collect" ? day.includes(name) : object(name)) && !files.has(name))
+    check((action === "collect" ? (day.includes(name) || name === "labels.json") : object(name)) && !files.has(name))
     files.set(name, take(number()))
   }
   check(offset === bytes.length)
-  if (action === "collect") check(count === 3 && /^[a-f0-9]{64}$/.test(result.digest))
+  if (action === "collect") check(day.every(name => files.has(name)) &&
+    (files.get("labels.json")?.length ?? 0) <= 2 << 20 && /^[a-f0-9]{64}$/.test(result.digest))
   return { result, files }
 }
 
-export function transact(action, pins, shared = new Map(), frame = new Map(), provider = null, probe = false) {
+export function transact(action, pins, shared = new Map(), frame = new Map(), provider = null, probe = false, offset = 0) {
   const modules = new Map()
   const names = action === "collect" ? ["collect.py", "provider.py"] : action === "advance" ? ["advance.py"] : []
   for (const name of names) modules.set(name, readFileSync(new URL(name, import.meta.url)))
+  if (action === "collect" && !probe) {
+    const name = "issuer-reference.json"
+    const file = new URL(name, import.meta.url)
+    if (existsSync(file)) {
+      const stat = lstatSync(file)
+      check(stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= 10 << 20)
+      const data = readFileSync(file)
+      check(data.length === stat.size)
+      modules.set(name, data)
+    }
+  }
   check((action === "collect") === !!provider)
   check(!probe || action === "collect")
-  const input = encode(provider ? { pins, provider, probe } : { pins }, modules, shared, frame)
+  const header = action === "seed" ? { pins, offset } : provider ? { pins, provider, probe } : { pins }
+  const input = encode(header, modules, shared, frame)
   try {
-    const child = spawnSync("C:\\Windows\\System32\\wsl.exe", command(action), {
-      windowsHide: true, input, stdio: ["pipe", "pipe", "ignore"], maxBuffer: limit,
-      env: { SystemRoot: "C:\\Windows", WSL_UTF8: "1" }, timeout: 1250000
-    })
-    check(!child.error && child.status === 0)
-    return decode(child.stdout, probe ? "restore" : action)
+    const output = execute(command(action), input, limit, 1250000)
+    const reply = decode(output, probe ? "restore" : action)
+    if (action === "advance") reply.delta = true
+    if (action === "seed") check(reply.result.page)
+    return reply
   } finally {
     input.fill(0)
   }

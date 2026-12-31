@@ -65,8 +65,13 @@ def _basket(model, validated, capacity, cash, power):
 
 
 def _inspect(reader, expected, assets, report):
-    initial = observer._snapshot(reader, expected, report)
-    for uid, symbol in assets.items():
+    # A number match alone is not a completed identity check. Do not publish
+    # provisional identity on an interrupted or inconsistent second read.
+    observed = {}
+    initial = observer._snapshot(reader, expected, observed, permit_inventory=True)
+    positions, orders = initial[3:]
+    targets = {} if positions or orders else assets
+    for uid, symbol in targets.items():
         observer._require(uid != initial[0]["id"] and symbol != expected, "asset")
         item = reader.get(observer._ASSET + uid)
         observer._required(item, "id", "symbol", "class", "status", "tradable", "fractionable")
@@ -74,9 +79,12 @@ def _inspect(reader, expected, assets, report):
                           and item["status"] == "active" and item["tradable"] is True
                           and item["fractionable"] is True, "asset")
         report["assets"] += 1
-    observer._snapshot(reader, expected, report, initial)
+    observer._snapshot(reader, expected, observed, initial, permit_inventory=True)
     reader.remaining()
-    return initial
+    report.update(observed)
+    observer._require(not positions, "positions")
+    observer._require(not orders, "orders")
+    return initial[:3]
 
 
 def observe(provider: dict, expected: str, model: dict) -> dict:
@@ -99,8 +107,8 @@ def observe(provider: dict, expected: str, model: dict) -> dict:
                 raise observer._Blocked("funding") from None
             day = validated[0].session
             start = _window(day, model)
-            reader = observer._Reader(provider, model["deadline"])
-            account, _, capacity = _inspect(reader, expected, assets, report)
+            with observer._Reader(provider, model["deadline"]) as reader:
+                account, _, capacity = _inspect(reader, expected, assets, report)
             cash, power = observer._decimal(account["cash"]), observer._decimal(account["buying_power"])
             discrepancy = abs(cash - power) > 1
             observer._require(not discrepancy, "funding")
@@ -122,11 +130,6 @@ def observe(provider: dict, expected: str, model: dict) -> dict:
             report["funding"] = "model_blocked"
         if reason == "obligations" and report["obligations"] == "clear":
             report["obligations"] = "unknown"
-        # The shared reader marks a number match before checking subtype.
-        # Neither a contradicted Roth nor an unstable binding can identify
-        # this account for the independent read-only session schedule.
-        if reason in ("subtype", "changed"):
-            report.update(identity=False, roth="unknown", obligations="unknown", positions=-1, orders=-1)
     except (HTTPException, OSError):
         report["reason"] = "transport"
     except Exception:

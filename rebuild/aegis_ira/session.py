@@ -1,8 +1,6 @@
 """One held, read-only Roth session result. Nothing private leaves this process."""
 from datetime import UTC, datetime
 from decimal import Decimal, ROUND_HALF_EVEN
-from email.utils import parsedate_to_datetime
-import json
 import re
 from typing import NamedTuple
 from urllib.parse import urlencode
@@ -67,7 +65,7 @@ class _SessionReader(observer._Reader):
     def read(self, path):
         _require(path in (observer._ACCOUNT, self.history, self.activities, self.daily))
         try:
-            return self._get_json(path)
+            return self._get_json(path, _MAX_BODY)
         except observer._Blocked as error:
             if error.args == ("stale",):
                 raise
@@ -75,30 +73,12 @@ class _SessionReader(observer._Reader):
         except Exception:
             raise observer._Blocked("transport") from None
 
-    def _get_json(self, path):
-        conn = observer.HTTPSConnection("api.alpaca.markets", timeout=min(8, self.remaining()), context=self._tls)
-        try:
-            conn.request("GET", path, headers={"APCA-API-KEY-ID": self._key, "APCA-API-SECRET-KEY": self._secret})
-            response = conn.getresponse()
-            _require(response.status == 200)
-            stamp = parsedate_to_datetime(response.getheader("Date"))
-            size = response.getheader("Content-Length")
-            transfer = response.getheader("Transfer-Encoding")
-            _require(stamp.tzinfo and abs(_now() - int(stamp.timestamp()) * 1000) <= 30_000, "stale")
-            _require(response.getheader("Content-Encoding", "identity").lower() == "identity"
-                     and re.fullmatch(r"application/json(?:;\s*charset=utf-8)?",
-                                      response.getheader("Content-Type", ""), re.I | re.ASCII)
-                     and not any(response.getheader(k) for k in ("Link", "X-Next-Page-Token", "Content-Range"))
-                     and (transfer is None or (transfer.lower() == "chunked" and size is None))
-                     and (size is None or (re.fullmatch(r"[1-9][0-9]{0,6}", size) and int(size) <= _MAX_BODY)))
-            body = response.read(_MAX_BODY + 1)
-            _require(0 < len(body) <= _MAX_BODY and (size is None or int(size) == len(body))
-                     and self._key.encode() not in body and self._secret.encode() not in body)
-        finally:
-            conn.close()
-        self.remaining()
-        return json.loads(body.decode("utf-8"), object_pairs_hook=observer._unique,
-                          parse_float=Decimal, parse_constant=observer._invalid_number)
+
+def _account(row, expected):
+    observer._account(row, expected, {})
+    # Posted income/fees remain in the equity series. Without explicit
+    # transfer evidence, even a clean activity ledger is inconclusive.
+    _require(all(row.get(k) is not None for k in ("pending_transfer_in", "pending_transfer_out")), "cashflow")
 
 
 def _amount(value):
@@ -192,18 +172,18 @@ def read_report(provider: dict, expected: str, model: dict) -> dict:
                  and type(model) is dict and model.keys() == {"deadline"} and type(model["deadline"]) is int)
         _require(started < model["deadline"] <= started + 150_000, "stale")
         window = _window(started)
-        reader = _SessionReader(provider, model["deadline"], window, started)
-        issue = "account"
-        initial = reader.read(observer._ACCOUNT)
-        observer._account(initial, expected, {})
-        issue = "history"
-        history = reader.read(reader.history)
-        result = _result(history, window, started, reader)
-        issue = "cashflow"
-        _activities(reader.read(reader.activities))
-        issue = "account"
-        final = reader.read(observer._ACCOUNT)
-        observer._account(final, expected, {})
+        with _SessionReader(provider, model["deadline"], window, started) as reader:
+            issue = "account"
+            initial = reader.read(observer._ACCOUNT)
+            _account(initial, expected)
+            issue = "history"
+            history = reader.read(reader.history)
+            result = _result(history, window, started, reader)
+            issue = "cashflow"
+            _activities(reader.read(reader.activities))
+            issue = "account"
+            final = reader.read(observer._ACCOUNT)
+            _account(final, expected)
         _require(initial["id"] == final["id"], "identity")
         issue = "baseline"
         if window.kind == "intraday":

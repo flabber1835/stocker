@@ -13,6 +13,7 @@ KIT = HOME / "testudo/release-0a1c5525d"
 LIMIT = 384 << 20
 OBJECT = re.compile(r"(?:aegis-archive\.role|\d{4}-\d{2}-\d{2}\.sha256|[0-9a-f]{64}\.(?:aegis|verified\.json))", re.ASCII)
 DAY = {"observation.gz", "context.json", "day.json"}
+ISSUER = "issuer-reference.json"
 
 
 def check(ok):
@@ -39,17 +40,24 @@ def receive(pipe, folder, allowed, budget):
         budget[0] -= size
         check(budget[0] >= 0)
         with (folder / name).open("xb") as target:
-            target.write(exact(pipe, size))
+            check(0 < size <= LIMIT)
+            while size:
+                length = min(size, 1 << 20)
+                target.write(exact(pipe, length))
+                size -= length
     return folder
 
 
-def send(output, result, folder, names):
+def send(output, result, folder, names, *, labels=None):
     raw = json.dumps(result, allow_nan=False, separators=(",", ":")).encode("ascii")
     output.write(len(raw).to_bytes(4))
     output.write(raw)
+    if labels is not None:
+        check(names == DAY and 0 < len(labels) <= 2 << 20)
+        names = names | {"labels.json"}
     output.write(len(names).to_bytes(4))
     for name in sorted(names):
-        payload = (folder / name).read_bytes()
+        payload = labels if name == "labels.json" else (folder / name).read_bytes()
         output.write(len(name).to_bytes(1) + name.encode("ascii") + len(payload).to_bytes(4))
         output.write(payload)
 
@@ -63,48 +71,74 @@ def members(shared, receipt):
     } | {f"{x}.sha256" for x in days}
 
 
-def describe(receipt):
+def following(close):
     from stocker_batch.planning import closing_calendar
-    close = date.fromisoformat(receipt["close"])
     calendar = closing_calendar(close)
     day = calendar.next_session(close).date()
     due = calendar.session_close(day).to_pydatetime() + timedelta(minutes=45)
+    return str(day), int(due.timestamp() * 1000)
+
+
+def describe(receipt):
+    day, deadline = following(date.fromisoformat(receipt["close"]))
     check(receipt["status"] == "verified" and receipt["recovery_hold"] is True
           and receipt["trading_enabled"] is False and receipt["voters"] == 60
           and type(receipt["books"]) is int and 60 <= receipt["books"] <= 1000
           and type(receipt["target"]) in (int, float) and 0 <= receipt["target"] <= 1)
-    return dict(receipt, next=str(day), deadline=int(due.timestamp() * 1000))
+    return dict(receipt, next=day, deadline=deadline)
 
 
-def acquire(root, shared, pins, frame, due, provider):
+def acquire(root, shared, pins, frame, due, provider, *, pending=None):
     from functools import partial
     from aegis_backup import archive, archive_days, archive_store as store, portable
-    from deploy import aegis_ownership
+    from deploy import aegis_ownership, aegis_context
+    from stocker_batch.planning import closing_calendar
     from stocker_batch import aegis_journal as log, testudo_evidence
     from aegis_roth.collect import collect
     from aegis_roth.provider import MarketProvider
 
-    previous = date.fromisoformat(pins["close"])
+    check(provider.keys() == {"key", "secret"})
+    previous = closing_calendar(due).previous_session(due).date()
     held = root / "held"
     offline = True
     def guard(event, args):
         if offline:
             portable._offline(event, args)
     sys.addaudithook(guard)
-    archive.restore(shared, pins["shared_sha256"], pins["lineage"], retain=held)
-    day_pin = store.pin((shared / f"{previous}.sha256").read_text().removesuffix("\n"))
-    source = root / "previous"
-    store.open_into(shared, day_pin, source)
-    row, _ = archive_days._read(source, previous)
+    if pending is None:
+        check(str(previous) == pins["close"])
+        archive.restore(shared, pins["shared_sha256"], pins["lineage"], retain=held)
+        day_pin = store.pin((shared / f"{previous}.sha256").read_text().removesuffix("\n"))
+        source = root / "previous"
+        store.open_into(shared, day_pin, source)
+        checkpoint = log.read(held / "replay/latest.gz")
+        check(checkpoint[:64] == pins["lineage"].encode())
+        state = log.unpack(checkpoint[64:])
+        unheld = partial(aegis_ownership.proof, held / "epoch/snapshot.zip", held / "replay", state,
+                         lineage=pins["lineage"])
+    else:
+        # A queued frame is only a native predecessor for acquisition. Never
+        # manufacture yesterday's portfolio or use an older one as a proxy.
+        check(str(previous) > pins["close"])
+        source, state, unheld = pending, None, None
+    row, context = archive_days._read(source, previous)
     record = testudo_evidence._decode(*row[:3], gzip.decompress(row[3]))
-    checkpoint = log.read(held / "replay/latest.gz")
-    check(checkpoint[:64] == pins["lineage"].encode() and provider.keys() == {"key", "secret"})
-    state = log.unpack(checkpoint[64:])
-    unheld = partial(aegis_ownership.proof, held / "epoch/snapshot.zip", held / "replay", state,
-                     lineage=pins["lineage"])
+    terms = aegis_context.decode(context, previous, record) if context else ()
+    prior = terms[2].get("reference") if len(terms) == 3 else None
+    issuer = root / "aegis_roth" / ISSUER
+    if prior is None and pending is None and issuer.exists():
+        from aegis_roth.collect import previous_reference
+        prior = previous_reference(held / "replay/context")
+    warnings, labels = {}, {}
     offline = False
-    collect(record, state, due, frame, provider=MarketProvider(provider["key"], provider["secret"]), unheld=unheld)
+    digest = collect(record, state, due, frame, provider=MarketProvider(provider["key"], provider["secret"]),
+                     unheld=unheld, issuer=issuer if issuer.exists() else None, prior_reference=prior,
+                     warnings=warnings, labels=labels)
     check({p.name for p in frame.iterdir()} == DAY)
+    after, deadline = following(due)
+    data = json.dumps(labels, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+    return (dict(digest=digest, captured=str(due), after=after, deadline=deadline, warnings=warnings),
+            data if labels and len(data) <= 2 << 20 else None)
 
 
 def check_access(provider, day):
@@ -121,24 +155,63 @@ def check_access(provider, day):
     return dict(status="observed", close=str(day))
 
 
+def seed_page(shared, names, offset, maximum=96 << 20):
+    # The enrollment hash fixes both the manifest and its sorted references.
+    import hashlib
+    inventory = sorted(names)
+    check(type(offset) is int and 0 <= offset < len(inventory) <= 5000)
+    fingerprint = hashlib.sha256("\n".join(inventory).encode("ascii")).hexdigest()
+    size, page = 0, []
+    for name in inventory[offset:]:
+        length = (shared / name).stat().st_size
+        check(0 < length < LIMIT - 4096)
+        if page and size + length > maximum:
+            break
+        size += length
+        page.append(name)
+    return dict(offset=offset, count=len(inventory), fingerprint=fingerprint), page
+
+
+def additions(before, after, receipt, result, due, frame_pin):
+    old, new = receipt["shared_sha256"], result["shared_sha256"]
+    keep = before - {old + ".aegis", old + ".verified.json"}
+    extra = {new + ".aegis", new + ".verified.json", str(due) + ".sha256", frame_pin + ".aegis"}
+    check(len(keep) + 2 == len(before) and len(extra) == 4 and not keep & extra and keep | extra == after)
+    return extra
+
+
 def run(root, action, pipe, output):
+    previous = sys.path[:]
+    try:
+        return _run(root, action, pipe, output)
+    finally:
+        sys.path[:] = previous
+
+
+def _run(root, action, pipe, output):
     from aegis_backup import archive, archive_commit as commit, envelope, roth_guest
     from deploy import testudo_host
     from stocker_batch.json_fields import unique_keys
 
     header = json.loads(exact(pipe, int.from_bytes(exact(pipe, 2))), object_pairs_hook=unique_keys)
-    check(header.keys() == ({"pins", "provider", "probe"} if action == "collect" else {"pins"}))
+    paged = action == "seed" and header.keys() == {"pins", "offset"}
+    check(paged or header.keys() == ({"pins", "provider", "probe"} if action == "collect" else {"pins"}))
     pins = header["pins"]
     check(pins.keys() == {"shared_sha256", "lineage", "close"})
     budget = [LIMIT]
     modules = {"advance.py"} if action == "advance" else (
         {"collect.py", "provider.py"} if action == "collect" else set())
-    package = receive(pipe, root / "aegis_roth", modules.__contains__, budget)
-    check({p.name for p in package.iterdir()} == modules)
+    allowed = modules | {ISSUER} if action == "collect" and header["probe"] is False else modules
+    package = receive(pipe, root / "aegis_roth", allowed.__contains__, budget)
+    check(modules <= {p.name for p in package.iterdir()})
     sys.path.insert(0, str(root))
+    budget[0] += (2 << 30) - LIMIT
     shared = receive(pipe, root / "shared", OBJECT.fullmatch, budget)
+    budget[0] = min(budget[0], LIMIT)
     frame = receive(pipe, root / "day", DAY.__contains__, budget)
-    check(not pipe.read(1) and {p.name for p in frame.iterdir()} == (DAY if action == "advance" else set()))
+    present = {p.name for p in frame.iterdir()}
+    check(not pipe.read(1) and (present == DAY if action == "advance" else
+          not present or action == "collect" and header["probe"] is False and present == DAY))
     if action == "collect":
         check(type(header["probe"]) is bool)
         if header["probe"]:
@@ -152,7 +225,13 @@ def run(root, action, pipe, output):
         check(not any(shared.iterdir()) and pins == roth_guest._pins(HOME / "inputs/pins.json"))
         shared = HOME / "inputs/shared"
     receipt = commit.select(shared, pins["shared_sha256"], pins["lineage"])
-    check(receipt["close"] == pins["close"] and {p.name for p in shared.iterdir()} == members(shared, receipt))
+    names = members(shared, receipt)
+    check(receipt["close"] == pins["close"] and {p.name for p in shared.iterdir()} == names)
+    if paged:
+        page, batch = seed_page(shared, names, header["offset"])
+        # The host verifies a detached copy of the entire seed before committing.
+        send(output, dict(describe(receipt), page=page), shared, batch)
+        return
     if action in ("seed", "restore"):
         verified = archive.restore(shared, pins["shared_sha256"], pins["lineage"])
         send(output, describe(verified), shared, members(shared, verified) if action == "seed" else set())
@@ -161,15 +240,25 @@ def run(root, action, pipe, output):
     due = date.fromisoformat(describe(receipt)["next"])
     check(due <= current)
     if action == "collect":
-        check(due == current)
-        acquire(root, shared, pins, frame, due, header["provider"])
-        send(output, {"digest": envelope.frame_digest(frame)}, frame, DAY)
+        pending = None
+        if present:
+            check(due < current)
+            pending, frame = frame, root / "new"
+            frame.mkdir(mode=0o700)
+        else:
+            check(due == current)
+        result, labels = acquire(root, shared, pins, frame, current, header["provider"], pending=pending)
+        if pending is not None:
+            result["predecessor"] = envelope.frame_digest(pending)
+        send(output, result, frame, DAY, labels=labels)
         return
     from aegis_roth.advance import advance
     check(action == "advance")
     result = advance(shared, pins, frame, due)
-    check(envelope.frame_digest(frame) == (shared / f"{due}.sha256").read_text().removesuffix("\n"))
-    send(output, describe(result), shared, members(shared, result))
+    digest = envelope.frame_digest(frame)
+    check((digest + "\n").encode("ascii") == (shared / f"{due}.sha256").read_bytes())
+    extra = additions(names, members(shared, result), receipt, result, due, digest)
+    send(output, describe(result), shared, extra)
 
 
 def main():

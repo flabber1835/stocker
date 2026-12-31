@@ -55,6 +55,16 @@ responses, exceptions or intermediate account values to logs.
   guess a posting time or subtract a flow twice. Recognized ordinary income,
   withholding and fees remain part of the account's return. See the
   [activity types](https://docs.alpaca.markets/us/docs/account-activities).
+* Require explicit zero incoming and outgoing pending transfers on both
+  account reads. A missing or null transfer field leaves cash-flow
+  attribution unknown. Posted fees are part of the return. A nonzero
+  accrued fee, pending regulatory fee or intraday adjustment still blocks
+  attribution because it cannot be matched to a posting. Optional fee
+  fields never establish that there are no obligations for trading.
+  Percentage series are checked for shape and finite numbers only. Dollar
+  results use the verified equity difference and the reported dollar
+  change. The API can use a different denominator and rounding convention
+  for percentages. Neither percentages nor their sign drive the display.
 
 The dashboard observer returns JSON null for any uncertainty. The private
 operator report instead returns one fixed `issue` (baseline, identity,

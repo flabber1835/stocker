@@ -36,12 +36,42 @@ def test_clock_and_holds():
     receipt = dict(close="2026-12-31", books=63, voters=60, trading_enabled=False, recovery_hold=True,
                    status="verified", target=0.55)
     row = guest.describe(receipt)
+    assert guest.describe(receipt | {"books": 64})["books"] == 64
     assert row["next"] == "2027-01-04"
     assert row["deadline"] == int(guest.datetime.fromisoformat("2027-01-04T21:45:00+00:00").timestamp()*1000)
     for change in (dict(trading_enabled=0), dict(recovery_hold=False), dict(status="retained"),
                    dict(voters=61), dict(books=59), dict(target=True)):
         with pytest.raises(ValueError):
             guest.describe(receipt | change)
+
+
+def test_capture_deadline_tracks_holiday_and_early_close():
+    day, deadline = guest.following(guest.date(2026, 11, 25))
+    assert day == "2026-11-27"
+    assert deadline == int(guest.datetime.fromisoformat("2026-11-27T18:45:00+00:00").timestamp() * 1000)
+
+
+def test_public_labels_can_only_accompany_a_complete_transient_day(tmp_path):
+    for name in guest.DAY:
+        (tmp_path / name).write_bytes(b"day")
+    for names, labels in (({"day.json"}, b"{}"), (guest.DAY, b"x" * (2**21 + 1))):
+        with pytest.raises(ValueError):
+            guest.send(BytesIO(), {}, tmp_path, names, labels=labels)
+    stream = BytesIO()
+    guest.send(stream, {}, tmp_path, guest.DAY, labels=b"{}")
+    stream.seek(6)
+    rows = guest.receive(stream, tmp_path / "received", lambda n: n in guest.DAY | {"labels.json"}, [100])
+    assert (rows / "labels.json").read_bytes() == b"{}" and not (tmp_path / "labels.json").exists()
+
+
+@pytest.mark.parametrize("probe,partial", [(True, False), (False, True)])
+def test_probe_rejects_issuer_data_and_capture_rejects_partial_predecessor(tmp_path, probe, partial):
+    header = {"pins": dict(close="2026-12-30", shared_sha256="a"*64, lineage="b"*64),
+              "probe": probe, "provider": {}}
+    modules = [(name, b"dummy") for name in (b"collect.py", b"provider.py", b"issuer-reference.json")]
+    with pytest.raises(ValueError):
+        guest.run(tmp_path, "collect", request(header, modules, [], [(b"day.json", b"day")] if partial else []),
+                  BytesIO())
 
 
 def test_probe_needs_valid_assets_and_correct_historical_session(monkeypatch):
@@ -62,6 +92,100 @@ def test_probe_needs_valid_assets_and_correct_historical_session(monkeypatch):
     data.listings = lambda: b'[{"status":"active","class":"us_equity"},{"status":"inactive","class":"us_equity"}]'
     with pytest.raises(ValueError):
         guest.check_access(data, guest.date(2026, 12, 30))
+
+
+def test_delta_protects_every_prefix_object_and_excludes_old_manifest():
+    old = {"shared_sha256": "a"*64}
+    new = {"shared_sha256": "b"*64}
+    prior = {"a"*64 + ".aegis", "a"*64 + ".verified.json"}
+    added = {"b"*64 + ".aegis", "b"*64 + ".verified.json", "2026-12-31.sha256", "c"*64 + ".aegis"}
+    keep = {"aegis-archive.role", "2026-12-30.sha256", "d"*64 + ".aegis"}
+    args = (old, new, guest.date(2026, 12, 31), "c"*64)
+    assert guest.additions(keep | prior, keep | added, *args) == added
+    for wrong in (keep | prior | added, added, keep, keep | added | {"other"}):
+        with pytest.raises(ValueError):
+            guest.additions(keep | prior, wrong, *args)
+
+
+def test_ordered_oversized_seed_cannot_skip_empty_or_reorder_pages(tmp_path):
+    names = {"c", "a", "b"}
+    for name in names:
+        (tmp_path / name).write_bytes(b"xyz")
+    meta, first = guest.seed_page(tmp_path, names, 0, 6)
+    last, tail = guest.seed_page(tmp_path, names, 2, 6)
+    assert first == ["a", "b"] and tail == ["c"]
+    assert last == meta | {"offset": 2} and meta["count"] == 3
+    for offset in (-1, True, 3, 4):
+        with pytest.raises(ValueError):
+            guest.seed_page(tmp_path, names, offset, 6)
+
+
+@pytest.mark.parametrize("mode", ["probe", "capture", "queue", "advance"])
+def test_complete_held_pipe_transaction(tmp_path, monkeypatch, mode):
+    import sys
+    from aegis_backup import envelope
+    from aegis_roth import advance, provider
+    from deploy import testudo_host
+
+    # Actual binary framing, in-memory replay/provider substitutes only.
+    old, new, frame, epoch = (c * 64 for c in "abcd")
+    pins = dict(close="2026-12-29", shared_sha256=old, lineage="e"*64)
+    receipt = dict(**pins, books=63, voters=60, trading_enabled=False, recovery_hold=True,
+                   status="verified", target=0.55)
+    next_day = "2026-12-30"
+    current = guest.date(2026, 12, 31 if mode == "queue" else 30)
+    monkeypatch.setattr(testudo_host, "_due", lambda *args: current)
+    monkeypatch.setattr(archive_commit, "select", lambda *args: receipt)
+    def references(shared, digest, lineage):
+        if digest == old:
+            return {epoch, old}, {pins["close"]}
+        return {epoch, frame, new}, {pins["close"], next_day}
+    monkeypatch.setattr(archive_commit, "references", references)
+    monkeypatch.setattr(envelope, "frame_digest", lambda path: frame)
+    shared = [(name.encode(), b"test") for name in guest.members(tmp_path, receipt)]
+    modules = [(name, b"synthetic") for name in (b"collect.py", b"provider.py")]
+    header = {"pins": pins, "provider": {"key": "example", "secret": "fixture"}, "probe": mode == "probe"}
+    day = [(name.encode(), b"content") for name in guest.DAY] if mode in ("advance", "queue") else []
+    output = BytesIO()
+    path = sys.path[:]
+    if mode == "probe":
+        shared = []
+        monkeypatch.setattr(provider, "MarketProvider", lambda *a: "detached")
+        monkeypatch.setattr(guest, "check_access", lambda stub, close: {"status": "observed", "close": str(close)})
+    if mode == "advance":
+        header, modules = {"pins": pins}, [(b"advance.py", b"synthetic")]
+        def replay(folder, selected, incoming, due):
+            assert str(due) == next_day and selected == pins
+            assert {p.name for p in incoming.iterdir()} == guest.DAY
+            for item in (new+".aegis", new+".verified.json", frame+".aegis"):
+                (folder / item).write_bytes(b"new")
+            (folder / (next_day+".sha256")).write_bytes((frame+"\n").encode())
+            return dict(receipt, close=next_day, shared_sha256=new)
+        monkeypatch.setattr(advance, "advance", replay)
+    def capture(root, folder, selected, output, date, keys, *, pending):
+        assert (pending is not None) == (mode == "queue") and date == current
+        for name in guest.DAY:
+            (output / name).write_bytes(b"market")
+        return {"digest": frame}, b"{}"
+    monkeypatch.setattr(guest, "acquire", capture)
+    guest.run(tmp_path, "advance" if mode == "advance" else "collect",
+              request(header, modules, shared, day), output)
+    assert sys.path == path
+    output.seek(0)
+    result = json.loads(output.read(int.from_bytes(output.read(4))))
+    if mode == "probe":
+        assert result == {"status": "observed", "close": pins["close"]} and output.read() == part([])
+        return
+    files = guest.receive(output, tmp_path / "returned", lambda name: True, [4096])
+    assert not output.read()
+    if mode == "advance":
+        assert result["shared_sha256"] == new
+        assert {p.name for p in files.iterdir()} == {
+            new+".aegis", new+".verified.json", next_day+".sha256", frame+".aegis"}
+    else:
+        assert result["digest"] == frame
+        assert ("predecessor" in result) == (mode == "queue")
+        assert {p.name for p in files.iterdir()} == guest.DAY | {"labels.json"}
 
 
 def test_seed_or_restore_pipe(monkeypatch, tmp_path):
@@ -102,3 +226,9 @@ def test_seed_or_restore_pipe(monkeypatch, tmp_path):
         assert json.loads(raw[4:4+length]) == guest.describe(receipt)
         assert raw[4+length:] == part(returned)
     assert calls == [(pins["shared_sha256"], pins["lineage"])] * 2
+    raw = attempt(8, "seed", header | {"offset": 0}, [], [], [])
+    length = int.from_bytes(raw[:4])
+    assert json.loads(raw[4:4+length])["page"]["count"] == 1
+    assert raw[4+length:] == part(files)
+    with pytest.raises(ValueError):
+        attempt(9, "seed", header | {"offset": 1}, [], [], [])

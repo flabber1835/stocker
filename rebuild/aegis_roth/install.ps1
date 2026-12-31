@@ -75,7 +75,7 @@ function Protect-RothInput($Name,$InputRecord) {
     } finally { [array]::Clear($raw,0,$raw.Length) }
 }
 
-function Add-RothInputs($Root) {
+function Add-RothMarketInput($Root) {
     # Never read either old broker binding, or use an inherited environment for provider access.
     if (!(Test-Path -LiteralPath "$Root\market.bin")) {
         $credentials=Get-Credential -Message 'Roth LIVE Alpaca key ID and secret for stock listings and market data only. Trading remains disabled.'
@@ -85,6 +85,10 @@ function Add-RothInputs($Root) {
             Protect-RothInput market.bin ([ordered]@{key=$credentials.UserName;secret=$credentials.GetNetworkCredential().Password})
         } finally { if ($credentials) { $credentials.Password.Dispose() } }
     }
+}
+
+function Add-RothInputs($Root) {
+    Add-RothMarketInput $Root
     if (Test-Path -LiteralPath "$Root\checks.bin") { return }
     $existing=[IO.File]::ReadAllText('C:\Users\AegisSvc\AppData\Local\AegisMaxWatch\settings.json')|ConvertFrom-Json
     $seen=@()

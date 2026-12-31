@@ -101,7 +101,19 @@ function Get-RothReaderStartInfo {
     return $si
 }
 
-function Invoke-RothReaderNode($Payload) {
+function Stop-RothReaderIdentity($PrivateDir) {
+    # Presence alone suspends the next read, including after a restart.
+    $hold=[IO.File]::Open("$PrivateDir\identity.hold",'CreateNew','Write','None')
+    try { $hold.Flush($true) } finally { $hold.Dispose() }
+    throw 'Reader identity requires review'
+}
+
+function Assert-RothReaderExit($Code,$PrivateDir) {
+    if ($Code -eq 61) { Stop-RothReaderIdentity $PrivateDir }
+    Assert-AegisTransport ($Code -is [int] -and $Code -eq 0)
+}
+
+function Invoke-RothReaderNode($Payload,$PrivateDir) {
     $timeout=if ($Payload.mode -ceq 'opening') { 1260000 } else { 150000 }
     $body=$Payload|ConvertTo-Json -Compress -Depth 4
     Assert-AegisTransport ($body.Length -lt 2048)
@@ -112,8 +124,9 @@ function Invoke-RothReaderNode($Payload) {
         $diagnostics=$child.StandardError.ReadBlockAsync([char[]]::new(1),0,1)
         $child.StandardInput.Write($body)
         $child.StandardInput.Close()
-        Assert-AegisTransport ($child.WaitForExit($timeout) -and $child.ExitCode -eq 0 -and
-            $output.Wait(5000) -and $diagnostics.Wait(5000) -and $diagnostics.Result -eq 0 -and
+        Assert-AegisTransport ($child.WaitForExit($timeout))
+        Assert-RothReaderExit $child.ExitCode $PrivateDir
+        Assert-AegisTransport ($output.Wait(5000) -and $diagnostics.Wait(5000) -and $diagnostics.Result -eq 0 -and
             $output.Result -gt 0 -and $output.Result -lt $buffer.Length)
         return ConvertFrom-RothReaderOutput ([string]::new($buffer,0,$output.Result)) $Payload.mode
     } finally {
@@ -198,7 +211,7 @@ function Assert-RothPending($Frame,$Summary,$Boot,$Started) {
     } elseif ($Summary.result -ceq 'unavailable') {
         Assert-AegisSplitKeys $Frame ($fields+'issue')
         Assert-AegisTransport ($Frame.issue -is [string] -and
-            $Frame.issue -cin 'baseline','identity','history','cashflow','stale','transport','account','unavailable')
+            $Frame.issue -cin 'baseline','history','cashflow','stale','transport','account','unavailable')
     } else {
         Assert-AegisSplitKeys $Frame ($fields+'value')
         Assert-AegisSplitKeys $Frame.value @('cents','date','kind','timestamp')
@@ -213,11 +226,29 @@ function Assert-RothPending($Frame,$Summary,$Boot,$Started) {
         $Frame.lineage -cmatch '\A[0-9a-f]{64}\z' -and $Frame.close -cmatch '\A\d{4}-\d{2}-\d{2}\z')
 }
 
-function Assert-RothReaderSelection($Service,$Frame,$Kind,[long]$Now) {
+function Get-RothReaderClock {
+    return [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+
+function Assert-RothReaderSelection($Service,$Frame,$Kind) {
+    $timer=[Diagnostics.Stopwatch]::StartNew()
     $selected=Read-RothReaderData "$Service\current.json" 1MB
     $selection=$selected | ConvertFrom-Json
-    $published=Read-RothReaderData "$Service\published.json" 8192 | ConvertFrom-Json
-    $status=Read-RothReaderData "$Service\status.json" 1024 | ConvertFrom-Json
+    for ($attempt=0;$attempt -lt 2;$attempt++) {
+        try {
+            $published=Read-RothReaderData "$Service\published.json" 8192 | ConvertFrom-Json
+            $status=Read-RothReaderData "$Service\status.json" 1024 | ConvertFrom-Json
+            break
+        } catch [IO.IOException] {
+            if ($attempt -or $timer.Elapsed.TotalSeconds -ge 5) { throw }
+            $again=Read-RothReaderData "$Service\current.json" 1MB
+            Assert-AegisTransport ($selected.Equals($again,[StringComparison]::Ordinal))
+        }
+    }
+    # Observe publishes concurrently. A status committed during this read
+    # is legitimate, but a time later than the end of the read is not.
+    $now=Get-RothReaderClock
+    Assert-AegisTransport ($timer.Elapsed.TotalSeconds -lt 5)
     $current=$selection.result
     foreach ($key in 'shared_sha256','lineage','close') {
         Assert-AegisTransport ($current.$key -ceq $Frame.$key -and $published.$key -ceq $Frame.$key)
@@ -234,6 +265,17 @@ function Assert-RothReaderSelection($Service,$Frame,$Kind,[long]$Now) {
     return $selected
 }
 
+function Assert-RothOpeningReady($Service,$Boot) {
+    $selected=Read-RothReaderData "$Service\current.json" 1MB
+    $selection=$selected|ConvertFrom-Json
+    $market=$selection.result
+    $frame=@{boot=$Boot;checked=(Get-RothReaderClock);source=$selection.source;next=$market.next
+        shared_sha256=$market.shared_sha256;lineage=$market.lineage;close=$market.close}
+    $same=Assert-RothReaderSelection $Service $frame opening
+    Assert-AegisTransport ($selected.Equals($same,[StringComparison]::Ordinal) -and
+        $market.deadline -is [long] -and $market.deadline-(Get-RothReaderClock) -gt 1500000)
+}
+
 function Publish-RothReaderResult($Context,$Payload,$Config) {
     $kind=$Payload.mode
     Assert-AegisTransport ($kind -cin 'opening','session')
@@ -243,15 +285,21 @@ function Publish-RothReaderResult($Context,$Payload,$Config) {
     $target="$service\$kind.json"
     $serial=[IO.File]::Open("$private\reader.lock",'OpenOrCreate','ReadWrite','None')
     try {
-        $started=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
+        Assert-AegisTransport (!(Test-Path -LiteralPath "$private\identity.hold" -ErrorAction Stop))
+        if ($kind -ceq 'opening') { Assert-RothOpeningReady $service $Payload.boot }
+        $started=Get-RothReaderClock
         Assert-RothReaderWindow $kind $Context.tag $Context.release $started
         if ($kind -ceq 'opening') { New-RothOpeningClaim $private }
         Write-RothReaderData $target 'null'
+        if ($kind -ceq 'session') { Write-RothReaderData "$private\session.json" 'null' }
         Write-RothReaderData $pending 'null'
-        $summary=Invoke-RothReaderNode $Payload
+        $summary=Invoke-RothReaderNode $Payload $private
         Assert-RothReaderReport $summary $kind
         $text=Read-RothReaderData $pending 16384
         $frame=$text | ConvertFrom-Json
+        if (($frame.PSObject.Properties['issue'] -and $frame.issue -ceq 'identity') -or
+            ($kind -ceq 'opening' -and $frame.report.PSObject.Properties['reason'] -and
+             $frame.report.reason -cin 'identity','subtype','changed')) { Stop-RothReaderIdentity $private }
         Assert-RothPending $frame $summary $Payload.boot $started
         # Promote exactly the bytes just read. A failed or concurrent run cannot
         # substitute a different file at the pending path after validation.
@@ -259,17 +307,36 @@ function Publish-RothReaderResult($Context,$Payload,$Config) {
         $end=Test-RothSupportEngine $Config
         Assert-AegisTransport ($end.run -ceq $Context.engine -and
             (Get-FileHash -LiteralPath $Context.market).Hash -ieq $Context.release.market)
-        $now=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
-        $snapshot=Assert-RothReaderSelection $service $frame $kind $now
+        $snapshot=Assert-RothReaderSelection $service $frame $kind
         Assert-RothReaderText "$($Context.base)\HOLD" 'HELD' $Context.release.sid
-        $receipt=[ordered]@{run=$Context.tag;boot=$Payload.boot;observed=$now;report=$summary}
-        Write-AegisLocal "$private\$kind.json" $receipt ($kind -ceq 'session')
+        $stream=[IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($text))
+        try { $digest59=Get-AegisHash $stream } finally { $stream.Dispose() }
         Write-RothReaderData $target $text {
             Assert-RothReaderText "$($Context.base)\HOLD" 'HELD' $Context.release.sid
             $latest=Read-RothReaderData "$service\current.json" 1MB
             Assert-AegisTransport ($snapshot.Equals($latest,[StringComparison]::Ordinal))
         }
+        try {
+            Assert-AegisReadback $target ([Text.Encoding]::UTF8.GetByteCount($text)) $digest59
+            $receipt=[ordered]@{run=$Context.tag;boot=$Payload.boot;observed=(Get-RothReaderClock);sha256=$digest59;report=$summary}
+            Write-AegisLocal "$private\$kind.json" $receipt ($kind -ceq 'session')
+        } catch {
+            Write-RothReaderData $target 'null'
+            throw
+        }
+        return $summary
     } finally { $serial.Dispose() }
+}
+
+function Invoke-RothReaderCheck($Context,$Payload,$Config) {
+    $summary59=Publish-RothReaderResult $Context $Payload $Config
+    if ($Payload.mode -ceq 'opening' -and $summary59.identity) {
+        # The temporary job can perform this qualification only after its
+        # exclusive opening claim. The recurring task is still disabled.
+        $checkPayload=$Payload.Clone()
+        $checkPayload.mode='session'
+        $null=Publish-RothReaderResult $Context $checkPayload $Config
+    }
 }
 
 function Read-RothReaderMarket($MarketPath,$MarketHash,$ServiceSid) {
@@ -308,6 +375,7 @@ function Invoke-RothReaderWorker([string]$Kind,[string]$Tag) {
     $boot=([datetimeoffset]::new([datetime]::new([long]$engine.boot,[DateTimeKind]::Utc))).ToUnixTimeMilliseconds()
     $private=Join-Path $who.Local 'AegisMaxRoth59'
     New-AegisPrivateDirectory $private
+    Assert-AegisTransport (!(Test-Path -LiteralPath "$private\identity.hold" -ErrorAction Stop))
     $service=Join-Path $who.Local 'AegisMaxRoth55'
     Assert-AegisRegular $service $true
     Assert-AegisPrivate $service
@@ -318,7 +386,7 @@ function Invoke-RothReaderWorker([string]$Kind,[string]$Tag) {
     $provider=Read-RothReaderMarket $market $release.market $who.Sid
     $context59=@{private=$private;service=$service;base=$base59;market=$market;tag=$Tag;engine=$engine.run;release=$release}
     $payload59=@{mode=$Kind;boot=$boot;support=$config.build;expected=$intent.account_number;provider=$provider}
-    Publish-RothReaderResult $context59 $payload59 $config
+    Invoke-RothReaderCheck $context59 $payload59 $config
 }
 
 if ($MyInvocation.InvocationName -ne '.') {

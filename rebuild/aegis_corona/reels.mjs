@@ -248,12 +248,12 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     door.removeAttribute("aria-busy")
     report.textContent=""
   }
-  function settle(){
+  function settle(cents){
     mode=current>0?"profit":current<0?"loss":"flat"
     door.dataset.view=mode
     door.removeAttribute("aria-busy")
     const money=Math.abs(current).toLocaleString("en-US")
-    const result=(current>0?"Profit of ":current<0?"Loss of ":"No change, ")+money+" US dollars"
+    const result=(current>0?"Profit of ":current<0?"Loss of ":cents?"Rounds to ":"No change, ")+money+" US dollars"
     door.setAttribute("aria-label",result+". Click to return")
     report.textContent=result
     back.hidden=false
@@ -274,7 +274,8 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     const plan=reelPlan(session?.cents,quiet)
     if(!plan || !["intraday","close"].includes(session.kind)){showUnavailable();return}
     const {amount,faces,steps,stops}=plan
-    const label=session.kind==="intraday"?"Intraday · USD":"Last close · USD"
+    const when=session.kind==="intraday"?"Intraday":"Close"
+    const label=when+(session.date?" "+session.date.slice(5).replace("-","/"):"")+" · USD"
     current=amount
     if(!drums)drums=createDrums()
     arm()
@@ -323,7 +324,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
         reel.removeAttribute("data-moving")
         if(i===0){
           stageInfo.textContent=label
-          settle()
+          settle(session.cents)
         }
       })
     })

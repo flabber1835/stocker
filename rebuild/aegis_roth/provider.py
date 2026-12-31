@@ -4,6 +4,7 @@ from http.client import HTTPException, HTTPSConnection
 import re
 from time import monotonic, sleep
 from urllib.parse import parse_qsl
+from uuid import UUID
 
 from deploy import aegis_context as context, aegis_supplement as extra
 from stocker_batch import aegis_exchange as exchange, alpaca_data, rc1_actions, rc1_evidence
@@ -14,6 +15,25 @@ _DIRECTORY = "api.alpaca.markets"
 _INVENTORY = "/v2/assets?status=active&asset_class=us_equity"
 _MAPPING = "api.openfigi.com"
 _BARS = "/v2/stocks/bars"
+
+
+def _identity(value):
+    try:
+        parsed = UUID(value)
+        return bool(parsed.int and str(parsed) == value)
+    except ValueError:
+        return False
+
+
+def _complete_listing(response, size):
+    for field in ("Content-Range", "Link", "Next-Page-Token", "X-Next-Page-Token",
+                  "X-Next-Page", "X-Continuation-Token", "Continuation-Token"):
+        require(response.getheader(field, None) is None)
+    length = response.getheader("Content-Length", None)
+    transfer = response.getheader("Transfer-Encoding", None)
+    # HTTPResponse.read consumes the final chunk or raises IncompleteRead.
+    require((transfer is None and length == str(size)) or
+            (length is None and transfer and transfer.lower() == "chunked" and response.chunked))
 
 
 def _data(path):
@@ -61,8 +81,9 @@ class MarketProvider:
             _data(path)
             headers, limit = self._headers, alpaca_data.MAX_RESPONSE_BYTES
         elif host == _DIRECTORY:
+            code = path.removeprefix(extra.ASSET)
             require(path == _INVENTORY or path.startswith(extra.ASSET)
-                    and rc1_evidence.valid_cusip(path.removeprefix(extra.ASSET)))
+                    and (rc1_evidence.valid_cusip(code) or _identity(code)))
             headers = self._headers
             if path == _INVENTORY:
                 limit = alpaca_data.MAX_RESPONSE_BYTES
@@ -82,6 +103,8 @@ class MarketProvider:
             raw = response.read(limit + 1)
             require(0 < len(raw) <= limit and not response.length
                     and all(value.encode() not in raw for value in self._headers.values()))
+            if host == _DIRECTORY:
+                _complete_listing(response, len(raw))
             return raw
         except (HTTPException, OSError, ValueError):
             raise context.SourceUnavailable("Market source unavailable") from None
@@ -94,6 +117,10 @@ class MarketProvider:
     def listing(self, cusip: str) -> bytes:
         require(rc1_evidence.valid_cusip(cusip))
         return self._request(_DIRECTORY, extra.ASSET + cusip)
+
+    def retirement(self, asset_id: UUID) -> bytes:
+        require(isinstance(asset_id, UUID) and asset_id.int)
+        return self._request(_DIRECTORY, extra.ASSET + str(asset_id))
 
     def mapping(self, payload: bytes) -> bytes:
         return self._request(_MAPPING, "/v3/mapping", mapping=payload)

@@ -13,6 +13,25 @@ function Reject([scriptblock]$Operation) {
     throw "Accepted invalid evidence at line $($MyInvocation.ScriptLineNumber)"
 }
 
+# No WSL invocation. A hanging pre-anchor client must be bounded and the
+# exact local child is the only process that can be reaped.
+$clientInfo=Get-AegisRothClientInfo list
+Expect ($clientInfo.FileName -ceq 'C:\Windows\System32\wsl.exe' -and
+    $clientInfo.Arguments -ceq '--list --running --quiet' -and !$clientInfo.UseShellExecute -and
+    $clientInfo.CreateNoWindow -and $clientInfo.RedirectStandardOutput -and $clientInfo.RedirectStandardError)
+Expect ((Get-AegisRothClientInfo verify).Arguments -ceq ((Get-AegisRothCommand verify) -join ' '))
+Reject { Get-AegisRothClientInfo anchor }
+$client=[pscustomobject]@{HasExited=$false;waits=@();kills=0}
+$client | Add-Member ScriptMethod WaitForExit { $this.waits+=$args[0]; return $this.HasExited }
+$client | Add-Member ScriptMethod Kill { $this.kills++; $this.HasExited=$true }
+Reject { Wait-AegisRothClient $client 20000 }
+Expect ($client.kills -eq 1 -and ($client.waits -join ',') -ceq '20000,5000')
+Wait-AegisRothClient $client 240000
+Expect ($client.kills -eq 1 -and $client.waits[-1] -eq 240000)
+Assert-AegisRothReadyTime 1 2999999999
+Reject { Assert-AegisRothReadyTime 1 3000000001 }
+Reject { Assert-AegisRothReadyTime 2 1 }
+
 $payload = [Text.Encoding]::ASCII.GetBytes('clean guest')
 $image = Get-AegisHash ([IO.MemoryStream]::new($payload))
 $raw = [ordered]@{sid='S-1-5-21-10-20-30-1004';build='a'*40;image=$image
@@ -63,12 +82,13 @@ function Write-AegisLocal($Path,$Record,[bool]$Replace=$false) {
     $state.calls += 'receipt'
 }
 function Start-Sleep {}
+function Invoke-AegisRothClient($Action) {
+    Expect ($Action -ceq 'list')
+    if ($state.fault -ceq 'timedOut') { throw 'Synthetic timeout' }
+    return @{code=0;lines=$state.running}
+}
 function Invoke-AegisRecoveryWsl([string[]]$Arguments) {
     switch ($Arguments[0]) {
-        '--list' {
-            Expect (($Arguments -join ' ') -ceq '--list --running --quiet')
-            return $state.running
-        }
         '--import' {
             Expect (($Arguments -join ' ') -ceq "--import AegisRoth54 $base\disk $($fixture.image) --version 2")
             $state.distros += $roth
@@ -159,6 +179,17 @@ foreach ($name in 'recovery_hold','account_bound','trading_enabled','step','clos
     Expect ((Invoke-AegisRothWorker Initialize) -eq 59 -and $state.records.Count -eq 0)
 }
 $state = New-State
+$state.badKey='books'
+$state.badValue=67
+Expect ((Invoke-AegisRothWorker Initialize) -eq 0)
+Expect (($state.records[$init]|ConvertFrom-Json).books -eq 67)
+$state.badValue=68
+Expect ((Invoke-AegisRothWorker Engine) -eq 64 -and !$state.records.ContainsKey($engine))
+$state = New-State
+$state.badKey='books'
+$state.badValue=59
+Expect ((Invoke-AegisRothWorker Initialize) -eq 59 -and !$state.records.Count)
+$state = New-State
 Expect ((Invoke-AegisRothWorker Initialize) -eq 0)
 Expect (($state.calls -join ' ') -ceq 'import initialize terminate verify terminate receipt')
 Expect ((Invoke-AegisRothWorker Initialize) -eq 55)
@@ -171,6 +202,9 @@ foreach ($key in 'step','guid','run','sid','boot','started','verified','pid','im
     Reject { Assert-AegisRothReceipt $bad $pin 'Initialize' }
 }
 $state.calls = @()
+$state.fault='timedOut'
+Expect ((Invoke-AegisRothWorker Engine) -eq 63 -and !$state.calls.Count)
+$state.fault=''
 $state.running = @('AegisRoth54')
 Expect ((Invoke-AegisRothWorker Engine) -eq 63 -and !$state.calls.Count)
 $state.running = @()

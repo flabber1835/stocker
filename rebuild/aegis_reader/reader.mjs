@@ -86,6 +86,11 @@ function receive(request, model, transfer) {
   } finally { input.fill(0) }
 }
 
+class IdentityConflict extends Error {}
+export function readerExit(error) {
+  return error instanceof IdentityConflict ? 61 : 59
+}
+
 export function inspect(request, { read, objects, publish, transfer = exchange, clock = Date.now }) {
   check(fields(request, "boot expected mode provider support") && ["opening", "session"].includes(request.mode) &&
     typeof request.expected === "string" && /^[A-Za-z0-9]{6,32}$/.test(request.expected) &&
@@ -104,11 +109,13 @@ export function inspect(request, { read, objects, publish, transfer = exchange, 
     const start = clock()
     const deadline = Math.min(start + 90000, market.deadline)
     const value = receive(request, { deadline }, transfer)
+    // Preserve an explicit contradiction even if the generation also changed.
+    if (fields(value, "issue") && value.issue === "identity") throw new IdentityConflict()
     unchanged()
     const checked = clock()
     check(checked >= start && checked < deadline)
     if (fields(value, "issue")) {
-      check(["baseline", "identity", "history", "cashflow", "stale", "transport", "account", "unavailable"]
+      check(["baseline", "history", "cashflow", "stale", "transport", "account", "unavailable"]
         .includes(value.issue))
       publish(mode, JSON.stringify({ ...frame, checked, issue: value.issue }))
       return { ...held, mode, identity: false, result: "unavailable" }
@@ -161,5 +168,5 @@ function main() {
 }
 
 if (import.meta.main) {
-  try { main() } catch { process.exitCode = 59 }
+  try { main() } catch (error) { process.exitCode = readerExit(error) }
 }

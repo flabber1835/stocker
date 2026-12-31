@@ -31,6 +31,11 @@ eligibility of the proposed universe including BIL. Require empty positions
 and open orders on both reads. Refuse pending amounts, restrictions,
 inconsistent account value, or a cash versus buying-power difference of
 more than one dollar. An omitted fee or transfer field remains unknown.
+Only matching complete account, configuration, positions and open-order
+snapshots establish identity for recurring reads. If inventory is already
+nonempty, recheck it without looking up target assets. A stable identity
+may still be observed with the opening blocked. A changed or incomplete
+second pass cannot qualify enrollment. No new account details are exported.
 
 ## Illustration and unresolved checks
 

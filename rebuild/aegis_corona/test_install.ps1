@@ -28,8 +28,9 @@ foreach ($info in $web,$project) {
         !$info.EnvironmentVariables.ContainsKey('NODE_OPTIONS') -and !$info.EnvironmentVariables.ContainsKey('PATH'))
 }
 $reads=@("$program58\corona","$program58\display.mjs","$program58\settings.json",
-    "$private58\status.json","$private58\portrait.json","$private58\published.json","$private58\session.json")
-Expect-Corona ((Get-CoronaArguments $boot58 $false $true) -ceq $web.Arguments.Replace(" --allow-fs-read=$private58\session.json",''))
+    "$private58\status.json","$private58\portrait.json","$private58\published.json","$private58\session.json","$private58\monitor.json")
+$extra=" --allow-fs-read=$private58\session.json --allow-fs-read=$private58\monitor.json"
+Expect-Corona ((Get-CoronaArguments $boot58 $false $true) -ceq $web.Arguments.Replace($extra,''))
 Expect-Corona (!$web.Arguments.Contains("opening.json"))
 Expect-Corona ($web.Arguments -ceq ('--no-warnings --permission --allow-fs-read='+($reads -join ' --allow-fs-read=')+
     " $program58\corona\serve.mjs $boot58"))
@@ -268,6 +269,78 @@ try {
     Switch-CoronaVersion $ctx58 $older $false
     Assert-CoronaDirectory "$root58\corona" $older $sid58
     Expect-Corona ($state58.running -and $ctx58.previous)
+    # The installer can die between a destructive step and its journal update.
+    # Reconstruct from the real pinned directories, never from a guessed process.
+    function Get-CoronaCurrentJob($C) {
+        $result=[pscustomobject]@{State=1}
+        $result | Add-Member ScriptProperty Enabled {
+            return $state58.running -and $state58.fault -cne 'disabled'
+        } {
+            Expect-Corona ($state58.running -and $args[0])
+            $state58.fault=''
+        }
+        $result | Add-Member ScriptMethod GetInstances { return @{Count=[int]$state58.running} }
+        return $result
+    }
+    function Get-CoronaHandle($C,$New) {
+        Expect-Corona ($state58.running -and $New -and $C.previous)
+        $handle=[pscustomobject]@{HasExited=$false}
+        $handle | Add-Member ScriptMethod Dispose {}
+        return $handle
+    }
+    $journal="$root58\corona-transition.json"
+    foreach ($pause in 'disabled','drained','saved','promoted','started','verified') {
+        $ctx58.transition='Upgrade'
+        Set-CoronaPhase $ctx58 prepared
+        Reject-Corona { Set-CoronaPhase $ctx58 prepared }
+        if ($pause -ceq 'disabled') { $state58.fault='disabled' }
+        else {
+            Stop-CoronaDisplay $ctx58 $true
+            if ($pause -ne 'drained') {
+                Set-CoronaPhase $ctx58 drained
+                [IO.Directory]::Move("$root58\corona","$root58\corona-58")
+                if ($pause -ne 'saved') {
+                    Set-CoronaPhase $ctx58 saved
+                    [IO.Directory]::Move("$root58\corona-59","$root58\corona")
+                    if ($pause -cin 'started','verified') {
+                        Set-CoronaPhase $ctx58 promoted
+                        $state58.running=$true
+                        if ($pause -ceq 'verified') { Set-CoronaPhase $ctx58 verified }
+                    }
+                }
+            }
+        }
+        $ctx58.Remove('transition')
+        if ($pause -ceq 'saved') {
+            $record=[IO.File]::ReadAllText($journal)
+            [IO.File]::WriteAllText($journal,$record.Replace($sid58,'unexpected'))
+            Reject-Corona { Invoke-CoronaTransition $ctx58 $older Recover }
+            [IO.File]::WriteAllText($journal,$record)
+            [IO.File]::WriteAllText("$root58\corona-59\extra",'unknown')
+            Reject-Corona { Invoke-CoronaTransition $ctx58 $older Recover }
+            Expect-Corona (!$state58.running -and !(Test-Path -LiteralPath "$root58\corona"))
+            [IO.File]::Delete("$root58\corona-59\extra")
+        }
+        Invoke-CoronaTransition $ctx58 $older Recover
+        Expect-Corona ($state58.running -and !(Test-Path -LiteralPath $journal))
+        if ($pause -cin 'started','verified') {
+            Expect-Corona (!$ctx58.previous)
+            Invoke-CoronaTransition $ctx58 $older Backout
+        }
+        Assert-CoronaDirectory "$root58\corona" $older $sid58
+        Expect-Corona ($state58.running -and $ctx58.previous)
+    }
+    Invoke-CoronaTransition $ctx58 $older Upgrade
+    Expect-Corona ($state58.running -and !$ctx58.previous -and !(Test-Path -LiteralPath $journal))
+    # An interrupted dispatch rollback with only one old file must restore both.
+    $ctx58.transition='Rollback'
+    Set-CoronaPhase $ctx58 prepared
+    Stop-CoronaDisplay $ctx58 $true
+    Set-CoronaDispatch $ctx58 'display.mjs' $pkg58.new $pkg58.old
+    $ctx58.Remove('transition')
+    Invoke-CoronaTransition $ctx58 $null Recover
+    Assert-CoronaDispatch $ctx58 $pkg58.new
+    Expect-Corona ($state58.running -and !(Test-Path -LiteralPath $journal))
 } finally {
     $absolute=[IO.Path]::GetFullPath((Resolve-Path -LiteralPath $base58).ProviderPath)
     Expect-Corona ($absolute -ceq $base58 -and [IO.Path]::GetFileName($absolute) -cmatch '\Acorona-[a-f0-9]{32}\z')

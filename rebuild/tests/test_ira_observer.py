@@ -1,6 +1,8 @@
 """No credentials or external requests. Replace the HTTPS boundary even on invalid-input paths."""
 from decimal import Decimal
-from http.client import IncompleteRead
+from email.utils import formatdate
+from http.client import HTTPSConnection, IncompleteRead
+from io import BytesIO
 import json
 import ssl
 from unittest.mock import Mock
@@ -42,7 +44,12 @@ class Wire:
         self.expected = EXPECTED
         self.status = 200
         self.closed = self.opened = 0
-        self.headers = {"Content-Type": "application/json; charset=UTF-8"}
+        self.sock = Mock()
+        self.will_close = False
+        self.chunked = True
+        self.isclosed = Mock(return_value=True)
+        self.headers = {"Content-Type": "application/json; charset=UTF-8", "Transfer-Encoding": "chunked"}
+        self.per_request = {}
         self.bytes = None
         self.after_read = lambda: None
         self.options = []
@@ -59,7 +66,9 @@ class Wire:
         return self
 
     def getheader(self, key, default=None):
-        return self.headers.get(key, default)
+        if key == "Date":
+            default = formatdate(observer.time_ns() // 1_000_000_000, usegmt=True)
+        return self.per_request.get(len(self.paths), {}).get(key, self.headers.get(key, default))
 
     def read(self, size):
         self.after_read()
@@ -96,7 +105,7 @@ def wire(monkeypatch, capsys):
     monkeypatch.setattr(observer, "time_ns", lambda: 10000 * 1_000_000)
     monkeypatch.setattr(ssl.SSLContext, "load_default_certs", lambda self: None)
     yield wire
-    assert len(wire.paths) == wire.opened == wire.closed
+    assert wire.opened == wire.closed == int(bool(wire.paths))
     assert [path for _, path, _ in wire.paths] == wire.expected[:len(wire.paths)]
     for method, _, headers in wire.paths:
         assert method == "GET"
@@ -241,6 +250,82 @@ def test_malformed_or_echoed_response(wire, payload):
 def test_framing(wire, headers):
     wire.headers.update(headers)
     wire.blocked("response")
+
+
+@pytest.mark.parametrize("bad", [
+    {"Date": None}, {"Date": "Thu, 01 Jan 1970 00:00:10 GMT, Thu, 01 Jan 1970 00:00:10 GMT"},
+    {"Transfer-Encoding": None}, {"Transfer-Encoding": None, "Content-Length": "1"},
+    {"Link": ""}, {"X-Next-Page-Token": "opaque"}, {"Next-Page-Token": "opaque"},
+    {"Content-Range": "items 0-0/2"}, {"Trailer": "Link"},
+    {"X-Next-Page": "more"}, {"Continuation-Token": "opaque"}, {"X-Continuation-Token": "next"},
+])
+def test_unproven_completeness_rejected_at_every_endpoint(wire, bad):
+    wire.per_request[4] = bad
+    wire.blocked("response")
+    assert len(wire.paths) == 4
+
+
+def test_exact_length_and_fresh_http_date(wire):
+    for i, row in enumerate(wire.rows, start=1):
+        wire.per_request[i] = {"Transfer-Encoding": None, "Content-Length": str(len(json.dumps(row).encode()))}
+    assert wire.run()["result"] == "observed"
+
+
+@pytest.mark.parametrize("cut", ["unconsumed", "lost", "timeout"])
+def test_do_not_retry_on_a_dropped_or_ambiguous_connection(wire, cut):
+    if cut == "unconsumed":
+        wire.isclosed.return_value = False
+    if cut == "lost":
+        wire.sock = None
+    if cut == "timeout":
+        wire.sock.settimeout.side_effect = TimeoutError()
+    wire.blocked("response" if cut == "unconsumed" else "transport")
+    assert len(wire.paths) == 1
+
+
+@pytest.mark.parametrize("server_close, dropped", [(False, False), (True, False), (False, True)])
+def test_full_book_connection_count_and_real_http_framing(wire, monkeypatch, server_close, dropped):
+    # Use the standard parser and request writer over memory, without DNS or TLS traffic.
+    sockets, sent = [], []
+    assets = [dict(id=f"{i:08d}-0000-4321-8222-abcdef123456", symbol=f"A{i}") for i in range(20)]
+    assets.append(TARGETS[-1])
+    rows = snapshot() + [dict(a, status="active", tradable=True, fractionable=True,
+                              **{"class": "us_equity"}) for a in assets] + snapshot()
+    expected = SNAPSHOT + ["/v2/assets/" + a["id"] for a in assets] + SNAPSHOT
+
+    class Local(HTTPSConnection):
+        def connect(self):
+            pytest.fail("Unexpected network connection")
+
+    def connect(host, *, timeout, context):
+        connection = Local(host, timeout=timeout, context=context)
+        connection.sock = Mock()
+        sockets.append(connection.sock)
+
+        def response(*args):
+            body = json.dumps(rows.pop(0)).encode()
+            raw = (b"HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 1970 00:00:10 GMT\r\n"
+                   b"Content-Type: application/json\r\n")
+            if server_close:
+                raw += b"Connection: close\r\n"
+            if len(rows) % 2:
+                raw += b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+            else:
+                raw += b"Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
+            return BytesIO(b"" if dropped and len(sent) == 2 else raw)
+
+        connection.sock.makefile.side_effect = response
+        connection.sock.sendall.side_effect = lambda data: sent.append(data.split(b" ")[1].decode())
+        return connection
+
+    monkeypatch.setattr(observer, "HTTPSConnection", connect)
+    wire.funding.return_value = dict(FUNDED, equities=20)
+    report = wire.run(model=dict(MODEL, assets=assets))
+    assert report["reason"] == ("transport" if dropped else "none")
+    assert sent == (expected[:2] if dropped else expected)
+    assert len(sockets) == (29 if server_close else 1)
+    assert all(sock.close.call_count == 1 for sock in sockets)
+    assert sum(sock.settimeout.call_count for sock in sockets) == len(sent) - len(sockets)
 
 
 @pytest.mark.parametrize("status", [206, 301, 401, 429, 500])

@@ -9,7 +9,7 @@ function Get-CoronaArguments([long]$Boot,[bool]$Project,[bool]$Previous=$false) 
         "--allow-fs-read=$program\display.mjs","--allow-fs-read=$program\settings.json",
         "--allow-fs-read=$private\status.json","--allow-fs-read=$private\portrait.json",
         "--allow-fs-read=$private\published.json")
-    if (!$Previous) { $options+="--allow-fs-read=$private\session.json" }
+    if (!$Previous) { $options+=@("--allow-fs-read=$private\session.json","--allow-fs-read=$private\monitor.json") }
     $options+=@("$program\corona\serve.mjs",$Boot)
     return $options -join ' '
 }

@@ -61,7 +61,12 @@ def _manifest(frame, pins):
 def _inventory(shared, pins):
     digest = pins["shared_sha256"]
     data = _manifest(image._read(shared / (digest + ".aegis"), 33 << 20, digest), pins)
-    receipt = dict(status="verified", trading_enabled=False, recovery_hold=True, books=63, voters=60,
+    # The image builder is stdlib-only. The isolated guest verifies the exact
+    # roster against its pinned XNYS calendar and the restored book identities.
+    raw = image._read(shared / (digest + ".verified.json"), 4096)
+    count = json.loads(raw, object_pairs_hook=_unique)["books"]
+    _require(type(count) is int and count in (63, 64))
+    receipt = dict(status="verified", trading_enabled=False, recovery_hold=True, books=count, voters=60,
                    target=data["strategy"]["target"], **pins)
     _require(type(receipt["target"]) in (int, float) and 0 <= receipt["target"] <= 1)
     records = {"aegis-archive.role": b"aegis-archive/1 shared\n", digest + ".verified.json": _canonical(receipt)}

@@ -78,7 +78,7 @@ test("engine verification, market currency and independent capture remain distin
     "2024-04-22", "2024-04-23", "55%", "Independent collection pending"]) assert.ok(page.text.includes(label))
   for (const value of [good.nonce, login, config.root, "https://"]) assert.ok(!page.text.includes(value))
   assert.equal(await probe(config, async () => reply()), false)
-  for (const [source, books] of [["seed", 63], ["replay", 60], ["independent", 1000]]) {
+  for (const [source, books] of [["seed", 63], ["seed", 64], ["replay", 60], ["independent", 1000]]) {
     await put({ source, books })
     const { text, status } = await get()
     assert.equal(status, 200)

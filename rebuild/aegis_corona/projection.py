@@ -45,12 +45,21 @@ def _slots(tip):
     aegis_books.require(book["session"] == state["session"] == str(reading.session)
                         and len(assets) == len(state["assets"]))
     slots = field.slots(book, assets, reading.target, reading.exposure)
+    # Carry the provider ID only across the private projection pipe. The
+    # renderer removes it before publishing the optional public label.
+    identities = {}
+    for key, asset in state["assets"].items():
+        ticker = asset["ticker"]
+        identities[ticker] = key if ticker not in identities else None
     for slot in slots:
         # A pending exit remains a holding. Do not expose intended actions.
         if slot["action"] == "OPEN":
             slot.update(symbol=None, action="-")
         elif slot["symbol"]:
             slot["action"] = "HOLD"
+            key = identities.get(slot["symbol"])
+            if isinstance(key, str) and len(key) == 36:
+                slot["label_id"] = key
     return slots
 
 

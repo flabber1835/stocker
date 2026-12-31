@@ -7,7 +7,7 @@ from pathlib import Path
 from aegis_backup import archive, archive_commit as commit, archive_days, archive_store as store
 from aegis_backup import capture, database, envelope, recovery
 from deploy import aegis_cold_journal as cold, aegis_context, testudo_host
-from stocker_batch import aegis_journal as log, testudo_evidence
+from stocker_batch import aegis_journal as log, rc1_issuer_reference, testudo_evidence
 from stocker_batch.aegis_books import require
 from stocker_batch.json_fields import unique_keys
 from stocker_batch.planning import closing_calendar
@@ -28,6 +28,32 @@ def _selection(shared, pins, due):
     return close
 
 
+def _issuer_continuity(contexts, context):
+    """The offline guest has no collector. Check the latest prior reference independently."""
+    def reference(raw):
+        saved = json.loads(raw, object_pairs_hook=unique_keys).get("equity", {}).get("reference")
+        if saved is not None:
+            return rc1_issuer_reference.restore(saved["snapshot"], saved["digest"])
+        return None
+
+    current = reference(context)
+    if current is None:
+        return
+    for path in sorted(contexts.iterdir(), reverse=True):
+        prior = reference(log.read(path))
+        if prior is None:
+            continue
+        if prior.digest == current.digest:
+            return
+        anchors = dict(current.anchors)
+        reserved = set(prior.reserved)
+        if prior.disclosure:
+            reserved.add(prior.disclosure.split("/")[-3].zfill(10))
+        require(current.observed > prior.observed and reserved <= set(current.reserved)
+                and all(key in anchors and anchors[key] in (old, None) for key, old in prior.anchors))
+        return
+
+
 def _candidate(root, shared, old, row, context, tools):
     """Import the checked prefix and the new observation into a disposable PG16 shadow."""
     folder = root / "inputs"
@@ -41,6 +67,7 @@ def _candidate(root, shared, old, row, context, tools):
             require(db.execute("SHOW data_directory").fetchone() == (str(socket / "data"),))
             testudo_evidence.initialize(db)
             archive_days.import_days(shared, old["market"], contexts, db, date.fromisoformat(old["close"]))
+            _issuer_continuity(contexts, context)
             db.execute("""
                 INSERT INTO testudo_evidence.days (session, receipt_sha256, digest, observation)
                 VALUES (%s, %s, %s, %s)

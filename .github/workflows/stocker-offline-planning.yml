@@ -55,7 +55,7 @@ jobs:
         id: suite
         env: &test-database
           STOCKER_TEST_DATABASE_URL: postgresql://stocker_test:stocker_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/stocker_test
-        run: python -B -m pytest -q -p no:cacheprovider --durations=25 --junitxml="$RUNNER_TEMP/offline.xml"
+        run: python -B -m tools.offline_coverage --planning "$RUNNER_TEMP/offline.xml"
       - name: Require deployment and recovery results
         if: "${{ !cancelled() && steps.suite.outcome != 'skipped' }}"
         run: python -IB tools/offline_ci.py verify "$RUNNER_TEMP/offline.xml"
@@ -100,6 +100,8 @@ jobs:
           .\aegis_roth\test_jobs.ps1
           .\aegis_roth\test_worker.ps1
           .\aegis_roth\test_install.ps1
+          .\aegis_roth\test_upgrade.ps1
+          .\aegis_roth\test_fresh.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_ira\test_worker.ps1
           .\aegis_ira\test_install.ps1
           .\aegis_ira\test_guards.ps1 -TemporaryRoot $env:RUNNER_TEMP
@@ -112,7 +114,7 @@ jobs:
       - name: Verify isolated dashboard routing offline
         run: node --test aegis_backup/test_support_route.mjs
       - name: Verify the held Roth display, archive transport and interrupted replay
-        run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs
+        run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs aegis_roth/stream.test.mjs
       - name: Verify held IRA isolation and generation checks
         run: node --test aegis_ira/runner.test.mjs
       - name: Verify Roth dashboard, session clock, reels and offline model evidence
