@@ -102,6 +102,7 @@ jobs:
           .\aegis_roth\test_install.ps1
           .\aegis_ira\test_worker.ps1
           .\aegis_ira\test_install.ps1
+          .\aegis_ira\test_guards.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_jobs.ps1
           .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_files.ps1 -TemporaryRoot $env:RUNNER_TEMP

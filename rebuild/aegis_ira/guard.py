@@ -1,0 +1,225 @@
+"""Offline Roth opening policy. A stage names a simulation, never an authorization."""
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal, localcontext
+from hashlib import sha256
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from stocker_batch import rc1_fractional_funding as funding, rc1_posted
+from stocker_batch.paper_orders import valid_paper_symbol
+from stocker_batch.planning import closing_calendar
+from stocker_batch.postgres import canonical_json
+from stocker_batch.v3_allocation import BILL
+
+
+ZERO = Decimal(0)
+Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2, allow_inf_nan=False)]
+Shares = Annotated[Decimal, Field(ge=0, max_digits=19, decimal_places=9, allow_inf_nan=False)]
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid", revalidate_instances="always")
+
+
+class Asset(Record):
+    asset: UUID
+    symbol: str
+
+
+class Line(Asset):
+    start: Shares
+    sell: Shares
+    buy: Money  # Gross, including headroom. No sell and repurchase of one asset.
+
+
+class Plan(Record):
+    account: UUID
+    close: date
+    opening: date
+    lineage: Digest
+    capital: Money
+    exposure: Annotated[Decimal, Field(ge=0, le=1, max_digits=20, decimal_places=19)]
+    cash: Money
+    power: Money
+    settled: Money
+    reuse_posted: bool
+    lines: Annotated[tuple[Line, ...], Field(min_length=1, max_length=41)]
+
+
+class Quote(Asset):
+    observed: datetime
+    price: Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=9, allow_inf_nan=False)]
+    position: Shares
+    eligible_fractional_us_equity: bool
+
+
+class Sale(Record):
+    asset: UUID
+    broker: UUID
+    quantity: Shares
+    gross: Money
+    fee: Money
+    filled: datetime
+
+
+class Evidence(Record):
+    account: UUID
+    plan_hash: Digest
+    lineage: Digest
+    approved_cap: Money
+    observed: datetime
+    market_open: bool
+    held: bool
+    trading: bool
+    incident: bool
+    independent_close: bool
+    restored_lineage: Digest
+    roth_active_unrestricted_usd: bool
+    fractional: bool
+    multiplier: int
+    max_multiplier: int
+    exclusive: bool
+    reconciled: bool
+    open_orders: Annotated[int, Field(ge=0)]
+    pending_transfer: bool
+    commitments: Money | None
+    cash: Money
+    power: Money
+    settled: Money | None
+    quotes: Annotated[tuple[Quote, ...], Field(min_length=1, max_length=41)]
+    sales: Annotated[tuple[Sale, ...], Field(max_length=21)]
+
+
+class Decision(Record):
+    stage: Literal["hold", "sell", "buy", "idle"]
+    reason: str
+    held: Literal[True] = True
+    trading: Literal[False] = False
+
+
+class _Hold(Exception):
+    pass
+
+
+def _require(condition, reason):
+    if not condition:
+        raise _Hold(reason)
+
+
+def fingerprint(plan: Plan) -> str:
+    data = canonical_json(Plan.model_validate(plan).model_dump(mode="json"))
+    return sha256(b"held-roth-5.7\0" + data).hexdigest()
+
+
+def _utc(stamp):
+    return type(stamp) is datetime and stamp.utcoffset() == timedelta(0)
+
+
+def _window(plan, evidence, now):
+    cal = closing_calendar(plan.close)
+    _require(cal.is_session(plan.close) and cal.next_session(plan.close).date() == plan.opening, "session")
+    opening = cal.session_open(plan.opening).to_pydatetime()
+    begin, end = opening + timedelta(minutes=2), opening + timedelta(minutes=15)
+    _require(evidence.market_open and _utc(now) and begin <= now < end, "window")
+    for stamp in (evidence.observed, *(q.observed for q in evidence.quotes)):
+        _require(_utc(stamp) and begin <= stamp <= now and now - stamp <= timedelta(seconds=2), "stale")
+    return begin
+
+
+def _preflight(plan, e):
+    _require(plan.account.int and e.account == plan.account and e.plan_hash == fingerprint(plan)
+             and plan.capital == e.approved_cap > 0, "mandate")
+    _require(e.held and not e.trading and not e.incident and e.independent_close
+             and e.restored_lineage == e.lineage == plan.lineage and int(plan.lineage, 16), "host")
+    _require(e.roth_active_unrestricted_usd and e.fractional and e.multiplier == e.max_multiplier == 1,
+             "restriction")
+    _require(e.exclusive and e.reconciled and not e.open_orders, "reconcile")
+    _require(not e.pending_transfer and e.commitments is not None and e.settled is not None
+             and plan.settled <= plan.cash and abs(plan.cash - plan.power) <= 1, "funds")
+
+
+def _inventory(plan, e, begin):
+    quotes = {q.asset: q for q in e.quotes}
+    _require(len(set(line.asset for line in plan.lines)) == len({line.symbol for line in plan.lines})
+             == len(plan.lines) == len(quotes) == len(e.quotes), "asset")
+    completed = {s.asset: s for s in e.sales}
+    wanted = {line.asset for line in plan.lines if line.sell}
+    _require(len({s.broker for s in e.sales}) == len(completed) == len(e.sales)
+             and (not completed or completed.keys() == wanted), "sales")
+    net = ZERO
+    for s in e.sales:
+        _require(s.broker.int and _utc(s.filled) and begin <= s.filled <= e.observed and s.gross > s.fee, "sales")
+        net += s.gross - s.fee
+    marked = {True: ZERO, False: ZERO}
+    prior = remaining = 0
+    for line in plan.lines:
+        q = quotes.get(line.asset)
+        _require(q and q.asset.int and q.eligible_fractional_us_equity and valid_paper_symbol(line.symbol)
+                 and q.symbol == line.symbol, "asset")
+        _require(q.observed <= e.observed, "stale")
+        _require(line.start >= line.sell and not (line.buy and line.sell), "direction")
+        left = line.start - line.sell
+        if completed and line.sell:
+            _require(completed[line.asset].quantity == line.sell and
+                     completed[line.asset].filled <= q.observed, "sales")
+        _require(q.position == (left if completed else line.start), "inventory")
+        core = line.symbol != BILL
+        prior += int(core and line.start > 0)
+        remaining += int(core and (left > 0 or line.buy > 0))
+        marked[core] += left * q.price
+    _require(prior <= 20 and remaining <= 20, "slots")
+    return marked, net, bool(wanted and not completed)
+
+
+def _group(plan, e, marked, net, selling):
+    # The observed balances must both have advanced by the exact net sale amount.
+    # In particular, the allocator's $1 discrepancy tolerance cannot mask a lagged posting.
+    _require(e.cash == plan.cash + net and e.power == plan.power + net and e.settled == plan.settled
+             and e.settled + net <= e.cash, "posting")
+    buys = {line.symbol: line.buy for line in plan.lines if line.buy}
+    if not buys:
+        return "sell" if selling else "idle"
+    # Pre-sale marks affect the exposure check only. They never fund a purchase.
+    value = sum(q.position * q.price for q in e.quotes) + e.cash - e.commitments
+    ceiling = min(plan.capital, value)
+    sleeve = buys.get(BILL, ZERO) + marked[False]
+    core = sum(buys.values()) - buys.get(BILL, ZERO) + marked[True]
+    _require(core + sleeve <= ceiling and core <= ceiling * plan.exposure
+             and sleeve <= ceiling * (1 - plan.exposure), "capital")
+    _require(all(amount >= Decimal(funding.MINIMUM_CENTS).scaleb(-2) for amount in buys.values()), "minimum")
+    if selling:
+        return "sell"
+    available = e.settled + (net if plan.reuse_posted else ZERO)
+    capacity = max(ZERO, min(e.cash, e.power, available) - e.commitments)
+    slots = {key: i for i, key in enumerate(k for k in buys if k != BILL)}
+    reserve = rc1_posted.rounding_buffer(buys, capacity)
+    purchases = funding.allocate(buys, slots, account_cash=e.cash, buying_power=e.power,
+                                 pending_credit=ZERO, reserved_debit=e.cash - capacity + reserve)
+    headroom = Decimal(funding.HEADROOM_CENTS).scaleb(-2)
+    _require(sum(buys.values()) + reserve <= capacity and len(purchases) == len(buys)
+             and {p.security_id for p in purchases} == buys.keys()
+             and all(p.status == "funded" and p.notional is not None and p.notional >= 1
+                     and p.notional + headroom == p.budget == buys[p.security_id]
+                     and not p.obligation_if_filled for p in purchases), "funding")
+    return "buy"
+
+
+def evaluate(plan: Plan, evidence: Evidence, now: datetime) -> Decision:
+    """Pure simulation. A hold contains only a fixed reason, never the supplied data."""
+    try:
+        with localcontext() as context:
+            context.prec = 64
+            plan = Plan.model_validate(plan)
+            e = Evidence.model_validate(evidence)
+            _preflight(plan, e)
+            begin = _window(plan, e, now)
+            stage = _group(plan, e, *_inventory(plan, e, begin))
+        return Decision(stage=stage, reason="simulated")
+    except _Hold as exc:
+        return Decision(stage="hold", reason=exc.args[0])
+    except (ValueError, TypeError, ArithmeticError, KeyError):
+        return Decision(stage="hold", reason="invalid")
