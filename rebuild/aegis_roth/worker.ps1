@@ -180,7 +180,18 @@ function Invoke-RothSupport($Task) {
     Assert-AegisPrivate $storage
     Assert-AegisRegular "$storage\shared" $true
     Assert-AegisPrivate "$storage\shared"
-    if ($Task -ceq 'Display') { Invoke-RothSupportNode Display; return }
+    if ($Task -ceq 'Display') {
+        $corona="$PSScriptRoot\corona"
+        if (!(Test-Path -LiteralPath $corona)) { Invoke-RothSupportNode Display; return }
+        foreach ($path in $corona,"$corona\run.ps1") {
+            Assert-AegisRegular $path ($path -ceq $corona)
+            Assert-AegisProbeAcl (Get-Acl -LiteralPath $path) $identity.Sid
+        }
+        . "$corona\run.ps1"
+        $boot=[datetime]::new([long]$engine.boot,[DateTimeKind]::Utc)
+        Start-CoronaDisplay ([datetimeoffset]::new($boot).ToUnixTimeMilliseconds())
+        return
+    }
     if ($Task -ceq 'Observe') {
         $boot=[datetime]::new([long]$engine.boot,[DateTimeKind]::Utc)
         Invoke-RothSupportNode Observe ([datetimeoffset]::new($boot).ToUnixTimeMilliseconds())

@@ -103,6 +103,7 @@ jobs:
           .\aegis_ira\test_worker.ps1
           .\aegis_ira\test_install.ps1
           .\aegis_ira\test_guards.ps1 -TemporaryRoot $env:RUNNER_TEMP
+          .\aegis_corona\test_install.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_jobs.ps1
           .\aegis_backup\test_bridge.ps1 -TemporaryRoot $env:RUNNER_TEMP
           .\aegis_backup\test_support_files.ps1 -TemporaryRoot $env:RUNNER_TEMP
@@ -113,5 +114,7 @@ jobs:
         run: node --test aegis_roth/display.test.mjs aegis_roth/store.test.mjs
       - name: Verify held IRA isolation and generation checks
         run: node --test aegis_ira/runner.test.mjs
+      - name: Verify Roth dashboard, session clock, reels and offline model evidence
+        run: node --test aegis_corona/bells.test.mjs aegis_corona/project.test.mjs aegis_corona/serve.test.mjs aegis_corona/face.test.mjs
       - name: Verify slot evidence and monitor behavior offline
         run: node --test aegis_watch/backups.test.mjs aegis_watch/network.test.mjs aegis_watch/watch.test.mjs
