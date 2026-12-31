@@ -20,7 +20,7 @@ $sid519='S-1-5-21-11-22-33-1001'
 $priorBuild='d65ad37f7072f6930d70a7cf7786870baaedd6e8'
 $leaves=@(Get-RothEpochFiles)
 Expect-Epoch (($leaves -join ',') -ceq ('broker.py,capital.py,checkpoint.py,dispatch.py,execution.py,'+
-    'execution_recovery.py,guard.py,guard_journal.py,guard_recovery.py,inventory.py,'+
+    'execution_recovery.py,guard.py,guard_journal.py,guard_recovery.py,inventory.py,pacing.py,'+
     'qualification.py,sizing.py,transition.py,vault.py'))
 Expect-Epoch ((Get-RothEpochSource) -ceq $PSScriptRoot)
 Expect-Epoch ((Get-RothGuardParent) -ceq 'C:\ProgramData')
