@@ -119,11 +119,15 @@ def _utc(stamp):
     return type(stamp) is datetime and stamp.utcoffset() == timedelta(0)
 
 
+def opening_window(close, session):
+    cal = closing_calendar(close)
+    _require(cal.is_session(close) and cal.next_session(close).date() == session, "session")
+    opening = cal.session_open(session).to_pydatetime()
+    return opening + timedelta(minutes=2), opening + timedelta(minutes=15)
+
+
 def _window(plan, evidence, now):
-    cal = closing_calendar(plan.close)
-    _require(cal.is_session(plan.close) and cal.next_session(plan.close).date() == plan.opening, "session")
-    opening = cal.session_open(plan.opening).to_pydatetime()
-    begin, end = opening + timedelta(minutes=2), opening + timedelta(minutes=15)
+    begin, end = opening_window(plan.close, plan.opening)
     _require(evidence.market_open and _utc(now) and begin <= now < end, "window")
     for stamp in (evidence.observed, *(q.observed for q in evidence.quotes)):
         _require(_utc(stamp) and begin <= stamp <= now and now - stamp <= timedelta(seconds=2), "stale")
@@ -175,6 +179,27 @@ def _inventory(plan, e, begin):
     return marked, net, bool(wanted and not completed)
 
 
+def check_exposure(buys, marked, ceiling, exposure):
+    sleeve = buys.get(BILL, ZERO) + marked[False]
+    core = sum(buys.values()) - buys.get(BILL, ZERO) + marked[True]
+    _require(core + sleeve <= ceiling and core <= ceiling * exposure
+             and sleeve <= ceiling * (1 - exposure), "capital")
+    _require(all(amount >= Decimal(funding.MINIMUM_CENTS).scaleb(-2) for amount in buys.values()), "minimum")
+
+
+def funded_group(buys, slots, *, cash, power, capacity):
+    reserve = rc1_posted.rounding_buffer(buys, capacity)
+    purchases = funding.allocate(buys, slots, account_cash=cash, buying_power=power,
+                                 pending_credit=ZERO, reserved_debit=cash - capacity + reserve)
+    headroom = Decimal(funding.HEADROOM_CENTS).scaleb(-2)
+    _require(sum(buys.values()) + reserve <= capacity and len(purchases) == len(buys)
+             and {p.security_id for p in purchases} == buys.keys()
+             and all(p.status == "funded" and p.notional is not None and p.notional >= 1
+                     and p.notional + headroom == p.budget == buys[p.security_id]
+                     and not p.obligation_if_filled for p in purchases), "funding")
+    return purchases
+
+
 def _group(plan, e, marked, net, selling):
     # The observed balances must both have advanced by the exact net sale amount.
     # In particular, the allocator's $1 discrepancy tolerance cannot mask a lagged posting.
@@ -185,26 +210,13 @@ def _group(plan, e, marked, net, selling):
         return "sell" if selling else "idle"
     # Pre-sale marks affect the exposure check only. They never fund a purchase.
     value = sum(q.position * q.price for q in e.quotes) + e.cash - e.commitments
-    ceiling = min(plan.capital, value)
-    sleeve = buys.get(BILL, ZERO) + marked[False]
-    core = sum(buys.values()) - buys.get(BILL, ZERO) + marked[True]
-    _require(core + sleeve <= ceiling and core <= ceiling * plan.exposure
-             and sleeve <= ceiling * (1 - plan.exposure), "capital")
-    _require(all(amount >= Decimal(funding.MINIMUM_CENTS).scaleb(-2) for amount in buys.values()), "minimum")
+    check_exposure(buys, marked, min(plan.capital, value), plan.exposure)
     if selling:
         return "sell"
     available = e.settled + (net if plan.reuse_posted else ZERO)
     capacity = max(ZERO, min(e.cash, e.power, available) - e.commitments)
     slots = {key: i for i, key in enumerate(k for k in buys if k != BILL)}
-    reserve = rc1_posted.rounding_buffer(buys, capacity)
-    purchases = funding.allocate(buys, slots, account_cash=e.cash, buying_power=e.power,
-                                 pending_credit=ZERO, reserved_debit=e.cash - capacity + reserve)
-    headroom = Decimal(funding.HEADROOM_CENTS).scaleb(-2)
-    _require(sum(buys.values()) + reserve <= capacity and len(purchases) == len(buys)
-             and {p.security_id for p in purchases} == buys.keys()
-             and all(p.status == "funded" and p.notional is not None and p.notional >= 1
-                     and p.notional + headroom == p.budget == buys[p.security_id]
-                     and not p.obligation_if_filled for p in purchases), "funding")
+    funded_group(buys, slots, cash=e.cash, power=e.power, capacity=capacity)
     return "buy"
 
 

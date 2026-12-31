@@ -1,7 +1,7 @@
 // Reuse the owner-only 5.5 HTTP server and its independent heartbeat.
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { bells } from "./bells.mjs"
+import { bells, sessionUntil } from "./bells.mjs"
 import * as face from "./face.mjs"
 import { validPortrait } from "./portrait.mjs"
 
@@ -46,17 +46,42 @@ export function createServer58({ origin, login, root }, boot, renderer = face) {
     async render(status, key) {
       const deadline = deadlineAfter(status.close)
       const row = await projected(root, status, deadline)
+      const read = row ? await latestSession(root, row, status) : null
       const now = Date.now()
       const due = deadline ?? row?.deadline ?? Infinity
       const overdue = status.close !== status.due || now >= due
-      const expires = Math.min(status.observed + 150000, overdue ? Infinity : due)
+      const until = !overdue && read ? sessionUntil(read.value, read.checked, now) : null
+      const session = until ? { kind: read.value.kind, cents: read.value.cents } : null
+      const expires = Math.min(status.observed + 150000, overdue ? Infinity : due, until ?? Infinity)
       const portrait = row && !overdue ? { days: row.days, slots: row.slots } : null
       if (now >= expires) throw Error("Expired status")
-      const body = await renderer.renderFace({ status, portrait, now, bell: bells(now), key, overdue, expires })
+      const body = await renderer.renderFace({ status, portrait, now, bell: bells(now), key, overdue, expires, session })
       return { body, expires }
     },
     missing: key => renderer.renderMissing(key)
   })
+}
+
+async function latestSession(root, row, status) {
+  try {
+    const file = join(root, "session.json")
+    const read = await record(file, 1024)
+    if (Object.keys(read).sort().join(" ") !==
+          "boot bound checked close held lineage shared_sha256 source trading value version" ||
+        read.version !== 1 || read.boot !== status.boot || read.checked < status.boot ||
+        read.trading !== false || read.bound !== false || read.held !== true ||
+        read.close !== row.close || read.lineage !== row.lineage ||
+        read.shared_sha256 !== row.shared_sha256 || read.source !== status.source ||
+        Math.abs(read.value?.cents) >= 999950) return null
+    const published = await record(join(root, "published.json"), 4096)
+    if (published.close === row.close && published.lineage === row.lineage &&
+        published.shared_sha256 === row.shared_sha256 && published.source === status.source &&
+        published.held === true && published.trading === false &&
+        JSON.stringify(await record(file, 1024)) === JSON.stringify(read)) return read
+  } catch {
+    // A missing, incomplete or changing account result only suppresses the reels.
+  }
+  return null
 }
 
 if (import.meta.main) {

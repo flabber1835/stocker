@@ -58,8 +58,9 @@ Handle zero as neutral. Spin all five, stop from right to left, disclose
 sign and final color last. A mechanical spin and five separate clicks precede
 three dings for a gain or a buzzer for a loss. For fewer than four digits,
 append fresh random digits to the true magnitude for the animation only.
-Settle the four faces right to left. Roll off the rightmost face and
-right-align the remaining digits once per extra face. Keep the sign spinning
+Settle the four faces right to left. The original release right-aligned
+the shrinking amount. [Release 5.9](aegis-roth-readiness.md) supersedes
+that motion and the unavailable-only source. Keep the sign spinning
 and mark the amount as counting until the true magnitude is visible, then
 settle the sign. Never announce, publish, persist, or color an intermediate
 number as a result. No extra faces under reduced motion. Sound requires user interaction.

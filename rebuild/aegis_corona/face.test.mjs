@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
+import { readFileSync } from "node:fs"
 import { renderFace, renderMissing } from "./face.mjs"
 import { effects, reelPlan } from "./reels.mjs"
 import { validPortrait } from "./portrait.mjs"
@@ -65,6 +66,8 @@ test("mechanical spin, five stops, and no sign-specific sound until the final st
   const [win, loss, flat] = [12, -12, 0].map(n => effects(context, stops, n).getChannelData(0))
   const part = (samples, at, length = 0.05) => samples.subarray(Math.round(at * sampleRate), Math.round((at + length) * sampleRate))
   const peak = (samples, at) => part(samples, at).reduce((p, x) => Math.max(p, Math.abs(x)), 0)
+  const original = effects(context, reelPlan(127400).stops, 1274).getChannelData(0)
+  assert.deepEqual(part(win, 0, 3.31), part(original, 0, 3.31))
   for (const clip of [win, loss, flat]) {
     assert.ok(clip.every(v => Math.abs(v) < 1))
     assert.ok(part(clip, 0, last + 0.13).every((sample, i) => sample === flat[i]))
@@ -74,6 +77,45 @@ test("mechanical spin, five stops, and no sign-specific sound until the final st
   for (const delay of [0.135, 0.347, 0.559]) assert.ok(peak(win, last + delay) > 0.15)
   assert.ok(peak(loss, last + 0.87) > 0.2)
   assert.equal(peak(flat, last + 0.3), 0)
+})
+
+test("only one extra reel respins at once and the significant reels stay left", () => {
+  let clock = 0
+  const timers = [], nodes = new Map(), digits = [.74, .42]
+  const node = () => ({
+    children: [], dataset: {}, style: {}, attributes: new Set(),
+    addEventListener(k, cb) { this[k] = cb },
+    setAttribute(k) { this.attributes.add(k) }, removeAttribute(k) { this.attributes.delete(k) },
+    appendChild(x) { this.children.push(x) }, append(x) { this.children.push(x) }
+  })
+  const within = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, node())
+    return nodes.get(selector)
+  }
+  const js = readFileSync(new URL("./reels.mjs", import.meta.url), "utf8").replace(/^export /gm, "")
+  runInNewContext(js + "\nwireReels(within, {}, () => ({cents:1200,kind:'close'}), () => true, () => false)", {
+    within, Math: Object.assign(Object.create(Math), { random: () => digits.shift() }),
+    document: { hidden: false, createElementNS: node, createElement: node },
+    performance: { now: () => clock }, requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {}, clearTimeout() {},
+    setTimeout(fn, delay) { timers.push({ fn, delay }) }
+  })
+  within(".rx-door").click()
+  timers.sort((a,b) => a.delay - b.delay)
+  for (const [ms, expected] of [[3100,"*1274"],[3500,"*127*"],[4020,"*127 "],[4300,"*12* "],
+    [4950,"*12  "],[5410,"+12  "]]) {
+    clock = ms
+    while (timers.length && timers[0].delay <= ms) timers.shift().fn()
+    const state = within(".rx-strips").children.map(reel => {
+      if (reel.attributes.has("data-moving")) return "*"
+      const drum = reel.children[0]
+      if (drum.style.visibility === "hidden") return " "
+      const face = drum.children.find(x => !x.hidden && x.style.transform.startsWith("translateY(0"))
+      return face.children[0].children[0].textContent
+    })
+    assert.equal(state.join(""), expected)
+    assert.equal(within(".rx-read").textContent, ms < 5310 ? "Reels spinning" : "Profit of 12 US dollars")
+  }
 })
 
 const now = Date.UTC(2026, 11, 30, 22)
@@ -111,7 +153,7 @@ test("model requires a fresh held current generation and complete, narrow eviden
   }
 })
 
-test("production door has no result provider, and an expired view hides everything", () => {
+test("status alone cannot provide a result, and an expired view hides everything", () => {
   const html = renderFace({ ...input, status: { ...status, cents: 123456, balance: 77777 } })
   assert.doesNotMatch(html, /"cents"|"balance"|call mipsu|Wealth Core exposure/i)
   const listeners = {}

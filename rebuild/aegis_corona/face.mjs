@@ -21,7 +21,7 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 
 function head(key) {
   return `<!doctype html>
-<html lang="en" data-corona="58"><head><meta charset="utf-8">
+<html lang="en" data-corona="58" data-reels="59"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#020309">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -35,12 +35,12 @@ export function renderMissing(key) {
   return head(key) + `<script nonce="${key}">setTimeout(()=>location.reload(),30000)</script></body></html>`
 }
 
-function details(status, overdue) {
+function details(status, overdue, available) {
   const sourceLabel = {seed:"Initial snapshot", replay:"Archive replay", independent:"Independent capture"}
   return `<details class="rx-details">
 <summary><strong>Roth IRA</strong> · Held · Trading disabled</summary>
 <p>Account unbound · Read only</p>
-<p>Core holdings reflect the model at the verified close. Account performance is unavailable.</p>
+<p>Core holdings reflect the model at the verified close. ${available ? "The reels show the Roth session result in USD." : "Account performance is unavailable."}</p>
 <dl>
 <div><dt>Engine</dt><dd>Running</dd></div>
 <div><dt>Checked</dt><dd>${dateFormat.format(status.observed)}</dd></div>
@@ -106,15 +106,21 @@ function mount(data, artTools, wire) {
     setTimeout(tick, 250)
   }
   setTimeout(hide, Math.max(0, data.ttl - elapsed()))
-  const reload = () => { if (!document.hidden) location.reload() }
+  const reload = () => {
+    if (document.hidden) return
+    // Allow an active reveal to finish, bounded by the hard evidence expiry.
+    const state = within(".rx-door").dataset.view
+    if (fresh() && ["rolling", "profit", "loss", "flat"].includes(state)) {
+      setTimeout(reload, 1000)
+    } else location.reload()
+  }
   setTimeout(reload, Math.min(30000, Math.max(1000, data.ttl - elapsed())))
   addEventListener("pagehide", hide)
   addEventListener("pageshow", event => { if (event.persisted) refresh() })
   document.addEventListener("visibilitychange", () => document.hidden ? hide() : refresh())
   if (!fresh()) return
 
-  // No observation, account number, model data or URL input can supply an account result.
-  reset = wire(within, motion, () => null, fresh)
+  reset = wire(within, motion, () => data.result, fresh)
   tick()
   if (disposed) return
   missing.hidden = true
@@ -140,11 +146,13 @@ function mount(data, artTools, wire) {
   draw(0)
 }
 
-export function renderFace({status, portrait, now, bell, key, overdue, expires}) {
+export function renderFace({status, portrait, now, bell, key, overdue, expires, session}) {
   const model = overdue ? null : portrait
   const ttl = Math.min(status.observed + 150000, expires) - now
   if (!Number.isSafeInteger(ttl) || ttl <= 0) return renderMissing(key)
-  const data = JSON.stringify({model, ttl, bell:bell ? bell.at - now : null}).replaceAll("<", "\\u003c")
+  const result = model && bell && Number.isSafeInteger(session?.cents) && Math.abs(session.cents) < 999950 &&
+    session.kind === (bell.open ? "intraday" : "close") ? { kind: session.kind, cents: session.cents } : null
+  const data = JSON.stringify({model, result, ttl, bell:bell ? bell.at - now : null}).replaceAll("<", "\\u003c")
   const note = overdue ? "Market data overdue" : "Model holdings unavailable"
   return head(key) + `<main hidden>
 <section class="cp-screen" data-state="${overdue ? "stale" : "suspended"}" data-model="${model ? "ready" : "missing"}">
@@ -157,7 +165,7 @@ ${door}
 <h2 class="cp-title" aria-live="polite">Core holdings</h2>
 ${model ? '<div class="cp-grid"></div>' : '<p class="rx-note">' + note + '</p>'}
 </section></section>
-${details(status, overdue)}</main>
+${details(status, overdue, Boolean(result))}</main>
 <script nonce="${key}">
 ;(() => {
  const art = (() => {

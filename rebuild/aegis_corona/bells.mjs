@@ -29,3 +29,22 @@ export function bells(now) {
   }
   return low === instants.length ? null : { open: low % 2 === 1, at: instants[low] }
 }
+
+// A fresh read of a stale broker point cannot restart its clock. Overnight the
+// latest regular close is valid only until the next exchange opening.
+export function sessionUntil(value, checked, now) {
+  if (!value || Object.keys(value).sort().join(" ") !== "cents date kind timestamp" ||
+      !Number.isSafeInteger(value.cents) || !Number.isSafeInteger(value.timestamp) ||
+      !Number.isSafeInteger(checked) || checked > now || now - checked >= 360000) return null
+  const next = bells(now)
+  if (!next) return null
+  const boundary = instants[instants.indexOf(next.at) - 1]
+  if (!boundary || checked < boundary || value.date !== new Date(boundary).toISOString().slice(0, 10)) return null
+  const stamp = value.timestamp
+  if (next.open) {
+    if (value.kind !== "intraday" || stamp < boundary || stamp > checked ||
+        stamp % 60000 !== 0 || now - stamp >= 360000) return null
+    return Math.min(stamp + 360000, next.at)
+  }
+  return value.kind === "close" && stamp === boundary ? Math.min(checked + 360000, next.at) : null
+}

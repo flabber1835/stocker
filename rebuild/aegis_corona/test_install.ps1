@@ -28,7 +28,9 @@ foreach ($info in $web,$project) {
         !$info.EnvironmentVariables.ContainsKey('NODE_OPTIONS') -and !$info.EnvironmentVariables.ContainsKey('PATH'))
 }
 $reads=@("$program58\corona","$program58\display.mjs","$program58\settings.json",
-    "$private58\status.json","$private58\portrait.json","$private58\published.json")
+    "$private58\status.json","$private58\portrait.json","$private58\published.json","$private58\session.json")
+Expect-Corona ((Get-CoronaArguments $boot58 $false $true) -ceq $web.Arguments.Replace(" --allow-fs-read=$private58\session.json",''))
+Expect-Corona (!$web.Arguments.Contains("opening.json"))
 Expect-Corona ($web.Arguments -ceq ('--no-warnings --permission --allow-fs-read='+($reads -join ' --allow-fs-read=')+
     " $program58\corona\serve.mjs $boot58"))
 Expect-Corona ($project.Arguments -ceq "--no-warnings $program58\corona\project.mjs $boot58")
@@ -52,6 +54,13 @@ function Test-CoronaIdentity {
         throw 'Unexpected process'
     }
     function Invoke-CimMethod($InputObject,$MethodName) { return @{Sid=$InputObject.owner} }
+    $ctx.previous=$true
+    Reject-Corona { Assert-CoronaListener $ctx $true $child $true }
+    $listener.CommandLine='"'+$node+'" '+(Get-CoronaArguments $boot58 $false $true)
+    Assert-CoronaListener $ctx $true $child $true
+    $ctx.previous=$false
+    Reject-Corona { Assert-CoronaListener $ctx $true $child $true }
+    $listener.CommandLine='"'+$node+'" '+$web.Arguments
     Assert-CoronaListener $ctx $true $child $true
     Reject-Corona { Assert-CoronaListener $ctx $false $child $true }
     foreach ($sample in $listener,$launcher) {
@@ -78,16 +87,24 @@ function Test-CoronaIdentity {
 Test-CoronaIdentity
 
 function Test-CoronaHealth {
-    $ctx=@{boot=$boot58;origin='https://test.ts.net:8444'}
+    $ctx=@{boot=$boot58;origin='https://test.ts.net:8444';previous=$true}
+    $html58='<html data-corona="58">'
     $row=@{version=1;boot=$boot58;observed=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds();nonce='a'*32
         held=$true;bound=$false;trading=$false;close='2026-09-11';due='2026-09-11'}
     $body='{"version":1,"observed":'+$row.observed+',"nonce":"'+$row.nonce+'"}'
     function Read-RothRetirementRecord { return $row }
     function Read-CoronaResponse($Origin,$Leaf,$Type) {
-        if ($Leaf -ceq '/') { return '<html data-corona="58">' }
+        if ($Leaf -ceq '/') { return $html58 }
         return $body
     }
     Confirm-CoronaPage $ctx $true
+    $ctx.previous=$false
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $html58='<html data-corona="58" data-reels="59">'
+    Confirm-CoronaPage $ctx $true
+    $ctx.previous=$true
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $ctx.previous=$false
     Reject-Corona { Confirm-CoronaPage $ctx $false }
     $row.trading=$true
     Reject-Corona { Confirm-CoronaPage $ctx $true }
@@ -217,6 +234,40 @@ try {
     Switch-CoronaDisplay $ctx58 $false
     Assert-CoronaDispatch $ctx58 $pkg58.old
     Expect-Corona ($state58.verified -eq 4 -and $state58.stops -eq 5 -and $state58.starts -eq 5)
+    Switch-CoronaDisplay $ctx58 $true
+    function Get-CoronaListenerId { return 0 }
+    function Get-CoronaJob($C,$Enabled) {
+        $mock=[pscustomobject]@{Enabled=$state58.running}
+        Add-Member -InputObject $mock -MemberType ScriptMethod -Name GetInstances -Value { return [pscustomobject]@{Count=0} }
+        return $mock
+    }
+    function Wait-CoronaHealthy($C,$New) {
+        Expect-Corona ($state58.running -and $state58.new -and $New)
+        if ($state58.fault -ceq 'health' -and !$C.previous) { throw 'Reject new version' }
+    }
+    $ctx58.previous=$true
+    $older=[ordered]@{}
+    foreach ($key in $pkg58.assets.Keys) { $older[$key]=$pkg58.assets[$key] }
+    $pkg58.assets['revision.txt']=[Text.Encoding]::ASCII.GetBytes('d'*40)
+    $pkg58.assets['run.ps1']=[Text.Encoding]::ASCII.GetBytes('new version')
+    Publish-CoronaDirectory $root58 corona-59 $pkg58.assets $sid58
+    $state58.fault='health'
+    try {
+        Switch-CoronaVersion $ctx58 $older $true
+        throw 'Accepted unhealthy display'
+    } catch {
+        if ($_.Exception.Message -cne 'Dashboard upgrade failed. Original version restored.') { throw }
+    }
+    Assert-CoronaDirectory "$root58\corona" $older $sid58
+    Expect-Corona ($state58.running -and $ctx58.previous)
+    $state58.fault=''
+    Switch-CoronaVersion $ctx58 $older $true
+    Assert-CoronaDirectory "$root58\corona" $pkg58.assets $sid58
+    Assert-CoronaDirectory "$root58\corona-58" $older $sid58
+    Expect-Corona ($state58.running -and !$ctx58.previous)
+    Switch-CoronaVersion $ctx58 $older $false
+    Assert-CoronaDirectory "$root58\corona" $older $sid58
+    Expect-Corona ($state58.running -and $ctx58.previous)
 } finally {
     $absolute=[IO.Path]::GetFullPath((Resolve-Path -LiteralPath $base58).ProviderPath)
     Expect-Corona ($absolute -ceq $base58 -and [IO.Path]::GetFileName($absolute) -cmatch '\Acorona-[a-f0-9]{32}\z')

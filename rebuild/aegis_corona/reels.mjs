@@ -13,11 +13,14 @@ export function reelPlan(cents, reduced = false, nextDigit = () => Math.floor(Ma
   for (let n = faces.length; n > digits.length; n--) steps.push(faces.slice(0, n - 1))
   return {
     amount, faces, steps,
-    stops: [1.39, 1.93, 2.47, 3.01, 3.71 + steps.length * .55]
+    stops: [1.39, 1.93, 2.47, 3.01, 3.71 + steps.length * replayInterval]
   }
 }
 
 const {sin, cos, exp} = Math, T = Math.PI * 2
+const replayInterval = .8
+const restartAt = index => 3.31 + index * replayInterval
+const replaySpan = .65
 function random(seed) {
   return () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
@@ -37,9 +40,11 @@ export function effects(context,stops,result){
     const n=Math.min(Math.floor(length*rate),wave.length-anchor)
     for(let i=0;i<n;i++)wave[anchor+i]+=fn(i/rate,i)
   }
+  // Keep the original four-digit spin identical, even for a longer reveal.
+  const spinEnd=3.71
   let low=0,band=0
   for(let turn=0;turn<5;turn++){
-    const end=stops[4-turn]
+    const end=turn===0?spinEnd:stops[4-turn]
     const rateOfTurn=15.5+turn*.92
     let when=.012+turn*.011
     while(when<end-.07){
@@ -50,9 +55,9 @@ export function effects(context,stops,result){
       when+=(1+.055*noise())/(speed*rateOfTurn)
     }
   }
-  tap(.004,last,(t,i)=>{
-    const count=(t<stops[0])+(t<stops[1])+(t<stops[2])+(t<stops[3])+(t<last)
-    const gain=Math.sqrt(count/5)*Math.min(1,t*12,(last-t)*24)
+  tap(.004,spinEnd,t=>{
+    const count=(t<stops[0])+(t<stops[1])+(t<stops[2])+(t<stops[3])+(t<spinEnd)
+    const gain=Math.sqrt(count/5)*Math.min(1,t*12,(spinEnd-t)*24)
     low+=.113*(noise()*2-1-low)
     band+=.027*(low-band)
     return gain*(.17*(low-band)+.026*sin(T*(101*t+.08*sin(t*28)))+.008*sin(T*203*t))
@@ -65,8 +70,13 @@ export function effects(context,stops,result){
     })
     tap(sec+.032,.085,t=>.091*(sin(T*580*t)+noise()-.5)*exp(-78*t))
   }
-  for(let at=3.56;at<last-.38;at+=.55){
-    tap(at,.11,t=>.114*(sin(T*342*t)+noise()-.5)*exp(-48*t))
+  const clicks=random(448)
+  for(let i=0;i<Math.round((last-spinEnd)/replayInterval);i++){
+    const at=restartAt(i)
+    for(const offset of [0,.109,.175,.227,.278,.337,.407,.496]){
+      tap(at+offset,.032,t=>.038*(sin(T*1510*t)+clicks()-.5)*exp(-148*t))
+    }
+    tap(at+replaySpan,.12,t=>.158*(sin(T*342*t)+clicks()-.5)*exp(-48*t))
   }
   if(result>0){
     for(let n=0;n<3;n++){
@@ -95,12 +105,12 @@ export function effects(context,stops,result){
   return clip
 }
 
-function positionReel(drum,value){
+function positionReel(drum,value,blankAt=Infinity){
   for(let i=0;i<10;i++){
     const char=drum.children[i]
     const distance=value-i
     const offset=distance-10*Math.round(distance/10)
-    const visible=Math.abs(offset)<1.8
+    const visible=Math.abs(offset)<1.8 && Math.round(value-offset)<blankAt
     if(char.hidden===visible)char.hidden=!visible
     if(!visible)continue
     const angle=offset*T/10
@@ -269,7 +279,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     if(!drums)drums=createDrums()
     arm()
     disposeReels()
-    const values=[current<0?1:current>0?0:null,...Array(4-faces.length).fill(null),...Array.from(faces,Number)]
+    const values=[current<0?1:current>0?0:null,...Array.from(faces,Number),...Array(4-faces.length).fill(null)]
     mode="rolling"
     entry.hidden=true
     machine.hidden=false
@@ -317,20 +327,26 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
         }
       })
     })
-    // Slide the suffix off the right edge. Never change the verified amount.
-    steps.forEach((remaining,i)=>{
-      const at=3.56+i*.55
-      after(at-.165,()=>{
-        for(const {drum} of drums.slice(1)){
-          drum.animate?.([{transform:"translateX(0)"},{transform:"translateX(108%)"}],
-            {duration:165,easing:"ease-in"})
-        }
-      })
+    // Re-spin one temporary face at a time. The significant reels never move.
+    steps.forEach((_,i)=>{
+      const col=4-i
+      const {reel,drum}=drums[col]
+      const at=restartAt(i)
       after(at,()=>{
-        drums.slice(1).forEach(({drum},index)=>{
-          const offset=index+remaining.length-4
-          land(drum,offset<0?null:Number(remaining[offset]))
-        })
+        reel.setAttribute("data-moving","")
+        function respin(){
+          const t=Math.max(0,(performance.now()-epoch)/1000-at)
+          if(mode!=="rolling"||t>=replaySpan)return
+          const progress=rollDistance(t,replaySpan)
+          positionReel(drum,values[col]+10*progress,values[col]+9)
+          rolls[col]=requestAnimationFrame(respin)
+        }
+        respin()
+      })
+      after(at+replaySpan,()=>{
+        cancelAnimationFrame(rolls[col])
+        land(drum,null)
+        reel.removeAttribute("data-moving")
       })
     })
   }
