@@ -62,6 +62,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_transition",
     "tests.test_ira_qualification",
     "tests.test_ira_ops_entry",
+    "tests.test_ira_funding",
+    "tests.test_ira_funding_entry",
     "tests.test_ira_opening",
     "tests.test_ira_projection",
     "tests.test_ira_sizing",
@@ -114,6 +116,7 @@ def coverage(report: Path) -> None:
     )]
     for module in ("aegis_roth/advance", "aegis_roth/collect", "aegis_roth/guest", "aegis_roth/provider",
                    "aegis_corona/projection", "aegis_ira/session", "aegis_ira/opening", "aegis_ira/observer",
+                   "aegis_ira/funding", "aegis_funding/funding_entry",
                    "aegis_ira/guard", "aegis_ira/guard_exercise", "aegis_ira/entry",
                    "aegis_ira/transition", "aegis_ira/vault", "aegis_ira/qualification", "aegis_ops/ops_entry",
                    "aegis_ira/evidence", "aegis_ira/execution", "aegis_ira/execution_recovery", "aegis_ira/broker",
