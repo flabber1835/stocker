@@ -116,21 +116,28 @@ export async function* chunks(data) {
 
 // The worker owns its WSL child, enforces the same timeout, and signals
 // completion only after the full verified input and a clean output EOF.
-async function streamRun({ args, data, options }) {
+async function streamRun({ args, data, options, review }) {
+  // Display imports this module with a restricted file list. Only the Market
+  // worker can load the checkpoint writer or receive a local review path.
+  const retain = review && (await import("./retention.mjs")).retain
+  if (review) check(typeof retain === "function")
   const child = spawn(wsl, args, options)
   try {
-    const output = []
-    let count = 0
     const receive = async () => {
+      if (review) return retain(child.stdout, review, decode, options.maxBuffer)
+      const output = []
+      let count = 0
       for await (const part of child.stdout) {
         count += part.length
         check(count <= options.maxBuffer)
         output.push(part)
       }
+      check(count > 0)
+      return Buffer.concat(output)
     }
-    const [[code]] = await Promise.all([once(child, "close"), pipeline(chunks(data), child.stdin), receive()])
-    check(code === 0 && count > 0)
-    return Buffer.concat(output)
+    const [[code], , reply] = await Promise.all([once(child, "close"), pipeline(chunks(data), child.stdin), receive()])
+    check(code === 0)
+    return reply
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill()
   }
@@ -150,20 +157,22 @@ if (!isMainThread && workerData?.role === "aegis-stream") {
   }
 }
 
-export function execute(args, input, maxBuffer, maximum) {
+export function execute(args, input, maxBuffer, maximum, review = null) {
   const timeout = Math.min(maximum, remaining())
   const options = { windowsHide: true, stdio: ["pipe", "pipe", "ignore"], maxBuffer, timeout,
     env: { SystemRoot: "C:\\Windows", WSL_UTF8: "1" } }
-  if (Buffer.isBuffer(input)) {
+  if (!review && Buffer.isBuffer(input)) {
     const child = spawnSync(wsl, args, { ...options, input })
     check(!child.error && child.status === 0)
     return child.stdout
   }
   const signal = new Int32Array(new SharedArrayBuffer(4))
   const { port1, port2 } = new MessageChannel()
+  // Small archives also need to drain stdout while the guest is alive.
+  const data = Buffer.isBuffer(input) ? [input] : input.data
   const worker = new Worker(new URL(import.meta.url), {
     execArgv: [], transferList: [port2],
-    workerData: { role: "aegis-stream", args, data: input.data, options, signal, port: port2 }
+    workerData: { role: "aegis-stream", args, data, options, signal, port: port2, review }
   })
   worker.on("error", () => {})
   try {
@@ -202,7 +211,11 @@ export function decode(bytes, action, width = 4) {
   return { result, files }
 }
 
-export function transact(action, pins, shared = new Map(), frame = new Map(), provider = null, probe = false, offset = 0) {
+export function transact(action, pins, shared = new Map(), frame = new Map(), provider = null,
+  probe = false, offset = 0, review = null) {
+  check(typeof probe === "boolean" && (!probe || action === "collect"))
+  check((action === "collect" && !probe) === Boolean(review))
+  if (review) check(frame.size ? review.predecessor != null : review.predecessor === null)
   const modules = new Map()
   const names = action === "collect" ? ["collect.py", "provider.py"] : action === "advance" ? ["advance.py"] : []
   for (const name of names) modules.set(name, readFileSync(new URL(name, import.meta.url)))
@@ -218,11 +231,11 @@ export function transact(action, pins, shared = new Map(), frame = new Map(), pr
     }
   }
   check((action === "collect") === !!provider)
-  check(!probe || action === "collect")
   const header = action === "seed" ? { pins, offset } : provider ? { pins, provider, probe } : { pins }
+  if (review) header.retention = 1
   const input = encode(header, modules, shared, frame)
   try {
-    const output = execute(command(action), input, limit, 1250000)
+    const output = execute(command(action), input, limit, 1250000, review && { ...review, selected: pins })
     const reply = decode(output, probe ? "restore" : action)
     if (action === "advance") reply.delta = true
     if (action === "seed") check(reply.result.page)

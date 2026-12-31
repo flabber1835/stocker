@@ -304,7 +304,8 @@ function capture(root, prior, shared, provider, exchange, previous) {
   const path = join(root, link ? link + ".ahead" : selected.shared_sha256 + ".pending")
   const next = previous ? previous.result.after : prior.result.next
   check(!existsSync(path))
-  const raw = exchange("collect", selected, shared, previous?.files ?? new Map(), provider())
+  const review = { root, session: next, predecessor: previous?.result.digest ?? null }
+  const raw = exchange("collect", selected, shared, previous?.files ?? new Map(), provider(), false, 0, review)
   check(digest(raw.result.digest) && (!previous || raw.result.predecessor === previous.result.digest) &&
     (raw.result.captured === undefined ? !previous : raw.result.captured === next))
   const files = new Map(raw.files)

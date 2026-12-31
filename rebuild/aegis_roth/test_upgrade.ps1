@@ -54,7 +54,7 @@ function Write-AegisQualificationFile($Leaf,$Bytes) {
 function Invoke-RothSetup($StepName,$Build,$Expected) {
     Expect-Upgrade ($StepName -ceq 'Verify' -and $Build -ceq $context55.build -and $Expected -ceq $context55.proof)
     $files=Get-RothSupportFiles
-    Expect-Upgrade ($files.Count -eq 10 -and 'roth_worker.ps1' -cnotin $files.Keys)
+    Expect-Upgrade ($files.Count -eq 11 -and 'retention.mjs' -cin $files.Keys -and 'roth_worker.ps1' -cnotin $files.Keys)
     foreach ($leaf in $files.Keys) {
         Expect-Upgrade ((Get-RothUpgradeHash $files[$leaf]) -ceq (Get-RothUpgradeHash "$($context55.root)\$leaf"))
     }

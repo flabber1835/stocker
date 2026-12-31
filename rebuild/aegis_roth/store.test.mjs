@@ -148,16 +148,18 @@ test("a replay failure preserves the exact capture and retries without provider 
   const { root, shared, seed, pending, first, second, frame, row } = fixture(t)
   const calls = []
   const provider = { key: "synthetic-key", secret: "synthetic-secret" }
-  function exchange(action, selected, objects, day, access) {
+  function exchange(action, selected, objects, day, access, probe, offset, review) {
     calls.push(action)
     assert.deepEqual(selected, seed)
     assert.deepEqual(objects, first.files)
     if (action === "collect") {
       assert.equal(day.size, 0)
       assert.equal(access, provider)
+      assert.deepEqual([probe, offset, review], [false, 0, { root, session: due, predecessor: null }])
       return frame
     }
     assert.equal(action, "advance")
+    assert.equal(review, undefined)
     assert.equal(access, undefined)
     assert.deepEqual(day, frame.files)
     if (calls.length === 2) throw Error("replay interrupted")
@@ -203,12 +205,15 @@ test("the last slot preserves today before retrying a blocked prior replay, then
   const reported = () => JSON.parse(readFileSync(join(root, "collection.json")))
   const late = Date.parse("2026-12-31T04:20:00Z")
   const calls = []
-  const blocked = (action, selected, files, previous) => {
+  const blocked = (action, selected, files, previous, _access, _probe, _offset, review) => {
     calls.push(action)
     assert.deepEqual(selected, seed)
     if (action === "collect" && !previous.size) return dated(frame, second)
     assert.deepEqual(previous, frame.files)
-    if (action === "collect") return dated(nextFrame, third, frame)
+    if (action === "collect") {
+      assert.deepEqual(review, { root, session: third.result.close, predecessor: frame.result.digest })
+      return dated(nextFrame, third, frame)
+    }
     throw Error("blocked replay")
   }
   assert.throws(() => update(root, seed, () => ({}), deadline, blocked), /blocked replay/)
@@ -473,7 +478,8 @@ test("the pipe enforces request and reply boundaries, unique filenames and separ
 })
 
 test("only collection accepts private input, and the command keeps it out of arguments and environment", () => {
-  const { seed, frame } = sample()
+  const { seed } = sample()
+  const probe = { result: { status: "observed", close: seed.close }, files: new Map() }
   const secret = "synthetic-credential"
   const access = { key: "synthetic-id", secret }
   const originalSpawn = childProcess.spawnSync
@@ -485,12 +491,14 @@ test("only collection accepts private input, and the command keeps it out of arg
       assert.equal(JSON.stringify([args, options.env]).includes(secret), false)
       assert.equal(options.input.includes(secret), true)
       buffers.push(options.input)
-      return { status: buffers.length === 1 ? 0 : 1, stdout: reply(frame.result, [...frame.files]) }
+      return { status: buffers.length === 1 ? 0 : 1, stdout: reply(probe.result, []) }
     }
     syncBuiltinESMExports()
-    const collect = () => transact("collect", seed, new Map(), new Map(), access)
-    assert.deepEqual(collect(), frame)
+    const collect = () => transact("collect", seed, new Map(), new Map(), access, true)
+    assert.deepEqual(collect(), probe)
     assert.throws(collect)
+    assert.throws(() => transact("collect", seed, new Map(), new Map(), access))
+    assert.throws(() => transact("collect", seed, new Map(), new Map(), access, true, 0, {}))
     assert.throws(() => transact("collect", seed))
     assert.throws(() => transact("restore", seed, new Map(), new Map(), access))
     assert.equal(buffers.length, 2)

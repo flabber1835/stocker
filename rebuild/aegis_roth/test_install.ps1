@@ -20,7 +20,7 @@ Reject-Stage { Get-RothSupportSettings $fixture $reg $build $dest ($view.Replace
 Reject-Stage { Get-RothSupportSettings $fixture $reg $build @{share='\\kingdom\home';principal='e'*64} $view }
 Reject-Stage { Get-RothSupportSettings $fixture $reg ('x'*40) $dest $view }
 $files=Get-RothSupportFiles
-Expect-Stage ($files.Count -eq 10 -and $files.Contains('network.mjs'))
+Expect-Stage ($files.Count -eq 11 -and $files.Contains('network.mjs') -and $files.Contains('retention.mjs'))
 foreach ($path in $files.Values) { Expect-Stage (Test-Path -LiteralPath $path -PathType Leaf) }
 
 function Get-RothSupportJob($Folder,$Role,$Sid,$BuildId,$Enabled) {

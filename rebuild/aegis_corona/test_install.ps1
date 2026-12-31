@@ -261,7 +261,7 @@ function Wait-CoronaHealthy($C,$New) {
 function Test-CoronaSources($Ctx) {
     function Invoke-RothSetup($StepName,$Build,$Expected) {
         $paths=Get-RothSupportFiles
-        Expect-Corona ($StepName -ceq 'Verify' -and $paths.Count -eq 10)
+        Expect-Corona ($StepName -ceq 'Verify' -and $paths.Count -eq 11 -and $paths.Contains('retention.mjs'))
         foreach ($leaf in 'worker.ps1','display.mjs') {
             Expect-Corona ($paths[$leaf] -ceq "$base58\original\$leaf")
         }

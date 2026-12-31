@@ -120,7 +120,43 @@ def test_ordered_oversized_seed_cannot_skip_empty_or_reorder_pages(tmp_path):
             guest.seed_page(tmp_path, names, offset, 6)
 
 
-@pytest.mark.parametrize("mode", ["probe", "capture", "queue", "advance"])
+@pytest.mark.parametrize("action,probe,version", [
+    ("collect", False, v) for v in (False, True, 0, -1, 2, 1.0, "1", None)
+] + [("collect", True, 1), ("seed", False, 1), ("advance", False, 1), ("restore", False, 1)])
+def test_retention_is_an_explicit_non_probe_collect_option(action, probe, version, tmp_path):
+    header = {"pins": dict(close="2026-12-29", shared_sha256="a"*64, lineage="b"*64), "retention": version}
+    if action == "collect":
+        header.update(provider={}, probe=probe)
+    output = BytesIO()
+    with pytest.raises(ValueError):
+        guest.run(tmp_path, action, request(header, [], [], []), output)
+    assert not output.getvalue() and not list(tmp_path.iterdir())
+
+
+def test_checkpoint_limits_and_short_write():
+    row = dict(session="2026-12-30", receipt_sha256="a"*64, digest="b"*64)
+    output = BytesIO()
+    for stage, limit in (("native", 256 << 20), ("context", 16 << 20)):
+        class Oversized(bytes):
+            def __len__(self):
+                return limit + 1
+
+        for value in (b"", Oversized(b"small")):
+            with pytest.raises(ValueError):
+                guest.checkpoint(output, stage, row, value)
+    with pytest.raises(ValueError):
+        guest.checkpoint(output, "native", dict(row, session="x"*1024), b"payload")
+    assert not output.tell()
+
+    class Partial(BytesIO):
+        def write(self, data):
+            return super().write(data[:-1])
+
+    with pytest.raises(ValueError):
+        guest.checkpoint(Partial(), "native", row, b"payload")
+
+
+@pytest.mark.parametrize("mode", ["probe", "capture", "queue", "advance", "retained"])
 def test_complete_held_pipe_transaction(tmp_path, monkeypatch, mode):
     import sys
     from aegis_backup import envelope
@@ -145,6 +181,8 @@ def test_complete_held_pipe_transaction(tmp_path, monkeypatch, mode):
     shared = [(name.encode(), b"test") for name in guest.members(tmp_path, receipt)]
     modules = [(name, b"synthetic") for name in (b"collect.py", b"provider.py")]
     header = {"pins": pins, "provider": {"key": "example", "secret": "fixture"}, "probe": mode == "probe"}
+    if mode == "retained":
+        header["retention"] = 1
     day = [(name.encode(), b"content") for name in guest.DAY] if mode in ("advance", "queue") else []
     output = BytesIO()
     path = sys.path[:]
@@ -162,8 +200,12 @@ def test_complete_held_pipe_transaction(tmp_path, monkeypatch, mode):
             (folder / (next_day+".sha256")).write_bytes((frame+"\n").encode())
             return dict(receipt, close=next_day, shared_sha256=new)
         monkeypatch.setattr(advance, "advance", replay)
-    def capture(root, folder, selected, output, date, keys, *, pending):
+    def capture(root, folder, selected, output, date, keys, *, pending, retain=None):
         assert (pending is not None) == (mode == "queue") and date == current
+        assert (retain is not None) == (mode == "retained")
+        if retain:
+            for phase in ("native", "context"):
+                retain(phase, dict(session=str(date), receipt_sha256="a"*64, digest="b"*64), b"market")
         for name in guest.DAY:
             (output / name).write_bytes(b"market")
         return {"digest": frame}, b"{}"
@@ -172,6 +214,10 @@ def test_complete_held_pipe_transaction(tmp_path, monkeypatch, mode):
               request(header, modules, shared, day), output)
     assert sys.path == path
     output.seek(0)
+    if mode == "retained":
+        for phase in ("native", "context"):
+            row = json.loads(output.read(int.from_bytes(output.read(4))))
+            assert row["stage"] == phase and output.read(row["size"]) == b"market"
     result = json.loads(output.read(int.from_bytes(output.read(4))))
     if mode == "probe":
         assert result == {"status": "observed", "close": pins["close"]} and output.read() == part([])

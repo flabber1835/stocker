@@ -21,7 +21,8 @@ function Get-RothUpgradeFiles($Reviewed,$Manifest) {
         $bundle[$leaf]=@{bytes=$after;old=$Manifest."prior-support/$leaf".ToLowerInvariant()
             new=$Manifest.$source.ToLowerInvariant();original=(Join-Path $Reviewed "prior-support/$leaf")}
     }
-    Assert-AegisTransport ($bundle.Count -eq 11 -and $bundle['worker.ps1'].old -cne $bundle['worker.ps1'].new -and
+    Assert-AegisTransport ($bundle.Count -eq 12 -and $bundle.Contains('retention.mjs') -and
+        $bundle['worker.ps1'].old -cne $bundle['worker.ps1'].new -and
         $bundle['roth_worker.ps1'].old -cne $bundle['roth_worker.ps1'].new)
     return $bundle
 }
