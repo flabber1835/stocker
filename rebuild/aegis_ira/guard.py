@@ -17,6 +17,7 @@ from stocker_batch.v3_allocation import BILL
 
 
 ZERO = Decimal(0)
+EVIDENCE_AGE = timedelta(seconds=2)
 
 
 def fixed(value: Decimal, places: int) -> Decimal:
@@ -175,7 +176,7 @@ def _window(plan, evidence, now):
     begin, end = opening_window(plan.close, plan.opening)
     _require(evidence.market_open and _utc(now) and begin <= now < end, "window")
     for stamp in (evidence.observed, *(q.observed for q in evidence.inventory)):
-        _require(_utc(stamp) and begin <= stamp <= now and now - stamp <= timedelta(seconds=2), "stale")
+        _require(_utc(stamp) and begin <= stamp <= now and now - stamp <= EVIDENCE_AGE, "stale")
     return begin
 
 

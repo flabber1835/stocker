@@ -27,6 +27,42 @@ original observation age. A synthetic timing result establishes only the
 software boundary. Require separate measurements on a real reader before
 any live decision.
 
+## 5.27 · Final simulated send time
+
+In the stepped exercise the last validation can itself use the remaining
+time. Keep the original check after committing possible delivery. Check
+the clock again at handoff **after** account validation, permission checks
+and encoding the order. Prepare the bounds before sampling that clock.
+Use the oldest observation, including each asset. Permit exactly two
+seconds of age, never the exclusive end of the opening. Reject a missing,
+invalid or regressing clock. Keep the original permission requirement.
+The final permission was observed at or after the delivery marker, so it
+cannot outlive the older inventory budget by extending that budget.
+
+If the final check fails, stop with the existing evidence hold and retain
+the possible-delivery record. The next step may only look up that intent.
+Never assume a failed handoff proves the absence of an order. Continue
+to allow reconciliation outside the opening. Preserve the independent
+fixed-cap fixtures. No new transport, broker access, trade authority,
+owner clearance or changes to the installed package.
+
+In the complete synthetic opening, account identity must precede the five
+other requests in each batch. Include that cost twice in the same budget.
+Pass the group's exclusive reservation end into the stepped dispatcher.
+If the reservation expires first, the send must stop even when the
+observations remain fresh. Do not constrain later lookups to that group.
+
+Treat the pre-commit marker time as a conservative lower bound. Once the
+simulated call returns or loses its response, tighten the stored attempt
+time to the sampled handoff time under the same gate lock before accepting
+any observation. An earlier fill or regressing receipt must leave an
+incident. Preserve this bound across subsequent polls and recovery. A
+crash before this transaction commits leaves the original durable marker
+in force. Never reset it or infer that the order can be repeated.
+
+Simulate the delay at validation and encoding separately. Check exact
+boundaries, restoration and no duplicate submission after a stop.
+
 ## Rotation funding
 
 A rotation that elects to reuse posted proceeds requires affirmative

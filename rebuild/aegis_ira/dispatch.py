@@ -1,5 +1,5 @@
 """Advance a disarmed stage one durable delivery at a time, on a disposable database only."""
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Callable
 from uuid import UUID
 
@@ -33,7 +33,7 @@ def _permitted(binding, plan, earliest, now, value):
         p = Permission.model_validate(value)
         return (p.allowed and p.account == binding.account == plan.account and p.mandate == binding.mandate
                 and p.plan_hash == guard.fingerprint(plan) and guard._utc(p.observed) and guard._utc(now)
-                and earliest <= p.observed <= now and now - p.observed <= timedelta(seconds=2))
+                and earliest <= p.observed <= now and now - p.observed <= guard.EVIDENCE_AGE)
     except (ValueError, TypeError, ArithmeticError):
         return False
 
@@ -170,19 +170,65 @@ def _validate(ledger, event, filled, remaining, reading, now):
         return None
 
 
-def _observe(ledger, command, peer, method, clock):
+def _time(clock):
+    try:
+        stamp = clock()
+        return stamp if guard._utc(stamp) else None
+    except Exception:
+        return None
+
+
+class _Handoff:
+    """Check the simulated send after encoding and keep the actual attempt time."""
+
+    def __init__(self, plan, reading, attempted, stamp, clock, send_before):
+        _, end = guard.opening_window(plan.close, plan.opening)
+        oldest = min((reading.observed, *(q.observed for q in reading.inventory)))
+        # Any required permission postdates this inventory and cannot extend its life.
+        self.deadline = oldest + guard.EVIDENCE_AGE
+        self.end = end if send_before is None else min(end, send_before)
+        self.attempted = attempted
+        self.stamp = stamp
+        self.clock = clock
+        self.sent = None
+
+    def __call__(self):
+        now = _time(self.clock)
+        if now is None or not (self.stamp <= now < self.end and now <= self.deadline):
+            raise guard._Hold("stale")
+        self.sent = now
+
+    def record(self, ledger, command):
+        if self.sent is not None and self.sent != self.attempted:
+            # A crash before this commits leaves the earlier possible-delivery marker.
+            _require(ledger.execute("""
+                UPDATE roth_execution.delivery SET attempted_at=%s
+                WHERE request=%s AND attempted AND attempted_at=%s AND seen IS NULL AND NOT retired
+            """, (self.sent, command.request, self.attempted)).rowcount == 1)
+
+
+def _observe(ledger, command, peer, clock, *, handoff=None):
     """Distinguish a normal intermediate status from an unconfirmed exchange."""
     try:
-        observation = peer._read(command, method)
+        if handoff is None:
+            observation = peer._read(command, "GET")
+        else:
+            observation = peer._read(command, "POST", before_post=handoff)
+        if observation is not None:
+            received = _time(clock)
+    except guard._Hold:
+        ex._stop(ledger, "stage_evidence")
+        return "held"
     except broker.Malformed as exc:
         return ex._incident(ledger, ex._delivery(ledger, command), "invalid_order", raw=exc.digest)
     except ValueError:
         observation = None
+    finally:
+        if handoff is not None:
+            handoff.record(ledger, command)
     if observation is None:
         ex._stop(ledger, "lost_receipt")
         return "unknown"
-    received = clock()
-    _require(guard._utc(received))
     result = ex._record(ledger, command, observation, received=received)
     if result in ("canceled", "rejected"):
         ex._stop(ledger, result)
@@ -192,14 +238,15 @@ def _observe(ledger, command, peer, method, clock):
 
 
 def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], guard.Evidence],
-         clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None) -> str:
+         clock: Callable[[], datetime], *, eligible: Callable[[], Permission] | None = None,
+         send_before: datetime | None = None) -> str:
     """Poll one attempted order, attempt one untouched order or verify final inventory."""
     ex._check_adapter(binding, peer)
     with ex._writer(db, binding) as owned:
         if not owned:
             return "busy"
         try:
-            return _advance(db, binding, plan, peer, read, clock, eligible)
+            return _advance(db, binding, plan, peer, read, clock, eligible, send_before)
         except (ValueError, TypeError, ArithmeticError, KeyError):
             # The original transaction rolled back. Preserve the stop separately.
             with ex._locked(db, binding, fixture=True) as ledger:
@@ -207,7 +254,7 @@ def step(db, binding: ex.Binding, plan: guard.Plan, peer, read: Callable[[], gua
             raise
 
 
-def _advance(db, binding, plan, peer, read, clock, eligible):
+def _advance(db, binding, plan, peer, read, clock, eligible, send_before):
     with ex._locked(db, binding, fixture=True, probe=True) as ledger:
         state = _current(ledger, binding, plan)
         event, prefix, remaining, earliest = state
@@ -219,7 +266,7 @@ def _advance(db, binding, plan, peer, read, clock, eligible):
             if journal._original(ledger, command)[0][0] in ("rejected", "canceled"):
                 ex._stop(ledger, "incomplete")
                 return "held"
-            return _observe(ledger, command, peer, "GET", clock)
+            return _observe(ledger, command, peer, clock)
         if db.execute("SELECT halt FROM roth_execution.gate").fetchone()[0] is not None:
             return "held"
         if not command:
@@ -250,7 +297,11 @@ def _advance(db, binding, plan, peer, read, clock, eligible):
         if ex._gate(db, binding) is not None:
             return "held"
         _require(_current(ledger, binding, plan) == state)
-        attempted = clock()
+        attempted = _time(clock)
+        if attempted is None or (command and send_before is not None
+                                 and (not guard._utc(send_before) or attempted >= send_before)):
+            ex._stop(ledger, "stage_evidence")
+            return "held"
         if needs_permission and not _permitted(binding, plan, reading.observed, attempted, permission):
             ex._stop(ledger, "proceeds_review")
             return "held"
@@ -276,11 +327,15 @@ def _advance(db, binding, plan, peer, read, clock, eligible):
         row = ex._delivery(ledger, command)
         _require(row.attempted and row.seen is None and not row.cancel)
         _require(row.attempted_at == attempted and _current(ledger, binding, plan) == state)
-        stamp = clock()
+        stamp = _time(clock)
+        if stamp is None:
+            ex._stop(ledger, "stage_evidence")
+            return "held"
         if needs_permission and not _permitted(binding, plan, attempted, stamp, permission):
             ex._stop(ledger, "proceeds_review")
             return "held"
         if _validate(ledger, event, prefix, remaining, reading, stamp) is None or stamp < attempted:
             ex._stop(ledger, "stage_evidence")
             return "held"
-        return _observe(ledger, command, peer, "POST", clock)
+        handoff = _Handoff(plan, reading, attempted, stamp, clock, send_before)
+        return _observe(ledger, command, peer, clock, handoff=handoff)
