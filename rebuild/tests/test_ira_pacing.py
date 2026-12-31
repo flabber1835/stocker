@@ -1,7 +1,7 @@
 """Simulated January 4 opening. Each group reserves all of its calls before reading."""
 
 from dataclasses import FrozenInstanceError
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal as D
 from uuid import UUID
 
@@ -74,6 +74,34 @@ def test_wait_and_work_must_both_fit_before_cutoff():
     assert pacer.reserve(start + SECOND, 1, SECOND - US) == END - SECOND
 
 
+@pytest.mark.parametrize("restart", [
+    BEGIN - US, END, END + US, BEGIN.replace(tzinfo=None),
+    BEGIN.astimezone(timezone(timedelta(hours=1))), False, CLOSE,
+])
+def test_invalid_restart(restart):
+    with pytest.raises(ValueError):
+        Pacer(CLOSE, OPENING, restart_at=restart)
+
+
+def test_restart_anchors_a_full_quiet_minute_and_preserves_rolling_cost():
+    restart = BEGIN + 381 * SECOND
+    assert Pacer(CLOSE, OPENING).reserve(restart, 1, SECOND) == restart
+    pacer = Pacer(CLOSE, OPENING, restart_at=restart)
+    with pytest.raises(ValueError):
+        pacer.reserve(restart - US, 1, SECOND)
+    first = pacer.reserve(restart + 10 * SECOND, 150, 2 * SECOND)
+    assert first == restart + 60 * SECOND
+    assert pacer.reserve(first + 2 * SECOND, 1, SECOND) == first + 62 * SECOND
+
+
+def test_restart_wait_cannot_extend_exclusive_cutoff():
+    restart = END - 62 * SECOND
+    pacer = Pacer(CLOSE, OPENING, restart_at=restart)
+    with pytest.raises(ValueError, match="Insufficient opening time"):
+        pacer.reserve(restart, 1, 2 * SECOND)
+    assert pacer.reserve(restart, 1, 2 * SECOND - US) == END - 2 * SECOND
+
+
 def _plan(rotate):
     base, _, _ = sample("formation")
     lines = [Line(asset=UUID(int=200+i), symbol=f"NEW{i:02}", start=D(0), sell=D(0), buy=D(275),
@@ -127,6 +155,41 @@ def test_late_rotation_refused_before_sales_if_only_last_confirmation_would_miss
         schedule(plan, last, **options)
 
 
+@pytest.mark.parametrize("polls", [None, False, True, -1, 0, 1.0, 136, 10**100])
+def test_invalid_or_oversized_fill_poll_budget(polls):
+    with pytest.raises(ValueError):
+        schedule(_plan(False), BEGIN, assets=21, pages=1, bulk=True, duration=SECOND, fill_polls=polls)
+
+
+def test_poll_limit_includes_lookup_send_and_all_read_pages():
+    plan = sample("formation")[0].model_copy(update=dict(close=CLOSE, opening=OPENING))
+    options = dict(assets=2, pages=2, bulk=True, duration=2 * SECOND)
+    windows = schedule(plan, BEGIN, fill_polls=133, **options)
+    assert [w.calls for w in windows] == [15, 150, 150, 15]
+    with pytest.raises(ValueError):
+        schedule(plan, BEGIN, fill_polls=134, **options)
+
+
+def test_unused_polls_stay_reserved_across_rotation_and_can_veto_sales():
+    plan = _plan(True)
+    options = dict(assets=41, pages=1, bulk=True, duration=3 * SECOND)
+    default = schedule(plan, BEGIN, **options)
+    assert default == schedule(plan, BEGIN, fill_polls=1, **options)
+    windows = schedule(plan, BEGIN, fill_polls=3, **options)
+    assert [w.calls for w in windows] == [13] + [18] * 20 + [13, 13] + [18] * 21 + [13]
+    assert all(w.end - w.start == 3 * SECOND for w in windows)
+    # Even if every first poll succeeds, the eighth order must wait for the claim to expire.
+    assert default[8].start == default[7].end
+    assert windows[8].start == windows[0].end + 60 * SECOND
+    for current in windows:
+        assert sum(w.calls for w in windows if w.start <= current.start < w.end + 60 * SECOND) <= 150
+    last = END - (windows[-1].end - windows[0].start)
+    assert schedule(plan, last, **options)[-1].end < END
+    assert schedule(plan, last - US, fill_polls=3, **options)[-1].end == END - US
+    with pytest.raises(ValueError, match="Insufficient opening time"):
+        schedule(plan, last, fill_polls=3, **options)
+
+
 def test_idle_still_reserves_two_complete_reads_and_includes_unheld_bill():
     base = _plan(False)
     lines = tuple(line.model_copy(update=dict(start=D(1), buy=D(0))) for line in base.lines[:-1])
@@ -134,6 +197,7 @@ def test_idle_still_reserves_two_complete_reads_and_includes_unheld_bill():
     options = dict(pages=1, bulk=False, duration=SECOND)
     windows = schedule(plan, BEGIN, assets=21, **options)
     assert [w.calls for w in windows] == [53, 53]
+    assert schedule(plan, BEGIN, assets=21, fill_polls=3, **options) == windows
     with pytest.raises(FrozenInstanceError):
         windows[0].calls = 1
     for assets in (20, 22):
