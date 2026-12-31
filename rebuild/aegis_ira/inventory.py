@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 from hashlib import sha256
 import re
 from typing import Annotated, Literal
@@ -82,6 +82,19 @@ class Fill(Activity):
     @property
     def instant(self) -> tuple[datetime, int]:
         return self.executed, self.offset_ns
+
+
+class FilledOrder(_Private):
+    order: UUID
+    asset: UUID
+    symbol: str
+    side: Literal["buy", "sell"]
+    quantity: guard.Shares
+    price: Decimal
+    gross: guard.Money
+    sent: datetime
+    filled: datetime
+    offset_ns: guard.OffsetNs = 0
 
 
 class Posting(Activity):
@@ -194,10 +207,14 @@ def _digest(row):
     return sha256(canonical_json(row)).hexdigest()
 
 
+def _activity_key(key):
+    _check(type(key) is str and 3 <= len(key) <= 160 and "::" in key and key.isascii() and key.isprintable())
+
+
 def _activity(row, account, read):
     _bound(row, account)
     key, kind = row["id"], row["activity_type"]
-    _check(type(key) is str and 3 <= len(key) <= 160 and "::" in key and key.isascii() and key.isprintable())
+    _activity_key(key)
     _check(type(kind) is str and re.fullmatch("[A-Z_]{1,32}", kind) and row.get("currency", "USD") == "USD")
     created = None if row.get("created_at") is None else _stamp(row["created_at"])
     _check(created is None or read.since < created <= read.received)
@@ -357,3 +374,63 @@ def compare(first: Read, second: Read, *, account: UUID, number: str, assets: tu
                         new_keys=new, seen_ids=seen, **facts)
     except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
         raise ValueError("Unverified Roth inventory") from None
+
+
+def _fill_price(value, places):
+    # Bound each source's precision before multiplying, including on copied models.
+    _check(value.is_finite() and 0 < value < 10**16 and value.as_tuple().exponent >= -places)
+
+
+def _match_order(order, rows, observed):
+    _fill_price(order.price, 18)
+    previous = (_utc(order.sent), 0)
+    final = (_utc(order.filled), order.offset_ns)
+    _check(order.quantity > 0 and order.gross > 0 and previous <= final <= (observed, 0))
+    quantity = amount = Decimal(0)
+    for row in sorted(rows, key=lambda item: item.cumulative):
+        _fill_price(row.price, 12)
+        _check((row.asset, row.symbol, row.side) == (order.asset, order.symbol, order.side))
+        _utc(row.executed)
+        _check(previous <= row.instant <= final)
+        previous = row.instant
+        quantity += row.quantity
+        _check(row.quantity > 0 and row.cumulative == quantity and quantity + row.leaves == order.quantity)
+        _check(row.event == ("partial_fill" if row.leaves else "fill"))
+        amount += row.quantity * row.price
+    _check(quantity == order.quantity and previous == final and amount == order.quantity * order.price)
+    _check(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN) == order.gross)
+
+
+def verify_fills(snapshot: Snapshot, orders: tuple[FilledOrder, ...]) -> None:
+    """Match a closed synthetic activity history. Cash, fees and spending authority remain separate."""
+    try:
+        # At most 10 integral + 9 fractional quantity digits and 16 + 18 price digits.
+        # The cumulative quantity cannot exceed the order, so 64 digits keeps the sum exact.
+        with localcontext(Context(prec=64)):
+            _check(type(snapshot) is Snapshot and type(orders) is tuple and
+                   len(orders) <= len(snapshot.activities) < 1600)
+            _check(all(type(row) is Fill for row in snapshot.activities)
+                   and all(type(order) is FilledOrder for order in orders))
+            snapshot = Snapshot.model_validate(snapshot)
+            orders = tuple(FilledOrder.model_validate(order) for order in orders)
+            observed = _utc(snapshot.observed)
+            _check(snapshot.account.int and _utc(snapshot.since) < observed <= _utc(snapshot.received))
+            groups = {o.order: [] for o in orders}
+            assets = {o.asset for o in orders}
+            _check(len(groups) == len(orders) and groups.keys().isdisjoint(assets)
+                   and snapshot.account not in groups and snapshot.account not in assets)
+            _check(len(assets) == len({o.symbol for o in orders}) == len({(o.asset, o.symbol) for o in orders}))
+            keys = set()
+            for row in snapshot.activities:
+                _activity_key(row.key)
+                _check(row.created is None or snapshot.since < _utc(row.created) <= snapshot.received)
+                _check(row.kind == "FILL" and row.key not in keys and row.order in groups)
+                keys.add(row.key)
+                groups[row.order].append(row)
+            for order in orders:
+                _check(order.order.int and order.asset.int and guard.valid_paper_symbol(order.symbol))
+                _match_order(order, groups[order.order], observed)
+            return
+    except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
+        pass
+    raise ValueError("Unreconciled simulated fill")

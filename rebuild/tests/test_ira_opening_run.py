@@ -1,6 +1,6 @@
 """One complete held opening with synthetic inventory, order wire, clock and account activity."""
 from contextlib import ExitStack
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from decimal import Decimal as D
 import json
 from uuid import UUID
@@ -35,6 +35,7 @@ class Opening:
                                             duration=duration, fill_polls=polls))
         self.start = self.now = START
         self.events, self.fills, self.orders, self.positions = [], [], {}, {}
+        self.expected = ()
         self.lookups = []
         self.settled = CAPITAL  # Independent synthetic proof, never derived from buying power.
         self.prior = None
@@ -80,6 +81,12 @@ class Opening:
         rows = [dict(row) for row in self.fills]
         if self.fault == "wrong_order":
             rows[-1]["order_id"] = str(UUID(int=9999))
+        if self.fault == "split_gap":
+            rows[-1]["cum_qty"] = str(D(rows[-1]["cum_qty"]) + D("0.000000001"))
+        if self.fault == "split_price":
+            rows[-1]["price"] = "99.990000001"
+        if self.fault == "split_asset":
+            del rows[-1]["asset_id"]
         if self.fault == "adjacent":
             before = guard.fill_time(rows[-1]["transaction_time"])[0] - timedelta(microseconds=1)
             rows[-1]["transaction_time"] = before.strftime("%Y-%m-%dT%H:%M:%S.%f999Z")
@@ -116,16 +123,13 @@ class Opening:
         assert snapshot.observed == self.start + 100 * MS
         assert snapshot.settled is None and snapshot.trading is False
         # Match each posted fill to a known synthetic order, independently of position totals.
-        actual = [(a.order, a.asset, a.symbol, a.quantity, a.price, a.instant) for a in snapshot.activities
-                  if type(a) is inventory.Fill and a.side == "buy" and a.event == "fill"
-                  and a.cumulative == a.quantity and not a.leaves]
-        expected = [(UUID(o["id"]), UUID(o["asset_id"]), o["symbol"], D(o["filled_qty"]),
-                     D(o["filled_avg_price"]), (o["filled_at"], 0)) for o in self.orders.values()]
-        if len(actual) != len(snapshot.activities) or sorted(actual) != sorted(expected):
+        inventory.verify_fills(snapshot, self.expected)
+        latest = {a.key for a in snapshot.activities if self.expected and a.order == self.expected[-1].order}
+        if (len(self.orders) != len(self.expected) or latest != set(snapshot.new_keys)
+                or len(latest) != len(snapshot.new_keys)):
             raise ValueError("Unreconciled simulated fill")
         if snapshot.commitments != 0 or snapshot.transfers != "clear":
             raise ValueError("Unproven simulated funding")
-        assert len(snapshot.new_activities) == int(bool(self.orders))
         self.prior = snapshot
         owned = {p.asset: p.quantity for p in snapshot.positions}
         if not owned.keys() <= self.planned.keys():
@@ -163,7 +167,21 @@ class Opening:
         self.orders[key] = request
         return 200, canonical_json(request)
 
-    def fill(self, command):
+    def confirm_fill(self, db, command):
+        # The peer can change. Freeze the independently committed order before reading activities.
+        delivery = ex._delivery(db, command)
+        seen = delivery.seen
+        assert delivery.attempted and seen.status == "filled" and seen.fee == 0 and command.side == "buy"
+        # PostgreSQL returns timestamptz in the connection's time zone.
+        assert delivery.attempted_at.utcoffset() is not None
+        self.expected += (inventory.FilledOrder(
+            order=seen.broker, asset=command.asset, symbol=command.symbol, side=command.side,
+            quantity=seen.quantity, price=seen.price, gross=command.size,
+            sent=delivery.attempted_at.astimezone(UTC),
+            filled=seen.filled, offset_ns=seen.offset_ns,
+        ),)
+
+    def fill(self, command, *, split=False):
         self.now += 150 * MS
         order = self.orders[broker.client_id(command)]
         cost = D(order["notional"])
@@ -176,6 +194,14 @@ class Opening:
                                asset_id=order["asset_id"], symbol=command.symbol, side="buy", type="fill",
                                qty=str(quantity), cum_qty=str(quantity), leaves_qty="0", price="100",
                                transaction_time=self.now.isoformat()))
+        if split:
+            # Two equal lots around the reported average. The newest execution arrives first.
+            terminal = self.fills[-1]
+            half = str(quantity / 2)
+            terminal.update(qty=half, price="100.01")
+            self.fills.append(dict(terminal, id=terminal["id"] + "-part", type="partial_fill",
+                                   cum_qty=half, leaves_qty=half, price="99.99",
+                                   transaction_time=(self.now - 10 * MS).isoformat()))
         self.now += 200 * MS
 
 
@@ -206,8 +232,13 @@ def roundtrip(db, fresh, binding, market, stores, previous=None):
     ("0.55", None, 1), ("1", None, 1), ("0", None, 1), ("0.55", "late", 1), ("0.55", "position", 1),
     ("0.55", "wrong_order", 1), ("0.55", "adjacent", 1), ("0.55", "missing", 1), ("1", "extra", 1),
     ("0.55", "encoding", 1), ("0.55", "pacing", 1), ("0.55", None, 4),
+    ("0.55", "split", 4), ("0.55", "split_gap", 1), ("0.55", "split_price", 1),
+    ("0.55", "split_asset", 1), ("0.55", "split_swap", 1),
 ])
 def test_full_formation_or_hold_before_second_order(disposable_databases, monkeypatch, target, fault, polls):
+    split = fault in ("split", "split_gap", "split_price", "split_asset", "split_swap")
+    if fault == "split":
+        fault = None
     binding = ex.Binding(account=ACCOUNT, first=FIRST, capital=CAPITAL, compound=True,
                          mandate="f" * 64, reuse_posted=False)
     with ExitStack() as stack:
@@ -258,13 +289,19 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
                 break
             if index == 1 and fault:
                 run.fault = fault
+                if fault == "split_swap":
+                    other = str(UUID(int=9999))
+                    run.orders[broker.client_id(commands[0])]["id"] = other
+                    for activity in run.fills:
+                        activity["order_id"] = other
                 assert step() == "held" and ex.halted(db, binding) == "stage_evidence"
                 assert len(run.orders) == 1 and ex.status(db, binding, cmd) == "ready"
                 assert len(run.events) == run.baseline + 14
                 expected = {"wrong_order": "Unreconciled simulated fill", "extra": "Unexpected simulated holding",
                             "adjacent": "Unreconciled simulated fill",
                             "missing": "Unproven simulated funding"}
-                assert run.rejected == expected.get(fault, "Unverified Roth directory")
+                assert run.rejected == ("Unreconciled simulated fill" if split else
+                                        expected.get(fault, "Unverified Roth directory"))
                 break
             assert step() == "pending"
             for _ in range(polls - 1):
@@ -272,8 +309,9 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
                 assert step() == "pending" and ex.halted(db, binding) is None
                 assert run.lookups[-1] == broker.client_id(cmd)
                 assert len(run.orders) == index + 1 and cmd.asset not in run.positions
-            run.fill(cmd)
+            run.fill(cmd, split=split)
             assert step() == "filled"
+            run.confirm_fill(db, cmd)
             assert run.lookups[-1] == broker.client_id(cmd)
             run.complete()
         else:
@@ -283,6 +321,7 @@ def test_full_formation_or_hold_before_second_order(disposable_databases, monkey
             assert next(run.windows, None) is None
             assert ex.previous(db, binding) == plan and run.settled == {"0.55": 570, "1": 1019, "0": 1}[target]
             assert len(run.positions) == size and len(run.events) == 26 + (15 + polls) * size
+            assert len(run.prior.activities) == len(run.fills) == size * (2 if split else 1)
             assert sum(q * 100 for _, q in run.positions.values()) + run.settled == CAPITAL
             assert run.now < START + timedelta(minutes=13)
             assert run.now > START + timedelta(minutes=3 if size > 1 else 1)
@@ -332,6 +371,7 @@ def test_dropped_tenth_response_reconnects_without_resubmission(disposable_datab
             assert step(db) == "pending"
             run.fill(cmd)
             assert step(db) == "filled"
+            run.confirm_fill(db, cmd)
             run.complete()
 
         run.reserve()
