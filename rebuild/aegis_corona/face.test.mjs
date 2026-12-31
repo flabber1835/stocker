@@ -473,7 +473,7 @@ test("casino countdown follows both bells on initial render and visible refresh"
     const label = open ? "Casino closes in" : "Casino opens in"
     const html = renderFace({ ...input, bell: { ...input.bell, open } })
     assert.ok(html.includes('<span class="rx-phase">' + label + '</span>'))
-    assert.ok(html.includes('data-reels="519"'))
+    assert.ok(html.includes('data-reels="523"'))
     state.payload = { ...state.payload, open }
     await poll()
     assert.equal(query(".rx-phase").textContent, label)

@@ -101,6 +101,10 @@ function Test-CoronaHealth {
     $body='{"version":1,"observed":'+$row.observed+',"nonce":"'+$row.nonce+'"}'
     function Read-RothRetirementRecord { return $row }
     function Read-CoronaResponse($Origin,$Leaf,$Type) {
+        if ($Leaf -ceq '/palace.webmanifest') {
+            Expect-Corona ($Origin -ceq $ctx.origin -and $Type -ceq 'application/manifest+json')
+            return $manifestTest
+        }
         if ($Leaf -ceq '/' -and $Type -ceq 'application/json') { return $viewTest }
         if ($Leaf -ceq '/') { return $html58 }
         return $body
@@ -167,6 +171,37 @@ function Test-CoronaHealth {
     $viewTest=$refresh.Replace('false','true')
     Reject-Corona { Confirm-CoronaPage $ctx $true }
     $viewTest=$refresh
+    $ctx.palace=$true
+    $ctx.previous=$true
+    $manifest519='{"name":"Aegis Max","short_name":"Aegis Max","start_url":"/","scope":"/","display":"standalone","theme_color":"#020309","background_color":"#020309","icons":[{"src":"/palace-192.png","sizes":"192x192","type":"image/png"},{"src":"/palace-512.png","sizes":"512x512","type":"image/png"}]}'
+    $manifest523=$manifest519.Replace('Aegis Max',"Caesar's Palace")
+    $manifestTest=$manifest519
+    Confirm-CoronaPage $ctx $true
+    $manifestTest=$manifest523
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $ctx.previous=$false
+    $title523='<title>Caesar''s Palace</title>'
+    $meta523='<meta name="apple-mobile-web-app-title" content="Caesar''s Palace">'
+    $full523=$full519.Replace('519','523').Replace('><link href="/palace-180.png"', '><head><link href="/palace-180.png"')+
+        $title523+$meta523+'</head><body><svg><title>Logo</title></svg></body></html>'
+    $html58=$full523
+    Confirm-CoronaPage $ctx $true
+    foreach ($bad in $full523.Replace('523','519'),($full523+' DATA-REELS ="523"'),
+            $full523.Replace($title523,''),$full523.Replace($meta523,''),
+            $full523.Replace($title523,'<title>Aegis Max</title>'),$full523.Replace($meta523,$meta523+$meta523),
+            $full523.Replace($title523,$title523+$title523),$full523.Replace('Caesar''s','Caesars'),
+            $full523.Replace('<head>',''),$full523.Replace('</head>',''),$full523.Replace('/palace.webmanifest','')) {
+        $html58=$bad
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+    }
+    $html58=$full523
+    foreach ($manifestTest in $manifest519,'<html>',$manifest523.Replace('short_name','app'),
+            $manifest523.Replace('"/"','"/old"'),$manifest523.Replace('standalone','browser'),
+            $manifest523.Replace('/palace-192.png','/old.png'),$manifest523.Replace('512x512','192x192')) {
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+    }
+    $manifestTest=$manifest523
+    Confirm-CoronaPage $ctx $true
     $body+=' '
     Reject-Corona { Confirm-CoronaPage $ctx $true }
 }
@@ -557,7 +592,8 @@ try {
         [IO.File]::AppendAllText($assetPath,'-519')
         $pins519.$relative=(Get-FileHash -LiteralPath $assetPath).Hash
     }
-    $pkg519=Get-CoronaPayload $base58 $pins519 ('f'*40) -Pricing
+    $prior519='c6e4f27414f18ce0ad27278e4428474e695deb89'
+    $pkg519=Get-CoronaPayload $base58 $pins519 $prior519 -Pricing
     $ctx519.package=$pkg519
     $old519=Get-CoronaPrevious $ctx519 $pins519
     Assert-CoronaDirectory "$root58\corona" $old519 $sid58
@@ -601,6 +637,77 @@ try {
     [IO.File]::WriteAllText("$root58\corona-515\palace-512.png",'wrong revision')
     Reject-Corona { Assert-CoronaVersionFolders $ctx519 $old519 }
     [IO.File]::WriteAllBytes("$root58\corona-515\palace-512.png",$old519['palace-512.png'])
+
+    # A Palace transition may change the manifest producer, face and two style sheets only.
+    $ctx523=$ctx519.Clone()
+    $ctx523.palace=$true
+    $ctx523.previous=$true
+    $layout523=Get-CoronaLayout $ctx523
+    Expect-Corona ($layout523.prior -ceq $prior519 -and $layout523.save -ceq 'corona-519' -and
+        $layout523.stage -ceq 'corona-523')
+    Reject-Corona { Get-CoronaLayout @{palace=$true;pricing=$true;casino=$false} }
+    Reject-Corona { Get-CoronaLayout @{palace=$true;pricing=$false;casino=$true} }
+    $pins523=$pins519|ConvertTo-Json|ConvertFrom-Json
+    foreach ($leaf in Get-CoronaAssets -Pricing) {
+        $relative="previous/$leaf"
+        $oldPath=Join-Path $base58 $relative
+        [IO.File]::WriteAllBytes($oldPath,$pkg519.assets[$leaf])
+        $pins523.$relative=(Get-FileHash -LiteralPath $oldPath).Hash
+    }
+    foreach ($leaf in 'face.mjs','serve.mjs','face.css','reels.css') {
+        $relative="rebuild/aegis_corona/$leaf"
+        $assetPath=Join-Path $base58 $relative
+        [IO.File]::AppendAllText($assetPath,'-523')
+        $pins523.$relative=(Get-FileHash -LiteralPath $assetPath).Hash
+    }
+    $pkg523=Get-CoronaPayload $base58 $pins523 ('e'*40) -Pricing
+    $ctx523.package=$pkg523
+    $old523=Get-CoronaPrevious $ctx523 $pins523
+    foreach ($leaf in 'face.mjs','serve.mjs','server.mjs','run.ps1','palace-180.png','reels.mjs','welcome-worker.js') {
+        $relative="previous/$leaf"
+        $oldPath=Join-Path $base58 $relative
+        if ($leaf -cin 'face.mjs','serve.mjs') { [IO.File]::WriteAllBytes($oldPath,$pkg523.assets[$leaf]) }
+        else { [IO.File]::AppendAllText($oldPath,'-changed') }
+        $pins523.$relative=(Get-FileHash -LiteralPath $oldPath).Hash
+        Reject-Corona { Get-CoronaPrevious $ctx523 $pins523 }
+        [IO.File]::WriteAllBytes($oldPath,$old523[$leaf])
+        $pins523.$relative=(Get-FileHash -LiteralPath $oldPath).Hash
+    }
+    Assert-CoronaDirectory "$root58\corona" $old523 $sid58
+    Assert-CoronaVersionFolders $ctx523 $old523
+    Publish-CoronaDirectory $root58 corona-523 $pkg523.assets $sid58
+    $stops523=$state58.stops
+    [IO.File]::AppendAllText("$root58\corona-523\serve.mjs",'-tamper')
+    Reject-Corona { Assert-CoronaVersionFolders $ctx523 $old523 }
+    Reject-Corona { Switch-CoronaVersion $ctx523 $old523 $true }
+    Expect-Corona ($state58.running -and $state58.stops -eq $stops523)
+    [IO.File]::WriteAllBytes("$root58\corona-523\serve.mjs",$pkg523.assets['serve.mjs'])
+    $state58.fault='health'
+    Reject-Corona { Invoke-CoronaTransition $ctx523 $old523 Upgrade }
+    Expect-Corona ($state58.running -and $ctx523.previous -and !(Test-Path -LiteralPath $journal))
+    Assert-CoronaDirectory "$root58\corona" $pkg519.assets $sid58
+    $state58.fault=''
+    $ctx523.transition='Upgrade'
+    Set-CoronaPhase $ctx523 prepared
+    Stop-CoronaDisplay $ctx523 $true
+    [IO.Directory]::Move("$root58\corona","$root58\corona-519")
+    [IO.Directory]::Move("$root58\corona-523","$root58\corona")
+    $ctx523.Remove('transition')
+    Reject-Corona { Invoke-CoronaTransition $ctx519 $old519 Recover }
+    Invoke-CoronaTransition $ctx523 $old523 Recover
+    Assert-CoronaDirectory "$root58\corona" $pkg519.assets $sid58
+    Assert-CoronaVersionFolders $ctx523 $old523
+    Invoke-CoronaTransition $ctx523 $old523 Upgrade
+    Expect-Corona ($state58.running -and !$ctx523.previous -and !(Test-Path -LiteralPath $journal))
+    Assert-CoronaDirectory "$root58\corona" $pkg523.assets $sid58
+    Assert-CoronaVersionFolders $ctx523 $old523
+    Assert-CoronaDirectory "$root58\corona-515" $pkg515.assets $sid58
+    Assert-CoronaDispatch $ctx523 $pkg519.new
+    Invoke-CoronaTransition $ctx523 $old523 Backout
+    Assert-CoronaVersionFolders $ctx523 $old523
+    Assert-CoronaDirectory "$root58\corona" $pkg519.assets $sid58
+    Assert-CoronaVersionFolders $ctx519 $old519
+
     Invoke-CoronaTransition $ctx519 $old519 Backout
     Assert-CoronaVersionFolders $ctx519 $old519
     Assert-CoronaDirectory "$root58\corona" $pkg515.assets $sid58

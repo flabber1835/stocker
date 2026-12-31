@@ -131,8 +131,22 @@ test("authenticated Home Screen and browser assets are fixed, private and indepe
   await put("status", { ...status, observed: now - 150001 })
   const manifest = await get("/palace.webmanifest")
   assert.equal(manifest.headers["content-type"], "application/manifest+json")
-  assert.equal(JSON.parse(manifest.body).display, "standalone")
-  assert.deepEqual(JSON.parse(manifest.body).icons.map(i => i.src), ["/palace-192.png", "/palace-512.png"])
+  const { name, short_name, display, scope, start_url, icons } = JSON.parse(manifest.body)
+  assert.equal(name, "Caesar's Palace")
+  assert.equal(short_name, name)
+  assert.deepEqual([display, scope, start_url], ["standalone", "/", "/"])
+  assert.deepEqual(icons.map(i => i.src), ["/palace-192.png", "/palace-512.png"])
+  const unavailable = await get("/")
+  assert.equal(unavailable.code, 503)
+  for (const { body } of [page, unavailable]) {
+    const head = body.split("</head>")[0]
+    assert.equal(head.split("<title>").length, 2)
+    assert.ok(head.includes(`<title>${name}</title>`))
+    assert.equal(head.split("apple-mobile-web-app-title").length, 2)
+    assert.ok(head.includes(`<meta name="apple-mobile-web-app-title" content="${name}">`))
+    assert.ok(body.includes("width=device-width,initial-scale=1,viewport-fit=cover"))
+    for (const edge of ["top", "right", "bottom", "left"]) assert.ok(body.includes("env(safe-area-inset-" + edge))
+  }
   for (const size of [32, 180, 192, 512]) {
     const path = "/palace-" + size + ".png"
     const { code, bytes, headers } = await get(path)
@@ -149,7 +163,6 @@ test("authenticated Home Screen and browser assets are fixed, private and indepe
     assert.equal((await get(url, { origin: "https://other.example" })).code, 403)
   assert.equal((await get("/palace-128.png")).code, 404)
   assert.equal((await get("/welcome-key")).code, 404)
-  assert.equal((await get("/")).code, 503)
 })
 
 test("refresh observes the same private projection, age, owner and generation checks", async t => {

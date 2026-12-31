@@ -2,6 +2,8 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
+export const appName = "Caesar's Palace"
+
 const installed = fileURLToPath(new URL(".", import.meta.url)) === "C:\\ProgramData\\AegisMaxRoth55\\corona\\"
 const source = (name, development = name) =>
   readFileSync(new URL(installed ? name : development, import.meta.url), "utf8").replaceAll("\r\n", "\n")
@@ -22,11 +24,12 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 
 function head(key) {
   return `<!doctype html>
-<html lang="en" data-corona="58" data-reels="519"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en" data-corona="58" data-reels="523"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#020309">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>Roth IRA · Aegis Max</title>
+<meta name="apple-mobile-web-app-title" content="${appName}">
+<title>${appName}</title>
 <link rel="icon" href="/palace-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="/palace-180.png" sizes="180x180">
 <link rel="manifest" href="/palace.webmanifest" crossorigin="use-credentials">
