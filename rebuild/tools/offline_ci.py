@@ -46,6 +46,8 @@ ARCHIVE_MODULES = frozenset({
     "tests.test_ira_projection",
     "tests.test_ira_sizing",
     "tests.test_ira_observer",
+    "tests.test_ira_guard",
+    "tests.test_ira_guard_journal",
     "tests.test_aegis_archive_store",
     "tests.test_aegis_backup_database",
     "tests.test_aegis_backup_envelope",

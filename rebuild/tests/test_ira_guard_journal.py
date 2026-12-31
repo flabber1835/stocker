@@ -1,0 +1,235 @@
+"""Held Roth stage recovery in the test suite's isolated PostgreSQL databases."""
+
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal as D
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from aegis_ira import guard_journal as j
+from aegis_ira.guard import evaluate, fingerprint
+from aegis_ira.guard_exercise import sample
+from stocker_batch.planning import closing_calendar
+
+
+@pytest.fixture
+def db(disposable_database):
+    with psycopg.connect(disposable_database, autocommit=True) as conn:
+        j.initialize(conn)
+        yield conn
+
+
+def _following():
+    plan, evidence, now = sample("formation")
+    day = closing_calendar(plan.opening).next_session(plan.opening).date()
+    now += day - plan.opening
+    plan = plan.model_copy(update=dict(close=plan.opening, opening=day))
+    quotes = tuple(q.model_copy(update={"observed": now}) for q in evidence.quotes)
+    evidence = evidence.model_copy(update=dict(observed=now, plan_hash=fingerprint(plan), quotes=quotes))
+    assert evaluate(plan, evidence, now).stage == "buy"
+    return plan, evidence, now
+
+
+def _posted():
+    plan, evidence, now = sample("posted")
+    sale, = evidence.sales
+    event = {name: getattr(sale, name) for name in ("broker", "quantity", "gross", "fee", "filled")}
+    return (plan, evidence, now), event
+
+
+def _held_next(cash=D("2.10"), quantity=D(10), symbol="AAA"):
+    plan, e, now = _following()
+    names = [symbol, "BIL"]
+    lines = tuple(line.model_copy(update=dict(start=quantity, buy=D(0), symbol=name))
+                  for line, name in zip(plan.lines, names))
+    plan = plan.model_copy(update=dict(lines=lines, cash=cash, settled=cash, power=cash))
+    quotes = tuple(q.model_copy(update=dict(position=quantity, symbol=name, price=price))
+                   for q, name, price in zip(e.quotes, names, (D(110), D(90))))
+    e = e.model_copy(update=dict(quotes=quotes, plan_hash=fingerprint(plan), cash=cash, power=cash, settled=cash))
+    assert evaluate(plan, e, now).stage == "idle"
+    return plan, e, now
+
+
+def _purchase(leg, stamp, uid):
+    return dict(broker=UUID(int=uid), quantity=D(10), gross=leg.size, fee=D(0), filled=stamp)
+
+
+def test_disposable_only_and_no_nested_transaction(db, monkeypatch):
+    with db.transaction(), pytest.raises(ValueError):
+        j.claim(db, *sample("formation"))
+    with pytest.raises(ValueError):
+        j.initialize(db)
+    with monkeypatch.context() as patch:
+        patch.setattr(type(db.info), "dbname", property(lambda _: "unrelated"))
+        with pytest.raises(ValueError):
+            j.claim(db, *sample("formation"))
+    assert not db.execute("SELECT 1 FROM roth_sim.openings").fetchone()
+
+
+def test_lock_is_per_account_and_crash_leaves_durable_unknown(db, disposable_database):
+    plan, evidence, now = sample("formation")
+    with psycopg.connect(disposable_database, autocommit=True) as other:
+        with j._write(other, plan.account):
+            with pytest.raises(ValueError):
+                j.claim(db, plan, evidence, now)
+            with j._write(db, UUID(int=12)):
+                pass
+        first, second = j.claim(db, plan, evidence, now)
+        assert (first.size, second.size) == (D(5499), D(4499))
+        assert len({first.request, second.request}) == 2
+        assert other.execute("SELECT count(*) FROM roth_sim.intents WHERE outcome='unknown'").fetchone() == (2,)
+        db.close()
+        assert j.lookup(other, plan) == (first, second)
+        with pytest.raises(ValueError):
+            j.claim(other, plan, evidence, now)
+        assert j.reconcile(other, first, "unknown") == "unknown"
+        with pytest.raises(ValueError):
+            j.claim(other, *_following())
+        event = _purchase(first, now, 100)
+        assert j.reconcile(other, first, "filled", **event) == "filled"
+        assert j.reconcile(other, first, "filled", **event) == "filled"
+        assert j.reconcile(other, first, "unknown") == "filled"
+        with pytest.raises(ValueError):
+            j.reconcile(other, first, "rejected", broker=event["broker"])
+        with pytest.raises(ValueError, match="Duplicate"):
+            j.reconcile(other, second, "filled", **_purchase(second, now, 100))
+        with pytest.raises(ValueError):
+            j.claim(other, *_following())
+        j.reconcile(other, second, "filled", **_purchase(second, now, 101))
+        for later in _following(), _held_next(cash=D(100)), _held_next(quantity=D(11)), _held_next(symbol="CCC"):
+            with pytest.raises(ValueError):
+                j.claim(other, *later)
+        assert j.claim(other, *_held_next()) == ()
+
+
+def test_lookup_before_and_after_lost_response(db):
+    plan, evidence, now = sample("formation")
+    with pytest.raises(ValueError):
+        j.lookup(db, plan)
+    saved = j.claim(db, plan, evidence, now)
+    assert j.lookup(db, plan) == saved
+    with pytest.raises(ValueError):
+        j.lookup(db, plan.model_copy(update={"lineage": "c"*64}))
+    assert db.execute("SELECT count(*) FROM roth_sim.intents WHERE outcome='unknown'").fetchone() == (2,)
+    db.execute("DELETE FROM roth_sim.intents WHERE request=%s", (saved[0].request,))
+    with pytest.raises(ValueError):
+        j.lookup(db, plan)
+
+
+@pytest.mark.parametrize("status", ["rejected", "canceled"])
+def test_refused_leg_never_retried_and_blocks_next_session(db, status):
+    day = sample("formation")
+    first, second = j.claim(db, *day)
+    assert j.reconcile(db, first, status, broker=UUID(int=58)) == status
+    j.reconcile(db, second, "filled", **_purchase(second, day[-1], 59))
+    with pytest.raises(ValueError):
+        j.reconcile(db, first, "filled", **_purchase(first, day[-1], 58))
+    for attempt in day, _following():
+        with pytest.raises(ValueError):
+            j.claim(db, *attempt)
+
+
+def test_identity_evidence_partial_and_recovery_only_on_original_id(db):
+    intent, = j.claim(db, *sample("sale"))
+    posted, event = _posted()
+    assert intent.side == "sell" and intent.size == 100
+    for changes in (dict(request="x"), dict(account=UUID(int=2)), dict(asset=UUID(int=3)),
+                    dict(side="buy"), dict(symbol="AAA"), dict(size=D(101)), dict(size=100),
+                    dict(opening=intent.opening + timedelta(days=4))):
+        with pytest.raises(ValueError):
+            j.reconcile(db, replace(intent, **changes), "filled", **event)
+    for changes in (dict(quantity=D("99.999999999")), dict(quantity=D("100.000000001")),
+                    dict(gross=D("1.001")), dict(gross=D("NaN")), dict(fee=D(-1)),
+                    dict(fee=event["gross"]), dict(broker=UUID(int=0)), dict(filled=None),
+                    dict(filled=event["filled"]-timedelta(minutes=2)),
+                    dict(filled=event["filled"]+timedelta(days=1))):
+        with pytest.raises(ValueError):
+            j.reconcile(db, intent, "filled", **(event | changes))
+    partial = event | dict(quantity=D(20), gross=D(2000), fee=D("0.10"))
+    assert j.reconcile(db, intent, "partial", **partial) == "partial"
+    assert j.reconcile(db, intent, "unknown") == "partial"
+    for attempt in posted, _following():
+        with pytest.raises(ValueError):
+            j.claim(db, *attempt)
+    with pytest.raises(ValueError):
+        j.reconcile(db, intent, "canceled", broker=event["broker"])
+    with pytest.raises(ValueError):
+        j.reconcile(db, intent, "partial", **(partial | dict(quantity=D(19))))
+    with pytest.raises(ValueError):
+        j.reconcile(db, intent, "filled", **(event | dict(broker=UUID(int=57))))
+    assert j.reconcile(db, intent, "filled", **event) == "filled"
+    assert len(j.claim(db, *posted)) == 2
+
+
+def test_rotation_requires_matching_committed_sales_and_fresh_buy_evidence(db):
+    (plan, e, now), event = _posted()
+    assert evaluate(plan, e, now).stage == "buy"
+    with pytest.raises(ValueError):
+        j.claim(db, plan, e, now)
+    sale, = j.claim(db, *sample("sale"))
+    with pytest.raises(ValueError):
+        j.claim(db, plan, e, now)
+    j.reconcile(db, sale, "filled", **event)
+    with pytest.raises(ValueError):
+        j.claim(db, *_following())
+    for change in (dict(broker=UUID(int=100)), dict(filled=now),
+                   dict(gross=D("10000.50"), fee=D("0.40"))):
+        mismatch = e.model_copy(update={"sales": (e.sales[0].model_copy(update=change),)})
+        assert evaluate(plan, mismatch, now).stage == "buy"
+        with pytest.raises(ValueError):
+            j.claim(db, plan, mismatch, now)
+    revised = plan.model_copy(update=dict(lineage="c"*64))
+    changed = e.model_copy(update=dict(lineage=revised.lineage, restored_lineage=revised.lineage,
+                                       plan_hash=fingerprint(revised)))
+    assert evaluate(revised, changed, now).stage == "buy"
+    with pytest.raises(ValueError):
+        j.claim(db, revised, changed, now)
+    for change in (dict(incident=True), dict(open_orders=1), dict(independent_close=False)):
+        with pytest.raises(ValueError):
+            j.claim(db, plan, e.model_copy(update=change), now)
+    with pytest.raises(ValueError):
+        j.claim(db, plan, e, now+timedelta(seconds=3))
+    first, second = j.claim(db, plan, e, now)
+    fill = _purchase(first, now, 110)
+    for change in (dict(gross=first.size+D("0.01")), dict(gross=first.size-D("0.01")), dict(fee=D("0.01")),
+                   dict(quantity=D("10000000000"))):
+        with pytest.raises(ValueError):
+            j.reconcile(db, first, "filled", **(fill | change))
+    j.reconcile(db, first, "filled", **fill)
+    j.reconcile(db, second, "filled", **_purchase(second, now, 111))
+    with pytest.raises(ValueError):
+        j.claim(db, plan, e, now)
+
+
+def test_late_execution_reconciles_but_cannot_reopen_expired_window(db):
+    sale, = j.claim(db, *sample("sale"))
+    (plan, e, now), event = _posted()
+    late = now + timedelta(minutes=30)
+    assert j.reconcile(db, sale, "filled", **(event | dict(filled=late))) == "filled"
+    with pytest.raises(ValueError):
+        j.claim(db, plan, e, late)
+    with pytest.raises(ValueError):
+        j.claim(db, *_following())
+
+
+def test_completed_sale_only_carries_net_cash_and_no_positions(db):
+    plan, e, now = sample("sale")
+    plan = plan.model_copy(update={"lines": (plan.lines[-1],)})
+    e = e.model_copy(update=dict(plan_hash=fingerprint(plan), quotes=(e.quotes[-1],)))
+    sale, = j.claim(db, plan, e, now)
+    _, fill = _posted()
+    j.reconcile(db, sale, "filled", **fill)
+    assert j.lookup(db, plan) == (sale,)
+    assert len(j.claim(db, *_following())) == 2
+
+
+def test_idle_cannot_be_replaced_or_backdated(db):
+    plan, e, now = _following()
+    lines = tuple(line.model_copy(update=dict(buy=D(0))) for line in plan.lines)
+    idle = plan.model_copy(update=dict(lines=lines))
+    assert j.claim(db, idle, e.model_copy(update=dict(plan_hash=fingerprint(idle))), now) == ()
+    for attempt in (plan, e, now), sample("formation"):
+        with pytest.raises(ValueError):
+            j.claim(db, *attempt)
