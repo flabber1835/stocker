@@ -5,8 +5,12 @@ param([ValidateSet('Display','Observe','Market','Backup','Drill')][string]$Role)
 function Test-RothSupportCommand($Process,[string]$Exe,[string]$Options) {
     foreach ($name in $Exe,('"'+$Exe+'"')) {
         $prefix=$name+' '
-        if ($Process.CommandLine.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
-            $Process.CommandLine.Substring($prefix.Length) -ceq $Options) { return $true }
+        if (!$Process.CommandLine.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { continue }
+        $actual=$Process.CommandLine.Substring($prefix.Length)
+        if ($actual.Equals($Options,[StringComparison]::Ordinal)) { return $true }
+        # Windows PowerShell 5.1 Start-Process appends a space after the quoted WSL launch.
+        if ($Exe -ceq 'C:\Windows\System32\wsl.exe' -and $name.StartsWith('"') -and
+            $actual.Equals($Options+' ',[StringComparison]::Ordinal)) { return $true }
     }
     return $false
 }
