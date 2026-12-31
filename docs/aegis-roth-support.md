@@ -26,6 +26,10 @@ runtime. Do not register another distribution. Check both the expected
 engine receipt and its live process against the current boot, installation
 pins, service identity and running guest. Fail closed after process loss,
 an ambiguous identity, a stale sample or a switch of registrations.
+Windows PowerShell 5.1 can append one ASCII space to the quoted
+`wsl.exe` command launched by the 5.4 engine. Accept that exact spelling
+for its anchor only, in addition to the original command forms. Preserve
+all argument, path, owner and boot checks. Reject broader trimming.
 
 Use fixed WSL commands with mounts and interop disabled, a clean
 environment, an unprivileged child and separate ephemeral Linux scratch.

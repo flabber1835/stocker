@@ -77,6 +77,15 @@ Expect-Worker ($result.run -ceq $sample.receipt.run -and $result.recovery_hold -
 $sample.engine.CommandLine=$sample.engine.CommandLine.Replace('"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"', $sample.engine.ExecutablePath)
 $sample.anchor.CommandLine=$sample.anchor.CommandLine.Replace($sample.anchor.ExecutablePath, '"C:\Windows\System32\wsl.exe"')
 $null=Test-RothSupportEngine $sample.config
+$quoted=$sample.anchor.CommandLine
+$sample.anchor.CommandLine=$quoted+' '
+$null=Test-RothSupportEngine $sample.config
+foreach ($suffix in '  ',"`t","`r`n",' -Extra ',([string][char]0)) {
+    $sample.anchor.CommandLine=$quoted+$suffix
+    Reject-Worker { Test-RothSupportEngine $sample.config }
+}
+$sample.anchor.CommandLine=$quoted.Replace('AegisRoth54','AegisRecovery52')+' '
+Reject-Worker { Test-RothSupportEngine $sample.config }
 
 foreach ($mutation in @(
     { $sample.config.sid='other' }, { $sample.config.image='0'*64 }, { $sample.config.engine='0'*40 },
@@ -94,6 +103,7 @@ foreach ($mutation in @(
     { $sample.engine.SessionId=1 }, { $sample.anchor.SessionId=1 },
     { $sample.engine.ExecutablePath='C:\Other\powershell.exe' }, { $sample.anchor.ExecutablePath='C:\Other\wsl.exe' },
     { $sample.engine.CommandLine+=' -Extra' }, { $sample.anchor.CommandLine+=' -Extra' },
+    { $sample.engine.CommandLine+=' ' }, { $sample.anchor.CommandLine+=' ' },
     { $sample.engine.CommandLine=$sample.engine.CommandLine.Replace(' -NoLogo',' -Extra -NoLogo') },
     { $sample.anchor.CommandLine=$sample.anchor.CommandLine.Replace(' -d ',' -Extra -d ') },
     { $sample.anchor.CommandLine=$sample.anchor.CommandLine.Replace('AegisRoth54','AegisRecovery52') },
