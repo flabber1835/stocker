@@ -143,7 +143,30 @@ function Test-CoronaHealth {
     $viewTest=$refresh
     $html58='<html data-corona="58" data-reels="515" data-reels="59">'+$links515
     Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $full519=$full515.Replace('515','519')
+    $html58=$full519
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $ctx.casino=$true
+    $ctx.previous=$true
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
     $html58=$full515
+    Confirm-CoronaPage $ctx $true
+    $viewTest=$refresh.Replace('515','519')
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $ctx.previous=$false
+    $viewTest=$refresh
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $html58=$full519
+    Confirm-CoronaPage $ctx $true
+    foreach ($bad in $full519.Replace('519','59'),$full519.Replace('/palace-180.png',''),
+                      ($full519+' data-reels="515"'),($full519+' data-reels="519"')) {
+        $html58=$bad
+        Reject-Corona { Confirm-CoronaPage $ctx $true }
+    }
+    $html58=$full519
+    $viewTest=$refresh.Replace('false','true')
+    Reject-Corona { Confirm-CoronaPage $ctx $true }
+    $viewTest=$refresh
     $body+=' '
     Reject-Corona { Confirm-CoronaPage $ctx $true }
 }
@@ -465,7 +488,8 @@ try {
     }
     $pins515=$hashes58|ConvertTo-Json|ConvertFrom-Json
     Reject-Corona { Get-CoronaPayload $base58 $pins515 ('e'*40) }
-    $pkg515=Get-CoronaPayload $base58 $pins515 ('e'*40) -Pricing
+    $prior515='d65ad37f7072f6930d70a7cf7786870baaedd6e8'
+    $pkg515=Get-CoronaPayload $base58 $pins515 $prior515 -Pricing
     Expect-Corona ($pkg515.assets.Count -eq 28 -and $pkg515.assets.Contains('server.mjs'))
     foreach ($extra515 in $extras515) {
         Expect-Corona ($pkg515.assets.Contains($extra515) -and !$pkg58.assets.Contains($extra515))
@@ -508,6 +532,80 @@ try {
     Invoke-CoronaTransition $ctx515 $pkg58.assets Upgrade
     Assert-CoronaDirectory "$root58\corona" $pkg515.assets $sid58
     Assert-CoronaDirectory "$root58\corona-59" $pkg58.assets $sid58
+
+    # 5.19 keeps all 27 assets. Only presentation bytes may change.
+    $null=New-Item -ItemType Directory -Path "$base58\previous"
+    foreach ($leaf in Get-CoronaAssets -Pricing) {
+        $assetPath=Join-Path $base58 "rebuild/aegis_corona/$leaf"
+        $oldPath=Join-Path $base58 "previous/$leaf"
+        [IO.File]::WriteAllBytes($assetPath,$pkg515.assets[$leaf])
+        [IO.File]::WriteAllBytes($oldPath,$pkg515.assets[$leaf])
+        $hashes58["previous/$leaf"]=(Get-FileHash -LiteralPath $oldPath).Hash
+    }
+    $ctx519=$ctx515.Clone()
+    $ctx519.casino=$true
+    $ctx519.previous=$true
+    $layout519=Get-CoronaLayout $ctx519
+    Expect-Corona ($layout519.prior -ceq $prior515 -and $layout519.save -ceq 'corona-515' -and
+        $layout519.stage -ceq 'corona-519')
+    Reject-Corona { Get-CoronaLayout @{casino=$true;pricing=$false} }
+    $pins519=$hashes58|ConvertTo-Json|ConvertFrom-Json
+    Reject-Corona { Get-CoronaPrevious $ctx519 $pins519 }
+    foreach ($leaf in 'face.mjs','reels.mjs','palace-180.png') {
+        $relative="rebuild/aegis_corona/$leaf"
+        $assetPath=Join-Path $base58 $relative
+        [IO.File]::AppendAllText($assetPath,'-519')
+        $pins519.$relative=(Get-FileHash -LiteralPath $assetPath).Hash
+    }
+    $pkg519=Get-CoronaPayload $base58 $pins519 ('f'*40) -Pricing
+    $ctx519.package=$pkg519
+    $old519=Get-CoronaPrevious $ctx519 $pins519
+    Assert-CoronaDirectory "$root58\corona" $old519 $sid58
+    Assert-CoronaVersionFolders $ctx519 $old519
+    foreach ($leaf in 'server.mjs','run.ps1','welcome.mjs','welcome-worker.js','enroll.mjs','projection.py') {
+        $relative="previous/$leaf"
+        $oldPath=Join-Path $base58 $relative
+        [IO.File]::AppendAllText($oldPath,'-changed')
+        Reject-Corona { Get-CoronaPrevious $ctx519 $pins519 }
+        $pins519.$relative=(Get-FileHash -LiteralPath $oldPath).Hash
+        Reject-Corona { Get-CoronaPrevious $ctx519 $pins519 }
+        [IO.File]::WriteAllBytes($oldPath,$old519[$leaf])
+        $pins519.$relative=$hashes58[$relative]
+    }
+    $stops519=$state58.stops
+    Publish-CoronaDirectory $root58 corona-519 $pkg519.assets $sid58
+    [IO.File]::WriteAllText("$root58\corona-519\enroll.mjs",'changed')
+    Reject-Corona { Assert-CoronaVersionFolders $ctx519 $old519 }
+    Reject-Corona { Switch-CoronaVersion $ctx519 $old519 $true }
+    Expect-Corona ($state58.running -and $state58.stops -eq $stops519)
+    [IO.File]::WriteAllBytes("$root58\corona-519\enroll.mjs",$pkg519.assets['enroll.mjs'])
+    Assert-CoronaVersionFolders $ctx519 $old519
+    $state58.fault='health'
+    Reject-Corona { Invoke-CoronaTransition $ctx519 $old519 Upgrade }
+    Expect-Corona ($state58.running -and $ctx519.previous -and !(Test-Path -LiteralPath $journal))
+    Assert-CoronaDirectory "$root58\corona" $old519 $sid58
+    $state58.fault=''
+    $ctx519.transition='Upgrade'
+    Set-CoronaPhase $ctx519 prepared
+    Reject-Corona { Assert-CoronaVersionFolders $ctx519 $old519 }
+    Stop-CoronaDisplay $ctx519 $true
+    [IO.Directory]::Move("$root58\corona","$root58\corona-515")
+    $ctx519.Remove('transition')
+    Reject-Corona { Invoke-CoronaTransition $ctx515 $pkg58.assets Recover }
+    Invoke-CoronaTransition $ctx519 $old519 Recover
+    Assert-CoronaDirectory "$root58\corona" $old519 $sid58
+    Invoke-CoronaTransition $ctx519 $old519 Upgrade
+    Expect-Corona ($state58.running -and !$ctx519.previous -and !(Test-Path -LiteralPath $journal))
+    Assert-CoronaDirectory "$root58\corona" $pkg519.assets $sid58
+    Assert-CoronaVersionFolders $ctx519 $old519
+    [IO.File]::WriteAllText("$root58\corona-515\palace-512.png",'wrong revision')
+    Reject-Corona { Assert-CoronaVersionFolders $ctx519 $old519 }
+    [IO.File]::WriteAllBytes("$root58\corona-515\palace-512.png",$old519['palace-512.png'])
+    Invoke-CoronaTransition $ctx519 $old519 Backout
+    Assert-CoronaVersionFolders $ctx519 $old519
+    Assert-CoronaDirectory "$root58\corona" $pkg515.assets $sid58
+    Assert-CoronaDirectory "$root58\corona-59" $pkg58.assets $sid58
+    Assert-CoronaDispatch $ctx519 $pkg515.new
     Invoke-CoronaTransition $ctx515 $pkg58.assets Backout
     Assert-CoronaDirectory "$root58\corona" $pkg58.assets $sid58
     Assert-CoronaDirectory "$root58\corona-515" $pkg515.assets $sid58

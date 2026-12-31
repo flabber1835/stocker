@@ -129,33 +129,49 @@ function rollDistance(seconds,span){
 
 export function wireReels(within, motionPref, readSession, fresh, sound = () => true) {
   const door=within(".rx-door"),entry=within(".rx-entry"),machine=within(".rx-machine")
+  const start=within(".rx-start")
   const stageInfo=within(".rx-timing"),back=within(".rx-return"),report=within(".rx-read")
   const slots=within(".rx-strips")
   const unavailable=within(".rx-unavailable")
   let mode="door", current=0, shown=null, waiters=[], rolls=[], drums
   let speaker=null,activeSound=null
-  function arm(){
+  function hush(){
+    const source=activeSound,context=speaker
+    activeSound=speaker=null
+    if(source){
+      source.onended=null
+      try{source.stop()}catch{}
+      try{source.disconnect()}catch{}
+    }
+    if(context){
+      context.onstatechange=null
+      try{if(context.state!=="closed")context.close().catch(()=>{})}catch{}
+    }
+  }
+  // A standalone iPhone page may retain a silent context across a lock or
+  // navigation. Open one fresh context per start gesture, never on refresh.
+  function playEffects(stops,result,token,epoch){
+    hush()
     if(!sound())return
     try{
       const AC=window.AudioContext||window.webkitAudioContext
       if(!AC)return
-      if(!speaker||speaker.state==="closed")speaker=new AC({latencyHint:"interactive"})
-      if(speaker.state!=="running")speaker.resume().catch(()=>{})
-    }catch{speaker=null}
-  }
-  function hush(){
-    if(activeSound){try{activeSound.stop()}catch{}activeSound=null}
-  }
-  function playEffects(stops,result){
-    hush()
-    if(!sound()||!speaker)return
-    try{
-      const fx=speaker.createBufferSource()
-      fx.buffer=effects(speaker,stops,result)
-      fx.connect(speaker.destination)
-      activeSound=fx
-      fx.onended=()=>{fx.disconnect();if(activeSound===fx)activeSound=null}
-      fx.start()
+      const context=speaker=new AC({latencyHint:"interactive"})
+      const release=()=>{if(speaker===context)hush()}
+      const play=()=>{
+        if(speaker!==context)return
+        if(context.state!=="running"||mode!=="rolling"||shown!==token||document.hidden||!fresh()||
+            performance.now()-epoch>500)return release()
+        const fx=activeSound=context.createBufferSource()
+        fx.buffer=effects(context,stops,result)
+        fx.connect(context.destination)
+        fx.onended=release
+        context.onstatechange=()=>{if(context.state!=="running")release()}
+        if(document.hidden||!fresh())return release()
+        fx.start(0,Math.max(0,performance.now()-epoch)/1000)
+      }
+      if(context.state==="running")play()
+      else context.resume().then(play).catch(release)
     }catch{hush()}
   }
   function drawSlots(){
@@ -204,6 +220,46 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
       svg("path",{d,stroke:"#691811","stroke-width":"3.2",fill:"url(#rx-enamel)"},g)
       svg("path",{d,fill:"url(#rx-flecks)"},g)
     })
+    // Small original enamel symbols, sized to the same face as the numerals.
+    // The at-rest strip is separate from the numeric result drums.
+    for(const [id,light,base,edge] of [
+      ["ruby","#ffb9a2","#f51532","#76052d"],["leaf","#d3ff75","#58b93a","#13592c"],
+      ["brass","#fffad1","#ffbd24","#ad4805"],["lemon","#fffbd1","#ffe943","#ee8e07"]
+    ]){
+      const gradient=svg("radialGradient",{id:"rx-"+id,cx:".32",cy:".23",r:".79"},defs)
+      for(const [offset,color] of [[0,light],[.52,base],[1,edge]])
+        svg("stop",{offset,"stop-color":color},gradient)
+    }
+    const symbol=id=>svg("g",{id:"rx-slot-"+id,"stroke-linejoin":"round","stroke-linecap":"round"},defs)
+    const enamel=(g,d,fill,stroke="#ffc755",width=2)=>
+      svg("path",{d,fill,stroke,"stroke-width":width},g)
+    const bar=symbol("bar")
+    for(const y of [16,58]){
+      const plaque=svg("g",{transform:"translate(2 "+y+")"},bar)
+      svg("rect",{width:82,height:38,rx:6,fill:"#1a0a15",stroke:"url(#rx-trim)","stroke-width":3},plaque)
+      svg("path",{"fill-rule":"evenodd",fill:"#ffe297",d:
+        "M7 6H18Q31 6 25 18Q33 32 18 32H7ZM14 11V16H17Q23 13 17 11ZM14 21V27H18Q24 24 18 21Z"+
+        "M27 32L36 6H46L55 32H47L46 27H36L35 32ZM38 21H44L41 11Z"+
+        "M56 6H67Q85 7 73 21L79 32H70L65 23H63V32H56ZM63 12V17H67Q73 14 67 12Z"},plaque)
+    }
+    const cherries=symbol("cherries")
+    enamel(cherries,"M24 68Q53 42 55 16Q51 38 63 57","none","#a9dc58",5)
+    enamel(cherries,"M54 18Q24 5 9 34Q39 40 54 18Z","url(#rx-leaf)","#b7ea70")
+    for(const [cx,cy] of [[59,68],[26,78]]){
+      svg("circle",{cx,cy,r:23,fill:"url(#rx-ruby)",stroke:"#ffb33c","stroke-width":2},cherries)
+      enamel(cherries,"M"+(cx-15)+" "+(cy-4)+"q1-8 10-10","none","#fff1d9",5)
+    }
+    const bell=symbol("bell")
+    for(const [cy,r] of [[19,9],[88,12]])
+      svg("circle",{cx:43,cy,r,fill:"url(#rx-brass)",stroke:"#ffe09e","stroke-width":3},bell)
+    enamel(bell,"M8 79C26 60 6 25 43 23S60 60 78 79Z","url(#rx-brass)","#ffe18a",3)
+    enamel(bell,"M14 72Q43 65 72 72L76 80H10Z","#d82c23")
+    enamel(bell,"M5 80Q43 74 81 80V89Q43 84 5 89Z","url(#rx-trim)","#ffeaa4",3)
+    enamel(bell,"M27 55Q28 39 36 36","none","#fff5c8",5)
+    const lemon=symbol("lemon")
+    enamel(lemon,"M60 32Q51 4 22 14Q32 37 60 32","url(#rx-leaf)","#b7ea70")
+    enamel(lemon,"M9 84Q8 43 54 32Q71 17 73 38Q87 86 30 94Q5 106 9 84Z","url(#rx-lemon)","#fff29d",3)
+    enamel(lemon,"M20 71Q24 53 41 47","none","#fffddb",6)
     return (holder,id)=>{
       const face=svg("svg",{viewBox:"0 0 86 112",class:"rx-face","aria-hidden":"true"},holder)
       svg("title",{},face).textContent=id===10?"+":id===11?"−":String(id)
@@ -212,7 +268,9 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
   }
   function createDrums(){
     const setFace=drawSlots()
-    return Array.from({length:5},(_,col)=>{
+    const strips=[[7,"bar","lemon"],["bell","cherries",7],["lemon",7,"bar"],
+      ["bar","bell","cherries"],["cherries","lemon","bell"]]
+    return strips.map((strip,col)=>{
       const reel=document.createElement("span")
       reel.className="rx-reel"
       const drum=document.createElement("span")
@@ -225,6 +283,10 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
         drum.appendChild(char)
       }
       reel.appendChild(drum)
+      const idle=document.createElement("span")
+      idle.className="rx-idle"
+      for(const name of strip)setFace(idle,name)
+      reel.appendChild(idle)
       slots.appendChild(reel)
       return {reel,drum}
     })
@@ -238,6 +300,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     current=0
     shown=null
     stageInfo.textContent=""
+    start.hidden=true
     for(const {reel,drum} of drums??[]){
       reel.removeAttribute("data-moving")
       drum.style.visibility="hidden"
@@ -252,7 +315,7 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     machine.hidden=true
     unavailable.hidden=true
     back.hidden=true
-    door.setAttribute("aria-label","Click to enter, reveal the session result")
+    door.setAttribute("aria-label","Click to enter the slot machine")
     door.removeAttribute("aria-busy")
     report.textContent=""
   }
@@ -284,6 +347,17 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     drum.style.visibility=digit===null?"hidden":"visible"
     if(digit!==null)positionReel(drum,digit)
   }
+  function prepare(){
+    if(!drums)drums=createDrums()
+    disposeReels()
+    mode="ready"
+    door.dataset.view=mode
+    entry.hidden=true
+    machine.hidden=false
+    start.hidden=false
+    door.setAttribute("aria-label","Click to start, reveal the session result")
+    report.textContent="Click to start"
+  }
   function reveal(session, immediate){
     const quiet=immediate||motionPref.matches
     const plan=reelPlan(session?.cents,quiet)
@@ -291,11 +365,10 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     const {amount,faces,steps,stops}=plan
     const when=session.kind==="intraday"?"Intraday":"Close"
     const label=when+(session.date?" "+session.date.slice(5).replace("-","/"):"")+" · USD"
-    if(!drums)drums=createDrums()
     disposeReels()
     const token=shown={cents:session.cents,kind:session.kind,date:session.date}
     current=amount
-    const values=[current<0?1:current>0?0:null,...Array.from(faces,Number),...Array(4-faces.length).fill(null)]
+    const values=[current<0?1:0,...Array.from(faces,Number),...Array(4-faces.length).fill(null)]
     entry.hidden=true
     machine.hidden=false
     unavailable.hidden=true
@@ -305,7 +378,6 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
       settle(token.cents)
       return
     }
-    arm()
     mode="rolling"
     stageInfo.textContent=""
     back.hidden=true
@@ -313,8 +385,8 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     door.setAttribute("aria-busy","true")
     door.setAttribute("aria-label","Reels spinning")
     report.textContent="Reels spinning"
-    playEffects(stops,current)
     const epoch=performance.now()
+    playEffects(stops,current,token,epoch)
     function after(seconds,fn){
       const timer=setTimeout(()=>{
         if(mode!=="rolling"||shown!==token)return
@@ -373,16 +445,17 @@ export function wireReels(within, motionPref, readSession, fresh, sound = () => 
     })
   }
   resetMachine.suspend=()=>{
-    if(mode!=="door")showUnavailable()
+    if(mode!=="door"&&mode!=="ready")showUnavailable()
   }
   resetMachine.sync=()=>{
-    if(mode==="door")return
+    if(mode==="door"||mode==="ready")return
     const session=!document.hidden&&fresh()?readSession():null
     if(shown&&session&&shown.cents===session.cents&&shown.kind===session.kind&&shown.date===session.date)return
     reveal(session,true)
   }
   door.addEventListener("click",()=>{
-    if(mode==="door"){if(!document.hidden&&fresh())reveal(readSession(),false);return}
+    if(mode==="door"){if(!document.hidden&&fresh())prepare();return}
+    if(mode==="ready"){reveal(!document.hidden&&fresh()?readSession():null,false);return}
     if(mode!=="rolling")resetMachine()
   })
   return resetMachine

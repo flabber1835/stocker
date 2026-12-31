@@ -95,13 +95,21 @@ test("sub-dollar moves and exact zero are described distinctly", () => {
 function reelFixture(cents, audible = false, reduced = false) {
   let clock = 0
   const timers = [], nodes = new Map(), digits = [.74, .42, .35]
-  const state = { session: { cents, kind: "close", date: "2026-12-31" }, fresh: true, starts: 0, stops: 0 }
+  const state = { session: { cents, kind: "close", date: "2026-12-31" }, fresh: true, starts: 0, stops: 0,
+    contexts: [], initial: "running", resumes: 0 }
   class AudioContext {
-    state = "running"
+    state = state.initial
     sampleRate = 8000
+    constructor() { state.contexts.push(this) }
+    resume() {
+      state.resumes++
+      if (state.denied) return Promise.reject(Error("unavailable"))
+      return new Promise(resolve => { this.restore = () => { this.state = "running"; resolve() } })
+    }
+    close() { this.state = "closed"; return Promise.resolve() }
     createBuffer(_channels, size) { return { getChannelData: () => new Float32Array(size) } }
     createBufferSource() {
-      return { connect() {}, start() { state.starts++ }, stop() { state.stops++ } }
+      return { connect() {}, disconnect() {}, start() { state.starts++ }, stop() { state.stops++ } }
     }
   }
   const node = () => ({
@@ -130,6 +138,7 @@ function reelFixture(cents, audible = false, reduced = false) {
     return within(".rx-strips").children.map(reel => {
       if (reel.attributes.has("data-moving")) return "*"
       const drum = reel.children[0]
+      if (within(".rx-door").dataset.view === "ready") return reel.children[1].children[1].children[0].textContent
       if (drum.style.visibility === "hidden") return " "
       const face = drum.children.find(x => !x.hidden && x.style.transform.startsWith("translateY(0"))
       return face.children[0].children[0].textContent
@@ -140,6 +149,7 @@ function reelFixture(cents, audible = false, reduced = false) {
 
 function spin(cents, check = () => {}) {
   const { within, door, tick } = reelFixture(cents)
+  door.click()
   door.click()
   for (const [ms, expected] of [[3100,"*1274"],[3500,"*127*"],[4020,"*127 "],[4300,"*12* "],
     [4950,"*12  "],[5410,"+12  "],[6200,"+12  "]]) {
@@ -157,11 +167,38 @@ test("only one extra reel respins at once and the significant reels stay left", 
   assert.equal(within(".rx-timing").textContent, "Close 12/31 · USD")
 })
 
-test("a verified zero keeps the leading zero, strips three random digits and lands a blank sign", () => {
+test("the first tap shows five idle symbols and the second spins the latest value", () => {
+  const { within, door, tick, state, api, digits } = reelFixture(-500, true)
+  door.click()
+  assert.equal(door.dataset.view, "ready")
+  assert.equal(tick(0), "barcherries7belllemon")
+  assert.equal(within(".rx-start").hidden, false)
+  assert.equal(within(".rx-read").textContent, "Click to start")
+  state.session.cents = 1200
+  api.sync()
+  api.suspend()
+  api.sync()
+  assert.equal(door.dataset.view, "ready")
+  assert.equal(state.contexts.length, 0)
+  assert.equal(digits.length, 3)
+  door.click()
+  assert.equal(within(".rx-start").hidden, true)
+  assert.equal(tick(0), "*****")
+  assert.equal(state.starts, 1)
+  door.click()
+  assert.equal(state.starts, 1)
+  assert.equal(tick(5400), "+12  ")
+  door.click()
+  assert.equal(door.dataset.view, "door")
+  assert.equal(state.stops, 1)
+})
+
+test("a verified zero strips three temporary digits before revealing a green plus sign", () => {
   const { within, door, tick, state } = reelFixture(0)
   door.click()
+  door.click()
   for (const [at, expected] of [[3100,"*0743"], [3500,"*074*"], [4020,"*074 "], [4300,"*07* "],
-    [4900,"*07  "], [5120,"*0*  "], [5660,"*0   "], [6200," 0   "]]) {
+    [4900,"*07  "], [5120,"*0*  "], [5660,"*0   "], [6200,"+0   "]]) {
     assert.equal(tick(at), expected)
     assert.equal(door.dataset.view, at < 6100 ? "rolling" : "flat")
     assert.equal(within(".rx-timing").textContent, at < 6100 ? "" : "Close 12/31 · USD")
@@ -170,8 +207,11 @@ test("a verified zero keeps the leading zero, strips three random digits and lan
   assert.equal(state.starts, 0)
   const quiet = reelFixture(0, false, true)
   quiet.door.click()
-  assert.equal(quiet.tick(3800), " 0   ")
+  quiet.door.click()
+  assert.equal(quiet.tick(3800), "+0   ")
   assert.equal(quiet.digits.length, 3)
+  const css = readFileSync(new URL("./reels.css", import.meta.url), "utf8")
+  assert.match(css, /\[data-view="profit"\],\.rx-door\[data-view="flat"\]\{[^}]+--rx-mid:#23fa73/)
 })
 
 test("poll keeps an unchanged roll, replaces changed evidence in place, and never starts sound", () => {
@@ -179,6 +219,7 @@ test("poll keeps an unchanged roll, replaces changed evidence in place, and neve
   api.sync()
   api.suspend()
   assert.equal(within(".rx-strips").children.length, 0)
+  door.click()
   door.click()
   assert.equal(tick(3100), "*1274")
   state.session.timestamp = 101
@@ -193,7 +234,7 @@ test("poll keeps an unchanged roll, replaces changed evidence in place, and neve
   assert.equal(within(".rx-read").textContent, "Loss of 73 US dollars")
   state.session = { kind: "intraday", date: "2027-01-04", cents: 0 }
   api.sync()
-  assert.equal(tick(6300), " 0   ")
+  assert.equal(tick(6300), "+0   ")
   assert.equal(within(".rx-timing").textContent, "Intraday 01/04 · USD")
   assert.equal(state.starts, 1)
   door.click()
@@ -203,6 +244,7 @@ test("poll keeps an unchanged roll, replaces changed evidence in place, and neve
 test("suspension and loss of evidence clear a previous result without returning to the logo", () => {
   for (const reason of ["suspend", "missing", "overflow", "expired", "hidden"]) {
     const { within, door, tick, state, api, document } = reelFixture(0, true)
+    door.click()
     door.click()
     tick(3300)
     if (reason === "suspend") api.suspend()
@@ -227,6 +269,103 @@ test("suspension and loss of evidence clear a previous result without returning 
     assert.equal(state.starts, 1)
     api()
     assert.equal(door.dataset.view, "door")
+  }
+})
+
+test("stale or missing evidence at the start gesture cannot play sound or show digits", () => {
+  for (const fault of ["missing", "expired", "hidden"]) {
+    const { door, state, document, tick } = reelFixture(1200, true)
+    door.click()
+    if (fault === "missing") state.session = null
+    if (fault === "expired") state.fresh = false
+    if (fault === "hidden") document.hidden = true
+    door.click()
+    assert.equal(door.dataset.view, "unavailable")
+    assert.equal(tick(6200), "     ")
+    assert.equal(state.contexts.length, 0)
+  }
+})
+
+test("start resumes a suspended or interrupted context and a later spin replaces it", async () => {
+  for (const initial of ["suspended", "interrupted"]) {
+    const { door, state, tick, api } = reelFixture(-127400, true)
+    state.initial = initial
+    door.click()
+    door.click()
+    assert.equal(state.resumes, 1)
+    assert.equal(state.starts, 0)
+    const original = state.contexts[0]
+    original.restore()
+    await Promise.resolve()
+    assert.equal(state.starts, 1)
+    original.state = "interrupted"
+    original.onstatechange()
+    assert.equal(state.stops, 1)
+    assert.equal(original.state, "closed")
+    assert.equal(tick(3800), "−1274")
+    api()
+    api.sync()
+    assert.equal(state.starts, 1)
+    state.initial = "running"
+    door.click()
+    door.click()
+    assert.equal(state.contexts.length, 2)
+    assert.equal(state.starts, 2)
+    const replacement = state.contexts[1]
+    replacement.state = "closed"
+    replacement.onstatechange()
+    assert.equal(state.stops, 2)
+  }
+})
+
+test("resume after background, expiry, a changed reading or a delay cannot replay an old cue", async () => {
+  for (const fault of ["hidden", "stale", "changed", "late", "reopen", "denied"]) {
+    const { door, state, document, api, tick } = reelFixture(127400, true)
+    state.initial = "suspended"
+    state.denied = fault === "denied"
+    door.click()
+    door.click()
+    const context = state.contexts[0]
+    if (fault === "hidden") document.hidden = true
+    if (fault === "stale") state.fresh = false
+    if (fault === "changed") { state.session.cents = 0; api.sync() }
+    if (fault === "late") tick(700)
+    if (fault === "reopen") {
+      api()
+      api.sync()
+      state.initial = "running"
+      door.click()
+      door.click()
+    }
+    context.restore?.()
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(state.starts, fault === "reopen" ? 1 : 0)
+    assert.equal(state.stops, 0)
+    if (fault === "denied") assert.equal(tick(4000), "+1274")
+  }
+})
+
+test("leaving from any machine state clears the result and cancels pending animation and sound", () => {
+  for (const mode of ["ready", "rolling", "profit", "loss", "flat", "unavailable"]) {
+    const { door, api, within, tick, state } = reelFixture({ profit: 800, loss: -800 }[mode] ?? 0, true)
+    if (mode === "unavailable") state.session = null
+    door.click()
+    if (mode !== "ready") door.click()
+    tick(mode === "rolling" ? 3500 : 6200)
+    assert.equal(door.dataset.view, mode)
+    api()
+    api.sync()
+    assert.equal(tick(10000), "     ")
+    assert.equal(door.dataset.view, "door")
+    assert.equal(within(".rx-entry").hidden, false)
+    assert.equal(within(".rx-machine").hidden, true)
+    assert.equal(within(".rx-unavailable").hidden, true)
+    assert.equal(within(".rx-timing").textContent, "")
+    assert.equal(within(".rx-read").textContent, "")
+    assert.equal(door.attributes.has("aria-busy"), false)
+    assert.equal(state.stops, state.starts)
+    assert.ok(state.contexts.every(context => context.state === "closed"))
   }
 })
 
@@ -279,11 +418,13 @@ function refreshFixture() {
   }
   const register = (name, fn) => { callbacks[name] = fn }
   const document = { hidden: false, querySelector: query, createElement: element, addEventListener: register }
-  const state = { elapsed: 0, updates: 0, pauses: 0, syncs: 0, calls: 0, payload }
-  const api = { sync() { state.syncs++ }, suspend() { state.pauses++ } }
+  const state = { elapsed: 0, updates: 0, pauses: 0, syncs: 0, calls: 0, resets: 0, payload }
+  const api = () => { state.resets++; query(".rx-door").dataset.view = "door" }
+  api.sync = () => { state.syncs++ }
+  api.suspend = () => { state.pauses++ }
   const art = {
     lightSampler() {}, createCorona() { return () => {} },
-    createHoldings() { return { paint() {}, update() { state.updates++ } } }
+    createHoldings() { return { paint() {}, update(rows) { state.updates++; state.tiles = rows.length } } }
   }
   const script = page.match(/<script nonce="test">([\s\S]*)<\/script>/)[1]
   assert.doesNotMatch(script, /location\.reload|Counting/)
@@ -308,7 +449,7 @@ function refreshFixture() {
 test("periodic snapshots preserve the door, rolling or settled view, holdings and details", async () => {
   const { query, state, poll } = refreshFixture()
   query(".rx-details").open = true
-  for (const view of ["profit", "loss", "flat", "rolling", "door"]) {
+  for (const view of ["profit", "loss", "flat", "rolling", "door", "ready"]) {
     query(".rx-door").dataset.view = view
     await poll()
     assert.deepEqual(state.request, ["/", "application/json", "no-store", "same-origin", "error"])
@@ -318,12 +459,62 @@ test("periodic snapshots preserve the door, rolling or settled view, holdings an
     assert.equal(state.updates, 1)
     assert.equal(state.pauses, 0)
   }
-  assert.equal(state.syncs, 6)
+  assert.equal(state.syncs, 7)
   state.payload = { ...state.payload, model: null, overdue: true }
   await poll()
   assert.equal(query(".cp-grid").hidden, true)
   assert.equal(query(".cp-screen").dataset.state, "stale")
   assert.equal(state.updates, 2)
+})
+
+test("casino countdown follows both bells on initial render and visible refresh", async () => {
+  const { query, state, poll } = refreshFixture()
+  for (const open of [true, false]) {
+    const label = open ? "Casino closes in" : "Casino opens in"
+    const html = renderFace({ ...input, bell: { ...input.bell, open } })
+    assert.ok(html.includes('<span class="rx-phase">' + label + '</span>'))
+    assert.ok(html.includes('data-reels="519"'))
+    state.payload = { ...state.payload, open }
+    await poll()
+    assert.equal(query(".rx-phase").textContent, label)
+  }
+  assert.equal(state.resets, 0)
+})
+
+test("app switch, cached restore and paired page events return to the logo once, requiring fresh data", async () => {
+  for (const path of ["app", "cache", "page-first", "visible-first", "restore-only"]) {
+    const { callbacks, document, query, state } = refreshFixture()
+    query(".rx-details").open = true
+    query(".rx-door").dataset.view = "ready"
+    await callbacks.pageshow({ persisted: false })
+    await callbacks.visibilitychange() // in-place permission prompt with no hidden transition
+    assert.equal(state.calls, 0)
+    assert.equal(query(".rx-door").dataset.view, "ready")
+    if (path === "app" || path.includes("first")) {
+      document.hidden = true
+      callbacks.visibilitychange()
+    }
+    if (path !== "app" && path !== "restore-only") callbacks.pagehide()
+    let finish
+    state.wait = new Promise(resolve => { finish = resolve })
+    document.hidden = false
+    const pending = []
+    if (path === "app" || path === "visible-first") pending.push(callbacks.visibilitychange())
+    if (path !== "app") pending.push(callbacks.pageshow({ persisted: true }))
+    if (path === "page-first") pending.push(callbacks.visibilitychange())
+    assert.equal(state.resets, 1)
+    assert.equal(state.calls, 1)
+    assert.equal(state.tiles, 0)
+    assert.equal(query("main").hidden, true)
+    assert.equal(query(".rx-door").dataset.view, "door")
+    assert.equal(query(".rx-details").open, false)
+    finish(state.payload)
+    await Promise.all(pending)
+    assert.equal(query("main").hidden, false)
+    assert.equal(state.tiles, slots.length)
+    assert.equal(query(".rx-door").dataset.view, "door")
+    assert.equal(state.resets, 1)
+  }
 })
 
 test("hide on invalid, failed or expired refresh and discard a late response after backgrounding", async () => {
@@ -368,13 +559,19 @@ test("status alone cannot provide a result, and an expired view hides everything
     return nodes.get(name)
   }
   const events = []
+  const element = () => ({ children: [], style: {}, setAttribute() {},
+    append(x) { this.children.push(x) }, appendChild(x) { this.children.push(x) }, removeAttribute() {} })
+  nodes.set(".rx-strips", element())
+  Object.assign(querySelector(".rx-door"), element())
   const script = html.match(/<script nonce="test">([\s\S]*)<\/script>/)[1]
   runInNewContext(script, {
-    document: { hidden: false, querySelector, addEventListener() {} },
+    document: { hidden: false, querySelector, addEventListener() {}, createElement: element, createElementNS: element },
     addEventListener() {}, performance: { now: () => 0 }, matchMedia: () => ({ matches: false }),
     setTimeout(fn, delay) { events.push({ fn, delay }) }, clearTimeout() {}, cancelAnimationFrame() {}
   })
   assert.equal(querySelector("main").hidden, false)
+  listeners.click()
+  assert.equal(querySelector(".rx-door").dataset.view, "ready")
   listeners.click()
   assert.equal(querySelector(".rx-door").dataset.view, "unavailable")
   assert.equal(querySelector(".rx-unavailable").hidden, false)

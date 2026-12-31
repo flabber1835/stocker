@@ -72,6 +72,8 @@ def _continues(image, old):
         require(current and current.client == row.client
                 and (not row.retired or current == row)
                 and (not row.attempted or current.attempted)
+                and (row.attempted_at is None or row.attempted_at == current.attempted_at)
+                and (row.seen_at is None or current.seen_at is not None and current.seen_at >= row.seen_at)
                 and (not row.cancel or current.cancel)
                 and (row.seen is None or current.seen is not None and execution._consistent(row.seen, current.seen)))
 
